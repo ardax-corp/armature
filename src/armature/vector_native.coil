@@ -1,5 +1,6 @@
 use armature::Code;
 use armature::ir::Binary;
+use armature::ir::FloatOp;
 use armature::ir::Error;
 use armature::ir::generate as scalar;
 use armature::builtins::Native;
@@ -112,6 +113,14 @@ fn packed(Native target, Kernel k, Vec<int> last) -> Option<Vec<byte>> {
                         neon(code, k.shape, op, dst, regs[a], regs[b]);
                     }
                 },
+                Step::Float(op, _, _) => {
+                    let double = k.shape == Shape::F64x2;
+                    if x86 {
+                        sse_float(code, double, op, dst, regs[a], regs[b]);
+                    } else {
+                        neon_float(code, double, op, dst, regs[a], regs[b]);
+                    }
+                },
                 Step::Permute(_, order) => {
                     if x86 {
                         if order.len() > 4 {
@@ -143,7 +152,9 @@ fn packed(Native target, Kernel k, Vec<int> last) -> Option<Vec<byte>> {
 
 // The pointer arguments never use SP/BP, so no SIB or displacement.
 fn prefix(Code code, int mandatory, int reg, int rm) {
-    code.emit(mandatory);
+    if mandatory != 0 {
+        code.emit(mandatory);
+    }
     if reg >= 8 || rm >= 8 {
         code.emit(0x40 | ((reg >> 3) << 2) | (rm >> 3));
     }
@@ -172,6 +183,8 @@ fn size(Shape shape) -> int {
         Shape::I16x8 => 1,
         Shape::I32x4 => 2,
         Shape::I64x2 => 3,
+        Shape::F32x4 => 2,
+        Shape::F64x2 => 3,
     };
 }
 
@@ -255,4 +268,36 @@ fn permute(Code code, Shape shape, int dst, int src, Vec<int> order) {
         }
         i = i + 1;
     }
+}
+
+fn sse_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
+    if dst != a {
+        rr(code, 0x6f, dst, a);
+    }
+    let opcode = match op {
+        FloatOp::Add => 0x58,
+        FloatOp::Sub => 0x5c,
+        FloatOp::Mul => 0x59,
+        FloatOp::Div => 0x5e,
+    };
+    prefix(code, if double {
+        0x66
+    } else {
+        0
+    }, dst, b);
+    code.emit(opcode);
+    code.emit(0xc0 | ((dst & 7) << 3) | (b & 7));
+}
+
+fn neon_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
+    let opcode = match op {
+        FloatOp::Add => 0x4e20d400,
+        FloatOp::Sub => 0x4ea0d400,
+        FloatOp::Mul => 0x6e20dc00,
+        FloatOp::Div => 0x6e20fc00,
+    };
+    if double {
+        opcode = opcode | (1 << 22);
+    }
+    code.word(opcode | (b << 16) | (a << 5) | dst);
 }

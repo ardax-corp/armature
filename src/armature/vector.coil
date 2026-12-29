@@ -1,6 +1,7 @@
 // Fixed-width, homogeneous vector expressions. Inputs are snapshots and
 // the only effect is a single result written after all input reads.
 use armature::ir::Binary;
+use armature::ir::FloatOp;
 use armature::ir::Error;
 use armature::ir::Extension;
 use armature::ir::Function;
@@ -15,6 +16,8 @@ enum Shape {
     I16x8,
     I32x4,
     I64x2,
+    F32x4,
+    F64x2,
 }
 
 fn lanes(Shape shape) -> int {
@@ -23,11 +26,14 @@ fn lanes(Shape shape) -> int {
         Shape::I16x8 => 8,
         Shape::I32x4 => 4,
         Shape::I64x2 => 2,
+        Shape::F32x4 => 4,
+        Shape::F64x2 => 2,
     };
 }
 
 enum Step {
     Apply(Binary, int, int),
+    Float(FloatOp, int, int),
     Permute(int, Vec<int>),
 }
 
@@ -62,6 +68,7 @@ impl Kernel {
 fn operands(Step step) -> (int, int) {
     return match step {
         Step::Apply(_, a, b) => (a, b),
+        Step::Float(_, a, b) => (a, b),
         Step::Permute(a, _) => (a, -1),
     };
 }
@@ -72,6 +79,7 @@ fn verify(Kernel k) -> Result<Vec<int>, Error> {
     if k.inputs < 1 || k.inputs >= MAX_ARGUMENTS {
         raise Error::TooManyParameters(k.inputs);
     }
+    let floating = k.shape == Shape::F32x4 || k.shape == Shape::F64x2;
     let count = k.inputs + k.steps.len();
     if k.output < 0 || k.output >= count {
         raise Error::InvalidOutput(k.output);
@@ -88,7 +96,18 @@ fn verify(Kernel k) -> Result<Vec<int>, Error> {
             raise Error::InvalidOperand(id, a);
         }
         match step {
+            Step::Float(_, _, _) => {
+                if !floating {
+                    raise Error::MixedWidths(id);
+                }
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+            },
             Step::Apply(op, _, _) => {
+                if floating {
+                    raise Error::MixedWidths(id);
+                }
                 if b < 0 || b >= id {
                     raise Error::InvalidOperand(id, b);
                 }
@@ -143,7 +162,11 @@ fn expand(Kernel k, Vec<int> last) -> Function {
     let f = Function::new(k.signature(), Width::I64);
     let n = lanes(k.shape);
     let stride = 16 / n;
-    let w = if stride == 8 {
+    let w = if k.shape == Shape::F32x4 {
+        Width::F32
+    } else if k.shape == Shape::F64x2 {
+        Width::F64
+    } else if stride == 8 {
         Width::I64
     } else {
         Width::I32
@@ -171,6 +194,9 @@ fn expand(Kernel k, Vec<int> last) -> Function {
                     v = match k.steps[id - k.inputs] {
                         Step::Apply(op, a, b) => f.push(
                             Node::Apply(op, ids[a * n + i], ids[b * n + i]),
+                        ),
+                        Step::Float(op, a, b) => f.push(
+                            Node::Float(op, ids[a * n + i], ids[b * n + i]),
                         ),
                         Step::Permute(a, order) => ids[a * n + order[i]],
                     };

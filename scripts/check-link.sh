@@ -37,4 +37,4 @@ for arch in x86_64 aarch64 riscv64; do
     fi
 done
 readelf -A target/riscv64-linked
-python3 tests/linked.py target
+python3 -B tests/linked.py target

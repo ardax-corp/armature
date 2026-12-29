@@ -1,4 +1,4 @@
-# Integer vector kernels
+# Vector kernels
 
 Use a `Kernel` to compile a straight-line expression over 16-byte buffers.
 For example, the following kernel adds two groups of four 32-bit integers
@@ -29,12 +29,40 @@ are invalid. A kernel has one shape throughout.
 | `Shape::I16x8` | 8 | `uint16_t` |
 | `Shape::I32x4` | 4 | `uint32_t` |
 | `Shape::I64x2` | 2 | `uint64_t` |
+| `Shape::F32x4` | 4 | `float` |
+| `Shape::F64x2` | 2 | `double` |
 
-`Step::Apply` takes `Binary::Add`, `Sub`, `And`, `Or` or `Xor`. Arithmetic
-wraps independently in each lane. `Step::Permute(source, order)` reads
+For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `And`, `Or` or `Xor`. Arithmetic
+wraps independently in each lane.
+
+For floating-point shapes, use `Step::Float` with `FloatOp::Add`, `Sub`,
+`Mul` or `Div`. Each step rounds at the selected precision using the
+target's [scalar floating-point rules](floating.md#operations). Use
+the default floating-point environment with exceptions masked. NaN payloads
+after arithmetic can differ between targets. The following example computes
+four single-precision ratios, one per lane. It preserves the separate
+rounding of the numerator and denominator.
+
+```coil
+use armature::builtins::Native;
+use armature::ir::FloatOp;
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_native::{Linux, Mode};
+
+fn main() {
+    let k = Kernel::new(Shape::F32x4, 2);
+    let sum = k.push(Step::Float(FloatOp::Add, 0, 1));
+    let difference = k.push(Step::Float(FloatOp::Sub, 0, 1));
+    k.output = k.push(Step::Float(FloatOp::Div, sum, difference));
+    let bytes = generate(new Linux(Native::Aapcs64, Mode::RequireSimd), k)?;
+}
+```
+
+For all shapes, `Step::Permute(source, order)` reads
 one vector. Element `i` of the result is element `order[i]` of the source.
 Supply exactly one index per lane. Repeated indices are allowed and
 indices start at zero. Lane zero occupies the lowest memory address.
+Permutations copy bits, including the sign of zero and NaN payloads.
 
 ## Calling from C
 
@@ -98,5 +126,5 @@ Return relocation-free machine code implementing the pointer signature.
 See [tests/vector.coil](../tests/vector.coil) for a minimal test backend.
 
 This API currently covers standalone kernels. Vector values in general
-function signatures, graph parameters, floating-point lanes, automatic
+function signatures, graph parameters, automatic
 loop vectorization and RISC-V V instructions remain future work.

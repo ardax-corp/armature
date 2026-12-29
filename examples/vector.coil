@@ -3,6 +3,7 @@ use armature::builtins::linux_elf;
 use armature::builtins::Native;
 use armature::elf::Module;
 use armature::ir::Binary;
+use armature::ir::FloatOp;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::vector::Kernel;
@@ -47,6 +48,28 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         let g = Kernel::new(shape, 1);
         g.output = g.push(Step::Permute(0, gather));
         export(m, target, "pick" + suffix, g)?;
+    }
+    for shape in [Shape::F32x4, Shape::F64x2] {
+        let n = lanes(shape);
+        let suffix = (128 / n).show();
+        for op in [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div] {
+            let name = match op {
+                FloatOp::Add => "fadd",
+                FloatOp::Sub => "fsub",
+                FloatOp::Mul => "fmul",
+                FloatOp::Div => "fdiv",
+            };
+            let k = Kernel::new(shape, 2);
+            k.output = k.push(Step::Float(op, 0, 1));
+            export(m, target, name + suffix, k)?;
+        }
+        let reverse: Vec<int> = Vec::new();
+        while reverse.len() < n {
+            reverse.push(n - 1 - reverse.len());
+        }
+        let p = Kernel::new(shape, 1);
+        p.output = p.push(Step::Permute(0, reverse));
+        export(m, target, "freverse" + suffix, p)?;
     }
     // Keep ten pairwise differences live to exercise upper registers.
     let pairs = Kernel::new(Shape::I32x4, 5);

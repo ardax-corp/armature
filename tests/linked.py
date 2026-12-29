@@ -1,5 +1,6 @@
 """Execute a statically linked C caller and Armature exports together."""
 from pathlib import Path
+import math
 import random
 import struct
 import subprocess
@@ -7,6 +8,9 @@ import sys
 
 import unicorn as u
 from unicorn import riscv_const as rv, arm64_const as arm, x86_const as x86
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "testing"))
+import floating_check as fp
 
 TOP = 0x70000000
 STOP = TOP + 4096
@@ -548,6 +552,51 @@ def check_vectors(arch):
             assert cpu.reg_read(result) == addr
             assert cpu.mem_read(addr, 16) == struct.pack("<4I", *expected)
             count += 1
+    # Shared scalar IEEE oracle. Compare permutation bits exactly, including
+    # signaling NaNs. Arithmetic results may choose a different NaN payload.
+    if arch == "riscv64":
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+    for width in (32, 64):
+        n = 128 // width
+        lanes = struct.Struct(f"<{n}" + ("I" if width == 32 else "Q"))
+        cases = list(fp.inputs(width, unary=True))
+        cases.extend(cases[:(-len(cases)) % n])
+        for op, name in enumerate(("fadd", "fsub", "fmul", "fdiv", "freverse")):
+            symbol = name + str(width)
+            if arch != "riscv64" and op < 4:
+                opcode = name if arch == "aarch64" else name[1:] + ("ps" if width == 32 else "pd")
+                body = cpu.mem_read(symbols[symbol], 64)
+                ops = []
+                for ins in decoder.disasm(body, symbols[symbol]):
+                    ops.append(ins.mnemonic)
+                    if ins.mnemonic == "ret":
+                        break
+                assert opcode in ops, (arch, symbol, ops)
+            for i in range(0, len(cases), n):
+                pairs = cases[i:i+n]
+                a, b = zip(*pairs)
+                if op == 4:
+                    expected = list(reversed(a))
+                else:
+                    expected = [fp.bits(fp.OPS[op](fp.number(x, width), fp.number(y, width)), width)
+                                for x, y in pairs]
+                for suffix in ("", "_scalar"):
+                    p = TOP + 128 + width // 8
+                    cpu.mem_write(p, lanes.pack(*a))
+                    cpu.mem_write(p + 32, lanes.pack(*b))
+                    prepare(cpu, arch, sp)
+                    cpu.reg_write(dst, p)
+                    cpu.reg_write(lhs, p)
+                    cpu.reg_write(rhs, p + 32)
+                    cpu.emu_start(symbols[symbol + suffix], STOP, count=256)
+                    assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+                    assert cpu.reg_read(result) == p
+                    for got, want in zip(lanes.unpack(cpu.mem_read(p, 16)), expected):
+                        if op < 4 and math.isnan(fp.number(want, width)):
+                            assert math.isnan(fp.number(got, width)), (arch, symbol, suffix, pairs)
+                        else:
+                            assert got == want, (arch, symbol, suffix, pairs, hex(got), hex(want))
+                    count += 1
     print(arch, count, "vector executions passed")
 
 

@@ -223,5 +223,6 @@ def check(arch):
     print(arch, runs, "floating-point executions passed")
 
 
-for target in ("x86_64", "aarch64", "riscv64"):
-    check(target)
+if __name__ == "__main__":
+    for target in ("x86_64", "aarch64", "riscv64"):
+        check(target)

@@ -100,9 +100,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.
-   [Integer vector kernels](docs/vectors.md) support SSE2, NEON and
+   [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON and
    scalar fallback with cross-target execution tests. Extend this to
-   floating-point lanes, general functions and graphs, RISC-V V and
+   general functions and graphs, RISC-V V and
    explicit feature sets.
 5. **Bootstrap and cutover.** Package Armature with a narrow versioned
    adapter that Coil's Rust driver can load without a circular build.

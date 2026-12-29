@@ -1,5 +1,6 @@
 use tests::{assert, matches};
 use armature::ir::Binary;
+use armature::ir::FloatOp;
 use armature::ir::Error;
 use armature::ir::verify as verify_function;
 use armature::builtins::Native;
@@ -99,5 +100,24 @@ test("vector pressure falls back without emitting a partial kernel") {
         let auto = generate(new Linux(target, Mode::Auto), k)?;
         let scalar = generate(new Linux(target, Mode::Scalar), k)?;
         assert!(auto == scalar);
+    }
+}
+
+test("integer and floating-point steps require the corresponding lane type") {
+    let bad = Kernel::new(Shape::I32x4, 2);
+    bad.output = bad.push(Step::Float(FloatOp::Add, 0, 1));
+    assert!(matches!(Err(Error::MixedWidths(2)), verify(bad)));
+    for shape in [Shape::F32x4, Shape::F64x2] {
+        let k = Kernel::new(shape, 2);
+        let a = k.push(Step::Float(FloatOp::Add, 0, 1));
+        let b = k.push(Step::Float(FloatOp::Sub, 0, 1));
+        k.output = k.push(Step::Float(FloatOp::Div, a, b));
+        let f = scalarize(k)?;
+        let _ = verify_function(f)?;
+        for target in [Native::SystemV64, Native::Aapcs64] {
+            assert!(generate(new Linux(target, Mode::RequireSimd), k).is_ok());
+        }
+        let _ = k.push(Step::Apply(Binary::Add, 0, 1));
+        assert!(matches!(Err(Error::MixedWidths(5)), verify(k)));
     }
 }
