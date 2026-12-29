@@ -1,3 +1,5 @@
+use collections::set::HashSet;
+
 // Only integer arithmetic needs guards. Track every operand across splits,
 // including floating expressions and mixed numeric conversions.
 use armature::ir::operands;
@@ -190,27 +192,45 @@ fn combine(int prior, int reason) -> int {
     return 0;
 }
 
-fn block_reason(Block b) -> int {
+// CNMIR numeric host operations can wrap even alongside checked
+// arithmetic. Site IDs stay stable through phi localization and splits.
+fn site_reason(Block b, Binary op, int rhs, int site, HashSet<int> wrapping) -> int {
+    let kind = reason_for(op, literal(b, rhs));
+    if kind >= 0 && wrapping.contains(site) {
+        return -1;
+    }
+    return kind;
+}
+
+fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping) -> int {
+    let i = 0;
     let prior = -1;
     for node in b.nodes {
         if let Node::Apply(op, _, rhs) = node {
-            prior = combine(prior, reason_for(op, literal(b, rhs)));
+            prior = combine(prior, site_reason(b, op, rhs, sites[i], wrapping));
             if prior == 0 {
                 break;
             }
         }
+        i = i + 1;
     }
     return prior;
 }
 
 // Keep original block indices stable for loops and phi arguments. Only
 // values read after a guard become parameters of its continuation.
-fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler) -> Graph {
+fn checked(
+    Graph g,
+    Vec<Vec<Width>> widths,
+    Vec<Vec<int>> sites,
+    string handler,
+    HashSet<int> wrapping,
+) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
     let common = -1;
     for block in g.blocks {
-        let reason = block_reason(block);
+        let reason = block_reason(block, sites[out.len()], wrapping);
         reasons.push(reason);
         common = combine(common, reason);
         out.push(block);
@@ -242,7 +262,8 @@ fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler)
                 active.push(at);
             }
             if let Node::Apply(op, a, c) = node {
-                let kind = reason_for(op, literal(src, c));
+                let location = sites[index][at - src.params.len()];
+                let kind = site_reason(src, op, c, location, wrapping);
                 if kind < 0 {
                     continue;
                 }
@@ -259,7 +280,7 @@ fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler)
                 } else if common == 0 {
                     metadata.push(b.push(Node::Const(Width::I64, kind)));
                 }
-                let site = b.push(Node::Const(Width::I64, sites[index][at - src.params.len()]));
+                let site = b.push(Node::Const(Width::I64, location));
                 metadata.push(site);
                 let params: Vec<Width> = Vec::new();
                 let args: Vec<int> = Vec::new();

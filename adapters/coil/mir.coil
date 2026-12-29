@@ -1,3 +1,4 @@
+use collections::set::HashSet;
 use coil::power::Powers;
 use coil::guards::checked;
 use armature::ssa::Procedure;
@@ -458,6 +459,7 @@ fn lower(
     HashMap<int, bool> flags,
     string handler,
     bool recursive,
+    HashSet<int> wrapping,
 ) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
@@ -641,7 +643,7 @@ fn lower(
     for positions in powers.sites {
         sites.push(positions);
     }
-    let result = checked(g, widths, sites, handler);
+    let result = checked(g, widths, sites, handler, wrapping);
     if verify_graph(result).is_err() {
         raise "invalid checked MIR graph";
     }
@@ -768,5 +770,5 @@ fn parse_body(string dump, string name, string handler, int self_label) -> Resul
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, result_type, flags, handler, self_label >= 0);
+    return lower(blocks, labels, result_type, flags, handler, self_label >= 0, HashSet::new());
 }

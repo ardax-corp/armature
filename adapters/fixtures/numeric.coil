@@ -1,0 +1,31 @@
+use prelude::num::{wrapping_add, wrapping_sub, wrapping_mul, wrapping_neg, mul_fits, sqrt};
+use io::sync::println;
+
+#[inline(never)]
+fn wrap_mix(int a, int b) -> int {
+    let plus = wrapping_add(a, b);
+    let scaled = wrapping_mul(plus, a);
+    return wrapping_sub(wrapping_neg(scaled), b);
+}
+
+#[inline(never)]
+fn fits_product(int a, int b) -> bool {
+    return mul_fits(a, b);
+}
+
+#[inline(never)]
+fn guarded_wrap(int a, int b) -> int {
+    return wrapping_add(a, b) + b;
+}
+
+#[inline(never)]
+fn square_root(float x) -> float {
+    return sqrt(x);
+}
+
+fn main() {
+    println(wrap_mix(3, 5).show())?;
+    println(fits_product(2, 4).show())?;
+    println(guarded_wrap(1, 2).show())?;
+    println(square_root(9.0).show())?;
+}

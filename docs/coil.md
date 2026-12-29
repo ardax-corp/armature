@@ -250,6 +250,21 @@ described above. Indirect calls, heap operations, cleanup pads and
 multiword results are unsupported.
 Source locations are skipped. Trap sites still use MIR value IDs.
 
+The binary reader also recognizes six scalar `prelude::num` operations.
+All lower to ordinary Armature IR without linking a runtime helper.
+
+| Coil operation | Result |
+| --- | --- |
+| `sqrt(x)` | F64 square root, preserving negative zero |
+| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)`, `wrapping_neg(a)` | I64 arithmetic modulo 2⁶⁴ |
+| `mul_fits(a, b)` | Boolean indicating whether the signed product fits I64 |
+
+For example, in `wrapping_add(a, b) + b`, only the final addition can
+raise an overflow trap. An overflowing product passed to `mul_fits`
+returns false. See the [numeric fixture](../adapters/fixtures/numeric.coil)
+for the imports. The reader rejects unknown host IDs, non-scalar layouts
+and mismatched operand or result types.
+
 To try the file-based driver on an actual compiler fixture, run from
 the repository root with the usual toolkit and standard library installed.
 

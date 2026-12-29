@@ -103,6 +103,29 @@ def group():
     print("Forward and backward MIR calls resolve with checked scalar signatures")
 
 
+def numeric():
+    header, bodies = fixture_bodies("numeric")
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    path = Path("target/numeric.cnmir")
+    path.write_bytes(data)
+    names = ",".join(bodies)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-numeric.o")
+        obj.write_bytes(subprocess.check_output(
+            ["target/test-section", arch, names, path, "numeric_trap"]))
+        relocations = subprocess.check_output(["readelf", "-rW", obj], text=True)
+        assert relocations.count("numeric_trap") == 1, relocations
+    # tag, destination, no high result, native ID, plain layout, arity, argument
+    sqrt = struct.pack("<BIBIBII", 28, 1, 0, 261, 0, 1, 0)
+    assert data.count(sqrt) == 1
+    for host, arity, diagnostic in [(65535, 1, "unsupported MIR host"),
+                                    (261, 2, "invalid numeric MIR signature"),
+                                    (265, 1, "invalid numeric MIR signature")]:
+        bad = struct.pack("<BIBIBII", 28, 1, 0, host, 0, arity, 0)
+        reject(data.replace(sqrt, bad), diagnostic, names)
+    print("Numeric host signatures and checked arithmetic relocations passed")
+
+
 def check():
     count = 0
     for fixture in ("integer", "floating", "boolean", "select"):
@@ -121,6 +144,7 @@ if __name__ == "__main__":
     negative_cases()
     recursion()
     group()
+    numeric()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])
     assert handled == Path("target/divide-handler.o").read_bytes()

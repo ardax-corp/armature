@@ -1,3 +1,5 @@
+use collections::set::HashSet;
+
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
 // verified bodies with a shared section header. No dependence on host archive layout.
 use armature::graph::Graph;
@@ -95,7 +97,79 @@ impl Reader {
         return Ok(id);
     }
 
-    fn instruction(Source block, HashMap<int, bool> flags, string handler) {
+    // Frozen numeric HostInvoke IDs from Coil common/src/host.rs.
+    // These have scalar words, no high result and no runtime side effects.
+    fn numeric(Source block, HashMap<int, bool> flags, HashSet<int> wrapping) {
+        let dst = self.word()?;
+        self.expect(0)?;
+        let host = self.word()?;
+        self.expect(0)?;
+        let count = self.word()?;
+        let w = self.width(dst)?;
+        if host < 261 || host > 266 {
+            raise "unsupported MIR host " + host.show();
+        }
+        let arity = if host == 261 || host == 265 {
+            1
+        } else {
+            2
+        };
+        let expected = if host == 261 {
+            Width::F64
+        } else if host == 266 {
+            Width::Bool
+        } else {
+            Width::I64
+        };
+        if count != arity || w != expected {
+            raise "invalid numeric MIR signature";
+        }
+        if host == 261 {
+            block.nodes.push(Node::Unary(Unary::Sqrt, self.value(w)?));
+            block.outputs.push(dst);
+            return;
+        }
+        let x = self.value(Width::I64)?;
+        if host == 265 {
+            if position(block.outputs, -1) < 0 {
+                block.nodes.push(Node::Const(Width::I64, 0));
+                block.outputs.push(-1);
+            }
+            block.nodes.push(Node::Apply(Binary::Sub, -1, x));
+        } else {
+            let y = self.value(Width::I64)?;
+            if host == 266 {
+                // IDs above the type table are private to the expansion.
+                // Compare the signed high half against the low half's sign.
+                let lo = self.count + 4 * dst;
+                let _ = wrapping.insert(lo);
+                block.nodes.push(Node::Apply(Binary::Mul, x, y));
+                block.outputs.push(lo);
+                block.nodes.push(Node::Apply(Binary::MulHighS, x, y));
+                block.outputs.push(lo + 1);
+                block.nodes.push(Node::Const(Width::I64, 63));
+                block.outputs.push(lo + 2);
+                block.nodes.push(Node::Apply(Binary::ShrS, lo, lo + 2));
+                block.outputs.push(lo + 3);
+                block.nodes.push(Node::Apply(Binary::Eq, lo + 1, lo + 3));
+                block.outputs.push(dst);
+                let _ = flags.insert(dst, false);
+                return;
+            }
+            let op = if host == 262 {
+                Binary::Add
+            } else if host == 263 {
+                Binary::Sub
+            } else {
+                Binary::Mul
+            };
+            block.nodes.push(Node::Apply(op, x, y));
+        }
+        block.outputs.push(dst);
+        let _ = wrapping.insert(dst);
+    }
+
+    fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
         let tag = self.octet()?;
         if tag <= 2 {
             let w = scalar(tag)?;
@@ -273,6 +347,8 @@ impl Reader {
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
             block.outputs.push(dst);
+        } else if tag == 28 {
+            self.numeric(block, flags, wrapping)?;
         } else if tag == 70 {
             let w = scalar(self.octet()?)?;
             let dst = self.value(w)?;
@@ -379,6 +455,7 @@ impl Reader {
         let blocks: Vec<Source> = Vec::new();
         let seen: HashMap<int, bool> = HashMap::new();
         let flags: HashMap<int, bool> = HashMap::new();
+        let wrapping: HashSet<int> = HashSet::new();
         for index in 0..n {
             let label = self.word()?;
             if !seen.insert(label, true) || (index == 0 && label != 0) {
@@ -392,7 +469,7 @@ impl Reader {
             labels.push(label);
             let count = self.word()?;
             for i in 0..count {
-                self.instruction(block, flags, handler)?;
+                self.instruction(block, flags, handler, wrapping)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -422,7 +499,7 @@ impl Reader {
             blocks.push(block);
         }
         self.metadata()?;
-        return lower(blocks, labels, result, flags, handler, false);
+        return lower(blocks, labels, result, flags, handler, false, wrapping);
     }
 }
 
