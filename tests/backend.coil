@@ -34,3 +34,50 @@ test("ELF symbol names and error propagation") {
     assert!(matches!(Err(CompileError::Underflow(0)), emit_object(t, "f", [Op::Sub])));
     assert!(emit_object(t, "f", [Op::Imm(0)]).is_ok());
 }
+
+test("control frames require matching delimiters and consistent join depths") {
+    for t in [Target::SystemV64, Target::Aapcs64] {
+        assert!(matches!(Err(CompileError::BadControl(0)), compile(t, [Op::Else])));
+        assert!(matches!(Err(CompileError::BadControl(0)), compile(t, [Op::RepeatIf])));
+        assert!(matches!(Err(CompileError::BadControl(1)), compile(t, [Op::Loop, Op::End])));
+        assert!(matches!(Err(CompileError::BadControl(2)), compile(t, [Op::Imm(0), Op::If])));
+        assert!(
+            matches!(
+                Err(CompileError::DepthMismatch(4)),
+                compile(t, [Op::Arg(0), Op::If, Op::Imm(1), Op::Else, Op::End]),
+            ),
+        );
+        assert!(
+            matches!(
+                Err(CompileError::DepthMismatch(3)),
+                compile(t, [Op::Loop, Op::Imm(1), Op::Imm(0), Op::RepeatIf]),
+            ),
+        );
+        assert!(matches!(Err(CompileError::Underflow(0)), compile(t, [Op::Dup])));
+        assert!(matches!(Err(CompileError::Underflow(0)), compile(t, [Op::If])));
+        assert!(matches!(Err(CompileError::Underflow(1)), compile(t, [Op::Arg(0), Op::LtU])));
+        assert!(matches!(Err(CompileError::Underflow(1)), compile(t, [Op::Loop, Op::RepeatIf])));
+    }
+}
+
+test("both arms may transform the same incoming value") {
+    for t in [Target::SystemV64, Target::Aapcs64] {
+        assert!(
+            compile(
+                t,
+                [
+                    Op::Arg(0),
+                    Op::Arg(1),
+                    Op::If,
+                    Op::Dup,
+                    Op::Add,
+                    Op::Else,
+                    Op::Imm(2),
+                    Op::Sub,
+                    Op::End,
+                ],
+            )
+                .is_ok(),
+        );
+    }
+}

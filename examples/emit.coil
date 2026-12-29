@@ -7,8 +7,8 @@ use io::sync::write_all;
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 2 {
-        raise "expected x86_64 or aarch64";
+    if argv.len() != 2 && argv.len() != 3 {
+        raise "expected x86_64 or aarch64 and optional flow";
     }
     let target = Target::SystemV64;
     if argv[1] == "aarch64" {
@@ -36,7 +36,45 @@ fn main() {
         Op::Arg(1),
         Op::Xor,
     ];
-    match emit_object(target, "example", ops) {
+    let name = "example";
+    if argv.len() == 3 {
+        if argv[2] != "flow" {
+            raise "unknown example";
+        }
+        name = "flow";
+        // Choose a seed using nested branches, then double until divisible by 16.
+        ops = [
+            Op::Arg(0),
+            Op::Arg(1),
+            Op::Eq,
+            Op::If,
+            Op::Imm(7),
+            Op::Else,
+            Op::Arg(0),
+            Op::Arg(1),
+            Op::LtS,
+            Op::If,
+            Op::Arg(0),
+            Op::Arg(1),
+            Op::LtU,
+            Op::Imm(3),
+            Op::Add,
+            Op::Else,
+            Op::Arg(0),
+            Op::Arg(1),
+            Op::Sub,
+            Op::End,
+            Op::End,
+            Op::Loop,
+            Op::Dup,
+            Op::Add,
+            Op::Dup,
+            Op::Imm(15),
+            Op::And,
+            Op::RepeatIf,
+        ];
+    }
+    match emit_object(target, name, ops) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";

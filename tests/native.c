@@ -3,6 +3,17 @@
 
 extern uint64_t example(uint64_t a, uint64_t b);
 
+extern uint64_t flow(uint64_t a, uint64_t b);
+
+static uint64_t reference(uint64_t a, uint64_t b) {
+    uint64_t x;
+    if (a == b) x = 7;
+    else if ((int64_t)a < (int64_t)b) x = 3 + (a < b);
+    else x = a - b;
+    do { x *= 2; } while (x & 15);
+    return x;
+}
+
 int main(void) {
     const uint64_t inputs[] = {0, 1, 2, UINT32_MAX, UINT64_MAX, 1ULL << 63, 0xabcdef0123456789ULL};
     for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
@@ -10,7 +21,7 @@ int main(void) {
             uint64_t a = inputs[i], b = inputs[j];
             uint64_t mask = a | ((uint64_t)-17 & (UINT32_MAX ^ b));
             uint64_t expected = ((a + b * (0x123456789abcdef0ULL - mask)) * a) ^ b;
-            if (example(a, b) != expected) {
+            if (example(a, b) != expected || flow(a, b) != reference(a, b)) {
                 fprintf(stderr, "mismatch at inputs %u, %u\n", i, j);
                 return 1;
             }

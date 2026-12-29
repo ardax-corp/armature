@@ -14,10 +14,22 @@ enum Op {
     And,
     Or,
     Xor,
+    Dup,
+    Eq,
+    LtS,
+    LtU,
+    If,
+    Else,
+    End,
+    Loop,
+    RepeatIf,
 }
 
 enum CompileError {
     BadSymbol,
+    BadControl(int),
+    DepthMismatch(int),
+    BranchRange(int),
     BadArgument(int),
     Underflow(int),
     RegisterLimit(int),
@@ -30,6 +42,13 @@ fn xreg(int slot) -> int {
         return slot;
     }
     return slot + 5;
+}
+
+// Each open construct stores one code offset and one stack depth.
+enum Frame {
+    Then(int, int),
+    Other(int, int),
+    Head(int, int),
 }
 
 class Code {
@@ -101,11 +120,88 @@ impl Code {
         }
     }
 
+    fn compare(Target target, int slot, int cc, int inverse) {
+        match target {
+            Target::SystemV64 => {
+                let r = xreg(slot);
+                self.rr(0x3b, r, xreg(slot + 1)); // cmp lhs, rhs
+                self.rr(0x0f90 | cc, 0, r); // setcc low byte
+                self.rr(0x0fb6, r, r); // movzx
+            },
+            Target::Aapcs64 => {
+                let r = slot + 2;
+                self.word(0xeb00001f | (r << 5) | ((r + 1) << 16));
+                // CSET is CSINC with both sources XZR and inverted condition.
+                self.word(0x9a9f07e0 | (inverse << 12) | r);
+            },
+        }
+    }
+
+    // Reserve a rel32 field or a B instruction. Conditional ARM branches
+    // skip over B on the opposite condition to retain the full B range.
+    fn jump(Target target, int slot, bool nonzero) -> int {
+        match target {
+            Target::SystemV64 => {
+                if slot < 0 {
+                    self.emit(0xe9);
+                } else {
+                    self.rr(0x85, xreg(slot), xreg(slot));
+                    self.emit(0x0f);
+                    if nonzero {
+                        self.emit(0x85);
+                    } else {
+                        self.emit(0x84);
+                    }
+                }
+            },
+            Target::Aapcs64 => {
+                if slot >= 0 {
+                    let skip = 0xb5000040;
+                    if nonzero {
+                        skip = 0xb4000040;
+                    }
+                    self.word(skip | (slot + 2));
+                }
+            },
+        }
+        let site = self.bytes.len();
+        self.word(0);
+        return site;
+    }
+
+    fn patch(Target target, int site, int dest, int index) -> Result<int, CompileError> {
+        let delta = dest - site;
+        let bits = delta - 4;
+        match target {
+            Target::SystemV64 => {
+                if bits < -2147483648 || bits > 2147483647 {
+                    raise CompileError::BranchRange(index);
+                }
+            },
+            Target::Aapcs64 => {
+                if delta < -134217728 || delta >= 134217728 {
+                    raise CompileError::BranchRange(index);
+                }
+                bits = 0x14000000 | ((delta >> 2) & 0x03ffffff);
+            },
+        }
+        let j = 0;
+        while j < 4 {
+            self.bytes[site + j] = ((bits >> (j * 8)) & 255) as byte;
+            j = j + 1;
+        }
+        return Ok(0);
+    }
+
     pub static fn build(Target target, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
         let code = new Code(Vec::with_capacity(ops.len() * 4 + 8));
         let depth = 0;
-        let i = 0;
-        while i < ops.len() {
+        let frames: Vec<Frame> = Vec::new();
+        let cursor = 0;
+        while cursor < ops.len() {
+            let i = cursor;
+            cursor = cursor + 1;
+            let comparison = false;
             let op = ops[i];
             let encoding = (0, 0);
             match op {
@@ -121,7 +217,6 @@ impl Code {
                         Target::Aapcs64 => code.word(0xaa0003e0 | (n << 16) | (depth + 2)),
                     }
                     depth = depth + 1;
-                    i = i + 1;
                     continue;
                 },
                 Op::Imm(value) => {
@@ -130,8 +225,92 @@ impl Code {
                     }
                     code.literal(target, depth, value);
                     depth = depth + 1;
-                    i = i + 1;
                     continue;
+                },
+                Op::Dup => {
+                    if depth == 0 {
+                        raise CompileError::Underflow(i);
+                    }
+                    if depth == 7 {
+                        raise CompileError::RegisterLimit(i);
+                    }
+                    match target {
+                        Target::SystemV64 => code.rr(0x8b, xreg(depth), xreg(depth - 1)),
+                        Target::Aapcs64 => code.word(0xaa0003e0 | ((depth + 1) << 16) | (depth + 2)),
+                    }
+                    depth = depth + 1;
+                    continue;
+                },
+                Op::If => {
+                    if depth == 0 {
+                        raise CompileError::Underflow(i);
+                    }
+                    depth = depth - 1;
+                    frames.push(Frame::Then(code.jump(target, depth, false), depth));
+                    continue;
+                },
+                Op::Else => {
+                    match frames.pop() {
+                        Some(Frame::Then(site, entry)) => {
+                            let exit = code.jump(target, -1, false);
+                            let _ = code.patch(target, site, code.bytes.len(), i)?;
+                            frames.push(Frame::Other(exit, depth));
+                            depth = entry;
+                        },
+                        default => {
+                            raise CompileError::BadControl(i);
+                        },
+                    }
+                    continue;
+                },
+                Op::End => {
+                    match frames.pop() {
+                        Some(Frame::Other(site, expected)) => {
+                            if depth != expected {
+                                raise CompileError::DepthMismatch(i);
+                            }
+                            let _ = code.patch(target, site, code.bytes.len(), i)?;
+                        },
+                        default => {
+                            raise CompileError::BadControl(i);
+                        },
+                    }
+                    continue;
+                },
+                Op::Loop => {
+                    frames.push(Frame::Head(code.bytes.len(), depth));
+                    continue;
+                },
+                Op::RepeatIf => {
+                    match frames.pop() {
+                        Some(Frame::Head(head, expected)) => {
+                            if depth == 0 {
+                                raise CompileError::Underflow(i);
+                            }
+                            depth = depth - 1;
+                            if depth != expected {
+                                raise CompileError::DepthMismatch(i);
+                            }
+                            let site = code.jump(target, depth, true);
+                            let _ = code.patch(target, site, head, i)?;
+                        },
+                        default => {
+                            raise CompileError::BadControl(i);
+                        },
+                    }
+                    continue;
+                },
+                Op::Eq => {
+                    comparison = true;
+                    encoding = (4, 1);
+                },
+                Op::LtS => {
+                    comparison = true;
+                    encoding = (12, 10);
+                },
+                Op::LtU => {
+                    comparison = true;
+                    encoding = (2, 2);
                 },
                 // x86 uses ModRM.reg as destination. ARM uses Rd = Rn.
                 Op::Add => {
@@ -158,8 +337,14 @@ impl Code {
             }
             depth = depth - 1;
             let (x86, arm) = encoding;
-            code.binary(target, depth - 1, x86, arm);
-            i = i + 1;
+            if comparison {
+                code.compare(target, depth - 1, x86, arm);
+            } else {
+                code.binary(target, depth - 1, x86, arm);
+            }
+        }
+        if frames.len() != 0 {
+            raise CompileError::BadControl(ops.len());
         }
         if depth != 1 {
             raise CompileError::ResultCount(depth);

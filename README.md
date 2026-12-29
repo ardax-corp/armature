@@ -1,7 +1,7 @@
 # Armature
 
 Armature is a native compiler backend written in Coil. Its first working subset
-compiles integer expressions to raw machine code or a linkable ELF64 object
+compiles integer functions with structured control flow to raw machine code or a linkable ELF64 object
 with a named C function. A Linux x86-64 host can produce both targets without
 a cross-assembler, target SDK or linker.
 
@@ -40,6 +40,28 @@ Generated functions use no frame, heap, runtime calls or relocations.
 The caller owns the returned buffer. Raw bytes require a host code loader
 before execution. Objects need a linker for the selected target.
 
+## Comparisons and control flow
+
+The stack is a way to describe data dependencies. Values live in registers
+at run time. A branch joins by leaving each result in the same register on
+both paths. Nested constructs need one pair of integers per open construct
+during compilation.
+
+| Operation | Semantics |
+| --- | --- |
+| `Dup` | Push a copy of the top value. |
+| `Eq`, `LtS`, `LtU` | Pop right and left, push 0 or 1 for equality, signed less-than or unsigned less-than. |
+| `If … Else … End` | Pop a condition. Execute the first arm for nonzero, the second for zero. Both start with the remaining values and must end at equal depth. |
+| `Loop … RepeatIf` | Execute the body once, pop a condition, and repeat for nonzero. After the pop, the depth must match loop entry. Values in those slots carry over. |
+
+For example, `[Op::Arg(0), Op::Loop, Op::Dup, Op::Add, Op::Dup,
+Op::Imm(15), Op::And, Op::RepeatIf]` doubles the input until its low four
+bits are clear. Loops can run indefinitely if their condition stays nonzero.
+
+`BadControl` reports a misplaced delimiter or the input length when a
+construct remains open. `DepthMismatch` identifies a mismatched join.
+`BranchRange` rejects a jump beyond the target encoding's reach.
+
 ## Run locally
 
 Use the [Coil edge toolkit](https://github.com/ardax-corp/coil-lang/releases/tag/edge)
@@ -56,10 +78,10 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates both objects, checks their exported symbols, then
-links and runs the host object against a C reference. The cross check
-executes both instruction streams against a Python reference. Each uses
-one expression covering the full operation set and register depth.
+The script generates arithmetic and control-flow objects for each target,
+then links the host objects into a C test. The cross check executes both
+functions on each emulated CPU against Python references, including signed
+boundaries, nested branches and repeated loop iterations.
 
 To generate an AArch64 object independently, run
 
