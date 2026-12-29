@@ -10,10 +10,10 @@ def readelf(option):
 
 info = readelf("--debug-dump=info")
 relocations = readelf("-rW").split("Relocation section '.rela.debug_info'", 1)[1].split("\n\n", 1)[0]
-for name in ("choose_text", "sign_text"):
-    # Match the implementation, excluding the entry thunk and $own variants.
+for name in ("choose_text", "sign_text", "sign_text$own"):
+    # Match the implementation, excluding the entry thunk.
     offset, = re.findall(
-        rf"DW_AT_name\s+: retained::{name}\n(?:[^\n]*DW_AT_external[^\n]*\n)?"
+        rf"DW_AT_name\s+: retained::{re.escape(name)}\n(?:[^\n]*DW_AT_external[^\n]*\n)?"
         r"\s*<([0-9a-f]+)>\s+DW_AT_low_pc", info)
     symbol, = re.findall(
         rf"^0*{offset}\s+\w+\s+R_X86_64_64\s+0+\s+(coil_impl_[0-9]+) \+ 0$",

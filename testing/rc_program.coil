@@ -15,6 +15,8 @@ fn main() {
         println(a)?;
         println(b)?;
         println(c)?;
+        // This last call can transfer all three owners to the callee.
+        println(sign_text(n, a, b, c))?;
         n += 1;
     }
 }

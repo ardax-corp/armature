@@ -1,3 +1,4 @@
+use coil::ownership::verify_owned;
 use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
@@ -1115,6 +1116,18 @@ impl Reader {
         return phi;
     }
 
+    // coil_native_rc returns unit. The result of a selector is always
+    // the original argument, independently of the runtime call's result.
+    fn runtime_count(Source block, string handler, int context, int source, int how) {
+        block.nodes.push(Node::Const(Width::I64, how));
+        block.outputs.push(self.next);
+        block
+            .nodes
+            .push(Node::Direct(handler + "!count", [context, source, self.next], Width::I64));
+        block.outputs.push(self.next + 1);
+        self.next = self.next + 2;
+    }
+
     pub fn body(
         string name,
         string handler,
@@ -1134,6 +1147,14 @@ impl Reader {
         let label_id = self.word()?;
         if label_id != 0xffffffff && !symbols.insert(handler + "#" + label_id.show(), name) {
             raise "duplicate MIR entry label";
+        }
+        // An owning twin has a distinct public name and the original
+        // function's inner MIR name. Require both parts of that contract.
+        let owned = retention == Retention::CoilRc && name.ends_with("$own");
+        if owned {
+            for i in 0..4 {
+                let _ = bytes.pop();
+            }
         }
         self.name(bytes)?;
         if self.word()? != 0 {
@@ -1155,6 +1176,7 @@ impl Reader {
         }
         let entry = Source::new(0);
         let managed = retention != Retention::Disabled;
+        let owners: Vec<int> = Vec::new();
         let context = self.next;
         if retention == Retention::CoilRc {
             // Keep register conventions out of the adapter. The driver
@@ -1173,7 +1195,9 @@ impl Reader {
         for i in 0..arity {
             let id = self.word()?;
             if id < self.count && self.data[self.types + id] as int == 3 {
-                if !managed {
+                if owned {
+                    owners.push(id);
+                } else if !managed {
                     let index = self.positions.get_or(name + "#" + i.show(), -1);
                     let slot = self.forwarding.parameter(label_id, i, index);
                     let _ = self.active.insert(id, slot);
@@ -1241,6 +1265,17 @@ impl Reader {
             let retained = -1;
             for i in 0..count {
                 let tag = self.octet()?;
+                if owned && tag == 53 {
+                    let _ = self.value(Width::Bool)?;
+                    let source = self.word()?;
+                    self.expect(0)?;
+                    self.runtime_count(block, handler, context, source, 1);
+                    continue;
+                }
+                // No trapping arithmetic until unwind cleanup is modeled.
+                if owned && tag > 2 && tag != 4 {
+                    raise "unsupported owning MIR instruction";
+                }
                 if managed && tag == 52 {
                     // Only a final unconditional rc.inc can transfer one
                     // owned reference. Its unit token has no later use.
@@ -1268,7 +1303,7 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
-            if managed && ((term == 2) != (retained >= 0)) {
+            if managed && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
             if term == 0 {
@@ -1285,29 +1320,18 @@ impl Reader {
                 block.successors.push(self.word()?);
             } else if term == 2 {
                 self.expect(1)?;
-                if managed {
+                if owned {
+                    block.operand = self.word()?;
+                    returned = true;
+                } else if managed {
                     if self.word()? != retained {
                         raise "wrong retained MIR return";
                     }
                     if retention == Retention::CoilRc {
-                        // coil_native_rc(ctx, word, 0) acquires one owner
-                        // and returns unit. Return the original word.
-                        block.nodes.push(Node::Const(Width::I64, 0));
-                        block.outputs.push(self.next);
-                        block
-                            .nodes
-                            .push(
-                                Node::Direct(
-                                    handler + "!retain",
-                                    [context, retained, self.next],
-                                    Width::I64,
-                                ),
-                            );
-                        block.outputs.push(self.next + 1);
-                        self.next = self.next + 2;
+                        self.runtime_count(block, handler, context, retained, 0);
                         block.operand = retained;
                     } else {
-                        block.nodes.push(Node::Direct(handler + "!retain", [retained], Width::I64));
+                        block.nodes.push(Node::Direct(handler + "!count", [retained], Width::I64));
                         block.outputs.push(self.next);
                         block.operand = self.next;
                         self.next = self.next + 1;
@@ -1357,6 +1381,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if owned {
+            verify_owned(blocks, starts, owners)?;
         }
         if managed && !returned {
             raise "missing managed MIR return";
@@ -1685,7 +1712,7 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc {
-        let _ = symbols.insert(handler + "!retain", "coil_native_rc");
+        let _ = symbols.insert(handler + "!count", "coil_native_rc");
         declare_import(
             "coil_native_rc",
             new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
@@ -1693,7 +1720,7 @@ fn decode_group(
             signatures,
         )?;
     } else if let Retention::Hook(retain) = retention {
-        let _ = symbols.insert(handler + "!retain", retain);
+        let _ = symbols.insert(handler + "!count", retain);
         declare_import(retain, new Prototype([Width::I64], Width::I64), handler, signatures)?;
     }
     for item in options.bindings {

@@ -19,10 +19,17 @@ long retain_text(long handle) {
 #ifdef COIL_RC
 extern long choose_text(long ctx, _Bool first, long a, long b);
 extern long sign_text(long ctx, long n, long negative, long zero, long positive);
+extern long choose_owned(long ctx, _Bool first, long a, long b) __asm__("choose_text$own");
 #define CONTEXT (long)&calls,
+static long releases;
 
 long coil_native_rc(long ctx, long word, long how) {
-    if (ctx == (long)&calls && how == 0) retain_text(word);
+    if (ctx != (long)&calls) return 0;
+    if (how == 0) retain_text(word);
+    if (how == 1) {
+        ++releases;
+        --((struct text *)word)->refs;
+    }
     return 0;
 }
 #else
@@ -55,6 +62,21 @@ int check_retained(void) {
     if (choose_text(CONTEXT 0, (long)&a, (long)&a) != (long)&a) return 4;
     if (calls != before + 1 || a.refs != 2) return 5;
     --a.refs;
+#ifdef COIL_RC
+    // Each position supplies a separate reference, even for aliases.
+    before = calls;
+    for (int first = 0; first < 2; ++first) {
+        a.refs = b.refs = 2;
+        long out = choose_owned(CONTEXT first, (long)&a, (long)&b);
+        if (out != (long)(first ? &a : &b)) return 6;
+        if (a.refs != 1 + first || b.refs != 2 - first) return 7;
+        --((struct text *)out)->refs;
+    }
+    a.refs = 3;
+    if (choose_owned(CONTEXT 1, (long)&a, (long)&a) != (long)&a) return 8;
+    if (a.refs != 2 || releases != 3 || calls != before) return 9;
+    --a.refs;
+#endif
     return 0;
 }
 

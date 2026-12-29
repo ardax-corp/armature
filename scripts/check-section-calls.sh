@@ -13,7 +13,7 @@ for arch in aarch64 riscv64; do
             objects=("target/$arch-caller.o" "target/$arch-provider.o"
                      "target/$arch-dispatch-consumer.o" "target/$arch-dispatch-provider.o"
                      "target/$arch-factory-consumer.o" "target/$arch-factory-provider.o"
-                     -DCOIL_RC "target/$arch-runtime.o")
+                     -DCOIL_RC "target/$arch-runtime.o" "target/$arch-owned.o")
         fi
         clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
             -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \

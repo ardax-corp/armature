@@ -434,10 +434,10 @@ scripts/check-runtime.sh
 ```
 
 The [test program](../testing/rc_program.coil) builds strings at runtime,
-passes them to two Armature functions and reads the input strings again
-afterward. The test counts 34 acquisitions by wrapping the external symbol
-at link time and forwarding every call to the real runtime. It compares
-the output with Coil native and Wasm.
+borrows them for two calls and transfers ownership on the last call.
+The test counts 34 retains and 34 releases through a link-time wrapper
+that forwards each call to the real runtime. It compares the output with
+Coil native and Wasm.
 
 For this fixture only, the script resolves private implementation names
 from DWARF in a temporary Coil object. A small [assembly bridge](../tests/runtime_bridge.S)
@@ -445,6 +445,45 @@ passes the toolkit's pinned x86-64 context register as the first argument.
 The bridge depends on the current toolkit's internal calling convention.
 The ordinary section tests also exercise the explicit context ABI with a test runtime
 on x86-64, AArch64 and RISC-V.
+
+### Transfer owned parameters
+
+When a caller finishes using its arguments at a call, Coil may emit a
+second body with the suffix `$own`. Use `--coil-rc` or `import_coil_rc`
+for this body. Check the archive with `--list` first. The compiler decides
+which variants to generate. Quote the name so the shell preserves `$own`.
+
+```bash
+coil compile --root adapters/fixtures --root ../coil-stdlib/src \
+    --fold-calls off --auto-par off testing/rc_program.coil -o target/rc-program.ccoil
+scripts/archive-object.sh target/rc-program.ccoil 'retained::sign_text$own' \
+    x86_64 target/sign-owned.o --coil-rc
+nm target/sign-owned.o
+```
+
+Both variants take the current runtime context first. They differ in
+what the caller gives up.
+
+| Symbol | Input ownership | Result |
+| --- | --- | --- |
+| `retained::sign_text` | Caller lends three handles | Callee retains the selected handle |
+| `retained::sign_text$own` | Caller transfers three owners | Callee releases two and transfers the remaining owner |
+
+The caller must supply one owner **per managed argument position**, even
+if two positions contain the same handle. After calling the owning variant,
+release only the returned owner and any independent references you kept.
+Passing a borrowed handle in an owning position can free a live object.
+
+Armature checks the original function name inside the archive against
+the variant name. It follows the compiler's unconditional `rc.dec`
+operations in order, emitting `coil_native_rc(context, word, 1)` at each
+release. All incoming paths to a block must agree on the owners still
+live. Every return must transfer exactly one remaining argument.
+
+This mode supports selectors using scalar constants, comparisons and
+branches. Calls to other functions, conditional releases, fresh managed
+allocations, trapping arithmetic and unwind cleanup remain unsupported.
+The adapter leaves the choice between the two variants to the driver.
 
 ### Link a second object or C helper
 

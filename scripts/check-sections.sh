@@ -43,7 +43,7 @@ for mode in group split; do
         objects=("target/$host-caller.o" "target/$host-provider.o"
                  "target/$host-dispatch-consumer.o" "target/$host-dispatch-provider.o"
                  "target/$host-factory-consumer.o" "target/$host-factory-provider.o"
-                 -DCOIL_RC "target/$host-runtime.o")
+                 -DCOIL_RC "target/$host-runtime.o" "target/$host-owned.o")
     fi
     cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c \
         tests/factory.c tests/retained.c \

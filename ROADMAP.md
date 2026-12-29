@@ -96,8 +96,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    through typed imports.
    [Retained parameter returns](docs/coil.md#return-a-retained-parameter)
    use a driver hook or [Coil's native runtime](docs/coil.md#retain-through-coils-native-runtime)
-   for ownership transfer. The x86-64 integration test links two Armature
-   functions into a Coil program.
+   for ownership transfer. The x86-64 integration test links both borrowed
+   and [owning variants](docs/coil.md#transfer-owned-parameters) into a Coil program.
    Add managed temporaries, closures that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

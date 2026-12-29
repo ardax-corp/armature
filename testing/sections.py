@@ -561,7 +561,53 @@ def retained():
         replacement = struct.pack("<II", 1, len(instructions)) + b"".join(instructions)
         reject(data.replace(arm, replacement), error, names, *opts)
         reject(data.replace(arm, replacement), error, names, "--coil-rc")
-    print("Retained parameters, ownership transfer and invalid returns checked")
+    # A synthetic $own twin for the same two-way branch. The real
+    # compiler-generated three-way twin runs in check-runtime.sh.
+    name = "choose_text$own"
+    original = bodies["choose_text"]
+    owned = struct.pack("<I", len(name)) + name.encode() + original[4 + len("choose_text"):]
+    dec = struct.pack("<BIIB", 53, 5, 2, 0)
+    other = struct.pack("<BIIB", 53, 6, 1, 0)
+    owned = owned.replace(inc, dec).replace(struct.pack("<BIIB", 52, 6, 2, 0), other)
+    owned = header + struct.pack("<I", 1) + owned
+    section = Path("target/owned.cnmir")
+    section.write_bytes(owned)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-owned.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, name, section, "--coil-rc"]))
+    reject(owned, "wrong MIR function name", name, *opts)
+    prefix = struct.pack("<II", 1, 1) + dec
+    assert owned.count(prefix) == 1
+    for instructions, error in [
+        ([], "unreleased MIR parameter"),
+        ([dec, dec], "MIR parameter already consumed"),
+        ([other], "MIR parameter already consumed"),
+        ([inc], "unsupported owning MIR instruction"),
+        ([struct.pack("<BIIB", 53, 5, 0, 0)], "expected owned MIR parameter"),
+        ([dec[:-1] + struct.pack("<BI", 1, 0)], "unexpected MIR tag"),
+    ]:
+        replacement = struct.pack("<II", 1, len(instructions)) + b"".join(instructions)
+        reject(owned.replace(prefix, replacement), error, name, "--coil-rc")
+    # Jump to the second arm after dropping v2. Its other predecessor
+    # still owns v2, so the two paths disagree at the join.
+    ret = struct.pack("<BBIBI", 2, 1, 1, 0, 0)
+    assert owned.count(prefix + ret) == 1
+    joined = owned.replace(prefix + ret, prefix + struct.pack("<BI", 0, 2))
+    reject(joined, "inconsistent MIR ownership at join", name, "--coil-rc")
+    # Exercise both bit 63 and the first position in the next word.
+    last = struct.pack("<BBIBI", 2, 1, 2, 0, 0)
+    tail = owned[owned.index(other + last) + len(other + last):]
+    end_name = owned.index(b"choose_text", owned.index(name.encode()) + len(name)) + len("choose_text")
+    wide = (owned[:end_name] + struct.pack("<II", 0, 129) + bytes([3]) * 65 + bytes([2]) * 64
+            + struct.pack("<66I", 65, *range(65)) + struct.pack("<BBIBIII", 3, 255, 0, 0, 1, 0, 64))
+    drops = [struct.pack("<BIIB", 53, 65 + i, i, 0) for i in range(64)]
+    wide += b"".join(drops) + struct.pack("<BBIBI", 2, 1, 64, 0, 0) + tail
+    section = Path("target/owned-wide.cnmir")
+    section.write_bytes(wide)
+    assert subprocess.check_output(["target/test-section", "x86_64", name, section, "--coil-rc"])
+    duplicate = wide.replace(drops[-1], struct.pack("<BIIB", 53, 128, 64, 0))
+    reject(duplicate, "MIR parameter already consumed", name, "--coil-rc")
+    print("Borrowed and owned parameter returns and invalid ownership transfers checked")
 
 
 def factories():

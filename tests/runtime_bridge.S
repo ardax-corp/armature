@@ -16,4 +16,12 @@ SIGN:
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp "retained::sign_text"
+.globl OWN
+OWN:
+    mov %rcx, %r8
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "retained::sign_text$own"
 .section .note.GNU-stack,"",@progbits

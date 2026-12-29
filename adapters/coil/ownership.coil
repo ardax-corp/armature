@@ -1,0 +1,79 @@
+// Check owning selectors before SSA localization. Each HeapRef argument
+// transfers a separate owner, even when two arguments hold the same word.
+use armature::ir::Node;
+use coil::mir::{Source, position};
+use collections::map::HashMap;
+
+fn consume(Vec<int> live, Vec<int> params, int value) {
+    let index = position(params, value);
+    if index < 0 {
+        raise "expected owned MIR parameter";
+    }
+    let word = index / 64;
+    let bit = 1 << (index % 64);
+    if live[word] & bit == 0 {
+        raise "MIR parameter already consumed";
+    }
+    live[word] = live[word] ^ bit;
+}
+
+// Every predecessor must supply the same set of owners. A block therefore
+// needs only one visit, including when a back edge reaches it later.
+fn verify_owned(Vec<Source> blocks, HashMap<int, int> starts, Vec<int> params) {
+    if blocks.len() != starts.len() {
+        raise "unsupported split in owned MIR body";
+    }
+    if params.len() == 0 {
+        raise "missing owned MIR parameters";
+    }
+    let initial: Vec<int> = Vec::new();
+    for i in 0..params.len() {
+        if i % 64 == 0 {
+            initial.push(0);
+        }
+        initial[i / 64] = initial[i / 64] | (1 << (i % 64));
+    }
+    let incoming: Vec<Vec<int>> = Vec::with_capacity(blocks.len());
+    for i in 0..blocks.len() {
+        incoming.push(Vec::new());
+    }
+    incoming[0] = initial;
+    let work: Vec<int> = [0];
+    while work.len() > 0 {
+        let index = work.pop() ?? 0;
+        let block = blocks[index];
+        let live: Vec<int> = Vec::with_capacity(initial.len());
+        for word in incoming[index] {
+            live.push(word);
+        }
+        // The only calls allowed here are unconditional runtime releases.
+        for node in block.nodes {
+            if let Node::Direct(_, args, _) = node {
+                if args.len() != 3 {
+                    raise "invalid MIR release call";
+                }
+                consume(live, params, args[1])?;
+            }
+        }
+        if block.successors.len() == 0 {
+            consume(live, params, block.operand)?;
+            for word in live {
+                if word != 0 {
+                    raise "unreleased MIR parameter";
+                }
+            }
+        }
+        for label in block.successors {
+            let next = starts.get_or(label, -1);
+            if next < 0 {
+                raise "unknown owned MIR successor";
+            }
+            if incoming[next].len() == 0 {
+                incoming[next] = live;
+                work.push(next);
+            } else if incoming[next] != live {
+                raise "inconsistent MIR ownership at join";
+            }
+        }
+    }
+}
