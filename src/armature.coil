@@ -1,0 +1,182 @@
+/// Little-endian calling conventions for a two-argument integer leaf.
+enum Target {
+    SystemV64,
+    Aapcs64,
+}
+
+/// Postfix operations on wrapping 64-bit words. Sub pops right, then left.
+enum Op {
+    Arg(int),
+    Imm(int),
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+}
+
+enum CompileError {
+    BadSymbol,
+    BadArgument(int),
+    Underflow(int),
+    RegisterLimit(int),
+    ResultCount(int),
+}
+
+// x86 slots are RAX, RCX, RDX, R8..R11. Keep both inputs live.
+fn xreg(int slot) -> int {
+    if slot < 3 {
+        return slot;
+    }
+    return slot + 5;
+}
+
+class Code {
+    bytes: Vec<byte>,
+}
+
+impl Code {
+    fn emit(int n) {
+        self.bytes.push((n & 255) as byte);
+    }
+
+    fn word(int n) {
+        self.emit(n);
+        self.emit(n >> 8);
+        self.emit(n >> 16);
+        self.emit(n >> 24);
+    }
+
+    // REX.W with extensions for ModRM.reg and ModRM.r/m.
+    fn rr(int opcode, int reg, int rm) {
+        self.emit(0x48 | ((reg >> 3) << 2) | (rm >> 3));
+        if opcode > 255 {
+            self.emit(opcode >> 8);
+        }
+        self.emit(opcode);
+        self.emit(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    fn literal(Target target, int slot, int value) {
+        match target {
+            Target::SystemV64 => {
+                let r = xreg(slot);
+                // Writing a 32-bit register clears its high half.
+                let wide = value < 0 || value > 0xffffffff;
+                if wide {
+                    self.emit(0x48 | (r >> 3));
+                } else if r >= 8 {
+                    self.emit(0x41);
+                }
+                self.emit(0xb8 + (r & 7));
+                self.word(value);
+                if wide {
+                    self.word(value >> 32);
+                }
+            },
+            Target::Aapcs64 => {
+                // MOVZ followed by MOVK only for nonzero high chunks.
+                let rd = slot + 2;
+                self.word(0xd2800000 | ((value & 65535) << 5) | rd);
+                let i = 1;
+                while i < 4 {
+                    let chunk = (value >> (16 * i)) & 65535;
+                    if chunk != 0 {
+                        self.word(0xf2800000 | (i << 21) | (chunk << 5) | rd);
+                    }
+                    i = i + 1;
+                }
+            },
+        }
+    }
+
+    fn binary(Target target, int slot, int x86, int arm) {
+        match target {
+            Target::SystemV64 => self.rr(x86, xreg(slot), xreg(slot + 1)),
+            Target::Aapcs64 => {
+                let dst = slot + 2;
+                self.word(arm | ((dst + 1) << 16) | (dst << 5) | dst);
+            },
+        }
+    }
+
+    pub static fn build(Target target, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
+        let code = new Code(Vec::with_capacity(ops.len() * 4 + 8));
+        let depth = 0;
+        let i = 0;
+        while i < ops.len() {
+            let op = ops[i];
+            let encoding = (0, 0);
+            match op {
+                Op::Arg(n) => {
+                    if n < 0 || n > 1 {
+                        raise CompileError::BadArgument(i);
+                    }
+                    if depth == 7 {
+                        raise CompileError::RegisterLimit(i);
+                    }
+                    match target {
+                        Target::SystemV64 => code.rr(0x8b, xreg(depth), 7 - n),
+                        Target::Aapcs64 => code.word(0xaa0003e0 | (n << 16) | (depth + 2)),
+                    }
+                    depth = depth + 1;
+                    i = i + 1;
+                    continue;
+                },
+                Op::Imm(value) => {
+                    if depth == 7 {
+                        raise CompileError::RegisterLimit(i);
+                    }
+                    code.literal(target, depth, value);
+                    depth = depth + 1;
+                    i = i + 1;
+                    continue;
+                },
+                // x86 uses ModRM.reg as destination. ARM uses Rd = Rn.
+                Op::Add => {
+                    encoding = (0x03, 0x8b000000);
+                },
+                Op::Sub => {
+                    encoding = (0x2b, 0xcb000000);
+                },
+                Op::Mul => {
+                    encoding = (0x0faf, 0x9b007c00);
+                },
+                Op::And => {
+                    encoding = (0x23, 0x8a000000);
+                },
+                Op::Or => {
+                    encoding = (0x0b, 0xaa000000);
+                },
+                Op::Xor => {
+                    encoding = (0x33, 0xca000000);
+                },
+            }
+            if depth < 2 {
+                raise CompileError::Underflow(i);
+            }
+            depth = depth - 1;
+            let (x86, arm) = encoding;
+            code.binary(target, depth - 1, x86, arm);
+            i = i + 1;
+        }
+        if depth != 1 {
+            raise CompileError::ResultCount(depth);
+        }
+        match target {
+            Target::SystemV64 => code.emit(0xc3),
+            Target::Aapcs64 => {
+                code.word(0xaa0203e0); // mov x0, x2
+                code.word(0xd65f03c0); // ret
+            },
+        }
+        return Ok(code.bytes);
+    }
+}
+
+/// Compile one expression to a complete C-callable function body.
+/// Error positions are zero-based operation indices, except ResultCount.
+fn compile(Target target, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
+    return Code::build(target, ops);
+}

@@ -1,0 +1,36 @@
+use tests::{assert, matches};
+use armature::Target;
+use armature::Op;
+use armature::CompileError;
+use armature::compile;
+use armature::elf::emit_object;
+
+test("reject malformed inputs with location or final depth") {
+    for t in [Target::SystemV64, Target::Aapcs64] {
+        assert!(matches!(Err(CompileError::ResultCount(0)), compile(t, [])));
+        assert!(matches!(Err(CompileError::ResultCount(2)), compile(t, [Op::Arg(0), Op::Arg(1)])));
+        assert!(matches!(Err(CompileError::BadArgument(0)), compile(t, [Op::Arg(-1)])));
+        assert!(matches!(Err(CompileError::BadArgument(1)), compile(t, [Op::Imm(0), Op::Arg(2)])));
+        assert!(matches!(Err(CompileError::Underflow(1)), compile(t, [Op::Arg(1), Op::Mul])));
+        assert!(matches!(Err(CompileError::Underflow(0)), compile(t, [Op::Add])));
+    }
+}
+
+test("reject excess register pressure before encoding") {
+    let ops: Vec<Op> = Vec::new();
+    while ops.len() < 7 {
+        ops.push(Op::Imm(1));
+    }
+    ops.push(Op::Arg(0));
+    assert!(matches!(Err(CompileError::RegisterLimit(7)), compile(Target::SystemV64, ops)));
+    ops[7] = Op::Imm(2);
+    assert!(matches!(Err(CompileError::RegisterLimit(7)), compile(Target::Aapcs64, ops)));
+}
+
+test("ELF symbol names and error propagation") {
+    let t = Target::Aapcs64;
+    assert!(matches!(Err(CompileError::BadSymbol), emit_object(t, "", [Op::Imm(1)])));
+    assert!(matches!(Err(CompileError::BadSymbol), emit_object(t, "a\0b", [Op::Imm(1)])));
+    assert!(matches!(Err(CompileError::Underflow(0)), emit_object(t, "f", [Op::Sub])));
+    assert!(emit_object(t, "f", [Op::Imm(0)]).is_ok());
+}

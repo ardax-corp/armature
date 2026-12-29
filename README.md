@@ -1,1 +1,83 @@
-# armature
+# Armature
+
+Armature is a native compiler backend written in Coil. Its first working subset
+compiles integer expressions to raw machine code or a linkable ELF64 object
+with a named C function. A Linux x86-64 host can produce both targets without
+a cross-assembler, target SDK or linker.
+
+| Target | Arguments | Result | Object |
+| --- | --- | --- | --- |
+| `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
+| `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
+
+## Use the library
+
+Add `src` to the Coil module roots. The core emitter uses only the prelude.
+The ELF writer and examples also use coil-stdlib.
+
+```coil
+use armature::{Target, Op, compile};
+use armature::elf::emit_object;
+
+fn main() {
+    // uint64_t scale(uint64_t a, uint64_t b) { return (a - b) * 3; }
+    let ops: Vec<Op> = [Op::Arg(0), Op::Arg(1), Op::Sub, Op::Imm(3), Op::Mul];
+    let body = compile(Target::SystemV64, ops)?;
+    let object = emit_object(Target::Aapcs64, "scale", ops)?;
+}
+```
+
+Both calls return `Result<Vec<byte>, CompileError>`. The argument index is
+zero or one. `Imm` consumes a Coil int as a 64-bit bit pattern. Each of
+`Add Sub Mul And Or Xor` pops the right operand, then the left, and pushes
+one result. Arithmetic wraps modulo 2⁶⁴. The final depth must be one.
+The compiler validates as it emits. It reports the offending operation
+index for invalid arguments, underflow and register exhaustion, or the
+final depth for a result count error. Empty and NUL-containing ELF names fail.
+
+Seven scratch registers bound the number of simultaneously live values.
+Generated functions use no frame, heap, runtime calls or relocations.
+The caller owns the returned buffer. Raw bytes require a host code loader
+before execution. Objects need a linker for the selected target.
+
+## Run locally
+
+Use the [Coil edge toolkit](https://github.com/ardax-corp/coil-lang/releases/tag/edge)
+on PATH or unpack its binaries into `.tools/`. Check out
+[coil-stdlib](https://github.com/ardax-corp/coil-stdlib) at the revision
+in `coil.toml` alongside Armature. Override `COIL_STDLIB` with its absolute
+`src` path for the test script. Linux tests use Bash, binutils and a C compiler.
+
+```sh
+export PATH="$PWD/.tools:$PATH"
+scripts/test.sh
+# Optional emulation in a Python virtual environment
+python3 -m pip install unicorn==2.1.4
+scripts/test.sh --cross
+```
+
+The script generates both objects, checks their exported symbols, then
+links and runs the host object against a C reference. The cross check
+executes both instruction streams against a Python reference. Each uses
+one expression covering the full operation set and register depth.
+
+To generate an AArch64 object independently, run
+
+```sh
+coil --root ../coil-stdlib/src examples/emit.coil -- aarch64 > example.o
+readelf -hWs example.o
+```
+
+For a quick compilation baseline, run
+
+```sh
+coil --release --fold-calls off --root ../coil-stdlib/src benchmarks/compile.coil
+```
+
+The timed loop changes one literal and emits 100,000 five-operation bodies
+per target. It includes input mutation and output disposal. It excludes
+Coil startup, ELF writing, linking and execution. Compare repeated runs
+on the same machine and record the Coil build ID. No memory or throughput
+comparison with Cranelift has been established.
+
+See [the roadmap](ROADMAP.md) for the staged Coil migration.

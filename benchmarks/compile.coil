@@ -1,0 +1,40 @@
+use armature::{Target, Op, compile};
+use clock::mono_nanos;
+use io::sync::println;
+use string::format;
+
+fn main() {
+    let ops: Vec<Op> = [Op::Arg(0), Op::Arg(1), Op::Sub, Op::Imm(3), Op::Mul];
+    let rounds = 100000;
+    for target in [Target::SystemV64, Target::Aapcs64] {
+        let bytes = 0;
+        let i = 0;
+        let start = mono_nanos();
+        while i < rounds {
+            ops[3] = Op::Imm(i);
+            match compile(target, ops) {
+                Ok(body) => {
+                    bytes = bytes + body.len();
+                },
+                Err(_) => {
+                    raise "compile failed";
+                },
+            }
+            i = i + 1;
+        }
+        let elapsed = mono_nanos() - start;
+        let name = match target {
+            Target::SystemV64 => "x86_64",
+            Target::Aapcs64 => "aarch64",
+        };
+        let _ = println(
+            format(
+                "%s: %i functions, %i ns/function, %i bytes total",
+                name,
+                rounds,
+                elapsed / rounds,
+                bytes,
+            ),
+        );
+    }
+}

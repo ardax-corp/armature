@@ -1,0 +1,108 @@
+use armature::{Target, Op, CompileError, compile};
+use string::to_bytes;
+
+class Writer {
+    data: Vec<byte>,
+}
+
+impl Writer {
+    fn put(int n, int width) {
+        let i = 0;
+        while i < width {
+            self.data.push(((n >> (8 * i)) & 255) as byte);
+            i = i + 1;
+        }
+    }
+
+    fn append(Vec<byte> bytes) {
+        for b in bytes {
+            self.data.push(b);
+        }
+    }
+
+    fn section(
+        int name,
+        int kind,
+        int flags,
+        int offset,
+        int size,
+        int link,
+        int info,
+        int alignment,
+        int stride,
+    ) {
+        self.put(name, 4);
+        self.put(kind, 4);
+        self.put(flags, 8);
+        self.put(0, 8);
+        self.put(offset, 8);
+        self.put(size, 8);
+        self.put(link, 4);
+        self.put(info, 4);
+        self.put(alignment, 8);
+        self.put(stride, 8);
+    }
+
+    pub static fn object(Target target, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
+        // One string table serves both section headers and symbols.
+        let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
+        let strings = 64 + body.len();
+        let size = names.len() + symbol.len() + 1;
+        let symbols = (strings + size + 7) & -8;
+        let sections = symbols + 48;
+        let out = new Writer(Vec::with_capacity(sections + 5 * 64));
+        let machine = match target {
+            Target::SystemV64 => 62,
+            Target::Aapcs64 => 183,
+        };
+        out.put(0x00010102464c457f, 8); // ELF64, little endian, current
+        out.put(0, 8);
+        out.put(1, 2); // ET_REL
+        out.put(machine, 2);
+        out.put(1, 4);
+        out.put(0, 8);
+        out.put(0, 8);
+        out.put(sections, 8);
+        out.put(0, 4);
+        out.put(64, 2);
+        out.put(0, 4);
+        out.put(64, 2);
+        out.put(5, 2);
+        out.put(3, 2);
+
+        out.append(body);
+        out.append(names);
+        out.append(symbol);
+        while out.data.len() < symbols + 24 {
+            out.data.push(0);
+        }
+        out.put(names.len(), 4);
+        out.put(0x12, 1); // STB_GLOBAL | STT_FUNC
+        out.put(0, 1);
+        out.put(1, 2);
+        out.put(0, 8);
+        out.put(body.len(), 8);
+
+        out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        out.section(1, 1, 6, 64, body.len(), 0, 0, 16, 0);
+        out.section(7, 2, 0, symbols, 48, 3, 1, 8, 24);
+        out.section(15, 3, 0, strings, size, 0, 0, 1, 0);
+        out.section(23, 1, 0, strings, 0, 0, 0, 1, 0);
+        return out.data;
+    }
+}
+
+/// Emit one externally visible function in a relocatable ELF64 object.
+fn emit_object(Target target, string name, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
+    let symbol = to_bytes(name);
+    if symbol.len() == 0 {
+        raise CompileError::BadSymbol;
+    }
+    for b in symbol {
+        if b == 0 {
+            raise CompileError::BadSymbol;
+        }
+    }
+    let body = compile(target, ops)?;
+    return Ok(Writer::object(target, body, symbol));
+}

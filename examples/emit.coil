@@ -1,0 +1,49 @@
+use armature::Target;
+use armature::Op;
+use armature::elf::emit_object;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64 or aarch64";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    // Exercise every scratch register, then read the original inputs again.
+    let ops: Vec<Op> = [
+        Op::Arg(0),
+        Op::Arg(1),
+        Op::Imm(0x123456789abcdef0),
+        Op::Arg(0),
+        Op::Imm(-17),
+        Op::Imm(0xffffffff),
+        Op::Arg(1),
+        Op::Xor,
+        Op::And,
+        Op::Or,
+        Op::Sub,
+        Op::Mul,
+        Op::Add,
+        Op::Arg(0),
+        Op::Mul,
+        Op::Arg(1),
+        Op::Xor,
+    ];
+    match emit_object(target, "example", ops) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "compile failed";
+        },
+    }
+}
