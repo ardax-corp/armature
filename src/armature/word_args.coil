@@ -10,6 +10,8 @@ use armature::registers::MAX_ARGUMENTS;
 enum Argument {
     Scalar(Width),
     TwoWords,
+    // Inline stack payload in eight-byte units, independent of free GPRs.
+    StackWords(int),
 }
 
 enum LastRegister {
@@ -22,6 +24,10 @@ enum PlanError {
     InvalidRegisterCount,
     InvalidScalar(int),
     TooManySlots,
+    InvalidStackWords(int),
+    MissingCopy,
+    CopyTooLarge(int),
+    InvalidWord(int),
     ValueCount(int, int),
 }
 
@@ -29,6 +35,7 @@ class WordPlan {
     widths: Vec<Width>,
     positions: Vec<int>,
     hole: int,
+    end: int,
 }
 
 impl WordPlan {
@@ -42,49 +49,72 @@ impl WordPlan {
         }
         let widths: Vec<Width> = Vec::new();
         let positions: Vec<int> = Vec::new();
-        let hole = -1;
+        // A single contiguous run of placeholders covers any GPRs
+        // still free when the first stack-only record is encountered.
+        let hole = 0;
+        let end = 0;
         let remaining = registers;
         let index = 0;
         for arg in args {
+            let count = 1;
+            let width = Width::I64;
+            let stack = false;
             match arg {
                 Argument::Scalar(w) => {
                     if record_width(w) || w == Width::IndirectResult {
                         raise PlanError::InvalidScalar(index);
                     }
-                    if !floating(w) && hole >= 0 && policy == LastRegister::Reuse {
-                        widths[hole] = w;
-                        positions.push(hole);
-                        hole = -1;
-                    } else {
-                        if !floating(w) && remaining > 0 {
-                            remaining = remaining - 1;
-                        }
-                        positions.push(widths.len());
-                        widths.push(w);
-                    }
+                    width = w;
                 },
                 Argument::TwoWords => {
+                    count = 2;
                     if remaining == 1 && policy != LastRegister::Split {
-                        hole = widths.len();
-                        widths.push(Width::I64);
+                        stack = true;
                     }
-                    remaining = if remaining > 2 {
-                        remaining - 2
-                    } else {
-                        0
-                    };
-                    positions.push(widths.len());
-                    widths.push(Width::I64);
-                    positions.push(widths.len());
-                    widths.push(Width::I64);
+                },
+                Argument::StackWords(n) => {
+                    if n < 3 || policy != LastRegister::Reuse {
+                        raise PlanError::InvalidStackWords(index);
+                    }
+                    count = n;
+                    stack = true;
                 },
             }
-            if widths.len() > MAX_ARGUMENTS {
+            if stack && remaining > 0 && hole == end {
+                if remaining > MAX_ARGUMENTS - widths.len() {
+                    raise PlanError::TooManySlots;
+                }
+                hole = widths.len();
+                end = hole + remaining;
+                while widths.len() < end {
+                    widths.push(Width::I64);
+                }
+                if policy == LastRegister::Skip {
+                    remaining = 0;
+                }
+            }
+            let gp = !stack && !floating(width);
+            let reuse = gp && remaining > 0 && hole < end;
+            if !reuse && count > MAX_ARGUMENTS - widths.len() {
                 raise PlanError::TooManySlots;
+            }
+            while count > 0 {
+                if reuse {
+                    widths[hole] = width;
+                    positions.push(hole);
+                    hole = hole + 1;
+                } else {
+                    positions.push(widths.len());
+                    widths.push(width);
+                }
+                if gp && remaining > 0 {
+                    remaining = remaining - 1;
+                }
+                count = count - 1;
             }
             index = index + 1;
         }
-        return Ok(new WordPlan(widths, positions, hole));
+        return Ok(new WordPlan(widths, positions, hole, end));
     }
 
     /// Physical signature, including any unused register.
@@ -96,7 +126,7 @@ impl WordPlan {
         return result;
     }
 
-    /// Parameter IDs in source order, with two entries for each struct.
+    /// Parameter IDs in source order, with each inline struct flattened.
     pub fn parameters() -> Vec<int> {
         let result: Vec<int> = Vec::with_capacity(self.positions.len());
         for id in self.positions {
@@ -114,8 +144,13 @@ impl WordPlan {
         for w in self.widths {
             ids.push(-1);
         }
-        if self.hole >= 0 {
-            ids[self.hole] = sink.append_node(Node::Const(Width::I64, 0));
+        if self.hole < self.end {
+            let zero = sink.append_node(Node::Const(Width::I64, 0));
+            let slot = self.hole;
+            while slot < self.end {
+                ids[slot] = zero;
+                slot = slot + 1;
+            }
         }
         let i = 0;
         for position in self.positions {

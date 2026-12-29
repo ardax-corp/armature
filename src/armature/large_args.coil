@@ -1,0 +1,195 @@
+// Memory-class records use normal load/store IR. Keep target choices
+// outside the optimizer and preserve every byte, including padding.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::word_args::Argument;
+use armature::word_args::PlanError;
+use armature::registers::MAX_ARGUMENTS;
+use armature::records::Sink;
+
+enum Passing {
+    Stack,
+    PrivateCopy,
+}
+
+class LargeArgument {
+    bytes: int,
+    alignment: int,
+    passing: Passing,
+}
+
+fn load_chunk<T: Sink>(T sink, int ptr, int off, int size) -> int {
+    if size == 8 {
+        return sink.append_node(Node::LoadAt(Width::I64, ptr, off));
+    }
+    if size == 4 {
+        let v = sink.append_node(Node::LoadAt(Width::I32, ptr, off));
+        return sink.append_node(Node::Convert(Conversion::ZeroExtend, v));
+    }
+    let n = if size == 2 {
+        Narrow::Half
+    } else {
+        Narrow::Byte
+    };
+    return sink.append_node(Node::LoadNarrowAt(n, Extension::Unsigned, Width::I64, ptr, off));
+}
+
+fn store_chunk<T: Sink>(T sink, int ptr, int off, int size, int bits) {
+    if size == 8 {
+        let _ = sink.append_node(Node::StoreAt(ptr, off, bits));
+    } else if size == 4 {
+        let v = sink.append_node(Node::Convert(Conversion::Truncate, bits));
+        let _ = sink.append_node(Node::StoreAt(ptr, off, v));
+    } else {
+        let n = if size == 2 {
+            Narrow::Half
+        } else {
+            Narrow::Byte
+        };
+        let _ = sink.append_node(Node::StoreNarrowAt(n, ptr, off, bits));
+    }
+}
+
+fn shift<T: Sink>(T sink, Binary op, int bits, int byte_offset) -> int {
+    if byte_offset == 0 {
+        return bits;
+    }
+    let amount = sink.append_node(Node::Const(Width::I64, byte_offset * 8));
+    return sink.append_node(Node::Apply(op, bits, amount));
+}
+
+impl LargeArgument {
+    pub static fn new(Layout layout, Passing passing) -> Result<LargeArgument, LayoutError> {
+        if !layout.is_record() {
+            raise LayoutError::ExpectedRecord;
+        }
+        if layout.size() <= 16 {
+            raise LayoutError::RegisterArgument;
+        }
+        return Ok(new LargeArgument(layout.size(), layout.alignment(), passing));
+    }
+
+    pub fn argument() -> Argument {
+        if self.passing == Passing::Stack {
+            return Argument::StackWords(self.slots());
+        }
+        return Argument::Scalar(Width::I64);
+    }
+
+    // Bound code expansion before appending any IR. A frontend can
+    // prepare an independent copy in a loop for very large pointer arguments.
+    fn check_copy() -> Result<unit, PlanError> {
+        if self.bytes > MAX_ARGUMENTS * 8 {
+            raise PlanError::CopyTooLarge(self.bytes);
+        }
+        return Ok(());
+    }
+
+    /// Number of source-order IDs consumed by this argument.
+    pub fn slots() -> int {
+        if self.passing == Passing::PrivateCopy {
+            return 1;
+        }
+        return (self.bytes - 1) / 8 + 1;
+    }
+
+    /// Read one word directly, without materializing the whole record.
+    /// Bits after the end of the record are zero, padding inside it is raw.
+    pub fn word<T: Sink>(T sink, int first, int index) -> Result<int, PlanError> {
+        if index < 0 || index > (self.bytes - 1) / 8 {
+            raise PlanError::InvalidWord(index);
+        }
+        let offset = index * 8;
+        if self.passing == Passing::Stack {
+            let left = self.bytes - offset;
+            if left >= 8 {
+                return Ok(first + index);
+            }
+            let mask = sink.append_node(Node::Const(Width::I64, (1 << (left * 8)) - 1));
+            return Ok(sink.append_node(Node::Apply(Binary::And, first + index, mask)));
+        }
+        if offset > 2147483640 {
+            raise PlanError::InvalidWord(index);
+        }
+        return Ok(self.read_word(sink, first, offset));
+    }
+
+    fn read_word<T: Sink>(T sink, int source, int offset) -> int {
+        let bits = load_chunk(sink, source, offset, self.alignment);
+        let cursor = offset + self.alignment;
+        while cursor < self.bytes && cursor % 8 != 0 {
+            let next = load_chunk(sink, source, cursor, self.alignment);
+            let high = shift(sink, Binary::Shl, next, cursor % 8);
+            bits = sink.append_node(Node::Apply(Binary::Or, bits, high));
+            cursor = cursor + self.alignment;
+        }
+        return bits;
+    }
+
+    /// Return the address of the callee's writable argument object.
+    pub fn incoming<T: Sink>(T sink, int first, Option<int> scratch) -> Result<int, PlanError> {
+        if self.passing == Passing::PrivateCopy {
+            return Ok(first);
+        }
+        self.check_copy()?;
+        let dst = match scratch {
+            Some(ptr) => ptr,
+            None => {
+                raise PlanError::MissingCopy;
+            },
+        };
+        let offset = 0;
+        while offset < self.bytes {
+            let word = first + offset / 8;
+            let bits = shift(sink, Binary::ShrU, word, offset % 8);
+            store_chunk(sink, dst, offset, self.alignment, bits);
+            offset = offset + self.alignment;
+        }
+        return Ok(dst);
+    }
+
+    /// Produce the source-order IDs consumed by WordPlan.arguments.
+    pub fn outgoing<T: Sink>(
+        T sink,
+        int source,
+        Option<int> scratch,
+    ) -> Result<Vec<int>, PlanError> {
+        self.check_copy()?;
+        let offset = 0;
+        if self.passing == Passing::PrivateCopy {
+            let dst = match scratch {
+                Some(ptr) => ptr,
+                None => {
+                    raise PlanError::MissingCopy;
+                },
+            };
+            if dst == source {
+                raise PlanError::MissingCopy;
+            }
+            while offset < self.bytes {
+                if self.alignment == 4 {
+                    let piece = sink.append_node(Node::LoadAt(Width::I32, source, offset));
+                    let _ = sink.append_node(Node::StoreAt(dst, offset, piece));
+                } else {
+                    let piece = load_chunk(sink, source, offset, self.alignment);
+                    store_chunk(sink, dst, offset, self.alignment, piece);
+                }
+                offset = offset + self.alignment;
+            }
+            let ids: Vec<int> = [dst];
+            return Ok(ids);
+        }
+        let values: Vec<int> = Vec::new();
+        while offset < self.bytes {
+            values.push(self.read_word(sink, source, offset));
+            offset = offset + 8;
+        }
+        return Ok(values);
+    }
+}

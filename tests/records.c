@@ -194,7 +194,40 @@ static struct triple triple_callback(word x, word y, double weight) {
     return (struct triple){x ^ 42, y ^ 17, -weight};
 }
 
+// Each record ends with one element beyond the second eight-byte slot.
+// Force a real write to the callee's parameter, even in optimized builds.
+#define PACKET(N, TYPE, COUNT) \
+struct packet##N { TYPE elements[COUNT]; }; \
+extern word packet##N(struct packet##N, struct words, word, void *, void *, word, word, word); \
+word check_packet##N(struct packet##N p, struct words pair, word a, void *s, void *t, \
+                     word b, word c, word d) { \
+    volatile unsigned char *bytes = (volatile unsigned char *)&p; \
+    if (pair.x != 17 || pair.y != 18 || a != 19 || b != 20 || c != 21 || d != 22 || s == t) \
+        return 0; \
+    if (bytes[0] != 77) return 0; \
+    for (unsigned i = 1; i < sizeof p; ++i) if (bytes[i] != i + 128) return 0; \
+    bytes[0] = 99; \
+    return 100; \
+} \
+static int run_packet##N(void) { \
+    struct packet##N p; \
+    unsigned char *bytes = (unsigned char *)&p; \
+    for (unsigned i = 0; i < sizeof p; ++i) bytes[i] = i + 128; \
+    struct { struct packet##N data; unsigned char guard; } s, t; \
+    s.guard = 13; t.guard = 14; \
+    word value = packet##N(p, (struct words){17,18}, 19, &s.data, &t.data, 20, 21, 22); \
+    word tail = 0; \
+    for (unsigned i = 16; i < sizeof p; ++i) tail |= (word)bytes[i] << (8*(i-16)); \
+    return value == (177 ^ tail) && bytes[0] == 128 && s.guard == 13 && t.guard == 14; \
+}
+
+PACKET(1, unsigned char, 17)
+PACKET(2, unsigned short, 9)
+PACKET(4, unsigned, 5)
+PACKET(8, word, 3)
+
 int run_records(void) {
+    if (!run_packet1() || !run_packet2() || !run_packet4() || !run_packet8()) return __LINE__;
     struct triple built = build_triple(1,2,3,4,5,6,7,8,0xface0123456789abULL,3.75);
     if (built.x != 36 || built.y != 0xface0123456789abULL || built.weight != 3.75)
         return __LINE__;

@@ -1,6 +1,8 @@
 use armature::records::mixed_result;
 use armature::records::mixed_fields;
 use armature::records::mixed_width;
+use armature::builtins::large_argument;
+use armature::large_args::LargeArgument;
 use armature::builtins::word_plan;
 use armature::word_args::Argument;
 use armature::word_args::PlanError;
@@ -325,6 +327,36 @@ fn call_triple() -> Graph {
     return new Graph([entry, finish], result);
 }
 
+// Exchange a memory-class struct between C and Armature. Two scratch
+// buffers let the two calls keep their private copies independent.
+fn relay_large(Native native, LargeArgument large, string name) -> Result<Function, PlanError> {
+    let w = Argument::Scalar(Width::I64);
+    let params: Vec<Argument> = [large.argument(), Argument::TwoWords, w, w, w, w, w, w];
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.parameters();
+    let tail = large.slots();
+    let last = large.word(f, ids[0], 2)?;
+    let ptr = large.incoming(f, ids[0], Some(ids[tail + 3]))?;
+    let mark = f.push(Node::Const(Width::I64, 77));
+    let _ = f.push(Node::StoreNarrow(Narrow::Byte, ptr, mark));
+    let args = large.outgoing(f, ptr, Some(ids[tail + 4]))?;
+    let i = tail;
+    while i < ids.len() {
+        args.push(ids[i]);
+        i = i + 1;
+    }
+    let reply = f.push(Node::Direct("check_" + name, plan.arguments(f, args)?, Width::I64));
+    let after = f.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I64, ptr));
+    let status = f.push(Node::Apply(Binary::Add, reply, after));
+    f.output = f.push(Node::Apply(Binary::Xor, status, last));
+    return Ok(f);
+}
+
+fn packet(Native native, Layout element, int count) -> Result<LargeArgument, LayoutError> {
+    return large_argument(native, Layout::record([element.array(count)?])?);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -353,6 +385,32 @@ fn main() {
         raise "emission failed";
     }
     let native = linux_target(argv[1])?;
+    let byte_layout = Layout::small(Narrow::Byte, Extension::Unsigned);
+    let half_layout = Layout::small(Narrow::Half, Extension::Unsigned);
+    for element in [
+        byte_layout,
+        half_layout,
+        Layout::scalar(Width::I32),
+        Layout::scalar(Width::I64),
+    ] {
+        let size = element.size();
+        let name = "packet" + size.show();
+        let large = match packet(native, element, 16 / size + 1) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid packet layout";
+            },
+        };
+        let body = match relay_large(native, large, name) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid packet signature";
+            },
+        };
+        if m.function(name, body).is_err() {
+            raise "packet emission failed";
+        }
+    }
     let ninth = match ninth_byte() {
         Ok(f) => f,
         Err(_) => {

@@ -263,6 +263,15 @@ A target can reject these functions with `Error::Unsupported` or call
    Split uses ordinary scalar placement, including floating overflow
    into integer registers. Reuse and Skip assume independent banks.
 
+   For [large records](calls.md#large-struct-arguments), classify the
+   layout first, including any ABI exceptions. Use
+   `large_args::LargeArgument::new(layout, passing)?` with
+   `Passing::PrivateCopy` for a pointer to a private object or
+   `Passing::Stack` for inline stack words. The latter requires
+   `LastRegister::Reuse`. Its `Argument::StackWords(n)` reserves
+   consecutive stack slots and leaves free integer registers for
+   later scalar and two-word arguments.
+
 2. Build an `armature::fp::FloatTarget` with the convention, a volatile
    register mask including the argument and result registers, two distinct
    scratch registers outside the mask and the target stack pointer.

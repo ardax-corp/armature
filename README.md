@@ -46,9 +46,10 @@ scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
-- Use [named symbols or C function pointers](docs/calls.md) for outgoing calls with scalar
-  arguments and results, including [small integer structs](docs/calls.md#small-structs-by-value)
-  and [floating-point structs](docs/calls.md#floating-point-structs).
+- Use [named symbols or C function pointers](docs/calls.md) for outgoing calls.
+  Pass [small integer structs](docs/calls.md#small-structs-by-value),
+  [floating-point structs](docs/calls.md#floating-point-structs) and
+  [large records](docs/calls.md#large-struct-arguments) by value.
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.
 

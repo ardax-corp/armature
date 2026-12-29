@@ -1,3 +1,4 @@
+use armature::builtins::large_argument;
 use armature::builtins::indirect_result;
 use armature::builtins::indirect_word_plan;
 use armature::builtins::word_plan;
@@ -426,4 +427,62 @@ test("indirect result buffers consume a slot before two-word integer arguments")
     assert!(a.parameters()[0] == 0 && a.parameters()[8] == 9);
     assert!(r.parameters()[8] == 8);
     assert!(x.parameters()[5] == 6 && x.parameters()[7] == 5);
+}
+
+test("stack records keep later register arguments in order, even after rollback") {
+    let w = Argument::Scalar(Width::I64);
+    let b = Argument::Scalar(Width::Bool);
+    let big = Argument::StackWords(3);
+    let pair = Argument::TwoWords;
+    let plan = word_plan(Native::SystemV64, [big, pair, w, pair, pair, big, b])?;
+    let ids = plan.parameters();
+    let expected: Vec<int> = [6, 7, 8, 0, 1, 2, 3, 4, 9, 10, 11, 12, 13, 5];
+    assert!(ids == expected && plan.slots()[5] == Width::Bool);
+    let f = Function::new(plan.slots(), Width::I64);
+    let args = plan.arguments(f, ids)?;
+    for arg in args {
+        assert!(args[arg] == arg);
+    }
+    let partial = word_plan(Native::SystemV64, [big, b])?;
+    let g = Function::new(partial.slots(), Width::I64);
+    let padded = partial.arguments(g, partial.parameters())?;
+    assert!(padded[0] == 0 && padded[1] == 9 && padded[5] == 9 && padded[8] == 8);
+    assert!(g.nodes.len() == 1);
+    assert!(word_plan(Native::Aapcs64, [big]).is_err());
+    assert!(word_plan(Native::SystemV64, [Argument::StackWords(2)]).is_err());
+    assert!(word_plan(Native::SystemV64, [Argument::StackWords(250)]).is_ok());
+    assert!(word_plan(Native::SystemV64, [Argument::StackWords(251)]).is_err());
+}
+
+test("large argument plans validate scratch space, word indices and ABI classes") {
+    let w = Layout::scalar(Width::I64);
+    let byte_layout = Layout::small(Narrow::Byte, Extension::Unsigned);
+    let packet = Layout::record([byte_layout.array(17)?])?;
+    let doubles = Layout::record([Layout::scalar(Width::F64).array(3)?])?;
+    let huge = Layout::record([w.array(1 << 32)?])?;
+    let small = Layout::record([w, w])?;
+    for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(large_argument(target, w).is_err());
+        assert!(large_argument(target, small).is_err());
+        assert!(large_argument(target, doubles).is_err() == (target == Native::Aapcs64));
+        let arg = large_argument(target, packet)?;
+        let f = Function::new([Width::I64, Width::I64, Width::I64], Width::I64);
+        assert!(arg.word(f, 0, -1).is_err());
+        assert!(arg.word(f, 0, 3).is_err());
+        let giant = large_argument(target, huge)?;
+        assert!(giant.outgoing(f, 0, Some(1)).is_err());
+        let missing: Option<int> = None;
+        if target == Native::SystemV64 {
+            assert!(arg.incoming(f, 0, missing).is_err());
+        } else {
+            assert!(arg.outgoing(f, 0, missing).is_err());
+            assert!(arg.outgoing(f, 0, Some(0)).is_err());
+        }
+        assert!(f.nodes.len() == 0);
+        f.output = match arg.word(f, 0, 2) {
+            Ok(id) => id,
+            Err(_) => -1,
+        };
+        assert!(verify(f).is_ok());
+    }
 }

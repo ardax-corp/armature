@@ -200,10 +200,10 @@ fn main() {
 
 - List scalar arguments in declaration order with `Argument::Scalar(w)`.
   Use I64 for pointers and already packed single-word integer records.
-  The planner accepts scalar widths and two-word integer records.
+  The planner also accepts [larger struct arguments](#large-struct-arguments).
 - Use `plan.slots()` for the function parameters, declarations and
   callback prototypes. `plan.parameters()` returns the incoming IDs in
-  source order with two adjacent entries per struct, low address first.
+  source order with two adjacent entries per two-word struct, low address first.
   The vectors are independent copies. For the example on System V the
   last three IDs are 6, 7 and 5.
 - For calls, build a vector of IDs in the same flattened source order.
@@ -276,6 +276,102 @@ arbitrary. Use `pack` on each word to clear padding before constructing
 a new result. The carrier itself occupies 16 bytes. Access the actual
 fields through their layout to avoid reading past a shorter object.
 Single-node constants, loads and stores reject `I64Pair`.
+
+## Large struct arguments
+
+For naturally aligned records larger than 16 bytes, use
+`builtins::large_argument(target, layout)?` with the complete C
+[layout](memory.md#c-structs-and-arrays). Use the same target for
+planning and emission. On AAPCS64, homogeneous aggregates of three or
+four doubles still use floating-point registers and return
+`LayoutError::RegisterArgument`. Use a C wrapper for those cases.
+
+| Target | How the caller passes the value | Where the callee finds it |
+| --- | --- | --- |
+| System V | Inline stack words, low address first | Consecutive I64 parameter IDs |
+| AAPCS64 and LP64D | Pointer to a private copy | One I64 address parameter |
+
+For example, this builds the body of
+`uint64_t last(struct triple value)` where
+`struct triple { uint64_t words[3]; }`. It reads only the third word.
+
+```coil
+use armature::builtins::{Native, large_argument, word_plan};
+use armature::ir::{Function, Width, generate};
+use armature::x64::SystemV;
+use armature::layout::{Layout, LayoutError};
+use armature::large_args::LargeArgument;
+use armature::word_args::PlanError;
+
+fn last(Native target, LargeArgument record) -> Result<Function, PlanError> {
+    let plan = word_plan(target, [record.argument()])?;
+    let f = Function::new(plan.slots(), Width::I64);
+    f.output = record.word(f, plan.parameters()[0], 2)?;
+    return Ok(f);
+}
+
+fn triple(Native target) -> Result<LargeArgument, LayoutError> {
+    let member = Layout::scalar(Width::I64);
+    let layout = Layout::record([member.array(3)?])?;
+    return large_argument(target, layout);
+}
+
+fn main() {
+    let target = Native::SystemV64;
+    let record = match triple(target) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "invalid triple layout";
+        },
+    };
+    let body = match last(target, record) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "invalid signature";
+        },
+    };
+    if generate(new SystemV(), body).is_err() {
+        raise "generation failed";
+    }
+}
+```
+
+Include `record.argument()` at the corresponding position in the
+[whole signature](#two-word-integer-arguments). Use `plan.slots()` for
+parameters and declarations. In `plan.parameters()`, the record begins
+at the first ID after all preceding flattened arguments and occupies
+`record.slots()` entries. Later scalars can use registers skipped by
+System V stack arguments.
+
+- `record.word(builder, first, index)?` returns an I64 ID for a
+  zero-based eight-byte chunk, clearing bits beyond the end of the
+  object. Padding inside the object is unspecified. No scratch storage
+  is needed. Use this for read-only access.
+- `record.incoming(builder, first, scratch)?` returns an I64 address
+  for a writable copy. System V needs `Some(buffer_id)` to materialize
+  the stack words. AAPCS64 and LP64D return the private address directly.
+- `record.outgoing(builder, source_id, scratch)?` reads from an I64
+  source pointer and returns the flattened IDs to append in source order.
+  Finish with `plan.arguments(builder, ids)?`. AAPCS64 and LP64D need
+  `Some(buffer_id)` for the private copy. System V reads the words
+  directly. Use `None` when scratch space is unnecessary.
+
+Supply writable scratch storage of at least `layout.size()` bytes with
+`layout.alignment()` alignment. Keep each active copy separate from the
+source, other arguments and the result buffer. The helpers reject a
+missing required buffer or reuse of the same source ID. They cannot
+detect aliasing through other IDs. Incoming storage must outlive local
+accesses. Outgoing storage must live through the call and can be
+overwritten by the callee.
+
+The copy helpers emit ordinary loads and stores at the record's alignment.
+They copy padding and leave bytes beyond the record untouched. To bound
+code expansion, a full copy above 2,048 bytes returns
+`PlanError::CopyTooLarge`. For larger pointer-passed records, prepare a
+private copy in a loop and pass its address as the single flattened ID.
+System V inline words count toward the 256-slot limit, including any
+register placeholders. See [the working example](../examples/records.coil)
+and [linked C checks](../tests/records.c).
 
 ## Indirect struct results
 
@@ -545,7 +641,7 @@ for register assignments and stack placement.
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one result. Variadic
   functions, void results, aggregates outside the [integer](#small-structs-by-value),
-  [indirect result](#indirect-struct-results) and [floating-point](#floating-point-structs) subsets and
+  [large argument](#large-struct-arguments), [indirect result](#indirect-struct-results) and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved

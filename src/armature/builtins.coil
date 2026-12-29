@@ -1,3 +1,5 @@
+use armature::large_args::LargeArgument;
+use armature::large_args::Passing;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
 use armature::word_args::Argument;
@@ -178,4 +180,19 @@ fn indirect_word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, Pla
         return WordPlan::new(9, LastRegister::Skip, full);
     }
     return word_plan(target, full);
+}
+
+fn large_argument(Native target, Layout layout) -> Result<LargeArgument, LayoutError> {
+    if !layout.is_record() {
+        raise LayoutError::ExpectedRecord;
+    }
+    if target == Native::Aapcs64 && layout.size() <= 32 && layout.all_doubles() {
+        raise LayoutError::RegisterArgument;
+    }
+    let mode = if target == Native::SystemV64 {
+        Passing::Stack
+    } else {
+        Passing::PrivateCopy
+    };
+    return LargeArgument::new(layout, mode);
 }
