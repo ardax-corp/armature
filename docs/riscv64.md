@@ -77,7 +77,58 @@ postfix interface remains specific to x86-64 and AArch64.
 - [Named calls](calls.md#calling-by-name) use AUIPC and JALR with
   `R_RISCV_CALL_PLT`. You can also pass an I64 function pointer.
   [Floating-point calls](calls.md#mixed-scalar-calls) use fa0–fa7, then
-  available integer registers, then stack slots. Vector instructions are pending.
+  available integer registers, then stack slots.
+
+## Opting into the vector extension
+
+Use `Rv64::with_v()` only when the deployment environment supports
+RISC-V V 1.0, including vector floating point, with VLEN at least 128
+bits. The OS must enable vector state for the process. The compiler
+does no runtime feature detection. `Rv64::baseline()`, `new Lp64d()`
+and `linux_elf("riscv64")` keep using scalar instructions.
+
+The following example adds two arrays of four 32-bit words. Both raw
+code and the linkable object use the selected feature profile. The C
+signature is `uint32_t *add4(uint32_t *out, const uint32_t *a, const uint32_t *b)`.
+
+```coil
+use armature::builtins::riscv64_elf;
+use armature::elf::typed_for;
+use armature::ir::{Binary, Function, Node, Width};
+use armature::rv64::Rv64;
+use armature::vector::{Kernel, Shape, Step, generate};
+
+fn main() {
+    let cpu = Rv64::with_v();
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let bytes = generate(cpu, k)?;
+    let f = Function::new(k.signature(), Width::I64);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    let object = typed_for(riscv64_elf(cpu), "add4", f)?;
+}
+```
+
+Use the same CPU with `ir::generate` and `graph::generate_graph` or
+pass `riscv64_elf(cpu)` to `Module::with_target`. The vector example
+also accepts an explicit profile on its command line.
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil -- riscv64+v > vector.o
+```
+
+Each [vector kernel](vectors.md) reads and writes 16-byte buffers. The
+encoder uses `vsetivli` with LMUL 1 and the exact lane count, so even
+on wider machines a four-word operation touches four words. The vector
+registers are independent of scalar floating-point values. The allocator
+uses v1–v29, reserving v0 for masks and v30–v31 for lane permutations.
+Excessive register pressure selects the scalar fallback. Vector values
+stay inside the kernel. The standard LP64D ABI still passes pointers,
+and callers must treat vector registers, VL and VTYPE as volatile.
+
+The ELF header flags describe LP64D. Armature currently emits no
+`.riscv.attributes` section. Keep track of the V requirement when
+distributing the object or choosing a function at runtime.
 
 ## Verification
 
@@ -94,3 +145,8 @@ freestanding C caller. A separate stress function keeps 514 values live
 while a callback checks I32 arguments in all eight registers and two
 stack slots. Use `scripts/check-encodings.sh` for instruction checks and
 `scripts/differential.sh --count 48` for seeded graph tests.
+
+For the optional V profile, run `scripts/check-rvv.sh` with Clang,
+LLD, binutils, Python 3 and QEMU user mode (`qemu-riscv64`) installed.
+It checks both profiles, compares machine code against Clang assembly,
+and runs a freestanding C caller at VLEN 128, 256 and 512.

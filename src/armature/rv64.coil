@@ -1,3 +1,8 @@
+use armature::rvv::supports;
+use armature::rvv::emit_region;
+use armature::vector::VectorBackend;
+use armature::ir::Kernel;
+use armature::ir::generate;
 use armature::scalar_graph::lower_packed_for;
 use armature::vector_packed::Packing;
 use armature::vector_lower::needs_expansion;
@@ -59,6 +64,27 @@ use armature::immediates::literal;
 use armature::calls::indirect;
 
 class Lp64d {}
+
+// CPU extensions are explicit and independent of the build host.
+// Both profiles use the ordinary Linux LP64D calling convention.
+class Rv64 {
+    pub vector: bool,
+}
+
+impl Rv64 {
+    pub static fn baseline() -> Rv64 {
+        return new Rv64(false);
+    }
+    pub static fn with_v() -> Rv64 {
+        return new Rv64(true);
+    }
+    pub fn packing() -> Packing {
+        if self.vector {
+            return Packing::Custom(supports);
+        }
+        return Packing::Scalar;
+    }
+}
 
 fn trap(Code code) {
     code.word(0x00100073); // EBREAK
@@ -613,7 +639,7 @@ fn emit_range(
                 widths[v],
                 narrow_bytes(size),
             ),
-            Node::Vector(_, _) => {}, // Expanded before RV64 allocation.
+            Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
             Node::Direct(name, inputs, _) => {
                 emit_call(code, target, regs, -1, inputs, saved[calls], dst, name, direct_call);
                 calls = calls + 1;
@@ -638,6 +664,30 @@ fn emit_range(
 
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+        return Rv64::baseline().emit_function(f, widths);
+    }
+}
+
+impl GraphBackend for Lp64d {
+    pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
+        return Rv64::baseline().emit_graph(g, widths);
+    }
+}
+
+impl VectorBackend for Rv64 {
+    pub fn emit_vector(Rv64 backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
+        let f = Function::new(k.signature(), Width::I64);
+        let args: Vec<int> = Vec::with_capacity(f.params.len());
+        while args.len() < f.params.len() {
+            args.push(args.len());
+        }
+        f.output = f.push(Node::Vector(k, args));
+        return generate(backend, f);
+    }
+}
+
+impl Backend for Rv64 {
+    pub fn emit_function(Rv64 backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
         if has_wide(widths) {
             if needs_loop(f.nodes, widths) {
@@ -648,7 +698,7 @@ impl Backend for Lp64d {
                     float_target,
                     emit_nodes,
                     Some(PairRule::Split),
-                    Packing::Scalar,
+                    backend.packing(),
                 );
             }
             f = expand_function_for(
@@ -661,7 +711,7 @@ impl Backend for Lp64d {
         let mixed = f.result == Width::IndirectResult ||
                     has_float(widths) ||
                     needs_scalar_nodes(f.nodes);
-        if needs_expansion(f.nodes, Packing::Scalar, mixed) {
+        if needs_expansion(f.nodes, backend.packing(), mixed) {
             f = expand_function(f)?;
             widths = verify(f)?;
             mixed = mixed || has_float(widths);
@@ -680,8 +730,8 @@ impl Backend for Lp64d {
     }
 }
 
-impl GraphBackend for Lp64d {
-    pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
+impl GraphBackend for Rv64 {
+    pub fn emit_graph(Rv64 backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
         return lower_packed_for(
             machine(),
             g,
@@ -689,7 +739,7 @@ impl GraphBackend for Lp64d {
             float_target,
             emit_nodes,
             Some(PairRule::Split),
-            Packing::Scalar,
+            backend.packing(),
         );
     }
 }

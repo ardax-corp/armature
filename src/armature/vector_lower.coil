@@ -20,17 +20,30 @@ use armature::vector_packed::schedule;
 fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
     for node in nodes {
         if let Node::Vector(k, _) = node {
-            if packing == Packing::Scalar {
-                return true;
+            let x86 = false;
+            match packing {
+                Packing::Scalar => {
+                    return true;
+                },
+                Packing::Custom(supports) => {
+                    if !supports(k, shared_fp) {
+                        return true;
+                    }
+                    continue;
+                },
+                Packing::Sse2 => {
+                    x86 = true;
+                },
+                Packing::Neon => {},
             }
             // Small kernels cannot exhaust the 16 or more volatile
             // vector registers. SSE2 needs an extra permutation check.
             let narrow = k.shape == Shape::I8x16 || k.shape == Shape::I16x8;
-            if !shared_fp && k.inputs + k.steps.len() <= 16 && (packing == Packing::Neon || !narrow) {
+            if !shared_fp && k.inputs + k.steps.len() <= 16 && (!x86 || !narrow) {
                 continue;
             }
             let last = verify_kernel(k).unwrap_or(Vec::new());
-            if schedule(packing == Packing::Sse2, k, last, shared_fp).is_none() {
+            if schedule(x86, k, last, shared_fp).is_none() {
                 return true;
             }
         }

@@ -1,3 +1,9 @@
+use armature::rv64::Rv64;
+use armature::builtins::riscv64_elf;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::generate as vector_code;
 use armature::Code;
 use armature::rv64::machine;
 use armature::rv64::Lp64d;
@@ -31,4 +37,44 @@ test("RV64 folds negative subtract only if its negation fits") {
     f.output = f.push(Node::Apply(Binary::Sub, 0, k));
     let bytes = generate(new Lp64d(), f).unwrap_or(Vec::new());
     assert!(bytes.len() == 8);
+}
+
+test("RVV is opt-in and does not change the LP64D ABI") {
+    let v = Rv64::with_v();
+    let target = riscv64_elf(v);
+    let base = linux_elf("riscv64")?;
+    assert!(
+        target.machine == base.machine &&
+        target.flags == base.flags &&
+        target.instruction_bytes == 4,
+    );
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+    let f = Function::new(k.signature(), Width::I64);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    let legacy = generate(new Lp64d(), f).unwrap_or(Vec::new());
+    let ordinary = generate(Rv64::baseline(), f).unwrap_or(Vec::new());
+    let packed = generate(v, f).unwrap_or(Vec::new());
+    assert!(ordinary.len() > 0 && legacy == ordinary);
+    assert!(packed.len() == 24 && packed[0] == 0x57 as byte && packed != ordinary);
+    assert!(vector_code(v, k).unwrap_or(Vec::new()) == packed);
+    assert!(vector_code(Rv64::baseline(), k).unwrap_or(Vec::new()) == ordinary);
+}
+
+test("RVV high pressure expands to scalar IR before allocation") {
+    let k = Kernel::new(Shape::I64x2, 2);
+    let i = 0;
+    while i < 30 {
+        let _ = k.push(Step::Apply(Binary::Sub, 0, 1));
+        i = i + 1;
+    }
+    k.output = 2;
+    i = 3;
+    while i < 32 {
+        k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        i = i + 1;
+    }
+    let scalar = vector_code(Rv64::baseline(), k)?;
+    let automatic = vector_code(Rv64::with_v(), k)?;
+    assert!(scalar.len() > 0 && automatic == scalar);
 }

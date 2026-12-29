@@ -21,6 +21,15 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - name: Install RISC-V user-mode emulator
+        run: |
+          if ! command -v qemu-riscv64 > /dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
+      - run: scripts/check-rvv.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-encodings.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

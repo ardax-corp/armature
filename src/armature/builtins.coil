@@ -14,6 +14,7 @@ use armature::records::F32Pair;
 use armature::Artifact;
 use armature::rv64::machine as rv_machine;
 use armature::rv64::Lp64d;
+use armature::rv64::Rv64;
 use armature::Target;
 use armature::machine::Machine;
 use armature::graph::Graph;
@@ -72,6 +73,21 @@ fn rv_graph(Graph g) -> Result<Artifact, Error> {
     return generate_graph_artifact(new Lp64d(), g);
 }
 
+fn rvv_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(Rv64::with_v(), f);
+}
+
+fn rvv_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(Rv64::with_v(), g);
+}
+
+fn riscv64_elf(Rv64 cpu) -> ElfTarget {
+    if cpu.vector {
+        return new ElfTarget(243, 4, 4, rvv_function, rvv_graph);
+    }
+    return new ElfTarget(243, 4, 4, rv_function, rv_graph);
+}
+
 enum Native {
     SystemV64,
     Aapcs64,
@@ -103,7 +119,7 @@ fn linux_elf(string arch) -> Result<ElfTarget, string> {
     return match linux_target(arch)? {
         Native::SystemV64 => Ok(elf_target(Target::SystemV64)),
         Native::Aapcs64 => Ok(elf_target(Target::Aapcs64)),
-        Native::Lp64d => Ok(new ElfTarget(243, 4, 4, rv_function, rv_graph)),
+        Native::Lp64d => Ok(riscv64_elf(Rv64::baseline())),
     };
 }
 

@@ -16,12 +16,12 @@ enum Packing {
     Scalar,
     Sse2,
     Neon,
+    Custom(fn(Kernel, bool) -> bool),
 }
 
 // Use only volatile registers. SSE2 overwrites its left operand, so keep
 // a distinct right operand reserved until the instruction is complete.
 fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
-    let regs = filled(last.len(), -1);
     let free = if x86 {
         0xffff
     } else {
@@ -38,6 +38,11 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
             0x40010000
         };
     }
+    return schedule_mask(k, last, free, x86);
+}
+
+fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> Option<Vec<int>> {
+    let regs = filled(last.len(), -1);
     let id = 0;
     while id < last.len() {
         if last[id] < 0 {
@@ -65,7 +70,7 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
             free = free ^ (1 << dst);
         }
         regs[id] = dst;
-        if x86 && id >= k.inputs {
+        if restrict_shuffles && id >= k.inputs {
             if let Step::Permute(_, order) = k.steps[id - k.inputs] {
                 if order.len() > 4 {
                     return None;

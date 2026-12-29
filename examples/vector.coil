@@ -1,3 +1,5 @@
+use armature::rv64::Rv64;
+use armature::builtins::riscv64_elf;
 use armature::ir::Node;
 use armature::ir::Function;
 use armature::graph::Block;
@@ -23,9 +25,14 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn export(Module m, Native target, string name, Kernel k) -> Result<unit, Error> {
+fn export(Module m, Native target, bool rvv, string name, Kernel k) -> Result<unit, Error> {
     let _ = m.declare(name, k.signature(), Width::I64)?;
-    let _ = m.define(name, generate(new Linux(target, Mode::Auto), k)?)?;
+    let bytes = if rvv {
+        generate(Rv64::with_v(), k)?
+    } else {
+        generate(new Linux(target, Mode::Auto), k)?
+    };
+    let _ = m.define(name, bytes)?;
     let _ = m.define(name + "_scalar", generate(new Linux(target, Mode::Scalar), k)?)?;
     return Ok(());
 }
@@ -132,7 +139,7 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     return Ok(());
 }
 
-fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
+fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();
@@ -142,7 +149,7 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         let both = k.push(Step::Apply(Binary::And, sum, 0));
         let either = k.push(Step::Apply(Binary::Or, diff, 1));
         k.output = k.push(Step::Apply(Binary::Xor, both, either));
-        export(m, target, "mix" + suffix, k)?;
+        export(m, target, rvv, "mix" + suffix, k)?;
         let reverse: Vec<int> = Vec::new();
         let gather: Vec<int> = Vec::new();
         while reverse.len() < n {
@@ -152,10 +159,10 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         }
         let p = Kernel::new(shape, 1);
         p.output = p.push(Step::Permute(0, reverse));
-        export(m, target, "reverse" + suffix, p)?;
+        export(m, target, rvv, "reverse" + suffix, p)?;
         let g = Kernel::new(shape, 1);
         g.output = g.push(Step::Permute(0, gather));
-        export(m, target, "pick" + suffix, g)?;
+        export(m, target, rvv, "pick" + suffix, g)?;
     }
     for shape in [Shape::F32x4, Shape::F64x2] {
         let n = lanes(shape);
@@ -169,7 +176,7 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
             };
             let k = Kernel::new(shape, 2);
             k.output = k.push(Step::Float(op, 0, 1));
-            export(m, target, name + suffix, k)?;
+            export(m, target, rvv, name + suffix, k)?;
         }
         let reverse: Vec<int> = Vec::new();
         while reverse.len() < n {
@@ -177,8 +184,12 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         }
         let p = Kernel::new(shape, 1);
         p.output = p.push(Step::Permute(0, reverse));
-        export(m, target, "freverse" + suffix, p)?;
+        export(m, target, rvv, "freverse" + suffix, p)?;
     }
+    let broadcast = Kernel::new(Shape::I8x16, 1);
+    broadcast.output = broadcast
+        .push(Step::Permute(0, [15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]));
+    export(m, target, rvv, "broadcast8", broadcast)?;
     // Keep ten pairwise differences live to exercise upper registers.
     let pairs = Kernel::new(Shape::I32x4, 5);
     let i = 0;
@@ -196,7 +207,7 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         pairs.output = pairs.push(Step::Apply(Binary::Xor, pairs.output, i));
         i = i + 1;
     }
-    export(m, target, "differences", pairs)?;
+    export(m, target, rvv, "differences", pairs)?;
     inline_examples(m)?;
     return Ok(m.finish());
 }
@@ -206,14 +217,25 @@ fn main() {
     if argv.len() != 2 {
         raise "expected architecture";
     }
-    let target = linux_target(argv[1])?;
-    let m = match Module::with_target(linux_elf(argv[1])?) {
+    let rvv = argv[1] == "riscv64+v";
+    let arch = if rvv {
+        "riscv64"
+    } else {
+        argv[1]
+    };
+    let target = linux_target(arch)?;
+    let format = if rvv {
+        riscv64_elf(Rv64::with_v())
+    } else {
+        linux_elf(arch)?
+    };
+    let m = match Module::with_target(format) {
         Ok(module) => module,
         Err(_) => {
             raise "invalid target";
         },
     };
-    let bytes = match build(m, target) {
+    let bytes = match build(m, target, rvv) {
         Ok(body) => body,
         Err(_) => {
             raise "vector emission failed";

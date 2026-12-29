@@ -94,7 +94,7 @@ coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil 
 ## Selecting a lowering
 
 `Mode::Auto` uses the requested target's baseline, independent of the host.
-`Mode::Scalar` always uses ordinary integer instructions. Use
+`Mode::Scalar` always uses scalar instructions. Use
 `Mode::RequireSimd` to get `Error::Unsupported` when the entire live
 expression cannot use the packed implementation.
 
@@ -104,7 +104,13 @@ expression cannot use the packed implementation.
 | `Native::Aapcs64` | NEON arithmetic, logic and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
-The packed path uses volatile vector registers and no stack space.
+For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass
+`Rv64::with_v()` directly to `vector::generate`. This separate profile
+supports all six shapes and all permutations with up to 29 simultaneously
+live vector registers. It uses the ordinary pointer ABI and accepts stack
+arguments.
+
+The SSE2 and NEON leaf paths use volatile vector registers and no stack space.
 When inputs exceed the register argument limit, a live operation is
 unsupported or vector registers run out, automatic mode lowers the
 whole kernel through the scalar allocator. Its usual frame limits apply.
@@ -156,12 +162,12 @@ between iterations can overwrite data needed by the next iteration.
 Inline operations use automatic lowering. Their pointers can come from
 registers or stack slots, so the standalone packed input limits above
 do not apply. Packed intermediates stay within a single node.
-When the enclosing body also uses scalar floating-point values, local
+On x86-64 and AArch64, when the enclosing body also uses scalar floating-point values, local
 stack objects or indirect struct results, each vector operation has two
 scratch registers available. This keeps live scalar values safe. If any
 kernel exceeds the available registers or needs unsupported operations,
-Armature expands the whole body's vector nodes to scalar IR. RV64 always
-uses this portable path.
+Armature expands the whole body's vector nodes to scalar IR. Baseline RV64
+uses this portable path. The V profile has a separate vector register file.
 
 The same example exports `double dot_pairs(const double *x, const double *y,
 uint64_t pairs)`. It multiplies two doubles per iteration, writes them
@@ -193,5 +199,4 @@ This is also the portable route for the integer-only `GraphCompiler`
 when the expanded graph uses only integers.
 
 Passing vector values directly in function signatures or across graph
-edges, automatic loop vectorization and RISC-V V instructions remain
-future work.
+edges and automatic loop vectorization remain future work.
