@@ -1,0 +1,122 @@
+"""Compare complete scalar functions against seeded IEEE bit patterns."""
+from itertools import product
+import math
+import operator
+from pathlib import Path
+import random
+import struct
+import subprocess
+import tempfile
+
+import capstone as cs
+import unicorn as u
+from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
+
+BASE, STACK, STOP = 0x10000, 0x20000, 0x21000
+FORMATS = {32: "<f", 64: "<d"}
+
+
+def bits(value, width):
+    try:
+        return int.from_bytes(struct.pack(FORMATS[width], value), "little")
+    except OverflowError:
+        return bits(math.copysign(math.inf, value), width)
+
+
+def number(value, width):
+    return struct.unpack(FORMATS[width], value.to_bytes(width // 8, "little"))[0]
+
+
+def divide(a, b):
+    if b:
+        return a / b
+    if not a or math.isnan(a):
+        return math.nan
+    return math.copysign(math.inf, a * math.copysign(1, b))
+
+
+OPS = (operator.add, operator.sub, operator.mul, divide, lambda a, b: a)
+
+
+def inputs(width):
+    rng = random.Random(347)
+    special = [bits(x, width) for x in (0., -0., 1., -1., math.inf, -math.inf, math.nan)]
+    special += [1, (1 << (width - 1)) + 1, bits(math.inf, width) - 1]
+    yield from product(special, repeat=2)
+    for _ in range(500):
+        yield rng.getrandbits(width), rng.getrandbits(width)
+
+
+def check_rv_precision(code, w, op):
+    # Unicorn 2.1.4 clears bits 63:32 after FADD.S even with D enabled.
+    # Check the instruction format independently and compare only the
+    # low word for single-precision results on this emulator.
+    decoder = cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64)
+    ops = [i.mnemonic for i in decoder.disasm(code, 0)]
+    if op == 4:
+        name = "fcvt.d.s" if w == 32 else "fcvt.s.d"
+    else:
+        name = ("fadd", "fsub", "fmul", "fdiv")[op] + (".s" if w == 32 else ".d")
+    move = "fmv.s" if w == 32 else "fmv.d"
+    assert ops == [name, "ret"] or (op != 4 and ops == [name, move, "ret"]), (w, op, ops, code.hex())
+
+
+def check(arch):
+    if arch == "x86_64":
+        cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
+        reg, pc, sp = x86.UC_X86_REG_XMM0, x86.UC_X86_REG_RIP, x86.UC_X86_REG_RSP
+        link = None
+    elif arch == "aarch64":
+        cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+        reg, pc, sp = arm.UC_ARM64_REG_Q0, arm.UC_ARM64_REG_PC, arm.UC_ARM64_REG_SP
+        link = arm.UC_ARM64_REG_LR
+    else:
+        cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+        reg, pc, sp = rv.UC_RISCV_REG_F10, rv.UC_RISCV_REG_PC, rv.UC_RISCV_REG_SP
+        link = rv.UC_RISCV_REG_RA
+    cpu.mem_map(BASE, 4096)
+    cpu.mem_map(STACK - 4096, 12288)
+    cases = list(product((32, 64), range(len(OPS)), (0, 1)))
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "floating"
+        path.write_bytes(b"".join(struct.pack("<5Bq", 39, w, op, swap, 0, 0)
+                                  for w, op, swap in cases))
+        data = subprocess.check_output(["target/test-encode", arch, path])
+    pos = runs = 0
+    for i, (w, op, swap) in enumerate(cases):
+        length = data[pos]
+        code = data[pos + 1:pos + 1 + length]
+        pos += length + 1
+        assert 0 < length < 128, (arch, cases[i], length)
+        start = BASE + 128 * i
+        cpu.mem_write(start, code)
+        if arch == "riscv64":
+            check_rv_precision(code, w, op)
+        out = 96 - w if op == 4 else w
+        upper = 0xffffffff00000000 if w == 32 else 0
+        for a, b in inputs(w):
+            cpu.reg_write(reg, a | upper)
+            cpu.reg_write(reg + 1, b | upper)
+            if link is None:
+                cpu.reg_write(sp, STACK - 8)
+                cpu.mem_write(STACK - 8, struct.pack("<Q", STOP))
+            else:
+                cpu.reg_write(sp, STACK)
+                cpu.reg_write(link, STOP)
+            x, y = number(a, w), number(b, w)
+            expected = OPS[op](y, x) if swap else OPS[op](x, y)
+            cpu.emu_start(start, STOP, count=32)
+            assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
+            result = cpu.reg_read(reg)
+            actual = result & ((1 << out) - 1)
+            assert (actual == bits(expected, out) or
+                    math.isnan(expected) and math.isnan(number(actual, out))), (
+                        arch, cases[i], hex(a), hex(b), hex(actual), expected, code.hex())
+            runs += 1
+    assert pos == len(data)
+    print(arch, runs, "floating-point executions passed")
+
+
+for target in ("x86_64", "aarch64", "riscv64"):
+    check(target)

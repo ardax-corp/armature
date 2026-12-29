@@ -92,3 +92,25 @@ To check the boundary against a real C compiler, run `scripts/test.sh --cross`
 then `scripts/check-link.sh`. The [C caller](../tests/floating.c) mixes
 20 arguments, checks signed zeros, infinities, NaNs, subnormals, halfway rounding and overflow,
 and exercises register pressure with 32 simultaneously live values.
+
+For raw arithmetic checks, install the [test dependencies](differential.md)
+and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
+executes 12,000 cases per target. It tests both operand orders using signed
+zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
+bit patterns. It compares all result bits at the requested precision except
+for NaNs, where any NaN is accepted. Tests use Python binary64 arithmetic
+and round F32 results to binary32.
+
+Unicorn 2.1.4 clears the upper word of RV64 floating-point registers after
+single-precision arithmetic, even for an isolated FADD.S. The runner checks
+the low 32 bits and independently disassembles the RISC-V instructions to
+verify precision. Checking NaN boxing of the high word requires a conforming
+emulator or hardware.
+
+With `qemu-riscv64` on PATH, `scripts/check-link.sh` additionally runs the
+linked C suite and [an assembly caller](../tests/boxing.S) under QEMU.
+The caller reads all 64 bits of fa0 after F32 division, F64 demotion and
+a NaN constant return. Exit statuses 101, 102 and 103 respectively identify
+a bit mismatch. Lower positive statuses identify a failed C source line.
+To repeat this check on RV64 Linux hardware, copy the static executable
+`target/riscv64-boxing` from that run and execute it directly.

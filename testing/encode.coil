@@ -1,4 +1,5 @@
 use armature::ir::Unary;
+use armature::ir::FloatOp;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Edge;
@@ -107,6 +108,34 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 39 {
+        let w = if bits == 32 {
+            Width::F32
+        } else {
+            Width::F64
+        };
+        let f = Function::new([w, w], w);
+        if a == 4 {
+            f.result = if bits == 32 {
+                Width::F64
+            } else {
+                Width::F32
+            };
+            let kind = if bits == 32 {
+                Conversion::Promote
+            } else {
+                Conversion::Demote
+            };
+            f.output = f.push(Node::Convert(kind, b));
+        } else {
+            let ops = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div];
+            f.output = f.push(Node::Float(ops[a], b, 1 - b));
+        }
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
     } else if op == 38 {
         let w = if bits == 32 {
             Width::I32
