@@ -140,15 +140,16 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
             Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
         };
-    } else if op == 40 {
+    } else if op == 40 || op == 42 {
         // Input arrays and result share a buffer. Each step overwrites
         // the corresponding left limb, then returns the final flag.
         let w = Width::I64;
         let f = Function::new([w, Width::I32], Width::I32);
         let incoming: Option<int> = None;
-        if d != 0 {
+        if op == 40 && d != 0 {
             incoming = Some(1);
         }
+        let first_bit = -1;
         let i = 0;
         while i < b {
             let lhs = f.push(Node::LoadAt(w, 0, i * 8));
@@ -170,6 +171,17 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                     sub_borrow(f, lhs, rhs, incoming)
                 };
                 let _ = f.push(Node::StoreAt(0, i * 8, value));
+                if i == 0 {
+                    first_bit = bit;
+                } else if op == 42 {
+                    // Expose one of the values a fused step would discard.
+                    let escape = if d == 0 {
+                        first_bit
+                    } else {
+                        bit - 6 + d
+                    };
+                    let _ = f.push(Node::StoreAt(0, 32, escape));
+                }
                 incoming = Some(bit);
                 f.output = bit;
             }

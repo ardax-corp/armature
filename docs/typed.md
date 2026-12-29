@@ -249,9 +249,14 @@ fn main() {
 Carry IDs can cross block edges like other I32 values. For adjacent
 arithmetic and wrap checks on register operands, x86-64 and AArch64
 can read the arithmetic flags directly. RV64 uses unsigned comparisons.
-The current lowering still materializes intermediate bits between
-limbs. Native carry chains and the C by-value ABI for `__int128`
-are tracked in [#29](https://github.com/ardax-corp/armature/issues/29).
+For a chain in an integer `Function`, start with `None` and pass each
+bit to the next step of the same kind. The x86-64 and AArch64 emitters
+can then keep the bit in flags between register operations, including
+across I64 loads and stores. Reading an intermediate bit elsewhere,
+switching operation or crossing blocks can require an explicit integer
+bit. See [measurements and limits](design.md#carry-chains). The C
+by-value ABI for `__int128` remains open in
+[#29](https://github.com/ardax-corp/armature/issues/29).
 
 ## High-half multiplication
 

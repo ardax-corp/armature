@@ -20,6 +20,9 @@ use armature::ir::is_high_product;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
+use armature::flags::next_limb;
+use armature::flags::internal_step;
+use armature::passes::live_until;
 use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
@@ -67,7 +70,18 @@ impl Backend for SystemV {
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
         enter(code, target, f.params, regs, frame, kept);
-        emit_nodes(code, target, f.nodes, widths, regs, saved);
+        emit_body(
+            code,
+            target,
+            f.nodes,
+            widths,
+            regs,
+            saved,
+            f.params.len(),
+            widths.len(),
+            -1,
+            f.output,
+        );
         let src = reload(code, target, regs[f.output], 0);
         if src != 0 {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
@@ -448,12 +462,30 @@ fn emit_range(
     int end,
     int occupied_mask,
 ) {
+    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1);
+}
+
+fn emit_body(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+    int output,
+) {
     let call_index = 0;
     let used = occupied_mask;
     let paired = false;
     let params = widths.len() - nodes.len();
     let id = start;
     let flag_id = -1;
+    let chain = -1;
+    let last: Vec<int> = Vec::new();
+    let carry_set = false;
     while id < end {
         let node = nodes[id - params];
         let location = regs[id];
@@ -469,7 +501,44 @@ fn emit_range(
         if dst == -1 || dst == REMATERIALIZE {
             continue;
         }
+        if id - 1 == chain {
+            if let Node::Apply(_, a, b) = node {
+                let result = regs[chain + 3];
+                let dest = if result == regs[b] && result != regs[a] {
+                    10
+                } else {
+                    result
+                };
+                if dest != regs[a] {
+                    copy_reg(code, dest, regs[a]);
+                }
+                let opcode = if carry_set {
+                    0x13
+                } else {
+                    0x1b
+                };
+                code.x86_rr(opcode, dest, regs[b], true);
+                if result != dest {
+                    copy_reg(code, result, dest);
+                }
+            }
+            flag_id = chain + 5;
+            id = flag_id;
+            continue;
+        }
         if id - 1 == flag_id {
+            if output >= 0 {
+                let k = next_limb(nodes, widths, regs, flag_id, carry_set);
+                if k >= 0 {
+                    if last.len() == 0 {
+                        last = live_until(params, nodes, [output]);
+                    }
+                    if internal_step(last, flag_id, k) {
+                        chain = k;
+                        continue;
+                    }
+                }
+            }
             code.x86_rr(0x0f92, 0, dst, false);
             code.x86_rr(0x0fb6, dst, dst, false);
             if location >= FIRST_SLOT {
@@ -699,6 +768,7 @@ fn emit_range(
                        regs[id] >= 0 &&
                        tests_wrap(nodes[id - params], op, a, b, id - 1) {
                         flag_id = id;
+                        carry_set = op == Binary::Add;
                         if dst != lhs {
                             code.x86_rr(0x8b, dst, lhs, wide);
                         }

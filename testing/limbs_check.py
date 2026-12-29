@@ -13,6 +13,17 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 BASE, DATA, STOP = 0x10000, 0x20000, 0x21000
 CASES = list(product((40,), range(2), (1, 2, 4), range(2)))
 CASES += [(40, 2, 1, 0), (40, 3, 1, 0), (41, 0, 2, 1), (41, 1, 2, 1)]
+CASES += list(product((42,), range(2), (2,), (0, 1, 2, 3, 5)))
+
+
+def escape_value(op, x, y, field):
+    mask = (1 << 64) - 1
+    sign = -1 if op else 1
+    first = ((x & mask) + sign * (y & mask)) >> 64 & 1
+    partial = (x >> 64) + sign * (y >> 64)
+    second = ((partial & mask) + sign * first) >> 64 & 1
+    return {0: first, 1: partial & mask, 2: partial >> 64 & 1,
+            3: first, 5: second}[field]
 
 
 def check(arch):
@@ -35,11 +46,12 @@ def check(arch):
         path = Path(tmp) / "limbs"
         path.write_bytes(b"".join(struct.pack("<5Bq", case[0], 64, *case[1:], 0) for case in CASES))
         data = subprocess.check_output(["target/test-encode", arch, path])
-    cpu.mem_map(BASE, 4096)
+    cpu.mem_map(BASE, 8192)
     cpu.mem_map(DATA, 8192)
     rng = random.Random(29)
     runs = pos = 0
-    for i, (_, op, limbs, incoming) in enumerate(CASES):
+    for i, (kind, op, limbs, field) in enumerate(CASES):
+        incoming = 0 if kind == 42 else field
         start = BASE + 256 * i
         code = data[pos + 1:pos + 1 + data[pos]]
         pos += 1 + len(code)
@@ -52,6 +64,11 @@ def check(arch):
                 assert ("adds", "subs")[op] in names
             if arch == "riscv64":
                 assert "sltu" in names
+        if kind == 40 and limbs == 4 and not incoming:
+            if arch == "x86_64":
+                assert names.count(("adc", "sbb")[op]) == 3 and names.count("setb") == 1
+            if arch == "aarch64":
+                assert names.count(("adcs", "sbcs")[op]) == 3 and names.count("cset") == 1
         cpu.mem_write(start, code)
         size = 8 * limbs
         width = 8 * size
@@ -61,7 +78,7 @@ def check(arch):
         pairs += [(rng.getrandbits(width), rng.getrandbits(width)) for _ in range(128)]
         for (x, y), carry in product(pairs, range(incoming + 1)):
             right = y.to_bytes(size, "little")
-            cpu.mem_write(DATA, x.to_bytes(size, "little") + right)
+            cpu.mem_write(DATA, x.to_bytes(size, "little") + right + b"\xaa" * 8)
             cpu.reg_write(ptr, DATA)
             cpu.reg_write(bit, carry)
             cpu.reg_write(sp, STOP - 8 if arch == "x86_64" else STOP)
@@ -78,6 +95,10 @@ def check(arch):
             assert cpu.mem_read(DATA, 2 * size) == (exact & mask).to_bytes(size, "little") + right, (
                 arch, op, limbs, x, y, carry, names)
             assert cpu.reg_read(out) == high, (arch, op, limbs, x, y, carry, names)
+            if kind == 42:
+                length = 8 if field in (1, 3) else 4
+                actual = int.from_bytes(cpu.mem_read(DATA + 32, length), "little")
+                assert actual == escape_value(op, x, y, field), (arch, op, field, x, y, names)
             runs += 1
     assert pos == len(data)
     print(arch, runs, "limb arithmetic checks passed")

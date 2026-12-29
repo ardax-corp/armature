@@ -612,3 +612,36 @@ rose on all targets. The tradeoff is a scan of pending register moves
 on each scheduled reload. The other 18 benchmarks kept their byte and
 stack counts. Four, one and four reload opportunities respectively
 remain in the pressure and delayed-input cases.
+
+## Carry chains
+
+[Issue #29](https://github.com/ardax-corp/armature/issues/29) calls for
+arithmetic on arrays of limbs. The [builder API](typed.md#limb-arithmetic)
+expresses a step as two arithmetic operations, two unsigned comparisons,
+an extension and an OR. That keeps carry IDs available to ordinary
+optimizations and makes the sequence portable.
+
+In integer functions the x86-64 and AArch64 emitters recognize this
+sequence after allocation. They check the operation, operand IDs,
+register availability and last uses before skipping any intermediate
+result. A candidate triggers one lazy last-use analysis per function.
+Only I64 loads and stores can intervene between steps. Their addressing
+sequences and spill moves preserve the flags. AArch64 subtraction
+propagates the inverse of borrow through C, so only the final CSET
+needs to invert the condition. Graph and mixed-scalar emission retain
+the portable expansion because an emission range alone does not identify
+all escaping values.
+
+The following counts include loads, stores, the final flag result and
+return for in-place operations on two four-word arrays. The starting
+point is commit `7d7811c`, which already reused adjacent wrap checks.
+Run `scripts/check-encodings.sh` to exercise these functions (operation 40,
+four limbs, no input bit in `testing/limbs_check.py`). The disassembly
+checks require three carry instructions and a single flag extraction
+on the two targets with condition flags.
+
+| Target | Add instructions | Add bytes | Subtract instructions | Subtract bytes |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 48 → 21 | 166 → 73 | 48 → 26 | 166 → 88 |
+| AArch64 | 34 → 19 | 136 → 76 | 34 → 19 | 136 → 76 |
+| RV64 | 37 → 37 | 148 → 148 | 37 → 37 | 148 → 148 |

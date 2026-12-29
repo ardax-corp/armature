@@ -1,4 +1,8 @@
-use armature::ir::{Node, Binary};
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Conversion;
+use armature::stack::FIRST_SLOT;
 
 // An adjacent unsigned comparison can read the arithmetic flags directly.
 // Require the exact SSA operands even when allocation reuses a register.
@@ -8,6 +12,104 @@ fn tests_wrap(Node next, Binary op, int a, int b, int result) -> bool {
             return x == result && (y == a || y == b);
         }
         return op == Binary::Sub && x == a && y == b;
+    }
+    return false;
+}
+
+// A carry can cross full-word memory traffic. Both emitters preserve
+// flags for these accesses, including address formation and spill moves.
+// No I64 address or data operand can read the pending I32 flag.
+fn preserves_flags(Node node, Width w) -> bool {
+    if w != Width::I64 {
+        return false;
+    }
+    return match node {
+        Node::Load(_, _) => true,
+        Node::LoadAt(_, _, _) => true,
+        Node::Store(_, _) => true,
+        Node::StoreAt(_, _, _) => true,
+        default => false,
+    };
+}
+
+// Recognize the six nodes from limbs::step with a carry input. Only
+// collapse a step if the intermediate values cannot escape. Build the
+// last-use table lazily, once per function containing candidate chains.
+fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool add) -> int {
+    let params = widths.len() - nodes.len();
+    let k = flag + 1;
+    while k + 5 < widths.len() && preserves_flags(nodes[k - params], widths[k]) {
+        k = k + 1;
+    }
+    if k + 5 >= widths.len() || widths[k] != Width::I64 {
+        return -1;
+    }
+    let i = k - params;
+    let op = if add {
+        Binary::Add
+    } else {
+        Binary::Sub
+    };
+    if let Node::Apply(kind, a, b) = nodes[i] {
+        if kind != op ||
+           !tests_wrap(nodes[i + 1], op, a, b, k) ||
+           !in_register(regs[a]) ||
+           !in_register(regs[b]) {
+            return -1;
+        }
+        // Exclude literals, which may have no live home at this use.
+        if a >= params && is_literal(nodes[a - params]) {
+            return -1;
+        }
+        if b >= params && is_literal(nodes[b - params]) {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    if let Node::Convert(Conversion::ZeroExtend, bit) = nodes[i + 2] {
+        if bit != flag {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    if let Node::Apply(kind, x, y) = nodes[i + 3] {
+        if kind != op ||
+           x != k ||
+           y != k + 2 ||
+           !in_register(regs[k + 3]) ||
+           !tests_wrap(nodes[i + 4], op, x, y, k + 3) {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    if let Node::Apply(Binary::Or, x, y) = nodes[i + 5] {
+        if x != k + 1 || y != k + 4 || regs[k + 5] < 0 {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    return k;
+}
+
+fn internal_step(Vec<int> last, int flag, int k) -> bool {
+    return last[flag] == k + 2 &&
+           last[k] <= k + 4 &&
+           last[k + 1] == k + 5 &&
+           last[k + 2] <= k + 4 &&
+           last[k + 4] == k + 5;
+}
+
+fn in_register(int location) -> bool {
+    return location >= 0 && location < FIRST_SLOT;
+}
+
+fn is_literal(Node node) -> bool {
+    if let Node::Const(_, _) = node {
+        return true;
     }
     return false;
 }
