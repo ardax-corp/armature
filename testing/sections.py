@@ -30,6 +30,11 @@ def fixture_bodies(fixture):
         parent = names[-2].encode()
         name, = set(re.findall(re.escape(parent) + rb"::<lambda@[0-9]+>", data))
         names.insert(-1, name.decode())
+    if fixture == "factory":
+        targets = dict.fromkeys(re.findall(rb"pick_op::<lambda@[0-9]+>", data))
+        assert len(targets) == 2
+        start = names.index("pick_op") + 1
+        names[start:start] = [name.decode() for name in targets]
     if fixture == "two_captures":
         targets = dict.fromkeys(re.findall(rb"two::<lambda@[0-9]+>", data))
         assert len(targets) == 2
@@ -526,10 +531,13 @@ def factories():
     def binding(name, words):
         target, = [n for n in bodies if n.startswith(name + "::")]
         return f"{label(name)},{label(target)},{words}"
+    small, large = [label(n) for n in bodies if n.startswith("pick_op::")]
+    pick = label("pick_op")
     opts = ["--factory", binding("adder", 1), "invoke_add", "i64,i64,i64",
-            "--factory", binding("adjust", 2), "invoke_add", "i64,i64,i64"]
+            "--factory", binding("adjust", 2), "invoke_add", "i64,i64,i64",
+            "--factory", f"{pick},{small},1,{large},2", "invoke_pick", "i64,i64,i64"]
     # Callers can precede both the factory and its lambda.
-    names = ["combine", "rolling"] + list(bodies)[:4]
+    names = ["combine", "rolling"] + [n for n in bodies if n not in ("combine", "rolling")]
     key = ",".join(names)
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     path = Path("target/factory.cnmir")
@@ -538,6 +546,20 @@ def factories():
         obj = Path(f"target/{arch}-factory.o")
         obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
         assert not subprocess.check_output(["nm", "-u", obj])
+    # Strip the second branch's constructor and cleanup. A valid first
+    # return must never authorize a later return of an uninitialized slot.
+    arm = struct.pack("<IIBIBI", 2, 2, 16, 8, 4, large)
+    body = bodies["pick_op"]
+    start = body.index(arm)
+    end = body.index(struct.pack("<BBIBI", 2, 1, 8, 0, 0), start)
+    missing = body[:start] + struct.pack("<II", 2, 0) + body[end:]
+    reject(data.replace(body, missing), "missing MIR factory return", key, *opts)
+    reject(data, "invalid MIR factory constructor", key, *opts[:9],
+           f"{pick},{small},2,{large},2", *opts[10:])
+    reject(data, "unused MIR factory target", key, *opts[:9],
+           opts[9] + ",4294967280,1", *opts[10:])
+    reject(data, "conflicting MIR factory dispatchers", key, *opts[:9],
+           f"{pick},{small},1", *opts[10:], "--factory", f"{pick},{large},2", "other", opts[-1])
     reject(data, "unbound MIR closure factory", key, *opts[4:])
     reject(data, "invalid MIR factory constructor", key, "--factory", binding("adder", 2), *opts[2:])
     reject(data, "invalid MIR factory binding", key, "--factory", binding("adder", 0), *opts[2:])

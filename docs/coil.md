@@ -595,7 +595,7 @@ partial application and user cleanup remain unsupported.
 Use `--factory FUNCTION DISPATCHER RESULT,i64[,PARAM...]` for a local
 function that constructs a new closure and returns it. The caller owns
 the storage, so the result remains valid when the factory returns. A
-factory binding includes the capture binding for its lambda. The types
+factory binding covers all captured lambdas returned by the function. The types
 describe the dispatcher, starting with its result and environment address.
 
 In [this example](../adapters/fixtures/factory.coil), `adder` captures
@@ -603,45 +603,54 @@ an integer and `adjust` captures a double and a Boolean. Both return
 functions from integer to integer. The caller `combine` keeps both
 results live and calls the first again after invoking the second.
 `rolling` creates the next closure before using the previous one.
+`pick_op` returns either an adder capturing one integer or a multiply-add
+function capturing two. Both branches use the same dispatcher and can
+write directly into the same buffer.
 
 Run on x86-64 Linux after building the archive driver.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/factory.coil -o target/factory.ccoil
-scripts/archive-object.sh target/factory.ccoil --closure combine,rolling \
+scripts/archive-object.sh target/factory.ccoil --closure combine,rolling,run_choice \
     x86_64 target/factory.o \
     --factory adder invoke_add i64,i64,i64 \
-    --factory adjust invoke_add i64,i64,i64
+    --factory adjust invoke_add i64,i64,i64 \
+    --factory pick_op invoke_pick i64,i64,i64
 cc -DFACTORY_MAIN tests/factory.c target/factory.o -o target/factory
 target/factory
 ```
 
-The [C test](../tests/factory.c) checks both output buffers, prints the
-two results for each input from −10 to 20 and checks 10,000 iterations.
-For input 2 the results are 9 and 7.
+The [C test](../tests/factory.c) checks buffer boundaries, prints the
+three results for each input from −10 to 20 and checks 10,000 iterations.
+For input 2 the results are 9, 7 and 5.
 
 **Calling convention.** The generated factory takes its ordinary scalar
 arguments followed by an eight-byte-aligned writable address in an I64
 slot. It writes the environment there and returns the same address.
 Allow eight bytes per capture plus eight bytes for the tag if multiple
-targets share the dispatcher. Here `adder` needs 16 bytes and `adjust`
-needs 24. Keep buffers distinct until their last use. Generated Coil
+targets share the dispatcher. Size the buffer for the largest possible
+result. Here `adder` needs 16 bytes and both `adjust` and `pick_op` need 24.
+Keep buffers distinct until their last use. Generated Coil
 callers reserve these buffers automatically and reuse them across
 iterations when safe. The dispatcher borrows the address only for the
 duration of each invocation.
 
-The factory must be defined in the same group, take scalar arguments
-and have a single MIR block returning its one captured lambda directly.
-The closure cannot outlive the caller's buffer. General managed returns
+The factory must be defined in the same group and take scalar arguments.
+Each returning MIR block must construct one fresh captured lambda and
+return it directly. All branches must agree on the dispatcher and its
+signature. A constructor in a predecessor block or a merged return
+value is unsupported. The closure cannot outlive the caller's buffer.
+General managed returns
 and forwarding a returned closure out of another Coil function remain
 unsupported.
 
-For raw sections, use `--factory LABEL,TARGET,WORDS SYMBOL TYPES`. The
-three numbers are the factory entry label, lambda entry label and
-capture count excluding the tag. Library users can call
+For raw sections, use `--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES`.
+After the factory entry label, give one pair per distinct target. Each
+pair specifies the lambda entry label and capture count excluding the tag.
+Library users can call
 `coil::section::import_factories(section, names, options, functions, captures, factories)`.
-Pass a `new Factory(label, target, words)` in the last vector and the
+For each target, pass `new Factory(label, target, words)` in the last vector and the
 lambda's `CaptureBinding` in `captures`. The reader checks the binding
 against the constructor and the returned value.
 

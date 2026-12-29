@@ -39,19 +39,20 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, H
                     if let MirInst::Alloc {
                         kind: MirAllocKind::Fn { target, mask: 0, .. }, elems, ..
                     } = inst && !elems.is_empty() {
-                        if kind == "factory" {
-                            let entry = body.entry.ok_or_else(|| format!("no entry label for {name:?}"))?;
-                            found.push(format!("{},{},{}", entry.0, target.0, elems.len()));
-                        } else if seen.insert(target.0) {
+                        if seen.insert(target.0) {
                             found.push(target.0.to_string());
+                            if kind == "factory" {
+                                found.push(elems.len().to_string());
+                            }
                         }
                     }
                 }
                 if found.is_empty() {
                     return Err(format!("no captured target in {name:?}"));
                 }
-                if kind == "factory" && found.len() != 1 {
-                    return Err(format!("expected one closure constructor in factory {name:?}"));
+                if kind == "factory" {
+                    let entry = body.entry.ok_or_else(|| format!("no entry label for {name:?}"))?;
+                    found.insert(0, entry.0.to_string());
                 }
                 if kind == "capture-in" && found.len() > 1 {
                     return Err(format!("multiple captured targets in {name:?}; use --capture LABEL or --capture-all-in"));

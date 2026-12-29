@@ -35,11 +35,26 @@ fn rolling(int n) -> int {
     return total;
 }
 
+#[inline(never)]
+fn pick_op(bool flag, int a, int b) -> fn(int x) -> int {
+    if flag {
+        return fn (int x) use (a) => x + a;
+    }
+    return fn (int x) use (a, b) => x * a + b;
+}
+
+#[inline(never)]
+fn run_choice(int n) -> int {
+    let f = pick_op(n > 0, n, 4);
+    return f(3);
+}
+
 fn main() {
     let n = -10;
     while n <= 20 {
         println(combine(n).show())?;
         println(rolling(n).show())?;
+        println(run_choice(n).show())?;
         n += 1;
     }
 }

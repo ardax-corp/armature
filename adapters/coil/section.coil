@@ -138,7 +138,8 @@ fn capture_dispatch(
 }
 
 /// A local scalar factory writes a fresh closure to a final caller-provided
-/// address. The target also needs its ordinary CaptureBinding.
+/// address. Supply one Factory and CaptureBinding per possible target.
+/// All targets of a factory must use the same dispatcher.
 class Factory {
     pub label: int,
     pub target: int,
@@ -184,7 +185,11 @@ class Reader {
     zeros: HashSet<int>,
     homes: HashSet<int>,
     home_limit: int,
+    // The largest result sets the caller's slot size. Each return arm
+    // must still match its own declared layout and dispatcher.
     factories: HashMap<int, Factory>,
+    layouts: HashMap<int, int>,
+    buffer: int,
     factory: Option<Factory>,
     output: int,
 }
@@ -490,14 +495,17 @@ impl Reader {
             0
         };
         if let Some(factory) = self.factory {
-            if self.output >= 0 ||
-               label != factory.target ||
-               count != factory.words ||
-               block.label != 0 {
+            let key = (factory.label << 32) | label;
+            let words = self.layouts.get_or(key, 0);
+            if self.output >= 0 || (words != count && words != -count) {
                 raise "invalid MIR factory constructor";
             }
+            // Negate a validated size so we can reject unused bindings
+            // without a second table. Multiple arms may use one target.
+            let _ = self.layouts.insert(key, -count);
             self.output = dst;
             self.forwarding.dispatch(self.active.get_or(dst, -1), item.symbol)?;
+            dst = self.buffer;
         } else {
             block.nodes.push(Node::StackSlot(offset + 8 * count));
             block.outputs.push(dst);
@@ -967,6 +975,10 @@ impl Reader {
         self.pad_word(0xffffffff)?;
     }
 
+    pub fn used_target(Factory f) -> bool {
+        return self.layouts.get_or((f.label << 32) | f.target, 0) == -f.words;
+    }
+
     pub fn fields(int label) -> Vec<Width> {
         return self.captures.get_or(label, Vec::new());
     }
@@ -1062,7 +1074,6 @@ impl Reader {
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
         self.factory = self.factories.get(label_id);
-        self.output = -1;
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
@@ -1097,6 +1108,12 @@ impl Reader {
                 raise "expected MIR factory heap result";
             }
             self.forwarding.scalar_target(factory.label)?;
+            // One hidden final argument dominates every return arm, even
+            // when a select later splits a source block.
+            self.buffer = self.next;
+            self.next = self.next + 1;
+            entry.params.push(Width::I64);
+            entry.inputs.push(self.buffer);
             Width::I64
         } else {
             scalar(kind)?
@@ -1107,9 +1124,6 @@ impl Reader {
         }
         self.expect(0)?;
         let n = self.word()?;
-        if self.factories.contains(label_id) && n != 1 {
-            raise "expected single-block MIR factory";
-        }
         if n == 0 {
             raise "missing MIR entry";
         }
@@ -1118,7 +1132,10 @@ impl Reader {
         let seen: HashMap<int, bool> = HashMap::new();
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
+        let is_factory = self.factories.contains(label_id);
+        let returned = false;
         for index in 0..n {
+            self.output = -1;
             let label = self.word()?;
             if !seen.insert(label, true) || (index == 0 && label != 0) {
                 raise "invalid MIR block";
@@ -1141,7 +1158,7 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
-            if self.factories.contains(label_id) && (term != 2 || self.output < 0) {
+            if is_factory && ((term == 2) != (self.output >= 0)) {
                 raise "missing MIR factory return";
             }
             if term == 0 {
@@ -1156,7 +1173,8 @@ impl Reader {
                     if self.word()? != self.output {
                         raise "wrong MIR factory return";
                     }
-                    block.operand = self.output;
+                    returned = true;
+                    block.operand = self.buffer;
                 } else {
                     block.operand = self.value(result)?;
                 }
@@ -1177,11 +1195,8 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
-        if self.output >= 0 {
-            // A select can split a single MIR block. Bind the constructor
-            // result to the hidden final parameter on the true entry.
-            blocks[0].params.push(Width::I64);
-            blocks[0].inputs.push(self.output);
+        if is_factory && !returned {
+            raise "missing MIR factory return";
         }
         while self.choices.len() > 0 {
             let slot = self.choices.pop() ?? 0;
@@ -1343,6 +1358,7 @@ fn decode_group(
         callbacks.push(new CallbackBinding("", 0, item.symbol, item.signature));
     }
     let factories: HashMap<int, Factory> = HashMap::new();
+    let layouts: HashMap<int, int> = HashMap::new();
     for f in returns {
         if f.label < 0 ||
            f.label >= 0xffffffff ||
@@ -1350,9 +1366,20 @@ fn decode_group(
            !captures.contains(f.target) ||
            f.words < 1 ||
            f.words > 16 ||
-           !factories.insert(f.label, f) {
+           !layouts.insert((f.label << 32) | f.target, f.words) {
             raise "invalid MIR factory binding";
         }
+        if let Some(previous) = factories.get(f.label) {
+            let a = targets.get_or(previous.target, -1);
+            let b = targets.get_or(f.target, -1);
+            if functions[a].symbol != functions[b].symbol {
+                raise "conflicting MIR factory dispatchers";
+            }
+            if previous.words >= f.words {
+                continue;
+            }
+        }
+        let _ = factories.insert(f.label, f);
     }
     let reader = new Reader(
         section,
@@ -1378,6 +1405,8 @@ fn decode_group(
         HashSet::new(),
         0,
         factories,
+        layouts,
+        -1,
         None,
         -1,
     );
@@ -1438,6 +1467,9 @@ fn decode_group(
     for f in returns {
         if !symbols.contains(handler + "#" + f.label.show()) {
             raise "missing MIR factory definition";
+        }
+        if !reader.used_target(f) {
+            raise "unused MIR factory target";
         }
     }
     for item in functions {
