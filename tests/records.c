@@ -19,7 +19,67 @@ struct tag external_tag(word a, word b, word c, word d, word e, word f, word g, 
     return t;
 }
 
+struct pair { float x, y; };
+extern word reverse_pair_0(struct pair, float);
+extern word reverse_pair_6(double, double, double, double, double, double, struct pair, float);
+extern word reverse_pair_7(double, double, double, double, double, double, double, struct pair, float);
+extern word reverse_pair_8(double, double, double, double, double, double, double, double, struct pair, float);
+
+extern word reverse_pair_full(double, double, double, double, double, double, double, double,
+                              word, word, word, word, word, word, word, word, struct pair, float);
+struct wrapper { float value; };
+extern struct wrapper negate_wrapper(struct wrapper);
+
+static word payload(struct pair p, float tail) {
+    union { float f; unsigned bits; } x = {p.x}, y = {p.y};
+    return tail == 6.25f ? (word)x.bits << 32 | y.bits : 0;
+}
+
+word check_pair_0(struct pair p, float tail) {
+    return payload(p, tail);
+}
+
+word check_pair_6(double a, double b, double c, double d, double e, double f,
+                  struct pair p, float tail) {
+    return a == 1 && b == 2 && c == 3 && d == 4 && e == 5 && f == 6 ? payload(p, tail) : 0;
+}
+
+word check_pair_7(double a, double b, double c, double d, double e, double f,
+                  double g, struct pair p, float tail) {
+    return g == 7 ? check_pair_6(a,b,c,d,e,f,p,tail) : 0;
+}
+
+word check_pair_8(double a, double b, double c, double d, double e, double f,
+                  double g, double h, struct pair p, float tail) {
+    return h == 8 ? check_pair_7(a,b,c,d,e,f,g,p,tail) : 0;
+}
+
+word check_pair_full(double a, double b, double c, double d, double e, double f, double g, double h,
+                     word i, word j, word k, word l, word m, word n, word o, word q,
+                     struct pair p, float tail) {
+    if (i != 1 || j != 2 || k != 3 || l != 4 || m != 5 || n != 6 || o != 7 || q != 8)
+        return 0;
+    return check_pair_8(a,b,c,d,e,f,g,h,p,tail);
+}
+
 int run_records(void) {
+    if (negate_wrapper((struct wrapper){2.5f}).value != -2.5f) return __LINE__;
+    // A packed pair can also look like a NaN when interpreted as a double.
+    const unsigned samples[][2] = {
+        {0x80000000u, 0x7fc12345u}, {0x7ff81234u, 0x7ff80001u},
+        {0x3fc00000u, 0xc1200000u}, {1, 0x80000001u}
+    };
+    for (unsigned k = 0; k < 4; ++k) {
+        union { unsigned bits; float f; } x = {samples[k][0]}, y = {samples[k][1]};
+        struct pair p = {x.f, y.f};
+        word expected = (word)y.bits << 32 | x.bits;
+        if (reverse_pair_0(p, 6.25f) != expected) return __LINE__;
+        if (reverse_pair_6(1,2,3,4,5,6,p,6.25f) != expected) return __LINE__;
+        if (reverse_pair_7(1,2,3,4,5,6,7,p,6.25f) != expected) return __LINE__;
+        if (reverse_pair_8(1,2,3,4,5,6,7,8,p,6.25f) != expected) return __LINE__;
+        if (reverse_pair_full(1,2,3,4,5,6,7,8,1,2,3,4,5,6,7,8,p,6.25f) != expected)
+            return __LINE__;
+    }
     for (unsigned i = 0; i < 8; ++i) {
         struct tag input = {i & 1, (i & 2) ? -32768 : 32767, (i & 4) ? 0xfffffff0u : 1};
         struct tag output = apply_tag(1, 2, 3, 4, 5, 6, 7, 8, input);

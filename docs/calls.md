@@ -168,6 +168,60 @@ are unsupported. The [complete example](../examples/records.coil)
 passes a struct as the ninth argument and calls a [C function](../tests/records.c)
 that returns another struct by value.
 
+## Floating-point structs
+
+On the three Linux targets, a naturally aligned struct containing only
+one `float` or one `double` uses the corresponding F32 or F64 parameter
+and result type. For **arguments** of type `struct pair { float x, y; }`,
+select the target's plan with `builtins::f32_pair_argument(target, prefix)`.
+The prefix contains all preceding Armature parameter widths in order,
+including the slots used for any earlier structs.
+
+This example constructs the body of `float sum_pair(struct pair value)`
+for AArch64. Choose the same target when emitting the function.
+
+```coil
+use armature::builtins::{Native, f32_pair_argument};
+use armature::records::{pair_slots, unpack_pair};
+use armature::ir::{FloatOp, Function, Node, Width};
+
+fn main() {
+    let params: Vec<Width> = Vec::new();
+    let first = params.len();
+    let plan = f32_pair_argument(Native::Aapcs64, params);
+    for w in pair_slots(plan) {
+        params.push(w);
+    }
+    let f = Function::new(params, Width::F32);
+    let (x, y) = unpack_pair(f, plan, first);
+    f.output = f.push(Node::Float(FloatOp::Add, x, y));
+}
+```
+
+For outgoing calls, append the IDs from `pack_pair(builder, plan, x, y)`
+to the argument vector. Use the same `pair_slots(plan)` in any declaration
+or callback prototype. Classify each pair at its position in that callee's
+signature. `unpack_pair` takes the first ID of the contiguous incoming
+slots. Both helpers work with functions, blocks and SSA builders.
+
+| Target | Placement of a pair of floats |
+| --- | --- |
+| System V x86-64 | Both fields together in one XMM register or one stack slot |
+| AAPCS64 | Two FP registers if both are available, otherwise one stack slot |
+| RV64 LP64D | Two FP registers if both are available, otherwise one integer register or one stack slot |
+
+The helpers use bitcasts when two F32 fields travel in a single F64 or
+I64 slot. Keep those bits intact until unpacking. With one FP register
+left, AAPCS64 skips it and places the pair and later FP arguments on the
+stack. The plan accounts for that register with an unused F64 slot. On
+RV64 the register remains available to a later scalar float. Count all
+lowered slots toward the 256-argument limit.
+
+Pair **returns**, mixed integer and floating-point records, and larger
+floating-point structs still require a pointer-based interface. See the
+[complete example](../examples/records.coil) and [linked C tests](../tests/records.c)
+for register and stack cases.
+
 ## ABI contract
 
 These rules cover incoming and outgoing calls. See
@@ -198,7 +252,8 @@ for register assignments and stack placement.
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one scalar result. Variadic
-  functions, void results, aggregates outside the [one-slot subset](#small-structs-by-value) and
+  functions, void results, aggregates outside the [integer](#small-structs-by-value)
+  and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved

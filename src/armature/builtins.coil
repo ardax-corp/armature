@@ -1,3 +1,6 @@
+use armature::ir::Width;
+use armature::ir::floating;
+use armature::records::F32Pair;
 use armature::Artifact;
 use armature::rv64::machine as rv_machine;
 use armature::rv64::Lp64d;
@@ -92,4 +95,27 @@ fn linux_elf(string arch) -> Result<ElfTarget, string> {
         Native::Aapcs64 => Ok(elf_target(Target::Aapcs64)),
         Native::Lp64d => Ok(new ElfTarget(243, 4, 4, rv_function, rv_graph)),
     };
+}
+
+/// Classify one argument using the already lowered scalar prefix.
+fn f32_pair_argument(Native target, Vec<Width> prefix) -> F32Pair {
+    if target == Native::SystemV64 {
+        return F32Pair::PackedFloat;
+    }
+    let used = 0;
+    for w in prefix {
+        if floating(w) {
+            used = used + 1;
+        }
+    }
+    if used <= 6 {
+        return F32Pair::Separate;
+    }
+    if target == Native::Lp64d {
+        return F32Pair::PackedInteger;
+    }
+    if used == 7 {
+        return F32Pair::SkipLastFloat;
+    }
+    return F32Pair::PackedFloat;
 }

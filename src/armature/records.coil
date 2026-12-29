@@ -120,3 +120,65 @@ fn extract<T: Sink>(T sink, WordRecord record, int word, int index) -> Result<in
     };
     return Ok(sink.append_node(Node::Convert(conversion, value)));
 }
+
+/// Scalar carriers for a naturally aligned struct containing two floats.
+/// Packed F64 slots are opaque bits. Never use floating arithmetic on them.
+enum F32Pair {
+    Separate,
+    PackedFloat,
+    PackedInteger,
+    SkipLastFloat,
+}
+
+fn pair_slots(F32Pair plan) -> Vec<Width> {
+    return match plan {
+        F32Pair::Separate => [Width::F32, Width::F32],
+        F32Pair::PackedFloat => [Width::F64],
+        F32Pair::PackedInteger => [Width::I64],
+        // AAPCS64 exhausts the FP bank when the whole pair cannot fit.
+        // Consume its remaining register with an unused scalar parameter.
+        F32Pair::SkipLastFloat => [Width::F64, Width::F64],
+    };
+}
+
+fn pack_pair<T: Sink>(T sink, F32Pair plan, int x, int y) -> Vec<int> {
+    if plan == F32Pair::Separate {
+        return [x, y];
+    }
+    let a = sink.append_node(Node::Convert(Conversion::Bitcast, x));
+    let b = sink.append_node(Node::Convert(Conversion::Bitcast, y));
+    let low = sink.append_node(Node::Convert(Conversion::ZeroExtend, a));
+    let high = sink.append_node(Node::Convert(Conversion::ZeroExtend, b));
+    let shifted = literal_op(sink, Binary::Shl, high, 32);
+    let bits = sink.append_node(Node::Apply(Binary::Or, low, shifted));
+    if plan == F32Pair::PackedInteger {
+        return [bits];
+    }
+    let payload = sink.append_node(Node::Convert(Conversion::Bitcast, bits));
+    if plan == F32Pair::SkipLastFloat {
+        return [sink.append_node(Node::Const(Width::F64, 0)), payload];
+    }
+    return [payload];
+}
+
+/// The first ID is the start of the contiguous parameter slots in pair_slots.
+fn unpack_pair<T: Sink>(T sink, F32Pair plan, int first) -> (int, int) {
+    if plan == F32Pair::Separate {
+        return (first, first + 1);
+    }
+    let bits = first;
+    if plan != F32Pair::PackedInteger {
+        let payload = if plan == F32Pair::SkipLastFloat {
+            first + 1
+        } else {
+            first
+        };
+        bits = sink.append_node(Node::Convert(Conversion::Bitcast, payload));
+    }
+    let low = sink.append_node(Node::Convert(Conversion::Truncate, bits));
+    let shifted = literal_op(sink, Binary::ShrU, bits, 32);
+    let high = sink.append_node(Node::Convert(Conversion::Truncate, shifted));
+    let x = sink.append_node(Node::Convert(Conversion::Bitcast, low));
+    let y = sink.append_node(Node::Convert(Conversion::Bitcast, high));
+    return (x, y);
+}

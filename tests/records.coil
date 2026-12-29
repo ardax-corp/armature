@@ -1,3 +1,10 @@
+use armature::builtins::Native;
+use armature::builtins::f32_pair_argument;
+use armature::records::F32Pair;
+use armature::records::pair_slots;
+use armature::records::pack_pair;
+use armature::records::unpack_pair;
+use armature::ir::Node;
 use tests::{assert, matches};
 use armature::layout::Layout;
 use armature::layout::LayoutError;
@@ -70,4 +77,57 @@ test("record helpers work in block-local and function-wide IR") {
     let word = pack(builder, pair, [second, first])?;
     builder.end(Exit::Return(word));
     assert!(localize(builder.finish(w)).is_ok());
+}
+
+test("float pair classification accounts for the complete lowered prefix") {
+    let d = Width::F64;
+    let s = Width::F32;
+    let prefix: Vec<Width> = [d, s, Width::I64, d, s, d, s];
+    let arm = Native::Aapcs64;
+    let rv = Native::Lp64d;
+    assert!(f32_pair_argument(arm, prefix) == F32Pair::Separate);
+    assert!(f32_pair_argument(rv, prefix) == F32Pair::Separate);
+    prefix.push(s);
+    assert!(f32_pair_argument(Native::SystemV64, prefix) == F32Pair::PackedFloat);
+    let next = f32_pair_argument(arm, prefix);
+    assert!(next == F32Pair::SkipLastFloat);
+    let fallback = f32_pair_argument(rv, prefix);
+    assert!(fallback == F32Pair::PackedInteger);
+    for w in pair_slots(fallback) {
+        prefix.push(w);
+    }
+    assert!(f32_pair_argument(rv, prefix) == F32Pair::PackedInteger);
+    for w in pair_slots(next) {
+        prefix.push(w);
+    }
+    assert!(f32_pair_argument(arm, prefix) == F32Pair::PackedFloat);
+}
+
+test("float pair carriers survive unpacking and repacking without numerical conversions") {
+    for plan in [
+        F32Pair::PackedFloat,
+        F32Pair::PackedInteger,
+        F32Pair::Separate,
+        F32Pair::SkipLastFloat,
+    ] {
+        let slots = pair_slots(plan);
+        let f = Function::new(slots, Width::F32);
+        let (x, y) = unpack_pair(f, plan, 0);
+        let args = pack_pair(f, plan, y, x);
+        f.output = f.push(Node::Direct("probe", args, Width::F32));
+        let widths = verify(f)?;
+        assert!(widths[x] == Width::F32 && widths[y] == Width::F32);
+        assert!(args.len() == slots.len());
+        let index = 0;
+        for id in args {
+            assert!(widths[id] == slots[index]);
+            index = index + 1;
+        }
+        if plan == F32Pair::Separate {
+            assert!(f.nodes.len() == 1 && args[0] == 1 && args[1] == 0);
+        }
+        if plan == F32Pair::SkipLastFloat {
+            assert!(matches!(Node::Const(Width::F64, 0), f.nodes[args[0] - slots.len()]));
+        }
+    }
 }

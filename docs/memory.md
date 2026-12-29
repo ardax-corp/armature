@@ -109,6 +109,7 @@ displacement range. Use `offset` and explicit pointer arithmetic there.
 Packed and over-aligned structs, unions, flexible arrays and bit-fields are
 outside this API. See [small structs by value](calls.md#small-structs-by-value)
 to pass or return an integer-only struct of up to eight bytes.
+[Float wrappers and pairs](calls.md#floating-point-structs) use separate ABI rules.
 
 ## Constant byte offsets
 
