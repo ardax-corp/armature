@@ -65,3 +65,8 @@ Coil engines and both Armature targets.
    only after correctness, platform coverage, compilation cost, generated
    memory use and execution performance are measured and accepted. Remove
    Cranelift once the bootstrap and release paths no longer depend on it.
+
+The [SPIR-V investigation](docs/design.md#compute-shaders) is independent
+of these milestones. Its first target is a validated integer buffer-fill
+kernel running through coil-vulkan on lavapipe. CPU integration and
+bootstrap remain the priority.

@@ -167,10 +167,11 @@ sizes. Repeat on an idle host before drawing conclusions from timing or
 RSS changes. For example, after saving the second run, use
 `diff -u /tmp/armature-before.txt /tmp/armature-after.txt`.
 
-The command builds a release executable and runs five cases for each
-target. They cover 64 chained diamonds, nested loops, a loop carrying
-32 values plus a counter, 20 indirect calls with live values and the
-`series` loop imported from optimized Coil MIR. Input construction and
+The command builds a release executable and runs nine cases for each
+target. They cover a small add, 24 live computed values, 24 live constants,
+64 chained diamonds, nested loops, a loop carrying 32 values plus a counter,
+20 indirect calls, a single call with a live value and the `series` loop
+imported from optimized Coil MIR. Input construction and
 MIR import happen before timing. A node is an IR instruction or block
 exit. Parameters are excluded. Each sample compiles the graph at least
 once, using the requested node budget divided by its node count.
@@ -189,4 +190,25 @@ once, using the requested node budget divided by its node count.
 Phase times are medians in ns/function. They need not sum to the total.
 Each sample runs in a fresh process, checks replay against normal output
 byte for byte and includes a warmup. The report rejects changing output
-or incomplete disassembly. CI uses a short run for correctness only.
+or incomplete disassembly.
+
+### Check generated code quality
+
+Run the same static checks as CI with the benchmark dependencies above.
+
+```sh
+scripts/bench-graphs.sh --check --samples 1 --nodes 5000
+```
+
+CI fails when code bytes or explicit stack accesses exceed the
+[checked-in limits](benchmarks/code-size.txt) for either target. Timing and
+RSS are informational. The add, diamonds, nested loops and imported series
+must stay stack-free. The checker also disassembles a deliberate stack
+store on each architecture and verifies that the zero-access limit rejects it.
+
+When accepting a change, inspect the disassembly and confirm the tradeoff.
+Use `scripts/bench-graphs.sh --record --samples 1 --nodes 5000` to replace
+the limits with measured counts. Review `git diff -- benchmarks/code-size.txt`,
+rerun the check and commit the reviewed limits with the change. The
+imported series depends on the Coil toolkit, so compare its MIR if only
+that case changed.

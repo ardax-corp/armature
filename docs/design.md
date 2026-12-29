@@ -131,3 +131,41 @@ when changing call lowering.
 - [Memory displacements](https://github.com/ardax-corp/armature/issues/17)
   affect aliasing. Include offsets and access widths in forwarding checks
   and invalidate potentially overlapping reads after stores.
+
+## Code quality checks and register preferences
+
+- [#19](https://github.com/ardax-corp/armature/issues/19) is covered by
+  [per-target CI limits](../README.md#check-generated-code-quality).
+  Keep counts for both register pressure and constants under pressure.
+  The latter uses values outside the arithmetic immediate ranges so that
+  changes to spill behavior remain visible.
+- [#20](https://github.com/ardax-corp/armature/issues/20) proposes register
+  preferences at returns, calls and edges. Start with returns and measure
+  compile time before and after. Hints must never evict a live value or
+  force a spill. A two-address instruction can still require an input copy,
+  so count total moves and bytes. Use the existing parallel call scheduler
+  as a fallback. Defer block preferences until internal parameters can use
+  independently allocated locations under #7.
+- [#21](https://github.com/ardax-corp/armature/issues/21) is a measurement
+  question. After #7, #8, #14 and #20, count redundant moves and reloads in
+  the benchmarks and adapter output. Only add tracking if the measured
+  savings justify its compilation cost. Prefer skipping redundant moves at
+  emission time so branch offsets stay valid. Extend the symbolic checker
+  to validate any register contents reused this way.
+
+## Compute shaders
+
+[#22](https://github.com/ardax-corp/armature/issues/22) is a separate
+experiment outside the CPU migration path. Keep a SPIR-V implementation
+behind a graph backend with its own module writer. It needs structured
+control flow, dominance, merge information and device capabilities. It
+does not need native register allocation, C calling conventions or ELF.
+Keep invocation IDs, workgroup dimensions and push constants in a
+shader-specific interface. Reject unsupported graphs and indirect calls
+explicitly. Require device support for each optional width and buffer
+addressing mode, and carry the alignment of memory accesses.
+
+The first useful test would fill a buffer through a device address, validate
+the module with `spirv-val`, run it through coil-vulkan on lavapipe and
+compare every word against a CPU reference. Shader syntax and annotations
+belong to the language frontend. No shader support is available yet.

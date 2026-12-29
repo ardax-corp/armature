@@ -7,6 +7,10 @@ import tempfile
 
 import capstone as cs
 
+CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series")
+LIMITS = Path(__file__).with_name("code-size.txt")
+
+
 
 def stack_accesses(arch, code):
     if arch == "x86_64":
@@ -61,21 +65,69 @@ def report(arch, case, samples, budget, path):
     print(f"{arch:8} {case:9} {nodes:5} {rounds:6} {timings} {phases[-1]/nodes:8.1f}"
           f" {len(code):6} {stack:5} {rss:7}    n/a", flush=True)
 
+    return len(code), stack
+
+
+def regressions(name, actual, limits):
+    for key, value, limit in zip(("bytes", "stack accesses"), actual, limits, strict=True):
+        if value > limit:
+            yield f"{name} {key} increased from {limit} to {value}"
+
+
+def check_limits(rows):
+    limits = {}
+    for line in LIMITS.read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        arch, case, size, stack = line.split()
+        if (arch, case) in limits:
+            raise ValueError(f"duplicate limit for {arch} {case}")
+        limits[arch, case] = int(size), int(stack)
+    if rows.keys() != limits.keys():
+        raise ValueError(f"benchmark and limit cases differ: {rows.keys() ^ limits.keys()}")
+    failures = []
+    for (arch, case), actual in rows.items():
+        limit = limits[arch, case]
+        if case in ("add5", "diamonds", "nested", "series") and limit[1] != 0:
+            failures.append(f"{arch} {case} must remain stack-free")
+        failures.extend(regressions(f"{arch} {case}", actual, limit))
+    # Exercise the detector with a real stack store. Give it enough byte
+    # budget to ensure that stack traffic alone is sufficient to fail.
+    for arch, store in (("x86_64", "48890424"), ("aarch64", "e00300f9")):
+        code = bytes.fromhex(store)
+        actual = len(code), stack_accesses(arch, code)
+        if not list(regressions(arch, actual, (len(code), 0))):
+            failures.append(f"{arch} failed to detect a deliberate spill")
+    if failures:
+        raise SystemExit("\n".join(failures))
+    print(f"{len(rows)} code size and stack limits passed. Both deliberate spills detected.")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--nodes", type=int, default=50000, help="node budget per case per sample")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="fail on larger code or more stack accesses")
+    mode.add_argument("--record", action="store_true", help="replace code-size.txt with the current counts")
     args = parser.parse_args()
     if args.samples < 1 or args.nodes < 1:
         parser.error("samples and nodes must be positive")
     print(f"Median of {args.samples} samples, phase times in ns/function, peak RSS in KiB")
     print("target   case      nodes rounds    verify     alloc      emit     total  ns/node"
           "  bytes stack RSS_KiB allocs")
+    rows = {}
     with tempfile.TemporaryDirectory(dir="target") as tmp:
-        for case in ("diamonds", "nested", "carried", "calls", "series"):
+        for case in CASES:
             for arch in ("x86_64", "aarch64"):
-                report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
+                rows[arch, case] = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
+    if args.record:
+        lines = ["# target case bytes stack_accesses"]
+        for (arch, case), (size, stack) in rows.items():
+            lines.append(f"{arch} {case} {size} {stack}")
+        LIMITS.write_text("\n".join(lines) + "\n")
+    if args.check:
+        check_limits(rows)
 
 
 if __name__ == "__main__":

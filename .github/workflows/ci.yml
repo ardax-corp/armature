@@ -29,6 +29,6 @@ jobs:
           COIL_STDLIB: .tools/stdlib/src
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/compile.coil
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/typed.coil
-      - run: scripts/bench-graphs.sh --samples 1 --nodes 5000
+      - run: scripts/bench-graphs.sh --check --samples 1 --nodes 5000
         env:
           COIL_STDLIB: .tools/stdlib/src

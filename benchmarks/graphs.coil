@@ -116,6 +116,47 @@ fn calls() -> Graph {
     return new Graph([b], w);
 }
 
+// Two small API examples provide register-only and live-across-call cases.
+fn small(bool callback) -> Graph {
+    let w = Width::I64;
+    let params: Vec<Width> = [w];
+    if callback {
+        params.push(w);
+    }
+    let b = Block::new(params);
+    let sum = 0;
+    if callback {
+        let reply = b.push(Node::Call(0, [1], w));
+        sum = b.push(Node::Apply(Binary::Add, reply, 1));
+    } else {
+        let five = b.push(Node::Const(w, 5));
+        sum = b.push(Node::Apply(Binary::Add, 0, five));
+    }
+    b.exit = Exit::Return(sum);
+    return new Graph([b], w);
+}
+
+// Wide constants prevent arithmetic immediates from masking spill costs.
+fn pressure(bool constants) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let live: Vec<int> = Vec::new();
+    while live.len() < 24 {
+        let k = b.push(Node::Const(w, 0x123456789 + live.len()));
+        if constants {
+            live.push(k);
+        } else {
+            live.push(b.push(Node::Apply(Binary::Add, 0, k)));
+        }
+    }
+    let result = 0;
+    for id in live {
+        result = b.push(Node::Apply(Binary::Xor, result, id));
+    }
+    b.exit = Exit::Return(result);
+    return new Graph([b], w);
+}
+
 class Replay {
     pub blocks: Vec<(Vec<int>, int, Vec<int>)>,
 }
@@ -231,6 +272,10 @@ fn main() {
         carried()
     } else if argv[2] == "calls" {
         calls()
+    } else if argv[2] == "apply" || argv[2] == "add5" {
+        small(argv[2] == "apply")
+    } else if argv[2] == "pressure" || argv[2] == "constants" {
+        pressure(argv[2] == "constants")
     } else if argv[2] == "series" {
         import_mir(read_text(argv[4]).unwrap_or(""), "series")?
     } else {
