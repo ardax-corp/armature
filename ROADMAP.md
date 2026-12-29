@@ -87,8 +87,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    check arguments against explicit prototypes. [C layout](docs/memory.md#c-structs-and-arrays)
    supports nested records and arrays passed by pointer. [Small integer structs](docs/calls.md#small-structs-by-value)
    can be passed and returned by value in one integer slot. [Floating-point structs](docs/calls.md#floating-point-structs)
-   support single-member arguments and results and F32 pair arguments.
-   Add multi-register returns, mixed structs and indirect result storage.
+   support single-member structs and F32 pairs as arguments and results.
+   Add mixed structs and indirect result storage.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

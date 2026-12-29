@@ -182,3 +182,15 @@ fn unpack_pair<T: Sink>(T sink, F32Pair plan, int first) -> (int, int) {
     let y = sink.append_node(Node::Convert(Conversion::Bitcast, high));
     return (x, y);
 }
+
+/// Construct a pair result from two F32 value IDs.
+fn pair_result<T: Sink>(T sink, int x, int y) -> int {
+    let packed = pack_pair(sink, F32Pair::PackedFloat, x, y);
+    return sink.append_node(Node::Convert(Conversion::PairBits, packed[0]));
+}
+
+/// Extract the two F32 fields of a call returning Width::F32Pair.
+fn result_fields<T: Sink>(T sink, int pair) -> (int, int) {
+    let packed = sink.append_node(Node::Convert(Conversion::PairBits, pair));
+    return unpack_pair(sink, F32Pair::PackedFloat, packed);
+}

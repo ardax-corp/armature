@@ -1,3 +1,4 @@
+use armature::ir::check_params;
 use armature::Artifact;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -107,6 +108,7 @@ fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
     if g.blocks.len() == 0 {
         raise Error::EmptyGraph;
     }
+    check_params(g.blocks[0].params)?;
     let types: Vec<Vec<Width>> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let index = types.len();

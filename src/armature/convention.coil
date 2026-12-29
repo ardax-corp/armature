@@ -1,3 +1,4 @@
+use armature::ir::check_params;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::floating;
@@ -31,6 +32,7 @@ impl Convention {
         if params.len() > MAX_ARGUMENTS {
             raise Error::TooManyParameters(params.len());
         }
+        check_params(params)?;
         let args: Vec<Location> = Vec::with_capacity(params.len());
         let gp = 0;
         let fp = 0;

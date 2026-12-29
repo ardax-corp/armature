@@ -527,6 +527,7 @@ fn emit_range(
                     Conversion::ToF32(_) => {},
                     Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
+                    Conversion::PairBits => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -1040,9 +1041,13 @@ fn float_target(Machine m) -> FloatTarget {
         fp_memory,
         fp_compare,
         direct_call,
+        pair_result,
         emit_range,
     );
 }
+
+// Both fields already occupy the low 64 bits of XMM0.
+fn pair_result(Code code, bool incoming) {}
 
 fn fp_copy(Code code, bool wide, int dst, int src) {
     code.emit(if wide {

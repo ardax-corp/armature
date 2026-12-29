@@ -29,7 +29,7 @@ for arch in x86_64 aarch64 riscv64; do
     if [[ $arch == riscv64 ]] && command -v qemu-riscv64 >/dev/null; then
         "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
             -Wl,-e,_start tests/boxing.S tests/floating.c "target/$arch-floating.o" \
-            -o target/riscv64-boxing
+            tests/records.c "target/$arch-records.o" -o target/riscv64-boxing
         qemu-riscv64 target/riscv64-boxing
         echo "RV64 floating-point and NaN-boxing checks passed under QEMU"
     fi

@@ -2,7 +2,7 @@
 
 Use `Width::F32` for C `float` and `Width::F64` for C `double`. The built-in
 targets compile [functions](typed.md) and [graphs](blocks.md#floating-point-branches) that return one
-scalar value. A function may take a mixture of scalar parameters
+scalar value or a [pair of floats](calls.md#floating-point-structs). A function may take a mixture of scalar parameters
 and use I64 pointer parameters to read and write memory.
 
 ## Generate a function

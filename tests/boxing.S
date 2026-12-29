@@ -32,7 +32,27 @@ _start:
     li t1, 0xffffffff7fc12345
     li a0, 203
     bne t0, t1, .Lexit
+    call run_records
+    bnez a0, .Lexit
+
+    la a0, pair_words
+    li t0, 0x7fc1234580000000
+    sd t0, 248(a0)
+    call reverse_words
+    fmv.x.d t0, fa0
+    li t1, 0xffffffff80000000
+    li a0, 204
+    bne t0, t1, .Lexit
+    fmv.x.d t0, fa1
+    li t1, 0xffffffff7fc12345
+    li a0, 205
+    bne t0, t1, .Lexit
     li a0, 0
 .Lexit:
     li a7, 93
     ecall
+
+.bss
+.balign 8
+pair_words:
+    .zero 256

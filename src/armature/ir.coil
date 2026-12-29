@@ -1,17 +1,20 @@
 use armature::Artifact;
 use string::to_bytes;
 
-/// Scalar types. Integer signedness is a property of the operation.
+/// Value types. Integer signedness is a property of the operation.
 enum Width {
     I32,
     I64,
     Bool,
     F32,
     F64,
+    // Opaque pair result, stored in the floating register file.
+    F32Pair,
 }
 
+/// Whether a value uses the floating-point register bank.
 fn floating(Width w) -> bool {
-    return w == Width::F32 || w == Width::F64;
+    return w == Width::F32 || w == Width::F64 || w == Width::F32Pair;
 }
 
 fn has_float(Vec<Width> widths) -> bool {
@@ -64,7 +67,7 @@ fn width_bytes(Width w) -> int {
     if w == Width::Bool {
         return 1;
     }
-    return if w == Width::I64 || w == Width::F64 {
+    return if w == Width::I64 || w == Width::F64 || w == Width::F32Pair {
         8
     } else {
         4
@@ -88,6 +91,7 @@ enum Conversion {
     Promote,
     Demote,
     Bitcast,
+    PairBits,
     SaturateI32(Extension),
     SaturateI64(Extension),
     ToF32(Extension),
@@ -301,8 +305,20 @@ enum Error {
     Unsupported(string),
 }
 
+// Arguments still use the target-specific sequence from pair_slots.
+// Only ABI results and internal values use the opaque pair type.
+fn check_params(Vec<Width> params) -> Result<unit, Error> {
+    for w in params {
+        if w == Width::F32Pair {
+            raise Error::Unsupported("lower pair arguments with pair_slots");
+        }
+    }
+    return Ok(());
+}
+
 /// Widths include the parameters. Comparisons always produce I32.
 fn verify(Function f) -> Result<Vec<Width>, Error> {
+    check_params(f.params)?;
     let widths = infer(f.params, f.nodes)?;
     if f.output < 0 || f.output >= widths.len() {
         raise Error::InvalidOutput(f.output);
@@ -311,6 +327,16 @@ fn verify(Function f) -> Result<Vec<Width>, Error> {
         raise Error::WrongResult;
     }
     return Ok(widths);
+}
+
+fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
+    if arg < 0 || arg >= widths.len() {
+        raise Error::InvalidOperand(id, arg);
+    }
+    if widths[arg] == Width::F32Pair {
+        raise Error::Unsupported("lower pair arguments with pack_pair");
+    }
+    return Ok(());
 }
 
 fn check_address(Vec<Width> widths, int id, int address) {
@@ -360,7 +386,7 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
     if widths[a] != widths[b] {
         raise Error::MixedWidths(id);
     }
-    if floating(widths[a]) != fp {
+    if widths[a] == Width::F32Pair || floating(widths[a]) != fp {
         raise Error::InvalidFloat(id);
     }
     return Ok(widths[a]);
@@ -386,9 +412,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 }
             }
             for arg in args {
-                if arg < 0 || arg >= widths.len() {
-                    raise Error::InvalidOperand(id, arg);
-                }
+                check_argument(widths, id, arg)?;
             }
             return Ok(w);
         },
@@ -400,9 +424,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             let index = 0;
             for arg in args {
-                if arg < 0 || arg >= widths.len() {
-                    raise Error::InvalidOperand(id, arg);
-                }
+                check_argument(widths, id, arg)?;
                 if widths[arg] != params[index] {
                     raise Error::CallWidth(id, index, params[index], widths[arg]);
                 }
@@ -413,9 +435,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::Call(pointer, args, w) => {
             check_address(widths, id, pointer)?;
             for arg in args {
-                if arg < 0 || arg >= widths.len() {
-                    raise Error::InvalidOperand(id, arg);
-                }
+                check_argument(widths, id, arg)?;
             }
             return Ok(w);
         },
@@ -489,7 +509,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let fp = op == Unary::FloatNeg || op == Unary::FloatAbs || op == Unary::Sqrt;
-            if fp != floating(widths[value]) {
+            if widths[value] == Width::F32Pair || fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
@@ -501,7 +521,19 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if value < 0 || value >= widths.len() {
                 raise Error::InvalidOperand(id, value);
             }
+            if widths[value] == Width::F32Pair {
+                if let Conversion::PairBits = kind {
+                    return Ok(Width::F64);
+                }
+                raise Error::InvalidConversion(id);
+            }
             let result = match kind {
+                Conversion::PairBits => {
+                    if widths[value] != Width::F64 {
+                        raise Error::InvalidConversion(id);
+                    }
+                    return Ok(Width::F32Pair);
+                },
                 Conversion::SaturateI32(_) => {
                     if !floating(widths[value]) {
                         raise Error::InvalidConversion(id);
@@ -527,6 +559,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::F32 => Ok(Width::I32),
                         Width::F64 => Ok(Width::I64),
                         Width::Bool => Err(Error::InvalidConversion(id)),
+                        Width::F32Pair => Err(Error::InvalidConversion(id)),
                     };
                 },
                 Conversion::Promote => Width::F64,

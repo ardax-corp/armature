@@ -243,7 +243,12 @@ A target can reject these functions with `Error::Unsupported` or call
    eight-byte slots and tracks the integer register file independently.
 3. Supply the scalar copy, bidirectional register bit transfer, bit-pattern
    constant, precision conversion, arithmetic and memory callbacks. The
-   width flag is true for F64. Use `bits(code, wide, dst, src)` to move
+   width flag is true for F64 and packed F32 pairs. Supply
+   `pair_result(code, incoming)` between `direct` and `integer`. When
+   `incoming` is true, join the ABI return registers into `float_result`
+   immediately after a call. Otherwise split that register before returning.
+   Keep the first field in the low 32 bits and preserve both bit patterns.
+   A target returning both fields packed in that register can use a no-op. Use `bits(code, wide, dst, src)` to move
    from integer to floating registers and `to_bits(code, wide, dst, src)`
    for the reverse. Preserve NaN payloads and follow the target ABI for
    upper bits of F32 and I32 results. For numeric conversion, implement

@@ -496,6 +496,7 @@ fn emit_range(
                     Conversion::ToF32(_) => {},
                     Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
+                    Conversion::PairBits => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -802,8 +803,28 @@ fn float_target(Machine m) -> FloatTarget {
         fp_memory,
         fp_compare,
         direct_call,
+        pair_result,
         emit_range,
     );
+}
+
+// t0 and t1 are reserved in mixed functions. FMV.W.X restores the
+// required NaN box on both returned floats, including the low field.
+fn pair_result(Code code, bool incoming) {
+    if incoming {
+        fp_to_bits(code, false, 5, 10);
+        fp_to_bits(code, false, 6, 11);
+        i_type(code, 0x1013, 5, 5, 32);
+        i_type(code, 0x5013, 5, 5, 32);
+        i_type(code, 0x1013, 6, 6, 32);
+        code.word(0x6033 | (5 << 7) | (5 << 15) | (6 << 20));
+        fp_bits(code, true, 10, 5);
+    } else {
+        fp_to_bits(code, true, 5, 10);
+        fp_bits(code, false, 10, 5);
+        i_type(code, 0x5013, 5, 5, 32);
+        fp_bits(code, false, 11, 5);
+    }
 }
 
 fn fp_copy(Code code, bool wide, int dst, int src) {

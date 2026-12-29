@@ -1,3 +1,5 @@
+use armature::ir::check_params;
+
 // Values are numbered in input order. Parameters precede instructions
 // within each block. Edges consume values at the source terminator.
 use armature::loops::Layout;
@@ -171,6 +173,7 @@ impl Analysis {
     /// order. Unreachable blocks may only refer to their own local definitions.
     pub static fn compute(Procedure p) -> Result<Analysis, Error> {
         let flow = analyze_flow(p.blocks)?;
+        check_params(p.blocks[0].params)?;
         let base: Vec<int> = Vec::with_capacity(p.blocks.len() + 1);
         let count = 0;
         for b in p.blocks {

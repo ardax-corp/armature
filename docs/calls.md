@@ -217,8 +217,37 @@ stack. The plan accounts for that register with an unused F64 slot. On
 RV64 the register remains available to a later scalar float. Count all
 lowered slots toward the 256-argument limit.
 
-Pair **returns**, mixed integer and floating-point records, and larger
-floating-point structs still require a pointer-based interface. See the
+For a **return value**, use `Width::F32Pair` on all three targets. This
+example calls `struct pair make(float x, float y)` through a function
+pointer, swaps the fields and returns the resulting struct by value.
+
+```coil
+use armature::ir::{Function, Node, Prototype, Width, generate};
+use armature::records::{pair_result, result_fields};
+use armature::x64::SystemV;
+
+fn main() {
+    let s = Width::F32;
+    let pair = Width::F32Pair;
+    let f = Function::new([Width::I64, s, s], pair);
+    let value = f.push(Node::Indirect(0, [1, 2], new Prototype([s, s], pair)));
+    let (x, y) = result_fields(f, value);
+    f.output = pair_result(f, y, x);
+    let bytes = generate(new SystemV(), f)?;
+}
+```
+
+For a named call, use `Node::Direct("make", [1, 2], Width::F32Pair)` and
+the same result width in the declaration. System V returns both fields
+packed in XMM0. AAPCS64 returns them in S0 and S1, and LP64D in FA0 and
+FA1. Armature keeps the two bit patterns together as one opaque value
+across calls, spills and internal block parameters. You can forward it
+directly as a result. Extract the fields before doing arithmetic or
+using `pack_pair` for another call. The verifier rejects `Width::F32Pair`
+as a function parameter or call argument.
+
+Mixed integer and floating-point records and larger floating-point
+structs still require a pointer-based interface. See the
 [complete example](../examples/records.coil) and [linked C tests](../tests/records.c)
 for register and stack cases.
 
@@ -251,7 +280,7 @@ for register assignments and stack placement.
   and SP on AArch64 and RV64. On [RV64](riscv64.md), sign-extend I32
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
-- Use fixed signatures with one scalar result. Variadic
+- Use fixed signatures with one result. Variadic
   functions, void results, aggregates outside the [integer](#small-structs-by-value)
   and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still

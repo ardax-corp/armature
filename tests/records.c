@@ -20,6 +20,16 @@ struct tag external_tag(word a, word b, word c, word d, word e, word f, word g, 
 }
 
 struct pair { float x, y; };
+struct pair external_pair(float x, float y) {
+    return (struct pair){y, x};
+}
+
+static struct pair identity_pair(float x, float y) {
+    return (struct pair){x, y};
+}
+
+extern struct pair reverse_words(word *);
+extern struct pair combine_pairs(float, float, struct pair (*)(float, float));
 extern word reverse_pair_0(struct pair, float);
 extern word reverse_pair_6(double, double, double, double, double, double, struct pair, float);
 extern word reverse_pair_7(double, double, double, double, double, double, double, struct pair, float);
@@ -63,6 +73,12 @@ word check_pair_full(double a, double b, double c, double d, double e, double f,
 }
 
 int run_records(void) {
+    word words[32];
+    for (unsigned i = 0; i < 32; ++i) words[i] = 0x7ff8abc080000000ULL + i;
+    struct pair last = reverse_words(words);
+    if (payload(last, 6.25f) != 0x8000001f7ff8abc0ULL) return __LINE__;
+    for (unsigned i = 0; i < 32; ++i)
+        if (words[i] != 0x7ff8abc080000000ULL + (31 - i)) return __LINE__;
     if (negate_wrapper((struct wrapper){2.5f}).value != -2.5f) return __LINE__;
     // A packed pair can also look like a NaN when interpreted as a double.
     const unsigned samples[][2] = {
@@ -73,6 +89,8 @@ int run_records(void) {
         union { unsigned bits; float f; } x = {samples[k][0]}, y = {samples[k][1]};
         struct pair p = {x.f, y.f};
         word expected = (word)y.bits << 32 | x.bits;
+        struct pair combined = combine_pairs(x.f, y.f, identity_pair);
+        if (payload(combined, 6.25f) != expected) return __LINE__;
         if (reverse_pair_0(p, 6.25f) != expected) return __LINE__;
         if (reverse_pair_6(1,2,3,4,5,6,p,6.25f) != expected) return __LINE__;
         if (reverse_pair_7(1,2,3,4,5,6,7,p,6.25f) != expected) return __LINE__;

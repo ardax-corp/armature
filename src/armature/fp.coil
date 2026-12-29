@@ -51,6 +51,8 @@ class FloatTarget {
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
     pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
     pub direct: fn(Code, Machine, string) -> unit,
+    // Join an incoming ABI result into float_result, or split it on return.
+    pub pair_result: fn(Code, bool) -> unit,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
@@ -426,7 +428,7 @@ fn scalar_nodes(
             continue;
         }
         let loc = regs[id];
-        let wide = widths[id] == Width::F64;
+        let wide = widths[id] != Width::F32;
         id = id + 1;
         if loc == -1 {
             continue;
@@ -437,6 +439,9 @@ fn scalar_nodes(
             loc
         };
         match node {
+            Node::Convert(Conversion::PairBits, v) => {
+                dst = read(code, t, true, regs[v], t.left);
+            },
             Node::Convert(_, v) => {
                 // Reload at source precision even if the spill slot is
                 // immediately reused for the other precision.
@@ -492,10 +497,13 @@ fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int outpu
         }
     } else {
         let result = t.abi.float_result;
-        let wide = w == Width::F64;
+        let wide = w != Width::F32;
         let src = read(code, t, wide, regs[output], result);
         if src != result {
             t.copy(code, wide, result, src);
+        }
+        if w == Width::F32Pair {
+            t.pair_result(code, false);
         }
     }
 }
@@ -651,7 +659,12 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
-        Location::Float(r) => write(code, t, widths[id] == Width::F64, source(regs[id], words), r),
+        Location::Float(r) => {
+            if widths[id] == Width::F32Pair && regs[id] >= 0 {
+                t.pair_result(code, true);
+            }
+            write(code, t, widths[id] != Width::F32, source(regs[id], words), r);
+        },
         Location::Integer(r) => {
             let dst = source(gp[id], words);
             if dst >= 0 && widths[id] == Width::Bool {

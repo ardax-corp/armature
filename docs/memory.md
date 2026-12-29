@@ -109,6 +109,11 @@ displacement range. Use `offset` and explicit pointer arithmetic there.
 Packed and over-aligned structs, unions, flexible arrays and bit-fields are
 outside this API. See [small structs by value](calls.md#small-structs-by-value)
 to pass or return an integer-only struct of up to eight bytes.
+A `Width::F32Pair` layout has size 8 and alignment 4. A whole-pair
+load or store uses one 64-bit access and requires 8-byte alignment.
+For ordinary C pointers with only 4-byte alignment, access the two
+F32 fields separately at offsets 0 and 4.
+
 [Float wrappers and pairs](calls.md#floating-point-structs) use separate ABI rules.
 
 ## Constant byte offsets

@@ -4,6 +4,13 @@ use armature::records::WordRecord;
 use armature::records::extract;
 use armature::records::pack;
 use armature::ir::Binary;
+use armature::ir::Prototype;
+use armature::records::pair_result;
+use armature::records::result_fields;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
 use armature::ir::Extension;
 use armature::ir::Function;
 use armature::ir::Narrow;
@@ -92,6 +99,40 @@ fn reverse_pair(Native target, int count, bool full) -> Function {
     return f;
 }
 
+// Keep the first pair and both source floats live across a callback.
+// Move both results through a block boundary before selecting the fields.
+fn combine_pairs() -> Graph {
+    let pair = Width::F32Pair;
+    let s = Width::F32;
+    let entry = Block::new([s, s, Width::I64]);
+    let first = entry.push(Node::Direct("external_pair", [0, 1], pair));
+    let second = entry.push(Node::Indirect(2, [0, 1], new Prototype([s, s], pair)));
+    entry.exit = Exit::Jump(new Edge(1, [second, first]));
+    let finish = Block::new([pair, pair]);
+    let (a, b) = result_fields(finish, 0);
+    let (c, d) = result_fields(finish, 1);
+    finish.exit = Exit::Return(pair_result(finish, c, a));
+    return new Graph([entry, finish], pair);
+}
+
+// Keep 32 opaque pairs live at once, then reverse the aligned words
+// and return the original last pair, which requires a spill slot.
+fn reverse_words() -> Function {
+    let pair = Width::F32Pair;
+    let f = Function::new([Width::I64], pair);
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < 32 {
+        ids.push(f.push(Node::LoadAt(pair, 0, 8 * ids.len())));
+    }
+    let i = 0;
+    for id in ids {
+        let _ = f.push(Node::StoreAt(0, 8 * (31 - i), id));
+        i = i + 1;
+    }
+    f.output = ids[31];
+    return f;
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -134,6 +175,12 @@ fn main() {
     scalar.output = scalar.push(Node::Unary(Unary::FloatNeg, 0));
     if m.function("negate_wrapper", scalar).is_err() {
         raise "wrapper emission failed";
+    }
+    if m.graph("combine_pairs", combine_pairs()).is_err() {
+        raise "pair return emission failed";
+    }
+    if m.function("reverse_words", reverse_words()).is_err() {
+        raise "pair spill emission failed";
     }
     if write_all(stdout(), m.finish()).is_err() {
         raise "write failed";

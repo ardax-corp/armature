@@ -1,3 +1,14 @@
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::Unary;
+use armature::ir::generate;
+use armature::ir::transform;
+use armature::records::pair_result;
+use armature::records::result_fields;
+use armature::passes::remove_unused;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
 use armature::builtins::Native;
 use armature::builtins::f32_pair_argument;
 use armature::records::F32Pair;
@@ -130,4 +141,38 @@ test("float pair carriers survive unpacking and repacking without numerical conv
             assert!(matches!(Node::Const(Width::F64, 0), f.nodes[args[0] - slots.len()]));
         }
     }
+}
+
+test("pair results stay opaque and arguments require ABI lowering") {
+    let pair = Width::F32Pair;
+    let f = Function::new([pair], pair);
+    f.output = 0;
+    assert!(verify(f).is_err());
+    let g = Function::new([Width::I64], pair);
+    g.output = g.push(Node::Call(0, [], pair));
+    assert!(verify(g).is_ok());
+    let _ = g.push(Node::Unary(Unary::FloatAbs, 1));
+    assert!(verify(g).is_err());
+    g.nodes[1] = Node::Float(FloatOp::Add, 1, 1);
+    assert!(verify(g).is_err());
+    g.nodes[1] = Node::Convert(Conversion::Demote, 1);
+    assert!(verify(g).is_err());
+    g.nodes[1] = Node::Direct("bad", [1], pair);
+    assert!(verify(g).is_err());
+    g.nodes[1] = Node::Call(0, [1], pair);
+    assert!(verify(g).is_err());
+    g.nodes[1] = Node::Convert(Conversion::PairBits, 0);
+    assert!(verify(g).is_err());
+}
+
+test("pair calls and returns survive cleanup on all register conventions") {
+    let f = Function::new([Width::I64], Width::F32Pair);
+    let _ = f.push(Node::Const(Width::F64, 0));
+    let first = f.push(Node::Call(0, [], Width::F32Pair));
+    let (a, b) = result_fields(f, first);
+    f.output = pair_result(f, b, a);
+    let clean = transform(f, remove_unused)?;
+    assert!(generate(new SystemV(), clean).is_ok());
+    assert!(generate(new Aapcs(), clean).is_ok());
+    assert!(generate(new Lp64d(), clean).is_ok());
 }
