@@ -1,0 +1,53 @@
+use armature::ir::{Function, Node};
+
+/// For a verified pure function, -1 means unreachable from the result.
+fn last_uses(Function f) -> Vec<int> {
+    let count = f.params.len() + f.nodes.len();
+    let last: Vec<int> = Vec::with_capacity(count);
+    while last.len() < count {
+        last.push(-1);
+    }
+    last[f.output] = count;
+    let id = count;
+    while id > f.params.len() {
+        id = id - 1;
+        if last[id] < 0 {
+            continue;
+        }
+        match f.nodes[id - f.params.len()] {
+            Node::Apply(_, a, b) => {
+                if last[a] < 0 {
+                    last[a] = id;
+                }
+                if last[b] < 0 {
+                    last[b] = id;
+                }
+            },
+            Node::Const(_, _) => {},
+        }
+    }
+    return last;
+}
+
+/// Use with transform. Reuse the liveness table for old-to-new IDs.
+fn remove_unused(Function f) -> Function {
+    let ids = last_uses(f);
+    let out = Function::new(f.params, f.result);
+    let id = 0;
+    while id < f.params.len() {
+        ids[id] = id;
+        id = id + 1;
+    }
+    for node in f.nodes {
+        if ids[id] >= 0 {
+            let rewritten = match node {
+                Node::Const(w, n) => Node::Const(w, n),
+                Node::Apply(op, a, b) => Node::Apply(op, ids[a], ids[b]),
+            };
+            ids[id] = out.push(rewritten);
+        }
+        id = id + 1;
+    }
+    out.output = ids[f.output];
+    return out;
+}

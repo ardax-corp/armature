@@ -26,6 +26,7 @@ enum Op {
 }
 
 enum CompileError {
+    BadMachine,
     BadSymbol,
     BadControl(int),
     DepthMismatch(int),
@@ -56,20 +57,32 @@ class Code {
 }
 
 impl Code {
-    fn emit(int n) {
+    pub fn emit(int n) {
         self.bytes.push((n & 255) as byte);
     }
 
-    fn word(int n) {
+    pub fn word(int n) {
         self.emit(n);
         self.emit(n >> 8);
         self.emit(n >> 16);
         self.emit(n >> 24);
     }
 
-    // REX.W with extensions for ModRM.reg and ModRM.r/m.
-    fn rr(int opcode, int reg, int rm) {
-        self.emit(0x48 | ((reg >> 3) << 2) | (rm >> 3));
+    pub static fn reserve(int capacity) -> Code {
+        return new Code(Vec::with_capacity(capacity));
+    }
+
+    pub fn finish() -> Vec<byte> {
+        return self.bytes;
+    }
+
+    // Always use REX to address the low byte of registers 4 through 7.
+    pub fn x86_rr(int opcode, int reg, int rm, bool wide) {
+        let rex = 0x40 | ((reg >> 3) << 2) | (rm >> 3);
+        if wide {
+            rex = rex | 8;
+        }
+        self.emit(rex);
         if opcode > 255 {
             self.emit(opcode >> 8);
         }
@@ -77,36 +90,42 @@ impl Code {
         self.emit(0xc0 | ((reg & 7) << 3) | (rm & 7));
     }
 
+    fn rr(int opcode, int reg, int rm) {
+        self.x86_rr(opcode, reg, rm, true);
+    }
+
+    pub fn x86_constant(int r, int value) {
+        // Writing a 32-bit register clears its high half.
+        let wide = value < 0 || value > 0xffffffff;
+        if wide {
+            self.emit(0x48 | (r >> 3));
+        } else if r >= 8 {
+            self.emit(0x41);
+        }
+        self.emit(0xb8 + (r & 7));
+        self.word(value);
+        if wide {
+            self.word(value >> 32);
+        }
+    }
+
+    pub fn arm_constant(int rd, int value) {
+        // MOVZ followed by MOVK only for nonzero high chunks.
+        self.word(0xd2800000 | ((value & 65535) << 5) | rd);
+        let i = 1;
+        while i < 4 {
+            let chunk = (value >> (16 * i)) & 65535;
+            if chunk != 0 {
+                self.word(0xf2800000 | (i << 21) | (chunk << 5) | rd);
+            }
+            i = i + 1;
+        }
+    }
+
     fn literal(Target target, int slot, int value) {
         match target {
-            Target::SystemV64 => {
-                let r = xreg(slot);
-                // Writing a 32-bit register clears its high half.
-                let wide = value < 0 || value > 0xffffffff;
-                if wide {
-                    self.emit(0x48 | (r >> 3));
-                } else if r >= 8 {
-                    self.emit(0x41);
-                }
-                self.emit(0xb8 + (r & 7));
-                self.word(value);
-                if wide {
-                    self.word(value >> 32);
-                }
-            },
-            Target::Aapcs64 => {
-                // MOVZ followed by MOVK only for nonzero high chunks.
-                let rd = slot + 2;
-                self.word(0xd2800000 | ((value & 65535) << 5) | rd);
-                let i = 1;
-                while i < 4 {
-                    let chunk = (value >> (16 * i)) & 65535;
-                    if chunk != 0 {
-                        self.word(0xf2800000 | (i << 21) | (chunk << 5) | rd);
-                    }
-                    i = i + 1;
-                }
-            },
+            Target::SystemV64 => self.x86_constant(xreg(slot), value),
+            Target::Aapcs64 => self.arm_constant(slot + 2, value),
         }
     }
 

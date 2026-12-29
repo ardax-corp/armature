@@ -1,0 +1,114 @@
+/// Integer bit widths. Signedness is a property of the operation.
+enum Width {
+    I32,
+    I64,
+}
+
+enum Binary {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    Eq,
+    LtS,
+    LtU,
+}
+
+/// Parameters occupy the first IDs, followed by nodes in definition order.
+enum Node {
+    Const(Width, int),
+    Apply(Binary, int, int),
+}
+
+class Function {
+    pub params: Vec<Width>,
+    pub result: Width,
+    pub nodes: Vec<Node>,
+    pub output: int,
+}
+
+impl Function {
+    pub static fn new(Vec<Width> params, Width result) -> Function {
+        return new Function(params, result, Vec::new(), -1);
+    }
+
+    pub fn push(Node node) -> int {
+        let id = self.params.len() + self.nodes.len();
+        self.nodes.push(node);
+        return id;
+    }
+}
+
+enum Error {
+    BadSymbol,
+    InvalidOperand(int, int),
+    MixedWidths(int),
+    InvalidOutput(int),
+    WrongResult,
+    ChangedSignature,
+    TooManyParameters(int),
+    RegisterPressure(int),
+    Unsupported(string),
+}
+
+/// Widths include the parameters. Comparisons always produce I32.
+fn verify(Function f) -> Result<Vec<Width>, Error> {
+    let widths: Vec<Width> = Vec::with_capacity(f.params.len() + f.nodes.len());
+    for w in f.params {
+        widths.push(w);
+    }
+    for node in f.nodes {
+        let id = widths.len();
+        match node {
+            Node::Const(w, _) => widths.push(w),
+            Node::Apply(op, a, b) => {
+                if a < 0 || a >= id {
+                    raise Error::InvalidOperand(id, a);
+                }
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+                if widths[a] != widths[b] {
+                    raise Error::MixedWidths(id);
+                }
+                let width = match op {
+                    Binary::Eq => Width::I32,
+                    Binary::LtS => Width::I32,
+                    Binary::LtU => Width::I32,
+                    default => widths[a],
+                };
+                widths.push(width);
+            },
+        }
+    }
+    if f.output < 0 || f.output >= widths.len() {
+        raise Error::InvalidOutput(f.output);
+    }
+    if widths[f.output] != f.result {
+        raise Error::WrongResult;
+    }
+    return Ok(widths);
+}
+
+/// Implement in a consumer module. The pipeline verifies before dispatch.
+trait Backend<T> {
+    fn emit_function(T backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {}
+}
+
+fn generate<T: Backend>(T backend, Function f) -> Result<Vec<byte>, Error> {
+    let widths = verify(f)?;
+    return backend.emit_function(f, widths);
+}
+
+/// Check both boundaries so a faulty transform cannot feed malformed IR to a target.
+fn transform(Function f, Function -> Function pass) -> Result<Function, Error> {
+    let _ = verify(f)?;
+    let next = pass(f);
+    if f.result != next.result || f.params != next.params {
+        raise Error::ChangedSignature;
+    }
+    let _ = verify(next)?;
+    return Ok(next);
+}

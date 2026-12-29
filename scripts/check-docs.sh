@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Every fenced Coil example is a standalone program.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+mkdir -p target
+dir=$(mktemp -d target/docs.XXXXXX)
+for doc in README.md docs/*.md; do
+    awk -v dir="$dir" -v doc="$(basename "$doc")" '
+        /^```coil$/ { n += 1; path = dir "/" doc "-" n ".coil"; next }
+        /^```$/ { path = ""; next }
+        path { print > path }
+    ' "$doc"
+done
+for file in "$dir"/*.coil; do
+    coil --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" "$file"
+done

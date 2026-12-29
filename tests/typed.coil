@@ -1,0 +1,106 @@
+use tests::{assert, matches};
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Backend;
+use armature::ir::Error;
+use armature::ir::generate;
+use armature::ir::verify;
+use armature::ir::transform;
+use armature::passes::remove_unused;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::elf::wrap;
+
+// This target lives entirely outside the library.
+class Count {}
+
+impl Backend for Count {
+    pub fn emit_function(Count c, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+        let v: Vec<byte> = [widths.len() as byte, f.output as byte];
+        return Ok(v);
+    }
+}
+
+fn break_output(Function f) -> Function {
+    let bad = f;
+    bad.output = -1;
+    return bad;
+}
+
+test("target and pass boundaries validate before use") {
+    let f = Function::new([Width::I64], Width::I64);
+    assert!(matches!(Err(Error::InvalidOutput(-1)), generate(new Count(), f)));
+    f.output = 0;
+    assert!(matches!(Err(Error::InvalidOutput(-1)), transform(f, break_output)));
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new SystemV(), f).is_ok());
+}
+
+test("reject forward references, missing inputs and mixed widths") {
+    let f = Function::new([Width::I64, Width::I32], Width::I32);
+    let id = f.push(Node::Apply(Binary::Sub, 0, 2));
+    f.output = id;
+    assert!(matches!(Err(Error::InvalidOperand(2, 2)), verify(f)));
+    f.nodes[0] = Node::Apply(Binary::Eq, -1, 0);
+    assert!(matches!(Err(Error::InvalidOperand(2, -1)), verify(f)));
+    f.nodes[0] = Node::Apply(Binary::Eq, 0, 1);
+    assert!(matches!(Err(Error::MixedWidths(2)), verify(f)));
+    f.nodes[0] = Node::Apply(Binary::Add, 0, 0);
+    assert!(matches!(Err(Error::WrongResult), verify(f)));
+    f.nodes[0] = Node::Apply(Binary::Eq, 0, 0);
+    assert!(verify(f).is_ok());
+}
+
+test("unused chains disappear and shared values are remapped once") {
+    let f = Function::new([Width::I64], Width::I64);
+    let unused = f.push(Node::Const(Width::I64, 10));
+    let _ = f.push(Node::Apply(Binary::Sub, unused, 0));
+    let shared = f.push(Node::Apply(Binary::Add, 0, 0));
+    let result = f.push(Node::Apply(Binary::Mul, shared, shared));
+    f.output = result;
+    let g = remove_unused(f);
+    assert!(f.nodes.len() == 4);
+    assert!(g.nodes.len() == 2);
+    assert!(matches!(Node::Apply(Binary::Mul, 1, 1), g.nodes[1]));
+    let bytes = generate(new Count(), g).unwrap_or(Vec::new());
+    assert!(bytes.len() == 2);
+    assert!(bytes[0] == 3 && bytes[1] == 2);
+}
+
+test("ABI register limits are target decisions") {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w, w, w, w, w], w);
+    f.output = 7;
+    assert!(matches!(Err(Error::TooManyParameters(8)), generate(new SystemV(), f)));
+    assert!(generate(new Aapcs(), f).is_ok());
+    let g = Function::new(Vec::new(), w);
+    let i = 0;
+    while i < 10 {
+        let _ = g.push(Node::Const(w, i));
+        i = i + 1;
+    }
+    let sum = 0;
+    i = 1;
+    while i < 10 {
+        sum = g.push(Node::Apply(Binary::Add, sum, i));
+        i = i + 1;
+    }
+    g.output = sum;
+    assert!(matches!(Err(Error::RegisterPressure(9)), generate(new SystemV(), g)));
+    assert!(generate(new Aapcs(), g).is_ok());
+    assert!(wrap(65536, "bad", []).is_err());
+}
+
+fn change_abi(Function f) -> Function {
+    let bad = f;
+    bad.params.push(Width::I32);
+    return bad;
+}
+
+test("optimizations preserve the public calling signature") {
+    let f = Function::new([Width::I32], Width::I32);
+    f.output = 0;
+    assert!(matches!(Err(Error::ChangedSignature), transform(f, change_abi)));
+}

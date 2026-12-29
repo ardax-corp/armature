@@ -1,0 +1,58 @@
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::passes::last_uses;
+
+/// Assign physical registers to verified pure values. The mask contains
+/// caller-saved registers only. A binary operation may overwrite its left
+/// input, but must preserve a distinct right input until after the operation.
+fn allocate(Function f, Vec<int> args, int available) -> Result<Vec<int>, Error> {
+    if f.params.len() > args.len() {
+        raise Error::TooManyParameters(f.params.len());
+    }
+    let last = last_uses(f);
+    let regs: Vec<int> = Vec::with_capacity(last.len());
+    let free = available;
+    while regs.len() < f.params.len() {
+        let id = regs.len();
+        if last[id] < 0 {
+            regs.push(-1);
+        } else {
+            regs.push(args[id]);
+            free = free & ~(1 << args[id]);
+        }
+    }
+    for node in f.nodes {
+        let id = regs.len();
+        if last[id] < 0 {
+            regs.push(-1);
+            continue;
+        }
+        let dst = -1;
+        let release = 0;
+        match node {
+            Node::Apply(_, a, b) => {
+                if last[a] == id {
+                    dst = regs[a];
+                }
+                if b != a && last[b] == id {
+                    release = 1 << regs[b];
+                }
+            },
+            Node::Const(_, _) => {},
+        }
+        if dst < 0 {
+            if free == 0 {
+                raise Error::RegisterPressure(id);
+            }
+            dst = 0;
+            while (free & (1 << dst)) == 0 {
+                dst = dst + 1;
+            }
+            free = free & ~(1 << dst);
+        }
+        regs.push(dst);
+        free = free | release;
+    }
+    return Ok(regs);
+}

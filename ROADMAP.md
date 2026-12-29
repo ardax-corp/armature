@@ -20,21 +20,22 @@ Its internal representations and optimizer passes are outside the contract.
 ## Milestones
 
 The postfix API now supports word comparisons, structured branches and
-loops. The next step is to describe functions with explicit types and
-arguments, including data flow that cannot be expressed as a stack.
+loops. The [typed API](docs/typed.md) supports straight-line I32 and I64
+functions, reusable values, verification, optional optimization passes
+and independently implemented targets. Both native backends use last-use
+information to allocate registers for typed functions.
 
-1. **Typed functions and the first Coil adapter.** Add value IDs, explicit
-   signatures, integer widths, blocks, block arguments, jumps
+1. **Typed functions and the first Coil adapter.** Add typed blocks, block arguments, jumps
    and returns. Verify types and dominance before emission. Lower a small
    subset of Coil MIR after optimization into this API. Test a branch and
    a loop against both Cranelift and Coil's wasm interpreter. Report
    unsupported MIR explicitly. Keep the postfix API as a convenience builder.
-2. **Register allocation and memory.** Add last-use tracking, spills,
+2. **Register allocation and memory.** Add spills,
    stack alignment, loads and stores. Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
-3. **Calls and FFI.** Extend the current two-integer C entry point to
-   incoming and outgoing calls, stack arguments, callee saves, floating
+3. **Calls and FFI.** Extend register-based C entry points to
+   outgoing calls, stack arguments, callee saves, floating
    point, aggregate passing, callbacks and external symbol relocations.
    Test both directions against C and link multi-function objects.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and

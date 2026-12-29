@@ -1,0 +1,58 @@
+use armature::Target;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::transform;
+use armature::passes::remove_unused;
+use armature::elf::typed_object;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+/// C ABI: uint32_t mix(uint64_t a, uint64_t b, uint32_t x, uint32_t y,
+///                     uint32_t z, uint32_t k)
+fn build() -> Function {
+    let w = Width::I32;
+    let f = Function::new([Width::I64, Width::I64, w, w, w, w], w);
+    let sum = f.push(Node::Apply(Binary::Add, 0, 1));
+    let square = f.push(Node::Apply(Binary::Mul, sum, sum));
+    let low = f.push(Node::Apply(Binary::LtU, square, 0));
+    let diff = f.push(Node::Apply(Binary::Sub, 2, 3));
+    let product = f.push(Node::Apply(Binary::Mul, diff, 4));
+    let sign = f.push(Node::Apply(Binary::LtS, product, 5));
+    let bias = f.push(Node::Const(w, -19));
+    let biased = f.push(Node::Apply(Binary::Add, product, bias));
+    let delta = f.push(Node::Apply(Binary::Sub, low, sign));
+    let result = f.push(Node::Apply(Binary::Xor, biased, delta));
+    f.output = result;
+    return f;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64 or aarch64";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    let f = match transform(build(), remove_unused) {
+        Ok(g) => g,
+        Err(_) => {
+            raise "invalid function";
+        },
+    };
+    let bytes = match typed_object(target, "mix", f) {
+        Ok(data) => data,
+        Err(_) => {
+            raise "code generation failed";
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

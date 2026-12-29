@@ -1,0 +1,125 @@
+# Typed integer functions
+
+Use this API for straight-line functions, reusable intermediate values,
+multiple arguments and custom targets. The [postfix API](../README.md#postfix-api)
+also supports structured control flow. Both produce leaf functions with a
+single integer result.
+
+## Build a function
+
+This program compiles `uint32_t square_sum(uint32_t x, uint32_t y)` to
+raw x86-64 bytes and an AArch64 object. Save it as `demo.coil` in the
+checkout and run `coil --root ../coil-stdlib/src demo.coil`. It keeps
+both buffers in memory. For a CLI that writes a binary object to standard
+output see [examples/typed.coil](../examples/typed.coil).
+
+```coil
+use armature::Target;
+use armature::ir::{Function, Width, Node, Binary, generate, transform};
+use armature::x64::SystemV;
+use armature::elf::typed_object;
+use armature::passes::remove_unused;
+
+fn main() {
+    let w = Width::I32;
+    let f = Function::new([w, w], w);
+    let sum = f.push(Node::Apply(Binary::Add, 0, 1));
+    let square = f.push(Node::Apply(Binary::Mul, sum, sum));
+    f.output = square;
+    let g = transform(f, remove_unused)?;
+    let raw = generate(new SystemV(), g)?;
+    let obj = typed_object(Target::Aapcs64, "square_sum", g)?;
+}
+```
+
+The first argument to `Function::new` is a vector of parameter widths.
+Use `Vec::new()` for no parameters. The second argument is the result
+width. Parameters have IDs starting at zero. Each `push` returns the next
+ID. Set `output` to any parameter or computed value. The function initially
+has no output. Keep IDs local to one function and rebuild them after edits
+that change definition order.
+
+| Expression | Result |
+| --- | --- |
+| `Node::Const(w, n)` | Low 32 or 64 bits of the Coil integer, according to `w` |
+| `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
+| `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
+| `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
+| `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
+
+Both operands must have the same width. An I32 result defines only the
+low 32 bits of the ABI result register. Match the parameter and result
+widths in the calling language.
+
+| Backend for `generate` | Object target | Register arguments |
+| --- | --- | --- |
+| `armature::x64::SystemV` | `Target::SystemV64` | 0–6, RDI RSI RDX RCX R8 R9 |
+| `armature::a64::Aapcs` | `Target::Aapcs64` | 0–8, X0 through X7 |
+
+## Validate and optimize
+
+`armature::ir::verify(f)` returns one inferred width per ID. It checks all
+nodes, including unused ones. `generate` and `typed_object` verify their input.
+`transform(f, pass)` accepts a Coil function of type `Function -> Function`.
+It verifies the input and output and checks that the signature stayed
+the same. Call it once per pass in the desired order. A pass author must
+test semantic equivalence separately.
+
+`remove_unused` walks backward from the output, removes dead computations
+and renumbers the surviving values. Use it when another pass or target
+needs a smaller function. Both native emitters already skip dead nodes
+during register allocation, so a separate cleanup pass is optional.
+
+| `armature::ir::Error` | Interpretation |
+| --- | --- |
+| `InvalidOperand(id, operand)` | An operand is negative, missing or defined too late |
+| `MixedWidths(id)` | The two inputs differ in width |
+| `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
+| `ChangedSignature` | A pass changed the parameters or result type |
+| `TooManyParameters(count)` | This target would require stack arguments |
+| `RegisterPressure(id)` | No scratch register was free for this definition. Spilling is pending |
+| `BadSymbol` | The export name is empty or contains a NUL |
+| `Unsupported(reason)` | A target declined a feature |
+
+## Add a backend
+
+Implement `Backend` on your own type and pass an instance to `generate`.
+The type can carry target features or ABI settings. No global registration
+is required. This minimal example emits one byte per value describing its
+width. The output is metadata for illustration, not executable code.
+
+```coil
+use armature::ir::{Backend, Function, Width, Error, generate};
+
+class WidthTable {}
+
+impl Backend for WidthTable {
+    pub fn emit_function(WidthTable target, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+        let data: Vec<byte> = Vec::new();
+        for w in widths {
+            if w == Width::I32 { data.push(32); }
+            else { data.push(64); }
+        }
+        return Ok(data);
+    }
+}
+
+fn main() {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let data = generate(new WidthTable(), f)?;
+}
+```
+
+Call `generate` to enter the backend. Its `emit_function` hook receives
+a verified function and matching widths. It can select its own allocation
+strategy. `armature::passes::last_uses(f)` returns the final consumer ID
+for each live value, the total ID count for the result, and -1 for dead
+values. These helpers assume verified input.
+
+A custom backend that produces a single relocation-free function for
+little-endian ELF64 can call `armature::elf::wrap(machine, name, body)`.
+Supply the target's ELF machine number (1–65535). This helper returns
+`Result<Vec<byte>, CompileError>` and checks the machine field and symbol
+name. The backend owns ABI correctness and the choice of machine number.
+The writer uses zero ELF flags and aligns code to 16 bytes.

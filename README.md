@@ -5,12 +5,20 @@ compiles integer functions with structured control flow to raw machine code or a
 with a named C function. A Linux x86-64 host can produce both targets without
 a cross-assembler, target SDK or linker.
 
-| Target | Arguments | Result | Object |
+| Target | Postfix arguments | Result | Object |
 | --- | --- | --- | --- |
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
 
-## Use the library
+## Choose an API
+
+- Use [typed functions](docs/typed.md) for I32 and I64 parameters, reusable
+  values, optimization passes and third-party backends. The built-in
+  targets accept up to six x86-64 or eight AArch64 integer parameters.
+- Use the postfix API below for structured branches and loops with two
+  64-bit arguments.
+
+## Postfix API
 
 Add `src` to the Coil module roots. The core emitter uses only the prelude.
 The ELF writer and examples also use coil-stdlib.
@@ -78,8 +86,8 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates arithmetic and control-flow objects for each target,
-then links the host objects into a C test. The cross check executes both
+The script generates arithmetic, control-flow and typed objects for each target,
+then links the host objects into a C test. The cross check executes all three
 functions on each emulated CPU against Python references, including signed
 boundaries, nested branches and repeated loop iterations.
 

@@ -1,5 +1,10 @@
 use armature::{Target, Op, CompileError, compile};
 use string::to_bytes;
+use armature::ir::Function;
+use armature::ir::generate;
+use armature::ir::Error;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
 
 class Writer {
     data: Vec<byte>,
@@ -43,7 +48,7 @@ impl Writer {
         self.put(stride, 8);
     }
 
-    pub static fn object(Target target, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
+    pub static fn object(int machine, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let strings = 64 + body.len();
@@ -51,10 +56,6 @@ impl Writer {
         let symbols = (strings + size + 7) & -8;
         let sections = symbols + 48;
         let out = new Writer(Vec::with_capacity(sections + 5 * 64));
-        let machine = match target {
-            Target::SystemV64 => 62,
-            Target::Aapcs64 => 183,
-        };
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
         out.put(1, 2); // ET_REL
@@ -94,6 +95,19 @@ impl Writer {
 
 /// Emit one externally visible function in a relocatable ELF64 object.
 fn emit_object(Target target, string name, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
+    let body = compile(target, ops)?;
+    let machine = match target {
+        Target::SystemV64 => 62,
+        Target::Aapcs64 => 183,
+    };
+    return wrap(machine, name, body);
+}
+
+/// Package relocation-free code from any compatible ELF64 LE target.
+fn wrap(int machine, string name, Vec<byte> body) -> Result<Vec<byte>, CompileError> {
+    if machine <= 0 || machine > 65535 {
+        raise CompileError::BadMachine;
+    }
     let symbol = to_bytes(name);
     if symbol.len() == 0 {
         raise CompileError::BadSymbol;
@@ -103,6 +117,17 @@ fn emit_object(Target target, string name, Vec<Op> ops) -> Result<Vec<byte>, Com
             raise CompileError::BadSymbol;
         }
     }
-    let body = compile(target, ops)?;
-    return Ok(Writer::object(target, body, symbol));
+    return Ok(Writer::object(machine, body, symbol));
+}
+
+/// Select the matching ABI and ELF machine identifier together.
+fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Error> {
+    let (machine, body) = match target {
+        Target::SystemV64 => (62, generate(new SystemV(), f)?),
+        Target::Aapcs64 => (183, generate(new Aapcs(), f)?),
+    };
+    return match wrap(machine, name, body) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => Err(Error::BadSymbol),
+    };
 }
