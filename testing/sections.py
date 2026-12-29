@@ -31,10 +31,11 @@ def fixture_bodies(fixture):
         name, = set(re.findall(re.escape(parent) + rb"::<lambda@[0-9]+>", data))
         names.insert(-1, name.decode())
     if fixture == "factory":
-        targets = dict.fromkeys(re.findall(rb"pick_op::<lambda@[0-9]+>", data))
-        assert len(targets) == 2
-        start = names.index("pick_op") + 1
-        names[start:start] = [name.decode() for name in targets]
+        for parent in ("pick_op", "joined"):
+            targets = dict.fromkeys(re.findall(parent.encode() + rb"::<lambda@[0-9]+>", data))
+            assert len(targets) == 2
+            start = names.index(parent) + 1
+            names[start:start] = [name.decode() for name in targets]
     if fixture == "two_captures":
         targets = dict.fromkeys(re.findall(rb"two::<lambda@[0-9]+>", data))
         assert len(targets) == 2
@@ -531,11 +532,17 @@ def factories():
     def binding(name, words):
         target, = [n for n in bodies if n.startswith(name + "::")]
         return f"{label(name)},{label(target)},{words}"
-    small, large = [label(n) for n in bodies if n.startswith("pick_op::")]
+    def arms(parent):
+        # Body order can differ from source order. Sort by source offset.
+        targets = [n for n in bodies if n.startswith(parent + "::")]
+        return [label(n) for n in sorted(targets, key=lambda n: int(n.split("@")[1][:-1]))]
+    small, large = arms("pick_op")
+    left, right = arms("joined")
     pick = label("pick_op")
     opts = ["--factory", binding("adder", 1), "invoke_add", "i64,i64,i64",
             "--factory", binding("adjust", 2), "invoke_add", "i64,i64,i64",
-            "--factory", f"{pick},{small},1,{large},2", "invoke_pick", "i64,i64,i64"]
+            "--factory", f"{pick},{small},1,{large},2", "invoke_pick", "i64,i64,i64",
+            "--factory", f"{label('joined')},{left},1,{right},2", "invoke_pick", "i64,i64,i64"]
     # Callers can precede both the factory and its lambda.
     names = ["combine", "rolling"] + [n for n in bodies if n not in ("combine", "rolling")]
     key = ",".join(names)
@@ -546,6 +553,23 @@ def factories():
         obj = Path(f"target/{arch}-factory.o")
         obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
         assert not subprocess.check_output(["nm", "-u", obj])
+    # Both constructors have the same dispatcher. Substituting one
+    # branch's result for the other still violates the storage contract.
+    joined = bodies["joined"]
+    phi = struct.pack("<BB6I", 7, 3, 10, 2, 1, 4, 2, 8)
+    assert joined.count(phi) == 1
+    wrong = joined.replace(phi, struct.pack("<BB6I", 7, 3, 10, 2, 1, 8, 2, 4))
+    reject(data.replace(joined, wrong), "wrong MIR factory phi input", key, *opts)
+    partial = joined.replace(phi, struct.pack("<BB4I", 7, 3, 10, 1, 1, 4))
+    reject(data.replace(joined, partial), "unreturned MIR factory constructor", key, *opts)
+    # Decode the return before either incoming arm.
+    start = joined.index(struct.pack("<IIBIBI", 1, 2, 16, 4, 4, left))
+    merge = joined.index(phi) - 8
+    end = joined.index(phi) + len(phi) + struct.calcsize("<BBIBI")
+    reordered = joined[:start] + joined[merge:end] + joined[start:merge] + joined[end:]
+    early = Path("target/factory-early.cnmir")
+    early.write_bytes(data.replace(joined, reordered))
+    assert subprocess.check_output(["target/test-section", "x86_64", key, early, *opts])
     # Strip the second branch's constructor and cleanup. A valid first
     # return must never authorize a later return of an uninitialized slot.
     arm = struct.pack("<IIBIBI", 2, 2, 16, 8, 4, large)

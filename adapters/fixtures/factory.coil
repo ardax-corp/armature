@@ -44,9 +44,20 @@ fn pick_op(bool flag, int a, int b) -> fn(int x) -> int {
 }
 
 #[inline(never)]
+fn joined(bool flag, int a, int b) -> fn(int x) -> int {
+    let op = if flag {
+        fn (int x) use (a) => x - a
+    } else {
+        fn (int x) use (a, b) => x * a - b
+    };
+    return op;
+}
+
+#[inline(never)]
 fn run_choice(int n) -> int {
     let f = pick_op(n > 0, n, 4);
-    return f(3);
+    let g = joined(n > 0, n, 4);
+    return f(3) + g(5);
 }
 
 fn main() {

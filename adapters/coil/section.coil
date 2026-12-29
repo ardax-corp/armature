@@ -1134,6 +1134,10 @@ impl Reader {
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
         let returned = false;
+        // A join may precede its incoming blocks in the section. Defer
+        // matching the returned phi until every arm has been decoded.
+        let arms: HashMap<int, int> = HashMap::new();
+        let joins: Vec<(int, int)> = Vec::new();
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -1158,12 +1162,15 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
-            if is_factory && ((term == 2) != (self.output >= 0)) {
-                raise "missing MIR factory return";
-            }
             if term == 0 {
                 block.successors.push(self.word()?);
+                if self.output >= 0 {
+                    let _ = arms.insert(label, self.output);
+                }
             } else if term == 1 {
+                if self.output >= 0 {
+                    raise "conditional MIR factory exit";
+                }
                 block.operand = self.value(Width::Bool)?;
                 block.successors.push(self.word()?);
                 block.successors.push(self.word()?);
@@ -1175,6 +1182,23 @@ impl Reader {
                     }
                     returned = true;
                     block.operand = self.buffer;
+                } else if let Some(factory) = self.factory {
+                    let id = self.word()?;
+                    let phi = position(block.inputs, id);
+                    if phi < 0 ||
+                       phi >= block.phis.len() ||
+                       block.phis[phi].len() == 0 ||
+                       id >= self.count ||
+                       self.data[self.types + id] as int != 3 {
+                        raise "missing MIR factory return";
+                    }
+                    let target = self.targets.get_or(factory.target, -1);
+                    self
+                        .forwarding
+                        .dispatch(self.active.get_or(id, -1), self.functions[target].symbol)?;
+                    joins.push((blocks.len(), phi));
+                    returned = true;
+                    block.operand = id;
                 } else {
                     block.operand = self.value(result)?;
                 }
@@ -1197,6 +1221,25 @@ impl Reader {
         }
         if is_factory && !returned {
             raise "missing MIR factory return";
+        }
+        // Only a direct jump from a fresh constructor can supply the
+        // result. Keep the phi so lower() checks actual CFG predecessor
+        // coverage, but pass the caller's address on each verified edge.
+        for join in joins {
+            let (index, phi) = join;
+            let pairs = blocks[index].phis[phi];
+            for i in 0..pairs.len() {
+                let (pred, id) = pairs[i];
+                if arms.get_or(pred, -1) != id {
+                    raise "wrong MIR factory phi input";
+                }
+                let _ = arms.remove(pred);
+                pairs[i] = (pred, self.buffer);
+            }
+            blocks[index].phis[phi] = pairs;
+        }
+        if arms.len() != 0 {
+            raise "unreturned MIR factory constructor";
         }
         while self.choices.len() > 0 {
             let slot = self.choices.pop() ?? 0;
