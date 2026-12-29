@@ -1,4 +1,4 @@
-# Reading and writing caller memory
+# Reading and writing memory
 
 The [typed function](typed.md) and [block](blocks.md) APIs accept native
 addresses in I64 values. The following program compiles a C-callable
@@ -47,6 +47,49 @@ Accesses on the executed path observe earlier writes, including when two
 different address IDs point to the same storage. A load with an unused
 result may be eliminated. Do not rely on a read to trigger an external
 side effect.
+
+## Local stack storage
+
+`Node::StackSlot(bytes)` produces an I64 address of uninitialized
+storage aligned to eight bytes. Use it for local arrays, writable
+copies and [indirect results](calls.md#indirect-struct-results).
+For example, this function calls a C factory and reads the last
+field of the returned struct.
+
+```c
+struct triple { uint64_t x, y, z; };
+typedef struct triple (*factory)(uint64_t);
+extern uint64_t last(factory make, uint64_t seed);
+```
+
+```coil
+use armature::ir::{Function, Node, Prototype, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let dst = f.push(Node::StackSlot(24));
+    let proto = new Prototype([w, w], Width::IndirectResult);
+    let _ = f.push(Node::Indirect(0, [dst, 1], proto));
+    f.output = f.push(Node::LoadAt(w, dst, 16));
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+- The byte count is a positive compile-time integer. Use
+  `Node::StackSlot(layout.size())` for a naturally aligned LP64 record.
+  Initialize each field before reading it and stay within the requested
+  extent. The verifier checks the size, not memory access bounds.
+- Each live slot instruction owns a distinct object for one function
+  invocation. Loop iterations reuse its address and contents. A pointer
+  can cross block edges or be passed to a synchronous callee. Never
+  return the pointer or let a callee retain it beyond the invocation.
+- A dead slot consumes no space. Live sizes round up individually to
+  eight bytes. Add them across all blocks to the largest block spill
+  requirement. The frame rounds up to 16 bytes on built-in targets.
+  Code generation returns `Error::FrameLimit` above 4,080 bytes. For
+  larger buffers, pass a pointer to caller-owned storage.
 
 ## C structs and arrays
 

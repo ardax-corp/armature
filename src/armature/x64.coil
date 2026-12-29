@@ -1,7 +1,6 @@
+use armature::scalar_graph::lower_native;
 use armature::convention::Buffer;
-use armature::ir::has_indirect_call;
-use armature::scalar_graph::needs_scalar_graph;
-use armature::scalar_graph::emit_scalar_graph;
+use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
@@ -28,8 +27,6 @@ use armature::ir::narrow_bytes;
 use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
-use armature::branches::lower;
-use armature::branches::LocalAllocator;
 use armature::machine::Machine;
 use armature::machine::Abi;
 use armature::Code;
@@ -63,7 +60,7 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
         let target = machine();
-        if f.result == Width::IndirectResult || has_float(widths) || has_indirect_call(f.nodes) {
+        if f.result == Width::IndirectResult || has_float(widths) || needs_scalar_nodes(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
@@ -495,6 +492,7 @@ fn emit_range(
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
+            Node::StackSlot(_) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
@@ -726,12 +724,7 @@ fn emit_range(
 
 impl GraphBackend for SystemV {
     pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-        let target = machine();
-        if needs_scalar_graph(g, types) {
-            return emit_scalar_graph(target, float_target(target), g, types);
-        }
-        let alloc = new LocalAllocator(target);
-        return lower(alloc, target, g, types, emit_nodes);
+        return lower_native(machine(), g, types, float_target, emit_nodes);
     }
 }
 
@@ -766,6 +759,10 @@ fn import_bool(Code code, int reg) {
 
 fn copy_reg(Code code, int dst, int src) {
     code.x86_rr(0x8b, dst, src, true);
+}
+
+fn local_address(Code code, int dst, int offset) {
+    address(code, 0x8d, true, 4, dst, -1, offset);
 }
 
 fn stack_word(Code code, int reg, int slot, bool store) {
@@ -1047,6 +1044,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_compare,
         direct_call,
         record_result,
+        local_address,
         emit_range,
     );
 }

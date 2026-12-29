@@ -297,6 +297,9 @@ fn check_with(
                     raise "two-address operation overwrites right operand";
                 }
             },
+            Node::StackSlot(_) => {
+                raise "stack objects require the scalar frame planner";
+            },
             Node::Words(_, _) => {
                 raise "two-word results use both register files";
             },

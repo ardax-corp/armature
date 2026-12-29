@@ -9,8 +9,12 @@ use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
-use armature::ir::has_indirect_call;
+use armature::ir::needs_scalar_nodes;
 use armature::branches::GraphBody;
+use armature::branches::IntegerBody;
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::ir::Node;
 use armature::branches::MoveSink;
 use armature::branches::roots;
 use armature::branches::emit_layout;
@@ -19,6 +23,7 @@ use armature::branches::copy_reg;
 use armature::fp::FloatTarget;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
+use armature::fp::frame_size;
 use armature::fp::scalar_entry;
 use armature::fp::scalar_nodes;
 use armature::fp::scalar_result;
@@ -29,12 +34,29 @@ use armature::stack::access;
 use armature::stack::reload;
 use armature::registers::MAX_ARGUMENTS;
 
+/// Dispatch once per graph, constructing the floating target only when
+/// required. The integer path can use the layout driver without rescanning.
+fn lower_native(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Machine) -> FloatTarget make_float,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+) -> Result<Artifact, Error> {
+    if needs_scalar_graph(g, types) {
+        return emit_scalar_graph(target, make_float(target), g, types);
+    }
+    let plan = plan_for(new LocalAllocator(target), target, g)?;
+    let body = new IntegerBody(plan, emit_nodes);
+    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept);
+}
+
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
     if g.result == Width::IndirectResult || needs_float(types) {
         return true;
     }
     for block in g.blocks {
-        if has_indirect_call(block.nodes) {
+        if needs_scalar_nodes(block.nodes) {
             return true;
         }
     }
@@ -59,6 +81,7 @@ class ScalarBody {
     pub entry: Signature,
     pub plans: Vec<ScalarPlan>,
     pub first_float: int,
+    pub local_bases: Vec<int>,
 }
 
 class EdgeMoves {
@@ -137,7 +160,12 @@ impl GraphBody for ScalarBody {
         Block block,
         Vec<Width> widths,
     ) -> Result<unit, Error> {
-        return scalar_nodes(code, m, body.target, block.nodes, widths, body.plans[index]);
+        let start = if body.local_bases.len() == 0 {
+            0
+        } else {
+            body.local_bases[index]
+        };
+        return scalar_nodes(code, m, body.target, block.nodes, widths, body.plans[index], start);
     }
     pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
         scalar_result(code, m, body.target, body.plans[index], id, w);
@@ -176,6 +204,7 @@ fn emit_scalar_graph(
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
     let frame = 0;
+    let locals = 0;
     for block in g.blocks {
         let index = plans.len();
         if block.params.len() > MAX_ARGUMENTS {
@@ -195,11 +224,25 @@ fn emit_scalar_graph(
         if plan.frame > frame {
             frame = plan.frame;
         }
+        locals = locals + plan.local_bytes;
+        if locals > 4080 - frame {
+            raise Error::FrameLimit(index);
+        }
         plans.push(plan);
     }
+    let cursor = frame;
+    let local_bases: Vec<int> = Vec::new();
+    if locals > 0 {
+        local_bases = Vec::with_capacity(n);
+    }
+    frame = frame_size(m, frame, locals, n - 1)?;
     let base = FIRST_SLOT + frame / 8;
     let homes: Vec<Vec<int>> = Vec::with_capacity(n);
     for plan in plans {
+        if locals > 0 {
+            local_bases.push(cursor);
+            cursor = cursor + plan.local_bytes;
+        }
         let widths = types[homes.len()];
         let row: Vec<int> = Vec::with_capacity(widths.len());
         for w in widths {
@@ -222,5 +265,13 @@ fn emit_scalar_graph(
         }
         homes.push(row);
     }
-    return emit_layout(new ScalarBody(t, sig, plans, base), m, g, types, homes, frame, 0);
+    return emit_layout(
+        new ScalarBody(t, sig, plans, base, local_bases),
+        m,
+        g,
+        types,
+        homes,
+        frame,
+        0,
+    );
 }

@@ -112,6 +112,7 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
             off,
         ) => Node::LoadNarrowAt(size, ext, w, ids[p], off),
         Node::StoreNarrowAt(size, p, off, v) => Node::StoreNarrowAt(size, ids[p], off, ids[v]),
+        Node::StackSlot(bytes) => Node::StackSlot(bytes),
         Node::Const(w, n) => Node::Const(w, n),
         Node::Words(a, b) => Node::Words(ids[a], ids[b]),
         Node::Word(v, index) => Node::Word(ids[v], index),

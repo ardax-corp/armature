@@ -1,7 +1,6 @@
+use armature::scalar_graph::lower_native;
 use armature::convention::Buffer;
-use armature::ir::has_indirect_call;
-use armature::scalar_graph::needs_scalar_graph;
-use armature::scalar_graph::emit_scalar_graph;
+use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
@@ -38,8 +37,6 @@ use armature::ir::Extension;
 use armature::ir::Conversion;
 use armature::graph::Graph;
 use armature::graph::GraphBackend;
-use armature::branches::LocalAllocator;
-use armature::branches::lower;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::stack::access;
@@ -144,6 +141,11 @@ fn address_parts(Code code, int base, int off) -> (int, int) {
     constant(code, 31, off - low);
     code.word(0x33 | (31 << 7) | (base << 15) | (31 << 20));
     return (31, low);
+}
+
+fn local_address(Code code, int dst, int offset) {
+    let (base, low) = address_parts(code, 2, offset);
+    i_type(code, 0x13, dst, base, low);
 }
 
 fn stack_word(Code code, int reg, int slot, bool write) {
@@ -464,6 +466,7 @@ fn emit_range(
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
+            Node::StackSlot(_) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
@@ -621,7 +624,7 @@ fn emit_range(
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
-        if f.result == Width::IndirectResult || has_float(widths) || has_indirect_call(f.nodes) {
+        if f.result == Width::IndirectResult || has_float(widths) || needs_scalar_nodes(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
@@ -637,11 +640,7 @@ impl Backend for Lp64d {
 
 impl GraphBackend for Lp64d {
     pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
-        let target = machine();
-        if needs_scalar_graph(g, widths) {
-            return emit_scalar_graph(target, float_target(target), g, widths);
-        }
-        return lower(new LocalAllocator(target), target, g, widths, emit_nodes);
+        return lower_native(machine(), g, widths, float_target, emit_nodes);
     }
 }
 
@@ -809,6 +808,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_compare,
         direct_call,
         record_result,
+        local_address,
         emit_range,
     );
 }

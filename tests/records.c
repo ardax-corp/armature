@@ -198,6 +198,7 @@ static struct triple triple_callback(word x, word y, double weight) {
 // Force a real write to the callee's parameter, even in optimized builds.
 #define PACKET(N, TYPE, COUNT) \
 struct packet##N { TYPE elements[COUNT]; }; \
+extern word auto_packet##N(struct packet##N, struct words, word, void *, void *, word, word, word); \
 extern word packet##N(struct packet##N, struct words, word, void *, void *, word, word, word); \
 word check_packet##N(struct packet##N p, struct words pair, word a, void *s, void *t, \
                      word b, word c, word d) { \
@@ -216,6 +217,8 @@ static int run_packet##N(void) { \
     struct { struct packet##N data; unsigned char guard; } s, t; \
     s.guard = 13; t.guard = 14; \
     word value = packet##N(p, (struct words){17,18}, 19, &s.data, &t.data, 20, 21, 22); \
+    word local = auto_packet##N(p, (struct words){17,18}, 19, &s.data, &t.data, 20, 21, 22); \
+    if (local != value) return 0; \
     word tail = 0; \
     for (unsigned i = 16; i < sizeof p; ++i) tail |= (word)bytes[i] << (8*(i-16)); \
     return value == (177 ^ tail) && bytes[0] == 128 && s.guard == 13 && t.guard == 14; \
@@ -226,7 +229,11 @@ PACKET(2, unsigned short, 9)
 PACKET(4, unsigned, 5)
 PACKET(8, word, 3)
 
+extern word local_triple(word, word, double);
+extern word local_loop(word);
 int run_records(void) {
+    if (local_triple(17, 81, -2.25) != 82) return __LINE__;
+    if (local_loop(1) != 0 || local_loop(37) != 36) return __LINE__;
     if (!run_packet1() || !run_packet2() || !run_packet4() || !run_packet8()) return __LINE__;
     struct triple built = build_triple(1,2,3,4,5,6,7,8,0xface0123456789abULL,3.75);
     if (built.x != 36 || built.y != 0xface0123456789abULL || built.weight != 3.75)

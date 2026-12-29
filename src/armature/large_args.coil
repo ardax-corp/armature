@@ -140,9 +140,7 @@ impl LargeArgument {
         self.check_copy()?;
         let dst = match scratch {
             Some(ptr) => ptr,
-            None => {
-                raise PlanError::MissingCopy;
-            },
+            None => sink.append_node(Node::StackSlot(self.bytes)),
         };
         let offset = 0;
         while offset < self.bytes {
@@ -165,9 +163,7 @@ impl LargeArgument {
         if self.passing == Passing::PrivateCopy {
             let dst = match scratch {
                 Some(ptr) => ptr,
-                None => {
-                    raise PlanError::MissingCopy;
-                },
+                None => sink.append_node(Node::StackSlot(self.bytes)),
             };
             if dst == source {
                 raise PlanError::MissingCopy;

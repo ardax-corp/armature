@@ -106,13 +106,16 @@ def check_c_entry(arch, example):
         # Set mstatus.FS for the F and D instructions.
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
     prepare(cpu, arch, sp)
+    # Records runs both explicit and automatic scratch paths for each layout.
+    limit = 16384 if example == "records" else 8192
     try:
-        cpu.emu_start(entry, STOP, count=8192)
+        cpu.emu_start(entry, STOP, count=limit)
     except u.UcError as error:
         address = cpu.reg_read(pc)
         raise AssertionError(f"{arch} {example} call failed at {address:#x} "
                              f"({cpu.mem_read(address, 4).hex()})") from error
-    assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+    assert cpu.reg_read(pc) == STOP, (arch, example, "instruction limit", limit, hex(cpu.reg_read(pc)))
+    assert cpu.reg_read(sp) == TOP, (arch, example, "unbalanced stack", hex(cpu.reg_read(sp)))
     line = cpu.reg_read(result)
     assert line == 0, (arch, f"tests/{example}.c", line)
     print(arch, f"linked {example} C calls passed")

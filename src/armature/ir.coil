@@ -209,6 +209,8 @@ class Prototype {
 /// Parameters occupy the first IDs, followed by nodes in definition order.
 enum Node {
     Const(Width, int),
+    // A distinct, uninitialized, eight-byte aligned object per invocation.
+    StackSlot(int),
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
     CompareFloat(FloatCmp, int, int),
@@ -245,6 +247,7 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
 // A store returns the original input value, including any truncated bits.
 fn operands(Node node) -> (int, int) {
     return match node {
+        Node::StackSlot(_) => (-1, -1),
         Node::Const(_, _) => (-1, -1),
         Node::Words(a, b) => (a, b),
         Node::Word(v, _) => (v, -1),
@@ -317,6 +320,7 @@ enum Error {
     MixedWidths(int),
     InvalidAddress(int),
     InvalidOffset(int, int),
+    InvalidSlot(int, int),
     InvalidConversion(int),
     InvalidBoolean(int),
     InvalidFloat(int),
@@ -369,8 +373,11 @@ fn indirect_call(Node node) -> bool {
     };
 }
 
-fn has_indirect_call(Vec<Node> nodes) -> bool {
+fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
     for node in nodes {
+        if let Node::StackSlot(_) = node {
+            return true;
+        }
         if indirect_call(node) {
             return true;
         }
@@ -491,6 +498,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             if widths[v] != Width::I64Pair || index < 0 || index > 1 {
                 raise Error::InvalidConversion(id);
+            }
+            return Ok(Width::I64);
+        },
+        Node::StackSlot(bytes) => {
+            if bytes <= 0 {
+                raise Error::InvalidSlot(id, bytes);
             }
             return Ok(Width::I64);
         },

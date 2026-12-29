@@ -43,6 +43,7 @@ scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend
   contiguous and reports which values survive a back edge.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
+  Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.

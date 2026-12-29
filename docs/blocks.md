@@ -343,7 +343,8 @@ including RV64 overflow into spare integer registers. Internal edges copy direct
 registers and spill slots selected for their destination. You can pass
 the same argument several times or permute arguments in a cycle.
 
-One [spill frame](typed.md#stack-use) covers the largest block requirement.
+One [spill frame](typed.md#stack-use) covers the largest block spill requirement
+plus [local objects](memory.md#local-stack-storage) from all blocks.
 It stays in place across jumps. Back edges to block zero skip the prologue,
 so they cannot overwrite or reload the caller's arguments. Calls can still
 use temporary space. Returns and traps restore the entry stack pointer. See

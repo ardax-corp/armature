@@ -1,0 +1,59 @@
+use tests::{assert, matches};
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::ir::transform;
+use armature::ir::verify;
+use armature::passes::remove_unused;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+
+test("slot sizes are literals and unused slots do not reserve storage") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::StackSlot(9223372036854775807));
+    let local = f.push(Node::StackSlot(4080));
+    let _ = f.push(Node::StoreAt(local, 4072, 0));
+    f.output = f.push(Node::LoadAt(w, local, 4072));
+    let clean = transform(f, remove_unused)?;
+    assert!(matches!(Node::StackSlot(4080), clean.nodes[0]));
+    assert!(matches!(Node::StoreAt(1, 4072, 0), clean.nodes[1]));
+    assert!(generate(new SystemV(), f)? == generate(new SystemV(), clean)?);
+    assert!(generate(new Aapcs(), f)? == generate(new Aapcs(), clean)?);
+    assert!(generate(new Lp64d(), f)? == generate(new Lp64d(), clean)?);
+    for size in [4081, 9223372036854775807] {
+        f.nodes[1] = Node::StackSlot(size);
+        assert!(matches!(Err(Error::FrameLimit(2)), generate(new Aapcs(), f)));
+    }
+    for size in [0, -1] {
+        f.nodes[1] = Node::StackSlot(size);
+        assert!(matches!(Err(Error::InvalidSlot(2, _)), verify(f)));
+    }
+}
+
+test("all blocks share a bounded frame and retain independent local slots") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let first = entry.push(Node::StackSlot(4072));
+    let _ = entry.push(Node::Store(first, 0));
+    entry.exit = Exit::Jump(new Edge(1, [first]));
+    let finish = Block::new([w]);
+    let last = finish.push(Node::StackSlot(8));
+    let _ = finish.push(Node::Store(last, 0));
+    finish.exit = Exit::Return(finish.push(Node::Load(w, 0)));
+    let g = new Graph([entry, finish], w);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
+    finish.nodes[0] = Node::StackSlot(9);
+    let bad = new Graph([entry, finish], w);
+    assert!(matches!(Err(Error::FrameLimit(_)), generate_graph(new Lp64d(), bad)));
+}

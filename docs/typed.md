@@ -399,7 +399,8 @@ On x86-64, division, remainder and high-half multiplication may use up to 16 ext
 stack bytes to preserve registers. These saves are restored before the
 result is spilled. Calls also use temporary space. No configuration is required.
 
-Each block may reserve up to 4,080 bytes (510 simultaneous slots). This
+The fixed frame allows up to 4,080 bytes, shared by spills and
+[local objects](memory.md#local-stack-storage). This
 keeps the adjustment within a single AArch64 immediate and below one
 4 KiB page. If you hit the limit, consume intermediate values earlier.
 Live stack parameters can also occupy spill slots. Run the following to inspect a function with 36 live sums.

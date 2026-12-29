@@ -57,6 +57,7 @@ class FloatTarget {
     pub direct: fn(Code, Machine, string) -> unit,
     // Join an incoming ABI result into float_result, or split it on return.
     pub record_result: fn(Code, Width, bool) -> unit,
+    pub local_address: fn(Code, int, int) -> unit,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
@@ -152,6 +153,17 @@ class ScalarPlan {
     pub fp_live: Vec<int>,
     pub gp_live: Vec<int>,
     pub frame: int,
+    pub local_bytes: int,
+}
+
+// Spills may reuse space between blocks. Addressable objects must stay
+// distinct even when the pointer survives only in memory or a callee.
+fn frame_size(Machine m, int spills, int locals, int id) -> Result<int, Error> {
+    let bytes = m.abi.aligned(spills + locals);
+    if bytes > 4080 {
+        raise Error::FrameLimit(id);
+    }
+    return Ok(bytes);
 }
 
 fn scalar_plan(
@@ -163,6 +175,7 @@ fn scalar_plan(
     Vec<int> roots,
 ) -> Result<ScalarPlan, Error> {
     let last = live_with(m, f.params.len(), f.nodes, roots);
+    let local_bytes = 0;
     let integer_last: Vec<int> = Vec::new();
     if needs_integer(widths) {
         integer_last = Vec::with_capacity(last.len());
@@ -173,6 +186,14 @@ fn scalar_plan(
             } else {
                 index
             };
+            if index >= f.params.len() && last[index] >= 0 {
+                if let Node::StackSlot(size) = f.nodes[index - f.params.len()] {
+                    if size > 4080 - local_bytes {
+                        raise Error::FrameLimit(index);
+                    }
+                    local_bytes = local_bytes + ((size + 7) & -8);
+                }
+            }
             if widths[index] == Width::I64Pair {
                 integer_last.push(last[index]);
             } else if floating(widths[index]) {
@@ -206,17 +227,18 @@ fn scalar_plan(
             }
         }
     }
-    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame));
+    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes));
 }
 
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
     let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
     let code = Code::reserve(8 * f.nodes.len() + 16);
-    scalar_entry(code, m, t, sig, f.params, plan, plan.frame);
-    scalar_nodes(code, m, t, f.nodes, widths, plan)?;
+    let frame = frame_size(m, plan.frame, plan.local_bytes, f.output)?;
+    scalar_entry(code, m, t, sig, f.params, plan, frame);
+    scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame)?;
     scalar_result(code, m, t, plan, f.output, f.result);
-    adjust(code, m, plan.frame, false);
+    adjust(code, m, frame, false);
     m.ret(code);
     return Ok(code.artifact());
 }
@@ -301,6 +323,7 @@ fn scalar_nodes(
     Vec<Node> nodes,
     Vec<Width> widths,
     ScalarPlan plan,
+    int local_base,
 ) -> Result<unit, Error> {
     let regs = plan.regs;
     let gp = plan.gp;
@@ -316,6 +339,7 @@ fn scalar_nodes(
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
+            Node::StackSlot(_) => true,
             Node::Word(_, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),
@@ -356,6 +380,23 @@ fn scalar_nodes(
                 fp_live[call_index],
             )?;
             call_index = call_index + 1;
+            id = id + 1;
+            continue;
+        }
+        if let Node::StackSlot(size) = node {
+            let loc = gp[id];
+            if loc >= 0 {
+                let dst = if loc >= FIRST_SLOT {
+                    m.abi.pointer
+                } else {
+                    loc
+                };
+                t.local_address(code, dst, local_base);
+                if loc >= FIRST_SLOT {
+                    access(code, m, dst, loc, true);
+                }
+                local_base = local_base + ((size + 7) & -8);
+            }
             id = id + 1;
             continue;
         }

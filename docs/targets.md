@@ -223,7 +223,10 @@ or [a custom module](modules.md#custom-targets).
 ## Floating-point encoders
 
 The public `Backend` trait receives the complete verified scalar type
-table. Check `armature::ir::has_float(widths)` before integer allocation.
+table. Before integer allocation, check whether `f.result` is
+`Width::IndirectResult`, `ir::has_float(widths)` is true or
+`ir::needs_scalar_nodes(f.nodes)` finds an indirect result call or
+a local stack slot.
 A target can reject these functions with `Error::Unsupported` or call
 `armature::fp::emit_float(machine, target, f, widths)`. See
 [`float_target` in the AArch64 implementation](../src/armature/a64.coil).
@@ -281,7 +284,7 @@ A target can reject these functions with `Error::Unsupported` or call
 3. Supply the scalar copy, bidirectional register bit transfer, bit-pattern
    constant, precision conversion, arithmetic and memory callbacks. The
    width flag is true for F64 and packed two-field results. Supply
-   `record_result(code, width, incoming)` between `direct` and `integer`.
+   `record_result(code, width, incoming)` after `direct`.
    This replaces the earlier `pair_result(code, incoming)` callback.
    Handle `F32Pair`, `I32F32` and `F32I32` in declaration order. The
    convention reports the internal packed location `Float(float_result)`
@@ -290,6 +293,13 @@ A target can reject these functions with `Error::Unsupported` or call
    live registers. Otherwise transfer it to the ABI registers before
    returning. Keep the first field in the low 32 bits and preserve both
    bit patterns. See [mixed returns](calls.md#mixed-struct-results).
+
+   Put `local_address(code, dst, offset)` between `record_result` and
+   `integer`. Compute the address of the fixed frame's stack pointer
+   plus the byte offset in integer register `dst`, preserving all other
+   live registers. Handle offsets from 0 to 4,072 in steps of eight.
+   The planner reserves disjoint storage above spills. Keep distinct
+   `StackSlot` instructions separate when optimizing, even for equal sizes.
 
    Use `bits(code, wide, dst, src)` to move
    from integer to floating registers and `to_bits(code, wide, dst, src)`
@@ -331,10 +341,12 @@ A target can reject these functions with `Error::Unsupported` or call
    The helper saves live registers from both files before placing arguments
    and captures the result before restoring those registers.
 
-For a verified graph, call `armature::scalar_graph::needs_float(types)`.
-When true, return `emit_scalar_graph(machine, target, graph, types)` from
-the same module, passing your `FloatTarget` as `target`. The built-in
-backends use this path for the entire graph, including integer blocks.
+For a verified graph, use
+`scalar_graph::lower_native(machine, graph, types, float_target, emit_nodes)`.
+The dispatcher builds a `FloatTarget` lazily for graphs containing floating
+values, indirect results or local storage. For custom allocation, check
+`needs_scalar_graph(graph, types)` and use
+`emit_scalar_graph(machine, target, graph, types)` when true.
 `GraphCompiler` remains the integer-only helper.
 
 Both paths use `armature::branches::emit_layout` for jump placement,

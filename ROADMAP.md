@@ -94,8 +94,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [results](docs/calls.md#mixed-struct-results) support one 32-bit integer
    and one float in either order. [Indirect struct results](docs/calls.md#indirect-struct-results)
    use caller-owned memory. [Large struct arguments](docs/calls.md#large-struct-arguments)
-   use inline stack words or a private copy. Add remaining homogeneous
-   floating-point aggregates and automatic scratch storage.
+   use inline stack words or a private copy with optional automatic
+   [stack storage](docs/memory.md#local-stack-storage). Add remaining
+   homogeneous floating-point aggregates.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

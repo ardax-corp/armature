@@ -268,8 +268,12 @@ fn reverse_results() -> Graph {
     }
     let a = entry.push(Node::Word(ids[31], 0));
     let b = entry.push(Node::Word(ids[31], 1));
+    // The address itself spills under this register pressure.
+    let saved = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(saved, a));
     ids.push(entry.push(Node::Direct("make_words", [a, b], pair)));
-    ids.push(entry.push(Node::Indirect(1, [a, b], new Prototype([w, w], pair))));
+    let restored = entry.push(Node::Load(w, saved));
+    ids.push(entry.push(Node::Indirect(1, [restored, b], new Prototype([w, w], pair))));
     params.push(pair);
     params.push(pair);
     let args: Vec<int> = [0];
@@ -329,7 +333,12 @@ fn call_triple() -> Graph {
 
 // Exchange a memory-class struct between C and Armature. Two scratch
 // buffers let the two calls keep their private copies independent.
-fn relay_large(Native native, LargeArgument large, string name) -> Result<Function, PlanError> {
+fn relay_large(
+    Native native,
+    LargeArgument large,
+    string name,
+    bool automatic,
+) -> Result<Function, PlanError> {
     let w = Argument::Scalar(Width::I64);
     let params: Vec<Argument> = [large.argument(), Argument::TwoWords, w, w, w, w, w, w];
     let plan = word_plan(native, params)?;
@@ -337,10 +346,20 @@ fn relay_large(Native native, LargeArgument large, string name) -> Result<Functi
     let ids = plan.parameters();
     let tail = large.slots();
     let last = large.word(f, ids[0], 2)?;
-    let ptr = large.incoming(f, ids[0], Some(ids[tail + 3]))?;
+    let input = if automatic {
+        None
+    } else {
+        Some(ids[tail + 3])
+    };
+    let output = if automatic {
+        None
+    } else {
+        Some(ids[tail + 4])
+    };
+    let ptr = large.incoming(f, ids[0], input)?;
     let mark = f.push(Node::Const(Width::I64, 77));
     let _ = f.push(Node::StoreNarrow(Narrow::Byte, ptr, mark));
-    let args = large.outgoing(f, ptr, Some(ids[tail + 4]))?;
+    let args = large.outgoing(f, ptr, output)?;
     let i = tail;
     while i < ids.len() {
         args.push(ids[i]);
@@ -355,6 +374,49 @@ fn relay_large(Native native, LargeArgument large, string name) -> Result<Functi
 
 fn packet(Native native, Layout element, int count) -> Result<LargeArgument, LayoutError> {
     return large_argument(native, Layout::record([element.array(count)?])?);
+}
+
+// Keep a local object alive across a block boundary and another
+// indirect result call. The second object's offset exceeds 12 signed bits.
+fn local_triple() -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, w, d]);
+    let first = entry.push(Node::StackSlot(2064));
+    let _ = entry.push(Node::Store(first, 0));
+    let _ = entry.push(Node::StoreAt(first, 2056, 1));
+    entry.exit = Exit::Jump(new Edge(1, [first, 0, 1, 2]));
+    let finish = Block::new([w, w, w, d]);
+    let second = finish.push(Node::StackSlot(24));
+    let _ = finish.push(Node::Direct("external_triple", [second, 1, 2, 3], Width::IndirectResult));
+    let a = finish.push(Node::Load(w, 0));
+    let b = finish.push(Node::LoadAt(w, 0, 2056));
+    let c = finish.push(Node::Load(w, second));
+    let diff = finish.push(Node::Apply(Binary::Sub, c, a));
+    finish.exit = Exit::Return(finish.push(Node::Apply(Binary::Add, b, diff)));
+    return new Graph([entry, finish], w);
+}
+
+// A slot in a loop has one stable address for the whole invocation.
+// Count how often it matches the address from the preceding iteration.
+fn local_loop() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let initial = entry.push(Node::StackSlot(8));
+    entry.exit = Exit::Jump(new Edge(1, [0, zero, initial]));
+    let body = Block::new([w, w, w]);
+    let local = body.push(Node::StackSlot(8));
+    let same = body.push(Node::Apply(Binary::Eq, local, 2));
+    let amount = body.push(Node::Convert(Conversion::ZeroExtend, same));
+    let total = body.push(Node::Apply(Binary::Add, 1, amount));
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Apply(Binary::Sub, 0, one));
+    let more = body.push(Node::Apply(Binary::LtU, one, 0));
+    body.exit = Exit::Branch(more, new Edge(1, [next, total, local]), new Edge(2, [total]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    return new Graph([entry, body, end], w);
 }
 
 fn main() {
@@ -401,15 +463,26 @@ fn main() {
                 raise "invalid packet layout";
             },
         };
-        let body = match relay_large(native, large, name) {
-            Ok(value) => value,
-            Err(_) => {
-                raise "invalid packet signature";
-            },
-        };
-        if m.function(name, body).is_err() {
-            raise "packet emission failed";
+        for automatic in [false, true] {
+            let body = match relay_large(native, large, name, automatic) {
+                Ok(value) => value,
+                Err(_) => {
+                    raise "invalid packet signature";
+                },
+            };
+            let symbol = if automatic {
+                "auto_" + name
+            } else {
+                name
+            };
+            if m.function(symbol, body).is_err() {
+                raise "packet emission failed";
+            }
         }
+    }
+    if m.graph("local_triple", local_triple()).is_err() ||
+       m.graph("local_loop", local_loop()).is_err() {
+        raise "local buffer emission failed";
     }
     let ninth = match ninth_byte() {
         Ok(f) => f,

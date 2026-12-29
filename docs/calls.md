@@ -348,19 +348,24 @@ System V stack arguments.
   object. Padding inside the object is unspecified. No scratch storage
   is needed. Use this for read-only access.
 - `record.incoming(builder, first, scratch)?` returns an I64 address
-  for a writable copy. System V needs `Some(buffer_id)` to materialize
-  the stack words. AAPCS64 and LP64D return the private address directly.
+  for a writable copy. System V materializes the stack words.
+  AAPCS64 and LP64D return the private address directly.
 - `record.outgoing(builder, source_id, scratch)?` reads from an I64
   source pointer and returns the flattened IDs to append in source order.
-  Finish with `plan.arguments(builder, ids)?`. AAPCS64 and LP64D need
-  `Some(buffer_id)` for the private copy. System V reads the words
-  directly. Use `None` when scratch space is unnecessary.
+  Finish with `plan.arguments(builder, ids)?`. AAPCS64 and LP64D
+  prepare a private copy. System V reads the words directly.
 
-Supply writable scratch storage of at least `layout.size()` bytes with
-`layout.alignment()` alignment. Keep each active copy separate from the
-source, other arguments and the result buffer. The helpers reject a
-missing required buffer or reuse of the same source ID. They cannot
-detect aliasing through other IDs. Incoming storage must outlive local
+Pass `None` for automatic scratch storage. The helpers emit a
+[local stack slot](memory.md#local-stack-storage) only when a copy
+is needed. Each such slot consumes frame space for the whole function.
+Earlier versions rejected `None` when a buffer was required.
+
+To reuse your own storage, pass `Some(buffer_id)` with a writable
+I64 address, at least `layout.size()` bytes and `layout.alignment()`
+alignment. Keep each active copy separate from the source, other
+arguments and the result buffer. The outgoing helper rejects reuse
+of the source ID for a private copy. It cannot detect aliasing through
+other IDs. Incoming storage must outlive local
 accesses. Outgoing storage must live through the call and can be
 overwritten by the callee.
 
@@ -443,8 +448,9 @@ On AAPCS64 and LP64D Armature preserves the destination across the call
 when the call ID is used. Supply writable storage of at least
 `layout.size()` bytes with `layout.alignment()` alignment. Keep it
 alive until the last read. Use storage separate from the callee's other
-inputs. Armature allocates no result object. A wrapper can forward its
-own destination to a callee producing the same layout.
+inputs. Use [a local stack slot](memory.md#local-stack-storage) if
+the result is consumed locally. A wrapper can forward its own
+destination to a callee producing the same layout.
 
 The buffer counts toward the 256-slot limit. With two-word arguments,
 pass only visible arguments to `builtins::indirect_word_plan(target, args)?`.
