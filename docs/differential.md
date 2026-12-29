@@ -111,6 +111,13 @@ uses Capstone to decode every byte and compares the mnemonic and operands
 with assembly expectations. It also checks instruction lengths at stack
 slots 15 and 16 and around the 128-byte x86 frame adjustment boundary.
 
+For each constant the harness also initializes the destination to the
+bitwise complement of the expected result, runs the sequence in Unicorn
+and checks the full register. Cases include signed 32-bit boundaries,
+sparse halfwords and inverted bit patterns. AArch64 expectations compare
+zero-filled and ones-filled starting patterns, including the zero extension
+from a 32-bit register write.
+
 The matrix covers typed arithmetic and comparisons, conversions, loads,
 stores, indirect calls, stack operations, constants, branches and postfix
 operations at different stack depths. It tests destructive x86 instructions

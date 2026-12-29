@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 
 import capstone as cs
+import unicorn as u
+from unicorn import arm64_const as arm64, x86_const as x86
 
 BASE = 1 << 32
 MASK = (1 << 64) - 1
@@ -21,7 +23,8 @@ CONSTANTS = [
     -(1 << 63), -(1 << 31) - 1, -(1 << 31), -65537, -65536, -129, -128,
     -2, -1, 0, 1, 127, 128, 65535, 65536, (1 << 31) - 1, 1 << 31,
     (1 << 32) - 1, 1 << 32, 1 << 48, 0x1234000056780000,
-    0x123456789abcdef0, (1 << 63) - 1,
+    0x123456789abcdef0, 0x1234ffff, 0xabcdffff, 0xffff0000, 0xffff0001, (1 << 63) - 1, -0x100000001, -0x1000000000001,
+    -0x123400005679, 0x7fff0000ffff0000, -0x123456789abcdef0,
 ]
 
 
@@ -122,13 +125,26 @@ def expected(arm, op, w, a, b, d, n):
         if not arm:
             if 0 <= value < BASE:
                 return [f"mov {reg(d, 32)}, {value}"]
-            return [f"movabs {reg(d)}, {value & MASK}"]
-        seq = [f"mov {reg(d)}, {value & 65535}"]
-        for shift in (16, 32, 48):
-            chunk = (value >> shift) & 65535
-            if chunk:
-                seq.append(f"movk {reg(d)}, {chunk}, lsl {shift}")
-        return seq
+            mnemonic = "mov" if -(1 << 31) <= value < 0 else "movabs"
+            return [f"{mnemonic} {reg(d)}, {value & MASK}"]
+        # Enumerate both possible starting patterns and expect a shortest
+        # construction. Capstone renders MOVZ/MOVN as signed MOV aliases.
+        choices = []
+        for pattern in (0, -1):
+            changes = [shift for shift in range(0, 64, 16)
+                       if ((value ^ pattern) >> shift) & 65535]
+            first = changes[0] if changes else 0
+            initial = (pattern ^ ((value ^ pattern) & (65535 << first))) & MASK
+            if initial >= 1 << 63:
+                initial -= 1 << 64
+            seq = [f"mov {reg(d)}, {initial}"]
+            for shift in changes[1:]:
+                seq.append(f"movk {reg(d)}, {(value >> shift) & 65535}, lsl {shift}")
+            choices.append(seq)
+        if 0 <= value < BASE and (value >> 16 == 65535 or value & 65535 == 65535):
+            signed = value if value < 1 << 31 else value - BASE
+            choices.append([f"mov {reg(d, 32)}, {signed}"])
+        return min(choices, key=len)
     if op <= 9:
         return arithmetic(arm, op, w, a, b, d)
     if op <= 11:
@@ -179,6 +195,9 @@ def expected(arm, op, w, a, b, d, n):
 def check(arch):
     arm = arch == "aarch64"
     decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM) if arm else cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
+    cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM) if arm else u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
+    cpu.mem_map(0x10000, 0x10000)
+    pc = 0x10000
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "requests"
         path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases(arm)))
@@ -198,7 +217,17 @@ def check(arch):
         want = expected(arm, *case)
         if length != consumed or actual != want:
             raise AssertionError((arch, case, code.hex(), want, actual))
-        op, _, _, _, _, n = case
+        op, w, _, _, dst, n = case
+        if op == 0:
+            reg = (getattr(arm64, f"UC_ARM64_REG_X{dst}") if arm else
+                   getattr(x86, "UC_X86_REG_" + xreg(dst).upper()))
+            value = n & ((1 << w) - 1)
+            cpu.reg_write(reg, value ^ MASK)
+            cpu.mem_write(pc, code)
+            cpu.emu_start(pc, pc + length, count=4)
+            if cpu.reg_read(reg) != value:
+                raise AssertionError((arch, case, code.hex(), value, cpu.reg_read(reg)))
+            pc += 32
         if not arm and op in (22, 23, 24, 25):
             if op < 24:
                 shortest = 0 if n == 0 else 4 if n < 128 else 7

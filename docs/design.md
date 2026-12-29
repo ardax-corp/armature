@@ -99,10 +99,11 @@ both depend on the host.
 - Compare [next-use eviction](https://github.com/ardax-corp/armature/issues/8)
   and [constant rematerialization](https://github.com/ardax-corp/armature/issues/9)
   against the baseline. Include functions with no spills.
-- Test [short constants](https://github.com/ardax-corp/armature/issues/10)
-  and [immediate operands](https://github.com/ardax-corp/armature/issues/11)
-  at signed and unsigned boundaries. Skip materialization only if every
-  use permits it.
+- [Short constants](https://github.com/ardax-corp/armature/issues/10)
+  use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
+  and one instruction on AArch64. The disassembly suite executes constant
+  cases on both targets. For [immediate operands](https://github.com/ardax-corp/armature/issues/11),
+  skip materialization only if every use permits it.
 - [Comparison fusion](https://github.com/ardax-corp/armature/issues/12)
   requires a single use, live inputs and intact flags. Test
   [fallthrough selection](https://github.com/ardax-corp/armature/issues/13)

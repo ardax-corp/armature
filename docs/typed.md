@@ -53,6 +53,11 @@ that change definition order.
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
 | `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
 
+Pass the literal directly to `Node::Const`. Both targets choose compact
+encodings automatically. For example, `Node::Const(Width::I64, -1)` sets
+all 64 bits, while `Node::Const(Width::I64, 0xffffffff)` sets only the
+low 32 bits. Both literals produce the same I32 value.
+
 Both operands of a binary operation must have the same width.
 `Conversion::Truncate` keeps the low 32 bits of I64.
 `Conversion::SignExtend` and `Conversion::ZeroExtend` widen I32 to I64
