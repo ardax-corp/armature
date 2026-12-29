@@ -1,4 +1,7 @@
 use armature::ir::Prototype;
+use armature::ir::Narrow;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
 use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
@@ -93,6 +96,23 @@ fn bounded_delta() -> Graph {
     let end = Block::new([d]);
     end.exit = Exit::Return(0);
     return new Graph([start, body, end], d);
+}
+
+// double adjust_sample(struct batch *p). Both field offsets are
+// resolved during compilation, before any target-specific lowering.
+fn adjust_sample() -> Result<Function, LayoutError> {
+    let increment = Layout::small(Narrow::Half, Extension::Signed);
+    let sample = Layout::record(
+        [increment, Layout::scalar(Width::F64), Layout::scalar(Width::Bool)],
+    )?;
+    let batch = Layout::record([Layout::scalar(Width::I32), sample.array(3)?])?;
+    let f = Function::new([Width::I64], Width::F64);
+    let delta = f.push(batch.load(0, [1, 2, 0])?);
+    let amount = f.push(Node::Convert(Conversion::ToF64(Extension::Signed), delta));
+    let initial = f.push(batch.load(0, [1, 2, 1])?);
+    let updated = f.push(Node::Float(FloatOp::Add, initial, amount));
+    f.output = f.push(Node::StoreAt(0, batch.offset([1, 2, 1])?, updated));
+    return Ok(f);
 }
 
 fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
@@ -313,6 +333,13 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let accepted = via_name.push(Node::Direct("flag_mixed", [0, 8, 9], flag));
     via_name.output = via_name.push(Node::Convert(Conversion::BoolToI32, accepted));
     let _ = m.function("mixed_flags", via_name)?;
+    let adjust = match adjust_sample() {
+        Ok(f) => f,
+        Err(_) => {
+            raise Error::Unsupported("sample layout");
+        },
+    };
+    let _ = m.function("adjust_sample", adjust)?;
     return Ok(m.finish());
 }
 

@@ -1,0 +1,73 @@
+// Have each target's C compiler check the same independently generated layouts.
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Width;
+use io::sync::println;
+
+fn check(int id, Vec<Layout> fields, Vec<string> types) -> Result<string, LayoutError> {
+    let name = "struct case_" + id.show();
+    let row = Layout::record(fields)?;
+    let table = Layout::record([Layout::scalar(Width::Bool), row.array(3)?])?;
+    let off = table.offset([1, 2, 1])?;
+    let text = name + " { " + types[0] + " a; " + types[1] + " b; " + types[2] + " c; };\n";
+    text = text + "_Static_assert(sizeof(" + name + ") == " + row.size().show() + ", \"size\");\n";
+    text = text + "_Static_assert(_Alignof(" + name + ") == " + row.alignment().show() +
+           ", \"alignment\");\n";
+    let i = 0;
+    for member in ["a", "b", "c"] {
+        let field = row.offset([i])?;
+        text = text + "_Static_assert(__builtin_offsetof(" + name + ", " + member + ") == " +
+               field.show() + ", \"offset\");\n";
+        i = i + 1;
+    }
+    let outer = "struct table_" + id.show();
+    text = text + outer + " { _Bool tag; " + name + " rows[3]; };\n";
+    text = text + "_Static_assert(__builtin_offsetof(" + outer + ", rows[2].b) == " + off.show() +
+           ", \"nested\");";
+    return Ok(text);
+}
+
+fn main() {
+    let types = [
+        "_Bool",
+        "unsigned char",
+        "short",
+        "int",
+        "long long",
+        "float",
+        "double",
+        "void *",
+    ];
+    let layouts = [
+        Layout::scalar(Width::Bool),
+        Layout::small(Narrow::Byte, Extension::Unsigned),
+        Layout::small(Narrow::Half, Extension::Signed),
+        Layout::scalar(Width::I32),
+        Layout::scalar(Width::I64),
+        Layout::scalar(Width::F32),
+        Layout::scalar(Width::F64),
+        Layout::scalar(Width::I64),
+    ];
+    let i = 0;
+    while i < 512 {
+        let a = i & 7;
+        let b = (i >> 3) & 7;
+        let c = (i >> 6) & 7;
+        let source = match check(
+            i,
+            [layouts[a], layouts[b], layouts[c]],
+            [types[a], types[b], types[c]],
+        ) {
+            Ok(text) => text,
+            Err(_) => {
+                raise "layout failed";
+            },
+        };
+        if println(source).is_err() {
+            raise "write failed";
+        }
+        i = i + 1;
+    }
+}

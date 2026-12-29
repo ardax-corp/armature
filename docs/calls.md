@@ -107,6 +107,9 @@ pointer with 20 mixed arguments, calls a C symbol twice and calls
 another function in the same object. See [the C declarations](../tests/floating.c)
 and [build instructions](floating.md#generate-a-function).
 
+For a C struct pointer, pass an I64 address and use the
+[layout API](memory.md#c-structs-and-arrays) to read or update fields.
+
 ## ABI contract
 
 These rules cover incoming and outgoing calls. See
@@ -137,7 +140,7 @@ for register assignments and stack placement.
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one scalar result. Variadic
-  functions, void results, aggregates and
+  functions, void results, aggregates by value and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved

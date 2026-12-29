@@ -1,6 +1,18 @@
 typedef __UINT64_TYPE__ uint64_t;
 typedef __UINT32_TYPE__ uint32_t;
 
+struct sample {
+    short increment;
+    double value;
+    _Bool active;
+};
+
+struct batch {
+    uint32_t tag;
+    struct sample samples[3];
+};
+
+extern double adjust_sample(struct batch *);
 extern double bounded_delta(double, double, uint64_t);
 extern double rotate_arrays(uint64_t *, float *, uint64_t);
 extern float sum32(const float *, float *);
@@ -77,6 +89,15 @@ static uint64_t bits64(double d) {
 // the first failure so ABI or instruction regressions are easy to locate.
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
 int run_floating(void) {
+    struct batch batch;
+    batch.tag = 123;
+    batch.samples[1].value = 18.5;
+    batch.samples[2].increment = -7;
+    batch.samples[2].value = 4.25;
+    batch.samples[2].active = 1;
+    CHECK(adjust_sample(&batch) == -2.75);
+    CHECK(batch.samples[2].value == -2.75 && batch.samples[2].increment == -7);
+    CHECK(batch.tag == 123 && batch.samples[1].value == 18.5 && batch.samples[2].active);
     for (unsigned i = 0; i < 4; ++i) {
         _Bool x = i & 1, y = i >> 1;
         CHECK(invoke_flags(x, 1, 2, 3, 4, 5, 6, 7, y, flag_probe) == (x != y));

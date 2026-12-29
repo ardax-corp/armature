@@ -7,6 +7,8 @@ coil fmt --check src tests testing examples benchmarks adapters
 scripts/check-docs.sh
 coil test --root testing --root adapters --root src --root "$stdlib" tests
 mkdir -p target
+coil --fold-calls off --root src --root "$stdlib" testing/layout_check.coil > target/layout-check.c
+test "$(grep -c '^_Static_assert' target/layout-check.c)" -eq 3072
 coil --fold-calls off --root src --root "$stdlib" examples/custom-elf.coil > target/custom-elf.o
 header=$(LC_ALL=C readelf -h target/custom-elf.o)
 grep -E 'Machine: +RISC-V' <<< "$header"

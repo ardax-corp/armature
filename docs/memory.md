@@ -48,6 +48,67 @@ different address IDs point to the same storage. A load with an unused
 result may be eliminated. Do not rely on a read to trigger an external
 side effect.
 
+## C structs and arrays
+
+Use `armature::layout::Layout` to access naturally aligned C structs through
+an I64 pointer on the three built-in Linux targets. The layout is computed
+during compilation using the target's LP64 storage rules. It does not depend
+on the host. This example builds the body of `double read_sample(const struct batch *p)`.
+
+```c
+struct sample { short increment; double value; _Bool active; };
+struct batch { unsigned int tag; struct sample samples[3]; };
+```
+
+```coil
+use armature::layout::Layout;
+use armature::ir::{Extension, Function, Narrow, Width};
+
+fn main() {
+    let increment = Layout::small(Narrow::Half, Extension::Signed);
+    let value = Layout::scalar(Width::F64);
+    let active = Layout::scalar(Width::Bool);
+    let sample = Layout::record([increment, value, active])?;
+    let batch = Layout::record([Layout::scalar(Width::I32), sample.array(3)?])?;
+    let f = Function::new([Width::I64], Width::F64);
+    f.output = f.push(batch.load(0, [1, 2, 1])?);
+}
+```
+
+The path `[1, 2, 1]` means field 1 of the batch, element 2 of the array,
+then field 1 of the sample. All indices start at zero. Each sample has
+size 24 and alignment 8. The batch places the array at byte 8. The
+selected double is at byte 64, computed as 8 + 2 × 24 + 8. The emitted
+IR is a single `Node::LoadAt(Width::F64, 0, 64)`.
+
+| Operation | Meaning |
+| --- | --- |
+| `Layout::scalar(w)` | Use Bool for C `_Bool`, I32 or I64 for integer storage, F32 or F64 for floating point, and I64 for pointers |
+| `Layout::small(n, ext)` | Use one byte or a halfword, with signed or unsigned extension to I32 on load |
+| `Layout::record(fields)?` | Snapshot members in declaration order, aligning each member and rounding total size up to the largest alignment |
+| `item.array(count)?` | Fixed array with stride `item.size()`, storing one layout regardless of count |
+| `item.size()`, `item.alignment()` | Size including tail padding and required base alignment in bytes |
+| `item.resolve(path)?` | Return the byte offset and selected layout. An empty path selects the root |
+| `item.offset(path)?` | Return just the byte offset |
+| `item.load(base, path)?` | Build a scalar load from the pointer value ID and a compile-time path |
+
+For writes, use `Node::StoreAt(base, item.offset(path)?, value)` with a
+value of the field's exact type. Use `StoreNarrowAt` for byte and halfword
+integers. The IR verifier sees the resulting memory operation and cannot
+check it against the original C definition. For a runtime array index,
+multiply the I64 index by the element size and add it to the base pointer.
+The [linked example](../examples/floating.coil) updates a nested double
+using a signed halfword, with [C checks](../tests/floating.c).
+
+Layout operations return `LayoutError` on empty records, nonpositive
+counts, signed 64-bit size overflow, invalid paths or loads of whole
+aggregates. `InvalidIndex(depth, index)` identifies the failing path
+component. `load` returns `OffsetTooLarge` beyond the signed 32-bit
+displacement range. Use `offset` and explicit pointer arithmetic there.
+
+Packed and over-aligned structs, unions, flexible arrays, bit-fields and
+passing aggregates by value are outside this API.
+
 ## Constant byte offsets
 
 Use an `At` operation to access a field relative to an I64 pointer. Put the

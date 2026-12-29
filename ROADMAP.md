@@ -84,7 +84,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [callee-saved registers](docs/calls.md#preserved-registers) across
    repeated calls. [Module signature checks](docs/modules.md#checking-call-signatures)
    cover named scalar calls. [Typed callbacks](docs/calls.md#calling-through-a-function-pointer)
-   check arguments against explicit prototypes. Add aggregate passing.
+   check arguments against explicit prototypes. [C layout](docs/memory.md#c-structs-and-arrays)
+   supports nested records and arrays passed by pointer. Add target-specific
+   classification and lowering for aggregates passed and returned by value.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

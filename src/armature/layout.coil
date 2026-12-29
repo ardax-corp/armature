@@ -1,0 +1,138 @@
+use armature::ir::{Extension, Narrow, Node, Width, narrow_bytes, width_bytes};
+
+// Natural LP64 storage layout. Register classification belongs to the ABI.
+enum Shape {
+    Scalar(Width),
+    Small(Narrow, Extension),
+    Array(Layout, int),
+    Record(Vec<Layout>, Vec<int>),
+}
+
+enum LayoutError {
+    EmptyRecord,
+    InvalidCount(int),
+    Overflow,
+    InvalidIndex(int, int),
+    NotAggregate(int),
+    NotScalar,
+    OffsetTooLarge(int),
+}
+
+const MAX_SIZE = 9223372036854775807;
+
+fn align_up(int n, int alignment) -> Result<int, LayoutError> {
+    let extra = (-n) & (alignment - 1);
+    if n > MAX_SIZE - extra {
+        raise LayoutError::Overflow;
+    }
+    return Ok(n + extra);
+}
+
+class Layout {
+    bytes: int,
+    align: int,
+    shape: Shape,
+}
+
+impl Layout {
+    pub static fn scalar(Width w) -> Layout {
+        let n = width_bytes(w);
+        return new Layout(n, n, Shape::Scalar(w));
+    }
+
+    pub static fn small(Narrow storage, Extension extension) -> Layout {
+        let n = narrow_bytes(storage);
+        return new Layout(n, n, Shape::Small(storage, extension));
+    }
+
+    pub fn size() -> int {
+        return self.bytes;
+    }
+
+    pub fn alignment() -> int {
+        return self.align;
+    }
+
+    /// Keep a single element description regardless of array length.
+    pub fn array(int count) -> Result<Layout, LayoutError> {
+        if count <= 0 {
+            raise LayoutError::InvalidCount(count);
+        }
+        if count > MAX_SIZE / self.bytes {
+            raise LayoutError::Overflow;
+        }
+        return Ok(new Layout(count * self.bytes, self.align, Shape::Array(self, count)));
+    }
+
+    pub static fn record(Vec<Layout> fields) -> Result<Layout, LayoutError> {
+        if fields.len() == 0 {
+            raise LayoutError::EmptyRecord;
+        }
+        let offsets: Vec<int> = Vec::with_capacity(fields.len());
+        let members: Vec<Layout> = Vec::with_capacity(fields.len());
+        let size = 0;
+        let alignment = 1;
+        for field in fields {
+            if field.align > alignment {
+                alignment = field.align;
+            }
+            size = align_up(size, field.align)?;
+            if field.bytes > MAX_SIZE - size {
+                raise LayoutError::Overflow;
+            }
+            offsets.push(size);
+            members.push(field);
+            size = size + field.bytes;
+        }
+        let stride = align_up(size, alignment)?;
+        return Ok(new Layout(stride, alignment, Shape::Record(members, offsets)));
+    }
+
+    /// Resolve a sequence of zero-based member and element indices.
+    pub fn resolve(Vec<int> path) -> Result<(int, Layout), LayoutError> {
+        let current = self;
+        let offset = 0;
+        let depth = 0;
+        for index in path {
+            match current.shape {
+                Shape::Array(element, count) => {
+                    if index < 0 || index >= count {
+                        raise LayoutError::InvalidIndex(depth, index);
+                    }
+                    offset = offset + index * element.bytes;
+                    current = element;
+                },
+                Shape::Record(fields, offsets) => {
+                    if index < 0 || index >= fields.len() {
+                        raise LayoutError::InvalidIndex(depth, index);
+                    }
+                    offset = offset + offsets[index];
+                    current = fields[index];
+                },
+                default => {
+                    raise LayoutError::NotAggregate(depth);
+                },
+            }
+            depth = depth + 1;
+        }
+        return Ok((offset, current));
+    }
+
+    pub fn offset(Vec<int> path) -> Result<int, LayoutError> {
+        let (offset, field) = self.resolve(path)?;
+        return Ok(offset);
+    }
+
+    /// Produce ordinary memory IR, with no layout metadata on the hot path.
+    pub fn load(int base, Vec<int> path) -> Result<Node, LayoutError> {
+        let (offset, field) = self.resolve(path)?;
+        if offset > 2147483647 {
+            raise LayoutError::OffsetTooLarge(offset);
+        }
+        return match field.shape {
+            Shape::Scalar(w) => Ok(Node::LoadAt(w, base, offset)),
+            Shape::Small(n, ext) => Ok(Node::LoadNarrowAt(n, ext, Width::I32, base, offset)),
+            default => Err(LayoutError::NotScalar),
+        };
+    }
+}
