@@ -1047,6 +1047,18 @@ impl Reader {
         }
     }
 
+    fn factory_phi(Source block, int id) -> int {
+        let phi = position(block.inputs, id);
+        if phi < 0 ||
+           phi >= block.phis.len() ||
+           block.phis[phi].len() == 0 ||
+           id >= self.count ||
+           self.data[self.types + id] as int != 3 {
+            return -1;
+        }
+        return phi;
+    }
+
     pub fn body(
         string name,
         string handler,
@@ -1129,7 +1141,7 @@ impl Reader {
         }
         let labels: Vec<int> = Vec::new();
         let blocks: Vec<Source> = Vec::new();
-        let seen: HashMap<int, bool> = HashMap::new();
+        let starts: HashMap<int, int> = HashMap::new();
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
@@ -1141,7 +1153,7 @@ impl Reader {
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
-            if !seen.insert(label, true) || (index == 0 && label != 0) {
+            if !starts.insert(label, blocks.len()) || (index == 0 && label != 0) {
                 raise "invalid MIR block";
             }
             let block = if index == 0 {
@@ -1184,12 +1196,8 @@ impl Reader {
                     block.operand = self.buffer;
                 } else if let Some(factory) = self.factory {
                     let id = self.word()?;
-                    let phi = position(block.inputs, id);
-                    if phi < 0 ||
-                       phi >= block.phis.len() ||
-                       block.phis[phi].len() == 0 ||
-                       id >= self.count ||
-                       self.data[self.types + id] as int != 3 {
+                    let phi = self.factory_phi(block, id);
+                    if phi < 0 {
                         raise "missing MIR factory return";
                     }
                     let target = self.targets.get_or(factory.target, -1);
@@ -1222,19 +1230,36 @@ impl Reader {
         if is_factory && !returned {
             raise "missing MIR factory return";
         }
-        // Only a direct jump from a fresh constructor can supply the
-        // result. Keep the phi so lower() checks actual CFG predecessor
-        // coverage, but pass the caller's address on each verified edge.
-        for join in joins {
-            let (index, phi) = join;
+        // Walk back from returns without recursion. Each incoming block
+        // must jump unconditionally from a constructor or an earlier join.
+        // Consume its label once to reject cycles and repeated origins.
+        // Keep the phis so lower() still verifies CFG predecessor coverage.
+        while joins.len() > 0 {
+            let (index, phi) = joins.pop() ?? (0, 0);
             let pairs = blocks[index].phis[phi];
             for i in 0..pairs.len() {
                 let (pred, id) = pairs[i];
-                if arms.get_or(pred, -1) != id {
-                    raise "wrong MIR factory phi input";
+                let start = starts.get_or(pred, -1);
+                if start < 0 {
+                    raise "invalid MIR factory predecessor";
                 }
-                let _ = arms.remove(pred);
-                pairs[i] = (pred, self.buffer);
+                let _ = starts.remove(pred);
+                if let Some(output) = arms.get(pred) {
+                    if output != id {
+                        raise "wrong MIR factory phi input";
+                    }
+                    let _ = arms.remove(pred);
+                    pairs[i] = (pred, self.buffer);
+                } else {
+                    let source = blocks[start];
+                    let incoming = self.factory_phi(source, id);
+                    if incoming < 0 ||
+                       source.successors.len() != 1 ||
+                       source.successors[0] != blocks[index].label {
+                        raise "invalid nested MIR factory join";
+                    }
+                    joins.push((start, incoming));
+                }
             }
             blocks[index].phis[phi] = pairs;
         }

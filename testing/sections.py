@@ -31,9 +31,9 @@ def fixture_bodies(fixture):
         name, = set(re.findall(re.escape(parent) + rb"::<lambda@[0-9]+>", data))
         names.insert(-1, name.decode())
     if fixture == "factory":
-        for parent in ("pick_op", "joined"):
+        for parent, count in (("pick_op", 2), ("joined", 2), ("nested", 3)):
             targets = dict.fromkeys(re.findall(parent.encode() + rb"::<lambda@[0-9]+>", data))
-            assert len(targets) == 2
+            assert len(targets) == count
             start = names.index(parent) + 1
             names[start:start] = [name.decode() for name in targets]
     if fixture == "two_captures":
@@ -538,11 +538,13 @@ def factories():
         return [label(n) for n in sorted(targets, key=lambda n: int(n.split("@")[1][:-1]))]
     small, large = arms("pick_op")
     left, right = arms("joined")
+    one, two, three = arms("nested")
     pick = label("pick_op")
     opts = ["--factory", binding("adder", 1), "invoke_add", "i64,i64,i64",
             "--factory", binding("adjust", 2), "invoke_add", "i64,i64,i64",
             "--factory", f"{pick},{small},1,{large},2", "invoke_pick", "i64,i64,i64",
-            "--factory", f"{label('joined')},{left},1,{right},2", "invoke_pick", "i64,i64,i64"]
+            "--factory", f"{label('joined')},{left},1,{right},2", "invoke_pick", "i64,i64,i64",
+            "--factory", f"{label('nested')},{one},1,{two},2,{three},3", "invoke_pick", "i64,i64,i64"]
     # Callers can precede both the factory and its lambda.
     names = ["combine", "rolling"] + [n for n in bodies if n not in ("combine", "rolling")]
     key = ",".join(names)
@@ -570,6 +572,17 @@ def factories():
     early = Path("target/factory-early.cnmir")
     early.write_bytes(data.replace(joined, reordered))
     assert subprocess.check_output(["target/test-section", "x86_64", key, early, *opts])
+    nested = bodies["nested"]
+    inner = struct.pack("<BB6I", 7, 3, 20, 2, 3, 13, 4, 18)
+    outer = struct.pack("<BB6I", 7, 3, 21, 2, 1, 6, 5, 20)
+    assert nested.count(inner) == nested.count(outer) == 1
+    # The outer join must use the inner result, never a specific leaf.
+    bypass = nested.replace(outer, struct.pack("<BB6I", 7, 3, 21, 2, 1, 6, 5, 13))
+    reject(data.replace(nested, bypass), "invalid nested MIR factory join", key, *opts)
+    cycle = nested.replace(inner, struct.pack("<BB6I", 7, 3, 20, 2, 3, 13, 5, 20))
+    reject(data.replace(nested, cycle), "invalid MIR factory predecessor", key, *opts)
+    wrong = nested.replace(inner, struct.pack("<BB6I", 7, 3, 20, 2, 3, 18, 4, 13))
+    reject(data.replace(nested, wrong), "wrong MIR factory phi input", key, *opts)
     # Strip the second branch's constructor and cleanup. A valid first
     # return must never authorize a later return of an uninitialized slot.
     arm = struct.pack("<IIBIBI", 2, 2, 16, 8, 4, large)

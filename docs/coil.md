@@ -607,7 +607,8 @@ results live and calls the first again after invoking the second.
 function capturing two. Both branches use the same dispatcher and can
 write directly into the same buffer. `joined` assigns an `if` expression
 to a local variable and returns that variable. Its two branches meet at
-one return. `run_choice` keeps the results of both factories live and
+one return. `nested` chooses between three closures using nested `if`
+expressions. `run_choice` keeps all three factory results live and
 calls each once.
 
 Run on x86-64 Linux after building the archive driver.
@@ -620,21 +621,24 @@ scripts/archive-object.sh target/factory.ccoil --closure combine,rolling,run_cho
     --factory adder invoke_add i64,i64,i64 \
     --factory adjust invoke_add i64,i64,i64 \
     --factory pick_op invoke_pick i64,i64,i64 \
-    --factory joined invoke_pick i64,i64,i64
+    --factory joined invoke_pick i64,i64,i64 \
+    --factory nested invoke_pick i64,i64,i64
 cc -DFACTORY_MAIN tests/factory.c target/factory.o -o target/factory
 target/factory
 ```
 
 The [C test](../tests/factory.c) checks buffer boundaries, prints the
 three results for each input from −10 to 20 and checks 10,000 iterations.
-For input 2 the results are 9, 7 and 8.
+For input 2 the results are 9, 7 and 17.
 
 **Calling convention.** The generated factory takes its ordinary scalar
 arguments followed by an eight-byte-aligned writable address in an I64
 slot. It writes the environment there and returns the same address.
 Allow eight bytes per capture plus eight bytes for the tag if multiple
 targets share the dispatcher. Size the buffer for the largest possible
-result. Here `adder` needs 16 bytes and `adjust`, `pick_op` and `joined` need 24.
+result. Here `adder` needs 16 bytes. `adjust`, `pick_op` and `joined` need
+24 bytes each. `nested` needs 32 bytes for its tag and up to three captures.
+Nested choices reuse the same buffer at every join.
 Keep buffers distinct until their last use. Generated Coil
 callers reserve these buffers automatically and reuse them across
 iterations when safe. The dispatcher borrows the address only for the
@@ -642,15 +646,15 @@ duration of each invocation.
 
 The factory must be defined in the same group and take scalar arguments.
 A return can use a fresh captured lambda constructed in the same block
-or a `phi.heapref` in the return block. For a phi, each incoming block
-must construct its own closure and jump directly to the return block.
-The adapter checks every incoming value against its constructor before
-passing the caller's buffer address through the join. All targets must
-agree on the dispatcher and its signature.
+or a `phi.heapref` in the return block. Each incoming block must construct
+a fresh closure or merge earlier choices with its own `phi.heapref`, then
+jump directly to the next join. The adapter traces each input back to
+its constructor and rejects cycles. All targets must agree on the
+dispatcher and its signature.
 
-The closure cannot outlive the caller's buffer. Nested joins, general
-managed returns and forwarding a returned closure out of another Coil
-function remain unsupported.
+The closure cannot outlive the caller's buffer. General managed returns
+and forwarding a returned closure out of another Coil function remain
+unsupported.
 
 For raw sections, use `--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES`.
 After the factory entry label, give one pair per distinct target. Each

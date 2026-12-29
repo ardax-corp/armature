@@ -60,7 +60,8 @@ for arch in x86_64 aarch64 riscv64; do
     "$driver" "$work/factory.ccoil" --closure combine,rolling,run_choice "$arch" "$work/factory.o" \
         --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64 \
         --factory pick_op invoke_pick i64,i64,i64 \
-        --factory joined invoke_pick i64,i64,i64
+        --factory joined invoke_pick i64,i64,i64 \
+        --factory nested invoke_pick i64,i64,i64
     "$driver" "$work/carried.ccoil" --closure run_carried,run_lag "$arch" "$work/carried.o" \
         --callback consume 0 invoke_old i64,i64,i64 \
         --capture-in carried invoke_old i64,i64,i64 --capture-in lag invoke_old i64,i64,i64 \
