@@ -191,6 +191,12 @@ impl Imports {
     }
 }
 
+enum Retention {
+    Disabled,
+    Hook(string),
+    CoilRc,
+}
+
 class Reader {
     data: Vec<byte>,
     at: int,
@@ -1113,7 +1119,7 @@ impl Reader {
         string name,
         string handler,
         HashMap<string, string> symbols,
-        bool managed,
+        Retention retention,
         Trace trace,
     ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
@@ -1148,6 +1154,15 @@ impl Reader {
             self.home_limit = 0;
         }
         let entry = Source::new(0);
+        let managed = retention != Retention::Disabled;
+        let context = self.next;
+        if retention == Retention::CoilRc {
+            // Keep register conventions out of the adapter. The driver
+            // supplies the live runtime context as a normal first argument.
+            entry.params.push(Width::I64);
+            entry.inputs.push(context);
+            self.next = self.next + 1;
+        }
         let arity = self.word()?;
         // Managed parameters are opaque and only eligible for retention
         // on return. Callback imports instead need dispatcher evidence.
@@ -1274,10 +1289,29 @@ impl Reader {
                     if self.word()? != retained {
                         raise "wrong retained MIR return";
                     }
-                    block.nodes.push(Node::Direct(handler + "!retain", [retained], Width::I64));
-                    block.outputs.push(self.next);
-                    block.operand = self.next;
-                    self.next = self.next + 1;
+                    if retention == Retention::CoilRc {
+                        // coil_native_rc(ctx, word, 0) acquires one owner
+                        // and returns unit. Return the original word.
+                        block.nodes.push(Node::Const(Width::I64, 0));
+                        block.outputs.push(self.next);
+                        block
+                            .nodes
+                            .push(
+                                Node::Direct(
+                                    handler + "!retain",
+                                    [context, retained, self.next],
+                                    Width::I64,
+                                ),
+                            );
+                        block.outputs.push(self.next + 1);
+                        self.next = self.next + 2;
+                        block.operand = retained;
+                    } else {
+                        block.nodes.push(Node::Direct(handler + "!retain", [retained], Width::I64));
+                        block.outputs.push(self.next);
+                        block.operand = self.next;
+                        self.next = self.next + 1;
+                    }
                     returned = true;
                 } else if self.output >= 0 {
                     if self.word()? != self.output {
@@ -1465,7 +1499,7 @@ fn decode_group(
     Vec<FunctionBinding> named,
     Vec<CaptureBinding> environments,
     FactoryBindings contracts,
-    string retain,
+    Retention retention,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
@@ -1650,7 +1684,15 @@ fn decode_group(
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
-    if retain != "" {
+    if retention == Retention::CoilRc {
+        let _ = symbols.insert(handler + "!retain", "coil_native_rc");
+        declare_import(
+            "coil_native_rc",
+            new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
+    } else if let Retention::Hook(retain) = retention {
         let _ = symbols.insert(handler + "!retain", retain);
         declare_import(retain, new Prototype([Width::I64], Width::I64), handler, signatures)?;
     }
@@ -1708,7 +1750,7 @@ fn decode_group(
             raise "invalid MIR function or trap handler";
         }
         trace.body = graphs.len();
-        let g = reader.body(name, handler, symbols, retain != "", trace)?;
+        let g = reader.body(name, handler, symbols, retention, trace)?;
         if !signatures.declare(name, g.blocks[0].params, g.result).unwrap_or(false) {
             raise "duplicate MIR function";
         }
@@ -1805,7 +1847,7 @@ fn import_group(
         Vec::new(),
         Vec::new(),
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
-        "",
+        Retention::Disabled,
         Trace::new(false),
     );
 }
@@ -1822,6 +1864,26 @@ fn import_retained(
     if retain == "" {
         raise "missing retain symbol";
     }
+    return retained_group(section, names, Retention::Hook(retain), handler, locations);
+}
+
+/// Native Coil runtime ABI. Each graph takes a leading I64 context.
+fn import_coil_rc(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    bool locations,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return retained_group(section, names, Retention::CoilRc, handler, locations);
+}
+
+fn retained_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Retention retention,
+    string handler,
+    bool locations,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
     let trace = Trace::new(locations);
@@ -1832,7 +1894,7 @@ fn import_retained(
         Vec::new(),
         Vec::new(),
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
-        retain,
+        retention,
         trace,
     )?;
     return Ok((graphs, trace.sites));
@@ -1952,7 +2014,16 @@ fn import_factory_group(
     FactoryBindings contracts,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, functions, captures, contracts, "", trace)?;
+    let graphs = decode_group(
+        section,
+        names,
+        options,
+        functions,
+        captures,
+        contracts,
+        Retention::Disabled,
+        trace,
+    )?;
     return Ok((graphs, trace.sites));
 }
 

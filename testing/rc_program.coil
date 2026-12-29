@@ -1,0 +1,20 @@
+use io::sync::println;
+use retained::{choose_text, sign_text};
+
+fn main() {
+    let n = -8;
+    while n <= 8 {
+        let a = "negative " + n.show();
+        let b = "zero " + n.show();
+        let c = "positive " + n.show();
+        let first = choose_text(n < 0, a, b);
+        let second = sign_text(n, a, b, c);
+        println(first)?;
+        println(second)?;
+        // Keep the inputs live so both calls borrow their arguments.
+        println(a)?;
+        println(b)?;
+        println(c)?;
+        n += 1;
+    }
+}

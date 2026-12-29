@@ -536,6 +536,12 @@ def retained():
         obj = Path(f"target/{arch}-retained.o")
         obj.write_bytes(subprocess.check_output(["target/test-section", arch, names, section, *opts]))
         assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"retain_text"]
+        runtime = Path(f"target/{arch}-runtime.o")
+        runtime.write_bytes(subprocess.check_output(
+            ["target/test-section", arch, names, section, "--coil-rc"]))
+        assert subprocess.check_output(["nm", "-u", runtime]).split() == [b"U", b"coil_native_rc"]
+    reject(data, "invalid MIR import symbol", names, "coil_native_rc", "--coil-rc")
+    reject(data, "retained returns only support", names, "--coil-rc", *opts)
     reject(data, "unsupported MIR type 3", names)
     reject(data, "invalid MIR import symbol", names, "retain_text", *opts)
     reject(data, "retained returns only support", names, *opts, "--allow-memory")
@@ -554,6 +560,7 @@ def retained():
     ]:
         replacement = struct.pack("<II", 1, len(instructions)) + b"".join(instructions)
         reject(data.replace(arm, replacement), error, names, *opts)
+        reject(data.replace(arm, replacement), error, names, "--coil-rc")
     print("Retained parameters, ownership transfer and invalid returns checked")
 
 

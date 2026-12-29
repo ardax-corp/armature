@@ -72,3 +72,4 @@ jobs:
         run: |
           scripts/build-archive.sh
           scripts/check-archive.sh
+          scripts/check-runtime.sh

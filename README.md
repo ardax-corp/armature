@@ -27,6 +27,9 @@ scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend
 For several functions or separate compilation, the optional
 [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
 selects optimized bodies from a trusted `.ccoil` file by name.
+The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
+runs two Armature functions inside an x86-64 Linux Coil program and
+checks ownership transfers against Coil's native runtime.
 
 ## Choose an API
 

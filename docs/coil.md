@@ -410,6 +410,42 @@ pair. The reader rejects other calls, decrements, conditional retains,
 MIR phi nodes, managed temporaries and paired ownership variants.
 Compile scalar and closure functions in separate groups.
 
+### Retain through Coil's native runtime
+
+Use `--coil-rc` in place of `--retain-return SYMBOL` to lower the same
+[borrowed parameter returns](#return-a-retained-parameter) to the native
+Coil runtime. The library entry point is
+`coil::section::import_coil_rc(section, names, handler, locations)`.
+
+The emitted functions take a leading I64 runtime context followed by
+the source arguments. For example, `choose_text` takes
+`(context, first, a, b)`. Supply the caller's **live Coil context** for
+the current thread and the matching runtime and memory strategy. The
+context is distinct from a heap pointer. A selected word gains one owner
+through `coil_native_rc(context, word, 0)`. The generated function ignores
+the runtime's unit result and returns the selected word. The caller must
+eventually release that owner. The one-argument hook has a different ABI.
+
+Run the integration test on x86-64 Linux with GNU binutils, Python 3 and
+the [archive driver](#compile-selected-functions-from-a-coil-archive) built.
+
+```bash
+scripts/check-runtime.sh
+```
+
+The [test program](../testing/rc_program.coil) builds strings at runtime,
+passes them to two Armature functions and reads the input strings again
+afterward. The test counts 34 acquisitions by wrapping the external symbol
+at link time and forwarding every call to the real runtime. It compares
+the output with Coil native and Wasm.
+
+For this fixture only, the script resolves private implementation names
+from DWARF in a temporary Coil object. A small [assembly bridge](../tests/runtime_bridge.S)
+passes the toolkit's pinned x86-64 context register as the first argument.
+The bridge depends on the current toolkit's internal calling convention.
+The ordinary section tests also exercise the explicit context ABI with a test runtime
+on x86-64, AArch64 and RISC-V.
+
 ### Link a second object or C helper
 
 Use `coil::section::import_bound(section, names, handler, bindings, locations)`
