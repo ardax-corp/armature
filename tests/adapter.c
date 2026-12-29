@@ -14,6 +14,10 @@ extern int64_t negate(int64_t);
 extern int64_t right_shift(int64_t, int64_t);
 extern int64_t difference(int64_t, int64_t);
 
+extern double blend_steps(double, double, int64_t);
+extern int64_t guarded_scale(double, int64_t);
+extern double ratio_or(double, double);
+
 int main(void) {
     for (int64_t a = -5; a <= 5; ++a) {
         for (int64_t b = -2; b <= 8; ++b) {
@@ -29,6 +33,15 @@ int main(void) {
             printf("%" PRId64 "\n", difference(a, b));
             printf("%" PRId64 "\n", negate(a));
             printf("%" PRId64 "\n", right_shift(a, b + 2));
+        }
+    }
+    for (int i = -10; i <= 10; ++i) {
+        double a = i * 0.25;
+        for (int n = 0; n < 8; ++n) {
+            double b = n + 1;
+            printf("%" PRId64 "\n", (int64_t)(blend_steps(a, b, n) * 4096.0));
+            printf("%" PRId64 "\n", guarded_scale(a, n));
+            printf("%" PRId64 "\n", (int64_t)(ratio_or(a, b) * 4096.0));
         }
     }
     return 0;

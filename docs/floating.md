@@ -75,8 +75,9 @@ For other targets, use the cross-link and emulation checks described below.
 The verifier rejects implicit precision changes and integer operations on floats.
 Use [mixed scalar calls](calls.md#mixed-scalar-calls) to call C functions
 by symbol or pointer. For loops and conditionals, carry floats as
-[block parameters](blocks.md#floating-point-branches). Vector operations
-and floating-point import from Coil MIR remain future work.
+[block parameters](blocks.md#floating-point-branches). The experimental
+[Coil adapter](coil.md#compile-a-floating-point-loop) imports a subset
+of scalar F64 instructions. Use the typed API directly for F32.
 
 ## Converting integers to floats
 

@@ -1,3 +1,4 @@
+use armature::ir::{Node, Width};
 use coil::mir::import_mir;
 use armature::graph::Exit;
 use tests::{assert, matches};
@@ -152,4 +153,34 @@ test("MIR sparse labels and values support a dominator later in layout") {
     }
     assert!(rejected("v1 = ixor v2, v0\nv2 = iconst.i64 0\nreturn v1"));
     assert!(rejected("v1 = iconst.i64 9\njump bb1\nbb1:\nv1 = iconst.i64 1\nreturn v1"));
+}
+
+test("F64 MIR constants preserve every unsigned bit and reject overflow") {
+    let prefix = "func @f() -> f64 {\nbb0:\nv0 = fconst.f64 bits=";
+    let suffix = "\nreturn v0\n}";
+    let minus_zero = import_mir(prefix + "9223372036854775808" + suffix, "f")?;
+    let payload = import_mir(prefix + "18446744073709551615" + suffix, "f")?;
+    if let Node::Const(Width::F64, n) = minus_zero.blocks[0].nodes[0] {
+        assert!(n == 1 << 63);
+    } else {
+        raise "expected a negative zero constant";
+    }
+    assert!(matches!(Node::Const(Width::F64, -1), payload.blocks[0].nodes[0]));
+    for bad in ["", "-1", "1.0", "18446744073709551616", "99999999999999999999"] {
+        assert!(import_mir(prefix + bad + suffix, "f").is_err());
+    }
+}
+
+test("F64 predicates use ordered comparisons except for unordered inequality") {
+    let start = "func @f(v0: f64, v1: f64) -> f64 {\nbb0:\nv2 = fcmp.";
+    let end = " v0, v1\nbrif v2, bb1, bb2\nbb1:\nreturn v0\nbb2:\nreturn v1\n}";
+    for op in ["oeq", "une", "olt", "ole", "ogt", "oge"] {
+        let g = import_mir(start + op + end, "f")?;
+        assert!(generate_graph(new SystemV(), g).is_ok());
+    }
+    assert!(import_mir(start + "one" + end, "f").is_err());
+    assert!(rejected("v1 = fadd v0, v0\nreturn v1"));
+    assert!(rejected("v1 = ftrunc.i64.f64 v0\nreturn v1"));
+    assert!(rejected("v1 = icmp.eq v0, v0\nv2 = fcvt.f64.i64 v1\nreturn v0"));
+    assert!(rejected("jump bb1\nbb1:\nv1 = phi.f64 [bb0: v0]\nreturn v0"));
 }

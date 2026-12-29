@@ -38,13 +38,41 @@ scripts/coil-object.sh adapters/fixtures/integer.coil choose aarch64 target/choo
 readelf -hWs target/choose-arm.o
 ```
 
+## Compile a floating-point loop
+
+Coil `float` corresponds to C `double`. The [floating fixture](../adapters/fixtures/floating.coil)
+includes a loop with a floating accumulator, an integer counter and a
+comparison that selects the next arithmetic operation. Compile and link it
+from the repository root on Linux.
+
+```sh
+mkdir -p target
+scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps "$(uname -m)" target/blend.o
+cat > target/use-blend.c <<'EOF_C'
+#include <stdint.h>
+#include <stdio.h>
+extern double blend_steps(double a, double b, int64_t n);
+int main(void) {
+    printf("%.2f\n", blend_steps(2.0, 3.0, 4));
+    return 0;
+}
+EOF_C
+cc target/use-blend.c target/blend.o -o target/use-blend
+target/use-blend
+```
+
+The program prints `4.75`. For cross-compilation, replace `"$(uname -m)"`
+with the destination architecture and use its C toolchain for the link.
+On RV64 select the [LP64D calling convention](riscv64.md) with F and D
+instructions enabled.
+
 ## Bring your own function
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
 Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
 The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
-after adding guards. The output exports that name. Use `int64_t` in the C declaration for
-each parameter and the result. The script replaces the output on success.
+after adding guards. The output exports that name. Match each `int` with C `int64_t`
+and each `float` with C `double`, including the result. The script replaces the output on success.
 It expects an existing output directory. Set `COIL_STDLIB` to an absolute
 stdlib source path if it isn't in a sibling checkout.
 
@@ -63,14 +91,24 @@ by the installed compiler. This prototype accepts the following subset.
 
 | Construct | Accepted form |
 | --- | --- |
-| Signature | I64 parameters, one I64 result, entry block bb0 |
+| Signature | I64 and F64 parameters, one I64 or F64 result, entry block bb0 |
 | Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `ineg`, `iand`, `ior`, `ixor` |
 | Division | Signed `idiv` and `irem` with literal or dynamic divisors |
 | Shifts | `ishl` and arithmetic `ishr` with literal or dynamic counts |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
-| Control flow | `phi.i64`, `jump`, `brif`, `return` |
+| Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
+| Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
+| Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64` |
+| Control flow | `phi.i64`, `phi.f64`, `jump`, `brif`, `return` |
 
-Calls, runtime-managed values, memory operations, floating point
+Floating constants use unsigned decimal encodings from the dump, preserving
+negative zero and NaN payloads. Of the listed predicates, only `fcmp.une`
+returns true for unordered inputs. Casting a float to an integer truncates
+toward zero, clamps overflow to the signed 64-bit range and maps NaN to
+zero. See the [floating-point environment](floating.md#operations) for
+rounding and exception assumptions.
+
+Calls, runtime-managed values, memory operations, F32 signatures
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter maps sparse MIR IDs to dense
 [function-wide IDs](blocks.md#function-wide-value-ids) and verifies

@@ -15,12 +15,13 @@ a cross-assembler, target SDK or linker.
 
 ## Compile a Coil function
 
-The [experimental Coil adapter](docs/coil.md) can compile individual integer
-functions with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
+The [experimental Coil adapter](docs/coil.md) can compile individual
+functions using `int` and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
 to C-callable objects.
 
 ```sh
 scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
+scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend.o
 ```
 
 ## Choose an API

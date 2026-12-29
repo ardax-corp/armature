@@ -4,7 +4,10 @@ use armature::ssa::localize;
 use armature::ir::Error;
 use collections::map::HashMap;
 
-// Experimental reader for the integer subset printed by coil dissect.
+use armature::ir::{Unary, FloatOp, FloatCmp, Extension, Conversion};
+use string::to_bytes;
+
+// Experimental reader for the scalar subset printed by coil dissect.
 // Map sparse source IDs to dense function-wide IDs before checking dominance.
 use text::{Searchable, Text};
 use conv::parse_int;
@@ -100,7 +103,75 @@ fn binary(string op) -> Result<Binary, string> {
     raise "unsupported MIR operation " + op;
 }
 
+// Dissect writes F64 encodings as unsigned decimal words. Accumulate
+// all but the last digit, then build the low bit separately so even
+// negative NaNs fit in Coil's signed int without overflow.
+fn float_bits(string token) -> Result<int, string> {
+    if !token.starts_with("bits=") {
+        raise "expected F64 bits";
+    }
+    let bytes = to_bytes(token.replace_first("bits=", ""));
+    if bytes.len() == 0 || bytes.len() > 20 {
+        raise "invalid F64 bits";
+    }
+    let n = 0;
+    let i = 0;
+    for c in bytes {
+        let digit = (c as int) - 48;
+        if digit < 0 || digit > 9 {
+            raise "invalid F64 bits";
+        }
+        i = i + 1;
+        if i == bytes.len() {
+            if n > 1844674407370955161 || (n == 1844674407370955161 && digit > 5) {
+                raise "F64 bits out of range";
+            }
+            return Ok(((n * 5 + digit / 2) << 1) | (digit & 1));
+        }
+        if n > 184467440737095516 {
+            raise "F64 bits out of range";
+        }
+        n = n * 10 + digit;
+    }
+    raise "invalid F64 bits";
+}
+
+fn float_expression(string op, int a, int b) -> Result<Node, string> {
+    if op == "fadd" {
+        return Ok(Node::Float(FloatOp::Add, a, b));
+    }
+    if op == "fsub" {
+        return Ok(Node::Float(FloatOp::Sub, a, b));
+    }
+    if op == "fmul" {
+        return Ok(Node::Float(FloatOp::Mul, a, b));
+    }
+    if op == "fdiv" {
+        return Ok(Node::Float(FloatOp::Div, a, b));
+    }
+    if op == "fcmp.oeq" {
+        return Ok(Node::CompareFloat(FloatCmp::Eq, a, b));
+    }
+    if op == "fcmp.une" {
+        return Ok(Node::CompareFloat(FloatCmp::Ne, a, b));
+    }
+    if op == "fcmp.olt" {
+        return Ok(Node::CompareFloat(FloatCmp::Lt, a, b));
+    }
+    if op == "fcmp.ole" {
+        return Ok(Node::CompareFloat(FloatCmp::Le, a, b));
+    }
+    if op == "fcmp.ogt" {
+        return Ok(Node::CompareFloat(FloatCmp::Gt, a, b));
+    }
+    if op == "fcmp.oge" {
+        return Ok(Node::CompareFloat(FloatCmp::Ge, a, b));
+    }
+    raise "unsupported MIR operation " + op;
+}
+
 class Source {
+    pub params: Vec<Width>,
     pub label: int,
     pub inputs: Vec<int>,
     pub phis: Vec<Vec<(int, int)>>,
@@ -114,6 +185,7 @@ class Source {
 impl Source {
     pub static fn new(int label) -> Source {
         return new Source(
+            Vec::new(),
             label,
             Vec::new(),
             Vec::new(),
@@ -165,11 +237,11 @@ impl Source {
             }
             let dst = number(words[0], "v")?;
             let op = words[2];
-            if op == "phi.i64" {
+            if op == "phi.i64" || op == "phi.f64" {
                 if self.nodes.len() != 0 || self.label == 0 {
                     raise "invalid phi placement";
                 }
-                let body = line.replace_first(words[0] + " = phi.i64 ", "");
+                let body = line.replace_first(words[0] + " = " + op + " ", "");
                 if !body.starts_with("[") || !body.ends_with("]") {
                     raise "invalid phi";
                 }
@@ -188,6 +260,15 @@ impl Source {
                     }
                     pairs.push((pred, number(parts[1], "v")?));
                 }
+                self
+                    .params
+                    .push(
+                        if op == "phi.f64" {
+                            Width::F64
+                        } else {
+                            Width::I64
+                        },
+                    );
                 self.inputs.push(dst);
                 self.phis.push(pairs);
                 return;
@@ -203,8 +284,26 @@ impl Source {
                 self.nodes.push(Node::Apply(Binary::Sub, -1, arg));
             } else if op == "iconst.i64" && words.len() == 4 {
                 self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
+            } else if op == "fconst.f64" && words.len() == 4 {
+                self.nodes.push(Node::Const(Width::F64, float_bits(words[3])?));
+            } else if op == "fneg" && words.len() == 4 {
+                self.nodes.push(Node::Unary(Unary::FloatNeg, number(words[3], "v")?));
+            } else if op == "fcvt.f64.i64" && words.len() == 4 {
+                self
+                    .nodes
+                    .push(
+                        Node::Convert(Conversion::ToF64(Extension::Signed), number(words[3], "v")?),
+                    );
+            } else if op == "ftrunc.i64.f64" && words.len() == 4 {
+                self
+                    .nodes
+                    .push(
+                        Node::Convert(
+                            Conversion::SaturateI64(Extension::Signed),
+                            number(words[3], "v")?,
+                        ),
+                    );
             } else {
-                let kind = binary(op)?;
                 if words.len() != 5 || !words[3].ends_with(",") {
                     raise "invalid binary operation";
                 }
@@ -213,7 +312,11 @@ impl Source {
                 if op.starts_with("icmp.") {
                     let _ = flags.insert(dst, true);
                 }
-                self.nodes.push(Node::Apply(kind, a, b));
+                if op.starts_with("f") {
+                    self.nodes.push(float_expression(op, a, b)?);
+                } else {
+                    self.nodes.push(Node::Apply(binary(op)?, a, b));
+                }
             }
             self.outputs.push(dst);
         }
@@ -249,6 +352,7 @@ fn edge(
 fn lower(
     Vec<Source> blocks,
     Vec<int> labels,
+    Width result_type,
     HashMap<int, bool> flags,
     string handler,
 ) -> Result<Graph, string> {
@@ -290,15 +394,28 @@ fn lower(
     let out: Vec<Block> = Vec::with_capacity(blocks.len());
     let base = 0;
     for src in blocks {
-        let params: Vec<Width> = Vec::with_capacity(src.inputs.len());
-        while params.len() < src.inputs.len() {
-            params.push(Width::I64);
-        }
+        let params = src.params;
         let block = Block::new(params);
         for node in src.nodes {
             match node {
                 Node::Const(w, n) => {
                     let _ = block.push(Node::Const(w, n));
+                },
+                Node::Float(op, a, b) => {
+                    let _ = block.push(Node::Float(op, lookup(values, a)?, lookup(values, b)?));
+                },
+                Node::CompareFloat(op, a, b) => {
+                    let _ = block
+                        .push(Node::CompareFloat(op, lookup(values, a)?, lookup(values, b)?));
+                },
+                Node::Unary(op, v) => {
+                    let _ = block.push(Node::Unary(op, lookup(values, v)?));
+                },
+                Node::Convert(op, v) => {
+                    if flags.contains(v) {
+                        raise "cannot cast an integer predicate";
+                    }
+                    let _ = block.push(Node::Convert(op, lookup(values, v)?));
                 },
                 Node::Apply(op, a, b) => {
                     if flags.contains(a) || flags.contains(b) {
@@ -330,7 +447,7 @@ fn lower(
         out.push(block);
         base = base + params.len() + src.nodes.len();
     }
-    let g = match localize(new Procedure(out, Width::I64)) {
+    let g = match localize(new Procedure(out, result_type)) {
         Ok(graph) => graph,
         Err(Error::NotDominating(_, _)) => {
             raise "value does not dominate its use";
@@ -359,7 +476,7 @@ fn lower(
     return Ok(result);
 }
 
-/// Read exactly one filtered dissect body with a plain integer signature.
+/// Read exactly one filtered dissect body with a scalar signature.
 fn import_mir(string dump, string name) -> Result<Graph, string> {
     return import_with_handler(dump, name, "");
 }
@@ -371,6 +488,8 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
     let labels: Vec<int> = Vec::new();
     let blocks: Vec<Source> = Vec::new();
     let defined: Vec<int> = Vec::new();
+    let signature: Vec<Width> = Vec::new();
+    let result_type = Width::I64;
     let flags: HashMap<int, bool> = HashMap::new();
     let arity = -1;
     let closed = false;
@@ -388,16 +507,26 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
             }
             let prefix = "func @" + name + "(";
             let suffix = ") -> i64 {";
+            if line.ends_with(") -> f64 {") {
+                suffix = ") -> f64 {";
+                result_type = Width::F64;
+            }
             if !line.starts_with(prefix) || !line.ends_with(suffix) {
-                raise "expected @" + name + " returning i64";
+                raise "expected @" + name + " returning i64 or f64";
             }
             let params = line.replace_first(prefix, "").replace_first(suffix, "");
             if params != "" {
                 for param in params.split(", ") {
-                    if !param.ends_with(": i64") {
-                        raise "only i64 parameters are supported";
+                    let kind = ": i64";
+                    if param.ends_with(": f64") {
+                        signature.push(Width::F64);
+                        kind = ": f64";
+                    } else if param.ends_with(": i64") {
+                        signature.push(Width::I64);
+                    } else {
+                        raise "only i64 and f64 parameters are supported";
                     }
-                    let id = number(param.replace_first(": i64", ""), "v")?;
+                    let id = number(param.replace_first(kind, ""), "v")?;
                     if position(defined, id) >= 0 {
                         raise "duplicate parameter";
                     }
@@ -417,6 +546,7 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
                 if label != 0 {
                     raise "expected bb0";
                 }
+                block.params = signature;
                 for id in defined {
                     block.inputs.push(id);
                 }
@@ -433,5 +563,5 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, flags, handler);
+    return lower(blocks, labels, result_type, flags, handler);
 }

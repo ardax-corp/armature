@@ -1,4 +1,7 @@
-// The MIR importer supplies only I64 arithmetic, I32 comparisons and constants.
+// Only integer arithmetic needs guards. Track every operand across splits,
+// including floating expressions and mixed numeric conversions.
+use armature::ir::operands;
+
 // Every low-level operation used here is total, including signed division.
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -120,8 +123,11 @@ fn uses(Block b) -> Vec<int> {
     }
     let at = b.params.len();
     for node in b.nodes {
-        if let Node::Apply(_, x, y) = node {
+        let (x, y) = operands(node);
+        if x >= 0 {
             last[x] = at;
+        }
+        if y >= 0 {
             last[y] = at;
         }
         at = at + 1;

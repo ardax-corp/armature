@@ -43,7 +43,7 @@ order of analysis, correctness checks and allocator changes.
   changes, integer-to-float and saturating float-to-integer conversions,
   memory, spills and mixed scalar calls in functions and graphs. Comparisons
   return Bool and can drive [branches and loops](docs/blocks.md#floating-point-branches).
-  Add Coil MIR import and test nondefault rounding modes.
+  Extend MIR coverage and test nondefault rounding modes.
 
 ## Milestones
 
@@ -70,8 +70,8 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.
 
-The [experimental Coil adapter](docs/coil.md) imports integer functions
-from optimized MIR text. The branch, loop, shift and division fixtures run against both
+The [experimental Coil adapter](docs/coil.md) imports I64 and F64 functions
+from optimized MIR text. The integer and floating-point fixtures run against both
 Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a

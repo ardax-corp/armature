@@ -4,18 +4,24 @@ cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 fixture=adapters/fixtures/integer.coil
+floats=adapters/fixtures/floating.coil
 mkdir -p target
 for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$fixture" > "target/coil-$engine.txt"
+    coil --engine "$engine" --fold-calls off --root "$stdlib" "$floats" >> "target/coil-$engine.txt"
 done
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/import.coil -o target/test-import
 coil package --release --fold-calls off --root "$stdlib" "$fixture" -o target/coil-reference
 functions=(choose series unpack split_words divide modulo left_shift product sum difference negate right_shift)
 objects=()
-for name in "${functions[@]}"; do
+for name in "${functions[@]}" blend_steps guarded_scale ratio_or; do
+    case "$name" in
+        blend_steps|guarded_scale|ratio_or) source_file=$floats ;;
+        *) source_file=$fixture ;;
+    esac
     objects+=("target/$(uname -m)-$name.o")
-    coil dissect --fold-calls off --root "$stdlib" --fn "$name" "$fixture" > "target/$name.mir"
+    coil dissect --fold-calls off --root "$stdlib" --fn "$name" "$source_file" > "target/$name.mir"
     for arch in x86_64 aarch64 riscv64; do
         target/test-import "$arch" "$name" "target/$name.mir" > "target/$arch-$name.o"
     done
