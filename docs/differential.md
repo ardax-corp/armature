@@ -41,6 +41,9 @@ private test data and have no compatibility guarantee.
   memory word and ordered trace of stores and ten-argument callbacks.
   The callback checks stack alignment and overwrites volatile registers.
   The runner also checks that the function returns with the stack restored.
+- Fixed functions keep four inputs live through three batches of 6 or
+  16 temporary sums. They exercise late input reads both at external
+  entry and after a permuted graph edge.
 - A fixed loop swaps 32 values in pairs, including spill slots, for one
   and two iterations. The interpreter checks the ordered stores of all
   32 words, catching permutations even when the sum is unchanged.

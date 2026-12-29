@@ -170,6 +170,32 @@ fn small(bool callback) -> Graph {
     return new Graph([b], w);
 }
 
+// All but the first input are cold while short-lived sums are reduced.
+fn delayed(int count) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w, w, w]);
+    let acc = 0;
+    let round = 0;
+    while round < 3 {
+        let batch: Vec<int> = Vec::new();
+        while batch.len() < count {
+            let k = b.push(Node::Const(w, batch.len() + 1));
+            batch.push(b.push(Node::Apply(Binary::Add, acc, k)));
+        }
+        for word in batch {
+            acc = b.push(Node::Apply(Binary::Xor, acc, word));
+        }
+        round = round + 1;
+    }
+    let i = 1;
+    while i < 6 {
+        acc = b.push(Node::Apply(Binary::Add, acc, i));
+        i = i + 1;
+    }
+    b.exit = Exit::Return(acc);
+    return new Graph([b], w);
+}
+
 // Wide constants prevent arithmetic immediates from masking spill costs.
 fn pressure(bool constants) -> Graph {
     let w = Width::I64;
@@ -327,6 +353,14 @@ fn main() {
         nested()
     } else if argv[2] == "carried" {
         carried()
+    } else if argv[2] == "delay2" {
+        delayed(2)
+    } else if argv[2] == "delay4" {
+        delayed(4)
+    } else if argv[2] == "delay14" {
+        delayed(14)
+    } else if argv[2] == "delay6" {
+        delayed(6)
     } else if argv[2] == "calls" {
         calls()
     } else if argv[2] == "apply" || argv[2] == "add5" {

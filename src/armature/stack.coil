@@ -29,6 +29,15 @@ fn load_params(Code code, Machine target, int count, Vec<int> regs, int frame, b
     let fixed = target.abi.args.len();
     let scratch = target.abi.pointer;
     let base = FIRST_SLOT + frame / 8;
+    if external && frame > 0 {
+        let arg = 0;
+        while arg < count && arg < fixed {
+            if regs[arg] >= FIRST_SLOT {
+                access(code, target, target.abi.args[arg], regs[arg], true);
+            }
+            arg = arg + 1;
+        }
+    }
     if external {
         base = base + target.abi.entry_bytes / 8;
     }

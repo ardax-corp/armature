@@ -176,12 +176,15 @@ sizes. Repeat on an idle host before drawing conclusions from timing or
 RSS changes. For example, after saving the second run, use
 `diff -u /tmp/armature-before.txt /tmp/armature-after.txt`.
 
-The command builds a release executable and runs ten cases for each
+The command builds a release executable and runs fourteen cases for each
 target. They cover a small add, 24 live computed values, 24 live constants,
 64 chained diamonds, nested loops, a loop carrying 32 values plus a counter,
 20 indirect calls, a single call with a live value and two versions of
 the same loop. `series` fixes the original wrapping graph for comparisons.
 `checked` imports the loop from optimized Coil MIR with overflow guards.
+The four `delay` cases hold five of six inputs until the end of three
+batches of 2, 4, 6 or 14 temporary sums. Use these to compare
+[spill decisions](docs/typed.md#stack-use) across register budgets.
 Input construction and MIR import happen before timing. A node is an IR instruction or block
 exit. Parameters are excluded. Each sample compiles the graph at least
 once, using the requested node budget divided by its node count.
@@ -218,7 +221,7 @@ scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 
 CI fails when code bytes or stack accesses exceed the
 [checked-in limits](benchmarks/code-size.txt) for either layout on any target. Timing and
-RSS are informational. The add, diamonds, nested loops and both versions of the series loop
+RSS are informational. The add, delay2, diamonds, nested loops and both versions of the series loop
 must stay stack-free. The checker also disassembles a deliberate stack
 store on each architecture and verifies that the zero-access limit rejects it.
 

@@ -170,6 +170,29 @@ def shrink(arch, blocks, args, path, label, mutate=False):
             return blocks
 
 
+def delayed_inputs(arch, path):
+    # Reuse slots across three batches while four inputs wait. Exercise
+    # both the external register save and internal edge placement.
+    for width in (6, 16):
+        body = Block(5)
+        acc = 0
+        for _ in range(3):
+            batch = []
+            for i in range(width):
+                k = body.push("const", 64, i + 1)
+                batch.append(body.push("add", 64, acc, k))
+            for value in batch:
+                acc = body.push("xor", 64, acc, value)
+        for i in range(1, 5):
+            acc = body.push("add", 64, acc, i)
+        body.value = acc
+        entry = Block(5, edges=[(1, [1, 0, 3, 4, 2])])
+        for graph in ([body], [entry, body]):
+            failure = check(arch, graph, inputs(width), path)
+            if failure:
+                raise RuntimeError(f"{arch} delayed inputs failed: {failure}")
+
+
 def wide_loop(arch, path):
     # Every pair swaps on each iteration. Record all words in order so
     # a lost slot cannot hide behind an order-independent checksum.
@@ -221,6 +244,7 @@ def main():
         for arch in TARGETS:
             probe(arch, path)
             wide_loop(arch, path)
+            delayed_inputs(arch, path)
         for seed in range(opts.seed, opts.seed + opts.count):
             blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
             args = inputs(seed)

@@ -290,6 +290,14 @@ The built-in targets first try to keep every live temporary in a register.
 When pressure is too high, the allocator reserves two scratch registers
 and places excess values in eight-byte stack slots. Slots become available
 again after the last read. A frame rounds up to a multiple of 16 bytes.
+
+In a block without calls, a register input with one late use may move
+to a slot at entry. The allocator prefers the input read furthest in
+the future, and only makes the exchange if its register can hold
+multiple short-lived values before that read. The frame size stays the
+same. Your external calling convention and IR stay unchanged. See the
+[benchmark results](design.md#next-use-spill-decisions).
+
 On x86-64, division, remainder and high-half multiplication may use up to 16 extra
 stack bytes to preserve registers. These saves are restored before the
 result is spilled. Calls also use temporary space. No configuration is required.

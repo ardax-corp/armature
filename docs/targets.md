@@ -154,7 +154,11 @@ graph. Reuse it only with that graph, target and instruction selection.
 
 For straight-line functions, `registers::layout_for(target, f)` returns
 locations, frame size in bytes and live masks in call order. Verify the
-function first. See [x64.coil](../src/armature/x64.coil) and
+function first. After reserving the frame, call
+`stack::load_params(code, target, f.params.len(), regs, frame, true)`
+even for signatures that fit in argument registers. This saves any
+register inputs assigned to spill slots and loads incoming stack words.
+The shared graph emitter already does this. See [x64.coil](../src/armature/x64.coil) and
 [a64.coil](../src/armature/a64.coil) for complete implementations.
 Package the output with [custom ELF flags](typed.md#custom-elf-flags)
 or [a custom module](modules.md#custom-targets).

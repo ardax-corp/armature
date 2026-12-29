@@ -105,7 +105,7 @@ their sizes. The benchmark tracks both layouts separately.
 ### Function-wide analysis cost
 
 The graph benchmark compares the same graph with and without a round trip
-through function-wide IDs. It checks byte equality for all ten cases on
+through function-wide IDs. It checks byte equality for all benchmark cases on
 all three targets. Values below are medians in ns/function on a shared
 Linux x86-64 host with Coil 6e55327, release, call folding off, three
 samples and 6,000 nodes per sample. Numbering is outside the timed loops.
@@ -238,9 +238,10 @@ for the same fixture before and after direct transfers are below.
 
 ## Code quality experiments
 
-- Compare [next-use eviction](https://github.com/ardax-corp/armature/issues/8)
-  and [constant rematerialization](https://github.com/ardax-corp/armature/issues/9)
-  against the baseline. Include functions with no spills.
+- [Next-use spill decisions](#next-use-spill-decisions) currently cover
+  single-read inputs in blocks without calls. Compare
+  [constant rematerialization](https://github.com/ardax-corp/armature/issues/9)
+  against the same baseline, including functions with no spills.
 - [Short constants](https://github.com/ardax-corp/armature/issues/10)
   use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
   and one instruction on AArch64. The disassembly suite executes constant
@@ -257,6 +258,52 @@ for the same fixture before and after direct transfers are below.
   remembered access and any partial store invalidates it. AArch64 forms
   large addresses before reloading a spilled store value. RV64 forms
   them after both reloads, since stack accesses can themselves use t6.
+
+### Next-use spill decisions
+
+The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
+uses the next read at block entry. On the spill retry, check whether any
+slot holds successive values. Only then allocate tables proportional to
+the number of slots and parameters. Exclude slots occupied on entry or
+reused in a way that would overwrite a two-address instruction's right
+operand. For each remaining slot, find the register input whose only read
+is latest and strictly after the slot's final use. The input takes the
+slot and its register takes all those short-lived definitions. No extra
+frame bytes are required.
+
+The [entry prologue](targets.md) saves the input once. An internal edge
+can write the slot directly. Blocks with calls keep their existing masks
+and placements. This restricted policy keeps one home per value and
+does not yet split a live range between reads or cache repeated reloads.
+
+The table compares `6e31118` with this policy using the same updated
+[benchmark fixtures](../benchmarks/graphs.coil). Each pair is before →
+after. Times are median microseconds per function in the `total` column,
+seven interleaved samples per build, 600 compilations per sample (5,000
+for add5). Both builds used Coil 6e55327 in release mode with call folding
+off on a shared x86-64 Linux host. The last column repeats the comparison
+with both processes pinned to the same CPU.
+
+| Target | Case | Bytes | Stack accesses | µs | µs pinned |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86_64 | delay2 | 59 → 59 | 0 → 0 | 16.5 → 20.4 | 21.0 → 20.5 |
+| x86_64 | delay4 | 193 → 137 | 18 → 6 | 25.5 → 27.4 | 31.7 → 41.1 |
+| x86_64 | delay6 | 295 → 199 | 30 → 10 | 44.4 → 42.4 | 39.5 → 38.4 |
+| x86_64 | delay14 | 703 → 607 | 78 → 58 | 57.8 → 69.4 | 78.7 → 83.7 |
+| x86_64 | pressure | 632 → 632 | 38 → 38 | 48.2 → 46.3 | 47.1 → 41.1 |
+| x86_64 | add5 | 5 → 5 | 0 → 0 | 9.9 → 7.6 | 7.6 → 10.3 |
+| x86_64 | checked | 235 → 235 | 0 → 0 | 50.0 → 48.8 | 48.5 → 56.1 |
+| aarch64 | delay2 | 72 → 72 | 0 → 0 | 18.9 → 16.2 | 14.0 → 15.7 |
+| aarch64 | delay14 | 464 → 400 | 24 → 8 | 51.0 → 61.0 | 55.7 → 61.3 |
+| riscv64 | delay2 | 72 → 72 | 0 → 0 | 17.4 → 19.1 | 17.9 → 24.8 |
+| riscv64 | delay14 | 560 → 480 | 48 → 28 | 85.4 → 76.0 | 75.1 → 82.9 |
+
+The wider cases trade compilation work for fewer memory instructions.
+Pinned delay14 compilation took about 6–10% longer. The register-only
+path returns before the analysis and retains the same code sizes and
+zero stack accesses. Its timing varies considerably, even changing
+direction between runs on add5. These measurements do not establish
+a compile-time improvement or rule out a slowdown on that path.
 
 ## Code quality checks and register preferences
 

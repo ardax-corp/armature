@@ -1,3 +1,4 @@
+use armature::flow::filled;
 use armature::ir::call_inputs;
 use armature::machine::Machine;
 use armature::ir::operands;
@@ -104,7 +105,7 @@ fn layout_with<T: Inputs>(
     ) {
         return Ok(layout);
     }
-    return place(
+    let (regs, frame, saved) = place(
         params,
         nodes,
         args,
@@ -114,7 +115,117 @@ fn layout_with<T: Inputs>(
         return_id,
         result_reg,
         alignment,
-    );
+    )?;
+    // Only native layouts have a prologue that can save register inputs.
+    // Leave call masks and the register-only fast path untouched.
+    if result_reg >= 0 && params > 0 && saved.len() == 0 && frame > 0 {
+        exchange(params, nodes, regs, last, frame / 8);
+    }
+    return Ok((regs, frame, saved));
+}
+
+// Evict a cold input once if its next read follows *all* uses of a
+// reused slot. Assign its register to the slot's short-lived values.
+// The original slot and register lifetimes already fit, so this
+// needs no extra frame space, instruction copies or per-use location map.
+fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots) {
+    // Distinct slots first appear in increasing order. A repeated or
+    // lower index signals reuse. Skip the tables for one-off spills.
+    let high = FIRST_SLOT - 1;
+    let reused = false;
+    for loc in regs {
+        if loc >= FIRST_SLOT {
+            if loc <= high {
+                reused = true;
+                break;
+            }
+            high = loc;
+        }
+    }
+    if !reused {
+        return;
+    }
+    let count = filled(slots, 0);
+    let end = filled(slots, -1);
+    let first = filled(params, regs.len());
+    let candidates: Vec<int> = Vec::new();
+    let i = 0;
+    while i < params {
+        let loc = regs[i];
+        if loc >= FIRST_SLOT {
+            // A slot already occupied at entry cannot receive an input.
+            end[loc - FIRST_SLOT] = regs.len();
+        } else if loc >= 0 && last[i] < regs.len() {
+            candidates.push(i);
+        }
+        i = i + 1;
+    }
+    if candidates.len() == 0 {
+        return;
+    }
+    for node in nodes {
+        let id = i;
+        i = i + 1;
+        if regs[id] == -1 {
+            continue;
+        }
+        // Logical operands are conservative here. A folded literal
+        // cannot be a parameter and calls were excluded by the caller.
+        let (a, b) = operands(node);
+        if a >= 0 && a < params && first[a] > id {
+            first[a] = id;
+        }
+        if b >= 0 && b < params && first[b] > id {
+            first[b] = id;
+        }
+        if regs[id] >= FIRST_SLOT {
+            let slot = regs[id] - FIRST_SLOT;
+            count[slot] = count[slot] + 1;
+            // Recycling a dying right operand's slot is safe with a
+            // reload, but a two-address operation would overwrite it.
+            if b >= 0 && a != b && regs[b] == regs[id] {
+                end[slot] = regs.len();
+            } else if last[id] > end[slot] {
+                end[slot] = last[id];
+            }
+        }
+    }
+    let changed = false;
+    let slot = 0;
+    while slot < slots {
+        let best = -1;
+        let distance = end[slot];
+        if count[slot] >= 2 && distance < regs.len() {
+            for id in candidates {
+                // A single read costs one reload. Repeated reads could
+                // cost more than the stores and reloads we remove.
+                if regs[id] < FIRST_SLOT && first[id] == last[id] && first[id] > distance {
+                    best = id;
+                    distance = first[id];
+                }
+            }
+        }
+        if best >= 0 {
+            count[slot] = regs[best];
+            regs[best] = FIRST_SLOT + slot;
+            changed = true;
+        } else {
+            count[slot] = -1;
+        }
+        slot = slot + 1;
+    }
+    if changed {
+        i = params;
+        while i < regs.len() {
+            if regs[i] >= FIRST_SLOT {
+                let reg = count[regs[i] - FIRST_SLOT];
+                if reg >= 0 {
+                    regs[i] = reg;
+                }
+            }
+            i = i + 1;
+        }
+    }
 }
 
 fn place(

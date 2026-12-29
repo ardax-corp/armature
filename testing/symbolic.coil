@@ -214,8 +214,11 @@ fn check_with(
     while id < b.params.len() {
         let loc = regs[id];
         if loc != -1 {
-            if loc < 0 || (external && id < args.len() && args[id] != loc) {
+            if loc < 0 || (external && id < args.len() && loc < FIRST_SLOT && args[id] != loc) {
                 raise "wrong input location for parameter " + id.show();
+            }
+            if cells[loc] >= 0 {
+                raise "overlapping input locations";
             }
             cells[loc] = id;
         }

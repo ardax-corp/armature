@@ -1,3 +1,5 @@
+use armature::x64::function_layout;
+use armature::stack::FIRST_SLOT;
 use armature::registers::plan;
 use tests::{assert, matches};
 use armature::Artifact;
@@ -193,4 +195,48 @@ test("custom ELF flags occupy exactly one unsigned word") {
             i = i + 1;
         }
     }
+}
+
+fn batches(int width, int rounds) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w, w, w], w);
+    let sum = 0;
+    while rounds > 0 {
+        let group: Vec<int> = Vec::new();
+        while group.len() < width {
+            let k = f.push(Node::Const(w, group.len() + 1));
+            group.push(f.push(Node::Apply(Binary::Add, sum, k)));
+        }
+        for word in group {
+            sum = f.push(Node::Apply(Binary::Xor, sum, word));
+        }
+        rounds = rounds - 1;
+    }
+    let i = 1;
+    while i < 6 {
+        sum = f.push(Node::Apply(Binary::Add, sum, i));
+        i = i + 1;
+    }
+    f.output = sum;
+    return f;
+}
+
+test("reused slots trade places with the latest single-read inputs") {
+    let f = batches(4, 3);
+    let (regs, frame, saves) = function_layout(f).unwrap_or((Vec::new(), -1, Vec::new()));
+    assert!(frame == 32 && regs.len() > 6);
+    assert!(regs[0] == 7 && regs[1] == 6 && regs[2] == 2);
+    assert!(regs[5] == FIRST_SLOT && regs[4] == FIRST_SLOT + 1 && regs[3] == FIRST_SLOT + 2);
+    let i = 6;
+    while i < regs.len() {
+        assert!(regs[i] < FIRST_SLOT);
+        i = i + 1;
+    }
+    // A single batch cannot amortize saving and reloading the input.
+    let (once, size, masks) = function_layout(batches(4, 1))
+        .unwrap_or((Vec::new(), -1, Vec::new()));
+    assert!(size == 32 && once[5] == 9);
+    let (small, bytes, live) = function_layout(batches(2, 3))
+        .unwrap_or((Vec::new(), -1, Vec::new()));
+    assert!(bytes == 0 && small[5] == 9);
 }
