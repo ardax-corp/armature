@@ -191,7 +191,7 @@ once, using the requested node budget divided by its node count.
 | `verify` | Validate the graph and infer types |
 | `alloc` | Compute and retain one register and spill assignment per block |
 | `emit` | Emit instructions, edge moves and branch fixups using saved assignments |
-| `total` | Independent end-to-end `generate_graph` timing with normal per-block allocation |
+| `total` | Independent end-to-end `generate_graph` timing including placement and frame planning |
 | `reused` | End-to-end `generate_graph` with a [GraphCompiler](docs/targets.md) constructed once outside the timed loop |
 | `ssa` | Verify a pre-numbered procedure and compute dominance, widths and use counts |
 | `bridge` | Convert a pre-numbered procedure to a local graph and compile it, including both verification steps |

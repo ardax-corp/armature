@@ -41,6 +41,9 @@ private test data and have no compatibility guarantee.
   memory word and ordered trace of stores and ten-argument callbacks.
   The callback checks stack alignment and overwrites volatile registers.
   The runner also checks that the function returns with the stack restored.
+- A fixed loop swaps 32 values in pairs, including spill slots, for one
+  and two iterations. The interpreter checks the ordered stores of all
+  32 words, catching permutations even when the sum is unchanged.
 - Before running the seeds, the harness replaces a register move in a
   swap with a no-op on each architecture. All three corrupted programs must
   disagree with the interpreter. This probe exercises the reducer too.
@@ -65,7 +68,7 @@ and outgoing stack words against the call's original input IDs.
 For a branch, the checker starts each edge with a separate copy of the
 same block state. It runs the backend's parallel move scheduler against
 a symbolic register file and compares the resulting registers and stack
-slots with the original edge arguments. This covers both successors even
+slots with the original edge arguments at each live successor location. This covers both successors even
 if the chosen input can only reach one. Independently checking each
 destination block's incoming parameters closes the check across loops.
 

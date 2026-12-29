@@ -133,6 +133,25 @@ The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.
 
+For graphs, the shared emitter reserves the largest block spill frame
+once before block zero. Only external entry reads the caller's stack
+arguments. Your node encoder must accept internal parameters in any
+allocatable register or spill slot. The pointer scratch holds a saved
+value during edge cycles. When both blocks spill, the second scratch
+is also free to move words between slots. The stack callback must
+preserve other registers during those loads and stores.
+
+If you supply a custom allocation policy through `branches::Locations`,
+the `at(source, index, block, incoming, previous)` hook receives two extra
+vectors. For an edge from the preceding block, `incoming[i]` names the
+source value for parameter `i` and `previous[incoming[i]]` is its location.
+An empty `incoming` means there are no hints. You may ignore the hints.
+Return a tuple of locations, aligned frame size in bytes and call masks.
+Honor the external ABI for block zero. Keep parameter homes distinct for
+live inputs and reserve the scratch registers as described above.
+`branches::placements(policy, graph)?` collects the plan for a verified
+graph. Reuse it only with that graph, target and instruction selection.
+
 For straight-line functions, `registers::layout_for(target, f)` returns
 locations, frame size in bytes and live masks in call order. Verify the
 function first. See [x64.coil](../src/armature/x64.coil) and

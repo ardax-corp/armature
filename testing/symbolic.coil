@@ -19,6 +19,7 @@ use armature::ir::Binary;
 use armature::branches::LocalAllocator;
 use armature::branches::MoveSink;
 use armature::branches::transfer;
+use armature::branches::placements;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::x64::function_layout as x64_layout;
@@ -46,26 +47,31 @@ fn read(Vec<int> cells, Vec<int> regs, int id) {
     }
 }
 
-fn check_edge(Native t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, int scratch) {
-    // Each successor starts with the same snapshot. The overflow area
-    // follows the spill frame and is disjoint from all local homes.
-    let first = cells.len();
+fn check_edge(Native t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, Vec<Vec<int>> plans) {
     let state = new Symbols(cells);
+    let homes = args;
+    if plans.len() > 0 {
+        homes = plans[e.target];
+    } else {
+        // Standalone block tests have no successor layout.
+        while homes.len() < e.args.len() {
+            homes.push(state.cells.len());
+            state.cells.push(-1);
+        }
+    }
     for id in e.args {
         read(cells, regs, id)?;
     }
-    while state.cells.len() < first + e.args.len() - args.len() {
-        state.cells.push(-1);
+    for id in homes {
+        while state.cells.len() <= id {
+            state.cells.push(-1);
+        }
     }
-    transfer(state, machine(t), e, regs, args, scratch, (first - FIRST_SLOT) * 8);
+    transfer(state, machine(t), e, regs, homes);
     let i = 0;
     for id in e.args {
-        let dst = if i < args.len() {
-            args[i]
-        } else {
-            first + i - args.len()
-        };
-        if state.cells[dst] != id {
+        let dst = homes[i];
+        if dst >= 0 && state.cells[dst] != id {
             raise "wrong argument " + i.show() + " on edge to block " + e.target.show();
         }
         i = i + 1;
@@ -155,6 +161,19 @@ fn check_block(
     int frame,
     Vec<int> saved,
 ) -> Result<bool, string> {
+    return check_with(t, b, graph, regs, frame, saved, [], true);
+}
+
+fn check_with(
+    Native t,
+    Block b,
+    bool graph,
+    Vec<int> regs,
+    int frame,
+    Vec<int> saved,
+    Vec<Vec<int>> plans,
+    bool external,
+) -> Result<bool, string> {
     if regs.len() != b.params.len() + b.nodes.len() || frame < 0 || frame > 4080 || frame % 16 != 0 {
         raise "invalid layout size";
     }
@@ -195,7 +214,7 @@ fn check_block(
     while id < b.params.len() {
         let loc = regs[id];
         if loc != -1 {
-            if loc < 0 || (id < args.len() && args[id] != loc) {
+            if loc < 0 || (external && id < args.len() && args[id] != loc) {
                 raise "wrong input location for parameter " + id.show();
             }
             cells[loc] = id;
@@ -286,8 +305,8 @@ fn check_block(
     }
     match b.exit {
         Exit::Return(x) => read(cells, regs, x)?,
-        Exit::Trap(r, s) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, scratch)?,
-        Exit::Jump(e) => check_edge(t, e, regs, cells, args, scratch)?,
+        Exit::Trap(r, s) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, [])?,
+        Exit::Jump(e) => check_edge(t, e, regs, cells, args, plans)?,
         Exit::Branch(cond, yes, no) => {
             if regs[cond] == -1 && cond >= b.params.len() {
                 match b.nodes[cond - b.params.len()] {
@@ -315,8 +334,8 @@ fn check_block(
             } else {
                 read(cells, regs, cond)?;
             }
-            check_edge(t, yes, regs, cells, args, scratch)?;
-            check_edge(t, no, regs, cells, args, scratch)?;
+            check_edge(t, yes, regs, cells, args, plans)?;
+            check_edge(t, no, regs, cells, args, plans)?;
         },
         Exit::Unset => {
             raise "missing exit";
@@ -330,40 +349,40 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
         raise "invalid input graph";
     }
     let alloc = new LocalAllocator(machine(t));
-    let index = 0;
-    for b in g.blocks {
-        let graph = match b.exit {
-            Exit::Return(_) => g.blocks.len() > 1,
-            default => true,
-        };
-        let placement = if !graph {
-            let result = match b.exit {
-                Exit::Return(id) => id,
-                default => {
-                    raise "expected a function return";
-                },
-            };
-            let f = new Function(b.params, g.result, b.nodes, result);
-            match t {
+    let b = g.blocks[0];
+    if g.blocks.len() == 1 {
+        if let Exit::Return(id) = b.exit {
+            let f = new Function(b.params, g.result, b.nodes, id);
+            let result = match t {
                 Native::SystemV64 => x64_layout(f),
                 Native::Aapcs64 => a64_layout(f),
                 Native::Lp64d => layout_for(alloc.target, f),
+            };
+            if let Ok(p) = result {
+                let (regs, frame, saved) = p;
+                return check_block(t, b, false, regs, frame, saved);
             }
-        } else {
-            alloc.allocate(b)
-        };
-        match placement {
-            Ok(plan) => {
-                let (regs, frame, saved) = plan;
-                if let Err(message) = check_block(t, b, graph, regs, frame, saved) {
-                    raise "block " + index.show() + " " + message;
-                }
-            },
-            Err(_) => {
-                raise "allocation failed";
-            },
+            raise "allocation failed";
         }
-        index = index + 1;
     }
-    return Ok(true);
+    if let Ok(p) = placements(alloc, g) {
+        let i = 0;
+        for block in g.blocks {
+            if let Err(message) = check_with(
+                t,
+                block,
+                true,
+                p.regs[i],
+                p.sizes[i],
+                p.saves[i],
+                p.regs,
+                i == 0,
+            ) {
+                raise "block " + i.show() + " " + message;
+            }
+            i = i + 1;
+        }
+        return Ok(true);
+    }
+    raise "allocation failed";
 }

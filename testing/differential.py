@@ -83,7 +83,7 @@ def execute(arch, code, params, memory):
 
 
 def break_swap(arch, code):
-    # The swap probe starts by copying the second argument into scratch.
+    # The false edge swaps the two arguments through scratch.
     # Delete one register move, leaving all branch displacements intact.
     if arch == "x86_64":
         decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
@@ -94,10 +94,12 @@ def break_swap(arch, code):
     else:
         decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
         nop = struct.pack("<I", 0xd503201f)
-    first = next(decoder.disasm(code, 0))
-    if first.mnemonic not in ("mov", "mv"):
-        raise RuntimeError("update the edge mutation probe for this instruction sequence")
-    return nop * (first.size // len(nop)) + code[first.size:]
+    scratch = {"x86_64": "r11", "aarch64": "x16", "riscv64": "t0"}[arch]
+    first = next((ins for ins in decoder.disasm(code, 0)
+                  if ins.mnemonic in ("mov", "mv") and ins.op_str.startswith(scratch + ",")), None)
+    if first is None:
+        return code  # Reduction may remove the swap and therefore the failure.
+    return code[:first.address] + nop * (first.size // len(nop)) + code[first.address + first.size:]
 
 
 def check(arch, blocks, args, path, mutate=False):
@@ -168,9 +170,31 @@ def shrink(arch, blocks, args, path, label, mutate=False):
             return blocks
 
 
+def wide_loop(arch, path):
+    # Every pair swaps on each iteration. Record all words in order so
+    # a lost slot cannot hide behind an order-independent checksum.
+    start, body, done = Block(5), Block(34), Block(33)
+    words = [start.push("const", 64, i + 17) for i in range(32)]
+    start.edges = [(1, [4, *words, 2])]
+    one = body.push("const", 64, 1)
+    body.value = body.push("ltu", 32, 0, one)
+    count = body.push("sub", 64, 0, one)
+    swapped = [1 + (i ^ 1) for i in range(32)]
+    # Parameter 2 of the final block is the memory pointer.
+    body.edges = [(2, [1, 2, 33, *range(3, 33)]), (1, [count, *swapped, 33])]
+    for i in range(33):
+        if i != 2:
+            done.push("store", 64, i)
+    for seed in range(2):
+        failure = check(arch, [start, body, done], inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} wide loop failed: {failure}")
+
+
 def probe(arch, path):
     args = inputs(0)
-    good = [Block(5, [("const", 64, (17,))], edges=[(1, [1, 0])]),
+    good = [Block(5, [("const", 64, (17,)), ("eq", 32, (0, 1))], 6,
+                  [(1, [0, 1]), (1, [1, 0])]),
             Block(2, edges=[(2, [0, 1])]), Block(2, [("sub", 64, (0, 1))], 2)]
     if check(arch, good, args, path):
         raise RuntimeError(f"{arch} swap failed")
@@ -178,7 +202,7 @@ def probe(arch, path):
     if not failure or failure[0] != "result":
         raise RuntimeError(f"{arch} failed to detect broken swap")
     reduced = shrink(arch, good, args, path, "result", mutate=True)
-    if len(reduced) != 2 or reduced[0].nodes or decode(encode(reduced)) != reduced:
+    if len(reduced) != 2 or len(reduced[0].nodes) != 1 or decode(encode(reduced)) != reduced:
         raise RuntimeError(f"{arch} failed to reduce and replay the broken swap")
 
 
@@ -196,6 +220,7 @@ def main():
         path = Path(tmp) / "case.txt"
         for arch in TARGETS:
             probe(arch, path)
+            wide_loop(arch, path)
         for seed in range(opts.seed, opts.seed + opts.count):
             blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
             args = inputs(seed)

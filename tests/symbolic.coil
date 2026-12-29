@@ -1,3 +1,6 @@
+use armature::branches::transfer;
+use armature::builtins::native_machine;
+use symbolic::Symbols;
 use tests::assert;
 use armature::builtins::Native;
 use armature::ir::Binary;
@@ -118,5 +121,29 @@ test("trap metadata can swap argument registers and survive a returning handler"
     let _ = b.push(Node::Direct("report", [1, 0], w));
     for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         assert!(check_case(t, new Graph([b], w)).is_ok());
+    }
+}
+
+test("slot swaps coexist with mixed cycles, fanout, high slots and dead inputs") {
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let s = FIRST_SLOT;
+        let r = target.abi.args[0];
+        let high = s + 509;
+        let cells: Vec<int> = Vec::new();
+        while cells.len() <= high {
+            cells.push(cells.len());
+        }
+        let state = new Symbols(cells);
+        let homes: Vec<int> = [s, high, r, s + 1, s + 2, s + 3, -1, s + 4];
+        let edge = new Edge(0, [1, 0, 3, 4, 2, 1, 2, 7]);
+        transfer(state, target, edge, homes, homes);
+        let i = 0;
+        for dst in homes {
+            if dst >= 0 {
+                assert!(state.cells[dst] == homes[edge.args[i]]);
+            }
+            i = i + 1;
+        }
     }
 }

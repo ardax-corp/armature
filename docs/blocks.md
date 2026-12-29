@@ -300,12 +300,16 @@ removes disconnected blocks and updates edge destinations.
 `generate_graph(backend, g)` returns raw code. Use `new SystemV()` from
 `armature::x64` or `new Aapcs()` from `armature::a64` or
 [`new Lp64d()`](riscv64.md) from `armature::rv64`. All three targets accept up to
-256 parameters per block. The first six (x86-64) or eight (AArch64 and RV64) travel
-in registers. Wider edges share one stack area sized for the widest edge,
-rounded up to 16 bytes. Each block can [spill values](typed.md#stack-use)
-in its own frame. Transfers read the old values before overwriting their
-destinations, so swaps and repeated IDs work across the register boundary.
-Loops reuse the same space, including jumps back to block zero. See
+256 parameters per block. At function entry the first six (x86-64) or
+eight (AArch64 and RV64) integer arguments arrive in registers. The rest
+come from the caller's stack. Internal edges copy directly to the live
+registers and spill slots selected for their destination. You can pass
+the same argument several times or permute arguments in a cycle.
+
+One [spill frame](typed.md#stack-use) covers the largest block requirement.
+It stays in place across jumps. Back edges to block zero skip the prologue,
+so they cannot overwrite or reload the caller's arguments. Calls can still
+use temporary space. Returns and traps restore the entry stack pointer. See
 [wide_graph](../examples/pressure.coil) for a 19-word rotation.
 Use `armature::elf::graph_for(format, name, g)` with a descriptor from
 `armature::builtins::linux_elf` for an ELF64 object.
@@ -327,7 +331,7 @@ or forwarded on either edge still produces an I32 value. If extending
 the operand lifetimes exceeds the spill limit, allocation retries with
 the Boolean result.
 
-When an edge needs no copies or frame adjustment, the branch can jump
+When an edge needs no copies, the branch can jump
 directly to the destination. Lowering can invert the condition so the
 next block is reached by fallthrough. It preserves the meaning of the
 true and false argument lists. AArch64 and RV64 retry with longer

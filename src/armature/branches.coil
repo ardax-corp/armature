@@ -22,6 +22,7 @@ use armature::stack::adjust;
 use armature::stack::load_params;
 use armature::stack::reload;
 use armature::stack::access;
+use armature::flow::filled;
 use armature::stack::FIRST_SLOT;
 
 // Only defer a comparison when the exit is its sole consumer. Check the
@@ -134,33 +135,79 @@ impl MoveSink for Code {
     }
 }
 
-// Schedule parallel copies. A destination can be overwritten once no
-// pending move reads it. Save one old destination to break each cycle.
-fn transfer<T: MoveSink>(
-    T sink,
-    Machine target,
-    Edge edge,
-    Vec<int> regs,
-    Vec<int> args,
-    int scratch,
-    int frame,
-) {
-    // All incoming stack values have local homes. Stage overflow arguments
-    // before the parallel copy can overwrite any of their sources.
-    let j = args.len();
-    while j < edge.args.len() {
-        let dst = FIRST_SLOT + frame / 8 + j - args.len();
-        sink.move_value(target, dst, regs[edge.args[j]], scratch);
-        j = j + 1;
-    }
-    let sources: Vec<int> = Vec::with_capacity(args.len());
+// Copy directly into live successor homes. Registers alone use the small
+// mask scheduler. For stack destinations index the readers of each home
+// so even a long permutation takes linear time.
+fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<int> homes) {
+    let sources: Vec<int> = Vec::with_capacity(edge.args.len());
+    let bound = FIRST_SLOT;
     for id in edge.args {
-        if sources.len() == args.len() {
+        let dst = homes[sources.len()];
+        let src = regs[id];
+        if dst < 0 || dst == src {
+            sources.push(-1);
+            continue;
+        }
+        sources.push(src);
+        if dst >= bound {
+            bound = dst + 1;
+        }
+    }
+    let scratch = target.abi.pointer;
+    if bound == FIRST_SLOT {
+        parallel(sink, target, homes, sources, scratch);
+        return;
+    }
+    let readers = filled(bound, 0);
+    let writers = filled(bound, -1);
+    let ready: Vec<int> = Vec::new();
+    let i = 0;
+    for src in sources {
+        if src >= 0 {
+            writers[homes[i]] = i;
+            if src < bound {
+                readers[src] = readers[src] + 1;
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    for src in sources {
+        if src >= 0 && readers[homes[i]] == 0 {
+            ready.push(i);
+        }
+        i = i + 1;
+    }
+    // A slot-to-slot move can only occur when both blocks spill, so
+    // both reserve temporary. Keep the saved cycle value in pointer.
+    let temp = target.abi.temporary;
+    let cursor = 0;
+    while true {
+        while ready.len() > 0 {
+            let item = ready.pop() ?? 0;
+            let src = sources[item];
+            sink.move_value(target, homes[item], src, temp);
+            sources[item] = -1;
+            if src < bound && src != scratch {
+                readers[src] = readers[src] - 1;
+                if readers[src] == 0 && writers[src] >= 0 {
+                    ready.push(writers[src]);
+                }
+            }
+        }
+        while cursor < sources.len() && sources[cursor] < 0 {
+            cursor = cursor + 1;
+        }
+        if cursor == sources.len() {
             break;
         }
-        sources.push(regs[id]);
+        // Only disjoint cycles remain. Save one source, then release
+        // its writer. Drain this cycle before reusing scratch.
+        let src = sources[cursor];
+        sink.move_value(target, scratch, src, temp);
+        sources[cursor] = scratch;
+        ready.push(writers[src]);
     }
-    parallel(sink, target, args, sources, scratch);
 }
 
 // Destinations are distinct registers, sources are registers or stack slots.
@@ -213,10 +260,15 @@ fn parallel<T: MoveSink>(T sink, Machine target, Vec<int> args, Vec<int> sources
     }
 }
 
-// Native lowering consumes one block at a time. Alternative sources can
-// replay verified placements without retaining all of them on the hot path.
+// Placement providers may allocate or replay a previously verified plan.
 trait Locations<T> {
-    fn at(T source, int index, Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {}
+    fn at(
+        T source,
+        int index,
+        Block block,
+        Vec<int> incoming,
+        Vec<int> previous,
+    ) -> Result<(Vec<int>, int, Vec<int>), Error> {}
 }
 
 class LocalAllocator {
@@ -225,25 +277,29 @@ class LocalAllocator {
 
 impl LocalAllocator {
     pub fn allocate(Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
-        let first = self.plan(block, true);
+        return self.with_inputs(block, self.target.abi.args);
+    }
+
+    pub fn with_inputs(Block block, Vec<int> args) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        let first = self.plan(block, args, true);
         // Deferring a comparison can extend two lifetimes instead of one.
         // Never reject a block that fit with a materialized Boolean.
         if let Err(Error::FrameLimit(_)) = first {
             if let Exit::Branch(_, _, _) = block.exit {
-                return self.plan(block, false);
+                return self.plan(block, args, false);
             }
         }
         return first;
     }
 
-    fn plan(Block block, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    fn plan(Block block, Vec<int> args, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
         let abi = self.target.abi;
         return layout_with(
             self.target,
             block.params.len(),
             block.nodes,
             roots(self.target, block, fuse),
-            abi.args,
+            args,
             abi.available & ~(1 << abi.pointer),
             abi.reserved(),
             match block.exit {
@@ -261,23 +317,108 @@ impl Locations for LocalAllocator {
         LocalAllocator source,
         int index,
         Block block,
+        Vec<int> incoming,
+        Vec<int> previous,
     ) -> Result<(Vec<int>, int, Vec<int>), Error> {
-        return source.allocate(block);
+        let abi = source.target.abi;
+        if incoming.len() == 0 {
+            return source.allocate(block);
+        }
+        // Keep distinct incoming registers where possible. Exclude both
+        // scratch registers because this block may need the spill retry.
+        // Preserve a dedicated result register for local definitions.
+        let free = abi.available & ~abi.reserved();
+        if abi.args.len() > 0 && abi.result != abi.args[0] {
+            free = free & ~(1 << abi.result);
+        }
+        let args: Vec<int> = Vec::new();
+        for id in incoming {
+            if free == 0 {
+                break;
+            }
+            let reg = previous[id];
+            if reg < FIRST_SLOT && reg >= 0 && (free & (1 << reg)) != 0 {
+                args.push(reg);
+                free = free & ~(1 << reg);
+            } else {
+                let fallback = -1;
+                for alt in abi.args {
+                    if (free & (1 << alt)) != 0 {
+                        fallback = alt;
+                        break;
+                    }
+                }
+                if fallback < 0 {
+                    break;
+                }
+                args.push(fallback);
+                free = free & ~(1 << fallback);
+            }
+        }
+        return source.with_inputs(block, args);
     }
 }
 
-fn unchanged(Edge edge, Vec<int> regs, Vec<int> args, int frame) -> bool {
-    if frame != 0 || edge.args.len() > args.len() {
-        return false;
-    }
+fn unchanged(Edge edge, Vec<int> regs, Vec<int> homes) -> bool {
     let i = 0;
     for id in edge.args {
-        if regs[id] != args[i] {
+        if homes[i] >= 0 && regs[id] != homes[i] {
             return false;
         }
         i = i + 1;
     }
     return true;
+}
+
+class Placements {
+    pub regs: Vec<Vec<int>>,
+    pub saves: Vec<Vec<int>>,
+    pub sizes: Vec<int>,
+    pub frame: int,
+}
+
+fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
+    let n = g.blocks.len();
+    let plan = new Placements(
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        0,
+    );
+    for block in g.blocks {
+        if block.params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(block.params.len());
+        }
+        let index = plan.regs.len();
+        let incoming: Vec<int> = Vec::new();
+        let previous: Vec<int> = Vec::new();
+        if index > 0 && block.params.len() > 0 {
+            previous = plan.regs[index - 1];
+            match g.blocks[index - 1].exit {
+                Exit::Jump(e) => {
+                    if e.target == index {
+                        incoming = e.args;
+                    }
+                },
+                Exit::Branch(_, y, n) => {
+                    if y.target == index {
+                        incoming = y.args;
+                    } else if n.target == index {
+                        incoming = n.args;
+                    }
+                },
+                default => {},
+            }
+        }
+        let (regs, frame, saved) = source.at(index, block, incoming, previous)?;
+        plan.sizes.push(frame);
+        plan.regs.push(regs);
+        plan.saves.push(saved);
+        if frame > plan.frame {
+            plan.frame = frame;
+        }
+    }
+    return Ok(plan);
 }
 
 // Reload before comparing, with no moves or frame changes between the
@@ -325,17 +466,26 @@ fn lower<T: Locations>(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
+    return emit_plan(placements(source, g)?, target, g, types, emit_nodes);
+}
+
+fn emit_plan(
+    Placements plan,
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+) -> Result<Artifact, Error> {
     // A rare range miss replays the same placements with long branches.
-    // The usual path needs no size estimates, code shifting or extra pass.
-    let first = emit_graph_body(source, target, g, types, emit_nodes, false);
+    let first = emit_graph_body(plan, target, g, types, emit_nodes, false);
     if let Err(Error::JumpRange(_)) = first {
-        return emit_graph_body(source, target, g, types, emit_nodes, true);
+        return emit_graph_body(plan, target, g, types, emit_nodes, true);
     }
     return first;
 }
 
-fn emit_graph_body<T: Locations>(
-    T source,
+fn emit_graph_body(
+    Placements plan,
     Machine target,
     Graph g,
     Vec<Vec<Width>> types,
@@ -344,59 +494,18 @@ fn emit_graph_body<T: Locations>(
 ) -> Result<Artifact, Error> {
     let args = target.abi.args;
     let scratch = target.abi.pointer;
-    // Reserve one shared area for wide edges, including loops to block zero.
-    let max_params = args.len();
-    let entry_count = g.blocks[0].params.len();
-    let reentry = false;
-    let block_number = 0;
-    for block in g.blocks {
-        let count = block.params.len();
-        if count > MAX_ARGUMENTS {
-            raise Error::TooManyParameters(count);
-        }
-        if block_number > 0 && count > max_params {
-            max_params = count;
-        }
-        if entry_count > args.len() && !reentry {
-            reentry = match block.exit {
-                Exit::Jump(edge) => edge.target == 0,
-                Exit::Branch(_, yes, no) => yes.target == 0 || no.target == 0,
-                default => false,
-            };
-        }
-        block_number = block_number + 1;
-    }
-    if reentry && entry_count > max_params {
-        max_params = entry_count;
-    }
-    let area = target.abi.aligned((max_params - args.len()) * 8);
+    let frame = plan.frame;
     let code = Code::reserve(g.blocks.len() * 16);
-    adjust(code, target, area, true);
-    if reentry {
-        // Only the external entry uses the caller's stack. A loop must
-        // never overwrite that stack or repeat this initialization.
-        let skip = target.abi.entry_bytes / 8;
-        let i = args.len();
-        while i < entry_count {
-            let slot = FIRST_SLOT + i - args.len();
-            access(code, target, scratch, slot + area / 8 + skip, false);
-            access(code, target, scratch, slot, true);
-            i = i + 1;
-        }
-    }
+    adjust(code, target, frame, true);
+    // Back edges to block zero land after the external ABI prologue.
+    load_params(code, target, g.blocks[0].params.len(), plan.regs[0], frame, true);
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
     let fixes: Vec<(int, int, bool)> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
-        let (regs, frame, saved) = source.at(index, block)?;
-        adjust(code, target, frame, true);
-        if index == 0 && !reentry {
-            load_params(code, target, block.params.len(), regs, frame + area, true);
-        } else {
-            load_params(code, target, block.params.len(), regs, frame, false);
-        }
-        emit_nodes(code, target, block.nodes, types[index], regs, saved);
+        let regs = plan.regs[index];
+        emit_nodes(code, target, block.nodes, types[index], regs, plan.saves[index]);
         match block.exit {
             Exit::Unset => {
                 raise Error::MissingExit(index);
@@ -404,7 +513,6 @@ fn emit_graph_body<T: Locations>(
             Exit::Return(id) => {
                 copy_reg(code, target, target.abi.result, regs[id]);
                 adjust(code, target, frame, false);
-                adjust(code, target, area, false);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
@@ -413,14 +521,12 @@ fn emit_graph_body<T: Locations>(
                 }
                 parallel(code, target, args, [regs[reason], regs[site]], scratch);
                 adjust(code, target, frame, false);
-                adjust(code, target, area, false);
                 target.trap(code);
             },
             Exit::Jump(edge) => {
-                if !unchanged(edge, regs, args, 0) {
-                    transfer(code, target, edge, regs, args, scratch, frame);
+                if !unchanged(edge, regs, plan.regs[edge.target]) {
+                    transfer(code, target, edge, regs, plan.regs[edge.target]);
                 }
-                adjust(code, target, frame, false);
                 if edge.target != index + 1 {
                     fixes.push((target.jump(code, -1), edge.target, false));
                 }
@@ -429,8 +535,8 @@ fn emit_graph_body<T: Locations>(
                 // Branch directly when the destination already has its
                 // arguments. Keep the next block on the fallthrough path.
                 let next = index + 1;
-                let direct_yes = unchanged(yes, regs, args, frame);
-                let direct_no = unchanged(no, regs, args, frame);
+                let direct_yes = unchanged(yes, regs, plan.regs[yes.target]);
+                let direct_no = unchanged(no, regs, plan.regs[no.target]);
                 let direct = direct_yes || direct_no;
                 let take_yes = if direct {
                     direct_yes && (!direct_no || no.target == next)
@@ -456,9 +562,8 @@ fn emit_graph_body<T: Locations>(
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {
-                    transfer(code, target, fall, regs, args, scratch, frame);
+                    transfer(code, target, fall, regs, plan.regs[fall.target]);
                 }
-                adjust(code, target, frame, false);
                 if !direct || fall.target != next {
                     fixes.push((target.jump(code, -1), fall.target, false));
                 }
@@ -466,8 +571,7 @@ fn emit_graph_body<T: Locations>(
                     if !fix(code, target, site, code.offset(), !far) {
                         raise Error::JumpRange(index);
                     }
-                    transfer(code, target, taken, regs, args, scratch, frame);
-                    adjust(code, target, frame, false);
+                    transfer(code, target, taken, regs, plan.regs[taken.target]);
                     if taken.target != next {
                         fixes.push((target.jump(code, -1), taken.target, false));
                     }

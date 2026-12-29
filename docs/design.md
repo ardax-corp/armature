@@ -97,8 +97,8 @@ components. Each affected component stays together as one flat region.
 Its first block is a layout anchor and may not dominate the other blocks.
 Liveness follows actual predecessor edges even within these regions.
 
-On the checked loop benchmark, scheduling reduced the emitted code from
-247 to 242 bytes on x86-64, 248 to 244 on AArch64 and 232 to 228 on RV64.
+With direct edge transfers, scheduling reduces the checked loop from
+235 to 200 bytes on x86-64, 200 to 156 on AArch64 and 216 to 168 on RV64.
 All three still use zero stack accesses. The other nine fixtures retained
 their sizes. The benchmark tracks both layouts separately.
 
@@ -181,11 +181,39 @@ when changing call lowering.
 
 ## Frames, calls and object formats
 
-- [#7](https://github.com/ardax-corp/armature/issues/7) is partly addressed.
-  Wide edges now work, but still use ABI registers and a shared overflow
-  area. Move toward one function frame and freely allocated internal
-  parameters. Exercise 32 carried values and slot-to-slot cycles before
-  replacing the current transfer code.
+### Internal edge transfers
+
+For [#7](https://github.com/ardax-corp/armature/issues/7), allocate all
+blocks before emission. This retains one location per local value and
+one save mask per call through emission. In exchange, the emitter can
+reserve exactly the largest aligned spill frame once, reuse the plan if
+a branch needs a longer encoding and target successor homes directly.
+
+The allocator prefers registers from an incoming edge of the immediately
+preceding block. A dedicated result register stays available for local
+definitions where possible. Without this preference, extending a value
+in RAX across a checked multiply introduced four stack accesses. Blocks
+without a preceding edge use the ABI order as a default. Other predecessors
+adapt to the chosen locations. There is no global assignment search.
+
+Register destinations use a bit mask. When a destination is a slot,
+count pending readers by location and drain moves with unread destinations.
+Each remaining cycle saves one old source in the pointer scratch. A
+separate temporary handles slot copies without destroying the saved word.
+The extra tables are bounded by the largest written slot and exist only
+while scheduling that edge.
+
+The 32-value loop exchanges adjacent pairs each iteration. Static results
+for the same fixture before and after direct transfers are below.
+
+| Target | Bytes before | Bytes after | Stack accesses before | Stack accesses after |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 2556 | 953 | 319 | 106 |
+| AArch64 | 1336 | 652 | 246 | 70 |
+| RV64 | 1484 | 700 | 276 | 88 |
+
+### Calls and objects
+
 - [#18](https://github.com/ardax-corp/armature/issues/18) establishes the
   [live-word contract](calls.md#finding-live-values-during-a-call).
   Coil owns object lifetimes. Its MIR distinguishes root handles and
@@ -238,12 +266,11 @@ when changing call lowering.
   The latter uses values outside the arithmetic immediate ranges so that
   changes to spill behavior remain visible.
 - [#20](https://github.com/ardax-corp/armature/issues/20) proposes register
-  preferences at returns, calls and edges. Start with returns and measure
-  compile time before and after. Hints must never evict a live value or
+  preferences at returns, calls and edges. Returns and
+  [adjacent edges](#internal-edge-transfers) use preferences today. Hints must never evict a live value or
   force a spill. A two-address instruction can still require an input copy,
   so count total moves and bytes. Use the existing parallel call scheduler
-  as a fallback. Defer block preferences until internal parameters can use
-  independently allocated locations under #7.
+  as a fallback when adding call preferences.
 - [#21](https://github.com/ardax-corp/armature/issues/21) is a measurement
   question. After #7, #8, #14 and #20, count redundant moves and reloads in
   the benchmarks and adapter output. Only add tracking if the measured
@@ -276,7 +303,7 @@ On x86-64, a separate destination lets the encoder use LEA for addition
 and for subtraction of a negatable signed 32-bit immediate. The add5 case
 drops one move and shrinks from 8 to 5 bytes. The pressure case drops
 from 680 to 632 bytes. Stack access counts stay unchanged across all
-18 cases. Call argument and edge preferences remain open.
+18 cases. Call argument preferences remain open.
 
 Median total compilation time in ns/function on one shared Linux x86-64
 host, alternating the 420e59b and updated binaries for ten samples each

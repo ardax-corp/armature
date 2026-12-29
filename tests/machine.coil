@@ -13,6 +13,7 @@ use armature::branches::LocalAllocator;
 use armature::branches::lower;
 use armature::graph::Block;
 use armature::graph::Exit;
+use armature::graph::Edge;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::builtins::ElfTarget;
@@ -96,4 +97,26 @@ test("an indirect call honors link, pointer, alignment and nonzero result") {
     indirect(code, trace_machine(), [11], 0, [], 0, 11);
     let expected: Vec<byte> = [32, 1, 0, 5, 11, 5, 11, 10, 1, 0, 32];
     assert!(code.finish() == expected);
+}
+
+test("wide transfers adjust the frame only at external entry and return") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 3, 2]));
+    let middle = Block::new([w, w, w, w]);
+    middle.exit = Exit::Jump(new Edge(2, [0, 1, 2, 3]));
+    let end = Block::new([w, w, w, w]);
+    end.exit = Exit::Return(3);
+    let g = new Graph([entry, middle, end], w);
+    let bytes = trace_graph(g).unwrap_or(new Artifact([], [])).bytes;
+    // The test target encodes each frame adjustment as the byte count.
+    // Two spill slots round up to one 32-byte frame.
+    let adjustments = 0;
+    for b in bytes {
+        if b == 32 as byte {
+            adjustments = adjustments + 1;
+        }
+    }
+    assert!(adjustments == 2);
+    assert!(bytes[0] == 32 as byte && bytes[bytes.len() - 2] == 32 as byte);
 }

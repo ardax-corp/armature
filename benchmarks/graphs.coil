@@ -19,8 +19,9 @@ use armature::graph::Exit;
 use armature::graph::verify_graph;
 use armature::graph::generate_graph;
 use armature::branches::LocalAllocator;
-use armature::branches::Locations;
-use armature::branches::lower;
+use armature::branches::Placements;
+use armature::branches::placements;
+use armature::branches::emit_plan;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
 use armature::x64::emit_nodes as x64_nodes;
@@ -124,7 +125,7 @@ fn carried() -> Graph {
     while out.len() <= 32 {
         let i = out.len();
         out.push(i);
-        // Exchange pairs, including pairs in the overflow area.
+        // Exchange pairs, including pairs in spill slots.
         back.push(1 + ((i - 1) ^ 1));
         sum = finish.push(Node::Apply(Binary::Add, sum, i));
     }
@@ -190,35 +191,17 @@ fn pressure(bool constants) -> Graph {
     return new Graph([b], w);
 }
 
-class Replay {
-    pub blocks: Vec<(Vec<int>, int, Vec<int>)>,
-}
-
-impl Locations for Replay {
-    pub fn at(Replay source, int index, Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
-        return Ok(source.blocks[index]);
-    }
-}
-
-fn allocate(LocalAllocator alloc, Graph g) -> Result<Replay, Error> {
-    let plan = new Replay(Vec::with_capacity(g.blocks.len()));
-    for block in g.blocks {
-        plan.blocks.push(alloc.allocate(block)?);
-    }
-    return Ok(plan);
-}
-
 fn emit(
     Native t,
     LocalAllocator alloc,
     Graph g,
     Vec<Vec<Width>> types,
-    Replay plan,
+    Placements plan,
 ) -> Result<Vec<byte>, Error> {
     let output = match t {
-        Native::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes)?,
-        Native::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes)?,
-        Native::Lp64d => lower(plan, alloc.target, g, types, rv_nodes)?,
+        Native::SystemV64 => emit_plan(plan, alloc.target, g, types, x64_nodes)?,
+        Native::Aapcs64 => emit_plan(plan, alloc.target, g, types, a64_nodes)?,
+        Native::Lp64d => emit_plan(plan, alloc.target, g, types, rv_nodes)?,
     };
     return Ok(output.bytes);
 }
@@ -238,7 +221,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     }
     let alloc = new LocalAllocator(machine(t));
     let types = verify_graph(g)?;
-    let plan = allocate(alloc, g)?;
+    let plan = placements(alloc, g)?;
     let bytes = compile(t, g)?;
     let compiler = match t {
         Native::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
@@ -269,8 +252,8 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     let verified = mono_nanos();
     i = 0;
     while i < rounds {
-        let result = allocate(alloc, g)?;
-        check = check + result.blocks.len();
+        let result = placements(alloc, g)?;
+        check = check + result.regs.len();
         i = i + 1;
     }
     let allocated = mono_nanos();
