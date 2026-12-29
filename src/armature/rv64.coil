@@ -461,6 +461,8 @@ fn emit_range(
                 arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
             },
             // The public entry points dispatch floating-point IR separately.
+            Node::Word(_, _) => {},
+            Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
@@ -785,7 +787,7 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 // LP64D uses fa0-fa7 then falls back to the integer convention.
 // FLW and FMV.W.X NaN-box single-precision inputs in the D register file.
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true);
+    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true, 11);
     return new FloatTarget(
         abi,
         0x3003fcff,

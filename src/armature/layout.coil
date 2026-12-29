@@ -50,6 +50,9 @@ class Layout {
 
 impl Layout {
     pub static fn scalar(Width w) -> Layout {
+        if w == Width::I64Pair {
+            return new Layout(16, 8, Shape::Array(Layout::scalar(Width::I64), 2));
+        }
         if w == Width::F32Pair {
             return new Layout(8, 4, Shape::Array(Layout::scalar(Width::F32), 2));
         }

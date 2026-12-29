@@ -130,7 +130,25 @@ word check_mixed_gp8(word a, word b, word c, word d, word e, word f, word g, wor
 
 struct nine { unsigned char bytes[9]; };
 extern unsigned ninth_byte(struct nine);
+extern struct nine swap_ends(word, word);
+
+struct nine make_nine(word low, word high) {
+    struct nine result;
+    for (unsigned i = 0; i < 8; ++i) result.bytes[i] = low >> (8 * i);
+    result.bytes[8] = high;
+    return result;
+}
 struct words { word x, y; };
+
+struct words make_words(word x, word y) {
+    return (struct words){y, x};
+}
+
+static struct words invert_words(word x, word y) {
+    return (struct words){~x, ~y};
+}
+
+extern struct words reverse_results(word *, struct words (*)(word, word));
 
 static word check_words(struct words a, double factor, struct words b, unsigned tail) {
     return a.x == 0xfedcba9876543210ULL && a.y == 3 && factor == 1.25 &&
@@ -164,8 +182,23 @@ word check_words_8(word p0, word p1, word p2, word p3, word p4, word p5, word p6
 }
 
 int run_records(void) {
+    word results[68];
+    const word base = 0xfff8000000000000ULL;
+    for (unsigned i = 0; i < 64; ++i) results[i] = base + i;
+    struct words answer_words = reverse_results(results, invert_words);
+    if (answer_words.x != base || answer_words.y != base + 1) return __LINE__;
+    if (results[0] != ~(base + 62) || results[1] != ~(base + 63)) return __LINE__;
+    if (results[2] != base + 63 || results[3] != base + 62) return __LINE__;
+    for (unsigned i = 0; i < 32; ++i) {
+        if (results[4 + 2*i] != base + 62 - 2*i) return __LINE__;
+        if (results[5 + 2*i] != base + 63 - 2*i) return __LINE__;
+    }
     struct nine nine = {{1,2,3,4,5,6,7,8,0xfe}};
     if (ninth_byte(nine) != 0xfe) return __LINE__;
+    struct nine swapped = swap_ends(0x0807060504030201ULL, 0xff00fe);
+    if (swapped.bytes[0] != 0xfe || swapped.bytes[8] != 1) return __LINE__;
+    for (unsigned i = 1; i < 8; ++i)
+        if (swapped.bytes[i] != i + 1) return __LINE__;
     struct words first = {0x8000000000000001ULL, 2};
     struct words second = {3, 0xfedcba9876543210ULL};
     if (!exchange_words_0(first,1.25,second,0xdeadbeefu)) return __LINE__;

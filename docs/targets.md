@@ -235,6 +235,16 @@ A target can reject these functions with `Error::Unsupported` or call
    `Signature` uses separate `Location::Integer` and `Location::Float`
    register numbers. `Location::Stack` counts bytes from the caller's
    SP before the call. `stack_bytes` excludes final alignment padding.
+
+   The final constructor argument of `Convention` is now
+   `second_integer_result`. Provide the second integer return register
+   or -1 to reject [two-word results](calls.md#two-word-integer-results).
+   Classification returns `Location::IntegerPair(low, high)` for these
+   results. The registers must be distinct. The mixed allocator keeps
+   the first word in the integer bank and the second in the floating
+   bank or their respective spill slots. The target's 64-bit `bits`
+   and `to_bits` callbacks must preserve arbitrary bits. These results
+   bypass the single-register `record_result` callback.
    For [two-word integer arguments](calls.md#two-word-integer-arguments),
    `word_args::WordPlan::new(registers, policy, args)?` accepts the
    integer argument register count and a `LastRegister` policy. Use

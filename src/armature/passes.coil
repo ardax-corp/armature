@@ -113,6 +113,8 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         ) => Node::LoadNarrowAt(size, ext, w, ids[p], off),
         Node::StoreNarrowAt(size, p, off, v) => Node::StoreNarrowAt(size, ids[p], off, ids[v]),
         Node::Const(w, n) => Node::Const(w, n),
+        Node::Words(a, b) => Node::Words(ids[a], ids[b]),
+        Node::Word(v, index) => Node::Word(ids[v], index),
         Node::CompareFloat(op, a, b) => Node::CompareFloat(op, ids[a], ids[b]),
         Node::Float(op, a, b) => Node::Float(op, ids[a], ids[b]),
         Node::Apply(op, a, b) => Node::Apply(op, ids[a], ids[b]),

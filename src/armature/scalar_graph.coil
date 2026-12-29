@@ -83,6 +83,35 @@ fn move_word(Code code, Machine m, FloatTarget t, int base, int dst, int src) {
     }
 }
 
+// Single-word homes are below limit. Encode a two-word home as one
+// comparable ID for unchanged edges. Expand before scheduling so both
+// halves participate in the same parallel assignment as scalar values.
+fn transfer_words(EdgeMoves sink, Machine m, Edge edge, Vec<int> regs, Vec<int> homes, int limit) {
+    let source: Vec<int> = Vec::new();
+    let dest: Vec<int> = Vec::new();
+    let ids: Vec<int> = Vec::new();
+    let i = 0;
+    for id in edge.args {
+        let dst = homes[i];
+        i = i + 1;
+        if dst < 0 {
+            continue;
+        }
+        let src = regs[id];
+        if dst >= limit {
+            ids.push(ids.len());
+            source.push((src - limit) / limit);
+            dest.push((dst - limit) / limit);
+            src = (src - limit) % limit;
+            dst = (dst - limit) % limit;
+        }
+        ids.push(ids.len());
+        source.push(src);
+        dest.push(dst);
+    }
+    transfer(sink, m, new Edge(edge.target, ids), source, dest);
+}
+
 impl GraphBody for ScalarBody {
     pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame) {
         scalar_entry(code, m, body.target, body.entry, entry.params, body.plans[0], frame);
@@ -102,7 +131,21 @@ impl GraphBody for ScalarBody {
     }
     pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
         let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));
-        transfer(sink, m, edge, regs, homes);
+        let limit = body.first_float + 32;
+        let paired = false;
+        let i = 0;
+        while i < edge.args.len() {
+            if homes[i] >= limit {
+                paired = true;
+                break;
+            }
+            i = i + 1;
+        }
+        if paired {
+            transfer_words(sink, m, edge, regs, homes, limit);
+        } else {
+            transfer(sink, m, edge, regs, homes);
+        }
         for pair in sink.pairs {
             let (dst, src) = pair;
             move_word(code, m, body.target, body.first_float, dst, src);
@@ -150,13 +193,16 @@ fn emit_scalar_graph(
             let id = row.len();
             if floating(w) {
                 let r = plan.regs[id];
-                row.push(
-                    if r >= 0 && r < FIRST_SLOT {
-                        base + r
-                    } else {
-                        r
-                    },
-                );
+                let loc = if r >= 0 && r < FIRST_SLOT {
+                    base + r
+                } else {
+                    r
+                };
+                if w == Width::I64Pair && loc >= 0 {
+                    let limit = base + 32;
+                    loc = limit + plan.gp[id] * limit + loc;
+                }
+                row.push(loc);
             } else {
                 row.push(plan.gp[id]);
             }

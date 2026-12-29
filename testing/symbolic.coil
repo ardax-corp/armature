@@ -297,6 +297,12 @@ fn check_with(
                     raise "two-address operation overwrites right operand";
                 }
             },
+            Node::Words(_, _) => {
+                raise "two-word results use both register files";
+            },
+            Node::Word(_, _) => {
+                raise "two-word results use both register files";
+            },
             Node::CompareFloat(_, _, _) => {
                 raise "floating point requires the floating register file";
             },

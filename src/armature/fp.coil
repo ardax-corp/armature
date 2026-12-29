@@ -25,6 +25,7 @@ use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
 
 use armature::branches::MoveSink;
+use armature::branches::copy_reg;
 use armature::branches::parallel;
 use armature::calls::begin_call;
 use armature::calls::end_call;
@@ -104,6 +105,9 @@ fn bank(
                         incoming.push(reg);
                     }
                 },
+                Location::IntegerPair(_, _) => {
+                    raise Error::Unsupported("pair parameters need word_plan");
+                },
                 Location::Stack(_) => {},
             }
         }
@@ -167,7 +171,9 @@ fn scalar_plan(
             } else {
                 index
             };
-            if floating(widths[index]) {
+            if widths[index] == Width::I64Pair {
+                integer_last.push(last[index]);
+            } else if floating(widths[index]) {
                 integer_last.push(other);
             } else {
                 integer_last.push(last[index]);
@@ -244,6 +250,7 @@ fn scalar_entry(
                     t.copy(code, wide, dst, reg);
                 }
             },
+            Location::IntegerPair(_, _) => {}, // Results only.
             Location::Integer(reg) => t.bits(code, wide, dst, reg),
             Location::Stack(off) => t.memory(
                 code,
@@ -307,6 +314,7 @@ fn scalar_nodes(
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
+            Node::Word(_, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),
             default => false,
@@ -345,6 +353,40 @@ fn scalar_nodes(
                 fp_live[call_index],
             )?;
             call_index = call_index + 1;
+            id = id + 1;
+            continue;
+        }
+        if let Node::Words(low, high) = node {
+            if regs[id] >= 0 {
+                // Capture the second input first, before reusing a dying GP slot.
+                let src = reload(code, m, gp[high], m.abi.pointer);
+                let dst = if regs[id] >= FIRST_SLOT {
+                    t.left
+                } else {
+                    regs[id]
+                };
+                t.bits(code, true, dst, src);
+                write(code, t, true, regs[id], dst);
+                move_integer(code, m, gp[id], gp[low]);
+            }
+            id = id + 1;
+            continue;
+        }
+        if let Node::Word(pair, index) = node {
+            if gp[id] >= 0 {
+                if index == 0 {
+                    move_integer(code, m, gp[id], gp[pair]);
+                } else {
+                    let src = read(code, t, true, regs[pair], t.left);
+                    let dst = if gp[id] >= FIRST_SLOT {
+                        m.abi.pointer
+                    } else {
+                        gp[id]
+                    };
+                    t.to_bits(code, true, dst, src);
+                    move_integer(code, m, gp[id], dst);
+                }
+            }
             id = id + 1;
             continue;
         }
@@ -490,10 +532,23 @@ fn scalar_nodes(
     return Ok(());
 }
 
+fn move_integer(Code code, Machine m, int dst, int src) {
+    if dst >= FIRST_SLOT {
+        let reg = reload(code, m, src, m.abi.pointer);
+        access(code, m, reg, dst, true);
+    } else {
+        copy_reg(code, m, dst, src);
+    }
+}
+
 fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int output, Width w) {
     let regs = plan.regs;
     let gp = plan.gp;
-    if !floating(w) {
+    if w == Width::I64Pair {
+        copy_reg(code, m, m.abi.result, gp[output]);
+        let high = read(code, t, true, regs[output], t.left);
+        t.to_bits(code, true, t.abi.second_integer_result, high);
+    } else if !floating(w) {
         let dst = m.abi.result;
         let src = reload(code, m, gp[output], dst);
         if src != dst {
@@ -514,7 +569,7 @@ fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int outpu
 
 fn needs_integer(Vec<Width> widths) -> bool {
     for w in widths {
-        if !floating(w) {
+        if w == Width::I64Pair || !floating(w) {
             return true;
         }
     }
@@ -568,6 +623,7 @@ fn arrange_mixed(
         let v = inputs[i];
         let w = widths[v];
         match arg {
+            Location::IntegerPair(_, _) => {}, // Results only.
             Location::Stack(off) => {
                 if floating(w) {
                     let wide = w == Width::F64;
@@ -663,6 +719,15 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
+        Location::IntegerPair(low, high) => {
+            if regs[id] >= 0 {
+                // Capture high first because the low destination can reuse its register.
+                let scratch = t.abi.float_result;
+                t.bits(code, true, scratch, high);
+                move_integer(code, m, source(gp[id], words), low);
+                write(code, t, true, source(regs[id], words), scratch);
+            }
+        },
         Location::Float(r) => {
             if record_width(widths[id]) && regs[id] >= 0 {
                 t.record_result(code, widths[id], true);

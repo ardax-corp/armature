@@ -224,9 +224,61 @@ fn main() {
 | AAPCS64 | Both words on the stack. Later integers also use the stack. |
 | LP64D | First word in the register and second on the stack. |
 
-Use a pointer-based C interface for larger integer records and for
-two-word results. The [linked example](../examples/records.coil)
-exchanges two structs separated by a double.
+The [linked example](../examples/records.coil) exchanges two structs
+separated by a double.
+
+### Two-word integer results
+
+For naturally aligned integer-only C structs of 9 through 16 bytes,
+use `Width::I64Pair` as the result on definitions, declarations, named
+calls and callback prototypes. The following wrapper calls a factory
+and swaps the two fields of its result.
+
+```c
+struct words { uint64_t x, y; };
+typedef struct words (*factory)(uint64_t, uint64_t);
+extern struct words swapped(factory make, uint64_t a, uint64_t b);
+```
+
+```coil
+use armature::ir::{Function, Node, Prototype, Width};
+use armature::x64::SystemV;
+use armature::ir::generate;
+
+fn main() {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let f = Function::new([w, w, w], pair);
+    let proto = new Prototype([w, w], pair);
+    let value = f.push(Node::Indirect(0, [1, 2], proto));
+    let first = f.push(Node::Word(value, 0));
+    let second = f.push(Node::Word(value, 1));
+    f.output = f.push(Node::Words(second, first));
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+`Node::Words(low, high)` takes two I64 IDs in increasing memory address
+order. `Node::Word(value, index)` extracts one I64 using literal index 0
+or 1. The pair can cross internal graph edges, survive other calls or
+be returned directly. To pass it to another function, extract both
+words and use the [argument plan](#two-word-integer-arguments).
+
+| Target | First word | Second word |
+| --- | --- | --- |
+| System V x86-64 | RAX | RDX |
+| AAPCS64 | X0 | X1 |
+| LP64D | A0 | A1 |
+
+For a shorter struct, use the actual `WideRecord` layout and extract
+only declared fields. Unused bits in the second register can be
+arbitrary. Use `pack` on each word to clear padding before constructing
+a new result. The carrier itself occupies 16 bytes. Access the actual
+fields through their layout to avoid reading past a shorter object.
+Single-node constants, loads and stores reject `I64Pair`.
+
+For larger integer records, use a C wrapper with an explicit output
+pointer. Armature does not yet infer hidden return pointers.
 
 ## Floating-point structs
 

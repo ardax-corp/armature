@@ -2,8 +2,9 @@
 
 Use this API for straight-line functions, reusable intermediate values,
 multiple arguments and custom targets. Use [typed blocks](blocks.md) to add branches and loops. The [postfix API](../README.md#postfix-api)
-also supports structured control flow. These APIs produce functions with a
-single integer or boolean result.
+also supports structured control flow. Typed functions and blocks
+support [struct results](calls.md#two-word-integer-results) in addition
+to scalar results.
 
 See [scalar floating point](floating.md) for F32 and F64 functions,
 including the bit representation of constants and supported signatures.

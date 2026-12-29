@@ -327,3 +327,47 @@ test("two-word plans enforce physical slot count and scalar input types") {
     assert!(word_plan(Native::SystemV64, args).is_err());
     assert!(word_plan(Native::Lp64d, [Argument::Scalar(Width::F32Pair)]).is_err());
 }
+
+test("two-word results keep both IDs through cleanup and the word index is literal") {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let f = Function::new([w, w], pair);
+    let _ = f.push(Node::Const(w, 0));
+    let first = f.push(Node::Words(1, 0));
+    let high = f.push(Node::Word(first, 1));
+    f.output = f.push(Node::Words(high, high));
+    let clean = transform(f, remove_unused)?;
+    assert!(matches!(Node::Words(1, 0), clean.nodes[0]));
+    assert!(matches!(Node::Word(2, 1), clean.nodes[1]));
+    assert!(matches!(Node::Words(3, 3), clean.nodes[2]));
+    assert!(generate(new SystemV(), clean).is_ok());
+    assert!(generate(new Aapcs(), clean).is_ok());
+    assert!(generate(new Lp64d(), clean).is_ok());
+}
+
+test("two-word carriers cannot silently truncate to one slot") {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let f = Function::new([w, Width::I32], pair);
+    f.output = f.push(Node::Words(0, 0));
+    assert!(verify(f).is_ok());
+    let _ = f.push(Node::Word(2, 1));
+    for bad in [
+        Node::Word(2, 2),
+        Node::Word(2, -1),
+        Node::Word(0, 0),
+        Node::Words(1, 1),
+        Node::Words(2, 0),
+        Node::Load(pair, 0),
+        Node::LoadAt(pair, 0, 8),
+        Node::Store(0, 2),
+        Node::StoreAt(0, 8, 2),
+        Node::Const(pair, 0),
+        Node::Direct("bad", [2], w),
+        Node::Convert(Conversion::PairBits, 2),
+    ] {
+        f.nodes[1] = bad;
+        assert!(verify(f).is_err());
+    }
+    assert!(verify(Function::new([pair], pair)).is_err());
+}

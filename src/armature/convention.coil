@@ -9,6 +9,7 @@ use armature::registers::MAX_ARGUMENTS;
 // from the caller's SP immediately before the call.
 enum Location {
     Integer(int),
+    IntegerPair(int, int),
     Float(int),
     Stack(int),
 }
@@ -25,6 +26,8 @@ class Convention {
     pub floats: Vec<int>,
     pub float_result: int,
     pub float_overflow_to_integer: bool,
+    // Use -1 for ABIs without a second integer result register.
+    pub second_integer_result: int,
 }
 
 impl Convention {
@@ -50,7 +53,13 @@ impl Convention {
                 bytes = bytes + 8;
             }
         }
-        let output = if floating(result) {
+        let output = if result == Width::I64Pair {
+            let second = self.second_integer_result;
+            if second < 0 || second >= 32 || second == self.integer.result {
+                raise Error::Unsupported("two integer result registers required");
+            }
+            Location::IntegerPair(self.integer.result, second)
+        } else if floating(result) {
             Location::Float(self.float_result)
         } else {
             Location::Integer(self.integer.result)

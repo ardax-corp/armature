@@ -88,11 +88,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    supports nested records and arrays passed by pointer. [Small integer structs](docs/calls.md#small-structs-by-value)
    can be passed and returned by value in one integer slot.
    [Two-word integer arguments](docs/calls.md#two-word-integer-arguments)
-   support 9–16 byte structs. [Floating-point structs](docs/calls.md#floating-point-structs)
+   and [results](docs/calls.md#two-word-integer-results) support 9–16 byte structs. [Floating-point structs](docs/calls.md#floating-point-structs)
    support single-member structs and F32 pairs as arguments and results.
    [Mixed struct arguments](docs/calls.md#mixed-struct-arguments) and
    [results](docs/calls.md#mixed-struct-results) support one 32-bit integer
-   and one float in either order. Add two-word integer results, larger aggregates and indirect result storage.
+   and one float in either order. Add larger aggregates and indirect result storage.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

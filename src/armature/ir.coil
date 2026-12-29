@@ -12,6 +12,8 @@ enum Width {
     F32Pair,
     I32F32,
     F32I32,
+    // Two I64 words, one in each register bank internally.
+    I64Pair,
 }
 
 fn mixed_record(Width w) -> bool {
@@ -19,7 +21,7 @@ fn mixed_record(Width w) -> bool {
 }
 
 fn record_width(Width w) -> bool {
-    return w == Width::F32Pair || mixed_record(w);
+    return w == Width::F32Pair || mixed_record(w) || w == Width::I64Pair;
 }
 
 /// Whether a value uses the floating-point register bank.
@@ -74,6 +76,9 @@ fn integer_source(Width w, Width result, int id) -> Result<Width, Error> {
 }
 
 fn width_bytes(Width w) -> int {
+    if w == Width::I64Pair {
+        return 16;
+    }
     if w == Width::Bool {
         return 1;
     }
@@ -202,6 +207,8 @@ enum Node {
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
     CompareFloat(FloatCmp, int, int),
+    Words(int, int),
+    Word(int, int), // Pair ID, then literal index 0 or 1.
     Load(Width, int),
     Store(int, int),
     LoadNarrow(Narrow, Extension, Width, int),
@@ -234,6 +241,8 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
 fn operands(Node node) -> (int, int) {
     return match node {
         Node::Const(_, _) => (-1, -1),
+        Node::Words(a, b) => (a, b),
+        Node::Word(v, _) => (v, -1),
         Node::CompareFloat(_, a, b) => (a, b),
         Node::Float(_, a, b) => (a, b),
         Node::Apply(_, a, b) => (a, b),
@@ -371,7 +380,15 @@ fn store_width(Vec<Width> widths, int id, int address, int value) -> Result<Widt
     if value < 0 || value >= widths.len() {
         raise Error::InvalidOperand(id, value);
     }
+    check_single_word(widths[value])?;
     return Ok(widths[value]);
+}
+
+fn check_single_word(Width w) -> Result<unit, Error> {
+    if w == Width::I64Pair {
+        raise Error::Unsupported("access the two I64 words separately");
+    }
+    return Ok(());
 }
 
 /// Infer types in one block. Every operand must precede its use.
@@ -407,7 +424,23 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
     match node {
+        Node::Words(a, b) => {
+            if binary_width(widths, id, a, b, false)? != Width::I64 {
+                raise Error::MixedWidths(id);
+            }
+            return Ok(Width::I64Pair);
+        },
+        Node::Word(v, index) => {
+            if v < 0 || v >= widths.len() {
+                raise Error::InvalidOperand(id, v);
+            }
+            if widths[v] != Width::I64Pair || index < 0 || index > 1 {
+                raise Error::InvalidConversion(id);
+            }
+            return Ok(Width::I64);
+        },
         Node::Const(w, n) => {
+            check_single_word(w)?;
             if w == Width::Bool && n != 0 && n != 1 {
                 raise Error::InvalidBoolean(id);
             }
@@ -451,6 +484,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::Load(w, address) => {
+            check_single_word(w)?;
             check_address(widths, id, address)?;
             return Ok(w);
         },
@@ -479,6 +513,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadAt(w, address, offset) => {
+            check_single_word(w)?;
             check_address(widths, id, address)?;
             check_offset(id, offset)?;
             return Ok(w);
@@ -589,6 +624,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::Bool => Err(Error::InvalidConversion(id)),
                         Width::I32F32 => Err(Error::InvalidConversion(id)),
                         Width::F32I32 => Err(Error::InvalidConversion(id)),
+                        Width::I64Pair => Err(Error::InvalidConversion(id)),
                         Width::F32Pair => Err(Error::InvalidConversion(id)),
                     };
                 },

@@ -230,6 +230,65 @@ fn exchange_words(Native native, int prefix) -> Result<Function, PlanError> {
     return Ok(f);
 }
 
+// Consume a C result with unspecified high bits in the second register.
+// Keep only the ninth byte, then exchange it with the first byte.
+fn swap_ends() -> Function {
+    let pair = Width::I64Pair;
+    let w = Width::I64;
+    let f = Function::new([w, w], pair);
+    let value = f.push(Node::Direct("make_nine", [0, 1], pair));
+    let low = f.push(Node::Word(value, 0));
+    let high = f.push(Node::Word(value, 1));
+    let byte_mask = f.push(Node::Const(w, 255));
+    let rest_mask = f.push(Node::Const(w, -256));
+    let first = f.push(Node::Apply(Binary::And, low, byte_mask));
+    let last = f.push(Node::Apply(Binary::And, high, byte_mask));
+    let rest = f.push(Node::Apply(Binary::And, low, rest_mask));
+    let next = f.push(Node::Apply(Binary::Or, rest, last));
+    f.output = f.push(Node::Words(next, first));
+    return f;
+}
+
+// Keep 32 two-word results live across a callback, then reverse all
+// 34 values in one parallel transfer through registers and spill slots.
+fn reverse_results() -> Graph {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let entry = Block::new([w, w]);
+    let params: Vec<Width> = [w];
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < 32 {
+        let off = ids.len() * 16;
+        let lo = entry.push(Node::LoadAt(w, 0, off));
+        let hi = entry.push(Node::LoadAt(w, 0, off + 8));
+        ids.push(entry.push(Node::Words(lo, hi)));
+        params.push(pair);
+    }
+    let a = entry.push(Node::Word(ids[31], 0));
+    let b = entry.push(Node::Word(ids[31], 1));
+    ids.push(entry.push(Node::Direct("make_words", [a, b], pair)));
+    ids.push(entry.push(Node::Indirect(1, [a, b], new Prototype([w, w], pair))));
+    params.push(pair);
+    params.push(pair);
+    let args: Vec<int> = [0];
+    let i = ids.len();
+    while i > 0 {
+        i = i - 1;
+        args.push(ids[i]);
+    }
+    entry.exit = Exit::Jump(new Edge(1, args));
+    let finish = Block::new(params);
+    while i < ids.len() {
+        let lo = finish.push(Node::Word(i + 1, 0));
+        let hi = finish.push(Node::Word(i + 1, 1));
+        let _ = finish.push(Node::StoreAt(0, i * 16, lo));
+        let _ = finish.push(Node::StoreAt(0, i * 16 + 8, hi));
+        i = i + 1;
+    }
+    finish.exit = Exit::Return(34);
+    return new Graph([entry, finish], pair);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -312,6 +371,12 @@ fn main() {
     scalar.output = scalar.push(Node::Unary(Unary::FloatNeg, 0));
     if m.function("negate_wrapper", scalar).is_err() {
         raise "wrapper emission failed";
+    }
+    if m.function("swap_ends", swap_ends()).is_err() {
+        raise "nine-byte return emission failed";
+    }
+    if m.graph("reverse_results", reverse_results()).is_err() {
+        raise "two-word result emission failed";
     }
     if m.graph("integer_result", combine_mixed(MixedOrder::IntegerFirst)).is_err() ||
        m.graph("float_result", combine_mixed(MixedOrder::FloatFirst)).is_err() {

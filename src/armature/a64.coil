@@ -322,6 +322,8 @@ fn emit_range(
                 call_index = call_index + 1;
             },
             // The public entry points dispatch floating-point IR separately.
+            Node::Word(_, _) => {},
+            Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
@@ -762,7 +764,7 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 
 // Skip V8-V15 (callee-saved low halves) and V16 (integer PopCount).
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false);
+    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 1);
     return new FloatTarget(
         abi,
         0x3ffe00ff,

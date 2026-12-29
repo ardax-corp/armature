@@ -291,3 +291,18 @@ test("floating edges require explicit conversion and comparison") {
     let bad = new Graph([f, end], Width::F64);
     assert!(matches!(Err(Error::InvalidCondition(0)), generate_graph(new Aapcs(), bad)));
 }
+
+test("two-word results use two distinct integer ABI registers") {
+    let params: Vec<Width> = Vec::new();
+    let w = Width::I64Pair;
+    let x = x86(native_machine(Native::SystemV64)).abi;
+    let a = arm(native_machine(Native::Aapcs64)).abi;
+    let r = rv(native_machine(Native::Lp64d)).abi;
+    assert!(matches!(Location::IntegerPair(0, 2), (x.classify(params, w)?).result));
+    assert!(matches!(Location::IntegerPair(0, 1), (a.classify(params, w)?).result));
+    assert!(matches!(Location::IntegerPair(10, 11), (r.classify(params, w)?).result));
+    x.second_integer_result = -1;
+    assert!(x.classify(params, w).is_err());
+    r.second_integer_result = 10;
+    assert!(r.classify(params, w).is_err());
+}
