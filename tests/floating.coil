@@ -1,6 +1,7 @@
 use tests::{assert, matches};
 use armature::ir::Node;
 use armature::ir::Function;
+use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -101,7 +102,7 @@ test("unsupported floating calls and graphs cannot use the integer emitter") {
     let g = new Graph([b], w);
     assert!(matches!(Err(Error::Unsupported(_)), generate_graph(new Lp64d(), g)));
     let i = Function::new([w, Width::I32], Width::I32);
-    i.output = 1;
+    i.output = i.push(Node::Direct("external", [0], Width::I32));
     assert!(matches!(Err(Error::Unsupported(_)), generate(new SystemV(), i)));
 }
 
@@ -122,4 +123,33 @@ test("precision changes must have the right source type and stay explicit") {
     assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
     f.nodes[0] = Node::Convert(Conversion::Promote, 2);
     assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
+}
+
+test("comparison results are logical values and transforms remap both operands") {
+    for w in [Width::F32, Width::F64] {
+        let f = Function::new([w, Width::Bool], Width::Bool);
+        let _ = f.push(Node::Const(w, 42));
+        let zero = f.push(Node::Const(w, 0));
+        let lt = f.push(Node::CompareFloat(FloatCmp::Lt, zero, 0));
+        let ordered = f.push(Node::CompareFloat(FloatCmp::Ordered, 0, 0));
+        let valid = f.push(Node::Apply(Binary::And, lt, ordered));
+        f.output = f.push(Node::Apply(Binary::Or, valid, 1));
+        let types = verify(f)?;
+        assert!(types[ordered] == Width::Bool && types[lt] == Width::Bool);
+        let g = transform(f, remove_unused)?;
+        assert!(matches!(Node::CompareFloat(FloatCmp::Lt, 2, 0), g.nodes[1]));
+        assert!(generate(new SystemV(), g).is_ok());
+        assert!(generate(new Aapcs(), g).is_ok());
+        assert!(generate(new Lp64d(), g).is_ok());
+    }
+}
+
+test("float comparisons require two existing operands of the same floating type") {
+    let f = Function::new([Width::F32, Width::F64, Width::I64], Width::Bool);
+    f.output = f.push(Node::CompareFloat(FloatCmp::Eq, 0, 1));
+    assert!(matches!(Err(Error::MixedWidths(3)), verify(f)));
+    f.nodes[0] = Node::CompareFloat(FloatCmp::Ne, 2, 2);
+    assert!(matches!(Err(Error::InvalidFloat(3)), verify(f)));
+    f.nodes[0] = Node::CompareFloat(FloatCmp::Ordered, 0, 3);
+    assert!(matches!(Err(Error::InvalidOperand(3, 3)), verify(f)));
 }

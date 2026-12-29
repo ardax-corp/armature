@@ -23,6 +23,18 @@ fn has_float(Vec<Width> widths) -> bool {
     return false;
 }
 
+/// Ordered relations except Ne, which also accepts unordered inputs.
+enum FloatCmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Ordered,
+    Unordered,
+}
+
 enum FloatOp {
     Add,
     Sub,
@@ -153,6 +165,7 @@ enum Node {
     Const(Width, int),
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
+    CompareFloat(FloatCmp, int, int),
     Load(Width, int),
     Store(int, int),
     LoadNarrow(Narrow, Extension, Width, int),
@@ -183,6 +196,7 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
 fn operands(Node node) -> (int, int) {
     return match node {
         Node::Const(_, _) => (-1, -1),
+        Node::CompareFloat(_, a, b) => (a, b),
         Node::Float(_, a, b) => (a, b),
         Node::Apply(_, a, b) => (a, b),
         Node::Load(_, address) => (address, -1),
@@ -307,6 +321,22 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
         widths.push(width);
     }
     return Ok(widths);
+}
+
+fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Width, Error> {
+    if a < 0 || a >= widths.len() {
+        raise Error::InvalidOperand(id, a);
+    }
+    if b < 0 || b >= widths.len() {
+        raise Error::InvalidOperand(id, b);
+    }
+    if widths[a] != widths[b] {
+        raise Error::MixedWidths(id);
+    }
+    if floating(widths[a]) != fp {
+        raise Error::InvalidFloat(id);
+    }
+    return Ok(widths[a]);
 }
 
 /// Check one instruction against a table of available widths. For global
@@ -441,34 +471,15 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             return Ok(result);
         },
+        Node::CompareFloat(_, a, b) => {
+            let _ = binary_width(widths, id, a, b, true)?;
+            return Ok(Width::Bool);
+        },
         Node::Float(_, a, b) => {
-            if a < 0 || a >= widths.len() {
-                raise Error::InvalidOperand(id, a);
-            }
-            if b < 0 || b >= widths.len() {
-                raise Error::InvalidOperand(id, b);
-            }
-            if widths[a] != widths[b] {
-                raise Error::MixedWidths(id);
-            }
-            if !floating(widths[a]) {
-                raise Error::InvalidFloat(id);
-            }
-            return Ok(widths[a]);
+            return binary_width(widths, id, a, b, true);
         },
         Node::Apply(op, a, b) => {
-            if a < 0 || a >= widths.len() {
-                raise Error::InvalidOperand(id, a);
-            }
-            if b < 0 || b >= widths.len() {
-                raise Error::InvalidOperand(id, b);
-            }
-            if widths[a] != widths[b] {
-                raise Error::MixedWidths(id);
-            }
-            if floating(widths[a]) {
-                raise Error::InvalidFloat(id);
-            }
+            let _ = binary_width(widths, id, a, b, false)?;
             if widths[a] == Width::Bool &&
                op != Binary::And &&
                op != Binary::Or &&

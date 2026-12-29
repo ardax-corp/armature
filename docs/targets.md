@@ -226,7 +226,7 @@ A target can reject these functions with `Error::Unsupported` or call
    scratch registers outside the mask and the target stack pointer.
    Register numbers must be below 32. The shared allocator assigns live
    floating values using that mask. It reserves both scratches, reuses
-   eight-byte slots and leaves integer parameter locations intact.
+   eight-byte slots and tracks the integer register file independently.
 3. Supply the scalar copy, integer register bit transfer, bit-pattern
    constant, precision conversion, arithmetic and memory callbacks. The
    width flag is true for F64. For `convert` it describes the destination
@@ -235,6 +235,15 @@ A target can reject these functions with `Error::Unsupported` or call
    integer scratch registers outside the argument list. Arithmetic
    permits the result to overwrite the left input. A distinct right
    register survives until the operation.
+
+4. Supply a comparison callback with two floating inputs and an integer
+   destination. Return a canonical Bool for every [predicate](floating.md#comparisons).
+   Keep extra integer scratch registers outside the allocatable mask.
+   The integer range callback receives a half-open range of value IDs
+   and the occupied integer mask. It shares the integer emitter with
+   ordinary functions. The two files share a stack frame with disjoint
+   spill regions. Both use the same last-use analysis, including reads
+   that produce a value in the other register file.
 
 The helper handles [floating-point leaf functions](floating.md).
 The shared integer graph emitter rejects floating-point values.

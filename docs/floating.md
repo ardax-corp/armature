@@ -2,7 +2,7 @@
 
 Use `Width::F32` for C `float` and `Width::F64` for C `double`. The built-in
 targets compile straight-line [functions](typed.md) that return one
-floating-point value. A function may take a mixture of scalar parameters
+scalar value. A function may take a mixture of scalar parameters
 and use I64 pointer parameters to read and write memory.
 
 ## Generate a function
@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports nine functions. Compile it for the host and run the C checks with
+exports ten functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -55,7 +55,7 @@ For other targets, use the cross-link and emulation checks described below.
   `Node::Const(Width::F32, 0x80000000)` is negative zero and
   `Node::Const(Width::F64, 0x4000000000000000)` is 2.0. Passing the integer
   1 produces the smallest positive subnormal of the requested type.
-- Use `Load`, `LoadAt`, `Store` and `StoreAt` with an I64 pointer parameter.
+- Use `Load`, `LoadAt`, `Store` and `StoreAt` with an I64 address.
   F32 occupies four bytes and F64 occupies eight. A store returns the
   original value. Follow the [memory rules](memory.md#access-rules).
 - The caller supplies the floating-point environment. Tests use default
@@ -66,9 +66,52 @@ For other targets, use the cross-link and emulation checks described below.
 
 The verifier rejects implicit precision changes and integer operations on floats.
 Native compilation currently returns `Error::Unsupported` for floating-point
-graphs, outgoing calls, integer results in functions containing floats,
-and integer computation in a floating-point function. Comparisons, integer conversions,
-vector operations and the Coil MIR adapter still need floating-point support.
+graphs and outgoing calls in functions containing floats. Numeric conversions
+between floats and integers, vector operations and the Coil MIR adapter
+still need floating-point support.
+
+## Comparisons
+
+Use `Node::CompareFloat(predicate, left, right)` with two F32 or two F64
+values. It returns [Bool](typed.md#booleans). Positive and negative zero
+compare equal. Infinities follow numeric order. A pair is unordered when
+either operand is NaN, even when both IDs refer to the same value.
+
+| Predicate | True for ordered inputs when | Either input is NaN |
+| --- | --- | --- |
+| `FloatCmp::Eq` | left equals right | false |
+| `FloatCmp::Ne` | left differs from right | true |
+| `FloatCmp::Lt`, `Le` | left is less than, or less than or equal to, right respectively | false |
+| `FloatCmp::Gt`, `Ge` | left is greater than, or greater than or equal to, right respectively | false |
+| `FloatCmp::Ordered` | always | false |
+| `FloatCmp::Unordered` | never | true |
+
+For example, the following implements `uint32_t in_range(double x,
+double lo, double hi)`. An unordered comparison makes the result false.
+
+```coil
+use armature::ir::{Binary, FloatCmp, Function, Node, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let d = Width::F64;
+    let f = Function::new([d, d, d], Width::Bool);
+    let above = f.push(Node::CompareFloat(FloatCmp::Ge, 0, 1));
+    let below = f.push(Node::CompareFloat(FloatCmp::Le, 0, 2));
+    f.output = f.push(Node::Apply(Binary::And, above, below));
+    let bytes = generate(new SystemV(), f)?;
+}
+```
+
+To test for NaN, use `FloatCmp::Unordered` with the same operand twice.
+For ordered inequality, combine `Ordered` and `Ne` with `Binary::And`.
+Negating `Lt` with `Unary::Not` also accepts unordered inputs, while
+`Ge` rejects them. Optimizers must preserve that distinction.
+
+A function can interleave integer and floating-point instructions and
+return either kind of value. The `count_below` example writes a boolean
+byte for each of 32 comparisons, converts each flag to I32 and then
+zero-extends it to I64 for an integer sum.
 
 ## Register and stack conventions
 
@@ -77,7 +120,7 @@ Integer and pointer parameters advance a separate sequence. Declaration
 order determines which values overflow. All stack arguments occupy eight-byte
 slots. The limit is 256 total parameters and 4,080 bytes of local spills.
 
-| Linux target | Required instructions for floats | Floating arguments | Result | After eight floats |
+| Linux target | Required instructions for floats | Floating arguments | Floating result | After eight floats |
 | --- | --- | --- | --- | --- |
 | x86-64 System V | SSE2 | XMM0–7 | XMM0 | Stack |
 | AArch64 AAPCS64 | Scalar FP | V0–7 | V0 | Stack |
@@ -95,7 +138,7 @@ and exercises register pressure with 32 simultaneously live values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 12,000 cases per target. It tests both operand orders using signed
+executes 31,200 cases per target, including 19,200 comparisons. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
 for NaNs, where any NaN is accepted. Tests use Python binary64 arithmetic

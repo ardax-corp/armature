@@ -2,6 +2,8 @@ use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
 use armature::ir::Node;
+use armature::ir::FloatCmp;
+use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::FloatOp;
 use armature::ir::Width;
@@ -88,6 +90,28 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     }
     roundtrip.output = acc;
     let _ = m.function("rounded_sum", roundtrip)?;
+    // Keep comparisons live until all elements are loaded, then store
+    // canonical bytes. Both register files spill in this function.
+    let count = Function::new([p, d, p, p], p);
+    let values: Vec<int> = Vec::new();
+    while values.len() < 32 {
+        values.push(count.push(Node::LoadAt(d, 0, values.len() * 8)));
+    }
+    let flags: Vec<int> = Vec::new();
+    for v in values {
+        flags.push(count.push(Node::CompareFloat(FloatCmp::Lt, v, 1)));
+    }
+    let total_count = 2;
+    let index = 0;
+    for flag in flags {
+        let _ = count.push(Node::StoreAt(3, index, flag));
+        let bit = count.push(Node::Convert(Conversion::BoolToI32, flag));
+        let term = count.push(Node::Convert(Conversion::ZeroExtend, bit));
+        total_count = count.push(Node::Apply(Binary::Add, total_count, term));
+        index = index + 1;
+    }
+    count.output = total_count;
+    let _ = m.function("count_below", count)?;
     return Ok(m.finish());
 }
 

@@ -12,6 +12,7 @@ extern float payload(float *);
 extern double promote(float);
 extern float demote(double);
 extern double rounded_sum(const double *);
+extern uint64_t count_below(const double *, double, uint64_t, unsigned char *);
 
 static uint32_t bits32(float f) {
     union { float f; uint32_t u; } v = { .f = f };
@@ -59,6 +60,18 @@ int run_floating(void) {
     CHECK((bits32(demote(__builtin_nan(""))) & 0x7fffffff) > 0x7f800000);
     b[31] += 0x1p-22;
     CHECK(rounded_sum(b) == 492.0);
+    unsigned char flags[32];
+    b[3] = __builtin_nan("");
+    b[21] = -__builtin_inf();
+    b[31] = 15.0;
+    CHECK(count_below(b, 15.0, 100, flags) == 116);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(flags[i] == (b[i] < 15.0));
+    }
+    CHECK(count_below(b, __builtin_nan(""), 47, flags) == 47);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(flags[i] == 0);
+    }
     return 0;
 }
 #ifdef NATIVE_TEST

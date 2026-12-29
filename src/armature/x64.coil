@@ -1,3 +1,4 @@
+use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
@@ -420,12 +421,37 @@ fn emit_nodes(
     Vec<int> regs,
     Vec<int> saved,
 ) {
+    emit_range(
+        code,
+        target,
+        nodes,
+        widths,
+        regs,
+        saved,
+        widths.len() - nodes.len(),
+        widths.len(),
+        -1,
+    );
+}
+
+fn emit_range(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+) {
     let call_index = 0;
-    let used = -1;
+    let used = occupied_mask;
     let paired = false;
     let params = widths.len() - nodes.len();
-    let id = params;
-    for node in nodes {
+    let id = start;
+    while id < end {
+        let node = nodes[id - params];
         let location = regs[id];
         let dst = location;
         if dst >= FIRST_SLOT {
@@ -459,6 +485,7 @@ fn emit_nodes(
                 call_index = call_index + 1;
             },
             // The public entry points dispatch floating-point IR separately.
+            Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
                 let src = read_input(
@@ -585,7 +612,7 @@ fn emit_nodes(
             ),
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
-                if op == Binary::Mul && dst == 0 && id < widths.len() {
+                if op == Binary::Mul && dst == 0 && id < end {
                     if let Node::Apply(next, x, y) = nodes[id - params] {
                         if is_high_product(next) && x == a && y == b {
                             if used < 0 {
@@ -984,6 +1011,8 @@ fn float_target(Machine m) -> FloatTarget {
         fp_convert,
         fp_binary,
         fp_memory,
+        fp_compare,
+        emit_range,
     );
 }
 
@@ -1057,4 +1086,52 @@ fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
         -1,
         off,
     );
+}
+
+// UCOMI sets ZF, PF and CF on unordered inputs. Reverse the ordered
+// less-than tests so SETA/SETAE reject unordered inputs automatically.
+fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {
+    if wide {
+        code.emit(0x66);
+    }
+    if op == FloatCmp::Lt || op == FloatCmp::Le {
+        code.x86_rr(0x0f2e, b, a, false);
+    } else {
+        code.x86_rr(0x0f2e, a, b, false);
+    }
+    let cc = match op {
+        FloatCmp::Eq => 0x94,
+        FloatCmp::Ne => 0x95,
+        FloatCmp::Lt => 0x97,
+        FloatCmp::Le => 0x93,
+        FloatCmp::Gt => 0x97,
+        FloatCmp::Ge => 0x93,
+        FloatCmp::Ordered => 0x9b,
+        FloatCmp::Unordered => 0x9a,
+    };
+    code.x86_rr(0x0f00 | cc, 0, dst, false);
+    if op == FloatCmp::Eq || op == FloatCmp::Ne {
+        let eq = op == FloatCmp::Eq;
+        code.x86_rr(
+            if eq {
+                0x0f9b
+            } else {
+                0x0f9a
+            },
+            0,
+            11,
+            false,
+        );
+        code.x86_rr(
+            if eq {
+                0x22
+            } else {
+                0x0a
+            },
+            dst,
+            11,
+            false,
+        );
+    }
+    code.x86_rr(0x0fb6, dst, dst, false);
 }

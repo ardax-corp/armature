@@ -296,6 +296,9 @@ fn check_with(
                     raise "two-address operation overwrites right operand";
                 }
             },
+            Node::CompareFloat(_, _, _) => {
+                raise "floating point requires the floating register file";
+            },
             Node::Float(_, _, _) => {
                 raise "floating point requires the floating register file";
             },

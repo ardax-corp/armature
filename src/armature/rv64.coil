@@ -1,3 +1,4 @@
+use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
@@ -391,11 +392,36 @@ fn emit_nodes(
     Vec<int> regs,
     Vec<int> saved,
 ) {
+    emit_range(
+        code,
+        target,
+        nodes,
+        widths,
+        regs,
+        saved,
+        widths.len() - nodes.len(),
+        widths.len(),
+        -1,
+    );
+}
+
+fn emit_range(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+) {
     let params = widths.len() - nodes.len();
-    let id = params;
+    let id = start;
     let calls = 0;
-    let used = -1;
-    for node in nodes {
+    let used = occupied_mask;
+    while id < end {
+        let node = nodes[id - params];
         let loc = regs[id];
         id = id + 1;
         if loc == -1 || loc == REMATERIALIZE {
@@ -428,6 +454,7 @@ fn emit_nodes(
                 arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
             },
             // The public entry points dispatch floating-point IR separately.
+            Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
                 let src = read_input(
@@ -747,6 +774,8 @@ fn float_target(Machine m) -> FloatTarget {
         fp_convert,
         fp_binary,
         fp_memory,
+        fp_compare,
+        emit_range,
     );
 }
 
@@ -819,5 +848,45 @@ fn fp_memory(Code code, bool wide, int reg, int base, int off, bool write) {
         );
     } else {
         i_type(code, 7 | (kind << 12), reg, ptr, low);
+    }
+}
+
+fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {
+    let precision = if wide {
+        1 << 25
+    } else {
+        0
+    };
+    if op == FloatCmp::Ordered || op == FloatCmp::Unordered {
+        // FCLASS bits 8 and 9 cover signaling and quiet NaNs.
+        let classify = 0xe0001053 | precision;
+        code.word(classify | (a << 15) | (dst << 7));
+        if a != b {
+            code.word(classify | (b << 15) | (31 << 7));
+            arithmetic(code, Binary::Or, false, dst, dst, 31, false);
+        }
+        i_type(code, 0x7013, dst, dst, 0x300);
+        if op == FloatCmp::Ordered {
+            i_type(code, 0x3013, dst, dst, 1);
+        } else {
+            code.word(0x3033 | (dst << 20) | (dst << 7));
+        }
+        return;
+    }
+    let kind = match op {
+        FloatCmp::Eq => 2,
+        FloatCmp::Ne => 2,
+        FloatCmp::Lt => 1,
+        FloatCmp::Gt => 1,
+        default => 0,
+    };
+    let (lhs, rhs) = if op == FloatCmp::Gt || op == FloatCmp::Ge {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    code.word(0xa0000053 | precision | (rhs << 20) | (lhs << 15) | (kind << 12) | (dst << 7));
+    if op == FloatCmp::Ne {
+        i_type(code, 0x4013, dst, dst, 1);
     }
 }

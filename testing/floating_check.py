@@ -35,7 +35,13 @@ def divide(a, b):
     return math.copysign(math.inf, a * math.copysign(1, b))
 
 
-OPS = (operator.add, operator.sub, operator.mul, divide, lambda a, b: a)
+def unordered(a, b):
+    return math.isnan(a) or math.isnan(b)
+
+
+OPS = (operator.add, operator.sub, operator.mul, divide, lambda a, b: a,
+       operator.eq, operator.ne, operator.lt, operator.le, operator.gt, operator.ge,
+       lambda a, b: not unordered(a, b), unordered)
 
 
 def inputs(width):
@@ -75,7 +81,9 @@ def check(arch):
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
         reg, pc, sp = rv.UC_RISCV_REG_F10, rv.UC_RISCV_REG_PC, rv.UC_RISCV_REG_SP
         link = rv.UC_RISCV_REG_RA
-    cpu.mem_map(BASE, 4096)
+    boolean = {"x86_64": x86.UC_X86_REG_RAX, "aarch64": arm.UC_ARM64_REG_X0,
+               "riscv64": rv.UC_RISCV_REG_A0}[arch]
+    cpu.mem_map(BASE, 8192)
     cpu.mem_map(STACK - 4096, 12288)
     cases = list(product((32, 64), range(len(OPS)), (0, 1)))
     with tempfile.TemporaryDirectory(dir="target") as tmp:
@@ -91,7 +99,7 @@ def check(arch):
         assert 0 < length < 128, (arch, cases[i], length)
         start = BASE + 128 * i
         cpu.mem_write(start, code)
-        if arch == "riscv64":
+        if arch == "riscv64" and op < 5:
             check_rv_precision(code, w, op)
         out = 96 - w if op == 4 else w
         upper = 0xffffffff00000000 if w == 32 else 0
@@ -108,6 +116,11 @@ def check(arch):
             expected = OPS[op](y, x) if swap else OPS[op](x, y)
             cpu.emu_start(start, STOP, count=32)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
+            if op >= 5:
+                actual = cpu.reg_read(boolean)
+                assert actual == expected, (arch, cases[i], hex(a), hex(b), actual, expected, code.hex())
+                runs += 1
+                continue
             result = cpu.reg_read(reg)
             actual = result & ((1 << out) - 1)
             assert (actual == bits(expected, out) or

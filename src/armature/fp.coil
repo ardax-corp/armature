@@ -9,7 +9,12 @@ use armature::ir::floating;
 use armature::machine::Machine;
 use armature::convention::Convention;
 use armature::convention::Location;
-use armature::passes::last_uses;
+use armature::passes::live_with;
+use armature::ir::FloatCmp;
+use armature::ir::call_inputs;
+use armature::stack::reload;
+use armature::stack::access;
+use armature::registers::occupied;
 use armature::registers::place;
 use armature::registers::SpillPolicy;
 use armature::stack::FIRST_SLOT;
@@ -29,6 +34,8 @@ class FloatTarget {
     pub convert: fn(Code, bool, int, int) -> unit,
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
+    pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
+    pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -47,89 +54,118 @@ fn write(Code code, FloatTarget t, bool wide, int loc, int reg) {
     }
 }
 
-fn base(Code code, Machine m, Location arg, int frame) -> Result<int, Error> {
-    match arg {
-        Location::Integer(reg) => {
-            return Ok(reg);
-        },
-        Location::Stack(off) => {
-            m.stack(code, m.abi.pointer, (off + frame + m.abi.entry_bytes) / 8, false);
-            return Ok(m.abi.pointer);
-        },
-        default => {
-            raise Error::Unsupported("floating-point address");
-        },
-    }
-}
-
-// The integer bank holds immutable incoming pointers. Empty lifetime
-// entries exclude them from the floating-point allocator.
-fn plan(
+// Project the shared physical lifetimes onto a single register file.
+// Keep opposite-bank instructions as effect-only consumers so they
+// release their inputs at the right ID without allocating a destination.
+fn bank(
     FloatTarget t,
     Function f,
     Vec<Width> widths,
     Vec<Location> args,
+    Vec<int> last,
+    bool fp,
 ) -> Result<(Vec<int>, int), Error> {
     let n = f.params.len();
-    let last = last_uses(f);
     let incoming: Vec<int> = Vec::new();
     let i = 0;
     for arg in args {
-        if !floating(widths[i]) {
-            last[i] = -1;
-        }
-        if incoming.len() == i {
+        if floating(widths[i]) != fp {
+            if incoming.len() == i {
+                incoming.push(-1);
+            }
+        } else if incoming.len() == i {
+            // After the first overflow, remaining inputs in this file
+            // receive fresh homes. LP64D can pass a float in a GPR.
             match arg {
                 Location::Float(reg) => incoming.push(reg),
-                default => {
-                    if !floating(widths[i]) {
-                        incoming.push(-1);
+                Location::Integer(reg) => {
+                    if !fp {
+                        incoming.push(reg);
                     }
                 },
+                Location::Stack(_) => {},
             }
         }
         i = i + 1;
     }
-    for node in f.nodes {
-        if !floating(widths[i]) {
-            raise Error::Unsupported("integer computation in floating-point function");
-        }
-        match node {
-            Node::Const(_, _) => {},
-            Node::Float(_, _, _) => {},
-            Node::Convert(_, _) => {},
-            Node::Load(_, _) => {},
-            Node::LoadAt(_, _, _) => {},
-            Node::Store(_, _) => {},
-            Node::StoreAt(_, _, _) => {},
-            default => {
-                raise Error::Unsupported("floating-point call or operation");
-            },
-        }
-        i = i + 1;
-    }
     let abi = t.abi;
+    let gp = abi.integer;
+    let mask = if fp {
+        t.available
+    } else {
+        gp.available & ~gp.reserved()
+    };
+    let result = if fp {
+        abi.float_result
+    } else {
+        gp.result
+    };
     let (regs, frame, saves) = place(
         n,
         f.nodes,
         incoming,
-        t.available,
+        mask,
         last,
         SpillPolicy::Slots,
         f.output,
-        abi.float_result,
-        abi.integer.alignment,
-        abi.floats,
+        result,
+        gp.alignment,
+        gp.args,
     )?;
     return Ok((regs, frame));
 }
 
+fn base(Code code, Machine m, Vec<int> gp, int id) -> int {
+    return reload(code, m, gp[id], m.abi.pointer);
+}
+
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-    if !floating(f.result) {
-        raise Error::Unsupported("integer result in floating-point function");
-    }
     let sig = t.abi.classify(f.params, f.result)?;
-    let (regs, frame) = plan(t, f, widths, sig.args)?;
+    for node in f.nodes {
+        if let Some(_) = call_inputs(node) {
+            raise Error::Unsupported("outgoing call in floating-point function");
+        }
+    }
+    let last = live_with(m, f.params.len(), f.nodes, [f.output]);
+    let integer_last: Vec<int> = Vec::new();
+    if needs_integer(widths) {
+        integer_last = Vec::with_capacity(last.len());
+        let index = 0;
+        while index < last.len() {
+            let other = if index < f.params.len() || last[index] < 0 {
+                -1
+            } else {
+                index
+            };
+            if floating(widths[index]) {
+                integer_last.push(other);
+            } else {
+                integer_last.push(last[index]);
+                last[index] = other;
+            }
+            index = index + 1;
+        }
+    }
+    let (regs, fp_frame) = bank(t, f, widths, sig.args, last, true)?;
+    let gp: Vec<int> = Vec::new();
+    let frame = fp_frame;
+    if integer_last.len() > 0 {
+        let (homes, bytes) = bank(t, f, widths, sig.args, integer_last, false)?;
+        gp = homes;
+        frame = frame + bytes;
+        if frame > 4080 {
+            raise Error::FrameLimit(f.output);
+        }
+        if fp_frame > 0 && bytes > 0 {
+            let i = 0;
+            while i < gp.len() {
+                if gp[i] >= FIRST_SLOT {
+                    gp[i] = gp[i] + fp_frame / 8;
+                }
+                i = i + 1;
+            }
+        }
+    }
     let code = Code::reserve(8 * f.nodes.len() + 16);
     adjust(code, m, frame, true);
     let id = 0;
@@ -163,7 +199,67 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
         }
         write(code, t, wide, loc, dst);
     }
+    // Import floating arguments before any GPR can be reused for a
+    // stacked integer argument. All incoming GPR homes are otherwise fixed.
+    let used = occupied(gp);
+    if gp.len() > 0 {
+        id = 0;
+        for arg in sig.args {
+            let loc = gp[id];
+            if loc >= 0 {
+                if let Location::Stack(off) = arg {
+                    let dst = if loc >= FIRST_SLOT {
+                        m.abi.pointer
+                    } else {
+                        loc
+                    };
+                    m.stack(code, dst, (frame + m.abi.entry_bytes + off) / 8, false);
+                    if loc >= FIRST_SLOT {
+                        access(code, m, dst, loc, true);
+                    }
+                }
+            }
+            id = id + 1;
+        }
+    }
+    let saves: Vec<int> = Vec::new();
+    let start = id;
     for node in f.nodes {
+        let compare = false;
+        if let Node::CompareFloat(_, _, _) = node {
+            compare = true;
+        }
+        if !floating(widths[id]) && !compare {
+            id = id + 1;
+            continue;
+        }
+        if start < id {
+            t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
+        }
+        start = id + 1;
+        if let Node::CompareFloat(op, a, b) = node {
+            let loc = gp[id];
+            if loc >= 0 {
+                let wide = widths[a] == Width::F64;
+                let lhs = read(code, t, wide, regs[a], t.left);
+                let rhs = if a == b {
+                    lhs
+                } else {
+                    read(code, t, wide, regs[b], t.right)
+                };
+                let dst = if loc >= FIRST_SLOT {
+                    m.abi.temporary
+                } else {
+                    loc
+                };
+                t.compare(code, op, wide, dst, lhs, rhs);
+                if loc >= FIRST_SLOT {
+                    access(code, m, dst, loc, true);
+                }
+            }
+            id = id + 1;
+            continue;
+        }
         let loc = regs[id];
         let wide = widths[id] == Width::F64;
         id = id + 1;
@@ -192,30 +288,16 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
                 t.binary(code, op, wide, dst, lhs, rhs);
             },
             Node::Const(_, bits) => t.constant(code, wide, dst, bits),
-            Node::Load(_, p) => t.memory(
-                code,
-                wide,
-                dst,
-                base(code, m, sig.args[p], frame)?,
-                0,
-                false,
-            ),
-            Node::LoadAt(_, p, off) => t.memory(
-                code,
-                wide,
-                dst,
-                base(code, m, sig.args[p], frame)?,
-                off,
-                false,
-            ),
+            Node::Load(_, p) => t.memory(code, wide, dst, base(code, m, gp, p), 0, false),
+            Node::LoadAt(_, p, off) => t.memory(code, wide, dst, base(code, m, gp, p), off, false),
             Node::Store(p, v) => {
                 let src = read(code, t, wide, regs[v], t.left);
-                t.memory(code, wide, src, base(code, m, sig.args[p], frame)?, 0, true);
+                t.memory(code, wide, src, base(code, m, gp, p), 0, true);
                 dst = src;
             },
             Node::StoreAt(p, off, v) => {
                 let src = read(code, t, wide, regs[v], t.left);
-                t.memory(code, wide, src, base(code, m, sig.args[p], frame)?, off, true);
+                t.memory(code, wide, src, base(code, m, gp, p), off, true);
                 dst = src;
             },
             default => {
@@ -224,13 +306,33 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
         }
         write(code, t, wide, loc, dst);
     }
-    let result = t.abi.float_result;
-    let wide = f.result == Width::F64;
-    let src = read(code, t, wide, regs[f.output], result);
-    if src != result {
-        t.copy(code, wide, result, src);
+    if start < id {
+        t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
+    }
+    if !floating(f.result) {
+        let dst = m.abi.result;
+        let src = reload(code, m, gp[f.output], dst);
+        if src != dst {
+            m.copy(code, dst, src);
+        }
+    } else {
+        let result = t.abi.float_result;
+        let wide = f.result == Width::F64;
+        let src = read(code, t, wide, regs[f.output], result);
+        if src != result {
+            t.copy(code, wide, result, src);
+        }
     }
     adjust(code, m, frame, false);
     m.ret(code);
     return Ok(code.artifact());
+}
+
+fn needs_integer(Vec<Width> widths) -> bool {
+    for w in widths {
+        if !floating(w) {
+            return true;
+        }
+    }
+    return false;
 }
