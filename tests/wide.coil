@@ -1,6 +1,7 @@
 use tests::{assert, matches};
 use armature::ir::Binary;
 use armature::ir::Conversion;
+use armature::ir::Extension;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
@@ -66,4 +67,19 @@ test("wide values cannot silently enter single-word operations") {
     assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
     f.nodes[1] = Node::Apply(Binary::DivU, wide, wide);
     assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
+}
+
+test("wide extension rejects nonintegers and shifts require matching counts") {
+    let w = Width::I128;
+    let f = Function::new([Width::F64, Width::I64], w);
+    let kind = Conversion::Extend128(Extension::Signed);
+    let x = f.push(Node::Convert(kind, 0));
+    f.output = f.push(Node::Apply(Binary::ShrS, x, 1));
+    assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
+    f.nodes[0] = Node::Convert(kind, 1);
+    assert!(matches!(Err(Error::MixedWidths(3)), verify(f)));
+    f.nodes[1] = Node::Apply(Binary::ShrS, x, x);
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new Lp64d(), f).is_ok());
 }

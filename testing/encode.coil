@@ -112,14 +112,38 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
-    } else if op == 43 {
+    } else if op == 43 || op == 45 {
         let w = Width::I64;
         let wide = Width::I128;
         let f = Function::new([w], w);
         let x = f.push(Node::Load(wide, 0));
-        let y = f.push(Node::LoadAt(wide, 0, 16));
-        let v = f.push(Node::Apply(binary[a], x, y));
-        if a < 6 {
+        let y = if op == 45 {
+            f.push(Node::WideConst(d, -1))
+        } else {
+            f.push(Node::LoadAt(wide, 0, 16))
+        };
+        let v = if a < 21 {
+            f.push(Node::Apply(binary[a], x, y))
+        } else if a < 25 {
+            let unary = [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount];
+            f.push(Node::Unary(unary[a - 21], x))
+        } else if a == 29 {
+            let flag = f.push(Node::Convert(Conversion::ToBool, x));
+            f.push(Node::Convert(Conversion::BoolToI32, flag))
+        } else {
+            let src = if a < 27 {
+                f.push(Node::Convert(Conversion::Truncate, x))
+            } else {
+                f.push(Node::Word(x, 0))
+            };
+            let sign = if a == 25 || a == 27 {
+                Extension::Unsigned
+            } else {
+                Extension::Signed
+            };
+            f.push(Node::Convert(Conversion::Extend128(sign), src))
+        };
+        if a < 6 || (a >= 16 && a < 29) {
             let stored = f.push(Node::Store(0, v));
             f.output = f.push(Node::Word(stored, 1));
         } else {
@@ -535,10 +559,15 @@ fn main() {
             raw[i + 4] as int,
             n,
         )?;
-        if bytes.len() > 255 {
+        // Whole I128 functions use a two-byte length.
+        let wide = (raw[i] as int) >= 43;
+        if bytes.len() > 65535 || (!wide && bytes.len() > 255) {
             raise "oversized sequence";
         }
-        out.emit(bytes.len());
+        out.emit(bytes.len() & 255);
+        if wide {
+            out.emit(bytes.len() >> 8);
+        }
         for v in bytes {
             out.emit(v as int);
         }

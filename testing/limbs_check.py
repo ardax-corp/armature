@@ -16,12 +16,26 @@ CASES += [(40, 2, 1, 0), (40, 3, 1, 0), (41, 0, 2, 1), (41, 1, 2, 1)]
 CASES += list(product((42,), range(2), (2,), (0, 1, 2, 3, 5)))
 
 
-CASES += [(43, op, 2, 0) for op in range(16)] + [(44, 0, 2, 0)]
+CASES += [(43, op, 2, 0) for op in range(30)] + [(44, 0, 2, 0)]
+DISTANCES = (0, 1, 63, 64, 65, 127, 128, 255)
+CASES += list(product((45,), range(16, 21), (2,), DISTANCES))
 
 
 def wide_result(op, x, y):
     sign = 1 << 127
     a, b = (x ^ sign) - sign, (y ^ sign) - sign
+    if 16 <= op <= 20:
+        n = y % 128
+        doubled = (x << 128) | x
+        return (x << n, a >> n, x >> n, doubled >> (128 - n), doubled >> n)[op - 16]
+    if 21 <= op <= 24:
+        return (int.from_bytes(x.to_bytes(16, "little"), "big"), 128 - x.bit_length(),
+                (x & -x).bit_length() - 1 if x else 128, x.bit_count())[op - 21]
+    if op == 29:
+        return int(x != 0)
+    if op >= 25:
+        width = 32 if op < 27 else 64
+        return int.from_bytes(x.to_bytes(16, "little")[:width // 8], "little", signed=op % 2 == 0)
     return (x + y, x - y, x * y, x & y, x | y, x ^ y,
             x == y, a < b, x < y, x != y, a <= b, x <= y,
             a > b, x > y, a >= b, x >= y)[op]
@@ -57,15 +71,19 @@ def check(arch):
         path = Path(tmp) / "limbs"
         path.write_bytes(b"".join(struct.pack("<5Bq", case[0], 64, *case[1:], 0) for case in CASES))
         data = subprocess.check_output(["target/test-encode", arch, path])
-    cpu.mem_map(BASE, 16384)
+    cpu.mem_map(BASE, DATA - BASE)
     cpu.mem_map(DATA, 8192)
     rng = random.Random(29)
     runs = pos = 0
     for i, (kind, op, limbs, field) in enumerate(CASES):
-        incoming = 0 if kind == 42 else field
-        start = BASE + 256 * i
-        code = data[pos + 1:pos + 1 + data[pos]]
-        pos += 1 + len(code)
+        incoming = field if kind in (40, 41) else 0
+        start = BASE + 512 * i
+        header = 2 if kind >= 43 else 1
+        length = int.from_bytes(data[pos:pos + header], "little")
+        assert 0 < length <= 512 and start + length < DATA, (arch, kind, op, length)
+        pos += header
+        code = data[pos:pos + length]
+        pos += length
         instructions = list(decoder.disasm(code, start))
         assert code and sum(ins.size for ins in instructions) == len(code), (arch, kind, op, code.hex())
         names = [ins.mnemonic for ins in instructions]
@@ -92,6 +110,10 @@ def check(arch):
         edges = [0, 1, mask, mask - 1, 1 << (width - 1), (1 << 64) - 1]
         pairs = list(product(edges, repeat=2))
         pairs += [(rng.getrandbits(width), rng.getrandbits(width)) for _ in range(128)]
+        if kind == 43 and 16 <= op <= 20:
+            pairs += list(product(edges, DISTANCES))
+        if kind == 43 and 21 <= op <= 29:
+            pairs += [(1 << n, 0) for n in range(128)]
         for (x, y), carry in product(pairs, range(incoming + 1)):
             right = y.to_bytes(size, "little")
             cpu.mem_write(DATA, x.to_bytes(size, "little") + right + b"\xaa" * 8)
@@ -102,12 +124,13 @@ def check(arch):
                 cpu.mem_write(STOP - 8, struct.pack("<Q", STOP))
             else:
                 cpu.reg_write(arm.UC_ARM64_REG_LR if arch == "aarch64" else rv.UC_RISCV_REG_RA, STOP)
-            cpu.emu_start(start, STOP, count=256)
+            cpu.emu_start(start, STOP, count=4096)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STOP
             if kind >= 43:
-                value = x + 7 * y if kind == 44 else wide_result(op, x, y)
-                stored = (value & mask) if op < 6 else x
-                result = stored >> 64 if op < 6 else int(value)
+                value = x + 7 * y if kind == 44 else wide_result(op, x, field if kind == 45 else y)
+                writes = op < 6 or 16 <= op < 29
+                stored = (value & mask) if writes else x
+                result = stored >> 64 if writes else int(value)
                 assert cpu.mem_read(DATA, 32) == stored.to_bytes(16, "little") + right, (
                     arch, kind, op, x, y, names)
                 assert cpu.reg_read(out) == result, (arch, kind, op, x, y, names)

@@ -107,6 +107,7 @@ enum Conversion {
     Truncate,
     SignExtend,
     ZeroExtend,
+    Extend128(Extension),
     ToBool,
     BoolToI32,
     Promote,
@@ -173,7 +174,7 @@ fn is_division(Binary op) -> bool {
     return op == Binary::DivS || op == Binary::DivU || op == Binary::RemS || op == Binary::RemU;
 }
 
-/// Shifts and rotations use the low five or six bits of the count.
+/// Shifts and rotations use the low five, six or seven bits of the count.
 fn is_shift(Binary op) -> bool {
     return match op {
         Binary::Shl => true,
@@ -663,9 +664,13 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let fp = op == Unary::FloatNeg || op == Unary::FloatAbs || op == Unary::Sqrt;
-            if widths[value] == Width::I128 ||
-               record_width(widths[value]) ||
-               fp != floating(widths[value]) {
+            if widths[value] == Width::I128 {
+                if fp || op == Unary::Not {
+                    raise Error::InvalidConversion(id);
+                }
+                return Ok(Width::I128);
+            }
+            if record_width(widths[value]) || fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
@@ -678,7 +683,16 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let source = widths[value];
-            if source == Width::I128 || record_width(source) {
+            if source == Width::I128 {
+                if kind == Conversion::Truncate {
+                    return Ok(Width::I32);
+                }
+                if kind == Conversion::ToBool {
+                    return Ok(Width::Bool);
+                }
+                raise Error::InvalidConversion(id);
+            }
+            if record_width(source) {
                 match kind {
                     Conversion::PairBits => {
                         if source == Width::F32Pair {
@@ -695,6 +709,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidConversion(id);
             }
             let result = match kind {
+                Conversion::Extend128(_) => {
+                    return integer_source(source, Width::I128, id);
+                },
                 Conversion::MixedBits(w) => {
                     if source != Width::F64 || !mixed_record(w) {
                         raise Error::InvalidConversion(id);
@@ -764,8 +781,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::Apply(op, a, b) => {
             let _ = binary_width(widths, id, a, b, false)?;
-            if widths[a] == Width::I128 && (is_shift(op) || is_high_product(op) || is_division(op)) {
-                raise Error::Unsupported("I128 shift, high product or division");
+            if widths[a] == Width::I128 && (is_high_product(op) || is_division(op)) {
+                raise Error::Unsupported("I128 high product or division");
             }
             if widths[a] == Width::Bool &&
                op != Binary::And &&

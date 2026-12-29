@@ -444,6 +444,7 @@ fn emit_body(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::Extend128(_) => {},
                     Conversion::SaturateI32(_) => {},
                     Conversion::SaturateI64(_) => {},
                     Conversion::ToF32(_) => {},

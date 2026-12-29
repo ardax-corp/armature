@@ -71,7 +71,7 @@ all 64 bits, while `Node::Const(Width::I64, 0xffffffff)` sets only the
 low 32 bits. Both literals produce the same I32 value.
 
 Both operands of a binary operation must have the same width.
-`Conversion::Truncate` keeps the low 32 bits of I64.
+`Conversion::Truncate` keeps the low 32 bits of I64 or I128.
 `Conversion::SignExtend` and `Conversion::ZeroExtend` widen I32 to I64
 using the sign bit or zeros. Import `Conversion` from `armature::ir`.
 The IR defines the low 32 bits of an I32 result. RV64 additionally requires
@@ -97,7 +97,7 @@ function results must match their declared types exactly.
 
 | Operation | Input | Result |
 | --- | --- | --- |
-| `Node::Convert(Conversion::ToBool, x)` | I32 or I64 | Bool, true for any nonzero value |
+| `Node::Convert(Conversion::ToBool, x)` | I32, I64 or I128 | Bool, true for any nonzero value |
 | `Node::Convert(Conversion::BoolToI32, x)` | Bool | I32 zero or one |
 | `Node::Unary(Unary::Not, x)` | Bool | Bool, logical negation |
 | `Node::Apply(Binary::And, x, y)`, `Or`, `Xor` | Two Bool values | Bool, both operands evaluated |
@@ -140,8 +140,8 @@ has the input width, including for counts. An I32 input ignores the upper
 | Operation | Meaning | I32 input `0x00120000` | Zero input |
 | --- | --- | ---: | --- |
 | `Unary::ByteSwap` | Reverse the order of bytes within the integer | `0x00001200` | 0 |
-| `Unary::Clz` | Count leading zero bits | 11 | 32 or 64 |
-| `Unary::Ctz` | Count trailing zero bits | 17 | 32 or 64 |
+| `Unary::Clz` | Count leading zero bits | 11 | 32, 64 or 128 |
+| `Unary::Ctz` | Count trailing zero bits | 17 | 32, 64 or 128 |
 | `Unary::PopCount` | Count set bits | 2 | 0 |
 
 For example, the number of bits needed to represent an unsigned I64
@@ -172,7 +172,7 @@ bytes on x86-64 and RV64, restored before writing a spilled result.
 
 ## Integer comparisons
 
-Use `Node::Apply(op, left, right)` with two I32 or two I64 operands.
+Use `Node::Apply(op, left, right)` with matching I32, I64 or I128 operands.
 The predicate selects the signed interpretation. Equality compares the
 bit patterns. Every comparison returns I32, including comparisons of I64
 values. A true result is 1 and a false result is 0.
@@ -218,6 +218,11 @@ following operations in functions and graphs.
 | `Node::Join(low, high)` | Combine two I64 value IDs |
 | `Node::Word(value, index)` | Extract I64 word 0 (low) or 1 (high) using a literal index |
 | `Node::Apply(op, a, b)` | Two I128 inputs for wrapping Add, Sub, Mul, bitwise And, Or, Xor or any of the ten [integer comparisons](#integer-comparisons) |
+| `Node::Apply(op, value, count)` | [Shift or rotate](#shifts-and-rotations) by the low seven bits of an I128 count |
+| `Node::Unary(op, value)` | [ByteSwap, Clz, Ctz or PopCount](#byte-swaps-and-bit-counts), returning I128 |
+| `Node::Convert(Conversion::Extend128(sign), x)` | Extend I32 or I64 using `Extension::Signed` or `Extension::Unsigned` |
+| `Node::Convert(Conversion::Truncate, x)` | Low I32 of I128. Use `Node::Word(x, 0)` for the low I64 |
+| `Node::Convert(Conversion::ToBool, x)` | True if either half is nonzero |
 | `Load`, `LoadAt`, `Store`, `StoreAt` | Access 16 [little-endian bytes](memory.md#access-rules) |
 
 Arithmetic wraps modulo 2¹²⁸. Comparisons produce I32 zero or one.
@@ -246,10 +251,9 @@ Use I128 for internal block parameters, function returns and results
 of named or indirect calls. For now pass inputs through an I64 pointer
 or define a signature with two explicit I64 words and join them.
 The verifier rejects I128 by-value arguments. Two separate arguments
-can have different register placement from a C `__int128`. Shifts,
-rotations, division, remainder, high products, unary operations and
-direct conversions on I128 are still pending. Use `Word` to truncate
-to I64 or `Join` with a zero high word to zero-extend an I64.
+can have different register placement from a C `__int128`. Division,
+remainder, high products and floating-point conversions on I128 are
+still pending.
 
 ## Limb arithmetic
 
@@ -377,9 +381,10 @@ valid quotient. See [Coil's arithmetic guards](coil.md#integer-traps).
 
 ## Shifts and rotations
 
-Use `Node::Apply(op, value, count)` with two I32 or two I64 operands.
-The result keeps their width. The low five bits of an I32 count or low
-six bits of an I64 count determine the distance. For example, rotating
+Use `Node::Apply(op, value, count)` with matching I32, I64 or I128
+operands. The result keeps their width. The distance uses the low
+five, six or seven bits respectively. A 128-bit rotation by 64 swaps
+the halves, and a shift by 128 leaves both unchanged. For example, rotating
 an I32 by 32 leaves it unchanged and shifting it by −1 shifts it by 31.
 These operations never trap. A frontend requiring checked counts must
 validate them before using these operations.
