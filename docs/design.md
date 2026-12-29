@@ -378,12 +378,9 @@ a compile-time improvement or rule out a slowdown on that path.
   force a spill. A two-address instruction can still require an input copy,
   so count total moves and bytes. Use the existing parallel call scheduler
   for the remaining copies.
-- [#21](https://github.com/ardax-corp/armature/issues/21) is a measurement
-  question. After #7, #8, #14 and #20, count redundant moves and reloads in
-  the benchmarks and adapter output. Only add tracking if the measured
-  savings justify its compilation cost. Prefer skipping redundant moves at
-  emission time so branch offsets stay valid. Extend the symbolic checker
-  to validate any register contents reused this way.
+- [#21](https://github.com/ardax-corp/armature/issues/21) led to a
+  [copy and reload audit](#redundant-copies-and-reloads) and reuse of
+  repeated spilled arguments inside the parallel copy scheduler.
 
 ## Compute shaders
 
@@ -559,3 +556,58 @@ The call-free `series` medians rose on all targets. Shared-host timings
 varied widely, so repeat on an isolated host before attributing the
 change to the allocator. The existing eighteen cases retained their
 code sizes and stack access counts in both block orders.
+
+A follow-up with 3,000 compilations per sample measured `series` at
+20,493 → 23,904 ns on x86-64, 25,185 → 24,102 on AArch64 and
+30,927 → 35,941 on RV64. The x86-64 and RV64 increases warrant profiling.
+
+## Redundant copies and reloads
+
+For [#21](https://github.com/ardax-corp/armature/issues/21), run
+`scripts/check-adapter.sh` and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
+from the same checkout, then `python3 -B benchmarks/copies.py`. The audit
+checks its counters against small instruction sequences before scanning
+19 benchmarks in both orders and 12 Coil adapter functions per target.
+
+The table shows static counts at 1d35f25. Parentheses give the ordered
+count where it differs. A redundant copy writes a value already present
+in the destination. A reload with another copy available can potentially
+use a register move. No measured reload already had its value in the
+destination.
+
+| Target | Corpus | Copies | Redundant | Stack loads | Available in another register |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | graphs | 332 (322) | 1 | 150 | 20 |
+| AArch64 | graphs | 350 (340) | 0 | 110 | 8 |
+| RV64 | graphs | 352 (341) | 0 | 131 | 15 |
+| x86-64 | adapter | 87 | 1 | 0 | 0 |
+| AArch64 | adapter | 27 | 0 | 0 | 0 |
+| RV64 | adapter | 41 | 0 | 0 | 0 |
+
+These are lower bounds for full-width register copies and aligned
+stack-pointer-relative loads. The audit forgets identities at branch
+targets, control transfers, stack pointer changes and narrow writes.
+It ignores implicit stack traffic and does not infer arithmetic equality.
+The two x86-64 round trips in `call_loop` and `choose` do not justify
+maintaining register contents throughout emission.
+
+Repeated spilled arguments in `calls` account for 34 of the 43 available
+reloads in input order. Once the parallel copy scheduler fills a register,
+no pending move can overwrite it. It redirects other reads of the same
+slot to that register, including earlier destinations still waiting for
+their previous values to be consumed. This uses the existing pending
+list and applies only to transfers with register destinations. No extra
+pass or branch fixup is needed.
+
+| Target | calls bytes | Stack accesses | Median compilation ns/function |
+| --- | ---: | ---: | ---: |
+| x86-64 | 838 → 803 | 58 → 42 | 54274 → 60873 |
+| AArch64 | 1168 → 1168 | 101 → 94 | 61142 → 64989 |
+| RV64 | 1104 → 1104 | 93 → 82 | 72459 → 77280 |
+
+These are seven alternating release samples of 600 compilations on the
+same shared host as the call argument measurements. Compilation medians
+rose on all targets. The tradeoff is a scan of pending register moves
+on each scheduled reload. The other 18 benchmarks kept their byte and
+stack counts. Four, one and four reload opportunities respectively
+remain in the pressure and delayed-input cases.

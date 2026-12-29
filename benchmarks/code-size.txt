@@ -20,9 +20,9 @@ riscv64 carried 700 88
 x86_64 arguments 34 0
 aarch64 arguments 48 2
 riscv64 arguments 48 2
-x86_64 calls 838 58
-aarch64 calls 1168 101
-riscv64 calls 1104 93
+x86_64 calls 803 42
+aarch64 calls 1168 94
+riscv64 calls 1104 82
 x86_64 apply 29 2
 aarch64 apply 44 4
 riscv64 apply 48 4
@@ -77,9 +77,9 @@ riscv64 carried-ordered 700 88
 x86_64 arguments-ordered 34 0
 aarch64 arguments-ordered 48 2
 riscv64 arguments-ordered 48 2
-x86_64 calls-ordered 838 58
-aarch64 calls-ordered 1168 101
-riscv64 calls-ordered 1104 93
+x86_64 calls-ordered 803 42
+aarch64 calls-ordered 1168 94
+riscv64 calls-ordered 1104 82
 x86_64 apply-ordered 29 2
 aarch64 apply-ordered 44 4
 riscv64 apply-ordered 48 4

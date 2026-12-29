@@ -242,8 +242,20 @@ fn parallel<T: MoveSink>(T sink, Machine target, Vec<int> args, Vec<int> sources
         while i < sources.len() {
             if sources[i] >= 0 {
                 if (used & (1 << args[i])) == 0 {
-                    sink.move_value(target, args[i], sources[i], scratch);
+                    let src = sources[i];
+                    sink.move_value(target, args[i], src, scratch);
                     sources[i] = -1;
+                    if src >= FIRST_SLOT {
+                        // This destination is final. Forward its register to
+                        // every pending reader, including earlier blocked ones.
+                        let k = 0;
+                        while k < sources.len() {
+                            if sources[k] == src {
+                                sources[k] = args[i];
+                            }
+                            k = k + 1;
+                        }
+                    }
                     pending = pending - 1;
                     progress = true;
                 } else {

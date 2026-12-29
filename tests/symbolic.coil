@@ -1,3 +1,6 @@
+use armature::branches::MoveSink;
+use armature::branches::parallel;
+use armature::machine::Machine;
 use armature::branches::transfer;
 use armature::builtins::native_machine;
 use symbolic::Symbols;
@@ -145,5 +148,39 @@ test("slot swaps coexist with mixed cycles, fanout, high slots and dead inputs")
             }
             i = i + 1;
         }
+    }
+}
+
+class CountLoads {
+    pub cells: Vec<int>,
+    pub loads: int,
+}
+
+impl MoveSink for CountLoads {
+    pub fn move_value(CountLoads sink, Machine target, int dst, int src, int scratch) {
+        if src >= FIRST_SLOT {
+            sink.loads = sink.loads + 1;
+        }
+        sink.cells[dst] = sink.cells[src];
+    }
+}
+
+test("one spill load serves repeated arguments across a blocked move and a cycle") {
+    let slot = FIRST_SLOT;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let cells: Vec<int> = Vec::new();
+        while cells.len() <= slot {
+            cells.push(cells.len());
+        }
+        let state = new CountLoads(cells, 0);
+        // The first destination is still needed by the second. The
+        // third can load the slot immediately and serve both other uses.
+        let dest: Vec<int> = [0, 1, 2, 3, 4, 5];
+        let src: Vec<int> = [slot, 0, slot, 4, 3, slot];
+        parallel(state, target, dest, src, 6);
+        assert!(state.loads == 1);
+        assert!(state.cells[0] == slot && state.cells[1] == 0 && state.cells[2] == slot);
+        assert!(state.cells[3] == 4 && state.cells[4] == 3 && state.cells[5] == slot);
     }
 }
