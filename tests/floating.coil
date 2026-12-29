@@ -104,3 +104,22 @@ test("unsupported floating calls and graphs cannot use the integer emitter") {
     i.output = 1;
     assert!(matches!(Err(Error::Unsupported(_)), generate(new SystemV(), i)));
 }
+
+test("precision changes must have the right source type and stay explicit") {
+    let f = Function::new([Width::F32, Width::F64, Width::I32], Width::F32);
+    let promoted = f.push(Node::Convert(Conversion::Promote, 0));
+    let sum = f.push(Node::Float(FloatOp::Add, promoted, 1));
+    f.output = f.push(Node::Convert(Conversion::Demote, sum));
+    let types = verify(f)?;
+    assert!(types[promoted] == Width::F64 && types[sum] == Width::F64);
+    assert!(types[f.output] == Width::F32);
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new Lp64d(), f).is_ok());
+    f.nodes[0] = Node::Convert(Conversion::Promote, 1);
+    assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
+    f.nodes[0] = Node::Convert(Conversion::Demote, 0);
+    assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
+    f.nodes[0] = Node::Convert(Conversion::Promote, 2);
+    assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
+}

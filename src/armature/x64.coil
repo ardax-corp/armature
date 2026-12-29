@@ -488,6 +488,8 @@ fn emit_nodes(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::Promote => {},
+                    Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
                         code,
                         dst,
@@ -970,7 +972,19 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 // Baseline SSE2. XMM14 and XMM15 reload spills. R11 is never an argument.
 fn float_target(Machine m) -> FloatTarget {
     let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false);
-    return new FloatTarget(abi, 0x3fff, 14, 15, 4, fp_copy, fp_bits, fp_const, fp_binary, fp_memory);
+    return new FloatTarget(
+        abi,
+        0x3fff,
+        14,
+        15,
+        4,
+        fp_copy,
+        fp_bits,
+        fp_const,
+        fp_convert,
+        fp_binary,
+        fp_memory,
+    );
 }
 
 fn fp_copy(Code code, bool wide, int dst, int src) {
@@ -994,6 +1008,16 @@ fn fp_const(Code code, bool wide, int dst, int bits) {
         bits & 0xffffffff
     });
     fp_bits(code, wide, dst, 11);
+}
+
+fn fp_convert(Code code, bool wide, int dst, int src) {
+    // CVTSS2SD uses F3, CVTSD2SS uses F2.
+    code.emit(if wide {
+        0xf3
+    } else {
+        0xf2
+    });
+    code.x86_rr(0x0f5a, dst, src, false);
 }
 
 fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {

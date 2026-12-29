@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports six functions. Compile it for the host and run the C checks with
+exports nine functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -44,6 +44,12 @@ For other targets, use the cross-link and emulation checks described below.
   `Div`. Both operands and the result have the same type. Each node emits
   a separate scalar operation, so the example rounds the product before
   adding the bias. No reassociation or multiply-add contraction occurs.
+- `Node::Convert(Conversion::Promote, x)` widens F32 to F64. Every finite
+  F32 is exactly representable. `Node::Convert(Conversion::Demote, x)` rounds
+  F64 to F32 using the caller's rounding mode. Widening the result again
+  cannot recover discarded bits. Import `Conversion` from `armature::ir`.
+  To add F32 and F64, promote the F32 operand before the addition. Demote
+  the sum only if the caller needs F32.
 - `Node::Const(width, bits)` uses the low 32 or 64 bits as an IEEE 754
   encoding. For example, `Node::Const(Width::F32, 0x3f800000)` is 1.0,
   `Node::Const(Width::F32, 0x80000000)` is negative zero and
@@ -58,10 +64,10 @@ For other targets, use the cross-link and emulation checks described below.
   storing preserve the bits of a valid input. Unused arithmetic may be
   removed, so do not depend on observing exception flags from dead results.
 
-The verifier rejects mixed precision and integer operations on floats.
+The verifier rejects implicit precision changes and integer operations on floats.
 Native compilation currently returns `Error::Unsupported` for floating-point
 graphs, outgoing calls, integer results in functions containing floats,
-and integer computation in a floating-point function. Comparisons, casts,
+and integer computation in a floating-point function. Comparisons, integer conversions,
 vector operations and the Coil MIR adapter still need floating-point support.
 
 ## Register and stack conventions
@@ -84,5 +90,5 @@ Target selection is explicit and independent of the host.
 
 To check the boundary against a real C compiler, run `scripts/test.sh --cross`
 then `scripts/check-link.sh`. The [C caller](../tests/floating.c) mixes
-20 arguments, checks signed zeros, infinities, NaNs, subnormals and rounding,
+20 arguments, checks signed zeros, infinities, NaNs, subnormals, halfway rounding and overflow,
 and exercises register pressure with 32 simultaneously live values.

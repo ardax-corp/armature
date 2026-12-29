@@ -9,6 +9,9 @@ extern double mixed(uint64_t, double, float, double, float, double, float, doubl
 extern float ratio(float, float);
 extern double delta(double, double);
 extern float payload(float *);
+extern double promote(float);
+extern float demote(double);
+extern double rounded_sum(const double *);
 
 static uint32_t bits32(float f) {
     union { float f; uint32_t u; } v = { .f = f };
@@ -46,6 +49,16 @@ int run_floating(void) {
     CHECK(bits32(ratio(0x1p-126f, 2.0f)) == 0x00400000);
     CHECK(bits64(delta(-0.0, 0.0)) == 0x8000000000000000ULL);
     CHECK(bits64(delta(0x1p-1022, 0x1p-1023)) == 0x8000000000000ULL);
+    CHECK(bits64(promote(-0.0f)) == 0x8000000000000000ULL);
+    CHECK(promote(0x1p-149f) == 0x1p-149);
+    CHECK(bits32(demote(-0.0)) == 0x80000000);
+    CHECK(bits32(demote(0x1p-150)) == 0);
+    CHECK(bits32(demote(0x1.000001p0)) == 0x3f800000);
+    CHECK(bits32(demote(0x1.000003p0)) == 0x3f800002);
+    CHECK(bits32(demote(0x1p128)) == 0x7f800000);
+    CHECK((bits32(demote(__builtin_nan(""))) & 0x7fffffff) > 0x7f800000);
+    b[31] += 0x1p-22;
+    CHECK(rounded_sum(b) == 492.0);
     return 0;
 }
 #ifdef NATIVE_TEST

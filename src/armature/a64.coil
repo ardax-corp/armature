@@ -315,6 +315,8 @@ fn emit_nodes(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::Promote => {},
+                    Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
                         code,
                         dst,
@@ -718,6 +720,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_copy,
         fp_bits,
         fp_const,
+        fp_convert,
         fp_binary,
         fp_memory,
     );
@@ -750,6 +753,15 @@ fn fp_const(Code code, bool wide, int dst, int bits) {
         bits & 0xffffffff
     });
     fp_bits(code, wide, dst, 16);
+}
+
+fn fp_convert(Code code, bool wide, int dst, int src) {
+    let op = if wide {
+        0x1e22c000
+    } else {
+        0x1e624000
+    };
+    code.word(op | (src << 5) | dst);
 }
 
 fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {

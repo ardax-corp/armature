@@ -228,8 +228,9 @@ A target can reject these functions with `Error::Unsupported` or call
    floating values using that mask. It reserves both scratches, reuses
    eight-byte slots and leaves integer parameter locations intact.
 3. Supply the scalar copy, integer register bit transfer, bit-pattern
-   constant, arithmetic and memory callbacks. The width flag is true
-   for F64. The memory callback receives a floating register, integer
+   constant, precision conversion, arithmetic and memory callbacks. The
+   width flag is true for F64. For `convert` it describes the destination
+   precision. The source always has the other precision. The memory callback receives a floating register, integer
    base, signed byte displacement and store flag. Reserve any extra
    integer scratch registers outside the argument list. Arithmetic
    permits the result to overwrite the left input. A distinct right

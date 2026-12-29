@@ -26,6 +26,7 @@ class FloatTarget {
     pub copy: fn(Code, bool, int, int) -> unit,
     pub bits: fn(Code, bool, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
+    pub convert: fn(Code, bool, int, int) -> unit,
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
 }
@@ -96,6 +97,7 @@ fn plan(
         match node {
             Node::Const(_, _) => {},
             Node::Float(_, _, _) => {},
+            Node::Convert(_, _) => {},
             Node::Load(_, _) => {},
             Node::LoadAt(_, _, _) => {},
             Node::Store(_, _) => {},
@@ -174,6 +176,12 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             loc
         };
         match node {
+            Node::Convert(_, v) => {
+                // Reload at source precision even if the spill slot is
+                // immediately reused for the other precision.
+                let src = read(code, t, widths[v] == Width::F64, regs[v], t.left);
+                t.convert(code, wide, dst, src);
+            },
             Node::Float(op, a, b) => {
                 let lhs = read(code, t, wide, regs[a], t.left);
                 let rhs = if a == b {

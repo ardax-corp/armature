@@ -66,6 +66,8 @@ enum Conversion {
     ZeroExtend,
     ToBool,
     BoolToI32,
+    Promote,
+    Demote,
 }
 
 /// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
@@ -424,13 +426,15 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let result = match kind {
+                Conversion::Promote => Width::F64,
+                Conversion::Demote => Width::F32,
                 Conversion::ToBool => Width::Bool,
                 Conversion::BoolToI32 => Width::I32,
                 Conversion::Truncate => Width::I32,
                 Conversion::SignExtend => Width::I64,
                 Conversion::ZeroExtend => Width::I64,
             };
-            if floating(widths[value]) ||
+            if floating(widths[value]) != floating(result) ||
                widths[value] == result ||
                (kind == Conversion::BoolToI32) != (widths[value] == Width::Bool) {
                 raise Error::InvalidConversion(id);

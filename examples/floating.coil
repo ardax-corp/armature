@@ -2,6 +2,7 @@ use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
 use armature::ir::Node;
+use armature::ir::Conversion;
 use armature::ir::FloatOp;
 use armature::ir::Width;
 use armature::ir::Function;
@@ -63,6 +64,30 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let payload = bits.push(Node::Const(s, 0x7fc12345));
     bits.output = bits.push(Node::StoreAt(0, -4, payload));
     let _ = m.function("payload", bits)?;
+    let promote = Function::new([s], d);
+    promote.output = promote.push(Node::Convert(Conversion::Promote, 0));
+    let _ = m.function("promote", promote)?;
+    let demote = Function::new([d], s);
+    demote.output = demote.push(Node::Convert(Conversion::Demote, 0));
+    let _ = m.function("demote", demote)?;
+
+    // Change precision in both directions while the register file is full.
+    let roundtrip = Function::new([p], d);
+    let inputs: Vec<int> = Vec::new();
+    while inputs.len() < 32 {
+        inputs.push(roundtrip.push(Node::LoadAt(d, 0, inputs.len() * 8)));
+    }
+    let narrow: Vec<int> = Vec::new();
+    for input in inputs {
+        narrow.push(roundtrip.push(Node::Convert(Conversion::Demote, input)));
+    }
+    let acc = roundtrip.push(Node::Const(d, 0));
+    for v in narrow {
+        let term = roundtrip.push(Node::Convert(Conversion::Promote, v));
+        acc = roundtrip.push(Node::Float(FloatOp::Add, acc, term));
+    }
+    roundtrip.output = acc;
+    let _ = m.function("rounded_sum", roundtrip)?;
     return Ok(m.finish());
 }
 
