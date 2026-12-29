@@ -81,3 +81,19 @@ for name in ("array_add", "dot_pairs", "product_delta", "double_product", "sum_n
 for name, code in functions(Path("target/rvv-base.o")).items():
     assert all(op & 0x7f != 0x57 for op in code[::4]), name
 print(len(expected), "RVV functions match Clang, baseline contains no vector arithmetic")
+
+
+def attributes(path, vector):
+    tags = subprocess.check_output(["readelf", "-A", path], text=True)
+    assert "Tag_RISCV_stack_align: 16-bytes" in tags, (path, tags)
+    line, = [line for line in tags.splitlines() if "Tag_RISCV_arch:" in line]
+    arch = line.split('"')[1].split("_")
+    assert arch[:4] == ["rv64i2p1", "m2p0", "f2p2", "d2p2"], (path, arch)
+    assert ("v1p0" in arch) == vector, (path, arch)
+    assert ("zvl128b1p0" in arch) == vector, (path, arch)
+
+
+attributes("target/rvv-base.o", False)
+attributes("target/rvv-vector.o", True)
+attributes("target/rvv-check", True)
+print("RV64 profile attributes verified before and after linking")

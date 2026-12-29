@@ -78,7 +78,7 @@ test("a custom graph ABI selects argument, result and return independently") {
     let g = new Graph([b], Width::I64);
     let expected: Vec<byte> = [10, 11, 99];
     assert!(trace_graph(g).unwrap_or(new Artifact([], [])).bytes == expected);
-    let format = new ElfTarget(243, 4, 3, unused, trace_graph);
+    let format = ElfTarget::new(243, 4, 3, unused, trace_graph);
     assert!(matches!(Err(CompileError::BadAlignment), Module::with_target(format)));
     format.instruction_bytes = 1;
     match Module::with_target(format) {

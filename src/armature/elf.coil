@@ -80,6 +80,15 @@ impl Writer {
     }
 
     pub static fn bundle(int machine, int flags, Vec<Definition> functions) -> Vec<byte> {
+        return Writer::encode(machine, flags, functions, None);
+    }
+
+    pub static fn encode(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+    ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let count = 0;
@@ -88,6 +97,7 @@ impl Writer {
         }
         let indices: HashMap<string, int> = HashMap::new();
         let imports: Vec<Vec<byte>> = Vec::new();
+        let rela_name = names.len();
         if count > 0 {
             for b in to_bytes(".rela.text\0") {
                 names.push(b);
@@ -105,6 +115,18 @@ impl Writer {
                 }
             }
         }
+        let attr_name = names.len();
+        let attr_kind = 0;
+        let payload: Vec<byte> = Vec::new();
+        if let Some(section) = attributes {
+            let (label, kind, data) = section;
+            for b in to_bytes(label) {
+                names.push(b);
+            }
+            names.push(0);
+            attr_kind = kind;
+            payload = data;
+        }
         let text_size = 0;
         let size = names.len();
         for f in functions {
@@ -118,12 +140,16 @@ impl Writer {
         let symbols = (strings + size + 7) & -8;
         let sym_size = 24 * (1 + functions.len() + imports.len());
         let rela = symbols + sym_size;
-        let sections = rela + count * 24;
+        let attr_start = rela + count * 24;
+        let sections = (attr_start + payload.len() + 7) & -8;
         let num_sections = if count > 0 {
             6
         } else {
             5
         };
+        if attributes.is_some() {
+            num_sections = num_sections + 1;
+        }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
@@ -195,6 +221,10 @@ impl Writer {
                 offset = offset + f.body.len();
             }
         }
+        out.append(payload);
+        while out.data.len() < sections {
+            out.data.push(0);
+        }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
         out.section(7, 2, 0, symbols, sym_size, 3, 1, 8, 24);
@@ -202,7 +232,10 @@ impl Writer {
         out.section(23, 1, 0, strings, 0, 0, 0, 1, 0);
         if count > 0 {
             // SHT_RELA, SHF_INFO_LINK, sh_link=.symtab, sh_info=.text
-            out.section(names.len() - 11, 4, 64, rela, count * 24, 2, 1, 8, 24);
+            out.section(rela_name, 4, 64, rela, count * 24, 2, 1, 8, 24);
+        }
+        if attributes.is_some() {
+            out.section(attr_name, attr_kind, 0, attr_start, payload.len(), 0, 0, 1, 0);
         }
         return out.data;
     }
@@ -317,6 +350,7 @@ impl Module {
             format.instruction_bytes,
             format.function,
             format.graph,
+            format.attributes,
         );
         return Ok(new Module(snapshot, HashSet::new(), Vec::new(), Signatures::new()));
     }
@@ -394,6 +428,11 @@ impl Module {
     }
 
     pub fn finish() -> Vec<byte> {
-        return Writer::bundle(self.target.machine, self.target.flags, self.functions);
+        return Writer::encode(
+            self.target.machine,
+            self.target.flags,
+            self.functions,
+            self.target.attributes,
+        );
     }
 }

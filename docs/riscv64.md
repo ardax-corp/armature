@@ -126,9 +126,14 @@ Excessive register pressure selects the scalar fallback. Vector values
 stay inside the kernel. The standard LP64D ABI still passes pointers,
 and callers must treat vector registers, VL and VTYPE as volatile.
 
-The ELF header flags describe LP64D. Armature currently emits no
-`.riscv.attributes` section. Keep track of the V requirement when
-distributing the object or choosing a function at runtime.
+Both profiles use LP64D ELF flags. Use `readelf -A vector.o` to check
+`.riscv.attributes` for the 16-byte stack alignment and architecture.
+The baseline declares RV64IMFD. The V profile also declares V 1.0 and
+a minimum vector length of 128 bits, even when individual kernels fall
+back to scalar code. These tags help linkers merge ISA requirements.
+Check CPU support before calling a V object. For runtime dispatch, keep
+baseline and V functions in separate modules. Raw code bytes and the
+low-level `wrap_with_flags` helper carry no architecture tags.
 
 ## Verification
 

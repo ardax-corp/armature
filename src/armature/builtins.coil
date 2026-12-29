@@ -40,6 +40,19 @@ class ElfTarget {
     pub instruction_bytes: int,
     pub function: fn(Function) -> Result<Artifact, Error>,
     pub graph: fn(Graph) -> Result<Artifact, Error>,
+    pub attributes: Option<(string, int, Vec<byte>)>,
+}
+
+impl ElfTarget {
+    pub static fn new(
+        int machine,
+        int flags,
+        int instruction_bytes,
+        fn(Function) -> Result<Artifact, Error> function,
+        fn(Graph) -> Result<Artifact, Error> graph,
+    ) -> ElfTarget {
+        return new ElfTarget(machine, flags, instruction_bytes, function, graph, None);
+    }
 }
 
 fn x86_function(Function f) -> Result<Artifact, Error> {
@@ -60,8 +73,8 @@ fn arm_graph(Graph g) -> Result<Artifact, Error> {
 
 fn elf_target(Target t) -> ElfTarget {
     return match t {
-        Target::SystemV64 => new ElfTarget(62, 0, 1, x86_function, x86_graph),
-        Target::Aapcs64 => new ElfTarget(183, 0, 4, arm_function, arm_graph),
+        Target::SystemV64 => ElfTarget::new(62, 0, 1, x86_function, x86_graph),
+        Target::Aapcs64 => ElfTarget::new(183, 0, 4, arm_function, arm_graph),
     };
 }
 
@@ -82,10 +95,13 @@ fn rvv_graph(Graph g) -> Result<Artifact, Error> {
 }
 
 fn riscv64_elf(Rv64 cpu) -> ElfTarget {
-    if cpu.vector {
-        return new ElfTarget(243, 4, 4, rvv_function, rvv_graph);
-    }
-    return new ElfTarget(243, 4, 4, rv_function, rv_graph);
+    let target = if cpu.vector {
+        ElfTarget::new(243, 4, 4, rvv_function, rvv_graph)
+    } else {
+        ElfTarget::new(243, 4, 4, rv_function, rv_graph)
+    };
+    target.attributes = Some((".riscv.attributes", 0x70000003, cpu.attributes()));
+    return target;
 }
 
 enum Native {

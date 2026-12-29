@@ -37,6 +37,7 @@ use armature::machine::Condition;
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
 // unsigned arguments and results. Signed and unsigned ordering both survive.
 use armature::Code;
+use string::to_bytes;
 use armature::machine::Abi;
 use armature::machine::Machine;
 use armature::ir::Backend;
@@ -78,6 +79,35 @@ impl Rv64 {
     pub static fn with_v() -> Rv64 {
         return new Rv64(true);
     }
+    /// RISC-V ELF psABI format A, with one file subsection.
+    pub fn attributes() -> Vec<byte> {
+        let arch = if self.vector {
+            "rv64i2p1_m2p0_f2p2_d2p2_v1p0_zicsr2p0_zmmul1p0_zve32f1p0_zve32x1p0_zve64d1p0_zve64f1p0_zve64x1p0_zvl128b1p0_zvl32b1p0_zvl64b1p0"
+        } else {
+            "rv64i2p1_m2p0_f2p2_d2p2_zicsr2p0_zmmul1p0"
+        };
+        let isa = to_bytes(arch);
+        // File tag and length, stack alignment, architecture tag and C string.
+        let file_size = 5 + 2 + 1 + isa.len() + 1;
+        let vendor_size = 4 + 6 + file_size;
+        let out = Code::reserve(1 + vendor_size);
+        out.emit(0x41);
+        out.word(vendor_size);
+        for b in to_bytes("riscv\0") {
+            out.emit(b as int);
+        }
+        out.emit(1);
+        out.word(file_size);
+        out.emit(4);
+        out.emit(16);
+        out.emit(5);
+        for b in isa {
+            out.emit(b as int);
+        }
+        out.emit(0);
+        return out.finish();
+    }
+
     pub fn packing() -> Packing {
         if self.vector {
             return Packing::Custom(supports);

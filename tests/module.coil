@@ -165,3 +165,18 @@ test("single object helpers check recursion and conflicting calls across blocks"
     b.exit = Exit::Return(reply);
     assert!(mismatch("external", graph_object(Target::SystemV64, "wrap", new Graph([a, b], w))));
 }
+
+test("ELF module snapshots optional attributes with and without relocations") {
+    let target = linux_elf("riscv64")?;
+    let tagged = Module::with_target(target)?;
+    target.attributes = None;
+    let plain = Module::with_target(target)?;
+    assert!(tagged.finish()[60] == 6 as byte);
+    assert!(plain.finish()[60] == 5 as byte);
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(Node::Direct("external", Vec::new(), Width::I64));
+    let _ = tagged.function("entry", f)?;
+    let _ = plain.function("entry", f)?;
+    assert!(tagged.finish()[60] == 7 as byte);
+    assert!(plain.finish()[60] == 6 as byte);
+}

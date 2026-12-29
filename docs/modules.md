@@ -148,11 +148,20 @@ with your program's usual startup files and runtime.
 ## Custom targets
 
 Call `Module::with_target(format)` with an
-`armature::builtins::ElfTarget`. Construct it with the ELF machine number,
+`armature::builtins::ElfTarget`. Use `ElfTarget::new` with the ELF machine number,
 unsigned 32-bit flags, instruction size in bytes, a function compiler and
 a graph compiler. Use 1 for variable-length instructions. The size must
 be positive and divide the 16-byte function alignment. Invalid descriptors
 return `BadMachine`, `BadFlags` or `BadAlignment` before accepting bodies.
+
+The five-argument factory leaves `attributes` set to `None`. If you used
+the positional constructor `new ElfTarget(...)`, switch to
+`ElfTarget::new(...)` with the same arguments. A target that needs ELF
+build attributes can set `attributes` to `Some((name, kind, bytes))`
+before creating a module. Supply a section name without a NUL terminator,
+the ELF section type and the complete encoded payload. Armature writes
+one non-allocated section with byte alignment. The target owns the format
+and should describe the requirements of every body in the module.
 
 Each compiler receives a `Function` or `Graph` and returns
 `Result<armature::Artifact, armature::ir::Error>`. Have the callbacks verify their
