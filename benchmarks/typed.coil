@@ -1,0 +1,65 @@
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Backend;
+use armature::ir::generate;
+use armature::a64::Aapcs;
+use armature::x64::SystemV;
+use clock::mono_nanos;
+use io::sync::println;
+use string::format;
+
+// All partial sums remain live until the second loop. Varying the width
+// of the reduction exercises both no-frame and spill paths.
+fn build(int count) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let inputs: Vec<int> = Vec::new();
+    while inputs.len() < count {
+        let c = f.push(Node::Const(w, inputs.len()));
+        inputs.push(f.push(Node::Apply(Binary::Add, 0, c)));
+    }
+    let sum = 1;
+    for id in inputs {
+        sum = f.push(Node::Apply(Binary::Xor, sum, id));
+    }
+    f.output = sum;
+    return f;
+}
+
+fn bench<T: Backend>(T target, string name, int count, int rounds) {
+    let f = build(count);
+    let bytes = 0;
+    let i = 0;
+    let start = mono_nanos();
+    while i < rounds {
+        f.nodes[0] = Node::Const(Width::I64, i);
+        match generate(target, f) {
+            Ok(body) => {
+                bytes = bytes + body.len();
+            },
+            Err(_) => {
+                raise "compile failed";
+            },
+        }
+        i = i + 1;
+    }
+    let elapsed = mono_nanos() - start;
+    let _ = println(
+        format(
+            "%s: %i nodes, %i ns/function, %i bytes/function",
+            name,
+            f.nodes.len(),
+            elapsed / rounds,
+            bytes / rounds,
+        ),
+    );
+}
+
+fn main() {
+    for count in [2, 36] {
+        bench(new SystemV(), "x86_64", count, 10000)?;
+        bench(new Aapcs(), "aarch64", count, 10000)?;
+    }
+}

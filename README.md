@@ -46,7 +46,8 @@ index for invalid arguments, underflow and register exhaustion, or the
 final depth for a result count error. Empty and NUL-containing ELF names fail.
 
 Seven scratch registers bound the number of simultaneously live values.
-Generated functions use no frame, heap, runtime calls or relocations.
+Postfix functions use no frame, heap, runtime calls or relocations.
+Typed functions can [spill to the stack](docs/typed.md#stack-use).
 The caller owns the returned buffer. Raw bytes require a host code loader
 before execution. Objects need a linker for the selected target.
 
@@ -88,10 +89,10 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates arithmetic, control-flow, typed and block examples for each target,
-then links the host objects into a C test. The cross check executes all four
-functions on each emulated CPU against Python references, including signed
-boundaries, nested branches and repeated loop iterations.
+The script generates six functions for each target and links the host
+objects into a C test. Emulated execution checks both targets against
+Python references. Tests cover signed boundaries, loops, spilled values,
+stack writes and stack pointer restoration.
 
 To generate an AArch64 object independently, run
 
@@ -104,10 +105,13 @@ For a quick compilation baseline, run
 
 ```sh
 coil --release --fold-calls off --root ../coil-stdlib/src benchmarks/compile.coil
+coil --release --fold-calls off --root ../coil-stdlib/src benchmarks/typed.coil
 ```
 
-The timed loop changes one literal and emits 100,000 five-operation bodies
-per target. It includes input mutation and output disposal. It excludes
+The first benchmark emits 100,000 five-operation postfix bodies per target.
+The second compiles 10,000 typed functions per size. The six-node case
+fits in registers. The 108-node case forces spilling on both targets.
+The timed loops include input mutation and output disposal. They exclude
 Coil startup, ELF writing, linking and execution. Compare repeated runs
 on the same machine and record the Coil build ID. No memory or throughput
 comparison with Cranelift has been established.

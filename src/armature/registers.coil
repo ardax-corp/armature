@@ -1,3 +1,4 @@
+use armature::stack::FIRST_SLOT;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Error;
@@ -21,6 +22,40 @@ fn assign(
         raise Error::TooManyParameters(params);
     }
     let last = live_until(params, nodes, roots);
+    let (regs, size) = place(params, nodes, args, available, last, false)?;
+    return Ok(regs);
+}
+
+/// Try the full register set first. Only retry with scratch registers
+/// reserved if a live value actually needs a slot.
+fn plan(
+    int params,
+    Vec<Node> nodes,
+    Vec<int> roots,
+    Vec<int> args,
+    int available,
+    int scratch,
+) -> Result<(Vec<int>, int), Error> {
+    if params > args.len() {
+        raise Error::TooManyParameters(params);
+    }
+    let last = live_until(params, nodes, roots);
+    if let Ok(layout) = place(params, nodes, args, available, last, false) {
+        return Ok(layout);
+    }
+    return place(params, nodes, args, available & ~scratch, last, true);
+}
+
+fn place(
+    int params,
+    Vec<Node> nodes,
+    Vec<int> args,
+    int available,
+    Vec<int> last,
+    bool spill,
+) -> Result<(Vec<int>, int), Error> {
+    let slots = 0;
+    let recycled: Vec<int> = Vec::new();
     let regs: Vec<int> = Vec::with_capacity(last.len());
     let free = available;
     while regs.len() < params {
@@ -43,26 +78,45 @@ fn assign(
         match node {
             Node::Apply(_, a, b) => {
                 if last[a] == id {
-                    dst = regs[a];
+                    // Move a spilled accumulator back into a register once
+                    // pressure drops. Otherwise overwrite the old location.
+                    if regs[a] >= FIRST_SLOT && free != 0 {
+                        recycled.push(regs[a]);
+                    } else {
+                        dst = regs[a];
+                    }
                 }
                 if b != a && last[b] == id {
-                    release = 1 << regs[b];
+                    if regs[b] >= FIRST_SLOT {
+                        recycled.push(regs[b]);
+                    } else {
+                        release = 1 << regs[b];
+                    }
                 }
             },
             Node::Const(_, _) => {},
         }
         if dst < 0 {
-            if free == 0 {
+            if free != 0 {
+                dst = 0;
+                while (free & (1 << dst)) == 0 {
+                    dst = dst + 1;
+                }
+                free = free & ~(1 << dst);
+            } else if !spill {
                 raise Error::RegisterPressure(id);
+            } else if recycled.len() > 0 {
+                dst = recycled.pop() ?? -1;
+            } else {
+                if slots >= 510 {
+                    raise Error::FrameLimit(id);
+                }
+                dst = FIRST_SLOT + slots;
+                slots = slots + 1;
             }
-            dst = 0;
-            while (free & (1 << dst)) == 0 {
-                dst = dst + 1;
-            }
-            free = free & ~(1 << dst);
         }
         regs.push(dst);
         free = free | release;
     }
-    return Ok(regs);
+    return Ok((regs, (slots * 8 + 15) & -16));
 }

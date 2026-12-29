@@ -9,16 +9,29 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::allocate;
+use armature::registers::plan;
+use armature::stack::adjust;
+use armature::stack::reload;
+use armature::stack::access;
+use armature::stack::FIRST_SLOT;
 
 class Aapcs {}
 
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
-        let regs = allocate(f, [0, 1, 2, 3, 4, 5, 6, 7], 0xffff)?;
+        let (regs, frame) = plan(
+            f.params.len(),
+            f.nodes,
+            [f.output],
+            [0, 1, 2, 3, 4, 5, 6, 7],
+            0xffff,
+            (1 << 16) | (1 << 17),
+        )?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
+        adjust(code, Target::Aapcs64, frame, true);
         emit_nodes(code, f.nodes, widths, regs);
-        let src = regs[f.output];
+        let src = reload(code, Target::Aapcs64, regs[f.output], 0);
+        adjust(code, Target::Aapcs64, frame, false);
         if src != 0 {
             let mov = 0x2a0003e0;
             if f.result == Width::I64 {
@@ -34,7 +47,11 @@ impl Backend for Aapcs {
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
     let id = widths.len() - nodes.len();
     for node in nodes {
-        let dst = regs[id];
+        let location = regs[id];
+        let dst = location;
+        if dst >= FIRST_SLOT {
+            dst = 16;
+        }
         id = id + 1;
         if dst < 0 {
             continue;
@@ -48,11 +65,13 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
                 code.arm_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
+                let lhs = reload(code, Target::Aapcs64, regs[a], 16);
+                let rhs = reload(code, Target::Aapcs64, regs[b], 17);
                 let size = 0;
                 if widths[a] == Width::I64 {
                     size = 0x80000000;
                 }
-                let src = size | (regs[b] << 16) | (regs[a] << 5);
+                let src = size | (rhs << 16) | (lhs << 5);
                 // Comparisons select the inverse condition for CSET.
                 let opcode = match op {
                     Binary::Add => 0x0b000000,
@@ -72,6 +91,9 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
                     code.word(opcode | src | dst);
                 }
             },
+        }
+        if location >= FIRST_SLOT {
+            access(code, Target::Aapcs64, dst, location, true);
         }
     }
 }

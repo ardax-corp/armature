@@ -1,3 +1,4 @@
+use armature::registers::plan;
 use tests::{assert, matches};
 use armature::ir::Function;
 use armature::ir::Width;
@@ -88,7 +89,7 @@ test("ABI register limits are target decisions") {
         i = i + 1;
     }
     g.output = sum;
-    assert!(matches!(Err(Error::RegisterPressure(9)), generate(new SystemV(), g)));
+    assert!(generate(new SystemV(), g).is_ok());
     assert!(generate(new Aapcs(), g).is_ok());
     assert!(wrap(65536, "bad", []).is_err());
 }
@@ -103,4 +104,56 @@ test("optimizations preserve the public calling signature") {
     let f = Function::new([Width::I32], Width::I32);
     f.output = 0;
     assert!(matches!(Err(Error::ChangedSignature), transform(f, change_abi)));
+}
+
+test("spill frames reuse slots after the last read") {
+    let nodes: Vec<Node> = Vec::new();
+    let sum = 0;
+    let i = 0;
+    // Keep the sole physical register live across the whole chain.
+    // Repeatedly replace a spilled right operand with a new spilled result.
+    while i < 600 {
+        nodes.push(Node::Const(Width::I64, i));
+        nodes.push(Node::Apply(Binary::Add, 0, nodes.len()));
+        sum = nodes.len();
+        // Keep every preceding result live through a dependency.
+        if i > 0 {
+            nodes.push(Node::Apply(Binary::Add, sum, sum - 2));
+            sum = nodes.len();
+        }
+        i = i + 1;
+    }
+    let layout = plan(1, nodes, [0, sum], [0], 1, 0);
+    match layout {
+        Ok(pair) => {
+            let (locations, bytes) = pair;
+            assert!(bytes == 16);
+            assert!(locations.len() == nodes.len() + 1);
+        },
+        Err(_) => {
+            raise "slot reuse failed";
+        },
+    }
+}
+
+test("frame cap checked at the first unencodable value") {
+    let nodes: Vec<Node> = Vec::new();
+    let roots: Vec<int> = Vec::new();
+    let args: Vec<int> = Vec::new();
+    while nodes.len() < 511 {
+        roots.push(nodes.len());
+        nodes.push(Node::Const(Width::I64, 42));
+    }
+    match plan(0, nodes, roots, args, 1, 0) {
+        Ok(pair) => {
+            let (locations, size) = pair;
+            assert!(size == 4080);
+        },
+        Err(_) => {
+            raise "maximum frame failed";
+        },
+    }
+    roots.push(511);
+    nodes.push(Node::Const(Width::I64, 43));
+    assert!(matches!(Err(Error::FrameLimit(511)), plan(0, nodes, roots, args, 1, 0)));
 }

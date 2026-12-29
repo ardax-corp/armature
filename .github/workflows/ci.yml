@@ -21,3 +21,4 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/compile.coil
+      - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/typed.coil

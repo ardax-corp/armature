@@ -58,6 +58,7 @@ enum Error {
     ChangedSignature,
     TooManyParameters(int),
     RegisterPressure(int),
+    FrameLimit(int),
     Unsupported(string),
 }
 

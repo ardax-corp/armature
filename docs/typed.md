@@ -77,9 +77,29 @@ during register allocation, so a separate cleanup pass is optional.
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |
 | `TooManyParameters(count)` | This target would require stack arguments |
-| `RegisterPressure(id)` | No scratch register was free for this definition. Spilling is pending |
+| `RegisterPressure(id)` | A register-only allocator ran out of registers |
+| `FrameLimit(id)` | This value would require a 511th stack slot |
 | `BadSymbol` | The export name is empty or contains a NUL |
 | `Unsupported(reason)` | A target declined a feature |
+
+## Stack use
+
+The built-in targets first try to keep every live temporary in a register.
+When pressure is too high, the allocator reserves two scratch registers
+and places excess values in eight-byte stack slots. Slots become available
+again after the last read. A frame rounds up to a multiple of 16 bytes.
+Small functions need no stack adjustment. No configuration is required.
+
+Each block may reserve up to 4,080 bytes (510 simultaneous slots). This
+keeps the adjustment within a single AArch64 immediate and below one
+4 KiB page. If you hit the limit, consume intermediate values earlier.
+Spilling applies to intermediate values. The register argument limits
+still apply. Run the following to inspect a function with 36 live sums.
+
+```sh
+coil --root ../coil-stdlib/src examples/pressure.coil -- x86_64 reduction > reduction.o
+objdump -d reduction.o
+```
 
 ## Add a backend
 

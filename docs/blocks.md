@@ -88,7 +88,10 @@ removes disconnected blocks and updates edge destinations.
 `generate_graph(backend, g)` returns raw code. Use `new SystemV()` from
 `armature::x64` or `new Aapcs()` from `armature::a64`. Both targets keep
 block parameters in argument registers, limiting each block to six or
-eight parameters respectively. Register exhaustion is a compile error.
+eight parameters respectively. A block can [spill temporaries](typed.md#stack-use)
+to its own stack frame. On each outgoing edge the backend moves arguments
+into their destination registers, then releases the frame. Loop iterations
+therefore reuse the same stack space.
 Use `armature::elf::graph_object(target, name, g)` for an ELF64 object.
 
 For another target, implement `GraphBackend` with

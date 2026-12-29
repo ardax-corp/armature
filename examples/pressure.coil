@@ -1,0 +1,103 @@
+use armature::Target;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::elf::typed_object;
+use armature::elf::graph_object;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Force more live values than either machine has registers. Keep the
+// accumulator on the left through the reduction to exercise spilled results.
+fn reduction() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let values: Vec<int> = Vec::new();
+    let i = 0;
+    while i < 36 {
+        let c = f.push(Node::Const(w, i + 1));
+        values.push(f.push(Node::Apply(Binary::Add, 0, c)));
+        i = i + 1;
+    }
+    let total = f.push(Node::Apply(Binary::Mul, 0, 1));
+    while i > 0 {
+        i = i - 1;
+        total = f.push(Node::Apply(Binary::Sub, total, values[i]));
+    }
+    f.output = total;
+    return f;
+}
+
+// Each iteration mixes the accumulator and decrements a bounded
+// counter. The condition and the value passed to the exit are both live
+// while the reduction runs.
+fn loop_graph() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let mask = entry.push(Node::Const(w, 3));
+    let n = entry.push(Node::Apply(Binary::And, 1, mask));
+    entry.exit = Exit::Jump(new Edge(1, [0, n]));
+    let body = Block::new([w, w]);
+    let inputs: Vec<int> = Vec::new();
+    let i = 1;
+    while i <= 20 {
+        inputs.push(body.push(Node::Const(w, i)));
+        i = i + 1;
+    }
+    let done = body.push(Node::Apply(Binary::LtU, 1, inputs[0]));
+    let next = body.push(Node::Apply(Binary::Sub, 1, inputs[0]));
+    let original = body.push(Node::Apply(Binary::Xor, 0, inputs[19]));
+    let sum = original;
+    for id in inputs {
+        sum = body.push(Node::Apply(Binary::Add, sum, id));
+    }
+    body.exit = Exit::Branch(done, new Edge(2, [sum, original]), new Edge(1, [sum, next]));
+    let finish = Block::new([w, w]);
+    let out = finish.push(Node::Apply(Binary::Xor, 0, 1));
+    finish.exit = Exit::Return(out);
+    return new Graph([entry, body, finish], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 {
+        raise "expected architecture and reduction or loop";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    if argv[2] == "loop" {
+        match graph_object(target, "spill_loop", loop_graph()) {
+            Ok(bytes) => {
+                if write_all(stdout(), bytes).is_err() {
+                    raise "write failed";
+                }
+            },
+            Err(_) => {
+                raise "graph failed";
+            },
+        }
+    } else if argv[2] == "reduction" {
+        match typed_object(target, "reduction", reduction()) {
+            Ok(bytes) => {
+                if write_all(stdout(), bytes).is_err() {
+                    raise "write failed";
+                }
+            },
+            Err(_) => {
+                raise "function failed";
+            },
+        }
+    } else {
+        raise "unknown example";
+    }
+}

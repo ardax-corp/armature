@@ -9,7 +9,11 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::allocate;
+use armature::registers::plan;
+use armature::stack::adjust;
+use armature::stack::reload;
+use armature::stack::access;
+use armature::stack::FIRST_SLOT;
 
 class SystemV {}
 
@@ -20,10 +24,19 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Vec<byte>, Error> {
         // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
-        let regs = allocate(f, [7, 6, 2, 1, 8, 9], 0xfc7)?;
+        let (regs, frame) = plan(
+            f.params.len(),
+            f.nodes,
+            [f.output],
+            [7, 6, 2, 1, 8, 9],
+            0xfc7,
+            (1 << 10) | (1 << 11),
+        )?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
+        adjust(code, Target::SystemV64, frame, true);
         emit_nodes(code, f.nodes, widths, regs);
-        let src = regs[f.output];
+        let src = reload(code, Target::SystemV64, regs[f.output], 0);
+        adjust(code, Target::SystemV64, frame, false);
         if src != 0 {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
         }
@@ -35,7 +48,11 @@ impl Backend for SystemV {
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
     let id = widths.len() - nodes.len();
     for node in nodes {
-        let dst = regs[id];
+        let location = regs[id];
+        let dst = location;
+        if dst >= FIRST_SLOT {
+            dst = 10;
+        }
         id = id + 1;
         if dst < 0 {
             continue;
@@ -49,6 +66,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
                 code.x86_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
+                let lhs = reload(code, Target::SystemV64, regs[a], 10);
+                let rhs = reload(code, Target::SystemV64, regs[b], 11);
                 let wide = widths[a] == Width::I64;
                 let opcode = match op {
                     Binary::Add => 0x03,
@@ -62,16 +81,19 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
                     Binary::LtU => 0x92,
                 };
                 if opcode >= 0x90 && opcode <= 0x9f {
-                    code.x86_rr(0x3b, regs[a], regs[b], wide);
+                    code.x86_rr(0x3b, lhs, rhs, wide);
                     code.x86_rr(0x0f00 | opcode, 0, dst, false);
                     code.x86_rr(0x0fb6, dst, dst, false);
                 } else {
-                    if dst != regs[a] {
-                        code.x86_rr(0x8b, dst, regs[a], wide);
+                    if dst != lhs {
+                        code.x86_rr(0x8b, dst, lhs, wide);
                     }
-                    code.x86_rr(opcode, dst, regs[b], wide);
+                    code.x86_rr(opcode, dst, rhs, wide);
                 }
             },
+        }
+        if location >= FIRST_SLOT {
+            access(code, Target::SystemV64, dst, location, true);
         }
     }
 }

@@ -1,0 +1,82 @@
+use armature::{Code, Target};
+
+// Locations below 32 are register numbers. Each spill slot stores a whole
+// register, including the unspecified upper bits of narrow values.
+const FIRST_SLOT = 32;
+
+// Frames are multiples of 16, up to 4080 bytes (one ARM immediate).
+fn adjust(Code code, Target target, int size, bool enter) {
+    if size == 0 {
+        return;
+    }
+    match target {
+        Target::SystemV64 => {
+            code.emit(0x48);
+            if size < 128 {
+                code.emit(0x83);
+            } else {
+                code.emit(0x81);
+            }
+            if enter {
+                code.emit(0xec);
+            } else {
+                code.emit(0xc4);
+            }
+            if size < 128 {
+                code.emit(size);
+            } else {
+                code.word(size);
+            }
+        },
+        Target::Aapcs64 => {
+            let op = 0x910003ff;
+            if enter {
+                op = 0xd10003ff;
+            }
+            code.word(op | (size << 10));
+        },
+    }
+}
+
+fn access(Code code, Target target, int reg, int location, bool store) {
+    let slot = location - FIRST_SLOT;
+    match target {
+        Target::SystemV64 => {
+            // MOV r64, [RSP + displacement], or the reverse.
+            code.emit(0x48 | ((reg >> 3) << 2));
+            if store {
+                code.emit(0x89);
+            } else {
+                code.emit(0x8b);
+            }
+            let modrm = ((reg & 7) << 3) | 4;
+            if slot >= 16 {
+                modrm = modrm | 0x80;
+            } else if slot > 0 {
+                modrm = modrm | 0x40;
+            }
+            code.emit(modrm);
+            code.emit(0x24);
+            if slot >= 16 {
+                code.word(slot * 8);
+            } else if slot > 0 {
+                code.emit(slot * 8);
+            }
+        },
+        Target::Aapcs64 => {
+            let op = 0xf94003e0;
+            if store {
+                op = 0xf90003e0;
+            }
+            code.word(op | (slot << 10) | reg);
+        },
+    }
+}
+
+fn reload(Code code, Target target, int location, int scratch) -> int {
+    if location < FIRST_SLOT {
+        return location;
+    }
+    access(code, target, scratch, location, false);
+    return scratch;
+}

@@ -6,7 +6,11 @@ use armature::ir::Width;
 use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
-use armature::registers::assign;
+use armature::registers::plan;
+use armature::stack::adjust;
+use armature::stack::reload;
+use armature::stack::access;
+use armature::stack::FIRST_SLOT;
 
 fn roots(Exit exit) -> Vec<int> {
     let ids: Vec<int> = Vec::new();
@@ -30,6 +34,10 @@ fn roots(Exit exit) -> Vec<int> {
 }
 
 fn copy_reg(Code code, Target target, int dst, int src) {
+    if src >= FIRST_SLOT {
+        access(code, target, dst, src, false);
+        return;
+    }
     if dst == src {
         return;
     }
@@ -56,7 +64,7 @@ fn transfer(Code code, Target target, Edge edge, Vec<int> regs, Vec<int> args, i
     while pending > 0 {
         let used = 0;
         for src in sources {
-            if src >= 0 {
+            if src >= 0 && src < FIRST_SLOT {
                 used = used | (1 << src);
             }
         }
@@ -128,13 +136,25 @@ fn lower(
             raise Error::TooManyParameters(block.params.len());
         }
     }
+    let reserved = match target {
+        Target::SystemV64 => (1 << 10) | (1 << 11),
+        Target::Aapcs64 => (1 << 16) | (1 << 17),
+    };
     let code = Code::reserve(g.blocks.len() * 16);
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
     let fixes: Vec<(int, int)> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
-        let regs = assign(block.params.len(), block.nodes, roots(block.exit), args, available)?;
+        let (regs, frame) = plan(
+            block.params.len(),
+            block.nodes,
+            roots(block.exit),
+            args,
+            available,
+            reserved,
+        )?;
+        adjust(code, target, frame, true);
         emit_nodes(code, block.nodes, types[index], regs);
         match block.exit {
             Exit::Unset => {
@@ -142,6 +162,7 @@ fn lower(
             },
             Exit::Return(id) => {
                 copy_reg(code, target, 0, regs[id]);
+                adjust(code, target, frame, false);
                 match target {
                     Target::SystemV64 => code.emit(0xc3),
                     Target::Aapcs64 => code.word(0xd65f03c0),
@@ -149,18 +170,22 @@ fn lower(
             },
             Exit::Jump(edge) => {
                 transfer(code, target, edge, regs, args, scratch);
+                adjust(code, target, frame, false);
                 if edge.target != index + 1 {
                     fixes.push((branch(code, target, -1), edge.target));
                 }
             },
             Exit::Branch(cond, yes, no) => {
-                let skip = branch(code, target, regs[cond]);
+                let condition = reload(code, target, regs[cond], scratch);
+                let skip = branch(code, target, condition);
                 transfer(code, target, yes, regs, args, scratch);
+                adjust(code, target, frame, false);
                 fixes.push((branch(code, target, -1), yes.target));
                 if code.patch(target, skip, code.offset(), index).is_err() {
                     raise Error::JumpRange(index);
                 }
                 transfer(code, target, no, regs, args, scratch);
+                adjust(code, target, frame, false);
                 if no.target != index + 1 {
                     fixes.push((branch(code, target, -1), no.target));
                 }

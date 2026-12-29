@@ -25,14 +25,14 @@ functions, reusable values, verification, optional optimization passes
 and independently implemented targets. Both native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
 add block parameters, jumps, loops, local definition checks and unreachable
-block elimination.
+block elimination. Both typed APIs spill excess values into reusable
+stack slots and restore the stack before each block transfer.
 
 1. **Typed functions and the first Coil adapter.** Lower a small
    subset of Coil MIR after optimization into this API. Test a branch and
    a loop against both Cranelift and Coil's wasm interpreter. Report
    unsupported MIR explicitly. Keep the postfix API as a convenience builder.
-2. **Register allocation and memory.** Add spills,
-   stack alignment, loads and stores. Reuse per-function scratch buffers.
+2. **Register allocation and memory.** Add explicit loads and stores. Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** Extend register-based C entry points to

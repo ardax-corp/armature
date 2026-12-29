@@ -4,8 +4,8 @@ import random
 import struct
 import sys
 
-from unicorn import Uc, UC_ARCH_ARM64, UC_ARCH_X86, UC_MODE_ARM, UC_MODE_64
-from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR, UC_ARM64_REG_PC
+from unicorn import Uc, UC_ARCH_ARM64, UC_ARCH_X86, UC_MODE_ARM, UC_MODE_64, UC_HOOK_MEM_WRITE
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP
 from unicorn.x86_const import UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, UC_X86_REG_RSP, UC_X86_REG_RIP
 
 from unicorn.arm64_const import UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5
@@ -50,6 +50,17 @@ def swaps(a, b):
     return (a - b + original) & MASK
 
 
+def reduction(a, b):
+    return (a * b - sum(a + i for i in range(1, 37))) & MASK
+
+
+def spill_loop(a, b):
+    for _ in range((b & 3) + 1):
+        original = a ^ 20
+        a = (original + 210) & MASK
+    return a ^ original
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     obj = (Path(sys.argv[1]) / (arch + suffix + ".o")).read_bytes()
     assert obj[:6] == b"\x7fELF\x02\x01"
@@ -57,7 +68,19 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     table, = struct.unpack_from("<Q", obj, 40)
     offset, size = struct.unpack_from("<QQ", obj, table + 64 + 24)
     assert 0 < size < 4096
-    cpu.mem_map(BASE, 8192)
+    cpu.mem_map(BASE, 12288)
+    sp = UC_ARM64_REG_SP if arch == "aarch64" else UC_X86_REG_RSP
+    top = STOP + 4096
+    entry = top if arch == "aarch64" else top - 8
+    writes = []
+
+    def check_stack(uc, access, addr, size, value, data):
+        current = uc.reg_read(sp)
+        assert current <= addr and addr + size <= entry, (arch, suffix, addr)
+        assert (entry - current) % 16 == 0
+        writes.append(addr)
+
+    cpu.hook_add(UC_HOOK_MEM_WRITE, check_stack)
     cpu.mem_write(BASE, obj[offset:offset + size])
     rng = random.Random(42)
     edges = [0, 1, (1 << 63) - 1, 1 << 63, MASK]
@@ -75,20 +98,26 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
                 cpu.reg_write(reg, value)
         cpu.reg_write(arg0, a)
         cpu.reg_write(arg1, b)
+        writes.clear()
+        cpu.reg_write(sp, entry)
         if arch == "aarch64":
             cpu.reg_write(UC_ARM64_REG_LR, STOP)
         else:
-            cpu.reg_write(UC_X86_REG_RSP, STOP + 8)
-            cpu.mem_write(STOP + 8, struct.pack("<Q", STOP))
-        cpu.emu_start(BASE, STOP, count=256)
+            cpu.mem_write(entry, struct.pack("<Q", STOP))
+        cpu.emu_start(BASE, STOP, count=2048)
         pc = UC_ARM64_REG_PC if arch == "aarch64" else UC_X86_REG_RIP
         assert cpu.reg_read(pc) == STOP, (arch, suffix, "failed to return")
+        assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
+        assert bool(writes) == (oracle in (reduction, spill_loop)), (arch, suffix)
         mask = 0xffffffff if oracle is mix else MASK
         assert cpu.reg_read(result) & mask == oracle(a, b, *extra), (arch, suffix, a, b)
     print(arch + suffix, len(cases), "cross executions passed")
 
 
-for suffix, oracle in [("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps)]:
+for suffix, oracle in [
+    ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
+    ("-reduction", reduction), ("-loop", spill_loop),
+]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),
