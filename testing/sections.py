@@ -21,6 +21,10 @@ def fixture_bodies(fixture):
     header = data[:offset]
     source = Path(f"adapters/fixtures/{fixture}.coil").read_text()
     names = re.findall(r"^fn (\w+)\(", source, re.M)
+    if fixture == "captures":
+        # Lambda names contain a byte offset that changes with source formatting.
+        name, = set(re.findall(rb"captured::<lambda@[0-9]+>", data))
+        names.insert(-1, name.decode())
     assert names[-1] == "main"
     starts = []
     for name in names:
@@ -415,6 +419,54 @@ def choices():
     print("Callback choices, named functions, cleanup and incompatible origins checked")
 
 
+def captures():
+    header, bodies = fixture_bodies("captures")
+    key = ",".join(bodies)
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    target = list(bodies)[-1]
+    label, = struct.unpack_from("<I", bodies[target], 8 + len(target))
+    opts = ["--callback", "apply_twice", "0", "invoke_capture", "i64,i64,i64",
+            "--capture", str(label), "invoke_capture", "i64,i64,i64"]
+    path = Path("target/captures.cnmir")
+    path.write_bytes(data)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-captures.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
+        assert not subprocess.check_output(["nm", "-u", obj])
+        relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
+        assert relocs.count("invoke_capture") == 2 and target in relocs, relocs
+    reject(data, "unbound MIR heap parameter", key, *opts[5:])
+    reject(data, "duplicate MIR capture dispatcher", key, *opts, *opts[5:])
+    reject(data, "mixes handles and captures", key, *opts,
+           "--function", "100", "3", "invoke_capture", "i64,i64,i64")
+    reject(data, "aliases import", key, *opts,
+           "--import", "100", "invoke_capture", "i64,i64,i64")
+    reject(data, "aliases host", key, *opts,
+           "--host", "100", "invoke_capture", "i64,i64,i64")
+    reject(data, "conflicting MIR callback dispatchers", key,
+           *opts[:3], "other", *opts[4:])
+    alloc = struct.pack("<BIB8I", 16, 4, 4, label, 65539, 0, 3, 0, 1, 2, 21)
+    assert data.count(alloc) == 1
+    for offset, value, message in [(10, 65538, "partial"), (14, 1, "partial"),
+                                   (18, 2, "partial"), (26, 0, "incompatible"),
+                                   (30, 4, "unsupported MIR type"), (34, 20, "capture kinds")]:
+        bad = bytearray(alloc)
+        struct.pack_into("<I", bad, offset, value)
+        reject(data.replace(alloc, bad), message, key, *opts)
+    # Move the allocation to a successor, or loop back to its block.
+    entry = struct.pack("<III", 1, 0, 8) + alloc
+    assert data.count(entry) == 1
+    later = struct.pack("<IIIBIII", 2, 0, 0, 0, 1, 1, 8) + alloc
+    reject(data.replace(entry, later), "scalar captures in MIR entry", key, *opts)
+    ret = struct.pack("<BBIBI", 2, 1, 6, 0, 0)
+    assert ret in bodies["captured"]
+    for term, error in [(struct.pack("<BI", 0, 0), "entry re-entry"),
+                        (struct.pack("<BBIBI", 2, 1, 4, 0, 0), "unsupported MIR type")]:
+        changed = bodies["captured"].replace(ret, term)
+        reject(data.replace(bodies["captured"], changed), error, key, *opts)
+    print("Stack captures, generated dispatcher and invalid closure layouts checked")
+
+
 def memory():
     header, bodies = fixture_bodies("raw")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -477,6 +529,7 @@ if __name__ == "__main__":
     memory()
     callbacks()
     choices()
+    captures()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

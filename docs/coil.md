@@ -270,7 +270,7 @@ fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
-path you may pass the handler and the same `--sites`, `--host`, `--callback`, `--function`,
+path you may pass the handler and the same `--sites`, `--host`, `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
 output object unchanged.
 
@@ -501,7 +501,7 @@ The program prints the branch, loop and named-call results for inputs from −2
 through 16 and checks how often the dispatcher ran. The caller must keep
 both handles valid throughout the call. A MIR `ClearWord` on a borrowed
 handle has no managed frame root to release and yields the false unit
-token. The adapter does not allocate closures or manage captures.
+token.
 
 ### Pass named functions from Coil
 
@@ -525,7 +525,61 @@ parameters. This API also returns the graphs and trap sites.
 The generated code uses constant handles. There is no runtime allocation
 or reference counting for these values. The reader accepts only the
 compiler's reference cleanup for these handles. Custom cleanup, partial
-application, captures and escaping handles remain unsupported.
+application and escaping handles remain unsupported with `--function`.
+
+### Borrow a closure with scalar captures
+
+Use `--capture LABEL DISPATCHER RESULT,i64[,PARAM...]` when a lambda
+captures scalar values and all calls finish before the creating function
+returns. Armature saves a snapshot of the captures on the stack and
+generates the dispatcher in the same object. Give each lambda a distinct
+dispatcher name. Use it in the matching `--callback` declarations.
+
+The [fixture](../adapters/fixtures/captures.coil) passes a lambda to
+`apply_twice`. It captures an integer, a double and a Boolean, then takes
+one integer argument. The dispatcher takes the environment address and
+that integer. It loads the three captures in MIR order and calls the
+lambda with the captures first. No C dispatcher or heap allocator is
+required.
+
+Run on x86-64 Linux after building the archive driver. The lambda name
+includes a source offset, so read both its name and label from the
+current archive. Include the lambda explicitly among the roots.
+`--closure` follows direct calls to find `apply_twice`.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/captures.coil -o target/captures.ccoil
+scripts/archive-object.sh target/captures.ccoil --list > target/captures.tsv
+lambda=$(awk '$2 ~ /^captured::<lambda@/ {print $2}' target/captures.tsv)
+label=$(awk '$2 ~ /^captured::<lambda@/ {print $1}' target/captures.tsv)
+scripts/archive-object.sh target/captures.ccoil --closure "captured,$lambda" \
+    x86_64 target/captures.o \
+    --capture "$label" invoke_capture i64,i64,i64 \
+    --callback apply_twice 0 invoke_capture i64,i64,i64
+cc -DCAPTURES_MAIN tests/captures.c target/captures.o -o target/captures
+target/captures
+```
+
+The [C test](../tests/captures.c) checks two sets of captures for each
+input from −10 through 10 and prints the first result for each input.
+The first three lines should be `318`, `259` and `206`.
+
+For library use, call
+`coil::section::import_captures(section, names, options, functions, captures)`.
+The last argument is a vector of
+`new CaptureBinding(label, symbol, signature)`. The returned graphs start
+with the selected definitions, followed by one dispatcher per binding
+in vector order. Export each appended graph under the binding's symbol.
+Trap site body indices still refer to the selected definitions.
+
+**Lifetime and ABI.** The current reader accepts 1–16 scalar words
+(`i64`, `f64`, `bool`) created in a function's entry block with no back
+edge to entry. Each occupies an eight-byte slot. Repeated calls may borrow
+the same environment. Any external provider must use the matching
+dispatcher and must never retain the address. An arbitrary integer handle
+is invalid for these dispatchers. Returning closures, capturing managed
+references, partial application and user cleanup remain unsupported.
 
 ### Forward callbacks across objects
 

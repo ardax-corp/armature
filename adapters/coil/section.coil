@@ -10,6 +10,8 @@ use collections::set::HashSet;
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
 // verified bodies with a shared section header. No dependence on host archive layout.
 use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
 use armature::signatures::Signatures;
 use armature::ir::Node;
 use armature::chunks::load_chunk;
@@ -65,6 +67,29 @@ class FunctionBinding {
     pub signature: Prototype,
 }
 
+/// Generate a dispatcher for a borrowed scalar environment. Its first
+/// parameter is the environment address. Captures precede regular arguments
+/// in the lambda body, in MIR order.
+class CaptureBinding {
+    pub label: int,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
+fn capture_dispatch(string target, Prototype sig, Vec<Width> fields) -> Graph {
+    let entry = Block::new(sig.params);
+    let args: Vec<int> = Vec::new();
+    for i in 0..fields.len() {
+        args.push(entry.push(Node::LoadAt(fields[i], 0, i * 8)));
+    }
+    for i in 1..sig.params.len() {
+        args.push(i);
+    }
+    let result = entry.push(Node::Direct(target, args, sig.result));
+    entry.exit = Exit::Return(result);
+    return new Graph([entry], sig.result);
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -90,6 +115,7 @@ class Reader {
     access: MemoryAccess,
     next: int,
     has_copy: bool,
+    has_capture: bool,
     callbacks: Vec<CallbackBinding>,
     positions: HashMap<string, int>,
     active: HashMap<int, int>,
@@ -97,6 +123,7 @@ class Reader {
     choices: Vec<int>,
     functions: Vec<FunctionBinding>,
     targets: HashMap<int, int>,
+    captures: HashMap<int, Vec<Width>>,
     home_words: HashSet<int>,
     zeros: HashSet<int>,
     homes: HashSet<int>,
@@ -390,8 +417,35 @@ impl Reader {
         block.outputs.push(dst);
     }
 
-    // A named function with no environment has no object identity visible
-    // through the borrowed callback API. Never expose a handle as an address.
+    fn environment(Source block, int dst, int label, int count) {
+        // A single stack slot per instruction is valid only for a single
+        // dynamic allocation per activation. Entry has no incoming edges.
+        if block.label != 0 || count == 0 || count > 16 {
+            raise "expected 1 to 16 scalar captures in MIR entry";
+        }
+        self.has_capture = true;
+        let fields: Vec<Width> = Vec::new();
+        let kinds = 0;
+        block.nodes.push(Node::StackSlot(8 * count));
+        block.outputs.push(dst);
+        for i in 0..count {
+            let id = self.word()?;
+            fields.push(self.width(id)?);
+            kinds = (kinds << 2) | 1;
+            block.nodes.push(Node::StoreAt(dst, 8 * i, id));
+            block.outputs.push(self.next);
+            self.next = self.next + 1;
+        }
+        if self.word()? != kinds {
+            raise "expected scalar MIR capture kinds";
+        }
+        let prior = self.captures.get_or(label, Vec::new());
+        if prior.len() > 0 && prior != fields {
+            raise "inconsistent MIR capture layout";
+        }
+        let _ = self.captures.insert(label, fields);
+    }
+
     fn function_value(Source block) {
         let dst = self.choice_value(3, Width::I64)?;
         self.expect(4)?;
@@ -402,20 +456,26 @@ impl Reader {
         }
         let item = self.functions[i];
         let operand = self.word()?;
-        if operand != ((item.signature.params.len() - 1) << 16) {
+        let captured = self.captures.contains(label);
+        let count = operand & 65535;
+        if operand >> 16 != item.signature.params.len() - 1 || (!captured && count != 0) {
             raise "unsupported MIR function operand or arity";
         }
-        // No partial arguments, capture values or capture kinds.
-        for j in 0..3 {
+        if self.word()? != 0 || self.word()? != count {
+            raise "partial or captured MIR function unsupported";
+        }
+        if captured {
+            self.environment(block, dst, label, count)?;
+        } else {
             if self.word()? != 0 {
                 raise "captured MIR function unsupported";
             }
+            block.nodes.push(Node::Const(Width::I64, item.handle));
+            block.outputs.push(dst);
         }
         let binding = self.callbacks.len() - self.functions.len() + i;
         let origin = self.forwarding.parameter(0xffffffff, 0, binding);
         self.forwarding.incoming(self.active.get_or(dst, -1), origin);
-        block.nodes.push(Node::Const(Width::I64, item.handle));
-        block.outputs.push(dst);
     }
 
     fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
@@ -790,6 +850,10 @@ impl Reader {
         self.pad_word(0xffffffff)?;
     }
 
+    pub fn fields(int label) -> Vec<Width> {
+        return self.captures.get_or(label, Vec::new());
+    }
+
     pub fn done() -> bool {
         return self.at == self.data.len();
     }
@@ -881,6 +945,7 @@ impl Reader {
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
         self.has_copy = false;
+        self.has_capture = false;
         self.types = self.take(self.count)?;
         if self.functions.len() > 0 {
             self.home_words.clear();
@@ -960,6 +1025,13 @@ impl Reader {
                 }
             } else {
                 raise "unsupported MIR terminator";
+            }
+            if self.has_capture {
+                for target in block.successors {
+                    if target == 0 {
+                        raise "MIR entry re-entry with stack captures";
+                    }
+                }
             }
             block.ended = true;
             blocks.push(block);
@@ -1055,7 +1127,8 @@ fn decode_group(
     Vec<byte> section,
     Vec<string> names,
     Imports options,
-    Vec<FunctionBinding> functions,
+    Vec<FunctionBinding> named,
+    Vec<CaptureBinding> environments,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let handler = options.handler;
@@ -1073,6 +1146,24 @@ fn decode_group(
     let callbacks: Vec<CallbackBinding> = Vec::new();
     for cb in options.callbacks {
         callbacks.push(cb);
+    }
+    let functions: Vec<FunctionBinding> = Vec::new();
+    let generated: HashSet<string> = HashSet::new();
+    let captures: HashMap<int, Vec<Width>> = HashMap::new();
+    for env in environments {
+        if !generated.insert(env.symbol) {
+            raise "duplicate MIR capture dispatcher";
+        }
+        let _ = captures.insert(env.label, Vec::new());
+    }
+    for item in named {
+        if generated.contains(item.symbol) {
+            raise "MIR dispatcher mixes handles and captures";
+        }
+        functions.push(item);
+    }
+    for env in environments {
+        functions.push(new FunctionBinding(env.label, 0, env.symbol, env.signature));
     }
     let targets: HashMap<int, int> = HashMap::new();
     let handles: HashSet<string> = HashSet::new();
@@ -1095,6 +1186,7 @@ fn decode_group(
         access,
         0,
         false,
+        false,
         callbacks,
         positions,
         HashMap::new(),
@@ -1102,6 +1194,7 @@ fn decode_group(
         Vec::new(),
         functions,
         targets,
+        captures,
         HashSet::new(),
         HashSet::new(),
         HashSet::new(),
@@ -1117,6 +1210,9 @@ fn decode_group(
         if !symbols.insert(handler + "#" + item.label.show(), item.symbol) {
             raise "duplicate MIR entry label";
         }
+        if generated.contains(item.symbol) {
+            raise "MIR capture dispatcher aliases import";
+        }
         declare_import(item.symbol, item.signature, handler, signatures)?;
     }
     for host in options.hosts {
@@ -1128,6 +1224,9 @@ fn decode_group(
         }
         if !symbols.insert(handler + "@" + host.id.show(), host.symbol) {
             raise "duplicate MIR host binding";
+        }
+        if generated.contains(host.symbol) {
+            raise "MIR capture dispatcher aliases host";
         }
         declare_import(host.symbol, host.signature, handler, signatures)?;
     }
@@ -1155,6 +1254,15 @@ fn decode_group(
     for item in functions {
         let name = symbols.get_or(handler + "#" + item.label.show(), "");
         let params: Vec<Width> = Vec::new();
+        if captures.contains(item.label) {
+            let fields = reader.fields(item.label);
+            if fields.len() == 0 {
+                raise "unused MIR capture binding";
+            }
+            for w in fields {
+                params.push(w);
+            }
+        }
         for j in 1..item.signature.params.len() {
             params.push(item.signature.params[j]);
         }
@@ -1201,6 +1309,10 @@ fn decode_group(
         }
         i = i + 1;
     }
+    for env in environments {
+        let target = symbols.get_or(handler + "#" + env.label.show(), "");
+        graphs.push(capture_dispatch(target, env.signature, reader.fields(env.label)));
+    }
     return Ok(graphs);
 }
 
@@ -1211,7 +1323,7 @@ fn import_group(
 ) -> Result<Vec<Graph>, string> {
     let options = Imports::new();
     options.handler = handler;
-    return decode_group(section, names, options, Vec::new(), Trace::new(false));
+    return decode_group(section, names, options, Vec::new(), Vec::new(), Trace::new(false));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -1281,8 +1393,19 @@ fn import_functions(
     Imports options,
     Vec<FunctionBinding> functions,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_captures(section, names, options, functions, Vec::new());
+}
+
+/// Generated dispatcher graphs follow the requested definitions in binding order.
+fn import_captures(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, functions, trace)?;
+    let graphs = decode_group(section, names, options, functions, captures, trace)?;
     return Ok((graphs, trace.sites));
 }
 

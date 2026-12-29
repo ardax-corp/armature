@@ -84,11 +84,12 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers,
+   [borrowed closures with scalar captures](docs/coil.md#borrow-a-closure-with-scalar-captures),
    [capture-free named functions](docs/coil.md#pass-named-functions-from-coil),
    [runtime selection in branches and loops](docs/coil.md#choose-a-callback-at-runtime)
    and [forwarding across objects](docs/coil.md#forward-callbacks-across-objects)
    through typed imports.
-   Add managed values, closure construction and dictionary calls. Keep unsupported
+   Add managed values, escaping closures and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack

@@ -1,0 +1,26 @@
+use io::sync::println;
+
+#[inline(never)]
+fn apply_twice(fn(int x) -> int f, int x) -> int {
+    return f(f(x));
+}
+
+#[inline(never)]
+fn captured(int a, float b, bool add, int x) -> int {
+    return apply_twice(
+        fn (int y) use (a, b, add) => if add {
+            a * y + (b as int)
+        } else {
+            a * y - (b as int)
+        },
+        x,
+    );
+}
+
+fn main() {
+    let n = -10;
+    while n <= 10 {
+        println(captured(n, 2.5, n > 0, 3).show())?;
+        n = n + 1;
+    }
+}

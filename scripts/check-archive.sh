@@ -30,7 +30,15 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 "$driver" "$choices" --list > "$work/entries"
 bump=$(label bump)
 decrease=$(label decrease)
+captures=$work/captures.ccoil
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/captures.coil -o "$captures"
+"$driver" "$captures" --list > "$work/entries"
+lambda=$(awk '$2 ~ /^captured::<lambda@/ { print $2 }' "$work/entries")
+entry=$(label "$lambda")
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$captures" --closure "captured,$lambda" "$arch" "$work/captures.o" \
+        --capture "$entry" invoke_capture i64,i64,i64 \
+        --callback apply_twice 0 invoke_capture i64,i64,i64
     "$driver" "$choices" --closure bump,decrease,named_choice,pick_loop "$arch" "$work/choices.o" \
         --function "$bump" 11 invoke_choice i64,i64,i64 \
         --function "$decrease" 22 invoke_choice i64,i64,i64 \
@@ -64,6 +72,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DCAPTURES_MAIN tests/captures.c "$work/captures.o" -o "$work/captures"
+        "$work/captures" > "$work/captures.txt"
         cc -DCHOICES_MAIN tests/choices.c "$work/choices.o" -o "$work/choices"
         "$work/choices" > "$work/choices.txt"
         cc -DDISPATCH_MAIN tests/dispatch.c "$work/callbacks.o" -o "$work/dispatch"

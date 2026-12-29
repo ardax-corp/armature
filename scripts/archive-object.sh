@@ -36,7 +36,7 @@ if $closure; then
     for ((i=0; i < $#; i++)); do
         case ${options[i]} in
             --import) imports+=("${options[i+1]:-}"); ((i+=3)) ;;
-            --host) ((i+=3)) ;;
+            --host|--capture) ((i+=3)) ;;
             --callback|--function) ((i+=4)) ;;
         esac
     done
