@@ -27,7 +27,9 @@ def stack_accesses(arch, code):
     decoded = 0
     for insn in decoder.disasm(code, 0):
         decoded += insn.size
-        if insn.mnemonic != "lea" and any(
+        if arch == "x86_64" and insn.mnemonic in ("push", "pop"):
+            count += 1
+        elif insn.mnemonic != "lea" and any(
             op.type == cs.CS_OP_MEM and op.mem.base == stack for op in insn.operands
         ):
             count += 1
@@ -91,7 +93,7 @@ def check_limits(rows):
     failures = []
     for (arch, case), actual in rows.items():
         limit = limits[arch, case]
-        if case in ("add5", "diamonds", "nested", "series") and limit[1] != 0:
+        if case in ("add5", "diamonds", "nested", "series", "checked") and limit[1] != 0:
             failures.append(f"{arch} {case} must remain stack-free")
         failures.extend(regressions(f"{arch} {case}", actual, limit))
     # Exercise the detector with a real stack store. Give it enough byte
@@ -101,6 +103,8 @@ def check_limits(rows):
         actual = len(code), stack_accesses(arch, code)
         if not list(regressions(arch, actual, (len(code), 0))):
             failures.append(f"{arch} failed to detect a deliberate spill")
+    if stack_accesses("x86_64", bytes.fromhex("5058")) != 2:
+        failures.append("x86_64 failed to count register saves and restores")
     if failures:
         raise SystemExit("\n".join(failures))
     print(f"{len(rows)} code size and stack limits passed. All deliberate spills detected.")

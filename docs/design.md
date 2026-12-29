@@ -44,13 +44,18 @@ This works because the adapter only imports pure expressions and Armature
 specifies a result for every operand pair. If a future operation can fault
 on its own, branch before executing that operation.
 
-The first multiplication check divides the wrapped product by a nonzero
-multiplier and checks for lost bits. The generated total division is safe
-even when the multiplier is zero. It also checks MIN times −1 explicitly
-because signed division wraps for that pair. This costs a division on the
-normal path. A future target can use overflow flags or the high half of
-the signed product. Compare the `checked` and `series` rows in the
-[graph benchmarks](../README.md) to track the overhead of all checks.
+Signed multiplication uses [both halves of the product](typed.md#high-half-multiplication).
+The high half must match the sign extension of the low half. This avoids
+division on the success path and covers MIN times −1 without a special case.
+When all guards share one reason the adapter materializes that constant in
+the failure block. Only the site travels along each failure edge.
+
+On the `checked` loop in the [graph benchmarks](../README.md), these changes
+and the x86-64 product pairing reduced code size from 443 to 259 bytes on
+x86-64, 320 to 264 on AArch64 and 308 to 248 on RV64. The loop has no
+stack accesses on any target. The benchmark now counts x86-64 PUSH and
+POP as well as explicit stack operands. Earlier measurements counted only
+explicit stack operands.
 
 ## Value numbering and control flow
 

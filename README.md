@@ -190,7 +190,7 @@ once, using the requested node budget divided by its node count.
 | `total` | Independent end-to-end `generate_graph` timing with normal per-block allocation |
 | `reused` | End-to-end `generate_graph` with a [GraphCompiler](docs/targets.md) constructed once outside the timed loop |
 | `bytes` | Raw machine code size, excluding ELF metadata |
-| `stack` | Static instructions with an explicit RSP or SP memory operand, excluding address calculation and implicit call/return accesses |
+| `stack` | Static instructions with an RSP or SP memory operand plus x86-64 PUSH and POP. Excludes address calculations and implicit call/return accesses |
 | `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
 | `allocs` | Unavailable on the current Coil build. Live heap bytes do not count allocations |
 
@@ -207,9 +207,9 @@ Run the same static checks as CI with the benchmark dependencies above.
 scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 ```
 
-CI fails when code bytes or explicit stack accesses exceed the
+CI fails when code bytes or stack accesses exceed the
 [checked-in limits](benchmarks/code-size.txt) for any target. Timing and
-RSS are informational. The add, diamonds, nested loops and wrapping series
+RSS are informational. The add, diamonds, nested loops and both versions of the series loop
 must stay stack-free. The checker also disassembles a deliberate stack
 store on each architecture and verifies that the zero-access limit rejects it.
 

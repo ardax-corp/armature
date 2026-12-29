@@ -3,6 +3,7 @@ use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
 use armature::ir::is_division;
+use armature::ir::is_high_product;
 use armature::machine::Condition;
 
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
@@ -175,7 +176,7 @@ fn reversed(Binary op) -> bool {
 }
 
 fn fits(Binary op, int n) -> bool {
-    if is_division(op) {
+    if is_division(op) || is_high_product(op) {
         return false;
     }
     if is_shift(op) {
@@ -244,6 +245,8 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         Binary::Add => 0,
         Binary::Sub => 0,
         Binary::Mul => 0,
+        Binary::MulHighS => 1,
+        Binary::MulHighU => 3,
         Binary::And => 7,
         Binary::Or => 6,
         Binary::Xor => 4,
@@ -267,6 +270,20 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         Binary::LtS => 2,
         Binary::LtU => 3,
     };
+    if word && is_high_product(op) {
+        // RV64 words are sign extended. Signed operands can multiply
+        // directly. For unsigned words, shift both low halves into the
+        // upper halves, then MULHU gives the full unsigned 32x32 product.
+        if op == Binary::MulHighU {
+            i_type(code, 0x1013, 31, lhs, 32);
+            i_type(code, 0x1013, dst, rhs, 32);
+            code.word(0x02003033 | (dst << 7) | (31 << 15) | (dst << 20));
+        } else {
+            code.word(0x02000033 | (dst << 7) | (lhs << 15) | (rhs << 20));
+        }
+        i_type(code, 0x5013, dst, dst, 0x420); // SRAI 32 restores word sign extension.
+        return;
+    }
     if kind < 0 {
         shift(code, op, word, dst, lhs, rhs, immediate);
         return;
@@ -288,7 +305,7 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         }
         i_type(code, bits | 0x13, dst, lhs, rhs);
     } else {
-        if op == Binary::Mul || is_division(op) {
+        if op == Binary::Mul || is_division(op) || is_high_product(op) {
             bits = bits | (1 << 25);
         } else if op == Binary::Sub {
             bits = bits | (1 << 30);

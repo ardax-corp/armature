@@ -20,39 +20,61 @@ fn literal(Block b, int id) -> Option<int> {
     return None;
 }
 
-fn needs_guard(Binary op, Option<int> rhs) -> bool {
+// A negative result means no check. Zero means that the operands
+// determine the reason at runtime, otherwise this is a fixed reason code.
+fn reason_for(Binary op, Option<int> rhs) -> int {
     if let Some(n) = rhs {
         if op == Binary::Shl || op == Binary::ShrS {
-            return n < 0 || n >= 64;
+            return if n < 0 || n >= 64 {
+                4
+            } else {
+                -1
+            };
         }
         if op == Binary::DivS || op == Binary::RemS {
-            return n == 0 || (op == Binary::DivS && n == -1);
+            if n == 0 {
+                return 2;
+            }
+            return if op == Binary::DivS && n == -1 {
+                1
+            } else {
+                -1
+            };
         }
         if n == 0 || (op == Binary::Mul && n == 1) {
-            return false;
+            return -1;
         }
     }
-    return op == Binary::Add ||
-           op == Binary::Sub ||
-           op == Binary::Mul ||
-           op == Binary::Shl ||
-           op == Binary::ShrS ||
-           op == Binary::DivS ||
-           op == Binary::RemS;
+    return match op {
+        Binary::Add => 1,
+        Binary::Sub => 1,
+        Binary::Mul => 1,
+        Binary::Shl => 4,
+        Binary::ShrS => 4,
+        Binary::DivS => 0,
+        Binary::RemS => 2,
+        default => -1,
+    };
 }
 
-// Return the failure predicate and the adapter's reason code as local IDs.
+// Return the predicate and, for dynamic division, the zero-divisor bit.
 fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
     let w = Width::I64;
     if op == Binary::Shl || op == Binary::ShrS {
         let limit = b.push(Node::Const(w, 64));
-        return (b.push(Node::Apply(Binary::GeU, y, limit)), b.push(Node::Const(w, 4)));
+        return (b.push(Node::Apply(Binary::GeU, y, limit)), -1);
+    }
+    if op == Binary::Mul {
+        // A signed product fits exactly when all upper bits copy bit 63.
+        let high = b.push(Node::Apply(Binary::MulHighS, x, y));
+        let shift = b.push(Node::Const(w, 63));
+        let sign = b.push(Node::Apply(Binary::ShrS, value, shift));
+        return (b.push(Node::Apply(Binary::Ne, high, sign)), -1);
     }
     let zero = b.push(Node::Const(w, 0));
     if op == Binary::RemS {
-        return (b.push(Node::Apply(Binary::Eq, y, zero)), b.push(Node::Const(w, 2)));
+        return (b.push(Node::Apply(Binary::Eq, y, zero)), -1);
     }
-    let overflow = b.push(Node::Const(w, 1));
     if op == Binary::Add || op == Binary::Sub {
         // Add overflows if the result differs in sign from both operands.
         // Subtract overflows if x differs in sign from both y and the result.
@@ -64,26 +86,16 @@ fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
         };
         let second = b.push(Node::Apply(Binary::Xor, y, other));
         let signs = b.push(Node::Apply(Binary::And, first, second));
-        return (b.push(Node::Apply(Binary::LtS, signs, zero)), overflow);
+        return (b.push(Node::Apply(Binary::LtS, signs, zero)), -1);
     }
     let min = b.push(Node::Const(w, -9223372036854775807 - 1));
     let neg = b.push(Node::Const(w, -1));
     let left = b.push(Node::Apply(Binary::Eq, x, min));
     let right = b.push(Node::Apply(Binary::Eq, y, neg));
     let special = b.push(Node::Apply(Binary::And, left, right));
-    if op == Binary::DivS {
-        let empty = b.push(Node::Apply(Binary::Eq, y, zero));
-        let bad = b.push(Node::Apply(Binary::Or, special, empty));
-        let bit = b.push(Node::Convert(Conversion::ZeroExtend, empty));
-        return (bad, b.push(Node::Apply(Binary::Add, overflow, bit)));
-    }
-    // A nonzero multiplier must recover x by division. MIN * -1 is
-    // exceptional because the total division also wraps back to MIN.
-    let quotient = b.push(Node::Apply(Binary::DivS, value, y));
-    let different = b.push(Node::Apply(Binary::Ne, quotient, x));
-    let nonzero = b.push(Node::Apply(Binary::Ne, y, zero));
-    let lost = b.push(Node::Apply(Binary::And, different, nonzero));
-    return (b.push(Node::Apply(Binary::Or, lost, special)), overflow);
+    let empty = b.push(Node::Apply(Binary::Eq, y, zero));
+    let bad = b.push(Node::Apply(Binary::Or, special, empty));
+    return (bad, empty);
 }
 
 fn mapped(Edge e, Vec<int> ids) -> Edge {
@@ -137,38 +149,64 @@ fn uses(Block b) -> Vec<int> {
     return last;
 }
 
-fn failure(string handler) -> Block {
+// Materialize a common reason only on the failure path. This shortens
+// live ranges in loops and still gives mixed checks one shared handler.
+fn failure(string handler, int common) -> Block {
     let w = Width::I64;
     let fail = Block::new([w, w]);
-    if handler != "" {
-        let _ = fail.push(Node::Direct(handler, [0, 1], w));
+    let reason = 0;
+    let site = 1;
+    if common > 0 {
+        fail = Block::new([w]);
+        reason = fail.push(Node::Const(w, common));
+        site = 0;
     }
-    fail.exit = Exit::Trap(0, 1);
+    if handler != "" {
+        let _ = fail.push(Node::Direct(handler, [reason, site], w));
+    }
+    fail.exit = Exit::Trap(reason, site);
     return fail;
 }
 
-fn has_guard(Block b) -> bool {
+fn combine(int prior, int reason) -> int {
+    if prior < 0 {
+        return reason;
+    }
+    if reason < 0 || prior == reason {
+        return prior;
+    }
+    return 0;
+}
+
+fn block_reason(Block b) -> int {
+    let prior = -1;
     for node in b.nodes {
         if let Node::Apply(op, _, rhs) = node {
-            if needs_guard(op, literal(b, rhs)) {
-                return true;
+            prior = combine(prior, reason_for(op, literal(b, rhs)));
+            if prior == 0 {
+                break;
             }
         }
     }
-    return false;
+    return prior;
 }
 
 // Keep original block indices stable for loops and phi arguments. Only
 // values read after a guard become parameters of its continuation.
 fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let common = -1;
     for block in g.blocks {
+        let reason = block_reason(block);
+        reasons.push(reason);
+        common = combine(common, reason);
         out.push(block);
     }
     let fail = -1;
     let index = 0;
     for src in g.blocks {
-        if !has_guard(src) {
+        if reasons[index] < 0 {
             index = index + 1;
             continue;
         }
@@ -192,15 +230,25 @@ fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler)
                 active.push(at);
             }
             if let Node::Apply(op, a, c) = node {
-                if !needs_guard(op, literal(src, c)) {
+                let kind = reason_for(op, literal(src, c));
+                if kind < 0 {
                     continue;
                 }
                 if fail < 0 {
                     fail = out.len();
-                    out.push(failure(handler));
+                    out.push(failure(handler, common));
                 }
-                let (bad, reason) = guard(b, op, ids[a], ids[c], result);
+                let (bad, zero) = guard(b, op, ids[a], ids[c], result);
+                let metadata: Vec<int> = Vec::new();
+                if kind == 0 {
+                    let bit = b.push(Node::Convert(Conversion::ZeroExtend, zero));
+                    let overflow = b.push(Node::Const(Width::I64, 1));
+                    metadata.push(b.push(Node::Apply(Binary::Add, overflow, bit)));
+                } else if common == 0 {
+                    metadata.push(b.push(Node::Const(Width::I64, kind)));
+                }
                 let site = b.push(Node::Const(Width::I64, sites[index][at - src.params.len()]));
+                metadata.push(site);
                 let params: Vec<Width> = Vec::new();
                 let args: Vec<int> = Vec::new();
                 let live: Vec<int> = Vec::new();
@@ -213,11 +261,7 @@ fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler)
                     }
                 }
                 active = live;
-                b.exit = Exit::Branch(
-                    bad,
-                    new Edge(fail, [reason, site]),
-                    new Edge(out.len(), args),
-                );
+                b.exit = Exit::Branch(bad, new Edge(fail, metadata), new Edge(out.len(), args));
                 out[current] = b;
                 current = out.len();
                 b = Block::new(params);

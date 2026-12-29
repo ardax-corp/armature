@@ -53,6 +53,7 @@ that change definition order.
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
+| [`Binary::MulHighS`, `MulHighU`](#high-half-multiplication) | Upper half of the full product |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
 | [Division and remainder](#division-and-remainder) | Same width as both operands |
 | [Shifts and rotations](#shifts-and-rotations) | Same width as both operands |
@@ -116,6 +117,37 @@ fn main() {
 }
 ```
 
+## High-half multiplication
+
+Use `Binary::MulHighS` for signed operands and `Binary::MulHighU` for
+unsigned operands. Both take two I32 or two I64 values and return the
+same width. For width N, compute the exact 2N-bit product and return bits
+N through 2N−1. For example, with I32 inputs `0xffffffff` and `2`, the
+signed high half is `0xffffffff` and the unsigned high half is `1`.
+
+Use `Mul` for the low half. To check for signed overflow, compare the high
+half with the sign extension of the low half. The following function
+returns I32 one on overflow and zero otherwise.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, verify};
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], Width::I32);
+    let low = f.push(Node::Apply(Binary::Mul, 0, 1));
+    let high = f.push(Node::Apply(Binary::MulHighS, 0, 1));
+    let count = f.push(Node::Const(w, 63));
+    let sign = f.push(Node::Apply(Binary::ShrS, low, count));
+    f.output = f.push(Node::Apply(Binary::Ne, high, sign));
+    let _ = verify(f)?;
+}
+```
+
+For I32, shift by 31. Unsigned multiplication overflows exactly when
+`MulHighU` is nonzero. Neither operation traps. A frontend can use the
+comparison as a [branch to a trap block](blocks.md#runtime-traps).
+
 ## Division and remainder
 
 Use `Node::Apply(op, dividend, divisor)` with two I32 or two I64 operands.
@@ -154,7 +186,7 @@ fn main() {
 
 If the source language requires an error, test the operands before the
 operation. The result alone cannot distinguish division by zero from a
-valid quotient. See [Coil's import restrictions](coil.md#integer-traps).
+valid quotient. See [Coil's arithmetic guards](coil.md#integer-traps).
 
 ## Shifts and rotations
 
@@ -258,7 +290,7 @@ The built-in targets first try to keep every live temporary in a register.
 When pressure is too high, the allocator reserves two scratch registers
 and places excess values in eight-byte stack slots. Slots become available
 again after the last read. A frame rounds up to a multiple of 16 bytes.
-On x86-64, a division or remainder may temporarily use up to 16 additional
+On x86-64, division, remainder and high-half multiplication may use up to 16 extra
 stack bytes to preserve registers. These saves are restored before the
 result is spilled. Calls also use temporary space. No configuration is required.
 

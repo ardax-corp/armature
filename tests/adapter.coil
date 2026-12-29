@@ -122,3 +122,23 @@ test("negation reuses the synthetic zero without shadowing user IDs") {
         assert!(check_case(t, g).is_ok());
     }
 }
+
+test("uniform guards pass only the site and build their reason on the failure path") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv7 = imul v0, v0\nv8 = iadd v7, v0\nreturn v8\n}";
+    let g = import_with_handler(source, "f", "report")?;
+    assert!(g.blocks[1].params.len() == 1);
+    assert!(matches!(Exit::Trap(1, 0), g.blocks[1].exit));
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
+test("different constant reasons share the two-argument failure path") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv3 = ishl v0, v0\nv4 = irem v3, v0\nreturn v4\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks[1].params.len() == 2);
+    assert!(matches!(Exit::Trap(0, 1), g.blocks[1].exit));
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+}

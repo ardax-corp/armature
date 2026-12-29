@@ -66,6 +66,13 @@ enum Binary {
     DivU,
     RemS,
     RemU,
+    MulHighS,
+    MulHighU,
+}
+
+/// Upper half of the full signed or unsigned product at the operand width.
+fn is_high_product(Binary op) -> bool {
+    return op == Binary::MulHighS || op == Binary::MulHighU;
 }
 
 /// Total division. Zero divisors yield all ones and the dividend.

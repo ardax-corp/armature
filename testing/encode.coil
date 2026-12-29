@@ -64,6 +64,8 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::DivU,
         Binary::RemS,
         Binary::RemU,
+        Binary::MulHighS,
+        Binary::MulHighU,
     ];
     let code = Code::reserve(32);
     let target = native_machine(t);
@@ -126,6 +128,22 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
             Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
         };
+    } else if op == 36 {
+        // Adjacent low and high products with low in RAX, RDX live and
+        // either R11 available or R11 occupied (independent fallback).
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let extra = if n > 100 {
+            11
+        } else {
+            9
+        };
+        let low = Node::Apply(Binary::Mul, 0, 1);
+        let high = Node::Apply(binary[(n % 100) - 1], 0, 1);
+        x64(code, target, [low, high], [w, w, w, w, w, w], [a, b, 2, extra, 0, d], [0]);
     } else if op == 31 || op == 33 {
         // Full path through verification, physical liveness and allocation.
         let w = if bits == 32 {
@@ -215,8 +233,8 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         match t {
             Native::SystemV64 => {
                 if op == 35 && n >= 22 {
-                    // Simulate live values in the implicit divide registers and
-                    // each possible divisor temporary, including when spilling.
+                    // Simulate live values in the implicit RAX/RDX pair and
+                    // each possible RHS temporary, including when spilling.
                     x64(
                         code,
                         target,

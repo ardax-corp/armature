@@ -2,10 +2,11 @@
 from dataclasses import dataclass, field
 import random
 
-OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call ne les leu gts gtu ges geu shl shrs shru rotl rotr divs divu rems remu".split()
+OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call ne les leu gts gtu ges geu shl shrs shru rotl rotr divs divu rems remu mulhs mulhu".split()
 COMPARISONS = OPS[7:10] + OPS[16:23]
 SHIFTS = OPS[23:28]
 DIVISIONS = OPS[28:32]
+HIGH_PRODUCTS = OPS[32:34]
 MASK = (1 << 64) - 1
 DATA, CALLBACK = 0x30000, 0x40000
 
@@ -53,7 +54,7 @@ def expression(rng, b, pressure):
         w = rng.choice([32, 64])
         x = rng.choice(ids[w])
         y = rng.choice(ids[w]) if rng.randrange(3) else x
-        op = rng.choice(OPS[1:7] + COMPARISONS + SHIFTS + DIVISIONS + ["convert", "store", "load", "const"])
+        op = rng.choice(OPS[1:7] + COMPARISONS + SHIFTS + DIVISIONS + HIGH_PRODUCTS + ["convert", "store", "load", "const"])
         if op == "convert":
             op = "trunc" if w == 64 else rng.choice(["sext", "zext"])
             w = 96 - w
@@ -187,6 +188,7 @@ def interpret(blocks, args, memory):
                 n = y % bits
                 v = {"add": x + y, "sub": x - y, "mul": x * y, "and": x & y,
                      "or": x | y, "xor": x ^ y, "eq": x == y, "ltu": x < y,
+                     "mulhs": (sx * sy) >> bits, "mulhu": (x * y) >> bits,
                      "shl": x << n, "shrs": sx >> n, "shru": x >> n,
                      "rotl": (x << n) | (x >> (bits - n)),
                      "rotr": (x >> n) | (x << (bits - n)),

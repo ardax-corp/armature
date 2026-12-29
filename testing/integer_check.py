@@ -1,4 +1,4 @@
-"""Execute shifts, rotations and division with aliased registers and spills."""
+"""Execute shifts, rotations, high products and division with aliased registers and spills."""
 from itertools import product
 from pathlib import Path
 import struct
@@ -12,6 +12,7 @@ CODE, STACK, STOP = 0x10000, 0x90000, 0x91000
 MASK = (1 << 64) - 1
 SHIFTS = range(17, 22)
 DIVISIONS = range(22, 26)
+HIGH = range(26, 28)
 COUNTS = (0, 1, 7, 31, 32, 33, 63, 64, 65, -1, -32, -(1 << 63), (1 << 63) - 1)
 VALUES = (0, 1, -1, 0x8000000080000000, 0x12345678abcdef81)
 
@@ -20,6 +21,11 @@ def expected(op, width, x, count):
     sign = 1 << (width - 1)
     mask = 2 * sign - 1
     x &= mask
+    if op in HIGH:
+        y = count & mask
+        if op == 26:
+            x, y = (x ^ sign) - sign, (y ^ sign) - sign
+        return (x * y >> width) & mask
     if op in DIVISIONS:
         y = count & mask
         if not y:
@@ -40,12 +46,12 @@ def expected(op, width, x, count):
 
 
 def check(arch, ops):
-    division = ops == DIVISIONS
+    implicit_pair = ops in (DIVISIONS, HIGH)
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         regs = {0: x86.UC_X86_REG_RAX, 1: x86.UC_X86_REG_RCX,
                 7: x86.UC_X86_REG_RDI, 9: x86.UC_X86_REG_R9}
-        if division:
+        if implicit_pair:
             regs.update({2: x86.UC_X86_REG_RDX, 6: x86.UC_X86_REG_RSI})
         arg, result, sp, link = 7, 0, x86.UC_X86_REG_RSP, None
         pc = x86.UC_X86_REG_RIP
@@ -79,12 +85,17 @@ def check(arch, ops):
     # The current allocator cannot overwrite a distinct right operand.
     locations = [(a, b, d) for a, b, d in product(regs, repeat=3) if d != b or a == b]
     locations += [(32, 33, 34), (arg, 33, arg), (32, arg, 34), (32, 32, 32)]
-    if division:
+    if implicit_pair:
         locations += [(32, 33, 32), (32, 33, arg), (32, arg, 32)]
     cases = [(35, w, a, b, d, op) for w, op in product((32, 64), ops)
              for a, b, d in locations]
     cases += [(31, w, op, swap, 0, n) for w, op, swap, n
               in product((32, 64), ops, (0, 1), COUNTS)]
+    if arch == "x86_64" and ops == HIGH:
+        # R11 is a reserved spill scratch in the standalone cases.
+        cases += [(36, w, a, b, d, op + busy)
+                  for w, op, busy in product((32, 64), HIGH, (0, 100))
+                  for a, b, d in ((7, 6, 7), (7, 6, 2), (7, 2, 7), (2, 6, 1), (7, 7, 7))]
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "shifts"
         path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases))
@@ -95,6 +106,8 @@ def check(arch, ops):
     pos = runs = 0
     for i, case in enumerate(cases):
         kind, w, a, b, dst, n = case
+        if kind == 36:
+            regs[11] = x86.UC_X86_REG_R11
         length = data[pos]
         code = data[pos + 1:pos + 1 + length]
         pos += length + 1
@@ -102,20 +115,24 @@ def check(arch, ops):
         start = CODE + i * 128
         cpu.mem_write(start, code)
         inputs = [(VALUES[j % len(VALUES)], c) for j, c in enumerate(COUNTS)]
-        if division:
+        if implicit_pair:
             minimum = -(1 << (w - 1))
             inputs += [(minimum, -1), (minimum, 0), (minimum, 1), (minimum, 3),
                        (minimum, minimum), (-7, 3), (7, -3), (-7, -3), (0, 0), (-1, 0)]
         for value, count in inputs:
             cpu.reg_write(sp, STACK)
-            if kind == 35:
-                op = n
+            if kind in (35, 36):
+                op = n % 100
                 for loc in regs:
                     write(loc, 0xfeed000000000000 + loc)
                 write(a, word(value, w))
                 write(b, word(count, w))
                 x, y = read(a), read(b)
                 saved = {k: read(k) for k in regs if k != dst}
+                if kind == 36:
+                    saved = {k: read(k) for k in (a, b, 2, 11) if k != dst}
+                    if n < 100:
+                        del saved[11]
                 end = start + length
             else:
                 op, dst = a, result
@@ -131,15 +148,19 @@ def check(arch, ops):
             cpu.emu_start(start, end, count=32)
             want = word(expected(op, w, x, y), w)
             mask = MASK if arch == "riscv64" else (1 << w) - 1
+            if kind == 36:
+                assert read(0) & mask == (x * y) & mask, (case, x, y, code.hex())
             assert read(dst) & mask == want, (arch, case, x, y, read(dst), want, code.hex())
             assert cpu.reg_read(pc) == end and cpu.reg_read(sp) == STACK + 8 * (
                 kind == 31 and link is None), (arch, case)
             assert all(read(k) == v for k, v in saved.items()), (arch, case, saved, code.hex())
             runs += 1
     assert pos == len(data)
-    print(arch, runs, "division" if division else "shift and rotation", "executions passed")
+    name = {DIVISIONS: "division", HIGH: "high product", SHIFTS: "shift and rotation"}
+    print(arch, runs, name[ops], "executions passed")
 
 
 for target in ("x86_64", "aarch64", "riscv64"):
     check(target, SHIFTS)
     check(target, DIVISIONS)
+    check(target, HIGH)

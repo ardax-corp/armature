@@ -104,6 +104,8 @@ impl Reader {
             29 => Node::Apply(Binary::DivU, a[0], a[1]),
             30 => Node::Apply(Binary::RemS, a[0], a[1]),
             31 => Node::Apply(Binary::RemU, a[0], a[1]),
+            32 => Node::Apply(Binary::MulHighS, a[0], a[1]),
+            33 => Node::Apply(Binary::MulHighU, a[0], a[1]),
             default => Node::Apply(binary[op - 1], a[0], a[1]),
         };
     }

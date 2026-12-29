@@ -120,6 +120,15 @@ the defined results on zero and signed overflow. RV64IM supplies these
 directly. AArch64 adjusts the quotient on zero and computes the remainder
 with a multiply-subtract. x86-64 guards hardware division and preserves
 the implicit input and output registers around it.
+For [high-half products](typed.md#high-half-multiplication) use the
+operand width to choose the split point. AArch64 and RV64 use native high
+products for I64 and widen I32 operands before extracting bits 32–63.
+RV64 also restores the ABI sign extension of each word result. x86-64
+can emit an adjacent `Mul` and `MulHighS` or `MulHighU` on identical
+operands as one instruction when the low result is in RAX, both inputs
+and the high result are in registers, and any live RDX can be saved in
+a free R11. Other placements work independently.
+
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.

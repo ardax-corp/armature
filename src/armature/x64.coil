@@ -3,6 +3,7 @@ use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
 use armature::ir::is_division;
+use armature::ir::is_high_product;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -222,7 +223,7 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
     }
 }
 
-// DIV and IDIV clobber RAX and RDX. Scan once per block with a divide.
+// Full products and division clobber RAX and RDX. Scan once per block.
 // Unassigned registers need no save. Both operands have already been
 // reloaded before any pushes and RSP is restored before the result spills.
 fn occupied(Vec<int> regs) -> int {
@@ -235,10 +236,47 @@ fn occupied(Vec<int> regs) -> int {
     return mask;
 }
 
-fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
+// A full multiply also writes the low half to RAX. When allocation
+// already put that result there, emit the pair once. Avoid a stack
+// save when R11 is free for the entire block. A spill, folded operand
+// or incompatible placement falls back to independent instructions.
+fn product_pair(Code code, Binary op, bool wide, int lhs, int rhs, int high, int used) -> bool {
+    if lhs <= 0 ||
+       lhs >= FIRST_SLOT ||
+       rhs <= 0 ||
+       rhs >= FIRST_SLOT ||
+       high <= 0 ||
+       high >= FIRST_SLOT {
+        return false;
+    }
+    let preserve = high != 2 && (used & 4) != 0;
+    if preserve {
+        if (used & (1 << 11)) != 0 {
+            return false;
+        }
+        code.x86_rr(0x8b, 11, 2, true);
+    }
+    code.x86_rr(0x8b, 0, lhs, wide);
+    let subcode = if op == Binary::MulHighS {
+        5
+    } else {
+        4
+    };
+    code.x86_rr(0xf7, subcode, rhs, wide);
+    if high != 2 {
+        code.x86_rr(0x8b, high, 2, wide);
+    }
+    if preserve {
+        code.x86_rr(0x8b, 2, 11, true);
+    }
+    return true;
+}
+
+fn implicit_pair(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
     let signed = op == Binary::DivS || op == Binary::RemS;
     let rem = op == Binary::RemS || op == Binary::RemU;
-    // If the divisor occupies RAX or RDX its temporary also preserves
+    let high = is_high_product(op);
+    // If the right operand occupies RAX or RDX its temporary also preserves
     // the original bits. Only the other implicit register may need a save.
     let original = rhs;
     let save = used & ~(1 << dst) & ~(1 << rhs);
@@ -248,7 +286,7 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
     if (save & 4) != 0 {
         code.emit(0x52);
     }
-    let saved_divisor = false;
+    let saved_rhs = false;
     if rhs == 0 || rhs == 2 {
         let temp = 1;
         if lhs == 1 || dst == 1 {
@@ -264,8 +302,8 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
                 temp = 9;
             }
         }
-        saved_divisor = (save & (1 << temp)) != 0;
-        if saved_divisor {
+        saved_rhs = (save & (1 << temp)) != 0;
+        if saved_rhs {
             code.emit(0x50 + temp);
         }
         code.x86_rr(0x8b, temp, rhs, true);
@@ -279,7 +317,7 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
     // most 32 bytes. No guards are needed for a known safe divisor.
     let zero = -1;
     let minus = -1;
-    if !safe {
+    if !high && !safe {
         code.x86_rr(0x85, rhs, rhs, wide);
         code.emit(0x75); // JNZ
         let nonzero = code.offset();
@@ -311,7 +349,14 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
             code.patch_x86_short(normal);
         }
     }
-    if signed {
+    if high {
+        let subcode = if op == Binary::MulHighS {
+            5
+        } else {
+            4
+        };
+        code.x86_rr(0xf7, subcode, rhs, wide);
+    } else if signed {
         if wide {
             code.emit(0x48);
         }
@@ -327,7 +372,7 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
     if zero >= 0 {
         code.patch_x86_short(zero);
     }
-    let result = if rem {
+    let result = if high || rem {
         2
     } else {
         0
@@ -338,7 +383,7 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
     if rhs != original && dst != original {
         code.x86_rr(0x8b, original, rhs, true);
     }
-    if saved_divisor {
+    if saved_rhs {
         code.emit(0x58 + rhs);
     }
     if (save & 4) != 0 {
@@ -365,6 +410,7 @@ fn emit_nodes(
 ) {
     let call_index = 0;
     let used = -1;
+    let paired = false;
     let params = widths.len() - nodes.len();
     let id = params;
     for node in nodes {
@@ -374,6 +420,10 @@ fn emit_nodes(
             dst = 10;
         }
         id = id + 1;
+        if paired {
+            paired = false;
+            continue;
+        }
         if dst == -1 {
             continue;
         }
@@ -493,6 +543,27 @@ fn emit_nodes(
                 code.x86_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
+                if op == Binary::Mul && dst == 0 && id < widths.len() {
+                    if let Node::Apply(next, x, y) = nodes[id - params] {
+                        if is_high_product(next) && x == a && y == b {
+                            if used < 0 {
+                                used = occupied(regs);
+                            }
+                            paired = product_pair(
+                                code,
+                                next,
+                                widths[a] == Width::I64,
+                                regs[a],
+                                regs[b],
+                                regs[id],
+                                used,
+                            );
+                            if paired {
+                                continue;
+                            }
+                        }
+                    }
+                }
                 let (src, imm) = select(target.fits, nodes, params, op, a, b);
                 let lhs = reload(code, target, regs[src], 10);
                 let wide = widths[a] == Width::I64;
@@ -509,19 +580,19 @@ fn emit_nodes(
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
                     let rhs = reload(code, target, regs[b], 11);
-                    if is_division(op) {
+                    if is_division(op) || is_high_product(op) {
                         if used < 0 {
                             used = occupied(regs);
                         }
                         let safe = false;
-                        if b >= params {
+                        if is_division(op) && b >= params {
                             if let Node::Const(_, _) = nodes[b - params] {
                                 let divisor = literal(nodes[b - params]);
                                 safe = divisor != 0 &&
                                        (divisor != -1 || op == Binary::DivU || op == Binary::RemU);
                             }
                         }
-                        divide(code, op, wide, dst, lhs, rhs, used, safe);
+                        implicit_pair(code, op, wide, dst, lhs, rhs, used, safe);
                     } else if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
@@ -652,7 +723,7 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
-    if is_division(op) {
+    if is_division(op) || is_high_product(op) {
         return false;
     }
     if is_shift(op) {
@@ -689,6 +760,8 @@ fn operation_code(Binary op) -> int {
         Binary::DivU => -1,
         Binary::RemS => -1,
         Binary::RemU => -1,
+        Binary::MulHighS => -1,
+        Binary::MulHighU => -1,
     };
 }
 

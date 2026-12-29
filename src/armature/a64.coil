@@ -1,5 +1,6 @@
 use armature::ir::is_comparison;
 use armature::ir::is_division;
+use armature::ir::is_high_product;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
@@ -379,6 +380,15 @@ fn emit_nodes(
                     let src = size | (rhs << 16) | (lhs << 5);
                     if is_division(op) {
                         divide(code, target, op, size, opcode, dst, lhs, rhs, regs[a]);
+                    } else if size == 0 && is_high_product(op) {
+                        // SMULL/UMULL widen W inputs to X, then LSR #32.
+                        let widen = if op == Binary::MulHighS {
+                            0x9b207c00
+                        } else {
+                            0x9ba07c00
+                        };
+                        code.word(widen | src | dst);
+                        code.word(0xd360fc00 | (dst << 5) | dst);
                     } else if opcode < 16 {
                         code.word(0x6b00001f | src);
                     } else {
@@ -485,6 +495,8 @@ fn operation_code(Binary op) -> int {
         Binary::Add => 0x0b000000,
         Binary::Sub => 0x4b000000,
         Binary::Mul => 0x1b007c00,
+        Binary::MulHighS => 0x9b407c00,
+        Binary::MulHighU => 0x9bc07c00,
         Binary::And => 0x0a000000,
         Binary::Or => 0x2a000000,
         Binary::Xor => 0x4a000000,
