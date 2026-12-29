@@ -1,0 +1,33 @@
+use io::sync::println;
+
+#[inline(never)]
+fn choose_text(bool first, string a, string b) -> string {
+    return if first {
+        a
+    } else {
+        b
+    };
+}
+
+#[inline(never)]
+fn sign_text(int n, string negative, string zero, string positive) -> string {
+    if n < 0 {
+        return negative;
+    }
+    if n == 0 {
+        return zero;
+    }
+    return positive;
+}
+
+fn main() {
+    let a = "red";
+    let b = "blue";
+    let c = "green";
+    let n = -2;
+    while n <= 2 {
+        println(choose_text(n < 0, a, b))?;
+        println(sign_text(n, a, b, c))?;
+        n += 1;
+    }
+}

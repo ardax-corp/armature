@@ -1,6 +1,6 @@
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_factory_group};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_factory_group, import_retained};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -49,13 +49,21 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let at = 4;
     let handler = "";
     if at < argv.len() && !argv[at].starts_with("--") {
         handler = argv[at];
         at = at + 1;
+    }
+    let retain = "";
+    if at + 1 < argv.len() && argv[at] == "--retain-return" {
+        retain = argv[at + 1];
+        if retain == "" {
+            raise "missing retain symbol";
+        }
+        at += 2;
     }
     let bindings: Vec<Binding> = Vec::new();
     let hosts: Vec<HostBinding> = Vec::new();
@@ -71,6 +79,8 @@ fn main() {
         if argv[at] == "--sites" && !locations {
             locations = true;
             at = at + 1;
+        } else if retain != "" {
+            raise "retained returns only support --sites";
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
             access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
                 MemoryAccess::Native
@@ -147,14 +157,18 @@ fn main() {
     };
     let names = argv[2].split(",");
     let options = new Imports(handler, bindings, hosts, callbacks, locations, access);
-    let (graphs, sites) = import_factory_group(
-        data,
-        names,
-        options,
-        functions,
-        captures,
-        new FactoryBindings(factories, wrappers, external),
-    )?;
+    let (graphs, sites) = if retain != "" {
+        import_retained(data, names, retain, handler, locations)?
+    } else {
+        import_factory_group(
+            data,
+            names,
+            options,
+            functions,
+            captures,
+            new FactoryBindings(factories, wrappers, external),
+        )?
+    };
     let dispatchers: HashSet<string> = HashSet::new();
     for env in captures {
         if dispatchers.insert(env.symbol) {

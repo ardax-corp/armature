@@ -525,6 +525,38 @@ def iteration():
     print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
+def retained():
+    header, bodies = fixture_bodies("retained")
+    names = "choose_text,sign_text"
+    data = header + struct.pack("<I", 2) + bodies["choose_text"] + bodies["sign_text"]
+    section = Path("target/retained.cnmir")
+    section.write_bytes(data)
+    opts = ["--retain-return", "retain_text"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-retained.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, names, section, *opts]))
+        assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"retain_text"]
+    reject(data, "unsupported MIR type 3", names)
+    reject(data, "invalid MIR import symbol", names, "retain_text", *opts)
+    reject(data, "retained returns only support", names, *opts, "--allow-memory")
+    # Replace the first branch's unconditional rc.inc of v1.
+    inc = struct.pack("<BIIB", 52, 5, 1, 0)
+    arm = struct.pack("<II", 1, 1) + inc
+    assert data.count(arm) == 1
+    for instructions, error in [
+        ([], "expected exactly one retain"),
+        ([inc, inc], "expected final retain"),
+        ([inc[:-1] + struct.pack("<BI", 1, 0)], "unexpected MIR tag"),
+        ([bytes([53]) + inc[1:]], "unsupported managed MIR instruction"),
+        ([struct.pack("<BIIB", 52, 5, 2, 0)], "wrong retained MIR return"),
+        ([struct.pack("<BIIB", 52, 5, 3, 0)], "expected final retain"),
+        ([struct.pack("<BIIB", 52, 5, 0, 0)], "expected final retain"),
+    ]:
+        replacement = struct.pack("<II", 1, len(instructions)) + b"".join(instructions)
+        reject(data.replace(arm, replacement), error, names, *opts)
+    print("Retained parameters, ownership transfer and invalid returns checked")
+
+
 def factories():
     header, bodies = fixture_bodies("factory")
     def label(name):
@@ -737,6 +769,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    retained()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

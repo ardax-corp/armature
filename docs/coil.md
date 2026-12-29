@@ -365,6 +365,51 @@ Use the [archive driver](#compile-selected-functions-from-a-coil-archive)
 for real archives. The Python helper in the adapter tests assumes known
 adjacent bodies and is only suitable for those controlled fixtures.
 
+### Return a retained parameter
+
+Use `--retain-return SYMBOL` for a group of functions that select one of
+their borrowed managed arguments and return an owned reference to it.
+This opt-in mode is for the native MIR reader. The adapter treats each
+`HeapRef` as an opaque I64 handle. It does not read the object or assume
+a particular reference-count layout.
+
+The runtime supplies a function with the C signature
+`int64_t retain_text(int64_t handle)` when the symbol is `retain_text`.
+It must acquire one strong reference and return the same handle.
+The caller keeps all input references valid for the call and releases
+the returned reference when finished. Passing the same object in two
+argument positions still adds just one reference.
+
+The [fixture](../adapters/fixtures/retained.coil) chooses between two
+strings using a Boolean or three strings using an integer's sign.
+Run this example on x86-64 Linux after building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/retained.coil -o target/retained.ccoil
+scripts/archive-object.sh target/retained.ccoil choose_text,sign_text \
+    x86_64 target/retained.o --retain-return retain_text
+cc -DRETAINED_MAIN tests/retained.c target/retained.o -o target/retained
+target/retained
+```
+
+The [C harness](../tests/retained.c) supplies a small test runtime.
+It prints ten lines and checks the returned identity, retain count and
+balance after release. Replace this shim with a hook for your runtime
+when integrating. Never use the test object's layout for Coil objects.
+
+Library users call
+`coil::section::import_retained(section, names, retain, handler, locations)`
+to get the graphs and trap sites. Pass an empty handler for ordinary
+trap exits. The CLI accepts a positional trap handler before
+`--retain-return` and optional `--sites` after it.
+
+Every return must immediately follow an unconditional `rc.inc` of the
+same entry parameter. Scalar computations and branches may precede that
+pair. The reader rejects other calls, decrements, conditional retains,
+MIR phi nodes, managed temporaries and paired ownership variants.
+Compile scalar and closure functions in separate groups.
+
 ### Link a second object or C helper
 
 Use `coil::section::import_bound(section, names, handler, bindings, locations)`

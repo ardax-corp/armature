@@ -52,7 +52,7 @@ choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
 "$driver" "$two" --list > "$work/entries"
 mapfile -t targets < <(awk '$2 ~ /^two::<lambda@/ {print $1}' "$work/entries")
 [[ ${#targets[@]} == 2 ]]
-for fixture in iteration carried factory; do
+for fixture in iteration carried factory retained; do
     coil compile --root "$stdlib" --fold-calls off --auto-par off \
         "adapters/fixtures/$fixture.coil" -o "$work/$fixture.ccoil"
 done
@@ -63,6 +63,8 @@ factory_args=(
 )
 wrapper_args=(--forward-factory preset configured --forward-factory configured nested)
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$work/retained.ccoil" choose_text,sign_text "$arch" "$work/retained.o" \
+        --retain-return retain_text
     "$driver" "$work/factory.ccoil" --closure combine,rolling,run_choice "$arch" "$work/factory.o" \
         "${factory_args[@]}" "${wrapper_args[@]}"
     "$driver" "$work/factory.ccoil" --closure adder,adjust,pick_op,joined,nested "$arch" \
@@ -132,6 +134,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DRETAINED_MAIN tests/retained.c "$work/retained.o" -o "$work/test-retained"
+        "$work/test-retained" > "$work/retained.txt"
         cc -DFACTORY_MAIN tests/factory.c "$work/factory.o" -o "$work/test-factory"
         "$work/test-factory" > "$work/factory.txt"
         cc -DFACTORY_MAIN tests/factory.c "$work/uses.o" "$work/factories.o" -o "$work/test-split"

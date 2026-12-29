@@ -624,8 +624,13 @@ impl Reader {
         args.push(dst);
     }
 
-    fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
-        let tag = self.octet()?;
+    fn instruction(
+        int tag,
+        Source block,
+        HashMap<int, bool> flags,
+        string handler,
+        HashSet<int> wrapping,
+    ) {
         if tag <= 2 {
             let w = scalar(tag)?;
             let lo = self.word()?;
@@ -1108,6 +1113,7 @@ impl Reader {
         string name,
         string handler,
         HashMap<string, string> symbols,
+        bool managed,
         Trace trace,
     ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
@@ -1143,17 +1149,20 @@ impl Reader {
         }
         let entry = Source::new(0);
         let arity = self.word()?;
-        // A heap parameter must lead to a bound indirect call. Keep
-        // width() strict so it cannot be consumed as a scalar.
+        // Managed parameters are opaque and only eligible for retention
+        // on return. Callback imports instead need dispatcher evidence.
+        // width() stays strict in both cases.
         if self.active.len() > 0 {
             self.active.clear();
         }
         for i in 0..arity {
             let id = self.word()?;
             if id < self.count && self.data[self.types + id] as int == 3 {
-                let index = self.positions.get_or(name + "#" + i.show(), -1);
-                let slot = self.forwarding.parameter(label_id, i, index);
-                let _ = self.active.insert(id, slot);
+                if !managed {
+                    let index = self.positions.get_or(name + "#" + i.show(), -1);
+                    let slot = self.forwarding.parameter(label_id, i, index);
+                    let _ = self.active.insert(id, slot);
+                }
                 entry.params.push(Width::I64);
             } else {
                 entry.params.push(self.width(id)?);
@@ -1161,7 +1170,12 @@ impl Reader {
             entry.inputs.push(id);
         }
         let kind = self.octet()?;
-        let result = if let Some(factory) = self.factory {
+        let result = if managed {
+            if kind != 3 {
+                raise "expected managed MIR result";
+            }
+            Width::I64
+        } else if let Some(factory) = self.factory {
             if kind != 3 {
                 raise "expected MIR factory heap result";
             }
@@ -1209,8 +1223,27 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            let retained = -1;
             for i in 0..count {
-                self.instruction(block, flags, handler, wrapping)?;
+                let tag = self.octet()?;
+                if managed && tag == 52 {
+                    // Only a final unconditional rc.inc can transfer one
+                    // owned reference. Its unit token has no later use.
+                    let _ = self.value(Width::Bool)?;
+                    retained = self.word()?;
+                    self.expect(0)?;
+                    if i + 1 != count ||
+                       retained >= self.count ||
+                       self.data[self.types + retained] as int != 3 ||
+                       position(entry.inputs, retained) < 0 {
+                        raise "expected final retain of a MIR parameter";
+                    }
+                    continue;
+                }
+                if managed && tag > 6 {
+                    raise "unsupported managed MIR instruction";
+                }
+                self.instruction(tag, block, flags, handler, wrapping)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -1220,6 +1253,9 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
+            if managed && ((term == 2) != (retained >= 0)) {
+                raise "expected exactly one retain per MIR return";
+            }
             if term == 0 {
                 block.successors.push(self.word()?);
                 if self.output >= 0 {
@@ -1234,7 +1270,16 @@ impl Reader {
                 block.successors.push(self.word()?);
             } else if term == 2 {
                 self.expect(1)?;
-                if self.output >= 0 {
+                if managed {
+                    if self.word()? != retained {
+                        raise "wrong retained MIR return";
+                    }
+                    block.nodes.push(Node::Direct(handler + "!retain", [retained], Width::I64));
+                    block.outputs.push(self.next);
+                    block.operand = self.next;
+                    self.next = self.next + 1;
+                    returned = true;
+                } else if self.output >= 0 {
                     if self.word()? != self.output {
                         raise "wrong MIR factory return";
                     }
@@ -1278,6 +1323,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if managed && !returned {
+            raise "missing managed MIR return";
         }
         if is_factory && !returned {
             raise "missing MIR factory return";
@@ -1417,6 +1465,7 @@ fn decode_group(
     Vec<FunctionBinding> named,
     Vec<CaptureBinding> environments,
     FactoryBindings contracts,
+    string retain,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
@@ -1601,6 +1650,10 @@ fn decode_group(
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
+    if retain != "" {
+        let _ = symbols.insert(handler + "!retain", retain);
+        declare_import(retain, new Prototype([Width::I64], Width::I64), handler, signatures)?;
+    }
     for item in options.bindings {
         if item.label < 0 || item.label >= 0xffffffff {
             raise "invalid MIR import label";
@@ -1655,7 +1708,7 @@ fn decode_group(
             raise "invalid MIR function or trap handler";
         }
         trace.body = graphs.len();
-        let g = reader.body(name, handler, symbols, trace)?;
+        let g = reader.body(name, handler, symbols, retain != "", trace)?;
         if !signatures.declare(name, g.blocks[0].params, g.result).unwrap_or(false) {
             raise "duplicate MIR function";
         }
@@ -1752,8 +1805,37 @@ fn import_group(
         Vec::new(),
         Vec::new(),
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
+        "",
         Trace::new(false),
     );
+}
+
+/// Retain one borrowed parameter on each return. The runtime hook takes
+/// one opaque I64 handle and returns that same handle after retaining it.
+fn import_retained(
+    Vec<byte> section,
+    Vec<string> names,
+    string retain,
+    string handler,
+    bool locations,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    if retain == "" {
+        raise "missing retain symbol";
+    }
+    let options = Imports::new();
+    options.handler = handler;
+    let trace = Trace::new(locations);
+    let graphs = decode_group(
+        section,
+        names,
+        options,
+        Vec::new(),
+        Vec::new(),
+        new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
+        retain,
+        trace,
+    )?;
+    return Ok((graphs, trace.sites));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -1870,7 +1952,7 @@ fn import_factory_group(
     FactoryBindings contracts,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, functions, captures, contracts, trace)?;
+    let graphs = decode_group(section, names, options, functions, captures, contracts, "", trace)?;
     return Ok((graphs, trace.sites));
 }
 

@@ -116,6 +116,7 @@ extern int check_two_captures(void);
 extern int check_iteration(void);
 extern int check_carried(void);
 extern int check_factory(void);
+extern int check_retained(void);
 
 int main(void) {
     int copy_error = check_copy();
@@ -142,6 +143,7 @@ int main(void) {
     if (check_iteration()) return 20;
     if (check_carried()) return 21;
     if (check_factory()) return 22;
+    if (check_retained()) return 23;
     if (branch_sum(0) != 0 || branch_sum(1) != 1 || branch_sum(10) != 55) return 2;
     const long max = 0x7fffffffffffffffL, min = -max - 1;
     const long values[] = {min, min + 1, -3037000500L, -2, -1, 0, 1, 2,
