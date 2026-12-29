@@ -249,7 +249,32 @@ fn check_block(
         Exit::Return(x) => read(cells, regs, x)?,
         Exit::Jump(e) => check_edge(t, e, regs, cells, args, scratch)?,
         Exit::Branch(cond, yes, no) => {
-            read(cells, regs, cond)?;
+            if regs[cond] == -1 && cond >= b.params.len() {
+                match b.nodes[cond - b.params.len()] {
+                    Node::Apply(op, a, rhs) => {
+                        if op != Binary::Eq && op != Binary::LtS && op != Binary::LtU {
+                            raise "invalid deferred operation";
+                        }
+                        let (src, imm) = select(
+                            machine(t).branch_fits,
+                            b.nodes,
+                            b.params.len(),
+                            op,
+                            a,
+                            rhs,
+                        );
+                        read(cells, regs, src)?;
+                        if imm < 0 {
+                            read(cells, regs, rhs)?;
+                        }
+                    },
+                    default => {
+                        raise "lost branch condition";
+                    },
+                }
+            } else {
+                read(cells, regs, cond)?;
+            }
             check_edge(t, yes, regs, cells, args, scratch)?;
             check_edge(t, no, regs, cells, args, scratch)?;
         },

@@ -32,6 +32,8 @@ block elimination. Both typed APIs spill excess values into reusable
 stack slots and restore the stack before each block transfer. Both support
 [8-, 16-, 32- and 64-bit memory operations](docs/memory.md).
 
+The native targets support [comparison branches](docs/blocks.md#comparison-branches)
+and fallthrough selection, including short branches on [RV64](docs/riscv64.md).
 All three native emitters support [indirect C calls](docs/calls.md) with integer
 arguments in registers and on the stack. Functions and graph blocks accept
 up to 256 integer parameters, including stack arguments on loop backedges.
@@ -54,7 +56,6 @@ Coil engines and all three Armature targets.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.
-   Optimize [RV64](docs/riscv64.md) comparison branches and short jumps.
    Add typed vector lanes, loads, shuffles, SSE2 and NEON lowering, scalar
    fallback and explicit opt-in feature sets. Compare lanes with scalar
    references on native and emulated targets.

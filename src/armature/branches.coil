@@ -1,3 +1,8 @@
+use armature::machine::Condition;
+use armature::ir::Binary;
+use armature::ir::operands;
+use armature::immediates::literal;
+use armature::immediates::select;
 use armature::graph::GraphBackend;
 use armature::Code;
 use armature::machine::Machine;
@@ -16,15 +21,72 @@ use armature::stack::reload;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
 
-fn roots(Exit exit) -> Vec<int> {
+// Only defer a comparison when the exit is its sole consumer. Check the
+// suffix, including variable-length calls and both outgoing arguments.
+fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
+    let i = id - b.params.len();
+    if i < 0 {
+        return false;
+    }
+    if let Node::Apply(op, _, _) = b.nodes[i] {
+        if op != Binary::Eq && op != Binary::LtS && op != Binary::LtU {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    for v in yes.args {
+        if v == id {
+            return false;
+        }
+    }
+    for v in no.args {
+        if v == id {
+            return false;
+        }
+    }
+    i = i + 1;
+    while i < b.nodes.len() {
+        let node = b.nodes[i];
+        let (x, y) = operands(node);
+        if x == id || y == id {
+            return false;
+        }
+        if let Node::Call(pointer, inputs, _) = node {
+            if pointer == id {
+                return false;
+            }
+            for v in inputs {
+                if v == id {
+                    return false;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
     let ids: Vec<int> = Vec::new();
-    match exit {
+    match block.exit {
         Exit::Return(id) => ids.push(id),
         Exit::Jump(edge) => {
             return edge.args;
         },
         Exit::Branch(cond, yes, no) => {
-            ids.push(cond);
+            if fuse && single_compare(block, cond, yes, no) {
+                let params = block.params.len();
+                if let Node::Apply(op, a, b) = block.nodes[cond - params] {
+                    let (lhs, imm) = select(target.branch_fits, block.nodes, params, op, a, b);
+                    ids.push(lhs);
+                    if imm < 0 {
+                        ids.push(b);
+                    }
+                }
+            } else {
+                ids.push(cond);
+            }
             for id in yes.args {
                 ids.push(id);
             }
@@ -155,20 +217,33 @@ class LocalAllocator {
 
 impl LocalAllocator {
     pub fn allocate(Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        let first = self.plan(block, true);
+        // Deferring a comparison can extend two lifetimes instead of one.
+        // Never reject a block that fit with a materialized Boolean.
+        if let Err(Error::FrameLimit(_)) = first {
+            if let Exit::Branch(_, _, _) = block.exit {
+                return self.plan(block, false);
+            }
+        }
+        return first;
+    }
+
+    fn plan(Block block, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        let abi = self.target.abi;
         return layout_with(
             self.target,
             block.params.len(),
             block.nodes,
-            roots(block.exit),
-            self.target.abi.args,
-            self.target.abi.available & ~(1 << self.target.abi.pointer),
-            self.target.abi.reserved(),
+            roots(self.target, block, fuse),
+            abi.args,
+            abi.available & ~(1 << abi.pointer),
+            abi.reserved(),
             match block.exit {
                 Exit::Return(id) => id,
                 default => -1,
             },
-            self.target.abi.result,
-            self.target.abi.alignment,
+            abi.result,
+            abi.alignment,
         );
     }
 }
@@ -183,12 +258,81 @@ impl Locations for LocalAllocator {
     }
 }
 
+fn unchanged(Edge edge, Vec<int> regs, Vec<int> args, int frame) -> bool {
+    if frame != 0 || edge.args.len() > args.len() {
+        return false;
+    }
+    let i = 0;
+    for id in edge.args {
+        if regs[id] != args[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Reload before comparing, with no moves or frame changes between the
+// comparison and its jump. The allocator keeps both operands live to here.
+fn conditional(
+    Code code,
+    Machine t,
+    Block block,
+    Vec<Width> widths,
+    Vec<int> regs,
+    int id,
+    bool when_true,
+    bool far,
+) -> int {
+    let scratch = t.abi.pointer;
+    if regs[id] < 0 {
+        let params = block.params.len();
+        if let Node::Apply(op, a, b) = block.nodes[id - params] {
+            let (src, imm) = select(t.branch_fits, block.nodes, params, op, a, b);
+            let lhs = reload(code, t, regs[src], scratch);
+            let rhs = if imm >= 0 {
+                literal(block.nodes[imm - params])
+            } else {
+                reload(code, t, regs[b], t.abi.temporary)
+            };
+            let c = new Condition(op, widths[a] == Width::I64, lhs, rhs, imm >= 0);
+            return t.branch(code, c, !when_true, far);
+        }
+    }
+    let reg = reload(code, t, regs[id], scratch);
+    return t.branch(code, new Condition(Binary::Eq, false, reg, 0, true), when_true, far);
+}
+
+fn fix(Code code, Machine t, int site, int dest, bool short) -> bool {
+    if short {
+        return t.resolve(code, site, dest);
+    }
+    return t.patch(code, site, dest);
+}
+
 fn lower<T: Locations>(
     T source,
     Machine target,
     Graph g,
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+) -> Result<Vec<byte>, Error> {
+    // A rare range miss replays the same placements with long branches.
+    // The usual path needs no size estimates, code shifting or extra pass.
+    let first = emit_graph_body(source, target, g, types, emit_nodes, false);
+    if let Err(Error::JumpRange(_)) = first {
+        return emit_graph_body(source, target, g, types, emit_nodes, true);
+    }
+    return first;
+}
+
+fn emit_graph_body<T: Locations>(
+    T source,
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    bool far,
 ) -> Result<Vec<byte>, Error> {
     let args = target.abi.args;
     let scratch = target.abi.pointer;
@@ -233,7 +377,7 @@ fn lower<T: Locations>(
         }
     }
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
-    let fixes: Vec<(int, int)> = Vec::new();
+    let fixes: Vec<(int, int, bool)> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
@@ -256,32 +400,67 @@ fn lower<T: Locations>(
                 target.ret(code);
             },
             Exit::Jump(edge) => {
-                transfer(code, target, edge, regs, args, scratch, frame);
+                if !unchanged(edge, regs, args, 0) {
+                    transfer(code, target, edge, regs, args, scratch, frame);
+                }
                 adjust(code, target, frame, false);
                 if edge.target != index + 1 {
-                    fixes.push((target.jump(code, -1), edge.target));
+                    fixes.push((target.jump(code, -1), edge.target, false));
                 }
             },
             Exit::Branch(cond, yes, no) => {
-                let condition = reload(code, target, regs[cond], scratch);
-                let skip = target.jump(code, condition);
-                transfer(code, target, yes, regs, args, scratch, frame);
-                adjust(code, target, frame, false);
-                fixes.push((target.jump(code, -1), yes.target));
-                if !target.patch(code, skip, code.offset()) {
-                    raise Error::JumpRange(index);
+                // Branch directly when the destination already has its
+                // arguments. Keep the next block on the fallthrough path.
+                let next = index + 1;
+                let direct_yes = unchanged(yes, regs, args, frame);
+                let direct_no = unchanged(no, regs, args, frame);
+                let direct = direct_yes || direct_no;
+                let take_yes = if direct {
+                    direct_yes && (!direct_no || no.target == next)
+                } else {
+                    yes.target == next
+                };
+                let (taken, fall) = if take_yes {
+                    (yes, no)
+                } else {
+                    (no, yes)
+                };
+                let site = conditional(
+                    code,
+                    target,
+                    block,
+                    types[index],
+                    regs,
+                    cond,
+                    take_yes,
+                    far,
+                );
+                if direct {
+                    fixes.push((site, taken.target, !far));
                 }
-                transfer(code, target, no, regs, args, scratch, frame);
+                if !direct_yes || !direct_no {
+                    transfer(code, target, fall, regs, args, scratch, frame);
+                }
                 adjust(code, target, frame, false);
-                if no.target != index + 1 {
-                    fixes.push((target.jump(code, -1), no.target));
+                if !direct || fall.target != next {
+                    fixes.push((target.jump(code, -1), fall.target, false));
+                }
+                if !direct {
+                    if !fix(code, target, site, code.offset(), !far) {
+                        raise Error::JumpRange(index);
+                    }
+                    transfer(code, target, taken, regs, args, scratch, frame);
+                    adjust(code, target, frame, false);
+                    if taken.target != next {
+                        fixes.push((target.jump(code, -1), taken.target, false));
+                    }
                 }
             },
         }
     }
-    for fix in fixes {
-        let (site, dest) = fix;
-        if !target.patch(code, site, labels[dest]) {
+    for item in fixes {
+        let (site, dest, short) = item;
+        if !fix(code, target, site, labels[dest], short) {
             raise Error::JumpRange(dest);
         }
     }

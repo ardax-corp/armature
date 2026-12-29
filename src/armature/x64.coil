@@ -1,3 +1,4 @@
+use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
 use armature::calls::indirect;
@@ -285,7 +286,20 @@ impl GraphBackend for SystemV {
 
 fn machine() -> Machine {
     let abi = new Abi([7, 6, 2, 1, 8, 9], 0, 0xfc7, 11, 10, 16, 8, -1);
-    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+    return new Machine(
+        abi,
+        copy_reg,
+        stack_word,
+        frame_change,
+        jump,
+        patch,
+        ret,
+        call_reg,
+        fits,
+        fits,
+        branch,
+        patch,
+    );
 }
 
 fn copy_reg(Code code, int dst, int src) {
@@ -364,4 +378,27 @@ fn call_reg(Code code, int reg) {
 
 fn fits(Binary op, int n) -> bool {
     return n >= -2147483648 && n <= 2147483647;
+}
+
+fn branch(Code code, Condition c, bool invert, bool far) -> int {
+    if c.literal && c.rhs == 0 && c.op == Binary::Eq {
+        code.x86_rr(0x85, c.lhs, c.lhs, c.wide);
+    } else if c.literal {
+        immediate(code, c.op, c.wide, c.lhs, c.lhs, c.rhs);
+    } else {
+        code.x86_rr(0x3b, c.lhs, c.rhs, c.wide);
+    }
+    let cc = match c.op {
+        Binary::Eq => 0x84,
+        Binary::LtS => 0x8c,
+        default => 0x82,
+    };
+    if invert {
+        cc = cc ^ 1;
+    }
+    code.emit(0x0f);
+    code.emit(cc);
+    let site = code.offset();
+    code.word(0);
+    return site;
 }

@@ -1,0 +1,151 @@
+use tests::assert;
+use armature::Code;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::generate_graph;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::branches::GraphCompiler;
+use armature::branches::LocalAllocator;
+use armature::machine::Machine;
+use armature::machine::Condition;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+use symbolic::check_case;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+test("a move-free loop edge becomes one conditional jump") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cmp = entry.push(Node::Apply(Binary::LtU, 0, 1));
+    entry.exit = Exit::Branch(cmp, new Edge(0, [0, 1]), new Edge(1, [0]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, done], w);
+    // CMP + JB + MOV + RET, CMP + B.LO + RET, BLTU + RET.
+    let x = generate_graph(new SystemV(), g).unwrap_or(Vec::new());
+    let a = generate_graph(new Aapcs(), g).unwrap_or(Vec::new());
+    let r = generate_graph(new Lp64d(), g).unwrap_or(Vec::new());
+    assert!(x.len() == 13 && x[4] == 0x82 as byte);
+    assert!(a.len() == 12 && a[4] == 0xe3 as byte);
+    assert!(r.len() == 8 && r[0] == 0x63 as byte && r[1] == 0x60 as byte);
+}
+
+test("branch inputs survive intervening calls and shared comparisons keep their value") {
+    let w = Width::I64;
+    for t in targets() {
+        let alloc = new LocalAllocator(native_machine(t));
+        let b = Block::new([w, w, w]);
+        let cond = b.push(Node::Apply(Binary::LtS, 0, 1));
+        let value = b.push(Node::Call(2, [], w));
+        b.exit = Exit::Branch(cond, new Edge(1, [value]), new Edge(1, [value]));
+        let done = Block::new([w]);
+        done.exit = Exit::Return(0);
+        let g = new Graph([b, done], w);
+        assert!(check_case(t, g).is_ok());
+        let (regs, frame, saved) = alloc.allocate(b).unwrap_or((Vec::new(), 0, Vec::new()));
+        assert!(regs.len() == 5 && regs[cond] == -1);
+        assert!(saved[0] == ((1 << regs[0]) | (1 << regs[1])));
+        b.nodes[1] = Node::Call(2, [cond], w);
+        let (used, size, masks) = alloc.allocate(b).unwrap_or((Vec::new(), 0, Vec::new()));
+        assert!(used[cond] >= 0);
+        b.nodes[1] = Node::Call(2, [], w);
+        b.exit = Exit::Branch(cond, new Edge(1, [value]), new Edge(2, [cond]));
+        let alt = Block::new([Width::I32]);
+        let out = alt.push(Node::Const(w, 42));
+        alt.exit = Exit::Return(out);
+        g.blocks.push(alt);
+        let (shared, bytes, live) = alloc.allocate(b).unwrap_or((Vec::new(), 0, Vec::new()));
+        assert!(shared[cond] >= 0 && check_case(t, g).is_ok());
+    }
+}
+
+// Exercise actual forward fixups without allocating a quarter-million IR nodes.
+fn pad(Code code, Machine t, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+    for node in nodes {
+        if let Node::Const(_, bytes) = node {
+            let i = 0;
+            while i < bytes {
+                code.word(0);
+                i = i + 4;
+            }
+        }
+    }
+}
+
+test("out of range forward conditions replay with inverted branches over jumps") {
+    for t in [Native::Aapcs64, Native::Lp64d] {
+        let w = Width::I32;
+        let entry = Block::new([w]);
+        entry.exit = Exit::Branch(0, new Edge(1, [0]), new Edge(2, [0]));
+        let gap = Block::new([w]);
+        let limit = if t == Native::Aapcs64 {
+            1048576
+        } else {
+            4096
+        };
+        let _ = gap.push(Node::Const(w, limit));
+        gap.exit = Exit::Return(0);
+        let end = Block::new([w]);
+        end.exit = Exit::Return(0);
+        let compiler = GraphCompiler::new(native_machine(t), pad);
+        let g = new Graph([entry, gap, end], w);
+        let bytes = generate_graph(compiler, g).unwrap_or(Vec::new());
+        assert!(bytes.len() == limit + 16);
+        if t == Native::Aapcs64 {
+            assert!(bytes[3] == 0x35 as byte && bytes[7] == 0x14 as byte);
+        } else {
+            assert!((bytes[1] as int & 0x70) == 0x10 && bytes[4] == 0x6f as byte);
+        }
+    }
+}
+
+test("short conditional displacement boundaries include the negative endpoint") {
+    for t in [Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let limit = if t == Native::Aapcs64 {
+            1048576
+        } else {
+            4096
+        };
+        for d in [-limit - 4, -limit, -4, 2, limit - 4, limit] {
+            let code = Code::reserve(8);
+            let c = new Condition(Binary::LtS, true, 10, 11, false);
+            let site = target.branch(code, c, false, false);
+            assert!(target.resolve(code, site, site + d) == (d >= -limit && d < limit && d != 2));
+        }
+    }
+}
+
+test("comparison fusion cannot push an otherwise valid block past the frame limit") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cmp = entry.push(Node::Apply(Binary::Eq, 0, 1));
+    // Seven registers plus 510 slots fit the Boolean and 516 constants.
+    // Deferring the test instead would keep two arguments live.
+    let first = entry.nodes.len() + 2;
+    let i = 0;
+    while i < 516 {
+        let _ = entry.push(Node::Const(w, 0x100000000 + i));
+        i = i + 1;
+    }
+    let sum = first;
+    i = 1;
+    while i < 516 {
+        sum = entry.push(Node::Apply(Binary::Add, sum, first + i));
+        i = i + 1;
+    }
+    entry.exit = Exit::Branch(cmp, new Edge(1, [sum]), new Edge(1, [sum]));
+    let alloc = new LocalAllocator(native_machine(Native::SystemV64));
+    let (regs, frame, saved) = alloc.allocate(entry).unwrap_or((Vec::new(), 0, Vec::new()));
+    assert!(frame == 4080 && regs[cmp] >= 0);
+}

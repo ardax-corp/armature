@@ -1,3 +1,4 @@
+use armature::machine::Condition;
 use armature::rv64::Lp64d;
 use armature::rv64::emit_nodes as rv;
 use armature::builtins::Native;
@@ -63,6 +64,24 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         };
         if !target.patch(code, site, dest) {
             raise "patch failed";
+        }
+    } else if op == 32 {
+        // Displacement is relative to the conditional instruction.
+        let c = new Condition(
+            binary[a - 1],
+            bits == 64,
+            target.abi.args[0],
+            target.abi.args[1],
+            false,
+        );
+        let site = target.branch(code, c, b != 0, false);
+        let dest = site + n;
+        if !target.resolve(code, site, dest) {
+            code = Code::reserve(16);
+            site = target.branch(code, c, b != 0, true);
+            if !target.patch(code, site, dest) {
+                raise "long branch out of range";
+            }
         }
     } else if op == 31 {
         // Full path through verification, physical liveness and allocation.

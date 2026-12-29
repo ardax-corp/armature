@@ -1,3 +1,4 @@
+use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
 use armature::calls::indirect;
@@ -220,7 +221,20 @@ impl GraphBackend for Aapcs {
 
 fn machine() -> Machine {
     let abi = new Abi([0, 1, 2, 3, 4, 5, 6, 7], 0, 0xffff, 16, 17, 16, 0, 30);
-    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+    return new Machine(
+        abi,
+        copy_reg,
+        stack_word,
+        frame_change,
+        jump,
+        patch,
+        ret,
+        call_reg,
+        fits,
+        fits,
+        branch,
+        resolve,
+    );
 }
 
 fn copy_reg(Code code, int dst, int src) {
@@ -274,4 +288,50 @@ fn fits(Binary op, int n) -> bool {
         return false;
     }
     return (n >= -4095 && n <= 4095) || ((n & 4095) == 0 && n >= -16773120 && n <= 16773120);
+}
+
+fn branch(Code code, Condition c, bool invert, bool far) -> int {
+    let size = if c.wide {
+        0x80000000
+    } else {
+        0
+    };
+    let bits = 0;
+    if c.literal && c.rhs == 0 && c.op == Binary::Eq {
+        bits = size | 0x34000000 | c.lhs;
+        if invert != far {
+            bits = bits | (1 << 24);
+        }
+    } else {
+        if c.literal {
+            immediate(code, c.op, size, 0, c.lhs, c.rhs, true);
+        } else {
+            code.word(size | 0x6b00001f | (c.lhs << 5) | (c.rhs << 16));
+        }
+        let cc = match c.op {
+            Binary::Eq => 0,
+            Binary::LtS => 11,
+            default => 3,
+        };
+        if invert != far {
+            cc = cc ^ 1;
+        }
+        bits = 0x54000000 | cc;
+    }
+    if far {
+        code.word(bits | (2 << 5));
+        return jump(code, -1);
+    }
+    let site = code.offset();
+    code.word(bits);
+    return site;
+}
+
+fn resolve(Code code, int site, int dest) -> bool {
+    let d = dest - site;
+    if ((site | dest) & 3) != 0 || d < -1048576 || d >= 1048576 {
+        return false;
+    }
+    code.replace_word(site, code.read_word(site) | (((d >> 2) & 0x7ffff) << 5));
+    return true;
 }

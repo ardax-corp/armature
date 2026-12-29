@@ -103,3 +103,19 @@ For another target, implement `GraphBackend` with
 The hook receives verified widths indexed by block and local ID. Read
 all edge sources before overwriting registers, including cycles such
 as the swap in the example.
+
+## Comparison branches
+
+Use `Node::Apply` with `Binary::Eq`, `LtS` or `LtU` and pass its result to
+`Exit::Branch`. When the branch is the comparison's only consumer, native
+lowering keeps its operands live until the exit and tests them there.
+A comparison passed as a call argument, consumed by another instruction
+or forwarded on either edge still produces an I32 value. If extending
+the operand lifetimes exceeds the spill limit, allocation retries with
+the Boolean result.
+
+When an edge needs no copies or frame adjustment, the branch can jump
+directly to the destination. Lowering can invert the condition so the
+next block is reached by fallthrough. It preserves the meaning of the
+true and false argument lists. AArch64 and RV64 retry with longer
+branches when a short displacement cannot reach its destination.

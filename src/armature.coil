@@ -279,6 +279,16 @@ impl Code {
         return true;
     }
 
+    pub fn read_word(int site) -> int {
+        let bits = 0;
+        let j = 0;
+        while j < 4 {
+            bits = bits | ((self.bytes[site + j] as int) << (j * 8));
+            j = j + 1;
+        }
+        return bits;
+    }
+
     pub fn replace_word(int site, int bits) {
         let j = 0;
         while j < 4 {

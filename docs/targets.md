@@ -77,6 +77,28 @@ bytes. Register and offset arguments are Coil integers.
 | `ret(code)` | Return to the caller |
 | `call(code, reg)` | Call the address in the supplied register |
 | `fits(op, n)` | Decide whether the signed literal can be folded into this binary operation |
+| `branch_fits(op, n)` | Decide whether an exit comparison can use the literal directly. RV64 accepts zero via x0 |
+| `branch(code, condition, invert, far)` | Emit a comparison and conditional jump together. Return the patch site |
+| `resolve(code, site, destination)` | Patch a short conditional jump. Return false on a range miss |
+
+These last three callbacks extend the experimental constructor. A custom
+target using the previous constructor must supply them. For a target with
+one branch range, use the same patch function for `resolve` and `patch`.
+
+`armature::machine::Condition` supplies `op` (Eq, LtS or LtU), `wide` (I64),
+`lhs` (a register), `rhs` and `literal`. If `literal` is true the right input
+is a signed immediate. Otherwise it is a register. Support an I32 equality
+test against literal zero even when other immediates are disabled. The
+`invert` flag requests a jump when the comparison is false.
+
+With `far` false, return a site for `resolve`. A range miss causes one
+retry of the whole graph with `far` true. Emit a sequence such as an
+inverted condition over an unconditional jump, returning a site for
+`patch`. Both callbacks receive absolute byte offsets in the current
+buffer. Read an instruction with `code.read_word(site)` and rewrite it
+with `code.replace_word(site, bits)`. A second range miss produces
+`JumpRange`. Keep node emission and placement replayable, since a retry
+uses a fresh code buffer and repeats the callbacks.
 
 The node emitter takes `(code, target, nodes, widths, regs, saved)`.
 It emits one block without the exit. Use `immediates::select(target.fits,

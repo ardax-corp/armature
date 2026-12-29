@@ -69,10 +69,12 @@ postfix interface remains specific to x86-64 and AArch64.
   stores and [narrow operations](memory.md). The shared limits of 256
   integer arguments and 4,080 bytes of local spills apply. A separate
   address register handles large stack offsets.
-- A zero condition takes a JAL after an inverted conditional branch.
-  Jumps use byte displacements from the JAL instruction and return
-  `JumpRange` outside −1,048,576 through +1,048,572 for aligned code.
-  Direct comparison branches and shortening nearby jumps remain open.
+- [Comparison branches](blocks.md#comparison-branches) use BEQ/BNE,
+  BLT/BGE and BLTU/BGEU. Short branches reach −4,096 through +4,092
+  bytes for aligned instructions. For more distant destinations an
+  inverted condition skips a JAL. Its displacement is measured from
+  the JAL instruction. `JumpRange` reports a displacement outside
+  −1,048,576 through +1,048,572 bytes.
 - No named external calls, floating-point instructions or vector code
   are emitted. To call a C function, provide its address as an I64.
 

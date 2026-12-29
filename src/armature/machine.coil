@@ -28,6 +28,16 @@ impl Abi {
     }
 }
 
+// A physical comparison. rhs is either a register or a signed literal.
+// An ordinary I32 condition branches on equality with zero.
+class Condition {
+    pub op: Binary,
+    pub wide: bool,
+    pub lhs: int,
+    pub rhs: int,
+    pub literal: bool,
+}
+
 // One descriptor per compilation, shared by all blocks.
 class Machine {
     pub abi: Abi,
@@ -39,6 +49,9 @@ class Machine {
     pub ret: fn(Code) -> unit,
     pub call: fn(Code, int) -> unit,
     pub fits: fn(Binary, int) -> bool,
+    pub branch_fits: fn(Binary, int) -> bool,
+    pub branch: fn(Code, Condition, bool, bool) -> int,
+    pub resolve: fn(Code, int, int) -> bool,
 }
 
 impl Inputs for Machine {

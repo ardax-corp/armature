@@ -1,3 +1,5 @@
+use armature::machine::Condition;
+
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
 // unsigned arguments and results. Signed and unsigned ordering both survive.
 use armature::Code;
@@ -32,7 +34,20 @@ class Lp64d {}
 fn machine() -> Machine {
     // a0-a7, t0-t5. Reserve t6 for large addresses, including stack copies.
     let abi = new Abi([10, 11, 12, 13, 14, 15, 16, 17], 10, 0x7003fce0, 5, 6, 16, 0, 1);
-    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+    return new Machine(
+        abi,
+        copy_reg,
+        stack_word,
+        frame_change,
+        jump,
+        patch,
+        ret,
+        call_reg,
+        fits,
+        branch_fits,
+        branch,
+        resolve,
+    );
 }
 
 fn i_type(Code code, int op, int dst, int src, int n) {
@@ -302,4 +317,38 @@ impl GraphBackend for Lp64d {
         let target = machine();
         return lower(new LocalAllocator(target), target, g, widths, emit_nodes);
     }
+}
+
+// B-type instructions accept registers only. x0 supplies a free zero.
+fn branch_fits(Binary op, int n) -> bool {
+    return n == 0;
+}
+
+fn branch(Code code, Condition c, bool invert, bool far) -> int {
+    let kind = match c.op {
+        Binary::Eq => 0,
+        Binary::LtS => 4,
+        default => 6,
+    };
+    if invert != far {
+        kind = kind | 1;
+    }
+    let site = code.offset();
+    let bits = 0x63 | (kind << 12) | (c.lhs << 15) | (c.rhs << 20);
+    if far {
+        code.word(bits | (4 << 8)); // inverse branch skips JAL
+        return jump(code, -1);
+    }
+    code.word(bits);
+    return site;
+}
+
+fn resolve(Code code, int site, int dest) -> bool {
+    let d = dest - site;
+    if ((site | dest) & 3) != 0 || d < -4096 || d >= 4096 {
+        return false;
+    }
+    let bits = ((d & 0x1000) << 19) | ((d & 0x7e0) << 20) | ((d & 0x1e) << 7) | ((d & 0x800) >> 4);
+    code.replace_word(site, code.read_word(site) | bits);
+    return true;
 }

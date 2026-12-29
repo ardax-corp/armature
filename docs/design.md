@@ -200,8 +200,8 @@ dedicated host before drawing speed conclusions.
 
 The [Linux RV64 target](riscv64.md) now supports typed functions, graphs,
 spills and indirect calls. The five RISC-V issues below record the design
-and tests. Direct comparison branches under #26 remain open. The encoder
-currently materializes the condition, then uses BNE over JAL. Keep Windows,
+and tests. The [comparison branch path](blocks.md#comparison-branches)
+uses direct conditional branches with a long-range fallback. Keep Windows,
 Darwin and Coil integration independent of RV64 availability.
 
 1. [#23](https://github.com/ardax-corp/armature/issues/23) separates ABI
@@ -263,3 +263,31 @@ still compiled more slowly. Profile the callback dispatch and per-call
 argument lists before extending the interface. Recheck on an idle host
 since individual runs varied. The graph benchmark now reports both modes
 and compares their output to allocation replay.
+
+## Branch measurements
+
+For #12, #13 and #26 we compared 0c442b5 with fused comparisons, direct
+edges and fallthrough selection. Code sizes exclude object headers.
+Times are median total compilation ns/function on a shared Linux x86-64
+host, alternating two release binaries for six samples each (Coil
+6e55327, call folding off). Each sample used 100 compilations of diamonds
+or 3,000 of nested or series.
+
+| Target | Graph | Bytes before | Bytes after | ns before | ns after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | diamonds | 3204 | 2180 | 442278 | 463211 |
+| x86-64 | nested | 85 | 48 | 13701 | 12670 |
+| x86-64 | series | 115 | 99 | 14761 | 18146 |
+| AArch64 | diamonds | 3076 | 2308 | 522268 | 512509 |
+| AArch64 | nested | 68 | 40 | 12383 | 12210 |
+| AArch64 | series | 124 | 112 | 16512 | 20095 |
+| RV64 | diamonds | 2820 | 2052 | 590652 | 649531 |
+| RV64 | nested | 64 | 44 | 14081 | 15990 |
+| RV64 | series | 124 | 112 | 14276 | 15575 |
+
+Code shrank on all nine comparisons, with no stack accesses in these
+cases. The wide carried loop saved two stack accesses on x86-64 and
+AArch64. Compilation timings were mixed. In particular, series took
+longer to compile on all three targets. Recheck on an idle host and
+measure the cost of the suffix scan for extra comparison uses when
+introducing the function-wide use tables in #6.
