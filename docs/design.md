@@ -36,6 +36,22 @@ It must preserve failure order relative to calls and stores and avoid
 introducing a failure on an untaken path. Leave runtime symbol names
 and source-language diagnostics to the frontend.
 
+The [Coil adapter](coil.md#integer-traps) builds guards after validating
+the original graph. Each guard splits its block and passes live values
+to the continuation. A single failure block receives the reason and MIR
+value ID. The original block indices stay valid, including back edges.
+This works because the adapter only imports pure expressions and Armature
+specifies a result for every operand pair. If a future operation can fault
+on its own, branch before executing that operation.
+
+The first multiplication check divides the wrapped product by a nonzero
+multiplier and checks for lost bits. The generated total division is safe
+even when the multiplier is zero. It also checks MIN times −1 explicitly
+because signed division wraps for that pair. This costs a division on the
+normal path. A future target can use overflow flags or the high half of
+the signed product. Compare the `checked` and `series` rows in the
+[graph benchmarks](../README.md) to track the overhead of all checks.
+
 ## Value numbering and control flow
 
 Adopt dense function-wide IDs for the next graph representation

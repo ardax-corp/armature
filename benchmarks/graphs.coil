@@ -30,6 +30,30 @@ use io::file::write_bytes;
 use io::sync::println;
 use text::{Searchable, Text};
 
+// Fixed wrapping graph for comparisons with the original imported series.
+// The separate checked case follows the current Coil adapter.
+fn series() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let three = entry.push(Node::Const(w, 3));
+    let one = entry.push(Node::Const(w, 1));
+    entry.exit = Exit::Jump(new Edge(1, [zero, 0, 1, three, one]));
+
+    let head = Block::new([w, w, w, w, w]);
+    let more = head.push(Node::Apply(Binary::LtS, 0, 2));
+    head.exit = Exit::Branch(more, new Edge(2, [1, 3, 0, 4, 2]), new Edge(3, [1]));
+
+    let body = Block::new([w, w, w, w, w]);
+    let product = body.push(Node::Apply(Binary::Mul, 0, 1));
+    let acc = body.push(Node::Apply(Binary::Add, product, 2));
+    let next = body.push(Node::Apply(Binary::Add, 2, 3));
+    body.exit = Exit::Jump(new Edge(1, [next, acc, 4, 1, 3]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, head, body, done], w);
+}
+
 fn diamonds() -> Graph {
     let w = Width::I64;
     let blocks: Vec<Block> = Vec::new();
@@ -295,6 +319,8 @@ fn main() {
     } else if argv[2] == "pressure" || argv[2] == "constants" {
         pressure(argv[2] == "constants")
     } else if argv[2] == "series" {
+        series()
+    } else if argv[2] == "checked" {
         import_mir(read_text(argv[4]).unwrap_or(""), "series")?
     } else {
         raise "unknown case";

@@ -1,3 +1,4 @@
+use coil::guards::checked;
 use armature::reachability::remove_unreachable;
 
 // Experimental reader for the integer subset printed by coil dissect.
@@ -212,7 +213,17 @@ impl Source {
                 self.phis.push(pairs);
                 return;
             }
-            if op == "iconst.i64" && words.len() == 4 {
+            if op == "ineg" && words.len() == 4 {
+                // MIR IDs are nonnegative. Reserve one block-local zero for
+                // negations so the checked subtraction handles MIN as well.
+                if position(self.outputs, -1) < 0 {
+                    self.nodes.push(Node::Const(Width::I64, 0));
+                    self.outputs.push(-1);
+                }
+                let arg = number(words[3], "v")?;
+                let _ = self.need(arg);
+                self.nodes.push(Node::Apply(Binary::Sub, -1, arg));
+            } else if op == "iconst.i64" && words.len() == 4 {
                 self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
             } else {
                 let kind = binary(op)?;
@@ -252,30 +263,13 @@ fn edge(Source src, Vec<Source> blocks, Vec<int> labels, int label) -> Result<Ed
 
 // The low-level operations are total. Only import them when Coil
 // cannot panic, even if a later optimization discards the result.
-fn checked_operand(Block block, Binary op, int rhs) -> Result<bool, string> {
-    let count = op == Binary::Shl || op == Binary::ShrS;
-    if !count && op != Binary::DivS && op != Binary::RemS {
-        return Ok(true);
-    }
-    let index = rhs - block.params.len();
-    if index >= 0 && index < block.nodes.len() {
-        if let Node::Const(_, n) = block.nodes[index] {
-            if count {
-                if n >= 0 && n < 64 {
-                    return Ok(true);
-                }
-            } else if n != 0 && (op == Binary::RemS || n != -1) {
-                return Ok(true);
-            }
-        }
-    }
-    if count {
-        raise "shift requires a local constant count in 0..63";
-    }
-    raise "division or remainder requires a nonzero local constant divisor, excluding -1 for division";
-}
-
-fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Result<Graph, string> {
+fn lower(
+    Vec<Source> blocks,
+    Vec<int> labels,
+    Vec<int> flags,
+    int arity,
+    string handler,
+) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
             raise "unterminated block";
@@ -340,7 +334,6 @@ fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Resu
                         raise "expected integer operand";
                     }
                     let rhs = src.local(b)?;
-                    checked_operand(block, op, rhs)?;
                     let _ = block.push(Node::Apply(op, src.local(a)?, rhs));
                 },
                 default => {
@@ -362,17 +355,35 @@ fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Resu
         out.push(block);
     }
     let g = new Graph(out, Width::I64);
-    if verify_graph(g).is_err() {
-        raise "MIR does not form a well-typed graph";
-    }
+    let widths = match verify_graph(g) {
+        Ok(types) => types,
+        Err(_) => {
+            raise "MIR does not form a well-typed graph";
+        },
+    };
     if remove_unreachable(g).blocks.len() != blocks.len() {
         raise "unreachable MIR block";
     }
-    return Ok(g);
+    let sites: Vec<Vec<int>> = Vec::new();
+    for src in blocks {
+        sites.push(src.outputs);
+    }
+    let result = checked(g, widths, sites, handler);
+    if verify_graph(result).is_err() {
+        raise "invalid checked MIR graph";
+    }
+    return Ok(result);
 }
 
 /// Read exactly one filtered dissect body with a plain integer signature.
 fn import_mir(string dump, string name) -> Result<Graph, string> {
+    return import_with_handler(dump, name, "");
+}
+
+fn import_with_handler(string dump, string name, string handler) -> Result<Graph, string> {
+    if handler == name {
+        raise "trap handler must be distinct from the imported function";
+    }
     let labels: Vec<int> = Vec::new();
     let blocks: Vec<Source> = Vec::new();
     let defined: Vec<int> = Vec::new();
@@ -438,5 +449,5 @@ fn import_mir(string dump, string name) -> Result<Graph, string> {
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, flags, arity);
+    return lower(blocks, labels, flags, arity, handler);
 }

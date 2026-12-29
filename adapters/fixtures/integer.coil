@@ -1,4 +1,6 @@
 use io::sync::println;
+use env::args;
+use conv::parse_int;
 
 #[inline(never)]
 fn series(int x, int n) -> int {
@@ -29,7 +31,74 @@ fn split_words(int a, int b) -> int {
     return (a / 3) ^ (b % 5);
 }
 
+#[inline(never)]
+fn divide(int x, int y) -> int {
+    return x / y;
+}
+
+#[inline(never)]
+fn modulo(int x, int y) -> int {
+    return x % y;
+}
+
+#[inline(never)]
+fn left_shift(int x, int y) -> int {
+    return x << y;
+}
+
+#[inline(never)]
+fn product(int x, int y) -> int {
+    return x * y;
+}
+
+#[inline(never)]
+fn sum(int x, int y) -> int {
+    return x + y;
+}
+
+#[inline(never)]
+fn difference(int x, int y) -> int {
+    return x - y;
+}
+
+#[inline(never)]
+fn negate(int x) -> int {
+    return -x;
+}
+
+#[inline(never)]
+fn right_shift(int x, int y) -> int {
+    return x >> y;
+}
+
 fn main() {
+    // The test runner invokes each panic in a separate process.
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 4 {
+        let x = parse_int(argv[2]).unwrap_or(0);
+        let y = parse_int(argv[3]).unwrap_or(0);
+        let result = if argv[1] == "sum" {
+            sum(x, y)
+        } else if argv[1] == "difference" {
+            difference(x, y)
+        } else if argv[1] == "product" {
+            product(x, y)
+        } else if argv[1] == "divide" {
+            divide(x, y)
+        } else if argv[1] == "modulo" {
+            modulo(x, y)
+        } else if argv[1] == "negate" {
+            negate(x)
+        } else if argv[1] == "left_shift" {
+            left_shift(x, y)
+        } else if argv[1] == "right_shift" {
+            right_shift(x, y)
+        } else {
+            series(x, y)
+        };
+        println(result.show())?;
+        return;
+    }
     let a = -5;
     while a <= 5 {
         let b = -2;
@@ -38,6 +107,14 @@ fn main() {
             println(series(a, b).show())?;
             println(unpack(a, b).show())?;
             println(split_words(a, b).show())?;
+            println(divide(a, b + 3).show())?;
+            println(modulo(a, b + 3).show())?;
+            println(left_shift(a, b + 2).show())?;
+            println(product(a, b).show())?;
+            println(sum(a, b).show())?;
+            println(difference(a, b).show())?;
+            println(negate(a).show())?;
+            println(right_shift(a, b + 2).show())?;
             b = b + 1;
         }
         a = a + 1;

@@ -14,7 +14,8 @@ a cross-assembler, target SDK or linker.
 ## Compile a Coil function
 
 The [experimental Coil adapter](docs/coil.md) can compile individual integer
-functions with branches and loops to C-callable objects.
+functions with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
+to C-callable objects.
 
 ```sh
 scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
@@ -171,12 +172,13 @@ sizes. Repeat on an idle host before drawing conclusions from timing or
 RSS changes. For example, after saving the second run, use
 `diff -u /tmp/armature-before.txt /tmp/armature-after.txt`.
 
-The command builds a release executable and runs nine cases for each
+The command builds a release executable and runs ten cases for each
 target. They cover a small add, 24 live computed values, 24 live constants,
 64 chained diamonds, nested loops, a loop carrying 32 values plus a counter,
-20 indirect calls, a single call with a live value and the `series` loop
-imported from optimized Coil MIR. Input construction and
-MIR import happen before timing. A node is an IR instruction or block
+20 indirect calls, a single call with a live value and two versions of
+the same loop. `series` fixes the original wrapping graph for comparisons.
+`checked` imports the loop from optimized Coil MIR with overflow guards.
+Input construction and MIR import happen before timing. A node is an IR instruction or block
 exit. Parameters are excluded. Each sample compiles the graph at least
 once, using the requested node budget divided by its node count.
 
@@ -207,7 +209,7 @@ scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 
 CI fails when code bytes or explicit stack accesses exceed the
 [checked-in limits](benchmarks/code-size.txt) for any target. Timing and
-RSS are informational. The add, diamonds, nested loops and imported series
+RSS are informational. The add, diamonds, nested loops and wrapping series
 must stay stack-free. The checker also disassembles a deliberate stack
 store on each architecture and verifies that the zero-access limit rejects it.
 
@@ -215,5 +217,5 @@ When accepting a change, inspect the disassembly and confirm the tradeoff.
 Use `scripts/bench-graphs.sh --record --samples 1 --nodes 5000` to replace
 the limits with measured counts. Review `git diff -- benchmarks/code-size.txt`,
 rerun the check and commit the reviewed limits with the change. The
-imported series depends on the Coil toolkit, so compare its MIR if only
+checked loop depends on the Coil toolkit, so compare its MIR if only
 that case changed.

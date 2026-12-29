@@ -1,5 +1,5 @@
 use armature::ir::Error;
-use coil::mir::import_mir;
+use coil::mir::import_with_handler;
 use armature::builtins::linux_elf;
 use armature::elf::graph_for;
 use env::args;
@@ -9,8 +9,8 @@ use io::stdout;
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 4 {
-        raise "expected ARCH FUNCTION MIR_FILE";
+    if argv.len() != 4 && argv.len() != 5 {
+        raise "expected ARCH FUNCTION MIR_FILE [HANDLER]";
     }
     let target = linux_elf(argv[1])?;
     let dump = match read_text(argv[3]) {
@@ -19,7 +19,12 @@ fn main() {
             raise "cannot read MIR dump";
         },
     };
-    let graph = import_mir(dump, argv[2])?;
+    let handler = if argv.len() == 5 {
+        argv[4]
+    } else {
+        ""
+    };
+    let graph = import_with_handler(dump, argv[2], handler)?;
     match graph_for(target, argv[2], graph) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

@@ -5,6 +5,14 @@ extern int64_t choose(int64_t, int64_t);
 extern int64_t split_words(int64_t, int64_t);
 extern int64_t unpack(int64_t, int64_t);
 extern int64_t series(int64_t, int64_t);
+extern int64_t divide(int64_t, int64_t);
+extern int64_t modulo(int64_t, int64_t);
+extern int64_t left_shift(int64_t, int64_t);
+extern int64_t product(int64_t, int64_t);
+extern int64_t sum(int64_t, int64_t);
+extern int64_t negate(int64_t);
+extern int64_t right_shift(int64_t, int64_t);
+extern int64_t difference(int64_t, int64_t);
 
 int main(void) {
     for (int64_t a = -5; a <= 5; ++a) {
@@ -13,6 +21,14 @@ int main(void) {
             printf("%" PRId64 "\n", series(a, b));
             printf("%" PRId64 "\n", unpack(a, b));
             printf("%" PRId64 "\n", split_words(a, b));
+            printf("%" PRId64 "\n", divide(a, b + 3));
+            printf("%" PRId64 "\n", modulo(a, b + 3));
+            printf("%" PRId64 "\n", left_shift(a, b + 2));
+            printf("%" PRId64 "\n", product(a, b));
+            printf("%" PRId64 "\n", sum(a, b));
+            printf("%" PRId64 "\n", difference(a, b));
+            printf("%" PRId64 "\n", negate(a));
+            printf("%" PRId64 "\n", right_shift(a, b + 2));
         }
     }
     return 0;

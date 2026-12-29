@@ -1,0 +1,232 @@
+// The MIR importer supplies only I64 arithmetic, I32 comparisons and constants.
+// Every low-level operation used here is total, including signed division.
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::passes::remap_node;
+use armature::passes::remap_args;
+
+fn literal(Block b, int id) -> Option<int> {
+    if id >= b.params.len() {
+        if let Node::Const(_, value) = b.nodes[id - b.params.len()] {
+            return Some(value);
+        }
+    }
+    return None;
+}
+
+fn needs_guard(Binary op, Option<int> rhs) -> bool {
+    if let Some(n) = rhs {
+        if op == Binary::Shl || op == Binary::ShrS {
+            return n < 0 || n >= 64;
+        }
+        if op == Binary::DivS || op == Binary::RemS {
+            return n == 0 || (op == Binary::DivS && n == -1);
+        }
+        if n == 0 || (op == Binary::Mul && n == 1) {
+            return false;
+        }
+    }
+    return op == Binary::Add ||
+           op == Binary::Sub ||
+           op == Binary::Mul ||
+           op == Binary::Shl ||
+           op == Binary::ShrS ||
+           op == Binary::DivS ||
+           op == Binary::RemS;
+}
+
+// Return the failure predicate and the adapter's reason code as local IDs.
+fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
+    let w = Width::I64;
+    if op == Binary::Shl || op == Binary::ShrS {
+        let limit = b.push(Node::Const(w, 64));
+        return (b.push(Node::Apply(Binary::GeU, y, limit)), b.push(Node::Const(w, 4)));
+    }
+    let zero = b.push(Node::Const(w, 0));
+    if op == Binary::RemS {
+        return (b.push(Node::Apply(Binary::Eq, y, zero)), b.push(Node::Const(w, 2)));
+    }
+    let overflow = b.push(Node::Const(w, 1));
+    if op == Binary::Add || op == Binary::Sub {
+        // Add overflows if the result differs in sign from both operands.
+        // Subtract overflows if x differs in sign from both y and the result.
+        let first = b.push(Node::Apply(Binary::Xor, x, value));
+        let other = if op == Binary::Add {
+            value
+        } else {
+            x
+        };
+        let second = b.push(Node::Apply(Binary::Xor, y, other));
+        let signs = b.push(Node::Apply(Binary::And, first, second));
+        return (b.push(Node::Apply(Binary::LtS, signs, zero)), overflow);
+    }
+    let min = b.push(Node::Const(w, -9223372036854775807 - 1));
+    let neg = b.push(Node::Const(w, -1));
+    let left = b.push(Node::Apply(Binary::Eq, x, min));
+    let right = b.push(Node::Apply(Binary::Eq, y, neg));
+    let special = b.push(Node::Apply(Binary::And, left, right));
+    if op == Binary::DivS {
+        let empty = b.push(Node::Apply(Binary::Eq, y, zero));
+        let bad = b.push(Node::Apply(Binary::Or, special, empty));
+        let bit = b.push(Node::Convert(Conversion::ZeroExtend, empty));
+        return (bad, b.push(Node::Apply(Binary::Add, overflow, bit)));
+    }
+    // A nonzero multiplier must recover x by division. MIN * -1 is
+    // exceptional because the total division also wraps back to MIN.
+    let quotient = b.push(Node::Apply(Binary::DivS, value, y));
+    let different = b.push(Node::Apply(Binary::Ne, quotient, x));
+    let nonzero = b.push(Node::Apply(Binary::Ne, y, zero));
+    let lost = b.push(Node::Apply(Binary::And, different, nonzero));
+    return (b.push(Node::Apply(Binary::Or, lost, special)), overflow);
+}
+
+fn mapped(Edge e, Vec<int> ids) -> Edge {
+    return new Edge(e.target, remap_args(e.args, ids));
+}
+
+fn finish(Exit exit, Vec<int> ids) -> Exit {
+    return match exit {
+        Exit::Return(id) => Exit::Return(ids[id]),
+        Exit::Jump(e) => Exit::Jump(mapped(e, ids)),
+        Exit::Branch(id, yes, no) => Exit::Branch(ids[id], mapped(yes, ids), mapped(no, ids)),
+        default => exit,
+    };
+}
+
+// Include even unused arithmetic. Its checks are observable.
+fn uses(Block b) -> Vec<int> {
+    let n = b.params.len() + b.nodes.len();
+    let last: Vec<int> = Vec::with_capacity(n);
+    while last.len() < n {
+        last.push(-1);
+    }
+    let at = b.params.len();
+    for node in b.nodes {
+        if let Node::Apply(_, x, y) = node {
+            last[x] = at;
+            last[y] = at;
+        }
+        at = at + 1;
+    }
+    match b.exit {
+        Exit::Return(id) => {
+            last[id] = n;
+        },
+        Exit::Jump(e) => {
+            for id in e.args {
+                last[id] = n;
+            }
+        },
+        Exit::Branch(id, yes, no) => {
+            last[id] = n;
+            for arg in yes.args {
+                last[arg] = n;
+            }
+            for arg in no.args {
+                last[arg] = n;
+            }
+        },
+        default => {},
+    }
+    return last;
+}
+
+fn failure(string handler) -> Block {
+    let w = Width::I64;
+    let fail = Block::new([w, w]);
+    if handler != "" {
+        let _ = fail.push(Node::Direct(handler, [0, 1], w));
+    }
+    fail.exit = Exit::Trap(0, 1);
+    return fail;
+}
+
+fn has_guard(Block b) -> bool {
+    for node in b.nodes {
+        if let Node::Apply(op, _, rhs) = node {
+            if needs_guard(op, literal(b, rhs)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Keep original block indices stable for loops and phi arguments. Only
+// values read after a guard become parameters of its continuation.
+fn checked(Graph g, Vec<Vec<Width>> widths, Vec<Vec<int>> sites, string handler) -> Graph {
+    let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        out.push(block);
+    }
+    let fail = -1;
+    let index = 0;
+    for src in g.blocks {
+        if !has_guard(src) {
+            index = index + 1;
+            continue;
+        }
+        let last = uses(src);
+        let ids: Vec<int> = Vec::with_capacity(last.len());
+        let active: Vec<int> = Vec::new();
+        while ids.len() < src.params.len() {
+            if last[ids.len()] >= 0 {
+                active.push(ids.len());
+            }
+            ids.push(ids.len());
+        }
+        let current = index;
+        let b = Block::new(src.params);
+        for node in src.nodes {
+            let at = ids.len();
+            let rewritten = remap_node(node, ids);
+            let result = b.push(rewritten);
+            ids.push(result);
+            if last[at] >= 0 {
+                active.push(at);
+            }
+            if let Node::Apply(op, a, c) = node {
+                if !needs_guard(op, literal(src, c)) {
+                    continue;
+                }
+                if fail < 0 {
+                    fail = out.len();
+                    out.push(failure(handler));
+                }
+                let (bad, reason) = guard(b, op, ids[a], ids[c], result);
+                let site = b.push(Node::Const(Width::I64, sites[index][at - src.params.len()]));
+                let params: Vec<Width> = Vec::new();
+                let args: Vec<int> = Vec::new();
+                let live: Vec<int> = Vec::new();
+                for id in active {
+                    if last[id] > at {
+                        live.push(id);
+                        args.push(ids[id]);
+                        ids[id] = params.len();
+                        params.push(widths[index][id]);
+                    }
+                }
+                active = live;
+                b.exit = Exit::Branch(
+                    bad,
+                    new Edge(fail, [reason, site]),
+                    new Edge(out.len(), args),
+                );
+                out[current] = b;
+                current = out.len();
+                b = Block::new(params);
+                out.push(b);
+            }
+        }
+        b.exit = finish(src.exit, ids);
+        out[current] = b;
+        index = index + 1;
+    }
+    return new Graph(out, g.result);
+}

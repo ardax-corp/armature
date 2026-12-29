@@ -50,8 +50,8 @@ stdlib source path if it isn't in a sibling checkout.
 The function must survive optimization. Call it from `main` and mark it
 `#[inline(never)]` as in [the fixture](../adapters/fixtures/integer.coil).
 The wrapper disables call folding and selects one function by name.
-If the name is ambiguous or the optimizer eliminates the function,
-inspect the dump first.
+The name filter can match a substring. If the name is ambiguous or the
+optimizer eliminates the function, inspect the dump first.
 
 ```sh
 coil dissect --root ../coil-stdlib/src --fold-calls off --fn series adapters/fixtures/integer.coil
@@ -63,9 +63,9 @@ by the installed compiler. This prototype accepts the following subset.
 | Construct | Accepted form |
 | --- | --- |
 | Signature | I64 parameters, one I64 result, entry block bb0 |
-| Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `iand`, `ior`, `ixor` |
-| Division | `idiv` and `irem` with a nonzero, earlier `iconst.i64` divisor in the same block. Division by −1 is excluded |
-| Shifts | `ishl` and arithmetic `ishr` with an earlier `iconst.i64` count from 0 to 63 in the same block |
+| Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `ineg`, `iand`, `ior`, `ixor` |
+| Division | Signed `idiv` and `irem` with literal or dynamic divisors |
+| Shifts | `ishl` and arithmetic `ishr` with literal or dynamic counts |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Control flow | `phi.i64`, `jump`, `brif`, `return` |
 
@@ -78,27 +78,50 @@ blocks, missing phi inputs and invalid definitions fail import.
 
 ## Integer traps
 
-Coil panics on invalid shift counts. Armature's [native shift operations](typed.md#shifts-and-rotations)
-mask the count. The adapter rejects dynamic counts and constants outside
-0–63 until it can preserve Coil's panic behavior. For a working example,
-compile `unpack` from the [fixture](../adapters/fixtures/integer.coil).
+The adapter checks signed I64 arithmetic by default. The standalone object
+stops at a [trap instruction](blocks.md#runtime-traps) on failure. To
+print a message or invoke your runtime first, pass a handler symbol as the
+fifth argument. For example, this builds a function for signed division.
 
-Armature's [division and remainder](typed.md#division-and-remainder)
-have defined results even for zero divisors and signed overflow. To avoid
-losing a required Coil panic, the adapter rejects dynamic or zero divisors
-and `idiv` by −1. It accepts `irem` by −1 because Coil also returns zero
-for every dividend in that case. See `split_words` in the fixture for
-division by 3 and remainder by 5.
+```sh
+scripts/coil-object.sh adapters/fixtures/integer.coil divide x86_64 target/divide.o report
+```
 
-The adapter currently emits wrapping addition, subtraction and multiplication.
-Only use inputs where those operations stay in the signed I64 range.
-[Issue #28](https://github.com/ardax-corp/armature/issues/28) tracks runtime
-traps and checked arithmetic.
+Link the object with a function whose C signature is
+`uint64_t report(uint64_t reason, uint64_t site)`. A handler may terminate
+the process. If it returns, execution still traps. The adapter defines
+the following reason codes.
+
+| Reason | Coil panic | Trigger |
+| --- | --- | --- |
+| 1 | integer overflow | Signed addition, subtraction, multiplication or negation outside I64, or MIN divided by −1 |
+| 2 | division by zero | Zero divisor in division or remainder |
+| 4 | shift count out of range | Count below zero or above 63 |
+
+The site is the numeric part of the destination MIR value. For example,
+`v17 = idiv v0, v1` supplies 17. Interpret it within the imported function
+and the exact MIR dump used for compilation. It can change across builds.
+The adapter does not yet provide source spans, a stack trace or Coil's
+panic runtime. Integer exponentiation remains unsupported.
+
+MIN remainder −1 returns zero. A valid left shift can discard high bits.
+Guards for shifts and division disappear when the local literal proves
+the operation safe. A guard for a potentially failing operation stays
+even if its result goes unused. The adapter checks only the instructions
+present in the supplied MIR.
+
+The underlying [typed operations](typed.md) keep their wrapping,
+masked and total arithmetic semantics for other frontends. See
+[issue #28](https://github.com/ardax-corp/armature/issues/28) for remaining
+runtime integration work.
 
 ## Integration and testing
 
 With `adapters` on the module search path, call
 `coil::mir::import_mir(dump, name)` to obtain a `Result<Graph, string>`.
+Use `coil::mir::import_with_handler(dump, name, "report")` for the
+named handler variant. Choose a different symbol from the function being
+imported. A graph with a handler call requires relocation support.
 Pass a successful graph through your own transforms or to any graph
 backend. The dump is a diagnostic text format that can change between
 toolkits. This path is intended for small functions and compatibility
@@ -107,4 +130,6 @@ and measurements that exclude text formatting and command startup.
 
 Run `scripts/check-adapter.sh` to compare the native Armature objects with
 Coil's native and WebAssembly engines. `scripts/test.sh --cross` also
-executes all three architectures against independent Python references.
+checks boundary results and panic messages against a packaged Coil
+executable and runs all three architectures against the same Python
+references.

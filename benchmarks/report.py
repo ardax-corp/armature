@@ -7,7 +7,7 @@ import tempfile
 
 import capstone as cs
 
-CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series")
+CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series", "checked")
 LIMITS = Path(__file__).with_name("code-size.txt")
 
 

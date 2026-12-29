@@ -31,9 +31,9 @@ order of analysis, correctness checks and allocator changes.
 - **Runtime traps.** [Issue #28](https://github.com/ardax-corp/armature/issues/28)
   tracks Coil checks using [graph trap exits](docs/blocks.md#runtime-traps).
   The three CPU targets support explicit traps and optional calls to a
-  runtime handler. Add adapter checks for division by zero, signed overflow
-  and invalid dynamic shift counts in Coil. Preserve source-language
-  behavior across optimization passes and all target ABIs.
+  runtime handler. The [Coil adapter](docs/coil.md#integer-traps) checks
+  division by zero, signed overflow and dynamic shift counts. Add checked
+  exponentiation, source spans and integration with Coil's panic runtime.
 - **Booleans.** Comparisons yield I32 zero or one. Branches require I32
   and test for nonzero. Add explicit boolean operations and verification,
   and distinguish logical values from byte storage and C ABI conventions.

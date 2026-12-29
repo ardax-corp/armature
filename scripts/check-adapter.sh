@@ -8,12 +8,22 @@ mkdir -p target
 for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$fixture" > "target/coil-$engine.txt"
 done
-for arch in x86_64 aarch64 riscv64; do
-    for name in choose series unpack split_words; do
-        scripts/coil-object.sh "$fixture" "$name" "$arch" "target/$arch-$name.o"
+coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
+    adapters/import.coil -o target/test-import
+coil package --release --fold-calls off --root "$stdlib" "$fixture" -o target/coil-reference
+functions=(choose series unpack split_words divide modulo left_shift product sum difference negate right_shift)
+objects=()
+for name in "${functions[@]}"; do
+    objects+=("target/$(uname -m)-$name.o")
+    coil dissect --fold-calls off --root "$stdlib" --fn "$name" "$fixture" > "target/$name.mir"
+    for arch in x86_64 aarch64 riscv64; do
+        target/test-import "$arch" "$name" "target/$name.mir" > "target/$arch-$name.o"
     done
 done
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "target/$(uname -m)"-{choose,series,unpack,split_words}.o -o target/adapter
+# Exercise the public wrapper and its optional runtime dependency too.
+scripts/coil-object.sh "$fixture" divide x86_64 target/divide-handler.o report
+readelf -r target/divide-handler.o | grep ' report '
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${objects[@]}" -o target/adapter
 target/adapter > target/armature.txt
 diff -u target/coil-native.txt target/armature.txt
 diff -u target/coil-wasm.txt target/armature.txt

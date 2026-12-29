@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile one supported Coil function to a relocatable object.
 set -euo pipefail
-if [[ $# != 4 ]]; then
-    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64} OUTPUT.o" >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64} OUTPUT.o [HANDLER]" >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,5 +20,5 @@ tmp=$(mktemp -d)
 trap 'rm -f "$tmp/body.mir" "$tmp/body.o"; rmdir "$tmp"' EXIT
 coil dissect --fold-calls off --root "$stdlib" --fn "$name" "$source_file" > "$tmp/body.mir"
 coil --allow-read --root "$root/src" --root "$root/adapters" --root "$stdlib" \
-    "$root/adapters/import.coil" -- "$arch" "$name" "$tmp/body.mir" > "$tmp/body.o"
+    "$root/adapters/import.coil" -- "$arch" "$name" "$tmp/body.mir" "${5:-}" > "$tmp/body.o"
 mv -T -- "$tmp/body.o" "$output"

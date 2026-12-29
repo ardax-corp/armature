@@ -1,6 +1,12 @@
 use coil::mir::import_mir;
 use armature::graph::Exit;
-use tests::assert;
+use tests::{assert, matches};
+use coil::mir::import_with_handler;
+use armature::graph::generate_graph;
+use armature::ir::Error;
+use armature::x64::SystemV;
+use armature::builtins::Native;
+use symbolic::check_case;
 
 fn rejected(string body) -> bool {
     return import_mir("func @f(v0: i64) -> i64 {\nbb0:\n" + body + "\n}", "f").is_err();
@@ -8,7 +14,6 @@ fn rejected(string body) -> bool {
 
 test("adapter rejects unsupported operations and broken definitions") {
     assert!(rejected("v1 = call.i64 123 v0\nreturn v1"));
-    assert!(rejected("v1 = idiv v0, v0\nreturn v1"));
     assert!(rejected("return v1"));
     assert!(rejected("v1 = iadd v0, v1\nreturn v1"));
     assert!(rejected("v1 = iconst.i64 4\nv1 = isub v0, v1\nreturn v1"));
@@ -32,7 +37,7 @@ test("adapter checks predecessor lists and dominance") {
 test("sparse IDs and values crossing an intermediate block") {
     let source = "func @f(v8: i64) -> i64 {\nbb0:\nv20 = iconst.i64 -5\njump bb9\nbb9:\njump bb4\nbb4:\nv90 = iadd v8, v20\nreturn v90\n}";
     let graph = import_mir(source, "f")?;
-    assert!(graph.blocks.len() == 3);
+    assert!(graph.blocks.len() == 5);
     assert!(graph.blocks[1].params.len() == 2);
     match graph.blocks[1].exit {
         Exit::Jump(edge) => {
@@ -55,25 +60,65 @@ test("adapter accepts signed, unsigned and equality predicates in branches") {
     );
 }
 
-test("Coil shifts require a proven local count") {
+fn blocks_for(string body) -> int {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\n" + body + "\n}";
+    return match import_mir(source, "f") {
+        Ok(g) => g.blocks.len(),
+        Err(_) => -1,
+    };
+}
+
+test("only proven safe counts and divisors omit the guard") {
     for name in ["ishl", "ishr"] {
         let shift = "\nv2 = " + name + " v0, v1\nreturn v2";
-        assert!(!rejected("v1 = iconst.i64 0" + shift));
-        assert!(!rejected("v1 = iconst.i64 63" + shift));
-        assert!(rejected("v1 = iconst.i64 -1" + shift));
-        assert!(rejected("v1 = iconst.i64 64" + shift));
-        assert!(rejected("v1 = " + name + " v0, v0\nreturn v1"));
+        assert!(blocks_for("v1 = iconst.i64 0" + shift) == 1);
+        assert!(blocks_for("v1 = iconst.i64 63" + shift) == 1);
+        assert!(blocks_for("v1 = iconst.i64 -1" + shift) == 3);
+        assert!(blocks_for("v1 = iconst.i64 64" + shift) == 3);
+        assert!(blocks_for("v1 = " + name + " v0, v0\nreturn v1") == 3);
+    }
+    for name in ["idiv", "irem"] {
+        let expr = "\nv2 = " + name + " v0, v1\nreturn v2";
+        assert!(blocks_for("v1 = iconst.i64 3" + expr) == 1);
+        assert!(blocks_for("v1 = iconst.i64 -5" + expr) == 1);
+        assert!(blocks_for("v1 = iconst.i64 0" + expr) == 3);
+        assert!(blocks_for("v1 = " + name + " v0, v0\nreturn v1") == 3);
+    }
+    assert!(blocks_for("v1 = iconst.i64 -1\nv2 = idiv v0, v1\nreturn v2") == 3);
+    assert!(blocks_for("v1 = iconst.i64 -1\nv2 = irem v0, v1\nreturn v2") == 1);
+}
+
+test("unused operations keep ordered checks and share a single runtime handler") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv9 = iadd v0, v0\nv64 = idiv v0, v0\nreturn v0\n}";
+    let g = import_with_handler(source, "f", "report")?;
+    assert!(g.blocks.len() == 4);
+    assert!(g.blocks[2].params.len() == 1);
+    assert!(g.blocks[3].params.len() == 1);
+    assert!(matches!(Exit::Trap(0, 1), g.blocks[1].exit));
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), g)));
+    assert!(import_with_handler(source, "f", "f").is_err());
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
     }
 }
 
-test("Coil division and remainder preserve required panics at the import boundary") {
-    for name in ["idiv", "irem"] {
-        let expr = "\nv2 = " + name + " v0, v1\nreturn v2";
-        assert!(!rejected("v1 = iconst.i64 3" + expr));
-        assert!(!rejected("v1 = iconst.i64 -5" + expr));
-        assert!(rejected("v1 = iconst.i64 0" + expr));
-        assert!(rejected("v1 = " + name + " v0, v0\nreturn v1"));
+test("guard continuation carries a live comparison and preserves the branch destinations") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = icmp.eq v0, v0\nv2 = imul v0, v0\nbrif v1, bb1, bb2\nbb1:\nreturn v0\nbb2:\nreturn v2\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks.len() == 5);
+    assert!(g.blocks[4].params.len() == 3);
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
     }
-    assert!(rejected("v1 = iconst.i64 -1\nv2 = idiv v0, v1\nreturn v2"));
-    assert!(!rejected("v1 = iconst.i64 -1\nv2 = irem v0, v1\nreturn v2"));
+}
+
+test("negation reuses the synthetic zero without shadowing user IDs") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv7 = ineg v0\nv8 = ineg v7\nreturn v8\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks.len() == 4);
+    assert!(rejected("v1 = ineg v-1\nreturn v1"));
+    assert!(rejected("v1 = icmp.eq v0, v0\nv2 = ineg v1\nreturn v2"));
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
 }
