@@ -60,6 +60,10 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::ShrU,
         Binary::RotL,
         Binary::RotR,
+        Binary::DivS,
+        Binary::DivU,
+        Binary::RemS,
+        Binary::RemU,
     ];
     let code = Code::reserve(32);
     let target = native_machine(t);
@@ -209,7 +213,22 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         };
         let saved: Vec<int> = [0];
         match t {
-            Native::SystemV64 => x64(code, target, [node], [w, w, w], [a, b, dst], saved),
+            Native::SystemV64 => {
+                if op == 35 && n >= 22 {
+                    // Simulate live values in the implicit divide registers and
+                    // each possible divisor temporary, including when spilling.
+                    x64(
+                        code,
+                        target,
+                        [node],
+                        [w, w, w, w, w, w, w, w, w, w],
+                        [a, b, 0, 1, 2, 6, 7, 8, 9, dst],
+                        saved,
+                    );
+                } else {
+                    x64(code, target, [node], [w, w, w], [a, b, dst], saved);
+                }
+            },
             Native::Aapcs64 => a64(code, target, [node], [w, w, w], [a, b, dst], saved),
             Native::Lp64d => rv(code, target, [node], [w, w, w], [a, b, dst], saved),
         }

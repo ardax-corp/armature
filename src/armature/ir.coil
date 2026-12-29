@@ -62,6 +62,16 @@ enum Binary {
     ShrU,
     RotL,
     RotR,
+    DivS,
+    DivU,
+    RemS,
+    RemU,
+}
+
+/// Total division. Zero divisors yield all ones and the dividend.
+/// Signed minimum divided by -1 wraps to minimum, with remainder zero.
+fn is_division(Binary op) -> bool {
+    return op == Binary::DivS || op == Binary::DivU || op == Binary::RemS || op == Binary::RemU;
 }
 
 /// Shifts and rotations use the low five or six bits of the count.

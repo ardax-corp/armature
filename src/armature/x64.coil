@@ -2,6 +2,7 @@ use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
+use armature::ir::is_division;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -221,6 +222,133 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
     }
 }
 
+// DIV and IDIV clobber RAX and RDX. Scan once per block with a divide.
+// Unassigned registers need no save. Both operands have already been
+// reloaded before any pushes and RSP is restored before the result spills.
+fn occupied(Vec<int> regs) -> int {
+    let mask = 0;
+    for r in regs {
+        if r >= 0 && r < FIRST_SLOT {
+            mask = mask | (1 << r);
+        }
+    }
+    return mask;
+}
+
+fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
+    let signed = op == Binary::DivS || op == Binary::RemS;
+    let rem = op == Binary::RemS || op == Binary::RemU;
+    // If the divisor occupies RAX or RDX its temporary also preserves
+    // the original bits. Only the other implicit register may need a save.
+    let original = rhs;
+    let save = used & ~(1 << dst) & ~(1 << rhs);
+    if (save & 1) != 0 {
+        code.emit(0x50);
+    }
+    if (save & 4) != 0 {
+        code.emit(0x52);
+    }
+    let saved_divisor = false;
+    if rhs == 0 || rhs == 2 {
+        let temp = 1;
+        if lhs == 1 || dst == 1 {
+            temp = 6;
+        }
+        if lhs == temp || dst == temp {
+            temp = 7;
+        }
+        if (used & (1 << temp)) != 0 {
+            if (used & (1 << 8)) == 0 {
+                temp = 8;
+            } else if (used & (1 << 9)) == 0 {
+                temp = 9;
+            }
+        }
+        saved_divisor = (save & (1 << temp)) != 0;
+        if saved_divisor {
+            code.emit(0x50 + temp);
+        }
+        code.x86_rr(0x8b, temp, rhs, true);
+        rhs = temp;
+    }
+    if lhs != 0 {
+        code.x86_rr(0x8b, 0, lhs, wide);
+    }
+
+    // Avoid #DE on both zero and MIN/-1. All local branches span at
+    // most 32 bytes. No guards are needed for a known safe divisor.
+    let zero = -1;
+    let minus = -1;
+    if !safe {
+        code.x86_rr(0x85, rhs, rhs, wide);
+        code.emit(0x75); // JNZ
+        let nonzero = code.offset();
+        code.emit(0);
+        if rem {
+            code.x86_rr(0x8b, 2, 0, wide);
+        } else {
+            code.x86_rr(0x83, 1, 0, wide);
+            code.emit(255);
+        }
+        code.emit(0xeb);
+        zero = code.offset();
+        code.emit(0);
+        code.patch_x86_short(nonzero);
+        if signed {
+            code.x86_rr(0x83, 7, rhs, wide);
+            code.emit(255);
+            code.emit(0x75);
+            let normal = code.offset();
+            code.emit(0);
+            if rem {
+                code.x86_rr(0x33, 2, 2, false);
+            } else {
+                code.x86_rr(0xf7, 3, 0, wide); // NEG wraps MIN
+            }
+            code.emit(0xeb);
+            minus = code.offset();
+            code.emit(0);
+            code.patch_x86_short(normal);
+        }
+    }
+    if signed {
+        if wide {
+            code.emit(0x48);
+        }
+        code.emit(0x99); // CDQ or CQO
+        code.x86_rr(0xf7, 7, rhs, wide);
+    } else {
+        code.x86_rr(0x33, 2, 2, false);
+        code.x86_rr(0xf7, 6, rhs, wide);
+    }
+    if minus >= 0 {
+        code.patch_x86_short(minus);
+    }
+    if zero >= 0 {
+        code.patch_x86_short(zero);
+    }
+    let result = if rem {
+        2
+    } else {
+        0
+    };
+    if dst != result {
+        code.x86_rr(0x8b, dst, result, wide);
+    }
+    if rhs != original && dst != original {
+        code.x86_rr(0x8b, original, rhs, true);
+    }
+    if saved_divisor {
+        code.emit(0x58 + rhs);
+    }
+    if (save & 4) != 0 {
+        code.emit(0x5a);
+    }
+    if (save & 1) != 0 {
+        code.emit(0x58);
+    }
+}
+
 fn direct_call(Code code, Machine target, string symbol) {
     code.emit(0xe8);
     code.relocate(RelocKind::X86Call32, symbol, -4);
@@ -236,6 +364,7 @@ fn emit_nodes(
     Vec<int> saved,
 ) {
     let call_index = 0;
+    let used = -1;
     let params = widths.len() - nodes.len();
     let id = params;
     for node in nodes {
@@ -380,7 +509,20 @@ fn emit_nodes(
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
                     let rhs = reload(code, target, regs[b], 11);
-                    if compare {
+                    if is_division(op) {
+                        if used < 0 {
+                            used = occupied(regs);
+                        }
+                        let safe = false;
+                        if b >= params {
+                            if let Node::Const(_, _) = nodes[b - params] {
+                                let divisor = literal(nodes[b - params]);
+                                safe = divisor != 0 &&
+                                       (divisor != -1 || op == Binary::DivU || op == Binary::RemU);
+                            }
+                        }
+                        divide(code, op, wide, dst, lhs, rhs, used, safe);
+                    } else if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
                         address(code, 0x8d, wide, lhs, dst, rhs, 0);
@@ -504,6 +646,9 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
+    if is_division(op) {
+        return false;
+    }
     if is_shift(op) {
         return true;
     }
@@ -534,6 +679,10 @@ fn operation_code(Binary op) -> int {
         Binary::ShrU => 5,
         Binary::RotL => 0,
         Binary::RotR => 1,
+        Binary::DivS => -1,
+        Binary::DivU => -1,
+        Binary::RemS => -1,
+        Binary::RemU => -1,
     };
 }
 

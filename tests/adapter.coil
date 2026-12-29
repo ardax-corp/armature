@@ -65,3 +65,15 @@ test("Coil shifts require a proven local count") {
         assert!(rejected("v1 = " + name + " v0, v0\nreturn v1"));
     }
 }
+
+test("Coil division and remainder preserve required panics at the import boundary") {
+    for name in ["idiv", "irem"] {
+        let expr = "\nv2 = " + name + " v0, v1\nreturn v2";
+        assert!(!rejected("v1 = iconst.i64 3" + expr));
+        assert!(!rejected("v1 = iconst.i64 -5" + expr));
+        assert!(rejected("v1 = iconst.i64 0" + expr));
+        assert!(rejected("v1 = " + name + " v0, v0\nreturn v1"));
+    }
+    assert!(rejected("v1 = iconst.i64 -1\nv2 = idiv v0, v1\nreturn v2"));
+    assert!(!rejected("v1 = iconst.i64 -1\nv2 = irem v0, v1\nreturn v2"));
+}

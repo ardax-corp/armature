@@ -100,6 +100,10 @@ impl Reader {
             25 => Node::Apply(Binary::ShrU, a[0], a[1]),
             26 => Node::Apply(Binary::RotL, a[0], a[1]),
             27 => Node::Apply(Binary::RotR, a[0], a[1]),
+            28 => Node::Apply(Binary::DivS, a[0], a[1]),
+            29 => Node::Apply(Binary::DivU, a[0], a[1]),
+            30 => Node::Apply(Binary::RemS, a[0], a[1]),
+            31 => Node::Apply(Binary::RemU, a[0], a[1]),
             default => Node::Apply(binary[op - 1], a[0], a[1]),
         };
     }

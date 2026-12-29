@@ -114,6 +114,11 @@ For `Node::Direct`, use `calls::emit_call` with pointer ID −1, the name
 and a target callback. Call `code.relocate(kind, symbol, addend)` at
 the start of the field to patch. Return `code.artifact()` from the backend
 to preserve [relocations](modules.md#code-and-relocation-records).
+For [division and remainder](typed.md#division-and-remainder), preserve
+the defined results on zero and signed overflow. RV64IM supplies these
+directly. AArch64 adjusts the quotient on zero and computes the remainder
+with a multiply-subtract. x86-64 guards hardware division and preserves
+the implicit input and output registers around it.
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.

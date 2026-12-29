@@ -64,11 +64,12 @@ by the installed compiler. This prototype accepts the following subset.
 | --- | --- |
 | Signature | I64 parameters, one I64 result, entry block bb0 |
 | Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `iand`, `ior`, `ixor` |
+| Division | `idiv` and `irem` with a nonzero, earlier `iconst.i64` divisor in the same block. Division by −1 is excluded |
 | Shifts | `ishl` and arithmetic `ishr` with an earlier `iconst.i64` count from 0 to 63 in the same block |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Control flow | `phi.i64`, `jump`, `brif`, `return` |
 
-Calls, runtime-managed values, memory operations, floating point, division
+Calls, runtime-managed values, memory operations, floating point
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter also passes values through intermediate
 blocks when later uses need them. These extra arguments count toward the
@@ -81,6 +82,13 @@ Coil panics on invalid shift counts. Armature's [native shift operations](typed.
 mask the count. The adapter rejects dynamic counts and constants outside
 0–63 until it can preserve Coil's panic behavior. For a working example,
 compile `unpack` from the [fixture](../adapters/fixtures/integer.coil).
+
+Armature's [division and remainder](typed.md#division-and-remainder)
+have defined results even for zero divisors and signed overflow. To avoid
+losing a required Coil panic, the adapter rejects dynamic or zero divisors
+and `idiv` by −1. It accepts `irem` by −1 because Coil also returns zero
+for every dividend in that case. See `split_words` in the fixture for
+division by 3 and remainder by 5.
 
 The adapter currently emits wrapping addition, subtraction and multiplication.
 Only use inputs where those operations stay in the signed I64 range.

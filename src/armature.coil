@@ -289,6 +289,16 @@ impl Code {
         return Ok(0);
     }
 
+    // A local forward branch within a single bounded instruction sequence.
+    pub fn patch_x86_short(int site) -> bool {
+        let distance = self.offset() - site - 1;
+        if distance < 0 || distance > 127 {
+            return false;
+        }
+        self.bytes[site] = distance as byte;
+        return true;
+    }
+
     pub fn patch_x86(int site, int dest) -> bool {
         let bits = dest - site - 4;
         if bits < -2147483648 || bits > 2147483647 {

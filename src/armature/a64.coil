@@ -1,4 +1,5 @@
 use armature::ir::is_comparison;
+use armature::ir::is_division;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
@@ -174,6 +175,46 @@ fn shift_literal(Code code, Binary op, int size, int dst, int lhs, int count) {
     }
 }
 
+// MSUB needs the unmodified dividend as its accumulator. If the result
+// aliases it, use a free reload scratch for the quotient. With both
+// arguments and the result spilled, multiply first and reload the dividend.
+fn divide(
+    Code code,
+    Machine t,
+    Binary op,
+    int size,
+    int opcode,
+    int dst,
+    int lhs,
+    int rhs,
+    int original,
+) {
+    let rem = op == Binary::RemS || op == Binary::RemU;
+    let q = dst;
+    if rem && dst == lhs {
+        q = if lhs == 16 || rhs == 16 {
+            17
+        } else {
+            16
+        };
+    }
+    let div = size | opcode | (rhs << 16) | (lhs << 5);
+    if rem && q == rhs {
+        code.word(div | dst);
+        code.word(size | 0x1b007c00 | (rhs << 16) | (dst << 5) | dst);
+        let fresh = reload(code, t, original, 17);
+        code.word(size | 0x4b000000 | (dst << 16) | (fresh << 5) | dst);
+    } else if rem {
+        // SDIV/UDIV return zero on division by zero, leaving lhs intact here.
+        code.word(div | q);
+        code.word(size | 0x1b008000 | (rhs << 16) | (lhs << 10) | (q << 5) | dst);
+    } else {
+        code.word(size | 0x7100001f | (rhs << 5)); // CMP rhs, #0
+        code.word(div | dst);
+        code.word(size | 0x5a9f1000 | (dst << 5) | dst); // CSINV dst, dst, zr, NE
+    }
+}
+
 fn direct_call(Code code, Machine target, string symbol) {
     code.relocate(RelocKind::ArmCall26, symbol, 0);
     code.word(0x94000000);
@@ -336,7 +377,9 @@ fn emit_nodes(
                         rhs = 17;
                     }
                     let src = size | (rhs << 16) | (lhs << 5);
-                    if opcode < 16 {
+                    if is_division(op) {
+                        divide(code, target, op, size, opcode, dst, lhs, rhs, regs[a]);
+                    } else if opcode < 16 {
                         code.word(0x6b00001f | src);
                     } else {
                         code.word(opcode | src | dst);
@@ -455,6 +498,10 @@ fn operation_code(Binary op) -> int {
         Binary::ShrU => 0x1ac02400,
         Binary::RotL => 0x1ac02c00,
         Binary::RotR => 0x1ac02c00,
+        Binary::DivS => 0x1ac00c00,
+        Binary::RemS => 0x1ac00c00,
+        Binary::DivU => 0x1ac00800,
+        Binary::RemU => 0x1ac00800,
     };
 }
 

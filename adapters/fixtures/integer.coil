@@ -24,6 +24,11 @@ fn unpack(int a, int b) -> int {
     return (a << 13) ^ (b >> 7);
 }
 
+#[inline(never)]
+fn split_words(int a, int b) -> int {
+    return (a / 3) ^ (b % 5);
+}
+
 fn main() {
     let a = -5;
     while a <= 5 {
@@ -32,6 +37,7 @@ fn main() {
             println(choose(a, b).show())?;
             println(series(a, b).show())?;
             println(unpack(a, b).show())?;
+            println(split_words(a, b).show())?;
             b = b + 1;
         }
         a = a + 1;

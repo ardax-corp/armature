@@ -23,10 +23,11 @@ order of analysis, correctness checks and allocator changes.
 ## Scalar coverage
 
 - **Integers.** I32 and I64 currently cover wrapping add, subtract and
-  multiply, bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons)
-  and [shifts and rotations](docs/typed.md#shifts-and-rotations), plus
-  explicit extension and truncation. Add signed and unsigned division and
-  remainder, bit counts, byte swaps and checked arithmetic.
+  multiply, bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons),
+  [shifts and rotations](docs/typed.md#shifts-and-rotations),
+  [division and remainder](docs/typed.md#division-and-remainder),
+  and explicit extension and truncation. Add bit counts, byte swaps and
+  checked arithmetic.
 - **Runtime traps.** [Issue #28](https://github.com/ardax-corp/armature/issues/28)
   tracks observable failures, including division by zero, signed overflow
   and invalid dynamic shift counts in Coil. Preserve source-language
@@ -62,7 +63,7 @@ up to 256 integer parameters, including stack arguments on loop backedges.
 execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports integer functions
-from optimized MIR text. The branch, loop and shift fixtures run against both
+from optimized MIR text. The branch, loop, shift and division fixtures run against both
 Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a

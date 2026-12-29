@@ -70,6 +70,14 @@ def spill_loop(a, b):
     return a ^ original
 
 
+def split_words(a, b):
+    x = a if a < 1 << 63 else a - (1 << 64)
+    y = b if b < 1 << 63 else b - (1 << 64)
+    quotient = abs(x) // 3
+    remainder = abs(y) % 5
+    return ((-quotient if x < 0 else quotient) ^ (-remainder if y < 0 else remainder)) & MASK
+
+
 def unpack(a, b):
     signed = b if b < 1 << 63 else b - (1 << 64)
     return ((a << 13) ^ (signed >> 7)) & MASK
@@ -214,13 +222,13 @@ for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
     ("-memory", memory), ("-narrow", narrow),
     ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide),
-    ("-choose", choose), ("-series", series), ("-unpack", unpack),
+    ("-choose", choose), ("-series", series), ("-unpack", unpack), ("-split_words", split_words),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),
           UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X0, suffix, oracle)
 
-    if oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide, choose, series, unpack):
+    if oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide, choose, series, unpack, split_words):
         check("riscv64", 243, Uc(UC_ARCH_RISCV, UC_MODE_RISCV64),
               rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1, rv.UC_RISCV_REG_A0, suffix, oracle)

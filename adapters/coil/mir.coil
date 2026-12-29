@@ -48,6 +48,12 @@ fn binary(string op) -> Result<Binary, string> {
     if op == "ior" {
         return Ok(Binary::Or);
     }
+    if op == "idiv" {
+        return Ok(Binary::DivS);
+    }
+    if op == "irem" {
+        return Ok(Binary::RemS);
+    }
     if op == "ishl" {
         return Ok(Binary::Shl);
     }
@@ -244,6 +250,31 @@ fn edge(Source src, Vec<Source> blocks, Vec<int> labels, int label) -> Result<Ed
     return Ok(new Edge(index, ids));
 }
 
+// The low-level operations are total. Only import them when Coil
+// cannot panic, even if a later optimization discards the result.
+fn checked_operand(Block block, Binary op, int rhs) -> Result<bool, string> {
+    let count = op == Binary::Shl || op == Binary::ShrS;
+    if !count && op != Binary::DivS && op != Binary::RemS {
+        return Ok(true);
+    }
+    let index = rhs - block.params.len();
+    if index >= 0 && index < block.nodes.len() {
+        if let Node::Const(_, n) = block.nodes[index] {
+            if count {
+                if n >= 0 && n < 64 {
+                    return Ok(true);
+                }
+            } else if n != 0 && (op == Binary::RemS || n != -1) {
+                return Ok(true);
+            }
+        }
+    }
+    if count {
+        raise "shift requires a local constant count in 0..63";
+    }
+    raise "division or remainder requires a nonzero local constant divisor, excluding -1 for division";
+}
+
 fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
@@ -309,20 +340,7 @@ fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Resu
                         raise "expected integer operand";
                     }
                     let rhs = src.local(b)?;
-                    // Coil requires a panic for out-of-range counts. Only
-                    // accept shifts where the count is provably in range.
-                    if op == Binary::Shl || op == Binary::ShrS {
-                        let index = rhs - block.params.len();
-                        let safe = false;
-                        if index >= 0 && index < block.nodes.len() {
-                            if let Node::Const(_, n) = block.nodes[index] {
-                                safe = n >= 0 && n < 64;
-                            }
-                        }
-                        if !safe {
-                            raise "shift requires a local constant count in 0..63";
-                        }
-                    }
+                    checked_operand(block, op, rhs)?;
                     let _ = block.push(Node::Apply(op, src.local(a)?, rhs));
                 },
                 default => {

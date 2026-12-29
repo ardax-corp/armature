@@ -1,4 +1,4 @@
-"""Execute shifts and rotations with hostile counts, aliasing and spills."""
+"""Execute shifts, rotations and division with aliased registers and spills."""
 from itertools import product
 from pathlib import Path
 import struct
@@ -10,7 +10,8 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 CODE, STACK, STOP = 0x10000, 0x90000, 0x91000
 MASK = (1 << 64) - 1
-OPS = range(17, 22)
+SHIFTS = range(17, 22)
+DIVISIONS = range(22, 26)
 COUNTS = (0, 1, 7, 31, 32, 33, 63, 64, 65, -1, -32, -(1 << 63), (1 << 63) - 1)
 VALUES = (0, 1, -1, 0x8000000080000000, 0x12345678abcdef81)
 
@@ -19,6 +20,18 @@ def expected(op, width, x, count):
     sign = 1 << (width - 1)
     mask = 2 * sign - 1
     x &= mask
+    if op in DIVISIONS:
+        y = count & mask
+        if not y:
+            return mask if op < 24 else x
+        if op in (22, 24):
+            y = (y ^ sign) - sign
+            x = (x ^ sign) - sign
+        # Python // rounds down. Truncate toward zero without losing precision.
+        q = abs(x) // abs(y)
+        if (x < 0) != (y < 0):
+            q = -q
+        return (q if op < 24 else x - q * y) & mask
     n = count % width
     signed = (x ^ sign) - sign
     # Rotate via a doubled bit pattern, independent of the target sequences.
@@ -26,11 +39,14 @@ def expected(op, width, x, count):
     return (x << n, signed >> n, x >> n, both >> (width - n), both >> n)[op - 17] & mask
 
 
-def check(arch):
+def check(arch, ops):
+    division = ops == DIVISIONS
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         regs = {0: x86.UC_X86_REG_RAX, 1: x86.UC_X86_REG_RCX,
                 7: x86.UC_X86_REG_RDI, 9: x86.UC_X86_REG_R9}
+        if division:
+            regs.update({2: x86.UC_X86_REG_RDX, 6: x86.UC_X86_REG_RSI})
         arg, result, sp, link = 7, 0, x86.UC_X86_REG_RSP, None
         pc = x86.UC_X86_REG_RIP
     elif arch == "aarch64":
@@ -63,17 +79,19 @@ def check(arch):
     # The current allocator cannot overwrite a distinct right operand.
     locations = [(a, b, d) for a, b, d in product(regs, repeat=3) if d != b or a == b]
     locations += [(32, 33, 34), (arg, 33, arg), (32, arg, 34), (32, 32, 32)]
-    cases = [(35, w, a, b, d, op) for w, op in product((32, 64), OPS)
+    if division:
+        locations += [(32, 33, 32), (32, 33, arg), (32, arg, 32)]
+    cases = [(35, w, a, b, d, op) for w, op in product((32, 64), ops)
              for a, b, d in locations]
     cases += [(31, w, op, swap, 0, n) for w, op, swap, n
-              in product((32, 64), OPS, (0, 1), COUNTS)]
+              in product((32, 64), ops, (0, 1), COUNTS)]
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "shifts"
         path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases))
         data = subprocess.check_output(["target/test-encode", arch, path])
 
-    cpu.mem_map(CODE, 0x40000)
-    cpu.mem_map(STACK, 8192)
+    cpu.mem_map(CODE, 0x70000)
+    cpu.mem_map(STACK - 4096, 12288)
     pos = runs = 0
     for i, case in enumerate(cases):
         kind, w, a, b, dst, n = case
@@ -83,20 +101,25 @@ def check(arch):
         assert 0 < length < 128, (arch, case)
         start = CODE + i * 128
         cpu.mem_write(start, code)
-        for j, count in enumerate(COUNTS):
+        inputs = [(VALUES[j % len(VALUES)], c) for j, c in enumerate(COUNTS)]
+        if division:
+            minimum = -(1 << (w - 1))
+            inputs += [(minimum, -1), (minimum, 0), (minimum, 1), (minimum, 3),
+                       (minimum, minimum), (-7, 3), (7, -3), (-7, -3), (0, 0), (-1, 0)]
+        for value, count in inputs:
             cpu.reg_write(sp, STACK)
             if kind == 35:
                 op = n
                 for loc in regs:
                     write(loc, 0xfeed000000000000 + loc)
-                write(a, word(VALUES[j % len(VALUES)], w))
+                write(a, word(value, w))
                 write(b, word(count, w))
                 x, y = read(a), read(b)
                 saved = {k: read(k) for k in regs if k != dst}
                 end = start + length
             else:
                 op, dst = a, result
-                value = count if b else VALUES[j % len(VALUES)]
+                value = count if b else value
                 write(arg, word(value, w))
                 x, y = (n, value) if b else (value, n)
                 saved = {}
@@ -114,8 +137,9 @@ def check(arch):
             assert all(read(k) == v for k, v in saved.items()), (arch, case, saved, code.hex())
             runs += 1
     assert pos == len(data)
-    print(arch, runs, "shift and rotation executions passed")
+    print(arch, runs, "division" if division else "shift and rotation", "executions passed")
 
 
 for target in ("x86_64", "aarch64", "riscv64"):
-    check(target)
+    check(target, SHIFTS)
+    check(target, DIVISIONS)

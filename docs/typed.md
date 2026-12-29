@@ -54,6 +54,7 @@ that change definition order.
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
+| [Division and remainder](#division-and-remainder) | Same width as both operands |
 | [Shifts and rotations](#shifts-and-rotations) | Same width as both operands |
 | [Integer comparisons](#integer-comparisons) | I32 zero or one |
 
@@ -114,6 +115,46 @@ fn main() {
     let bytes = generate(new Lp64d(), f)?;
 }
 ```
+
+## Division and remainder
+
+Use `Node::Apply(op, dividend, divisor)` with two I32 or two I64 operands.
+The result keeps their width. Choose signedness explicitly.
+
+| Operation | Meaning | Example |
+| --- | --- | --- |
+| `Binary::DivS` | Signed quotient rounded toward zero | −7 divided by 3 gives −2 |
+| `Binary::RemS` | Signed remainder with the dividend's sign | −7 modulo 3 gives −1 |
+| `Binary::DivU` | Unsigned quotient rounded down | 7 divided by 3 gives 2 |
+| `Binary::RemU` | Unsigned remainder | 7 modulo 3 gives 1 |
+
+All four operations return a value for every input. **A zero divisor**
+gives a quotient with every bit set (signed −1 or the largest unsigned
+value) and a remainder equal to the dividend. For the smallest signed
+integer divided by −1, the quotient wraps to the dividend and the
+remainder is zero. These rules also apply when folding constants. An
+unused result may be eliminated.
+
+For example, this function computes a signed remainder, returning the
+original input if the divisor is zero. Its C signature is
+`int64_t residue(int64_t x, int64_t divisor)`.
+
+```coil
+use armature::Target;
+use armature::ir::{Binary, Function, Node, Width};
+use armature::elf::typed_object;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Apply(Binary::RemS, 0, 1));
+    let object = typed_object(Target::SystemV64, "residue", f)?;
+}
+```
+
+If the source language requires an error, test the operands before the
+operation. The result alone cannot distinguish division by zero from a
+valid quotient. See [Coil's import restrictions](coil.md#integer-traps).
 
 ## Shifts and rotations
 
@@ -217,7 +258,9 @@ The built-in targets first try to keep every live temporary in a register.
 When pressure is too high, the allocator reserves two scratch registers
 and places excess values in eight-byte stack slots. Slots become available
 again after the last read. A frame rounds up to a multiple of 16 bytes.
-Register-only leaf functions need no stack adjustment. Calls use additional temporary space. No configuration is required.
+On x86-64, a division or remainder may temporarily use up to 16 additional
+stack bytes to preserve registers. These saves are restored before the
+result is spilled. Calls also use temporary space. No configuration is required.
 
 Each block may reserve up to 4,080 bytes (510 simultaneous slots). This
 keeps the adjustment within a single AArch64 immediate and below one

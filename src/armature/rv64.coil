@@ -2,6 +2,7 @@ use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
+use armature::ir::is_division;
 use armature::machine::Condition;
 
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
@@ -169,6 +170,9 @@ fn reversed(Binary op) -> bool {
 }
 
 fn fits(Binary op, int n) -> bool {
+    if is_division(op) {
+        return false;
+    }
     if is_shift(op) {
         return true;
     }
@@ -251,6 +255,10 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         Binary::ShrU => -1,
         Binary::RotL => -1,
         Binary::RotR => -1,
+        Binary::DivS => 4,
+        Binary::DivU => 5,
+        Binary::RemS => 6,
+        Binary::RemU => 7,
         Binary::LtS => 2,
         Binary::LtU => 3,
     };
@@ -266,7 +274,7 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         immediate = false;
     }
     let bits = kind << 12;
-    if word && kind == 0 {
+    if word && (kind == 0 || is_division(op)) {
         bits = bits | 8;
     }
     if immediate {
@@ -275,7 +283,7 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         }
         i_type(code, bits | 0x13, dst, lhs, rhs);
     } else {
-        if op == Binary::Mul {
+        if op == Binary::Mul || is_division(op) {
             bits = bits | (1 << 25);
         } else if op == Binary::Sub {
             bits = bits | (1 << 30);

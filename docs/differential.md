@@ -148,10 +148,13 @@ literals on either side, both graph successor orders and near and far
 branch encodings. For I32 they vary the upper bits where the ABI allows
 and enforce sign extension on RV64.
 
-The [shift checks](../testing/shift_check.py) exercise register and literal
+The [integer checks](../testing/integer_check.py) exercise register and literal
 counts, including zero, negative values and counts at or beyond the word
 width. They check aliased inputs, spilled values, live RCX preservation
-on x86-64 and sign extension of I32 results on RV64.
+on x86-64 and sign extension of I32 results on RV64. Division tests
+include implicit x86 registers, both inputs spilled, zero divisors, signed
+minimum divided by −1 and both signs of non-exact quotients. The reference
+uses integer arithmetic to avoid losing precision near I64 limits.
 
 The [offset checks](../testing/offset_check.py) disassemble and execute
 all memory widths at signed displacement boundaries. They also force

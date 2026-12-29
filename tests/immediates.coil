@@ -1,3 +1,4 @@
+use armature::ir::verify;
 use tests::assert;
 use armature::ir::Node;
 use armature::ir::Function;
@@ -103,6 +104,24 @@ test("shift count literals fold at any magnitude and the value never commutes") 
         for result in [x64(f), a64(f)] {
             let (regs, frame, saved) = result?;
             assert!(regs[k] >= 0 && regs[0] >= 0);
+        }
+    }
+}
+
+test("division consumes its divisor and preserves operand width") {
+    for w in [Width::I32, Width::I64] {
+        for op in [Binary::DivS, Binary::DivU, Binary::RemS, Binary::RemU] {
+            let f = Function::new([w], w);
+            let d = f.push(Node::Const(w, 3));
+            f.output = f.push(Node::Apply(op, 0, d));
+            let widths = verify(f)?;
+            assert!(widths[f.output] == w && last_uses(f)[d] == f.output);
+            for result in [x64(f), a64(f)] {
+                let (regs, frame, saved) = result?;
+                assert!(regs[d] >= 0 && regs[0] >= 0 && frame == 0);
+            }
+            f.output = 0;
+            assert!(last_uses(f)[d] == -1);
         }
     }
 }
