@@ -1,10 +1,14 @@
+use armature::ir::Error;
+use armature::passes::live_until;
 use armature::stack::FIRST_SLOT;
 use armature::ir::Function;
 use armature::ir::Node;
-use armature::ir::Error;
-use armature::passes::live_until;
+use armature::ir::operands;
 
-/// Assign physical registers to verified pure values. The mask contains
+// An effect is emitted even when no location is needed for its result.
+const EFFECT_ONLY = -2;
+
+/// Assign physical registers to verified values. The mask contains
 /// caller-saved registers only. A binary operation may overwrite its left
 /// input, but must preserve a distinct right input until after the operation.
 fn allocate(Function f, Vec<int> args, int available) -> Result<Vec<int>, Error> {
@@ -75,26 +79,28 @@ fn place(
         }
         let dst = -1;
         let release = 0;
-        match node {
-            Node::Apply(_, a, b) => {
-                if last[a] == id {
-                    // Move a spilled accumulator back into a register once
-                    // pressure drops. Otherwise overwrite the old location.
-                    if regs[a] >= FIRST_SLOT && free != 0 {
-                        recycled.push(regs[a]);
-                    } else {
-                        dst = regs[a];
-                    }
-                }
-                if b != a && last[b] == id {
-                    if regs[b] >= FIRST_SLOT {
-                        recycled.push(regs[b]);
-                    } else {
-                        release = 1 << regs[b];
-                    }
-                }
-            },
-            Node::Const(_, _) => {},
+        let (a, b) = operands(node);
+        let discard = last[id] == id;
+        if a >= 0 && last[a] == id {
+            if regs[a] >= FIRST_SLOT && (free != 0 || discard) {
+                recycled.push(regs[a]);
+            } else if discard {
+                release = 1 << regs[a];
+            } else {
+                dst = regs[a];
+            }
+        }
+        if b >= 0 && b != a && last[b] == id {
+            if regs[b] >= FIRST_SLOT {
+                recycled.push(regs[b]);
+            } else {
+                release = release | (1 << regs[b]);
+            }
+        }
+        if discard {
+            regs.push(EFFECT_ONLY);
+            free = free | release;
+            continue;
         }
         if dst < 0 {
             if free != 0 {

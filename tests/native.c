@@ -1,5 +1,24 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+
+extern uint64_t update_words(uint64_t *a, uint64_t *b);
+
+static int check_memory(uint64_t x, uint64_t y) {
+    for (unsigned i = 0; i < 4; ++i) {
+        uint64_t words[] = {x, y, ~x, ~y};
+        uint64_t expected[4];
+        memcpy(expected, words, sizeof words);
+        uint64_t original = expected[i];
+        expected[i] += expected[0];
+        expected[1] = original ^ expected[0];
+        expected[2] = (expected[2] & 0xffffffff00000000ULL)
+                    | ((uint32_t)expected[i] ^ 0xa5a5a5a5u);
+        uint64_t result = update_words(&words[i], words);
+        if (result != expected[1] || memcmp(words, expected, sizeof words)) return 0;
+    }
+    return 1;
+}
 
 extern uint64_t reduction(uint64_t a, uint64_t b);
 extern uint64_t spill_loop(uint64_t a, uint64_t b);
@@ -35,6 +54,7 @@ int main(void) {
             uint64_t mask = a | ((uint64_t)-17 & (UINT32_MAX ^ b));
             uint64_t expected = ((a + b * (0x123456789abcdef0ULL - mask)) * a) ^ b;
             uint32_t x = a, y = b, z = (a >> 32) + 3, k = b >> 32;
+            if (!check_memory(a, b)) return 6;
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;
             uint64_t v = a, original;
             for (unsigned n = 0; n <= (b & 3); ++n) {

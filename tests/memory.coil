@@ -1,0 +1,92 @@
+use armature::forward::forward_loads;
+use tests::{assert, matches};
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::verify;
+use armature::ir::generate;
+use armature::ir::Binary;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::generate_graph;
+use armature::passes::remove_unused;
+use armature::passes::last_uses;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+
+test("loads and stores require defined I64 addresses") {
+    let w = Width::I32;
+    let f = Function::new([w, Width::I64], w);
+    let id = f.push(Node::Load(w, 0));
+    f.output = id;
+    assert!(matches!(Err(Error::InvalidAddress(2)), verify(f)));
+    f.nodes[0] = Node::Store(0, 1);
+    assert!(matches!(Err(Error::InvalidAddress(2)), verify(f)));
+    f.nodes[0] = Node::Store(1, 2);
+    assert!(matches!(Err(Error::InvalidOperand(2, 2)), verify(f)));
+    f.nodes[0] = Node::Load(w, -1);
+    assert!(matches!(Err(Error::InvalidOperand(2, -1)), verify(f)));
+    f.nodes[0] = Node::Store(1, 0);
+    assert!(verify(f).is_ok());
+}
+
+test("unused stores retain dependencies and preserve order after renumbering") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let _ = f.push(Node::Load(w, 0));
+    let x = f.push(Node::Load(w, 1));
+    let y = f.push(Node::Apply(Binary::Add, x, x));
+    let _ = f.push(Node::Store(0, y));
+    let _ = f.push(Node::Store(1, x));
+    f.output = 0;
+    let last = last_uses(f);
+    assert!(last[2] == -1 && last[3] == 6 && last[4] == 5);
+    let g = remove_unused(f);
+    assert!(g.nodes.len() == 4);
+    assert!(matches!(Node::Store(0, 3), g.nodes[2]));
+    assert!(matches!(Node::Store(1, 2), g.nodes[3]));
+    assert!(generate(new SystemV(), g).is_ok());
+    assert!(generate(new Aapcs(), g).is_ok());
+}
+
+test("store with identical address and value releases a register only once") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Store(0, 0));
+    b.exit = Exit::Return(1);
+    let g = new Graph([b], w);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+}
+
+test("forward exact accesses but stop at every potentially aliasing store") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let first = f.push(Node::Load(w, 0));
+    let same = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::Store(1, same));
+    let after = f.push(Node::Load(w, 0));
+    let sum = f.push(Node::Apply(Binary::Add, first, after));
+    let _ = f.push(Node::Store(0, sum));
+    let again = f.push(Node::Load(w, 0));
+    f.output = again;
+    let g = forward_loads(f);
+    assert!(verify(g).is_ok());
+    assert!(g.nodes.len() == 5 && g.output == 6);
+    assert!(matches!(Node::Load(Width::I64, 0), g.nodes[2]));
+    assert!(matches!(Node::Apply(Binary::Add, 2, 4), g.nodes[3]));
+    assert!(matches!(Node::Store(0, 5), g.nodes[4]));
+}
+
+test("a narrow store cannot supply a wider load") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let _ = f.push(Node::Store(0, 1));
+    let result = f.push(Node::Load(w, 0));
+    f.output = result;
+    let g = forward_loads(f);
+    assert!(g.nodes.len() == 2);
+    assert!(verify(g).is_ok());
+}

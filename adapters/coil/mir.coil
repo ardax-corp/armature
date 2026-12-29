@@ -274,6 +274,12 @@ fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Resu
         let block = Block::new(params);
         for node in src.nodes {
             match node {
+                Node::Load(_, _) => {
+                    raise "unsupported MIR load";
+                },
+                Node::Store(_, _) => {
+                    raise "unsupported MIR store";
+                },
                 Node::Const(w, n) => {
                     let _ = block.push(Node::Const(w, n));
                 },

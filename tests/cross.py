@@ -73,6 +73,14 @@ def series(a, b):
     return a
 
 
+def memory(words, index):
+    old = words[index]
+    words[index] = (old + words[0]) & MASK
+    words[1] = old ^ words[0]
+    words[2] = (words[2] & 0xffffffff00000000) | ((words[index] & 0xffffffff) ^ 0xa5a5a5a5)
+    return words[1]
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     obj = (Path(sys.argv[1]) / (arch + suffix + ".o")).read_bytes()
     assert obj[:6] == b"\x7fELF\x02\x01"
@@ -85,8 +93,13 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     top = STOP + 4096
     entry = top if arch == "aarch64" else top - 8
     writes = []
+    data_base = top + 256
+    stores = []
 
     def check_stack(uc, access, addr, size, value, data):
+        if oracle is memory and data_base <= addr and addr + size <= data_base + 32:
+            stores.append((addr - data_base, size))
+            return
         current = uc.reg_read(sp)
         assert current <= addr and addr + size <= entry, (arch, suffix, addr)
         assert (entry - current) % 16 == 0
@@ -98,7 +111,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     edges = [0, 1, (1 << 63) - 1, 1 << 63, MASK]
     cases = [(a, b) for a in edges for b in edges]
     cases.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(512))
-    for a, b in cases:
+    for case, (a, b) in enumerate(cases):
         if oracle is series:
             b = ((b % 31) - 5) & MASK
         extra = []
@@ -110,6 +123,15 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
             extra = [rng.getrandbits(64) for _ in regs]
             for reg, value in zip(regs, extra):
                 cpu.reg_write(reg, value)
+        if oracle is memory:
+            stores.clear()
+            words = [a, b, MASK ^ a, MASK ^ b]
+            index = case % 4
+            cpu.mem_write(data_base, struct.pack("<4Q", *words))
+            expected = memory(words, index)
+            a, b = data_base + 8 * index, data_base
+        else:
+            expected = oracle(a, b, *extra)
         cpu.reg_write(arg0, a)
         cpu.reg_write(arg1, b)
         writes.clear()
@@ -124,12 +146,16 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
         assert bool(writes) == (oracle in (reduction, spill_loop)), (arch, suffix)
         mask = 0xffffffff if oracle is mix else MASK
-        assert cpu.reg_read(result) & mask == oracle(a, b, *extra), (arch, suffix, a, b)
+        assert cpu.reg_read(result) & mask == expected, (arch, suffix, a, b)
+        if oracle is memory:
+            assert cpu.mem_read(data_base, 32) == struct.pack("<4Q", *words)
+            assert stores == [(index * 8, 8), (8, 8), (16, 4)], (arch, stores)
     print(arch + suffix, len(cases), "cross executions passed")
 
 
 for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
+    ("-memory", memory),
     ("-reduction", reduction), ("-loop", spill_loop), ("-choose", choose), ("-series", series),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),

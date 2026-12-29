@@ -1,0 +1,43 @@
+use armature::ir::{Node, Function, Width, verify};
+
+/// Reuse the most recent memory access at an identical address ID and
+/// width. A store always replaces the tracked access, even if its address
+/// looks unrelated. Two different IDs may contain the same pointer.
+fn forward_loads(Function f) -> Function {
+    let widths = match verify(f) {
+        Ok(types) => types,
+        Err(_) => {
+            return f;
+        },
+    };
+    let ids: Vec<int> = Vec::with_capacity(widths.len());
+    while ids.len() < f.params.len() {
+        ids.push(ids.len());
+    }
+    let out = Function::new(f.params, f.result);
+    let address = -1;
+    let value = -1;
+    let width = Width::I64;
+    for node in f.nodes {
+        match node {
+            Node::Const(w, n) => ids.push(out.push(Node::Const(w, n))),
+            Node::Apply(op, a, b) => ids.push(out.push(Node::Apply(op, ids[a], ids[b]))),
+            Node::Store(p, v) => {
+                address = ids[p];
+                width = widths[v];
+                value = out.push(Node::Store(address, ids[v]));
+                ids.push(value);
+            },
+            Node::Load(w, p) => {
+                if address != ids[p] || width != w {
+                    address = ids[p];
+                    width = w;
+                    value = out.push(Node::Load(w, address));
+                }
+                ids.push(value);
+            },
+        }
+    }
+    out.output = ids[f.output];
+    return out;
+}

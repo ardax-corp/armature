@@ -10,6 +10,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::plan;
+use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::reload;
 use armature::stack::access;
@@ -53,10 +54,30 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
             dst = 16;
         }
         id = id + 1;
-        if dst < 0 {
+        if dst == -1 {
             continue;
         }
         match node {
+            Node::Load(w, address) => {
+                let base = reload(code, Target::Aapcs64, regs[address], 16);
+                let op = 0xb9400000;
+                if w == Width::I64 {
+                    op = 0xf9400000;
+                }
+                code.word(op | (base << 5) | dst);
+            },
+            Node::Store(address, value) => {
+                let src = reload(code, Target::Aapcs64, regs[value], 16);
+                let base = reload(code, Target::Aapcs64, regs[address], 17);
+                let op = 0xb9000000;
+                if widths[value] == Width::I64 {
+                    op = 0xf9000000;
+                }
+                code.word(op | (base << 5) | src);
+                if dst != EFFECT_ONLY && dst != src {
+                    code.word(0xaa0003e0 | (src << 16) | dst);
+                }
+            },
             Node::Const(w, n) => {
                 let value = n;
                 if w == Width::I32 {

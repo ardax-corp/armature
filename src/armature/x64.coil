@@ -10,6 +10,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::plan;
+use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::reload;
 use armature::stack::access;
@@ -45,6 +46,21 @@ impl Backend for SystemV {
     }
 }
 
+// Allocator excludes RSP, RBP and R12-R15, so [base] needs no SIB or displacement.
+fn memory(Code code, bool store, Width width, int base, int reg) {
+    let rex = 0x40 | ((reg >> 3) << 2) | (base >> 3);
+    if width == Width::I64 {
+        rex = rex | 8;
+    }
+    code.emit(rex);
+    if store {
+        code.emit(0x89);
+    } else {
+        code.emit(0x8b);
+    }
+    code.emit(((reg & 7) << 3) | (base & 7));
+}
+
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
     let id = widths.len() - nodes.len();
     for node in nodes {
@@ -54,10 +70,22 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
             dst = 10;
         }
         id = id + 1;
-        if dst < 0 {
+        if dst == -1 {
             continue;
         }
         match node {
+            Node::Load(w, address) => {
+                let base = reload(code, Target::SystemV64, regs[address], 10);
+                memory(code, false, w, base, dst);
+            },
+            Node::Store(address, value) => {
+                let src = reload(code, Target::SystemV64, regs[value], 10);
+                let base = reload(code, Target::SystemV64, regs[address], 11);
+                memory(code, true, widths[value], base, src);
+                if dst != EFFECT_ONLY && dst != src {
+                    code.x86_rr(0x8b, dst, src, widths[value] == Width::I64);
+                }
+            },
             Node::Const(w, n) => {
                 let value = n;
                 if w == Width::I32 {

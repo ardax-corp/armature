@@ -43,11 +43,13 @@ that change definition order.
 | --- | --- |
 | `Node::Const(w, n)` | Low 32 or 64 bits of the Coil integer, according to `w` |
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
+| `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
+| `Node::Store(address, value)` | Write and return the supplied value |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
 | `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
 
-Both operands must have the same width. An I32 result defines only the
+Both operands of a binary operation must have the same width. An I32 result defines only the
 low 32 bits of the ABI result register. Match the parameter and result
 widths in the calling language.
 
@@ -65,7 +67,7 @@ It verifies the input and output and checks that the signature stayed
 the same. Call it once per pass in the desired order. A pass author must
 test semantic equivalence separately.
 
-`remove_unused` walks backward from the output, removes dead computations
+`remove_unused` walks backward from the output and all stores, removes dead computations
 and renumbers the surviving values. Use it when another pass or target
 needs a smaller function. Both native emitters already skip dead nodes
 during register allocation, so a separate cleanup pass is optional.
@@ -73,6 +75,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `armature::ir::Error` | Interpretation |
 | --- | --- |
 | `InvalidOperand(id, operand)` | An operand is negative, missing or defined too late |
+| `InvalidAddress(id)` | A load or store needs an I64 address |
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |

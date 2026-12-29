@@ -20,6 +20,19 @@ enum Binary {
 enum Node {
     Const(Width, int),
     Apply(Binary, int, int),
+    Load(Width, int),
+    Store(int, int),
+}
+
+// First operand can share its location with the result on its last use.
+// The result of a store is the written value.
+fn operands(Node node) -> (int, int) {
+    return match node {
+        Node::Const(_, _) => (-1, -1),
+        Node::Apply(_, a, b) => (a, b),
+        Node::Load(_, address) => (address, -1),
+        Node::Store(address, value) => (value, address),
+    };
 }
 
 class Function {
@@ -53,6 +66,7 @@ enum Error {
     JumpRange(int),
     InvalidOperand(int, int),
     MixedWidths(int),
+    InvalidAddress(int),
     InvalidOutput(int),
     WrongResult,
     ChangedSignature,
@@ -84,6 +98,27 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
         let id = widths.len();
         match node {
             Node::Const(w, _) => widths.push(w),
+            Node::Load(w, address) => {
+                if address < 0 || address >= id {
+                    raise Error::InvalidOperand(id, address);
+                }
+                if widths[address] != Width::I64 {
+                    raise Error::InvalidAddress(id);
+                }
+                widths.push(w);
+            },
+            Node::Store(address, value) => {
+                if address < 0 || address >= id {
+                    raise Error::InvalidOperand(id, address);
+                }
+                if value < 0 || value >= id {
+                    raise Error::InvalidOperand(id, value);
+                }
+                if widths[address] != Width::I64 {
+                    raise Error::InvalidAddress(id);
+                }
+                widths.push(widths[value]);
+            },
             Node::Apply(op, a, b) => {
                 if a < 0 || a >= id {
                     raise Error::InvalidOperand(id, a);
