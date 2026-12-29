@@ -1,0 +1,45 @@
+use coil::mir::import_mir;
+use armature::graph::Exit;
+use tests::assert;
+
+fn rejected(string body) -> bool {
+    return import_mir("func @f(v0: i64) -> i64 {\nbb0:\n" + body + "\n}", "f").is_err();
+}
+
+test("adapter rejects unsupported operations and broken definitions") {
+    assert!(rejected("v1 = call.i64 123 v0\nreturn v1"));
+    assert!(rejected("v1 = idiv v0, v0\nreturn v1"));
+    assert!(rejected("return v1"));
+    assert!(rejected("v1 = iadd v0, v1\nreturn v1"));
+    assert!(rejected("v1 = iconst.i64 4\nv1 = isub v0, v1\nreturn v1"));
+    assert!(rejected("return v0\njump bb0"));
+    assert!(rejected("jump bb2"));
+    assert!(rejected("return v0\nbb1:\nreturn v5"));
+    assert!(rejected("v1 = icmp.slt v0, v0\nreturn v1"));
+    assert!(rejected("return v0\n}\nfunc @g() -> i64 {\nbb0:\nreturn v0"));
+    assert!(import_mir("func @g(v0: i64) -> i64 {\nbb0:\nreturn v0\n}", "f").is_err());
+}
+
+test("adapter checks predecessor lists and dominance") {
+    assert!(rejected("jump bb1\nbb1:\nv1 = phi.i64 [bb2: v0]\nreturn v1"));
+    assert!(rejected("jump bb1\nbb1:\nv1 = phi.i64 [bb0: v0, bb0: v0]\nreturn v1"));
+    let branch = "v1 = icmp.eq v0, v0\nbrif v1, bb1, bb2\nbb1:\nv2 = iconst.i64 42\njump bb2\nbb2:\n";
+    assert!(rejected(branch + "return v2"));
+    assert!(rejected(branch + "v3 = phi.i64 [bb1: v2]\nreturn v3"));
+    assert!(!rejected(branch + "v3 = phi.i64 [bb1: v2, bb0: v0]\nreturn v3"));
+}
+
+test("sparse IDs and values crossing an intermediate block") {
+    let source = "func @f(v8: i64) -> i64 {\nbb0:\nv20 = iconst.i64 -5\njump bb9\nbb9:\njump bb4\nbb4:\nv90 = iadd v8, v20\nreturn v90\n}";
+    let graph = import_mir(source, "f")?;
+    assert!(graph.blocks.len() == 3);
+    assert!(graph.blocks[1].params.len() == 2);
+    match graph.blocks[1].exit {
+        Exit::Jump(edge) => {
+            assert!(edge.target == 2 && edge.args.len() == 2);
+        },
+        default => {
+            raise "missing jump";
+        },
+    }
+}

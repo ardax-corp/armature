@@ -10,6 +10,15 @@ a cross-assembler, target SDK or linker.
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
 
+## Compile a Coil function
+
+The [experimental Coil adapter](docs/coil.md) can compile individual integer
+functions with branches and loops to C-callable objects.
+
+```sh
+scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
+```
+
 ## Choose an API
 
 - Use [typed functions](docs/typed.md) for I32 and I64 parameters, reusable
@@ -89,8 +98,8 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates six functions for each target and links the host
-objects into a C test. Emulated execution checks both targets against
+The script generates eight functions per target, links the host objects
+into C tests and compares imported functions with Coil native and wasm. Emulated execution checks both targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes and stack pointer restoration.
 

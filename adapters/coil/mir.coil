@@ -1,0 +1,379 @@
+use armature::reachability::remove_unreachable;
+
+// Experimental reader for the integer subset printed by coil dissect.
+// Source IDs stay here. Only block-local IDs cross the Armature boundary.
+use text::{Searchable, Text};
+use conv::parse_int;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+
+fn position(Vec<int> ids, int needle) -> int {
+    let i = 0;
+    for id in ids {
+        if id == needle {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn number(string token, string prefix) -> Result<int, string> {
+    let n = parse_int(token.replace_first(prefix, ""))?;
+    if n < 0 || token != prefix + n.show() {
+        raise "invalid MIR ID " + token;
+    }
+    return Ok(n);
+}
+
+fn binary(string op) -> Result<Binary, string> {
+    if op == "iadd" {
+        return Ok(Binary::Add);
+    }
+    if op == "isub" {
+        return Ok(Binary::Sub);
+    }
+    if op == "imul" {
+        return Ok(Binary::Mul);
+    }
+    if op == "iand" {
+        return Ok(Binary::And);
+    }
+    if op == "ior" {
+        return Ok(Binary::Or);
+    }
+    if op == "ixor" {
+        return Ok(Binary::Xor);
+    }
+    if op == "icmp.eq" {
+        return Ok(Binary::Eq);
+    }
+    if op == "icmp.slt" {
+        return Ok(Binary::LtS);
+    }
+    if op == "icmp.ult" {
+        return Ok(Binary::LtU);
+    }
+    raise "unsupported MIR operation " + op;
+}
+
+class Source {
+    pub label: int,
+    pub inputs: Vec<int>,
+    pub phis: Vec<Vec<(int, int)>>,
+    pub outputs: Vec<int>,
+    pub nodes: Vec<Node>,
+    pub successors: Vec<int>,
+    pub operand: int,
+    pub ended: bool,
+}
+
+impl Source {
+    pub static fn new(int label) -> Source {
+        return new Source(
+            label,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            -1,
+            false,
+        );
+    }
+
+    pub fn need(int id) -> bool {
+        if position(self.outputs, id) >= 0 || position(self.inputs, id) >= 0 {
+            return false;
+        }
+        self.inputs.push(id);
+        return true;
+    }
+
+    pub fn local(int id) -> Result<int, string> {
+        let input = position(self.inputs, id);
+        if input >= 0 {
+            return Ok(input);
+        }
+        let node = position(self.outputs, id);
+        if node < 0 {
+            raise "missing MIR value v" + id.show();
+        }
+        return Ok(self.inputs.len() + node);
+    }
+
+    // A phi demands the incoming value for this specific predecessor.
+    pub fn incoming(int i, int from) -> Result<int, string> {
+        if i >= self.phis.len() {
+            return Ok(self.inputs[i]);
+        }
+        for item in self.phis[i] {
+            let (pred, id) = item;
+            if pred == from {
+                return Ok(id);
+            }
+        }
+        raise "missing phi input from bb" + from.show();
+    }
+
+    pub fn instruction(string line, Vec<int> defined, Vec<int> flags) {
+        if self.ended {
+            raise "instruction after terminator";
+        }
+        let words = line.split(" ");
+        if words[0] == "return" && words.len() == 2 {
+            self.operand = number(words[1], "v")?;
+            self.ended = true;
+        } else if words[0] == "jump" && words.len() == 2 {
+            self.successors.push(number(words[1], "bb")?);
+            self.ended = true;
+        } else if words[0] == "brif" {
+            let args = line.replace_first("brif ", "").split(", ");
+            if args.len() != 3 {
+                raise "invalid brif";
+            }
+            self.operand = number(args[0], "v")?;
+            self.successors.push(number(args[1], "bb")?);
+            self.successors.push(number(args[2], "bb")?);
+            self.ended = true;
+        } else {
+            if words.len() < 4 || words[1] != "=" {
+                raise "unsupported MIR: " + line;
+            }
+            let dst = number(words[0], "v")?;
+            if position(defined, dst) >= 0 {
+                raise "duplicate definition " + words[0];
+            }
+            defined.push(dst);
+            let op = words[2];
+            if op == "phi.i64" {
+                if self.nodes.len() != 0 || self.label == 0 {
+                    raise "invalid phi placement";
+                }
+                let body = line.replace_first(words[0] + " = phi.i64 ", "");
+                if !body.starts_with("[") || !body.ends_with("]") {
+                    raise "invalid phi";
+                }
+                let pairs: Vec<(int, int)> = Vec::new();
+                for pair in body.replace_first("[", "").replace_first("]", "").split(", ") {
+                    let parts = pair.split(": ");
+                    if parts.len() != 2 {
+                        raise "invalid phi pair";
+                    }
+                    let pred = number(parts[0], "bb")?;
+                    for prior in pairs {
+                        let (p, v) = prior;
+                        if p == pred {
+                            raise "duplicate phi predecessor";
+                        }
+                    }
+                    pairs.push((pred, number(parts[1], "v")?));
+                }
+                self.inputs.push(dst);
+                self.phis.push(pairs);
+                return;
+            }
+            if op == "iconst.i64" && words.len() == 4 {
+                self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
+            } else {
+                let kind = binary(op)?;
+                if words.len() != 5 || !words[3].ends_with(",") {
+                    raise "invalid binary operation";
+                }
+                let a = number(words[3].replace_first(",", ""), "v")?;
+                let b = number(words[4], "v")?;
+                let _ = self.need(a);
+                let _ = self.need(b);
+                if op.starts_with("icmp.") {
+                    flags.push(dst);
+                }
+                self.nodes.push(Node::Apply(kind, a, b));
+            }
+            if position(self.inputs, dst) >= 0 {
+                raise "used before definition " + words[0];
+            }
+            self.outputs.push(dst);
+        }
+        if self.operand >= 0 {
+            let _ = self.need(self.operand);
+        }
+    }
+}
+
+fn edge(Source src, Vec<Source> blocks, Vec<int> labels, int label) -> Result<Edge, string> {
+    let index = position(labels, label);
+    let dst = blocks[index];
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < dst.inputs.len() {
+        let id = dst.incoming(ids.len(), src.label)?;
+        ids.push(src.local(id)?);
+    }
+    return Ok(new Edge(index, ids));
+}
+
+fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Result<Graph, string> {
+    for block in blocks {
+        if !block.ended {
+            raise "unterminated block";
+        }
+        for label in block.successors {
+            if position(labels, label) < 0 {
+                raise "unknown destination bb" + label.show();
+            }
+        }
+        for phi in block.phis {
+            for pair in phi {
+                let (pred, value) = pair;
+                let index = position(labels, pred);
+                if index < 0 || position(blocks[index].successors, block.label) < 0 {
+                    raise "invalid phi predecessor";
+                }
+            }
+        }
+    }
+    // Propagate external uses backward until every edge can provide its
+    // arguments. Keep phis first and append live-through values only once.
+    let changed = true;
+    while changed {
+        changed = false;
+        let i = blocks.len();
+        while i > 0 {
+            i = i - 1;
+            for label in blocks[i].successors {
+                let dst = blocks[position(labels, label)];
+                let k = 0;
+                while k < dst.inputs.len() {
+                    let id = dst.incoming(k, blocks[i].label)?;
+                    if blocks[i].need(id) {
+                        changed = true;
+                    }
+                    k = k + 1;
+                }
+            }
+        }
+    }
+    if blocks[0].inputs.len() != arity {
+        raise "value does not dominate its use";
+    }
+    let out: Vec<Block> = Vec::new();
+    for src in blocks {
+        let params: Vec<Width> = Vec::new();
+        for id in src.inputs {
+            if position(flags, id) >= 0 {
+                params.push(Width::I32);
+            } else {
+                params.push(Width::I64);
+            }
+        }
+        let block = Block::new(params);
+        for node in src.nodes {
+            match node {
+                Node::Const(w, n) => {
+                    let _ = block.push(Node::Const(w, n));
+                },
+                Node::Apply(op, a, b) => {
+                    if position(flags, a) >= 0 || position(flags, b) >= 0 {
+                        raise "expected integer operand";
+                    }
+                    let _ = block.push(Node::Apply(op, src.local(a)?, src.local(b)?));
+                },
+            }
+        }
+        if src.successors.len() == 0 {
+            block.exit = Exit::Return(src.local(src.operand)?);
+        } else {
+            let yes = edge(src, blocks, labels, src.successors[0])?;
+            if src.successors.len() == 1 {
+                block.exit = Exit::Jump(yes);
+            } else {
+                let no = edge(src, blocks, labels, src.successors[1])?;
+                block.exit = Exit::Branch(src.local(src.operand)?, yes, no);
+            }
+        }
+        out.push(block);
+    }
+    let g = new Graph(out, Width::I64);
+    if verify_graph(g).is_err() {
+        raise "MIR does not form a well-typed graph";
+    }
+    if remove_unreachable(g).blocks.len() != blocks.len() {
+        raise "unreachable MIR block";
+    }
+    return Ok(g);
+}
+
+/// Read exactly one filtered dissect body with a plain integer signature.
+fn import_mir(string dump, string name) -> Result<Graph, string> {
+    let labels: Vec<int> = Vec::new();
+    let blocks: Vec<Source> = Vec::new();
+    let defined: Vec<int> = Vec::new();
+    let flags: Vec<int> = Vec::new();
+    let arity = -1;
+    let closed = false;
+    for raw in dump.split("\n") {
+        let line = raw.trim();
+        if line == "" {
+            continue;
+        }
+        if closed {
+            raise "expected exactly one function";
+        }
+        if arity == -1 {
+            if !line.starts_with("func ") {
+                continue;
+            }
+            let prefix = "func @" + name + "(";
+            let suffix = ") -> i64 {";
+            if !line.starts_with(prefix) || !line.ends_with(suffix) {
+                raise "expected @" + name + " returning i64";
+            }
+            let params = line.replace_first(prefix, "").replace_first(suffix, "");
+            if params != "" {
+                for param in params.split(", ") {
+                    if !param.ends_with(": i64") {
+                        raise "only i64 parameters are supported";
+                    }
+                    let id = number(param.replace_first(": i64", ""), "v")?;
+                    if position(defined, id) >= 0 {
+                        raise "duplicate parameter";
+                    }
+                    defined.push(id);
+                }
+            }
+            arity = defined.len();
+        } else if line == "}" {
+            closed = true;
+        } else if line.starts_with("bb") && line.ends_with(":") {
+            let label = number(line.replace_first(":", ""), "bb")?;
+            if position(labels, label) >= 0 {
+                raise "duplicate block";
+            }
+            let block = Source::new(label);
+            if blocks.len() == 0 {
+                if label != 0 {
+                    raise "expected bb0";
+                }
+                for id in defined {
+                    block.inputs.push(id);
+                }
+            }
+            labels.push(label);
+            blocks.push(block);
+        } else {
+            if blocks.len() == 0 {
+                raise "missing block";
+            }
+            blocks[blocks.len() - 1].instruction(line, defined, flags)?;
+        }
+    }
+    if !closed || blocks.len() == 0 {
+        raise "missing or incomplete MIR function";
+    }
+    return lower(blocks, labels, flags, arity);
+}

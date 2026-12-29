@@ -1,0 +1,44 @@
+use armature::ir::Error;
+use coil::mir::import_mir;
+use armature::Target;
+use armature::elf::graph_object;
+use env::args;
+use io::file::read_text;
+use io::sync::write_all;
+use io::stdout;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 4 {
+        raise "expected ARCH FUNCTION MIR_FILE";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    let dump = match read_text(argv[3]) {
+        Ok(s) => s,
+        Err(_) => {
+            raise "cannot read MIR dump";
+        },
+    };
+    let graph = import_mir(dump, argv[2])?;
+    match graph_object(target, argv[2], graph) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(Error::TooManyParameters(n)) => {
+            raise "target cannot pass " + n.show() + " block arguments";
+        },
+        Err(Error::FrameLimit(id)) => {
+            raise "spill frame limit at local " + id.show();
+        },
+        Err(_) => {
+            raise "target cannot emit this graph";
+        },
+    }
+}

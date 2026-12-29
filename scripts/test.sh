@@ -3,9 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
-coil fmt --check src tests examples benchmarks
+coil fmt --check src tests examples benchmarks adapters
 scripts/check-docs.sh
-coil test --root src --root "$stdlib" tests
+coil test --root adapters --root src --root "$stdlib" tests
 mkdir -p target
 for arch in x86_64 aarch64; do
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
@@ -21,6 +21,7 @@ host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c \
     "target/$host"{,-flow,-typed,-blocks,-reduction,-loop}.o -o target/native
 target/native
+scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then
     python3 tests/cross.py target
 fi

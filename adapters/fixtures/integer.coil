@@ -1,0 +1,33 @@
+use io::sync::println;
+
+#[inline(never)]
+fn series(int x, int n) -> int {
+    let i = 0;
+    let acc = x;
+    while i < n {
+        acc = acc * 3 + i;
+        i = i + 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn choose(int a, int b) -> int {
+    if a < b {
+        return a * 2 + b;
+    }
+    return a - b;
+}
+
+fn main() {
+    let a = -5;
+    while a <= 5 {
+        let b = -2;
+        while b <= 8 {
+            println(choose(a, b).show())?;
+            println(series(a, b).show())?;
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+}

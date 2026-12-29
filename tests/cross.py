@@ -61,6 +61,18 @@ def spill_loop(a, b):
     return a ^ original
 
 
+def choose(a, b):
+    sign = 1 << 63
+    return (a * 2 + b if (a ^ sign) < (b ^ sign) else a - b) & MASK
+
+
+def series(a, b):
+    n = b if b < 1 << 63 else b - (1 << 64)
+    for i in range(n):
+        a = (a * 3 + i) & MASK
+    return a
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     obj = (Path(sys.argv[1]) / (arch + suffix + ".o")).read_bytes()
     assert obj[:6] == b"\x7fELF\x02\x01"
@@ -87,6 +99,8 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     cases = [(a, b) for a in edges for b in edges]
     cases.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(512))
     for a, b in cases:
+        if oracle is series:
+            b = ((b % 31) - 5) & MASK
         extra = []
         if oracle is mix:
             regs = ([UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5]
@@ -116,7 +130,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
 
 for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
-    ("-reduction", reduction), ("-loop", spill_loop),
+    ("-reduction", reduction), ("-loop", spill_loop), ("-choose", choose), ("-series", series),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
