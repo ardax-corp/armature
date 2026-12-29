@@ -1,0 +1,70 @@
+use tests::assert;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::passes::last_uses;
+use armature::x64::function_layout as x64;
+use armature::a64::function_layout as a64;
+
+test("folded uses need no physical home and remain logical uses") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, 5));
+    let a = f.push(Node::Apply(Binary::Add, k, 0));
+    let b = f.push(Node::Apply(Binary::Sub, a, k));
+    f.output = b;
+    assert!(last_uses(f)[k] == b);
+    for result in [x64(f), a64(f)] {
+        match result {
+            Ok(plan) => {
+                let (regs, frame, saved) = plan;
+                assert!(regs[k] == -1 && frame == 0);
+                assert!(regs[a] == regs[0] && regs[b] == regs[a]);
+            },
+            Err(_) => {
+                raise "layout failed";
+            },
+        }
+    }
+}
+
+test("a second non-immediate use keeps a constant available") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, -4096));
+    let a = f.push(Node::Apply(Binary::Add, 0, k));
+    let b = f.push(Node::Apply(Binary::Sub, k, a));
+    f.output = b;
+    for result in [x64(f), a64(f)] {
+        match result {
+            Ok(plan) => {
+                let (regs, frame, saved) = plan;
+                assert!(regs[k] >= 0 && regs[k] != regs[a]);
+            },
+            Err(_) => {
+                raise "layout failed";
+            },
+        }
+    }
+}
+
+test("a later folded use does not force a save at a call") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, 42));
+    let reply = f.push(Node::Call(0, [k], w));
+    let out = f.push(Node::Apply(Binary::Add, reply, k));
+    f.output = out;
+    for result in [x64(f), a64(f)] {
+        match result {
+            Ok(plan) => {
+                let (regs, frame, saved) = plan;
+                assert!(regs[k] >= 0 && saved.len() == 1 && saved[0] == 0);
+            },
+            Err(_) => {
+                raise "layout failed";
+            },
+        }
+    }
+}

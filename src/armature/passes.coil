@@ -7,6 +7,24 @@ fn last_uses(Function f) -> Vec<int> {
 
 /// A terminator can use multiple values on either of its edges.
 fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
+    return live_with(new PlainInputs(), params, nodes, roots);
+}
+
+// Target-independent passes visit every logical operand. A backend can
+// instead describe which inputs actually need a physical location.
+trait Inputs<T> {
+    fn uses(T policy, Vec<Node> nodes, int params, Node node) -> (int, int) {}
+}
+
+class PlainInputs {}
+
+impl Inputs for PlainInputs {
+    pub fn uses(PlainInputs policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
+        return operands(node);
+    }
+}
+
+fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     let count = params + nodes.len();
     let last: Vec<int> = Vec::with_capacity(count);
     while last.len() < count {
@@ -46,7 +64,7 @@ fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
                 },
             }
         }
-        let (a, b) = operands(node);
+        let (a, b) = policy.uses(nodes, params, node);
         if a >= 0 && last[a] < 0 {
             last[a] = id;
         }

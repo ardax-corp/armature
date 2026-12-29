@@ -1,3 +1,5 @@
+use armature::immediates::select;
+use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
 use armature::ir::Narrow;
@@ -14,7 +16,8 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::layout;
+use armature::registers::layout_with;
+use armature::immediates::NativeInputs;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -25,7 +28,8 @@ use armature::stack::FIRST_SLOT;
 class Aapcs {}
 
 fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout(
+    return layout_with(
+        new NativeInputs(Target::Aapcs64),
         f.params.len(),
         f.nodes,
         [f.output],
@@ -56,9 +60,35 @@ impl Backend for Aapcs {
     }
 }
 
+// The selector has already checked the magnitude and shift. Comparing
+// against a negative literal uses CMN, which sets the same NZCV flags.
+fn immediate(Code code, Binary op, int size, int dst, int src, int n, bool compare) {
+    let magnitude = n;
+    let subtract = op == Binary::Sub || compare;
+    if n < 0 {
+        magnitude = -n;
+        subtract = !subtract;
+    }
+    let word = size | 0x11000000 | (src << 5);
+    if subtract {
+        word = word | 0x40000000;
+    }
+    if magnitude > 4095 {
+        word = word | (1 << 22);
+        magnitude = magnitude >> 12;
+    }
+    if compare {
+        word = word | 0x2000001f;
+    } else {
+        word = word | dst;
+    }
+    code.word(word | (magnitude << 10));
+}
+
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
     let call_index = 0;
-    let id = widths.len() - nodes.len();
+    let params = widths.len() - nodes.len();
+    let id = params;
     for node in nodes {
         let location = regs[id];
         let dst = location;
@@ -140,13 +170,12 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.arm_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
-                let lhs = reload(code, Target::Aapcs64, regs[a], 16);
-                let rhs = reload(code, Target::Aapcs64, regs[b], 17);
+                let (input, imm) = select(Target::Aapcs64, nodes, params, op, a, b);
+                let lhs = reload(code, Target::Aapcs64, regs[input], 16);
                 let size = 0;
                 if widths[a] == Width::I64 {
                     size = 0x80000000;
                 }
-                let src = size | (rhs << 16) | (lhs << 5);
                 // Comparisons select the inverse condition for CSET.
                 let opcode = match op {
                     Binary::Add => 0x0b000000,
@@ -159,11 +188,19 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                     Binary::LtS => 10,
                     Binary::LtU => 2,
                 };
-                if opcode < 16 {
-                    code.word(0x6b00001f | src);
-                    code.word(0x1a9f07e0 | (opcode << 12) | dst);
+                if imm >= 0 {
+                    immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
-                    code.word(opcode | src | dst);
+                    let rhs = reload(code, Target::Aapcs64, regs[b], 17);
+                    let src = size | (rhs << 16) | (lhs << 5);
+                    if opcode < 16 {
+                        code.word(0x6b00001f | src);
+                    } else {
+                        code.word(opcode | src | dst);
+                    }
+                }
+                if opcode < 16 {
+                    code.word(0x1a9f07e0 | (opcode << 12) | dst);
                 }
             },
         }

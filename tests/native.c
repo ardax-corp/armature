@@ -108,8 +108,9 @@ int main(void) {
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;
             uint64_t v = a, original;
             for (unsigned n = 0; n <= (b & 3); ++n) {
-                original = v ^ 20;
-                v = original + 210;
+                uint64_t left = (b & 3) - n;
+                original = v ^ (20 + left);
+                v = original + 210 + 20 * left;
             }
             if (spill_loop(a, b) != (v ^ original)) return 5;
             if (swaps(a, b) != (a & 1 ? b : a + a - b)) return 3;

@@ -63,9 +63,9 @@ def wide(*args):
 
 
 def spill_loop(a, b):
-    for _ in range((b & 3) + 1):
-        original = a ^ 20
-        a = (original + 210) & MASK
+    for left in range(b & 3, -1, -1):
+        original = a ^ (20 + left)
+        a = (original + 210 + 20 * left) & MASK
     return a ^ original
 
 

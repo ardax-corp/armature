@@ -1,3 +1,5 @@
+use armature::immediates::select;
+use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
 use armature::ir::Narrow;
@@ -14,7 +16,8 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::layout;
+use armature::registers::layout_with;
+use armature::immediates::NativeInputs;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -26,7 +29,8 @@ class SystemV {}
 
 // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
 fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout(
+    return layout_with(
+        new NativeInputs(Target::SystemV64),
         f.params.len(),
         f.nodes,
         [f.output],
@@ -82,9 +86,52 @@ fn memory(Code code, int opcode, bool wide, int base, int reg) {
     }
 }
 
+// Group 1 immediate instructions use a ModRM opcode extension.
+// IMUL instead encodes a separate destination and source register.
+fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
+    let short = n >= -128 && n <= 127;
+    if op == Binary::Mul {
+        let opcode = if short {
+            0x6b
+        } else {
+            0x69
+        };
+        code.x86_rr(opcode, dst, src, wide);
+    } else {
+        let group = match op {
+            Binary::Add => 0,
+            Binary::Or => 1,
+            Binary::And => 4,
+            Binary::Sub => 5,
+            Binary::Xor => 6,
+            default => 7,
+        };
+        let reg = if group == 7 {
+            src
+        } else {
+            dst
+        };
+        if reg != src {
+            code.x86_rr(0x8b, reg, src, wide);
+        }
+        let opcode = if short {
+            0x83
+        } else {
+            0x81
+        };
+        code.x86_rr(opcode, group, reg, wide);
+    }
+    if short {
+        code.emit(n);
+    } else {
+        code.word(n);
+    }
+}
+
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
     let call_index = 0;
-    let id = widths.len() - nodes.len();
+    let params = widths.len() - nodes.len();
+    let id = params;
     for node in nodes {
         let location = regs[id];
         let dst = location;
@@ -156,8 +203,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.x86_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
-                let lhs = reload(code, Target::SystemV64, regs[a], 10);
-                let rhs = reload(code, Target::SystemV64, regs[b], 11);
+                let (src, imm) = select(Target::SystemV64, nodes, params, op, a, b);
+                let lhs = reload(code, Target::SystemV64, regs[src], 10);
                 let wide = widths[a] == Width::I64;
                 let opcode = match op {
                     Binary::Add => 0x03,
@@ -170,15 +217,23 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                     Binary::LtS => 0x9c,
                     Binary::LtU => 0x92,
                 };
-                if opcode >= 0x90 && opcode <= 0x9f {
-                    code.x86_rr(0x3b, lhs, rhs, wide);
+                let compare = opcode >= 0x90 && opcode <= 0x9f;
+                if imm >= 0 {
+                    immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
+                } else {
+                    let rhs = reload(code, Target::SystemV64, regs[b], 11);
+                    if compare {
+                        code.x86_rr(0x3b, lhs, rhs, wide);
+                    } else {
+                        if dst != lhs {
+                            code.x86_rr(0x8b, dst, lhs, wide);
+                        }
+                        code.x86_rr(opcode, dst, rhs, wide);
+                    }
+                }
+                if compare {
                     code.x86_rr(0x0f00 | opcode, 0, dst, false);
                     code.x86_rr(0x0fb6, dst, dst, false);
-                } else {
-                    if dst != lhs {
-                        code.x86_rr(0x8b, dst, lhs, wide);
-                    }
-                    code.x86_rr(opcode, dst, rhs, wide);
                 }
             },
         }

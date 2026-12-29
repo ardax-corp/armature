@@ -75,6 +75,25 @@ Both targets accept up to 256 parameters. Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
 
+## Immediate operands
+
+Use an ordinary `Node::Const` and `Node::Apply`. The built-in targets fold
+an encodable literal into the instruction automatically. They also recognize
+a literal on the left of a commutative operation such as add or equality.
+Subtraction and ordered comparisons preserve operand order.
+
+| Target | Operations | Literal range |
+| --- | --- | --- |
+| System V x86-64 | Add, subtract, multiply, bitwise operations and comparisons | Signed 8 or 32 bits |
+| AAPCS64 | Add, subtract and comparisons | Magnitude 0–4095 or that magnitude shifted left 12 bits |
+
+I32 literals are interpreted after truncation. For example, I32
+`0xffffffff` can use a signed byte immediate of -1 on x86-64. I64
+`0xffffffff` needs the full positive value and uses a register instead.
+The backend materializes the literal if another instruction, a call or
+a block edge still needs it. Logical uses reported by `last_uses` stay
+unchanged. This selection runs after any user-supplied IR passes.
+
 ## Validate and optimize
 
 `armature::ir::verify(f)` returns one inferred width per ID. It checks all

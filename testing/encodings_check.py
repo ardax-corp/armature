@@ -71,6 +71,48 @@ def cases(arm):
     for kind, depth in product((29, 30), range(6)):
         yield kind, 64, depth, 0, 0, 0
 
+    limits = [-(1 << 63), -2147483649, -2147483648, -16777216, -16773120, -4097, -4096,
+              -4095, -129, -128, -1, 0, 1, 127, 128, 4095, 4096, 4097, 16773120, 16777216,
+              2147483647, 2147483648, 0xffffffff, (1 << 63) - 1]
+    for w, op, left, n in product((32, 64), range(1, 10), (0, 1), limits):
+        yield 31, w, op, left, 0, n
+
+
+def check_immediate(arm, cpu, pc, code, instructions, case):
+    _, bits, op, left, _, n = case
+    mask = (1 << bits) - 1
+    sign = 1 << (bits - 1)
+    k = n & mask
+    signed = (k ^ sign) - sign
+    possible = not left or op in (1, 3, 4, 5, 6, 7)
+    if arm:
+        possible &= op in (1, 2, 7, 8, 9) and (abs(signed) < 4096 or
+                    signed % 4096 == 0 and abs(signed // 4096) < 4096)
+        folded = instructions[0].split()[0] in ("add", "sub", "cmp", "cmn")
+        arg = result = arm64.UC_ARM64_REG_X0
+    else:
+        possible &= -(1 << 31) <= signed < 1 << 31
+        folded = instructions[0].split()[0] in ("add", "sub", "imul", "and", "or", "xor", "cmp")
+        if folded:
+            short = -128 <= signed <= 127
+            expected_opcode = (0x6b if short else 0x69) if op == 3 else (0x83 if short else 0x81)
+            if code[1] != expected_opcode:
+                raise AssertionError((case, "immediate size", code.hex()))
+        arg, result = x86.UC_X86_REG_RDI, x86.UC_X86_REG_RAX
+    if possible != folded or instructions[-1] != "ret":
+        raise AssertionError((case, possible, instructions))
+    cpu.mem_write(pc, code)
+    for x in (0, mask, sign, sign - 1, k, (k + 1) & mask, (k - 1) & mask):
+        a, b = (k, x) if left else (x, k)
+        want = (a + b, a - b, a * b, a & b, a | b, a ^ b, a == b,
+                (a ^ sign) < (b ^ sign), a < b)[op - 1] & mask
+        cpu.reg_write(arg, x | (MASK ^ mask))
+        # Stop just before the return, with the result in its ABI register.
+        cpu.emu_start(pc, pc + len(code) - (4 if arm else 1), count=16)
+        actual = cpu.reg_read(result) & (0xffffffff if op >= 7 else mask)
+        if actual != want:
+            raise AssertionError((case, instructions, x, want, actual))
+
 
 def arithmetic(arm, op, w, a, b, d, postfix=False):
     reg = areg if arm else xreg
@@ -196,7 +238,7 @@ def check(arch):
     arm = arch == "aarch64"
     decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM) if arm else cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
     cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM) if arm else u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
-    cpu.mem_map(0x10000, 0x10000)
+    cpu.mem_map(0x10000, 0x20000)
     pc = 0x10000
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "requests"
@@ -214,6 +256,13 @@ def check(arch):
             consumed += size
             operands = re.sub(r"0x[0-9a-f]+", lambda m: str(int(m[0], 16)), operands.replace("#", ""))
             actual.append(f"{mnemonic} {operands}".strip())
+        if case[0] == 31:
+            if not actual or length != consumed:
+                raise AssertionError((case, code.hex()))
+            check_immediate(arm, cpu, pc, code, actual, case)
+            pc += 64
+            count += 1
+            continue
         want = expected(arm, *case)
         if length != consumed or actual != want:
             raise AssertionError((arch, case, code.hex(), want, actual))

@@ -14,8 +14,8 @@ use symbolic::{check_block, check_case};
 test("equal values with different IDs cannot occupy the same live register or slot") {
     let w = Width::I64;
     let b = Block::new(Vec::new());
-    let a = b.push(Node::Const(w, 42));
-    let c = b.push(Node::Const(w, 42));
+    let a = b.push(Node::Const(w, 0x123456789));
+    let c = b.push(Node::Const(w, 0x123456789));
     let diff = b.push(Node::Apply(Binary::Sub, a, c));
     b.exit = Exit::Return(diff);
     let s = FIRST_SLOT;

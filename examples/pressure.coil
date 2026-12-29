@@ -47,11 +47,14 @@ fn loop_graph() -> Graph {
     let inputs: Vec<int> = Vec::new();
     let i = 1;
     while i <= 20 {
-        inputs.push(body.push(Node::Const(w, i)));
+        // Keep real runtime values live even when immediates are folded.
+        let k = body.push(Node::Const(w, i));
+        inputs.push(body.push(Node::Apply(Binary::Add, 1, k)));
         i = i + 1;
     }
-    let done = body.push(Node::Apply(Binary::LtU, 1, inputs[0]));
-    let next = body.push(Node::Apply(Binary::Sub, 1, inputs[0]));
+    let one = body.push(Node::Const(w, 1));
+    let done = body.push(Node::Apply(Binary::LtU, 1, one));
+    let next = body.push(Node::Apply(Binary::Sub, 1, one));
     let original = body.push(Node::Apply(Binary::Xor, 0, inputs[19]));
     let sum = original;
     for id in inputs {

@@ -1,3 +1,5 @@
+use armature::immediates::select;
+
 // Test-only checker for verified IR. Track value identities independently
 // of last-use analysis, including paths the emulator may never take.
 use armature::Target;
@@ -131,9 +133,13 @@ fn check_block(
         match node {
             Node::Const(_, _) => {},
             Node::Apply(op, a, rhs) => {
-                read(cells, regs, a)?;
-                read(cells, regs, rhs)?;
-                if t == Target::SystemV64 &&
+                let (input, imm) = select(t, b.nodes, b.params.len(), op, a, rhs);
+                read(cells, regs, input)?;
+                if imm < 0 {
+                    read(cells, regs, rhs)?;
+                }
+                if imm < 0 &&
+                   t == Target::SystemV64 &&
                    dst < FIRST_SLOT &&
                    dst == regs[rhs] &&
                    a != rhs &&

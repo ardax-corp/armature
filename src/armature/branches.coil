@@ -7,7 +7,8 @@ use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
-use armature::registers::layout;
+use armature::registers::layout_with;
+use armature::immediates::NativeInputs;
 use armature::registers::MAX_ARGUMENTS;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -166,6 +167,7 @@ trait Locations<T> {
 }
 
 class LocalAllocator {
+    target: Target,
     pub args: Vec<int>,
     available: int,
     reserved: int,
@@ -176,12 +178,14 @@ impl LocalAllocator {
     pub static fn new(Target target) -> LocalAllocator {
         return match target {
             Target::SystemV64 => new LocalAllocator(
+                target,
                 [7, 6, 2, 1, 8, 9],
                 0x7c7,
                 (1 << 10) | (1 << 11),
                 11,
             ),
             Target::Aapcs64 => new LocalAllocator(
+                target,
                 [0, 1, 2, 3, 4, 5, 6, 7],
                 0xffff,
                 (1 << 16) | (1 << 17),
@@ -191,7 +195,8 @@ impl LocalAllocator {
     }
 
     pub fn allocate(Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
-        return layout(
+        return layout_with(
+            new NativeInputs(self.target),
             block.params.len(),
             block.nodes,
             roots(block.exit),

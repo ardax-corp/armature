@@ -66,6 +66,23 @@ evaluate argument moves and preservation. Check the three zero-access
 cases for accidental spills. Rerun timings and peak RSS locally because
 both depend on the host.
 
+### Immediate operands
+
+Rerunning the same benchmark after immediate selection produced these
+raw code sizes. The columns compare each target with the initial baseline.
+The 20-call case also increased from 224 to 230 stack accesses on x86-64
+and 390 to 414 on AArch64. Removing temporary constants changed which
+values stayed in volatile registers across calls. Track that tradeoff
+when changing call lowering.
+
+| Case | x86-64 before | x86-64 after | AArch64 before | AArch64 after |
+| --- | ---: | ---: | ---: | ---: |
+| 64 diamonds | 3204 | 3204 | 3076 | 3076 |
+| Nested loops | 96 | 85 | 84 | 68 |
+| 32 carried values | 2852 | 2689 | 1536 | 1356 |
+| 20 calls | 1560 | 1501 | 2048 | 2064 |
+| Imported series | 115 | 115 | 124 | 124 |
+
 ## Frames, calls and object formats
 
 - [#7](https://github.com/ardax-corp/armature/issues/7) is partly addressed.
@@ -102,8 +119,9 @@ both depend on the host.
 - [Short constants](https://github.com/ardax-corp/armature/issues/10)
   use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
   and one instruction on AArch64. The disassembly suite executes constant
-  cases on both targets. For [immediate operands](https://github.com/ardax-corp/armature/issues/11),
-  skip materialization only if every use permits it.
+  cases on both targets. [Immediate operands](https://github.com/ardax-corp/armature/issues/11)
+  use a target-specific input policy during physical liveness. The
+  [typed API](typed.md#immediate-operands) keeps logical uses intact.
 - [Comparison fusion](https://github.com/ardax-corp/armature/issues/12)
   requires a single use, live inputs and intact flags. Test
   [fallthrough selection](https://github.com/ardax-corp/armature/issues/13)

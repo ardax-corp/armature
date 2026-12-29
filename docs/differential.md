@@ -118,6 +118,12 @@ sparse halfwords and inverted bit patterns. AArch64 expectations compare
 zero-filled and ones-filled starting patterns, including the zero extension
 from a 32-bit register write.
 
+The immediate tests compile complete typed functions with constants on
+either side of each binary operation. They check instruction selection at
+the range boundaries, then execute inputs including the constant itself,
+its neighbors and signed extrema. They verify the register fallback for
+out-of-range values and noncommutative operations too.
+
 The matrix covers typed arithmetic and comparisons, conversions, loads,
 stores, indirect calls, stack operations, constants, branches and postfix
 operations at different stack depths. It tests destructive x86 instructions

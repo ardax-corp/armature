@@ -1,3 +1,8 @@
+use armature::ir::Function;
+use armature::ir::generate;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+
 // Test driver. Each 13-byte input record describes one emitter invocation.
 // The output is a stream of length-prefixed instruction sequences.
 use armature::Code;
@@ -23,6 +28,17 @@ use io::stdout;
 use env::args;
 
 fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<byte>, string> {
+    let binary = [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Eq,
+        Binary::LtS,
+        Binary::LtU,
+    ];
     let code = Code::reserve(32);
     if op == 22 || op == 23 {
         adjust(code, t, n, op == 22);
@@ -43,6 +59,26 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         if code.patch(t, site, dest, 0).is_err() {
             raise "patch failed";
         }
+    } else if op == 31 {
+        // Full path through verification, physical liveness and allocation.
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let result = if a >= 7 {
+            Width::I32
+        } else {
+            w
+        };
+        let f = Function::new([w], result);
+        let k = f.push(Node::Const(w, n));
+        let out = f.push(Node::Apply(binary[a - 1], b, k - b));
+        f.output = out;
+        return match t {
+            Target::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Target::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+        };
     } else if op >= 28 {
         let ops = [Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Eq, Op::LtS, Op::LtU];
         let body: Vec<Op> = Vec::new();
@@ -74,17 +110,6 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         } else {
             Width::I64
         };
-        let binary = [
-            Binary::Add,
-            Binary::Sub,
-            Binary::Mul,
-            Binary::And,
-            Binary::Or,
-            Binary::Xor,
-            Binary::Eq,
-            Binary::LtS,
-            Binary::LtU,
-        ];
         let node = match op {
             0 => Node::Const(w, n),
             10 => Node::Convert(Conversion::Truncate, 0),

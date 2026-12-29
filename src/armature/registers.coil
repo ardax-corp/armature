@@ -1,9 +1,12 @@
+use armature::ir::operands;
 use armature::ir::Error;
 use armature::passes::live_until;
 use armature::stack::FIRST_SLOT;
 use armature::ir::Function;
 use armature::ir::Node;
-use armature::ir::operands;
+use armature::passes::Inputs;
+use armature::passes::PlainInputs;
+use armature::passes::live_with;
 
 // Shared limit for native signatures, block transfers and calls.
 const MAX_ARGUMENTS = 256;
@@ -56,10 +59,22 @@ fn layout(
     int available,
     int scratch,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    return layout_with(new PlainInputs(), params, nodes, roots, args, available, scratch);
+}
+
+fn layout_with<T: Inputs>(
+    T policy,
+    int params,
+    Vec<Node> nodes,
+    Vec<int> roots,
+    Vec<int> args,
+    int available,
+    int scratch,
+) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
-    let last = live_until(params, nodes, roots);
+    let last = live_with(policy, params, nodes, roots);
     if let Ok(layout) = place(params, nodes, args, available, last, false) {
         return Ok(layout);
     }
@@ -144,7 +159,14 @@ fn place(
             }
             saved.push(available & ~free);
         }
+        // Liveness already excludes folded uses. An immediate cannot
+        // expire here, so only consider operands with a last use here.
         let (a, b) = operands(node);
+        if a >= 0 && regs[a] == -1 {
+            // A commuted literal has no home. Reuse the other operand.
+            a = b;
+            b = -1;
+        }
         let discard = last[id] == id;
         if a >= 0 && last[a] == id {
             if regs[a] >= FIRST_SLOT && (free != 0 || discard) {
