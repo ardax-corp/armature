@@ -1,3 +1,6 @@
+use armature::builtins::native_machine;
+use armature::builtins::Native;
+use armature::registers::layout_for;
 use tests::{assert, matches};
 use armature::ir::Node;
 use armature::ir::Function;
@@ -75,4 +78,18 @@ test("zero argument graph calls and the outgoing stack bound") {
             generate_graph(new SystemV(), new Graph([entry], w)),
         ),
     );
+}
+
+test("direct calls prefer available argument registers without evicting inputs") {
+    let w = Width::I64;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let f = Function::new([w], w);
+        let a = f.push(Node::Const(w, 13));
+        let b = f.push(Node::Const(w, 7));
+        f.output = f.push(Node::Direct("combine", [b, 0, a], w));
+        let (regs, frame, saved) = layout_for(target, f)?;
+        assert!(frame == 0 && regs[a] == target.abi.args[2]);
+        assert!(regs[0] == target.abi.args[0] && regs[b] != regs[0]);
+    }
 }

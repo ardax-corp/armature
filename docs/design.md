@@ -373,11 +373,11 @@ a compile-time improvement or rule out a slowdown on that path.
   The latter uses values outside the arithmetic immediate ranges so that
   changes to spill behavior remain visible.
 - [#20](https://github.com/ardax-corp/armature/issues/20) proposes register
-  preferences at returns, calls and edges. Returns and
+  preferences at returns, calls and edges. Returns, [call arguments](#call-argument-measurements) and
   [adjacent edges](#internal-edge-transfers) use preferences today. Hints must never evict a live value or
   force a spill. A two-address instruction can still require an input copy,
   so count total moves and bytes. Use the existing parallel call scheduler
-  as a fallback when adding call preferences.
+  for the remaining copies.
 - [#21](https://github.com/ardax-corp/armature/issues/21) is a measurement
   question. After #7, #8, #14 and #20, count redundant moves and reloads in
   the benchmarks and adapter output. Only add tracking if the measured
@@ -410,7 +410,7 @@ On x86-64, a separate destination lets the encoder use LEA for addition
 and for subtraction of a negatable signed 32-bit immediate. The add5 case
 drops one move and shrinks from 8 to 5 bytes. The pressure case drops
 from 680 to 632 bytes. Stack access counts stay unchanged across all
-18 cases. Call argument preferences remain open.
+18 cases measured at the time.
 
 Median total compilation time in ns/function on one shared Linux x86-64
 host, alternating the 420e59b and updated binaries for ten samples each
@@ -523,3 +523,39 @@ AArch64. Compilation timings were mixed. In particular, series took
 longer to compile on all three targets. Recheck on an idle host and
 measure the cost of the suffix scan for extra comparison uses when
 introducing the function-wide use tables in #6.
+
+## Call argument measurements
+
+The allocator checks the final consumer of a value that needs a fresh
+register. If that consumer is a call, it considers only the argument
+positions passed in registers. This costs no table per function and
+bounds the scan at six or eight positions on the built-in targets.
+It keeps dying input registers and leaves call results alone. A spill
+retry uses the original allocation order. Applying preferences on that
+path grew the x86-64 `calls` benchmark from 838 to 841 bytes.
+
+In `arguments`, a callback receives the same input twice followed by four
+sums in reverse order. Disassembly shows two copies remain on each target,
+one to protect the callback pointer and one to duplicate the input.
+
+| Target | Register copies | Code bytes | Stack accesses |
+| --- | ---: | ---: | ---: |
+| x86-64 | 7 → 2 | 49 → 34 | 0 → 0 |
+| AArch64 | 8 → 2 | 72 → 48 | 2 → 2 |
+| RV64 | 7 → 2 | 68 → 48 | 2 → 2 |
+
+Median total compilation time in ns/function on a shared Linux x86-64
+host, alternating 8bbc533 plus the fixture and the updated allocator
+for seven samples (Coil 6e55327, release, call folding off). Each sample
+compiled `add5` 5,000 times or the other cases 600 times.
+
+| Target | add5 | series | arguments | calls |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 7900 → 6994 | 19975 → 25853 | 16742 → 12327 | 57334 → 58270 |
+| AArch64 | 6881 → 6954 | 20920 → 26671 | 8938 → 9521 | 53970 → 51940 |
+| RV64 | 8843 → 9414 | 27436 → 29016 | 20982 → 16741 | 81311 → 85349 |
+
+The call-free `series` medians rose on all targets. Shared-host timings
+varied widely, so repeat on an isolated host before attributing the
+change to the allocator. The existing eighteen cases retained their
+code sizes and stack access counts in both block orders.

@@ -81,7 +81,13 @@ fn main() {
 
 Pass argument IDs in declaration order. The built-in targets handle
 permutations, repeated arguments and overlaps with the pointer register.
-They write outgoing stack arguments before moving register inputs. They
+For both named and indirect calls, the allocator prefers a free argument
+register when the call is the computed value’s last use. For repeated
+arguments it tries positions in order. This preference applies to fresh
+register allocations only. It leaves input reuse and spill allocation
+unchanged. You can build values in any order.
+
+The emitters write outgoing stack arguments before moving register inputs. They
 use the same parallel copy scheduler as block transfers, with the function
 pointer as an extra destination. A scratch register breaks cycles. Only
 registers holding values needed after the call need a save and reload.

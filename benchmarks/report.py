@@ -7,7 +7,7 @@ import tempfile
 
 import capstone as cs
 
-CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series", "checked", "delay2", "delay4", "delay6", "delay14",
+CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "arguments", "calls", "apply", "series", "checked", "delay2", "delay4", "delay6", "delay14",
          "const8", "const12", "const20", "call_loop")
 STACK_FREE = ("add5", "delay2", "diamonds", "nested", "series", "checked",
               "const8", "const12", "const20", "constants")

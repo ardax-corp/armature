@@ -16,7 +16,7 @@ use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
-use armature::registers::layout_with;
+use armature::registers::layout_native;
 use armature::registers::MAX_ARGUMENTS;
 use armature::preserve::tally;
 use armature::preserve::choose;
@@ -299,7 +299,7 @@ impl LocalAllocator {
 
     fn plan(Block block, Vec<int> args, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
         let abi = self.target.abi;
-        return layout_with(
+        return layout_native(
             self.target,
             block.params.len(),
             block.nodes,
@@ -313,6 +313,7 @@ impl LocalAllocator {
             },
             abi.result,
             abi.alignment,
+            abi.args,
         );
     }
 }

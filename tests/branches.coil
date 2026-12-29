@@ -188,3 +188,21 @@ test("every comparison can be fused or retained for an edge") {
         }
     }
 }
+
+test("call preferences use outgoing ABI positions even with custom block inputs") {
+    let w = Width::I64;
+    for t in targets() {
+        let target = native_machine(t);
+        let alloc = new LocalAllocator(target);
+        let args = target.abi.args;
+        let b = Block::new([w, w]);
+        let x = b.push(Node::Const(w, 42));
+        let y = b.push(Node::Const(w, 17));
+        // Position zero is occupied. x can use its second occurrence.
+        b.exit = Exit::Return(b.push(Node::Call(1, [x, y, 0, x], w)));
+        let (regs, frame, saved) = alloc.with_inputs(b, [args[0], args[4]])?;
+        assert!(frame == 0 && regs[x] == args[3] && regs[y] == args[1]);
+        assert!(regs[0] == args[0] && regs[1] == args[4]);
+        assert!(check_case(t, new Graph([b], w)).is_ok());
+    }
+}

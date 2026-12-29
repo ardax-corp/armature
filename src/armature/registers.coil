@@ -36,7 +36,7 @@ fn assign(
         raise Error::TooManyParameters(params);
     }
     let last = live_until(params, nodes, roots);
-    let (regs, size, saved) = place(params, nodes, args, available, last, false, -1, -1, 16)?;
+    let (regs, size, saved) = place(params, nodes, args, available, last, false, -1, -1, 16, args)?;
     return Ok(regs);
 }
 
@@ -89,6 +89,35 @@ fn layout_with<T: Inputs>(
     int result_reg,
     int alignment,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    return layout_native(
+        policy,
+        params,
+        nodes,
+        roots,
+        args,
+        available,
+        scratch,
+        return_id,
+        result_reg,
+        alignment,
+        args,
+    );
+}
+
+// Internal block input locations can differ from outgoing ABI registers.
+fn layout_native<T: Inputs>(
+    T policy,
+    int params,
+    Vec<Node> nodes,
+    Vec<int> roots,
+    Vec<int> args,
+    int available,
+    int scratch,
+    int return_id,
+    int result_reg,
+    int alignment,
+    Vec<int> outgoing,
+) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
@@ -103,6 +132,7 @@ fn layout_with<T: Inputs>(
         return_id,
         result_reg,
         alignment,
+        outgoing,
     ) {
         return Ok(layout);
     }
@@ -116,6 +146,7 @@ fn layout_with<T: Inputs>(
         return_id,
         result_reg,
         alignment,
+        outgoing,
     )?;
     // Only native layouts have a prologue that can save register inputs.
     // Leave call masks and the register-only fast path untouched.
@@ -271,6 +302,22 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
     return allowed;
 }
 
+// Only inspect the final consumer. The scan is bounded by the register
+// argument count and needs no per-value preference table.
+fn argument_register(Node consumer, int id, Vec<int> outgoing, int free) -> int {
+    if let Some(pair) = call_inputs(consumer) {
+        let (_, inputs) = pair;
+        let i = 0;
+        while i < outgoing.len() && i < inputs.len() {
+            if inputs[i] == id && (free & (1 << outgoing[i])) != 0 {
+                return outgoing[i];
+            }
+            i = i + 1;
+        }
+    }
+    return -1;
+}
+
 fn place(
     int params,
     Vec<Node> nodes,
@@ -281,6 +328,7 @@ fn place(
     int return_id,
     int result_reg,
     int alignment,
+    Vec<int> outgoing,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
@@ -406,9 +454,20 @@ fn place(
         }
         if dst < 0 {
             if free != 0 {
-                dst = 0;
-                while (free & (1 << dst)) == 0 {
-                    dst = dst + 1;
+                // Keep dying-input reuse and ABI call results. Only bias
+                // a fresh allocation, before releasing the right operand.
+                if !spill && result_reg >= 0 && last[id] < last.len() {
+                    dst = match node {
+                        Node::Call(_, _, _) => -1,
+                        Node::Direct(_, _, _) => -1,
+                        default => argument_register(nodes[last[id] - params], id, outgoing, free),
+                    };
+                }
+                if dst < 0 {
+                    dst = 0;
+                    while (free & (1 << dst)) == 0 {
+                        dst = dst + 1;
+                    }
                 }
                 free = free & ~(1 << dst);
             } else if !spill {

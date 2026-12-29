@@ -150,6 +150,21 @@ fn callback_loop() -> Graph {
     return new Graph([b, end], w);
 }
 
+// Reverse four computed arguments to expose parallel copies at the call.
+fn arguments() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let values: Vec<int> = Vec::new();
+    while values.len() < 4 {
+        let k = b.push(Node::Const(w, values.len() + 1));
+        values.push(b.push(Node::Apply(Binary::Add, 0, k)));
+    }
+    b.exit = Exit::Return(
+        b.push(Node::Call(1, [0, 0, values[3], values[2], values[1], values[0]], w)),
+    );
+    return new Graph([b], w);
+}
+
 fn calls() -> Graph {
     let w = Width::I64;
     let b = Block::new([w, w, w]);
@@ -379,6 +394,8 @@ fn main() {
         delayed(6)
     } else if argv[2] == "call_loop" {
         callback_loop()
+    } else if argv[2] == "arguments" {
+        arguments()
     } else if argv[2] == "calls" {
         calls()
     } else if argv[2] == "apply" || argv[2] == "add5" {
