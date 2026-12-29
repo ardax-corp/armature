@@ -16,6 +16,7 @@ use armature::ir::Binary;
 use armature::registers::layout;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
+use armature::stack::load_params;
 use armature::stack::reload;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
@@ -39,6 +40,7 @@ impl Backend for SystemV {
         )?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
         adjust(code, Target::SystemV64, frame, true);
+        load_params(code, Target::SystemV64, f.params.len(), regs, frame, true);
         emit_nodes(code, f.nodes, widths, regs, saved);
         let src = reload(code, Target::SystemV64, regs[f.output], 0);
         adjust(code, Target::SystemV64, frame, false);

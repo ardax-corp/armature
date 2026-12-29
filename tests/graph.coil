@@ -48,14 +48,14 @@ test("validate both branch edges and the condition") {
     assert!(matches!(Err(Error::InvalidLocal(0, -1)), verify_graph(new Graph([a, b], w))));
 }
 
-test("a forward edge to a wide block fails cleanly on a smaller ABI") {
+test("a forward edge can pass arguments on the stack") {
     let w = Width::I64;
     let a = Block::new([w]);
     a.exit = Exit::Jump(new Edge(1, [0, 0, 0, 0, 0, 0, 0]));
     let b = Block::new([w, w, w, w, w, w, w]);
     b.exit = Exit::Return(6);
     let g = new Graph([a, b], w);
-    assert!(matches!(Err(Error::TooManyParameters(7)), generate_graph(new SystemV(), g)));
+    assert!(generate_graph(new SystemV(), g).is_ok());
     assert!(generate_graph(new Aapcs(), g).is_ok());
 }
 

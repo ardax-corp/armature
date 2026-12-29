@@ -33,10 +33,11 @@ fn main() {
 - Match I32 arguments and results with `uint32_t` or `int32_t`, I64 with
   `uint64_t`, `int64_t` or native pointers. For no arguments use
   `Vec::new()`. Use explicit [integer conversions](typed.md) when needed.
-- The built-in targets support up to 256 outgoing integer arguments.
+- The built-in targets support up to 256 integer arguments in either direction.
   System V x86-64 uses six argument registers and AAPCS64 uses eight.
-  Further outgoing arguments occupy successive eight-byte stack slots.
-  Incoming arguments to generated functions are still register-only.
+  Further arguments occupy successive eight-byte stack slots in declaration
+  order. At function entry the first such slot is at RSP + 8 on x86-64
+  and SP on AArch64. Only the low 32 bits of an I32 slot carry the value.
 - Use fixed signatures with one integer or pointer result. Variadic
   functions, void results, floating-point arguments, aggregates and
   unwinding across the call are unsupported. A discarded result still
@@ -49,9 +50,10 @@ fn main() {
 
 ## Try a round trip
 
-The [callback example](../examples/callback.coil) calls a ten-argument C
-function three times, once for its side effects alone. The native harness
-implements the C side. Run from the checkout with the toolkit on PATH.
+The [callback example](../examples/callback.coil) takes eight integer words
+followed by a function pointer. It calls that pointer three times with ten
+arguments, once for side effects alone. See the [C harness](../tests/native.c)
+for the declaration and a caller. Run from the checkout with the toolkit on PATH.
 
 ```sh
 scripts/test.sh

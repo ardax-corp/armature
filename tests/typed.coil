@@ -74,7 +74,7 @@ test("ABI register limits are target decisions") {
     let w = Width::I64;
     let f = Function::new([w, w, w, w, w, w, w, w], w);
     f.output = 7;
-    assert!(matches!(Err(Error::TooManyParameters(8)), generate(new SystemV(), f)));
+    assert!(generate(new SystemV(), f).is_ok());
     assert!(generate(new Aapcs(), f).is_ok());
     let g = Function::new(Vec::new(), w);
     let i = 0;
@@ -156,4 +156,19 @@ test("frame cap checked at the first unencodable value") {
     roots.push(511);
     nodes.push(Node::Const(Width::I64, 43));
     assert!(matches!(Err(Error::FrameLimit(511)), plan(0, nodes, roots, args, 1, 0)));
+}
+
+test("native backends accept 256 parameters and reject 257") {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    while params.len() < 256 {
+        params.push(w);
+    }
+    let f = Function::new(params, w);
+    f.output = 255;
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+    f.params.push(w);
+    assert!(matches!(Err(Error::TooManyParameters(257)), generate(new SystemV(), f)));
+    assert!(matches!(Err(Error::TooManyParameters(257)), generate(new Aapcs(), f)));
 }

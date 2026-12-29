@@ -37,7 +37,7 @@ def check(arch):
         sp, pc = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
         ret, pushed = struct.pack("<I", 0xd65f03c0), 0
 
-    cpu.mem_map(BASE, TOP - BASE)
+    cpu.mem_map(BASE, TOP - BASE + 4096)
     cpu.mem_write(BASE, obj[offset:offset + size])
     cpu.mem_write(CALLBACK, ret)
     calls = []
@@ -63,7 +63,10 @@ def check(arch):
         value = combine(second) ^ total
         third = [value, a, b, total, 18, 2, a, b, 18, value]
         calls.clear()
-        for reg, arg in zip(args, [CALLBACK, a, b]):
+        inputs = [0, a, b, 3, 4, 5, 6, 7, CALLBACK]
+        stack = b"".join(struct.pack("<Q", v) for v in inputs[len(args):])
+        cpu.mem_write(TOP, stack)
+        for reg, arg in zip(args, inputs):
             cpu.reg_write(reg, arg)
         cpu.reg_write(sp, TOP - pushed)
         if pushed:
@@ -72,6 +75,7 @@ def check(arch):
             cpu.reg_write(arm.UC_ARM64_REG_LR, STOP)
         cpu.emu_start(BASE, STOP, count=2048)
         assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+        assert cpu.mem_read(TOP, len(stack)) == stack
         assert calls == [first, second, third], (arch, calls)
         assert cpu.reg_read(result) == (combine(third) + value + 171) & MASK
     print(arch, "512 callback executions passed")

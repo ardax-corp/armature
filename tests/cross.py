@@ -8,7 +8,7 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_ARCH_X86, UC_MODE_ARM, UC_MODE_64, UC_
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP
 from unicorn.x86_const import UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, UC_X86_REG_RSP, UC_X86_REG_RIP
 
-from unicorn.arm64_const import UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5
+from unicorn.arm64_const import UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X6, UC_ARM64_REG_X7
 from unicorn.x86_const import UC_X86_REG_RDX, UC_X86_REG_RCX, UC_X86_REG_R8, UC_X86_REG_R9
 
 BASE = 0x10000
@@ -52,6 +52,14 @@ def swaps(a, b):
 
 def reduction(a, b):
     return (a * b - sum(a + i for i in range(1, 37))) & MASK
+
+
+def wide(*args):
+    words, n = args[:-1], args[-1]
+    result = 0
+    for value in words[n:] + words[:n]:
+        result = (result * 31 + value) & MASK
+    return result
 
 
 def spill_loop(a, b):
@@ -130,12 +138,17 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         if oracle is series:
             b = ((b % 31) - 5) & MASK
         extra = []
-        if oracle is mix:
+        if oracle in (mix, wide):
             regs = ([UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5]
                     if arch == "aarch64" else
                     [UC_X86_REG_RDX, UC_X86_REG_RCX, UC_X86_REG_R8, UC_X86_REG_R9])
             # Deliberately leave nonzero upper bits on narrow ABI inputs.
             extra = [rng.getrandbits(64) for _ in regs]
+            if oracle is wide:
+                if arch == "aarch64":
+                    regs.extend([UC_ARM64_REG_X6, UC_ARM64_REG_X7])
+                extra = [rng.getrandbits(64) for _ in range(17)] + [case % 5]
+                cpu.mem_write(top, b"".join(struct.pack("<Q", x) for x in extra[len(regs):]))
             for reg, value in zip(regs, extra):
                 cpu.reg_write(reg, value)
         if oracle is narrow:
@@ -164,7 +177,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         pc = UC_ARM64_REG_PC if arch == "aarch64" else UC_X86_REG_RIP
         assert cpu.reg_read(pc) == STOP, (arch, suffix, "failed to return")
         assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
-        assert bool(writes) == (oracle in (reduction, spill_loop)), (arch, suffix)
+        assert bool(writes) == (oracle in (reduction, spill_loop, wide)), (arch, suffix)
         mask = 0xffffffff if oracle is mix else MASK
         assert cpu.reg_read(result) & mask == expected, (arch, suffix, a, b)
         if oracle is narrow:
@@ -179,7 +192,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
 for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
     ("-memory", memory), ("-narrow", narrow),
-    ("-reduction", reduction), ("-loop", spill_loop), ("-choose", choose), ("-series", series),
+    ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide), ("-choose", choose), ("-series", series),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)

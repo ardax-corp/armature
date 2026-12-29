@@ -4,7 +4,7 @@
 
 typedef uint64_t word;
 typedef word (*callback)(word, word, word, word, word, word, word, word, word, word);
-extern word invoke(callback, word, word);
+extern word invoke(word, word, word, word, word, word, word, word, callback);
 
 static unsigned calls;
 static word combine(word a, word b, word c, word d, word e, word f, word g, word h, word i, word j) {
@@ -17,7 +17,7 @@ static int check_callback(word a, word b) {
     word v = combine(a,b,sum,a,b,a,b,a,sum,b) ^ sum;
     word expected = combine(v,a,b,sum,18,2,a,b,18,v) + v + 171;
     calls = 0;
-    word actual = invoke(combine, a, b);
+    word actual = invoke(0, a, b, 3, 4, 5, 6, 7, combine);
     return calls == 3 && actual == expected;
 }
 
@@ -51,6 +51,17 @@ static int check_memory(uint64_t x, uint64_t y) {
         if (result != expected[1] || memcmp(words, expected, sizeof words)) return 0;
     }
     return 1;
+}
+
+extern word wide(word, word, word, word, word, word, word, word, word, word,
+                 word, word, word, word, word, word, word, word, word, word);
+
+static int check_wide(word a, word b) {
+    word words[] = {a,b,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
+    word n = b & 3;
+    word hash = 0;
+    for (unsigned i = 0; i < 19; ++i) hash = hash * 31 + words[(i+n)%19];
+    return hash == wide(a,b,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,n);
 }
 
 extern uint64_t reduction(uint64_t a, uint64_t b);
@@ -90,6 +101,7 @@ int main(void) {
             if (!check_callback(a, b)) return 8;
             if (!check_narrow(a, b)) return 7;
             if (!check_memory(a, b)) return 6;
+            if (!check_wide(a, b)) return 10;
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;
             uint64_t v = a, original;
             for (unsigned n = 0; n <= (b & 3); ++n) {

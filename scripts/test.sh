@@ -13,14 +13,14 @@ for arch in x86_64 aarch64; do
     for example in typed blocks memory narrow callback; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
-    for case in reduction loop; do
+    for case in reduction loop wide; do
         coil --fold-calls off --root src --root "$stdlib" examples/pressure.coil -- "$arch" "$case" > "target/$arch-$case.o"
     done
     readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
 done
 host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c \
-    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-memory,-narrow,-callback}.o -o target/native
+    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-wide,-memory,-narrow,-callback}.o -o target/native
 target/native
 scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then

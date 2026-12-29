@@ -86,12 +86,14 @@ sides, including signature preservation. The optional
 removes disconnected blocks and updates edge destinations.
 
 `generate_graph(backend, g)` returns raw code. Use `new SystemV()` from
-`armature::x64` or `new Aapcs()` from `armature::a64`. Both targets keep
-block parameters in argument registers, limiting each block to six or
-eight parameters respectively. A block can [spill temporaries](typed.md#stack-use)
-to its own stack frame. On each outgoing edge the backend moves arguments
-into their destination registers, then releases the frame. Loop iterations
-therefore reuse the same stack space.
+`armature::x64` or `new Aapcs()` from `armature::a64`. Both targets accept up to
+256 parameters per block. The first six (x86-64) or eight (AArch64) travel
+in registers. Wider edges share one stack area sized for the widest edge,
+rounded up to 16 bytes. Each block can [spill values](typed.md#stack-use)
+in its own frame. Transfers read the old values before overwriting their
+destinations, so swaps and repeated IDs work across the register boundary.
+Loops reuse the same space, including jumps back to block zero. See
+[wide_graph](../examples/pressure.coil) for a 19-word rotation.
 Use `armature::elf::graph_object(target, name, g)` for an ELF64 object.
 
 For another target, implement `GraphBackend` with

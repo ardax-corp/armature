@@ -5,6 +5,9 @@ use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::operands;
 
+// Shared limit for native signatures, block transfers and calls.
+const MAX_ARGUMENTS = 256;
+
 // An effect is emitted even when no location is needed for its result.
 const EFFECT_ONLY = -2;
 
@@ -53,7 +56,7 @@ fn layout(
     int available,
     int scratch,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    if params > args.len() {
+    if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
     let last = live_until(params, nodes, roots);
@@ -80,9 +83,22 @@ fn place(
         let id = regs.len();
         if last[id] < 0 {
             regs.push(-1);
-        } else {
+        } else if id < args.len() {
             regs.push(args[id]);
             free = free & ~(1 << args[id]);
+        } else if free != 0 {
+            // All live ABI registers are accounted for by this point.
+            let dst = 0;
+            while (free & (1 << dst)) == 0 {
+                dst = dst + 1;
+            }
+            free = free & ~(1 << dst);
+            regs.push(dst);
+        } else if spill {
+            regs.push(FIRST_SLOT + slots);
+            slots = slots + 1;
+        } else {
+            raise Error::RegisterPressure(id);
         }
     }
     for node in nodes {
@@ -94,7 +110,7 @@ fn place(
         let dst = -1;
         let release = 0;
         if let Node::Call(pointer, inputs, _) = node {
-            if inputs.len() > 256 {
+            if inputs.len() > MAX_ARGUMENTS {
                 raise Error::TooManyArguments(inputs.len());
             }
             // Release dying arguments before selecting the result register.

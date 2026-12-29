@@ -23,7 +23,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 
 - Use [typed functions](docs/typed.md) for I32 and I64 parameters, reusable
   values, optimization passes and third-party backends. The built-in
-  targets accept up to six x86-64 or eight AArch64 integer parameters.
+  targets accept up to 256 integer or pointer parameters per function.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
@@ -102,10 +102,10 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates eleven functions per target, links the host objects
+The script generates twelve functions per target, links the host objects
 into C tests and compares imported functions with Coil native and wasm. Emulated execution checks both targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
-stack writes, stack pointer restoration overlapping buffers and callback argument order.
+stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
 To generate an AArch64 object independently, run
 

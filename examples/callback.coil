@@ -11,15 +11,15 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-/// C ABI: uint64_t invoke(callback fn, uint64_t a, uint64_t b).
+/// C ABI: uint64_t invoke(uint64_t unused, uint64_t a, uint64_t b, five unused words, callback fn).
 /// The first call's result is ignored. All three calls must run.
 fn build() -> Function {
     let w = Width::I64;
-    let f = Function::new([w, w, w], w);
+    let f = Function::new([w, w, w, w, w, w, w, w, w], w);
     let _ = f.push(Node::Const(w, 42));
     let sum = f.push(Node::Apply(Binary::Add, 1, 2));
-    let _ = f.push(Node::Call(0, [2, 1, sum, 2, 1, 2, 1, 2, sum, 1], w));
-    let reply = f.push(Node::Call(0, [1, 2, sum, 1, 2, 1, 2, 1, sum, 2], w));
+    let _ = f.push(Node::Call(8, [2, 1, sum, 2, 1, 2, 1, 2, sum, 1], w));
+    let reply = f.push(Node::Call(8, [1, 2, sum, 1, 2, 1, 2, 1, sum, 2], w));
     let value = f.push(Node::Apply(Binary::Xor, reply, sum));
     // Force live spills across the last call, including a spilled pointer.
     let live: Vec<int> = Vec::new();
@@ -27,7 +27,7 @@ fn build() -> Function {
         live.push(f.push(Node::Const(w, live.len() + 1)));
     }
     let zero = f.push(Node::Const(w, 0));
-    let ptr = f.push(Node::Apply(Binary::Add, 0, zero));
+    let ptr = f.push(Node::Apply(Binary::Add, 8, zero));
     let last = f.push(
         Node::Call(ptr, [value, 1, 2, sum, live[17], live[1], 1, 2, live[17], value], w),
     );

@@ -63,8 +63,12 @@ widths in the calling language.
 
 | Backend for `generate` | Object target | Register arguments |
 | --- | --- | --- |
-| `armature::x64::SystemV` | `Target::SystemV64` | 0–6, RDI RSI RDX RCX R8 R9 |
-| `armature::a64::Aapcs` | `Target::Aapcs64` | 0–8, X0 through X7 |
+| `armature::x64::SystemV` | `Target::SystemV64` | First 6, RDI RSI RDX RCX R8 R9 |
+| `armature::a64::Aapcs` | `Target::Aapcs64` | First 8, X0 through X7 |
+
+Both targets accept up to 256 parameters. Declare the full signature in
+order. The backend loads any additional parameters from the [caller’s stack](calls.md)
+and skips unused ones. Parameter IDs work the same way in either location.
 
 ## Validate and optimize
 
@@ -89,7 +93,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |
 | `TooManyArguments(count)` | A call exceeds the built-in limit of 256 outgoing arguments |
-| `TooManyParameters(count)` | This target would require stack arguments |
+| `TooManyParameters(count)` | The signature exceeds the target limit (256 for built-in backends) |
 | `RegisterPressure(id)` | A register-only allocator ran out of registers |
 | `FrameLimit(id)` | This value would require a 511th stack slot |
 | `BadSymbol` | The export name is empty or contains a NUL |
@@ -106,8 +110,7 @@ Register-only leaf functions need no stack adjustment. Calls use additional temp
 Each block may reserve up to 4,080 bytes (510 simultaneous slots). This
 keeps the adjustment within a single AArch64 immediate and below one
 4 KiB page. If you hit the limit, consume intermediate values earlier.
-Spilling applies to intermediate values. The register argument limits
-still apply. Run the following to inspect a function with 36 live sums.
+Live stack parameters can also occupy spill slots. Run the following to inspect a function with 36 live sums.
 
 ```sh
 coil --root ../coil-stdlib/src examples/pressure.coil -- x86_64 reduction > reduction.o

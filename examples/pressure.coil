@@ -64,10 +64,41 @@ fn loop_graph() -> Graph {
     return new Graph([entry, body, finish], w);
 }
 
+// Rotate 19 words across register and stack locations on a backedge to
+// entry. Fold the final sequence in order to expose any misplaced word.
+fn wide_graph() -> Graph {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    let rotate: Vec<int> = Vec::new();
+    let ids: Vec<int> = Vec::new();
+    while params.len() < 19 {
+        ids.push(params.len());
+        rotate.push((params.len() + 1) % 19);
+        params.push(w);
+    }
+    let finish = Block::new(params);
+    params.push(w);
+    let entry = Block::new(params);
+    let one = entry.push(Node::Const(w, 1));
+    let done = entry.push(Node::Apply(Binary::LtU, 19, one));
+    rotate.push(entry.push(Node::Apply(Binary::Sub, 19, one)));
+    entry.exit = Exit::Branch(done, new Edge(1, ids), new Edge(0, rotate));
+    let factor = finish.push(Node::Const(w, 31));
+    let acc = 0;
+    let i = 1;
+    while i < 19 {
+        acc = finish.push(Node::Apply(Binary::Mul, acc, factor));
+        acc = finish.push(Node::Apply(Binary::Add, acc, i));
+        i = i + 1;
+    }
+    finish.exit = Exit::Return(acc);
+    return new Graph([entry, finish], w);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 3 {
-        raise "expected architecture and reduction or loop";
+        raise "expected architecture and reduction, loop or wide";
     }
     let target = Target::SystemV64;
     if argv[1] == "aarch64" {
@@ -75,8 +106,13 @@ fn main() {
     } else if argv[1] != "x86_64" {
         raise "unknown architecture";
     }
-    if argv[2] == "loop" {
-        match graph_object(target, "spill_loop", loop_graph()) {
+    if argv[2] == "loop" || argv[2] == "wide" {
+        let (name, graph) = if argv[2] == "wide" {
+            ("wide", wide_graph())
+        } else {
+            ("spill_loop", loop_graph())
+        };
+        match graph_object(target, name, graph) {
             Ok(bytes) => {
                 if write_all(stdout(), bytes).is_err() {
                     raise "write failed";

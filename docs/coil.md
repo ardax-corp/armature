@@ -71,7 +71,7 @@ Calls, runtime-managed values, memory operations, floating point, division
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter also passes values through intermediate
 blocks when later uses need them. These extra arguments count toward the
-native limit of six on System V x86-64 and eight on AArch64. Unreachable
+native limit of 256 parameters per block on both targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
 
 ## Integration and testing

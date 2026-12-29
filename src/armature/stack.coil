@@ -80,3 +80,27 @@ fn reload(Code code, Target target, int location, int scratch) -> int {
     access(code, target, scratch, location, false);
     return scratch;
 }
+
+// Copy live overflow parameters to their allocated homes before the first
+// instruction. The x86 return address is present only at external entry.
+fn load_params(Code code, Target target, int count, Vec<int> regs, int frame, bool external) {
+    let (fixed, scratch) = match target {
+        Target::SystemV64 => (6, 11),
+        Target::Aapcs64 => (8, 16),
+    };
+    let base = FIRST_SLOT + frame / 8;
+    if external && target == Target::SystemV64 {
+        base = base + 1;
+    }
+    let i = fixed;
+    while i < count {
+        let dst = regs[i];
+        if dst >= FIRST_SLOT {
+            access(code, target, scratch, base + i - fixed, false);
+            access(code, target, scratch, dst, true);
+        } else if dst >= 0 {
+            access(code, target, dst, base + i - fixed, false);
+        }
+        i = i + 1;
+    }
+}
