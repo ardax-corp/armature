@@ -13,6 +13,7 @@ for fixture in integer floating boolean select recursion group numeric clock_cal
 done
 coil compile --allow-memory --auto-par off --fold-calls off --root "$stdlib" \
     adapters/fixtures/raw.coil -o target/raw.ccoil
+coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_bounds.coil -o target/owned_bounds.ccoil
 python3 -B testing/sections.py
 for engine in native wasm; do
     coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
@@ -39,6 +40,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o ta
 target/check-index
 cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwind.o" -o target/check-unwind
 target/check-unwind
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_read.c "target/$host-owned-read.o" -o target/check-owned-read
+target/check-owned-read
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
 target/check-tag
 for mode in group split; do

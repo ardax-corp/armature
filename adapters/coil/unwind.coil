@@ -10,7 +10,7 @@ use armature::ir::Node;
 use armature::ssa::number_graph;
 use armature::ssa::localize;
 
-fn route_unwind(Graph graph, string symbol) -> Result<Graph, string> {
+fn route_unwind(Graph graph, string symbol, string queue) -> Result<Graph, string> {
     let base = 0;
     let trapped = false;
     for block in graph.blocks {
@@ -29,17 +29,44 @@ fn route_unwind(Graph graph, string symbol) -> Result<Graph, string> {
         },
     };
     let target = p.blocks.len();
+    let first = 0;
+    let homes = 0;
     for i in 0..target {
         if let Exit::Trap(reason, site) = p.blocks[i].exit {
-            p.blocks[i].exit = Exit::Jump(new Edge(target, [reason, site]));
+            let args: Vec<int> = [reason, site];
+            // Owning bodies only trap at checked reads. Each failure
+            // edge carries the site followed by its ordered home words.
+            if queue != "" {
+                let n = p.blocks[i].params.len() - 1;
+                if n <= 0 || site != first || (homes > 0 && homes != n) {
+                    raise "invalid MIR cleanup edge";
+                }
+                homes = n;
+                for j in 0..homes {
+                    args.push(first + 1 + j);
+                }
+            }
+            p.blocks[i].exit = Exit::Jump(new Edge(target, args));
         }
+        first += p.blocks[i].params.len() + p.blocks[i].nodes.len();
     }
     // One cold return per function. The caller must inspect the panic
     // state before using this placeholder, regardless of its scalar type.
     let fail = Block::new([Width::I64, Width::I64]);
-    fail.nodes.push(Node::Direct(symbol, [0, base, base + 1], Width::I64));
-    fail.nodes.push(Node::Const(graph.result, 0));
-    fail.exit = Exit::Return(base + 3);
+    for i in 0..homes {
+        fail.params.push(Width::I64);
+    }
+    let _ = fail.push(Node::Direct(symbol, [0, base, base + 1], Width::I64));
+    if homes > 0 {
+        let ptr = base + fail.push(Node::StackSlot(homes * 8));
+        for j in 0..homes {
+            let _ = fail.push(Node::StoreAt(ptr, 8 * j, base + 2 + j));
+        }
+        let count = base + fail.push(Node::Const(Width::I64, homes));
+        let _ = fail.push(Node::Direct(queue, [0, ptr, count], Width::I64));
+    }
+    let result = base + fail.push(Node::Const(graph.result, 0));
+    fail.exit = Exit::Return(result);
     p.blocks.push(fail);
     return match localize(p) {
         Ok(g) => Ok(g),

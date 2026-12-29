@@ -38,7 +38,7 @@ order of analysis, correctness checks and allocator changes.
   [Unwind mode](docs/coil.md#propagate-a-panic-to-coil) passes the context,
   reason and local site to a driver hook. The mixed link test verifies
   Coil panic propagation. Integrate native site assignment in the driver
-  and support deferred cleanup in imported frames.
+  and support user-defined cleanup pads in imported frames.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
   byte storage, branches and native C `_Bool` arguments and results across
   all three targets, including stacked arguments and callbacks.
@@ -105,8 +105,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    use the runtime allocator and transfer one owner to the caller.
    [Length reads](docs/coil.md#read-a-vector-length) use the runtime helper
    with a liveness check for owned inputs. [Borrowed scalar reads](docs/coil.md#read-a-vector-element)
-   support standalone traps and runtime unwinding. Track live owners
-   across failure edges before enabling indexed reads in owning functions.
+   support standalone traps and runtime unwinding. [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
+   carry live references across failure edges and queue their releases after panic.
    Add managed temporaries, closures that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

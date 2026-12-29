@@ -1,6 +1,6 @@
 // Check owning functions before SSA localization. Each HeapRef argument
 // transfers a separate owner, even when two arguments hold the same word.
-use armature::ir::Node;
+use armature::ir::{Node, Width};
 use coil::mir::{Source, position};
 use collections::map::HashMap;
 
@@ -27,7 +27,9 @@ fn verify_owned(
     Vec<int> params,
     bool transfer,
     string handler,
-) {
+    int zero,
+) -> Result<Vec<Source>, string> {
+    let checked = handler + "!checked";
     let length = handler + "!len";
     let count = handler + "!count";
     if blocks.len() != starts.len() {
@@ -56,12 +58,24 @@ fn verify_owned(
         for word in incoming[index] {
             live.push(word);
         }
-        // The reader admits only length reads (one argument) and
-        // unconditional releases (context, word, action) in owning bodies.
-        for node in block.nodes {
+        for j in 0..block.nodes.len() {
+            let node = block.nodes[j];
             if let Node::Direct(target, args, _) = node {
                 if target == length && args.len() == 1 {
                     access_owner(live, params, args[0], false)?;
+                } else if target == checked && zero >= 0 && args.len() == 4 {
+                    access_owner(live, params, args[1], false)?;
+                    // Cleared positions must never be released a second time.
+                    for k in 0..params.len() {
+                        args.push(
+                            if live[k / 64] & (1 << (k % 64)) == 0 {
+                                zero
+                            } else {
+                                params[k]
+                            },
+                        );
+                    }
+                    block.nodes[j] = Node::Direct(target, args, Width::I64);
                 } else if target == count && args.len() == 3 {
                     access_owner(live, params, args[1], true)?;
                 } else {
@@ -69,6 +83,7 @@ fn verify_owned(
                 }
             }
         }
+        blocks[index] = block;
         if block.successors.len() == 0 {
             if transfer {
                 access_owner(live, params, block.operand, true)?;
@@ -92,4 +107,5 @@ fn verify_owned(
             }
         }
     }
+    return Ok(blocks);
 }

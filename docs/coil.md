@@ -521,8 +521,8 @@ configured and traps if the handler returns. In `read_pair`, a failing
 first index prevents both reads. A failing second index prevents the
 addition. Each operation has its own site.
 
-For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Indexing in owning variants,
-reference results, writes and indexing through managed temporaries remain
+For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Owning reads require [deferred releases](#defer-releases-after-an-owning-read-fails).
+Reference results, writes and indexing through managed temporaries remain
 unsupported.
 
 ### Propagate a panic to Coil
@@ -565,8 +565,7 @@ Run `scripts/check-runtime.sh` on x86-64 Linux to compare a mixed
 executable's panic output, caller trace and exit status with both Coil
 engines. The [test hook](../tests/runtime_unwind.c) looks up one known
 frame in the toolkit's private report table. That lookup is specific to
-the fixture. Production drivers need their own site mapping. Functions
-requiring local deferred cleanup or owning indexed reads remain unsupported.
+the fixture. Production drivers need their own site mapping.
 
 ### Transfer owned parameters
 
@@ -606,8 +605,56 @@ The verifier rejects length reads after release.
 
 Owning functions support length reads, scalar constants, comparisons and
 branches. Calls to other functions, conditional releases, fresh managed
-allocations, trapping arithmetic and unwind cleanup remain unsupported.
+allocations and trapping arithmetic remain unsupported.
 The adapter leaves the choice between the two variants to the driver.
+
+### Defer releases after an owning read fails
+
+When the compiler emits an [owning variant](#transfer-owned-parameters)
+with a release-only cleanup pad, add `--defer SYMBOL` to unwind mode.
+For example, the [owning fixture](../testing/owned_bounds.coil) reads two
+boolean vectors and returns one of two strings.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    testing/owned_bounds.coil -o target/owned_bounds.ccoil
+scripts/archive-object.sh target/owned_bounds.ccoil 'pick$own' x86_64 \
+    target/pick.o --coil-unwind report_panic --defer queue_cleanup 2>target/pick.sites
+```
+
+The equivalent API is
+`coil::section::import_coil_cleanup(section, names, "report_panic", "queue_cleanup")`.
+Follow the [unwind calling convention](#propagate-a-panic-to-coil) and
+provide a second hook with this signature.
+
+```c
+int64_t queue_cleanup(int64_t context, const int64_t *words, int64_t count);
+```
+
+Armature calls the panic hook first. The queue hook must arrange for
+each nonzero word to lose one owner when Coil runs deferred cleanup.
+**Copy the words before returning.** The buffer is valid only during
+the hook. Coil's `coil_native_defer` copies it when supplied with a
+matching cleanup function. Return zero. See the [runtime test](../tests/runtime_unwind.c)
+for a four-word example.
+
+| Execution path | Words sent to the queue |
+| --- | --- |
+| First index fails | `[left, right, a, b]` |
+| Second index fails | `[0, right, a, b]` |
+| Function succeeds | No queue call |
+
+A cleared slot represents an owner already released by the function.
+Equal handles in distinct positions still represent separate owners.
+The verifier tracks these positions across control flow. Generated code
+writes the temporary buffer only on failure. Its eight bytes per position
+share the function's stack frame budget.
+
+This mode accepts the compiler's contiguous parameter homes in argument
+order, clears paired with unconditional decrements and a validated pad
+that releases those homes and resumes unwinding. Arbitrary user `defer`
+bodies, managed temporaries and trapping arithmetic in owning functions
+remain unsupported. The importer rejects unrecognized cleanup code.
 
 ### Link a second object or C helper
 

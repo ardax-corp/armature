@@ -419,7 +419,7 @@ def choices():
     resume = struct.pack("<BIBIBI", 28, 0, 0, 152, 0, 0)
     assert data.count(resume) == 1
     reject(data.replace(resume, struct.pack("<BIBIBI", 28, 0, 0, 150, 0, 0)),
-           "unexpected MIR callback cleanup", key, *opts)
+           "unexpected MIR cleanup word", key, *opts)
     wrong = ["i64,i64,f64" if s == "i64,i64,i64" else s for s in opts]
     reject(data, "incompatible MIR function target", key, *wrong)
     # With matching target signatures, reject a mismatch at the merged call itself.
@@ -524,6 +524,43 @@ def iteration():
             obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
             assert not subprocess.check_output(["nm", "-u", obj])
     print("Loop-local closures and one- and two-iteration overlaps checked")
+
+
+def owned_reads():
+    # The owning variant follows main. Bound this fixture by the end of
+    # its four-home cleanup pad and the two absent paired-body labels.
+    archive = Path("target/owned_bounds.ccoil").read_bytes()
+    data = archive[archive.index(b"CNMIR"):]
+    offset = 10
+    for _ in range(struct.unpack_from("<I", data, 6)[0]):
+        offset += 4 + struct.unpack_from("<I", data, offset)[0] + 17
+    name = "pick$own"
+    start = data.index(struct.pack("<I", len(name)) + name.encode(), offset)
+    pad = data.index(b"pick$pad", start)
+    end = data.index(b"\xff" * 8, pad) + 8
+    section = data[:offset] + struct.pack("<I", 1) + data[start:end]
+    path = Path("target/owned-read.cnmir")
+    path.write_bytes(section)
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, name, path, *opts],
+                             capture_output=True, check=True)
+        Path(f"target/{arch}-owned-read.o").write_bytes(run.stdout)
+        assert len(run.stderr.splitlines()) == 2
+    reject(section, "unsupported owning MIR instruction", name, *opts[:2])
+    reject(section, "conflicting MIR cleanup hooks", name, *opts[:3], "report_panic")
+    clear = struct.pack("<BIII", 34, 28, 0, 27)
+    release = struct.pack("<BIIB", 53, 13, 0, 0)
+    load = struct.pack("<BII", 33, 4, 1)
+    second = struct.pack("<BIIIB", 9, 9, 1, 2, 0)
+    for old, new, error in [
+        (clear, struct.pack("<BIII", 34, 28, 0, 5), "invalid MIR owner clear"),
+        (release, struct.pack("<BIIB", 53, 13, 1, 0), "wrong MIR owner release"),
+        (load, struct.pack("<BII", 33, 4, 0), "unexpected MIR cleanup word"),
+        (second, struct.pack("<BIIIB", 9, 9, 0, 2, 0), "MIR parameter already consumed"),
+    ]:
+        assert section.count(old) == 1
+        reject(section.replace(old, new), error, name, *opts)
 
 
 def indexed():
@@ -926,6 +963,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    owned_reads()
     indexed()
     arrays()
     retained()

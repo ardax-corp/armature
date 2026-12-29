@@ -1,0 +1,19 @@
+use io::sync::println;
+
+#[inline(never)]
+fn pick(Vec<bool> left, Vec<bool> right, int i, string a, string b) -> string {
+    if left[0] {
+        if right[i] {
+            return a;
+        }
+    }
+    return b;
+}
+
+fn main() {
+    let left: Vec<bool> = [true, false];
+    let right: Vec<bool> = [false, true];
+    let a = left.len().show();
+    let b = (right.len() + 1).show();
+    println(pick(left, right, -1, a, b))?;
+}

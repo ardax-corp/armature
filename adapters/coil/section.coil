@@ -198,20 +198,38 @@ enum Retention {
     Disabled,
     Hook(string),
     CoilRc,
+    Cleanup,
 }
 
 // Inline at each borrowed scalar read. An unsigned comparison also
 // rejects negative indices. Never consume a runtime bail sentinel as data.
-fn checked_index(string handler) -> Graph {
+fn checked_index(string handler, int homes) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w, w, w]);
+    let fail = if homes == 0 {
+        failure(handler, 5)
+    } else {
+        Block::new([w])
+    };
+    let args: Vec<int> = [3];
+    // Keep the site and the live ownership snapshot on the failure edge.
+    // A cleanup-enabled failure block has no ordinary handler.
+    for i in 0..homes {
+        entry.params.push(w);
+        fail.params.push(w);
+        args.push(4 + i);
+    }
+    if homes > 0 {
+        let reason = fail.push(Node::Const(w, 5));
+        fail.exit = Exit::Trap(reason, 0);
+    }
     let length = entry.push(Node::Direct(handler + "!len", [1], w));
     let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
-    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, 2]), new Edge(2, [3]));
+    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, 2]), new Edge(2, args));
     let read = Block::new([w, w, w]);
     let word = read.push(Node::Direct(handler + "!index", [0, 1, 2], w));
     read.exit = Exit::Return(word);
-    return new Graph([entry, read, failure(handler, 5)], w);
+    return new Graph([entry, read, fail], w);
 }
 
 class Reader {
@@ -989,19 +1007,23 @@ impl Reader {
 
     fn pad_word(int expected) {
         if self.word()? != expected {
-            raise "unexpected MIR callback cleanup";
+            raise "unexpected MIR cleanup word";
         }
     }
 
-    // Only the compiler's root-release pad is inert for immortal handles.
+    // Root-release pads are inert for immortal callbacks. Owning reads
+    // reproduce their effect through the driver's cleanup queue.
     // Validate its entire program, including the unwind resume intrinsic.
     // User cleanup, nested pads and arbitrary host calls must never vanish.
-    fn cleanup(string name, Trace trace) {
+    fn cleanup(Vec<byte> name, Trace trace) {
         let n = self.homes.len();
         if self.octet()? != 1 || n == 0 {
             raise "unsupported MIR cleanup";
         }
-        self.name(to_bytes(name + "$pad"))?;
+        for b in to_bytes("$pad") {
+            name.push(b);
+        }
+        self.name(name)?;
         self.pad_word(0)?;
         self.pad_word(2 + 2 * n)?;
         self.expect(0)?;
@@ -1258,7 +1280,8 @@ impl Reader {
         }
         // An owning twin has a distinct public name and the original
         // function's inner MIR name. Require both parts of that contract.
-        let owned = retention == Retention::CoilRc && name.ends_with("$own");
+        let runtime = retention == Retention::CoilRc || retention == Retention::Cleanup;
+        let owned = runtime && name.ends_with("$own");
         if owned {
             for i in 0..4 {
                 let _ = bytes.pop();
@@ -1276,7 +1299,7 @@ impl Reader {
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
-        if self.has_closures() {
+        if self.has_closures() || retention == Retention::Cleanup {
             self.home_words.clear();
             self.zeros.clear();
             self.homes.clear();
@@ -1286,7 +1309,7 @@ impl Reader {
         let managed = retention != Retention::Disabled;
         let owners: Vec<int> = Vec::new();
         let context = self.next;
-        if retention == Retention::CoilRc {
+        if runtime {
             // Keep register conventions out of the adapter. The driver
             // supplies the live runtime context as a normal first argument.
             entry.params.push(Width::I64);
@@ -1319,7 +1342,9 @@ impl Reader {
         let kind = self.octet()?;
         let start = trace.sites.len();
         let indexed = false;
-        let scalar_return = retention == Retention::CoilRc && kind != 3;
+        let cleanup = owned && retention == Retention::Cleanup;
+        let zero = -1;
+        let scalar_return = runtime && kind != 3;
         let result = if scalar_return {
             scalar(kind)?
         } else if managed {
@@ -1375,23 +1400,71 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            // Accept only the compiler's contiguous parameter homes. Store
+            // their SSA identities and materialize the buffer only on panic.
+            if cleanup &&
+               index == 0 &&
+               count > 0 &&
+               self.at < self.data.len() &&
+               self.data[self.at] as int == 6 {
+                if count < owners.len() * 2 {
+                    raise "missing MIR owner homes";
+                }
+                for home in 0..owners.len() {
+                    self.expect(6)?;
+                    self.expect(2)?;
+                    self.expect(0)?;
+                    let alias = self.value(Width::I64)?;
+                    self.pad_word(owners[home])?;
+                    if !self.home_words.insert(alias) {
+                        raise "duplicate MIR home alias";
+                    }
+                    self.expect(34)?;
+                    let _ = self.value(Width::Bool)?;
+                    self.pad_word(home)?;
+                    self.pad_word(alias)?;
+                    let _ = self.homes.insert(home);
+                }
+                self.home_limit = owners.len();
+                zero = self.temporary(block, Node::Const(Width::I64, 0));
+                count -= 2 * owners.len();
+            }
             let retained = -1;
             let array = -1;
+            let clear = -1;
             for i in 0..count {
                 let tag = self.octet()?;
-                if tag == 9 && retention == Retention::CoilRc && !owned && array < 0 {
+                if clear >= 0 && tag != 53 {
+                    raise "missing MIR owner release";
+                }
+                if tag == 34 && zero >= 0 {
+                    let _ = self.value(Width::Bool)?;
+                    let home = self.word()?;
+                    let value = self.word()?;
+                    let last = block.nodes.len() - 1;
+                    if home >= owners.len() ||
+                       i + 1 == count ||
+                       last < 0 ||
+                       block.outputs[last] != value ||
+                       block.nodes[last] != Node::Const(Width::I64, 0) {
+                        raise "invalid MIR owner clear";
+                    }
+                    clear = owners[home];
+                    continue;
+                }
+                if tag == 9 && runtime && (!owned || zero >= 0) && array < 0 {
                     self.runtime_index(entry, block, handler, context, trace)?;
                     indexed = true;
                     continue;
                 }
-                if tag == 10 && retention == Retention::CoilRc && array < 0 {
+                if tag == 10 && runtime && array < 0 {
                     let dst = self.value(Width::I64)?;
                     let source = self.heap_parameter(entry)?;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
                     continue;
                 }
-                if tag == 16 && retention == Retention::CoilRc && !owned && !scalar_return {
+                if tag == 16 && runtime && !owned && !scalar_return {
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
@@ -1405,10 +1478,14 @@ impl Reader {
                     let _ = self.value(Width::Bool)?;
                     let source = self.word()?;
                     self.expect(0)?;
+                    if zero >= 0 && source != clear {
+                        raise "wrong MIR owner release";
+                    }
+                    clear = -1;
                     self.runtime_count(block, handler, context, source, 1);
                     continue;
                 }
-                // No trapping arithmetic until unwind cleanup is modeled.
+                // Only indexed reads carry ownership snapshots so far.
                 if owned && tag > 2 && tag != 4 {
                     raise "unsupported owning MIR instruction";
                 }
@@ -1467,7 +1544,7 @@ impl Reader {
                     if self.word()? != retained {
                         raise "wrong retained MIR return";
                     }
-                    if retention == Retention::CoilRc {
+                    if runtime {
                         self.runtime_count(block, handler, context, retained, 0);
                         block.operand = retained;
                     } else {
@@ -1523,7 +1600,7 @@ impl Reader {
             blocks.push(block);
         }
         if owned {
-            verify_owned(blocks, starts, owners, !scalar_return, handler)?;
+            blocks = verify_owned(blocks, starts, owners, !scalar_return, handler, zero)?;
         }
         if managed && !returned {
             raise "missing managed MIR return";
@@ -1582,7 +1659,7 @@ impl Reader {
         }
         self.metadata(trace, trace.sites.len() > start)?;
         if self.homes.len() > 0 {
-            self.cleanup(name, trace)?;
+            self.cleanup(bytes, trace)?;
         } else {
             self.expect(0)?;
         }
@@ -1590,7 +1667,11 @@ impl Reader {
             raise "paired MIR body unsupported";
         }
         if indexed {
-            return match inline_calls(graph, handler + "!checked", checked_index(handler)) {
+            return match inline_calls(
+                graph,
+                handler + "!checked",
+                checked_index(handler, self.homes.len()),
+            ) {
                 Ok(expanded) => Ok(expanded),
                 Err(_) => {
                     raise "invalid MIR indexed read";
@@ -1858,7 +1939,7 @@ fn decode_group(
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
-    if retention == Retention::CoilRc {
+    if retention == Retention::CoilRc || retention == Retention::Cleanup {
         let _ = symbols.insert(handler + "!index", "coil_native_index");
         declare_import(
             "coil_native_index",
@@ -2079,8 +2160,13 @@ fn import_coil_unwind(
     Vec<string> names,
     string symbol,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_coil_cleanup(section, names, symbol, "");
+}
+
+fn check_hook(Vec<string> names, string symbol) {
     if symbol == "" ||
        symbol == "coil_native_unwind" ||
+       symbol == "coil_native_defer" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_len" ||
        symbol == "coil_native_alloc" ||
@@ -2097,9 +2183,36 @@ fn import_coil_unwind(
             raise "invalid MIR unwind symbol";
         }
     }
-    let (graphs, sites) = import_coil_rc(section, names, "", true)?;
+}
+
+/// A nonempty queue symbol enables deferred releases for verified
+/// parameter-only pads. Its arguments are context, word buffer and count.
+fn import_coil_cleanup(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    check_hook(names, symbol)?;
+    let mode = Retention::CoilRc;
+    if queue != "" {
+        check_hook(names, queue)?;
+        if symbol == queue {
+            raise "conflicting MIR cleanup hooks";
+        }
+        mode = Retention::Cleanup;
+    }
+    let (graphs, sites) = retained_group(section, names, mode, "", true)?;
     for i in 0..graphs.len() {
-        graphs[i] = route_unwind(graphs[i], symbol)?;
+        graphs[i] = route_unwind(
+            graphs[i],
+            symbol,
+            if names[i].ends_with("$own") {
+                queue
+            } else {
+                ""
+            },
+        )?;
     }
     return Ok((graphs, sites));
 }
