@@ -10,6 +10,10 @@ enum Shape {
 
 enum LayoutError {
     EmptyRecord,
+    ExpectedRecord,
+    RecordTooLarge(int),
+    FloatingMember,
+    FieldCount(int, int),
     InvalidCount(int),
     Overflow,
     InvalidIndex(int, int),
@@ -26,6 +30,15 @@ fn align_up(int n, int alignment) -> Result<int, LayoutError> {
         raise LayoutError::Overflow;
     }
     return Ok(n + extra);
+}
+
+// Leaf metadata for the one-word integer ABI. Positions count from
+// the least significant bit on our little-endian Linux targets.
+class WordField {
+    pub shift: int,
+    pub bits: int,
+    pub width: Width,
+    pub extension: Extension,
 }
 
 class Layout {
@@ -86,6 +99,53 @@ impl Layout {
         }
         let stride = align_up(size, alignment)?;
         return Ok(new Layout(stride, alignment, Shape::Record(members, offsets)));
+    }
+
+    fn flatten_word(int base, Vec<WordField> out) -> Result<unit, LayoutError> {
+        match self.shape {
+            Shape::Scalar(w) => {
+                if w == Width::F32 || w == Width::F64 {
+                    raise LayoutError::FloatingMember;
+                }
+                let bits = if w == Width::Bool {
+                    1
+                } else {
+                    self.bytes * 8
+                };
+                out.push(new WordField(base * 8, bits, w, Extension::Unsigned));
+            },
+            Shape::Small(_, ext) => {
+                out.push(new WordField(base * 8, self.bytes * 8, Width::I32, ext));
+            },
+            Shape::Array(element, count) => {
+                let i = 0;
+                while i < count {
+                    element.flatten_word(base + i * element.bytes, out)?;
+                    i = i + 1;
+                }
+            },
+            Shape::Record(fields, offsets) => {
+                let i = 0;
+                for child in fields {
+                    child.flatten_word(base + offsets[i], out)?;
+                    i = i + 1;
+                }
+            },
+        }
+        return Ok(());
+    }
+
+    /// Check the entire shape before expanding any array elements.
+    pub fn word_fields() -> Result<Vec<WordField>, LayoutError> {
+        if let Shape::Record(_, _) = self.shape {
+            if self.bytes > 8 {
+                raise LayoutError::RecordTooLarge(self.bytes);
+            }
+            let out: Vec<WordField> = Vec::new();
+            self.flatten_word(0, out)?;
+            return Ok(out);
+        }
+        raise LayoutError::ExpectedRecord;
     }
 
     /// Resolve a sequence of zero-based member and element indices.

@@ -19,7 +19,7 @@ for arch in x86_64 aarch64 riscv64; do
         coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
         readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
     fi
-    for example in typed blocks memory narrow callback module traps floating; do
+    for example in typed blocks memory narrow callback module traps floating records; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do
@@ -32,6 +32,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
 target/native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/floating.c "target/$host-floating.o" -o target/float-native
 target/float-native
+cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/records.c "target/$host-records.o" -o target/records-native
+target/records-native
 scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then
     coil --fold-calls off --root src --root "$stdlib" testing/rv64_stress.coil > target/rv64-stress.bin

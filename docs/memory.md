@@ -106,8 +106,9 @@ aggregates. `InvalidIndex(depth, index)` identifies the failing path
 component. `load` returns `OffsetTooLarge` beyond the signed 32-bit
 displacement range. Use `offset` and explicit pointer arithmetic there.
 
-Packed and over-aligned structs, unions, flexible arrays, bit-fields and
-passing aggregates by value are outside this API.
+Packed and over-aligned structs, unions, flexible arrays and bit-fields are
+outside this API. See [small structs by value](calls.md#small-structs-by-value)
+to pass or return an integer-only struct of up to eight bytes.
 
 ## Constant byte offsets
 

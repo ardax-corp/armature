@@ -47,7 +47,7 @@ scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [named symbols or C function pointers](docs/calls.md) for outgoing calls with scalar
-  arguments and results.
+  arguments and results, including [small integer structs by value](docs/calls.md#small-structs-by-value).
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.
 

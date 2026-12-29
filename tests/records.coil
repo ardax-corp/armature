@@ -1,0 +1,73 @@
+use tests::{assert, matches};
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::records::WordRecord;
+use armature::records::extract;
+use armature::records::pack;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+test("a word record rejects incompatible ABI classes before expanding arrays") {
+    let w = Layout::scalar(Width::I64);
+    assert!(matches!(Err(LayoutError::ExpectedRecord), WordRecord::new(w)));
+    let large = Layout::record([w, w])?;
+    assert!(matches!(Err(LayoutError::RecordTooLarge(16)), WordRecord::new(large)));
+    let huge = w.array(1 << 32)?;
+    assert!(WordRecord::new(Layout::record([huge])?).is_err());
+    let fp = Layout::scalar(Width::F32);
+    let nested = Layout::record([Layout::record([fp])?, Layout::scalar(Width::I32)])?;
+    assert!(matches!(Err(LayoutError::FloatingMember), WordRecord::new(nested)));
+}
+
+test("word fields follow declaration order and retain alignment and signedness") {
+    let flag = Layout::scalar(Width::Bool);
+    let half = Layout::small(Narrow::Half, Extension::Signed);
+    let tail = Layout::small(Narrow::Byte, Extension::Unsigned);
+    let row = Layout::record([flag, half])?;
+    let plan = WordRecord::new(Layout::record([row, tail.array(3)?])?)?;
+    assert!(plan.count() == 5);
+    let active = plan.field(0)?;
+    assert!(active.width == Width::Bool && active.bits == 1 && active.shift == 0);
+    let step = plan.field(1)?;
+    assert!(step.shift == 16 && step.bits == 16 && step.extension == Extension::Signed);
+    let end = plan.field(4)?;
+    assert!(end.shift == 48 && end.bits == 8 && end.width == Width::I32);
+    let f = Function::new([Width::I64], Width::I64);
+    assert!(matches!(Err(LayoutError::FieldCount(5, 1)), pack(f, plan, [0])));
+    assert!(extract(f, plan, 0, 5).is_err());
+    assert!(extract(f, plan, 0, -1).is_err());
+    assert!(f.nodes.len() == 0);
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < plan.count() {
+        ids.push(extract(f, plan, 0, ids.len())?);
+    }
+    f.output = pack(f, plan, ids)?;
+    assert!(verify(f).is_ok());
+}
+
+test("record helpers work in block-local and function-wide IR") {
+    let w = Width::I64;
+    let field = Layout::scalar(Width::I32);
+    let pair = WordRecord::new(Layout::record([field, field])?)?;
+    let entry = Block::new([w]);
+    let x = extract(entry, pair, 0, 0)?;
+    let y = extract(entry, pair, 0, 1)?;
+    let swapped = pack(entry, pair, [y, x])?;
+    entry.exit = Exit::Return(swapped);
+    assert!(verify_graph(new Graph([entry], w)).is_ok());
+    let builder = Builder::new([w]);
+    let first = extract(builder, pair, 0, 0)?;
+    let second = extract(builder, pair, 0, 1)?;
+    let word = pack(builder, pair, [second, first])?;
+    builder.end(Exit::Return(word));
+    assert!(localize(builder.finish(w)).is_ok());
+}

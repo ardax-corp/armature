@@ -110,6 +110,64 @@ and [build instructions](floating.md#generate-a-function).
 For a C struct pointer, pass an I64 address and use the
 [layout API](memory.md#c-structs-and-arrays) to read or update fields.
 
+## Small structs by value
+
+On the three built-in little-endian Linux targets, an integer-only C struct
+of at most eight bytes including padding occupies one integer slot. Use
+`armature::records::WordRecord` to validate the [layout](memory.md#c-structs-and-arrays).
+Represent that slot with one I64 parameter, argument or result in Armature.
+Keep the actual struct type in the C prototype.
+
+For example, this function swaps the members of a C pair.
+
+```c
+struct pair { unsigned first, second; };
+extern struct pair swap_pair(struct pair value);
+```
+
+```coil
+use armature::layout::Layout;
+use armature::records::{WordRecord, extract, pack};
+use armature::ir::{Function, Width};
+
+fn main() {
+    let member = Layout::scalar(Width::I32);
+    let pair = WordRecord::new(Layout::record([member, member])?)?;
+    let f = Function::new([Width::I64], Width::I64);
+    let x = extract(f, pair, 0, 0)?;
+    let y = extract(f, pair, 0, 1)?;
+    f.output = pack(f, pair, [y, x])?;
+}
+```
+
+Use the same helpers with a `Block` or `ssa::Builder`. They append ordinary
+scalar instructions, so later passes can optimize the shifts, masks and
+conversions. No temporary buffer is required. Reuse the plan across
+functions with the same struct type.
+
+- `record.count()` counts scalar fields, visiting nested structs in declaration
+  order and fixed arrays in index order. `record.field(i)?` gives the bit
+  position (`shift`), significant bit count (`bits`), IR `width` and `extension`.
+- `extract(builder, record, word, i)?` returns the value ID of zero-based
+  field i. Byte and halfword integers extend to I32 with the specified
+  signedness. Bool uses one bit. I32 and I64 retain their raw bits.
+- `pack(builder, record, values)?` takes one value ID per scalar field in
+  that order. Use I32 for byte and halfword values. Only their low 8 or
+  16 bits are stored. Padding and unused high bits are zeroed. Incoming
+  padding from C is unspecified, so compare fields individually.
+- For an outgoing call, pass the packed ID in the argument vector and
+  use I64 for the slot in any prototype or declaration. Extract fields
+  from an I64 call result in the same way. The module checker sees a
+  single I64 and cannot distinguish two different struct layouts. Keep
+  your C declarations and layouts in sync.
+
+`WordRecord::new` rejects a non-struct root, layouts over eight bytes
+and floating-point members. Use pointers for those larger or mixed
+aggregates. Packed structs, bit-fields, unions and over-aligned structs
+are unsupported. The [complete example](../examples/records.coil)
+passes a struct as the ninth argument and calls a [C function](../tests/records.c)
+that returns another struct by value.
+
 ## ABI contract
 
 These rules cover incoming and outgoing calls. See
@@ -140,7 +198,7 @@ for register assignments and stack placement.
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one scalar result. Variadic
-  functions, void results, aggregates by value and
+  functions, void results, aggregates outside the [one-slot subset](#small-structs-by-value) and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved

@@ -1,0 +1,122 @@
+// One integer ABI slot on little-endian SysV64, AAPCS64 and LP64D.
+// Emit ordinary scalar IR so optimizations can see every field operation.
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::layout::WordField;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::ssa::Builder;
+
+class WordRecord {
+    fields: Vec<WordField>,
+}
+
+impl WordRecord {
+    pub static fn new(Layout layout) -> Result<WordRecord, LayoutError> {
+        return Ok(new WordRecord(layout.word_fields()?));
+    }
+
+    pub fn count() -> int {
+        return self.fields.len();
+    }
+
+    pub fn field(int index) -> Result<WordField, LayoutError> {
+        if index < 0 || index >= self.fields.len() {
+            raise LayoutError::InvalidIndex(0, index);
+        }
+        return Ok(self.fields[index]);
+    }
+}
+
+trait Sink<T> {
+    fn append_node(T sink, Node node) -> int {}
+}
+
+impl Sink for Function {
+    pub fn append_node(Function sink, Node node) -> int {
+        return sink.push(node);
+    }
+}
+
+impl Sink for Block {
+    pub fn append_node(Block sink, Node node) -> int {
+        return sink.push(node);
+    }
+}
+
+impl Sink for Builder {
+    pub fn append_node(Builder sink, Node node) -> int {
+        return sink.push(node);
+    }
+}
+
+fn literal_op<T: Sink>(T sink, Binary op, int id, int n) -> int {
+    let literal = sink.append_node(Node::Const(Width::I64, n));
+    return sink.append_node(Node::Apply(op, id, literal));
+}
+
+/// Pack leaf IDs in declaration order. Padding and unused bits are zero.
+fn pack<T: Sink>(T sink, WordRecord record, Vec<int> values) -> Result<int, LayoutError> {
+    if values.len() != record.count() {
+        raise LayoutError::FieldCount(record.count(), values.len());
+    }
+    let word = -1;
+    let i = 0;
+    for id in values {
+        let field = record.field(i)?;
+        let part = id;
+        if field.width == Width::Bool {
+            part = sink.append_node(Node::Convert(Conversion::BoolToI32, part));
+        }
+        if field.width != Width::I64 {
+            part = sink.append_node(Node::Convert(Conversion::ZeroExtend, part));
+        }
+        if field.width == Width::I32 && field.bits < 32 {
+            part = literal_op(sink, Binary::And, part, (1 << field.bits) - 1);
+        }
+        if field.shift != 0 {
+            part = literal_op(sink, Binary::Shl, part, field.shift);
+        }
+        word = if i == 0 {
+            part
+        } else {
+            sink.append_node(Node::Apply(Binary::Or, word, part))
+        };
+        i = i + 1;
+    }
+    return Ok(word);
+}
+
+/// Read one leaf, ignoring unspecified high bits and padding from C.
+fn extract<T: Sink>(T sink, WordRecord record, int word, int index) -> Result<int, LayoutError> {
+    let field = record.field(index)?;
+    if field.width == Width::I64 {
+        return Ok(word);
+    }
+    let value = word;
+    if field.extension == Extension::Signed {
+        let left = 64 - field.shift - field.bits;
+        if left > 0 {
+            value = literal_op(sink, Binary::Shl, value, left);
+        }
+        value = literal_op(sink, Binary::ShrS, value, 64 - field.bits);
+    } else {
+        if field.shift > 0 {
+            value = literal_op(sink, Binary::ShrU, value, field.shift);
+        }
+        if field.bits < 32 && field.bits + field.shift < 64 {
+            value = literal_op(sink, Binary::And, value, (1 << field.bits) - 1);
+        }
+    }
+    let conversion = if field.width == Width::Bool {
+        Conversion::ToBool
+    } else {
+        Conversion::Truncate
+    };
+    return Ok(sink.append_node(Node::Convert(conversion, value)));
+}

@@ -98,9 +98,9 @@ def prepare(cpu, arch, sp):
         cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
 
 
-def check_floating(arch):
+def check_c_entry(arch, example):
     cpu, _, _, result, sp, pc, machine = registers(arch)
-    entry = load(cpu, Path(sys.argv[1]) / (arch + "-floating-linked"), machine)
+    entry = load(cpu, Path(sys.argv[1]) / f"{arch}-{example}-linked", machine)
     cpu.mem_map(TOP - 8192, 16384)
     if arch == "riscv64":
         # Set mstatus.FS for the F and D instructions.
@@ -110,18 +110,60 @@ def check_floating(arch):
         cpu.emu_start(entry, STOP, count=8192)
     except u.UcError as error:
         address = cpu.reg_read(pc)
-        raise AssertionError(f"{arch} floating-point call failed at {address:#x} "
+        raise AssertionError(f"{arch} {example} call failed at {address:#x} "
                              f"({cpu.mem_read(address, 4).hex()})") from error
     assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
     line = cpu.reg_read(result)
-    assert line == 0, (arch, "tests/floating.c", line)
-    print(arch, "linked floating-point C calls passed")
+    assert line == 0, (arch, f"tests/{example}.c", line)
+    print(arch, f"linked {example} C calls passed")
 
 
 def function_symbols(path):
     table = subprocess.check_output(["readelf", "-Ws", path], text=True)
     return {row[-1]: int(row[1], 16) for row in map(str.split, table.splitlines())
             if len(row) == 8 and row[3] == "FUNC"}
+
+
+def check_records(arch):
+    """C may leave arbitrary padding. Repacking must zero it in both directions."""
+    cpu, x, _, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-records-linked")
+    load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    symbols = function_symbols(path)
+    callee = symbols["external_tag"]
+    ret = {"x86_64": b"\xc3", "aarch64": struct.pack("<I", 0xd65f03c0),
+           "riscv64": struct.pack("<I", 0x8067)}[arch]
+    offset = 24 if arch == "x86_64" else 0
+
+    def adjusted(raw, toggle):
+        active, delta, value = struct.unpack("<BxhI", raw)
+        return struct.pack("<BxhI", active ^ toggle, delta, (value + delta) & 0xffffffff)
+
+    def callback(uc, address, length, data):
+        ninth = uc.reg_read(sp) + offset
+        assert uc.mem_read(ninth, 8) == adjusted(request, 1)
+        uc.reg_write(result, int.from_bytes(reply, "little"))
+        calls.append(address)
+
+    cpu.mem_write(callee, ret)
+    cpu.hook_add(u.UC_HOOK_CODE, callback, begin=callee, end=callee)
+    rng = random.Random(351)
+    for i in range(128):
+        request = bytes([i & 1, 0xff]) + rng.randbytes(6)
+        reply = bytes([(i >> 1) & 1, 0xa5]) + rng.randbytes(6)
+        calls = []
+        prepare(cpu, arch, sp)
+        cpu.mem_write(cpu.reg_read(sp) + offset, request)
+        cpu.emu_start(symbols["apply_tag"], STOP, count=512)
+        assert calls == [callee] and cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+        assert cpu.reg_read(result) == int.from_bytes(adjusted(reply, 0), "little")
+        prepare(cpu, arch, sp)
+        cpu.reg_write(x, int.from_bytes(request, "little"))
+        cpu.emu_start(symbols["reverse_trio"], STOP, count=256)
+        assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+        assert cpu.reg_read(result) == int.from_bytes(request[:3], "big")
+    print(arch, "256 by-value struct padding checks passed")
 
 
 def check_flags(arch):
@@ -322,7 +364,9 @@ def check(arch):
 for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_traps(target)
-    check_floating(target)
+    check_c_entry(target, "floating")
+    check_c_entry(target, "records")
+    check_records(target)
     check_flags(target)
     check_mixed_clobbers(target)
     check_rotation(target)
