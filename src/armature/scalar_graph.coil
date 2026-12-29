@@ -1,3 +1,6 @@
+use armature::vector_packed::Packing;
+use armature::vector_lower::needs_expansion;
+use armature::vector_lower::expand_graph;
 use armature::Code;
 use armature::Artifact;
 use armature::graph::Graph;
@@ -59,6 +62,18 @@ fn lower_native_for(
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
     Option<PairRule> pairs,
 ) -> Result<Artifact, Error> {
+    return lower_packed_for(target, g, types, make_float, emit_nodes, pairs, Packing::Scalar);
+}
+
+fn lower_packed_for(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Machine) -> FloatTarget make_float,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    Option<PairRule> pairs,
+    Packing packing,
+) -> Result<Artifact, Error> {
     for row in types {
         if has_wide(row) {
             let policy: Option<Policy> = None;
@@ -70,7 +85,16 @@ fn lower_native_for(
             break;
         }
     }
-    if needs_scalar_graph(g, types) {
+    let mixed = needs_scalar_graph(g, types);
+    for block in g.blocks {
+        if needs_expansion(block.nodes, packing, mixed) {
+            g = expand_graph(g)?;
+            types = verify_graph(g)?;
+            mixed = needs_scalar_graph(g, types);
+            break;
+        }
+    }
+    if mixed {
         return emit_scalar_graph(target, make_float(target), g, types);
     }
     let plan = plan_for(new LocalAllocator(target), target, g)?;

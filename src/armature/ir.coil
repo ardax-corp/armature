@@ -208,6 +208,144 @@ class Prototype {
     pub result: Width,
 }
 
+// Shared limit for native signatures, block transfers and calls.
+const MAX_ARGUMENTS = 256;
+
+// Fixed-width vector expressions operate on snapshots of input buffers.
+enum Shape {
+    I8x16,
+    I16x8,
+    I32x4,
+    I64x2,
+    F32x4,
+    F64x2,
+}
+
+fn lanes(Shape shape) -> int {
+    return match shape {
+        Shape::I8x16 => 16,
+        Shape::I16x8 => 8,
+        Shape::I32x4 => 4,
+        Shape::I64x2 => 2,
+        Shape::F32x4 => 4,
+        Shape::F64x2 => 2,
+    };
+}
+
+enum Step {
+    Apply(Binary, int, int),
+    Float(FloatOp, int, int),
+    Permute(int, Vec<int>),
+}
+
+class Kernel {
+    pub shape: Shape,
+    pub inputs: int,
+    pub steps: Vec<Step>,
+    pub output: int,
+}
+
+impl Kernel {
+    pub static fn new(Shape shape, int inputs) -> Kernel {
+        return new Kernel(shape, inputs, Vec::new(), -1);
+    }
+
+    pub fn push(Step step) -> int {
+        let id = self.inputs + self.steps.len();
+        self.steps.push(step);
+        return id;
+    }
+
+    // Destination pointer, then one pointer per input. Returns destination.
+    pub fn signature() -> Vec<Width> {
+        let args: Vec<Width> = Vec::new();
+        while args.len() <= self.inputs {
+            args.push(Width::I64);
+        }
+        return args;
+    }
+}
+
+fn vector_operands(Step step) -> (int, int) {
+    return match step {
+        Step::Apply(_, a, b) => (a, b),
+        Step::Float(_, a, b) => (a, b),
+        Step::Permute(a, _) => (a, -1),
+    };
+}
+
+// Check dead code too. Traverse backwards to compute last uses only
+// for values contributing to the selected result.
+fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
+    if k.inputs < 1 || k.inputs >= MAX_ARGUMENTS {
+        raise Error::TooManyParameters(k.inputs);
+    }
+    let floating = k.shape == Shape::F32x4 || k.shape == Shape::F64x2;
+    let count = k.inputs + k.steps.len();
+    if k.output < 0 || k.output >= count {
+        raise Error::InvalidOutput(k.output);
+    }
+    let n = lanes(k.shape);
+    let last: Vec<int> = Vec::with_capacity(count);
+    while last.len() < count {
+        last.push(-1);
+    }
+    last[k.output] = count;
+    let id = count;
+    while id > k.inputs {
+        id = id - 1;
+        let step = k.steps[id - k.inputs];
+        let (a, b) = vector_operands(step);
+        if a < 0 || a >= id {
+            raise Error::InvalidOperand(id, a);
+        }
+        match step {
+            Step::Float(_, _, _) => {
+                if !floating {
+                    raise Error::MixedWidths(id);
+                }
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+            },
+            Step::Apply(op, _, _) => {
+                if floating {
+                    raise Error::MixedWidths(id);
+                }
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+                if op != Binary::Add &&
+                   op != Binary::Sub &&
+                   op != Binary::And &&
+                   op != Binary::Or &&
+                   op != Binary::Xor {
+                    raise Error::Unsupported("vector operation");
+                }
+            },
+            Step::Permute(_, order) => {
+                if order.len() != n {
+                    raise Error::InvalidOperand(id, order.len());
+                }
+                for index in order {
+                    if index < 0 || index >= n {
+                        raise Error::InvalidOperand(id, index);
+                    }
+                }
+            },
+        }
+        if last[id] >= 0 {
+            if last[a] < 0 {
+                last[a] = id;
+            }
+            if b >= 0 && last[b] < 0 {
+                last[b] = id;
+            }
+        }
+    }
+    return Ok(last);
+}
+
 /// Parameters occupy the first IDs, followed by nodes in definition order.
 enum Node {
     Const(Width, int),
@@ -236,6 +374,8 @@ enum Node {
     Call(int, Vec<int>, Width),
     Indirect(int, Vec<int>, Prototype),
     Direct(string, Vec<int>, Width),
+    // Destination pointer followed by the source pointers. Returns destination.
+    Vector(Kernel, Vec<int>),
 }
 
 // A named call has no pointer operand to allocate.
@@ -246,6 +386,15 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
         Node::Direct(_, args, _) => Some((-1, args)),
         default => None,
     };
+}
+
+// These effects share variable-length input handling. Only real calls
+// clobber the caller's integer register file.
+fn variable_inputs(Node node) -> Option<(int, Vec<int>)> {
+    if let Node::Vector(_, args) = node {
+        return Some((-1, args));
+    }
+    return call_inputs(node);
 }
 
 // First operand can share its location with the result on its last use.
@@ -282,6 +431,7 @@ fn operands(Node node) -> (int, int) {
         Node::Call(_, _, _) => (-1, -1),
         Node::Indirect(_, _, _) => (-1, -1),
         Node::Direct(_, _, _) => (-1, -1),
+        Node::Vector(_, _) => (-1, -1),
     };
 }
 
@@ -548,6 +698,16 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidBoolean(id);
             }
             return Ok(w);
+        },
+        Node::Vector(k, args) => {
+            let _ = verify_kernel(k)?;
+            if args.len() != k.inputs + 1 {
+                raise Error::CallArity(id, k.inputs + 1, args.len());
+            }
+            for address in args {
+                check_address(widths, id, address)?;
+            }
+            return Ok(Width::I64);
         },
         Node::Direct(name, args, w) => {
             if name == "" {

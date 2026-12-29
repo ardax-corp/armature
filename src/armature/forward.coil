@@ -26,6 +26,9 @@ fn forward_loads(Function f) -> Function {
     for node in f.nodes {
         let next = ids.len();
         match node {
+            Node::Vector(_, _) => {
+                address = -1;
+            },
             Node::Direct(_, _, _) => {
                 address = -1;
             },

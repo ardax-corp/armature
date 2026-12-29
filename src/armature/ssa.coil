@@ -18,7 +18,7 @@ use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::ir::operands;
-use armature::ir::call_inputs;
+use armature::ir::variable_inputs;
 use armature::ir::node_width;
 use armature::passes::remap_node;
 use armature::passes::remap_args;
@@ -125,7 +125,7 @@ impl Analysis {
         let b = view.blocks[index];
         let id = self.base[index] + b.params.len();
         for node in b.nodes {
-            if let Some(inputs) = call_inputs(node) {
+            if let Some(inputs) = variable_inputs(node) {
                 let (pointer, args) = inputs;
                 if pointer >= 0 {
                     self.read(index, id, pointer)?;

@@ -1,3 +1,9 @@
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
 use armature::builtins::linux_target;
 use armature::builtins::linux_elf;
 use armature::builtins::Native;
@@ -21,6 +27,78 @@ fn export(Module m, Native target, string name, Kernel k) -> Result<unit, Error>
     let _ = m.declare(name, k.signature(), Width::I64)?;
     let _ = m.define(name, generate(new Linux(target, Mode::Auto), k)?)?;
     let _ = m.define(name + "_scalar", generate(new Linux(target, Mode::Scalar), k)?)?;
+    return Ok(());
+}
+
+// Add n unsigned 32-bit elements. Keep the scalar tail outside the
+// vector loop so even the final load stays within the input arrays.
+fn array_add() -> Graph {
+    let w = Width::I64;
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let entry = Block::new([w, w, w, w]);
+    let four = entry.push(Node::Const(w, 4));
+    let full = entry.push(Node::Apply(Binary::GeU, 3, four));
+    entry.exit = Exit::Branch(full, new Edge(1, [0, 1, 2, 3]), new Edge(2, [0, 1, 2, 3]));
+    let body = Block::new([w, w, w, w]);
+    let ptr = body.push(Node::Vector(k, [0, 1, 2]));
+    let stride = body.push(Node::Const(w, 16));
+    let count = body.push(Node::Const(w, 4));
+    let dst = body.push(Node::Apply(Binary::Add, ptr, stride));
+    let lhs = body.push(Node::Apply(Binary::Add, 1, stride));
+    let rhs = body.push(Node::Apply(Binary::Add, 2, stride));
+    let left = body.push(Node::Apply(Binary::Sub, 3, count));
+    body.exit = Exit::Jump(new Edge(0, [dst, lhs, rhs, left]));
+
+    let tail = Block::new([w, w, w, w]);
+    let zero = tail.push(Node::Const(w, 0));
+    let more = tail.push(Node::Apply(Binary::Ne, 3, zero));
+    tail.exit = Exit::Branch(more, new Edge(3, [0, 1, 2, 3]), new Edge(4, [0]));
+    let single = Block::new([w, w, w, w]);
+    let x = single.push(Node::Load(Width::I32, 1));
+    let y = single.push(Node::Load(Width::I32, 2));
+    let sum = single.push(Node::Apply(Binary::Add, x, y));
+    let _ = single.push(Node::Store(0, sum));
+    let step = single.push(Node::Const(w, 4));
+    let one = single.push(Node::Const(w, 1));
+    let out = single.push(Node::Apply(Binary::Add, 0, step));
+    let a = single.push(Node::Apply(Binary::Add, 1, step));
+    let b = single.push(Node::Apply(Binary::Add, 2, step));
+    let n = single.push(Node::Apply(Binary::Sub, 3, one));
+    single.exit = Exit::Jump(new Edge(2, [out, a, b, n]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, body, tail, single, done], w);
+}
+
+fn inline_examples(Module m) -> Result<unit, Error> {
+    let _ = m.graph("array_add", array_add())?;
+    let w = Width::I64;
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    let f = Function::new([w, w, w], w);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    let _ = m.function("double_product", f)?;
+    // A scalar value loaded before an in-place write must survive it.
+    let g = Function::new([w, w], Width::F64);
+    let old = g.push(Node::Load(Width::F64, 0));
+    let _ = g.push(Node::Vector(k, [0, 0, 1]));
+    let changed = g.push(Node::Load(Width::F64, 0));
+    g.output = g.push(Node::Float(FloatOp::Sub, changed, old));
+    let _ = m.function("product_delta", g)?;
+    // The last inputs arrive on the stack. All ten pointers stay live
+    // through the first operation, including the repeated destination.
+    let add = Kernel::new(Shape::I32x4, 2);
+    add.output = add.push(Step::Apply(Binary::Add, 0, 1));
+    let h = Function::new([w, w, w, w, w, w, w, w, w, w], w);
+    let p = h.push(Node::Vector(add, [9, 8, 7]));
+    let i = 0;
+    while i < 7 {
+        p = h.push(Node::Vector(add, [p, p, i]));
+        i = i + 1;
+    }
+    h.output = p;
+    let _ = m.function("sum_nine", h)?;
     return Ok(());
 }
 
@@ -89,6 +167,7 @@ fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
         i = i + 1;
     }
     export(m, target, "differences", pairs)?;
+    inline_examples(m)?;
     return Ok(m.finish());
 }
 

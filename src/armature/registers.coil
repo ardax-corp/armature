@@ -1,5 +1,6 @@
 use armature::flow::filled;
 use armature::ir::call_inputs;
+use armature::ir::variable_inputs;
 use armature::machine::Machine;
 use armature::ir::operands;
 use armature::ir::Error;
@@ -12,8 +13,7 @@ use armature::passes::Inputs;
 use armature::passes::PlainInputs;
 use armature::passes::live_with;
 
-// Shared limit for native signatures, block transfers and calls.
-const MAX_ARGUMENTS = 256;
+pub use armature::ir::MAX_ARGUMENTS;
 
 // An effect is emitted even when no location is needed for its result.
 const EFFECT_ONLY = -2;
@@ -212,6 +212,10 @@ fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots
         if regs[id] == -1 {
             continue;
         }
+        // Vector address reads are variadic and can alias a recycled slot.
+        if let Node::Vector(_, _) = node {
+            return;
+        }
         // Logical operands are conservative here. A folded literal
         // cannot be a parameter and calls were excluded by the caller.
         let (a, b) = operands(node);
@@ -297,7 +301,7 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
             if b >= params && last[b] > id {
                 allowed[b - params] = false;
             }
-            if let Some(pair) = call_inputs(node) {
+            if let Some(pair) = variable_inputs(node) {
                 let (pointer, args) = pair;
                 if pointer >= params {
                     allowed[pointer - params] = false;
@@ -394,7 +398,7 @@ fn place(
         }
         let dst = -1;
         let release = 0;
-        if let Some(pair) = call_inputs(node) {
+        if let Some(pair) = variable_inputs(node) {
             let (pointer, inputs) = pair;
             if inputs.len() > MAX_ARGUMENTS {
                 raise Error::TooManyArguments(inputs.len());
@@ -432,7 +436,17 @@ fn place(
                 }
                 i = i + 1;
             }
-            saved.push(available & ~free);
+            if let Node::Vector(_, _) = node {
+                // Vector stores return their destination pointer. Keep a
+                // dying register in place, especially on loop backedges.
+                let address = inputs[0];
+                if last[id] != id && last[address] == id && regs[address] < FIRST_SLOT {
+                    dst = regs[address];
+                    free = free & ~(1 << dst);
+                }
+            } else {
+                saved.push(available & ~free);
+            }
         }
         // Liveness already excludes folded uses. An immediate cannot
         // expire here, so only consider operands with a last use here.

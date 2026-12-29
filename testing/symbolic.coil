@@ -261,6 +261,7 @@ fn check_with(
             raise "only constants can be rematerialized";
         }
         let effect = match node {
+            Node::Vector(_, _) => true,
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
@@ -392,6 +393,11 @@ fn check_with(
                     dst,
                 )?;
                 call = call + 1;
+            },
+            Node::Vector(_, inputs) => {
+                for input in inputs {
+                    read(cells, regs, input)?;
+                }
             },
             Node::Direct(_, inputs, _) => {
                 check_call(

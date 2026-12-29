@@ -110,6 +110,58 @@ unsupported or vector registers run out, automatic mode lowers the
 whole kernel through the scalar allocator. Its usual frame limits apply.
 The mode controls code generation and makes no execution speed guarantee.
 
+## Inline operations in functions and graphs
+
+Use `Node::Vector(kernel, addresses)` anywhere you can append an IR node,
+including a [function](typed.md), [graph block](blocks.md) or
+[SSA builder](blocks.md#function-wide-value-ids). Each address is an I64
+value ID from the enclosing body. Put the destination first, then one
+address for each input. IDs inside the kernel are local to the kernel.
+
+This example multiplies two pairs of doubles in place and returns the
+destination pointer. The first pointer is both destination and input.
+
+```coil
+use armature::a64::Aapcs;
+use armature::ir::{FloatOp, Function, Node, Width, generate};
+use armature::vector::{Kernel, Shape, Step};
+
+fn main() {
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Vector(k, [0, 0, 1]));
+    let bytes = generate(new Aapcs(), f)?;
+}
+```
+
+The result is the destination address, unchanged. The write remains
+observable even when the result ID is unused. A kernel reads its inputs
+before writing its destination. A subsequent operation sees the updated
+memory. No kernel symbol or runtime helper is required.
+
+For a complete loop with a scalar tail, see `array_add` in
+[examples/vector.coil](../examples/vector.coil). Its C signature is
+
+```c
+uint32_t *array_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint64_t n);
+```
+
+Pass a count of **elements**. The function returns `dst + n`. It processes
+four elements at a time, then adds the final zero to three elements one
+at a time. Use disjoint buffers or reuse an input exactly. Partial overlap
+between iterations can overwrite data needed by the next iteration.
+
+Inline operations use automatic lowering. Their pointers can come from
+registers or stack slots, so the standalone packed input limits above
+do not apply. Packed intermediates stay within a single node. If the
+enclosing function or graph uses the mixed scalar emitter (including
+ordinary floating-point values, local stack objects and indirect struct
+results), Armature expands all its vector operations to scalar IR. This
+keeps live scalar values safe in the shared register file. The same
+fallback applies on RV64 or if any kernel cannot be packed.
+
 ## Optimization and new targets
 
 `vector::transform(k, pass)?` accepts a `Kernel -> Kernel` rewrite.
@@ -125,6 +177,13 @@ The output stays live through the store at ID `k.inputs + k.steps.len()`.
 Return relocation-free machine code implementing the pointer signature.
 See [tests/vector.coil](../tests/vector.coil) for a minimal test backend.
 
-This API currently covers standalone kernels. Vector values in general
-function signatures, graph parameters, automatic
-loop vectorization and RISC-V V instructions remain future work.
+For a backend that consumes ordinary IR, use
+`armature::vector_lower::expand_function(f)?` or `expand_graph(g)?` to
+replace inline kernels with ordinary loads, operations and stores.
+Verify the result again to rebuild type information before allocation.
+This is also the portable route for the integer-only `GraphCompiler`
+when the expanded graph uses only integers.
+
+Passing vector values directly in function signatures or across graph
+edges, automatic loop vectorization and RISC-V V instructions remain
+future work.

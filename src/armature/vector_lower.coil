@@ -1,0 +1,89 @@
+// Portable legalizer for verified functions and graphs. Preserve program
+// order and map the vector result to the original destination address.
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::verify;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::passes::remap_node;
+use armature::passes::remap_args;
+use armature::vector::scalarize;
+use armature::vector::verify as verify_kernel;
+use armature::vector_packed::Packing;
+use armature::vector_packed::schedule;
+
+fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
+    for node in nodes {
+        if let Node::Vector(k, _) = node {
+            if packing == Packing::Scalar || shared_fp {
+                return true;
+            }
+            // Small kernels cannot exhaust the 16 or more volatile
+            // vector registers. SSE2 needs an extra permutation check.
+            let narrow = k.shape == Shape::I8x16 || k.shape == Shape::I16x8;
+            if k.inputs + k.steps.len() <= 16 && (packing == Packing::Neon || !narrow) {
+                continue;
+            }
+            let last = verify_kernel(k).unwrap_or(Vec::new());
+            if schedule(packing == Packing::Sse2, k, last).is_none() {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn edge(Edge e, Vec<int> ids) -> Edge {
+    return new Edge(e.target, remap_args(e.args, ids));
+}
+
+fn expand(Block b) -> Result<Block, Error> {
+    let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
+    while ids.len() < b.params.len() {
+        ids.push(ids.len());
+    }
+    let out = Block::new(b.params);
+    for node in b.nodes {
+        if let Node::Vector(k, args) = node {
+            let f = scalarize(k)?;
+            let inner = remap_args(args, ids);
+            for step in f.nodes {
+                inner.push(out.push(remap_node(step, inner)));
+            }
+            ids.push(inner[f.output]);
+        } else {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+    }
+    out.exit = match b.exit {
+        Exit::Return(v) => Exit::Return(ids[v]),
+        Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+        Exit::Jump(e) => Exit::Jump(edge(e, ids)),
+        Exit::Branch(c, y, n) => Exit::Branch(ids[c], edge(y, ids), edge(n, ids)),
+        Exit::Unset => Exit::Unset,
+    };
+    return Ok(out);
+}
+
+fn expand_function(Function f) -> Result<Function, Error> {
+    let _ = verify(f)?;
+    let b = expand(new Block(f.params, f.nodes, Exit::Return(f.output)))?;
+    if let Exit::Return(id) = b.exit {
+        return Ok(new Function(f.params, f.result, b.nodes, id));
+    }
+    raise Error::BadBody;
+}
+
+fn expand_graph(Graph g) -> Result<Graph, Error> {
+    let _ = verify_graph(g)?;
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        blocks.push(expand(block)?);
+    }
+    return Ok(new Graph(blocks, g.result));
+}

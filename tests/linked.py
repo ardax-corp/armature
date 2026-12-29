@@ -597,6 +597,71 @@ def check_vectors(arch):
                         else:
                             assert got == want, (arch, symbol, suffix, pairs, hex(got), hex(want))
                     count += 1
+    # Inline IR. Exercise a scalar tail, live scalar FP values and enough
+    # pointer arguments to require stack inputs and spills.
+    extra, fp_result = {
+        "x86_64": ((), x86.UC_X86_REG_XMM0),
+        "aarch64": ((arm.UC_ARM64_REG_X6, arm.UC_ARM64_REG_X7), arm.UC_ARM64_REG_Q0),
+        "riscv64": ((rv.UC_RISCV_REG_A6, rv.UC_RISCV_REG_A7), rv.UC_RISCV_REG_F10),
+    }[arch]
+    gp = (dst, lhs, rhs, *more, *extra)
+
+    def invoke(name, *args):
+        prepare(cpu, arch, sp)
+        for reg, value in zip(gp, args):
+            cpu.reg_write(reg, value)
+        for i, value in enumerate(args[len(gp):]):
+            cpu.mem_write(TOP + 8*i, struct.pack("<Q", value))
+        cpu.emu_start(symbols[name], STOP, count=8192)
+        assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP, (arch, name)
+        return cpu.reg_read(result)
+
+    if arch != "riscv64":
+        for name, xop, aop in (("array_add", "paddd", "add"), ("double_product", "mulpd", "fmul")):
+            ops = []
+            for ins in decoder.disasm(cpu.mem_read(symbols[name], 256), symbols[name]):
+                if arch == "x86_64" or "v0." in ins.op_str:
+                    ops.append(ins.mnemonic)
+                assert ins.mnemonic not in ("call", "bl", "blr")
+                if ins.mnemonic == "ret":
+                    break
+            assert (xop if arch == "x86_64" else aop) in ops, (arch, name, ops)
+
+    # Place the second input directly before an unmapped page. Reading
+    # a whole vector for a short tail would cross the page boundary.
+    for n in range(34):
+        left = TOP + 260
+        right = TOP + 8192 - n * 4
+        a = [rng.getrandbits(32) for _ in range(n)]
+        b = [rng.getrandbits(32) for _ in range(n)]
+        words = struct.Struct(f"<{n}I")
+        expected = words.pack(*[(x + y) & 0xffffffff for x, y in zip(a, b)])
+        for out in (left, TOP + 516):
+            if n:
+                cpu.mem_write(left, words.pack(*a))
+                cpu.mem_write(right, words.pack(*b))
+            cpu.mem_write(out + 4*n, b"tail")
+            assert invoke("array_add", out, left, right, n) == out + 4*n
+            assert cpu.mem_read(out, 4*n + 4) == expected + b"tail", (arch, n)
+            count += 1
+    p, q = TOP + 256, TOP + 288
+    cpu.mem_write(p, struct.pack("<dd", 1.5, 6.0))
+    cpu.mem_write(q, struct.pack("<dd", 4.0, -0.5))
+    assert invoke("double_product", p, p, q) == p
+    assert cpu.mem_read(p, 16) == struct.pack("<dd", 6.0, -3.0)
+    invoke("product_delta", p, q)
+    assert cpu.reg_read(fp_result) & MASK == fp.bits(18.0, 64)
+    assert cpu.mem_read(p, 16) == struct.pack("<dd", 24.0, 1.5)
+    count += 2
+    for _ in range(32):
+        addrs = [TOP + 256 + i*16 for i in range(10)]
+        values = [[rng.getrandbits(32) for _ in range(4)] for _ in range(9)]
+        for addr, row in zip(addrs, values):
+            cpu.mem_write(addr, struct.pack("<4I", *row))
+        assert invoke("sum_nine", *addrs) == addrs[-1]
+        expected = [sum(column) & 0xffffffff for column in zip(*values)]
+        assert cpu.mem_read(addrs[-1], 16) == struct.pack("<4I", *expected)
+        count += 1
     print(arch, count, "vector executions passed")
 
 
