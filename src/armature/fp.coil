@@ -23,7 +23,15 @@ use armature::registers::SpillPolicy;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
 
-// Leaf scalar operations. Two disjoint scratch registers are outside
+use armature::branches::MoveSink;
+use armature::branches::parallel;
+use armature::calls::begin_call;
+use armature::calls::end_call;
+use armature::calls::count_live;
+use armature::calls::source;
+use armature::convention::Signature;
+
+// Scalar operations. Two disjoint scratch registers are outside
 // available. Memory callbacks receive a byte offset and a physical base.
 class FloatTarget {
     pub abi: Convention,
@@ -42,6 +50,7 @@ class FloatTarget {
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
     pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
+    pub direct: fn(Code, Machine, string) -> unit,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
@@ -71,7 +80,7 @@ fn bank(
     Vec<Location> args,
     Vec<int> last,
     bool fp,
-) -> Result<(Vec<int>, int), Error> {
+) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let n = f.params.len();
     let incoming: Vec<int> = Vec::new();
     let i = 0;
@@ -119,7 +128,7 @@ fn bank(
         gp.alignment,
         gp.args,
     )?;
-    return Ok((regs, frame));
+    return Ok((regs, frame, saves));
 }
 
 fn base(Code code, Machine m, Vec<int> gp, int id) -> int {
@@ -128,11 +137,6 @@ fn base(Code code, Machine m, Vec<int> gp, int id) -> int {
 
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
-    for node in f.nodes {
-        if let Some(_) = call_inputs(node) {
-            raise Error::Unsupported("outgoing call in floating-point function");
-        }
-    }
     let last = live_with(m, f.params.len(), f.nodes, [f.output]);
     let integer_last: Vec<int> = Vec::new();
     if needs_integer(widths) {
@@ -153,11 +157,13 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             index = index + 1;
         }
     }
-    let (regs, fp_frame) = bank(t, f, widths, sig.args, last, true)?;
+    let (regs, fp_frame, fp_live) = bank(t, f, widths, sig.args, last, true)?;
     let gp: Vec<int> = Vec::new();
+    let gp_live: Vec<int> = Vec::new();
     let frame = fp_frame;
     if integer_last.len() > 0 {
-        let (homes, bytes) = bank(t, f, widths, sig.args, integer_last, false)?;
+        let (homes, bytes, masks) = bank(t, f, widths, sig.args, integer_last, false)?;
+        gp_live = masks;
         gp = homes;
         frame = frame + bytes;
         if frame > 4080 {
@@ -231,8 +237,11 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     }
     let saves: Vec<int> = Vec::new();
     let start = id;
+    let call_index = 0;
     for node in f.nodes {
         let cross = match node {
+            Node::Call(_, _, _) => true,
+            Node::Direct(_, _, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),
             default => false,
@@ -245,6 +254,35 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
         }
         start = id + 1;
+        if let Some(pair) = call_inputs(node) {
+            let (pointer, inputs) = pair;
+            let name = match node {
+                Node::Direct(symbol, _, _) => symbol,
+                default => "",
+            };
+            let live = if gp_live.len() == 0 {
+                0
+            } else {
+                gp_live[call_index]
+            };
+            mixed_call(
+                code,
+                m,
+                t,
+                widths,
+                gp,
+                regs,
+                pointer,
+                inputs,
+                name,
+                id,
+                live,
+                fp_live[call_index],
+            )?;
+            call_index = call_index + 1;
+            id = id + 1;
+            continue;
+        }
         if let Node::Convert(kind, v) = node {
             if !floating(widths[v]) {
                 let loc = regs[id];
@@ -404,4 +442,164 @@ fn needs_integer(Vec<Width> widths) -> bool {
         }
     }
     return false;
+}
+
+// Keep the output Code in the caller. Nesting it inside the move sink
+// would copy the accumulated machine code on the first write.
+class FloatMoves {
+    pub steps: Vec<int>,
+}
+
+impl MoveSink for FloatMoves {
+    pub fn move_value(FloatMoves sink, Machine target, int dst, int src, int scratch) {
+        // Floating destinations are always registers below FIRST_SLOT.
+        sink.steps.push(src * FIRST_SLOT + dst);
+    }
+}
+
+fn float_saves(Code code, FloatTarget t, int off, int mask, bool store) {
+    let reg = 0;
+    while mask != 0 {
+        if (mask & 1) != 0 {
+            t.memory(code, true, reg, t.sp, off, store);
+            off = off + 8;
+        }
+        mask = mask >> 1;
+        reg = reg + 1;
+    }
+}
+
+fn arrange_mixed(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Vec<Width> widths,
+    Vec<int> gp,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    Signature sig,
+    int words,
+) {
+    let dsts: Vec<int> = Vec::new();
+    let ints: Vec<int> = Vec::new();
+    let floats: Vec<int> = Vec::new();
+    let doubles = 0;
+    let fallback = false;
+    let i = 0;
+    for arg in sig.args {
+        let v = inputs[i];
+        let w = widths[v];
+        match arg {
+            Location::Stack(off) => {
+                if floating(w) {
+                    let wide = w == Width::F64;
+                    let src = read(code, t, wide, source(regs[v], words), t.left);
+                    t.memory(code, wide, src, t.sp, off, true);
+                } else {
+                    let src = reload(code, m, source(gp[v], words), m.abi.temporary);
+                    m.stack(code, src, off / 8, true);
+                }
+            },
+            Location::Integer(r) => {
+                if floating(w) {
+                    fallback = true;
+                } else {
+                    dsts.push(r);
+                    ints.push(source(gp[v], words));
+                }
+            },
+            Location::Float(r) => {
+                if w == Width::F64 {
+                    doubles = doubles | (1 << r);
+                }
+                floats.push(source(regs[v], words));
+            },
+        }
+        i = i + 1;
+    }
+    if pointer >= 0 {
+        dsts.push(m.abi.pointer);
+        ints.push(source(gp[pointer], words));
+    }
+    parallel(code, m, dsts, ints, m.abi.temporary);
+    // LP64D overflow floats can overwrite integer sources. Delay these
+    // transfers until all GPR readers finish, before changing FP sources.
+    if fallback {
+        i = 0;
+        for arg in sig.args {
+            if let Location::Integer(r) = arg {
+                let v = inputs[i];
+                if floating(widths[v]) {
+                    let wide = widths[v] == Width::F64;
+                    let src = read(code, t, wide, source(regs[v], words), t.left);
+                    t.to_bits(code, wide, r, src);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    if floats.len() > 0 {
+        let sink = new FloatMoves(Vec::with_capacity(floats.len() + 1));
+        parallel(sink, m, t.abi.floats, floats, t.right);
+        for step in sink.steps {
+            let dst = step % FIRST_SLOT;
+            let src = step / FIRST_SLOT;
+            if src >= FIRST_SLOT {
+                // Reload at source precision to restore the LP64D NaN box.
+                let wide = (doubles & (1 << dst)) != 0;
+                let _ = read(code, t, wide, src, dst);
+            } else {
+                t.copy(code, true, dst, src);
+            }
+        }
+    }
+}
+
+fn mixed_call(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Vec<Width> widths,
+    Vec<int> gp,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    string name,
+    int id,
+    int live,
+    int fp_live,
+) -> Result<unit, Error> {
+    let params: Vec<Width> = Vec::with_capacity(inputs.len());
+    for v in inputs {
+        params.push(widths[v]);
+    }
+    let sig = t.abi.classify(params, widths[id])?;
+    let low = sig.stack_bytes / 8 + count_live(fp_live);
+    let words = begin_call(code, m, low, live);
+    float_saves(code, t, sig.stack_bytes, fp_live, true);
+    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words);
+    if pointer >= 0 {
+        m.call(code, m.abi.pointer);
+    } else {
+        t.direct(code, m, name);
+    }
+    // Capture the result before restoring any live ABI result register.
+    match sig.result {
+        Location::Float(r) => write(code, t, widths[id] == Width::F64, source(regs[id], words), r),
+        Location::Integer(r) => {
+            let dst = source(gp[id], words);
+            if dst >= FIRST_SLOT {
+                access(code, m, r, dst, true);
+            } else if dst >= 0 && dst != r {
+                m.copy(code, dst, r);
+            }
+        },
+        Location::Stack(_) => {
+            raise Error::Unsupported("stack result");
+        },
+    }
+    float_saves(code, t, sig.stack_bytes, fp_live, false);
+    end_call(code, m, low, live, words);
+    return Ok(());
 }

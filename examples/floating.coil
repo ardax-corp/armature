@@ -188,6 +188,50 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let _ = unary.push(Node::StoreAt(1, 8, abs));
     unary.output = unary.push(Node::Unary(Unary::Sqrt, 0));
     let _ = m.function("root_and_signs", unary)?;
+
+    // Reverse the first two FP registers and repeat both arguments.
+    // Later arguments exercise LP64D fallback and interleaved stack slots.
+    let invoke = Function::new([p, p, d, s, p], d);
+    let response = invoke
+        .push(Node::Call(0, [3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 4, 1, 4, 4, 4, 4, 4, 4, 4, 3], s));
+    let _ = invoke.push(Node::Direct("record_value", [1, 2, 3, 4], p));
+    let recorded = invoke.push(Node::Direct("record_value", [1, 2, 3, 4], p));
+    let value = invoke.push(Node::Convert(Conversion::ToF64(Extension::Unsigned), recorded));
+    let promoted = invoke.push(Node::Convert(Conversion::Promote, response));
+    let partial = invoke.push(Node::Float(FloatOp::Add, promoted, 2));
+    invoke.output = invoke.push(Node::Float(FloatOp::Add, partial, value));
+    let _ = m.function("invoke_mixed", invoke)?;
+
+    // A named call can also have only floating inputs and outputs.
+    let reverse = Function::new([d, d], d);
+    reverse.output = reverse.push(Node::Direct("delta", [1, 0], d));
+    let _ = m.function("reverse_delta", reverse)?;
+
+    // All 64 values survive two calls. The final arguments, both
+    // results and many of the live inputs must use spill slots.
+    let stress = Function::new([p], d);
+    let whole: Vec<int> = Vec::new();
+    let real: Vec<int> = Vec::new();
+    while whole.len() < 32 {
+        let v = stress.push(Node::LoadAt(p, 0, whole.len() * 8));
+        whole.push(v);
+        real.push(stress.push(Node::Convert(Conversion::ToF32(Extension::Signed), v)));
+    }
+    let input: Vec<int> = [real[31], whole[31], real[31], whole[31], real[30]];
+    let fraction = stress.push(Node::Direct("fraction_value", input, s));
+    let integer = stress.push(Node::Direct("whole_value", input, p));
+    let running = integer;
+    let sum_real = fraction;
+    for v in whole {
+        running = stress.push(Node::Apply(Binary::Add, running, v));
+    }
+    for v in real {
+        sum_real = stress.push(Node::Float(FloatOp::Add, sum_real, v));
+    }
+    let a = stress.push(Node::Convert(Conversion::ToF64(Extension::Signed), running));
+    let b = stress.push(Node::Convert(Conversion::Promote, sum_real));
+    stress.output = stress.push(Node::Float(FloatOp::Add, a, b));
+    let _ = m.function("call_pressure", stress)?;
     return Ok(m.finish());
 }
 

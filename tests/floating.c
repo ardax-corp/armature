@@ -18,6 +18,36 @@ extern double flip_signs(double *);
 extern double rounded_sum(const double *);
 extern uint64_t count_below(const double *, double, uint64_t, unsigned char *);
 
+static float probe(float a, double b, float c, double d, float e, double f,
+                   float g, double h, float i, double j, uint64_t k,
+                   uint64_t *state, uint64_t l, uint64_t m, uint64_t n,
+                   uint64_t o, uint64_t p, uint64_t q, uint64_t r, float s) {
+    if (a != 2.5f || b != 6.25 || c != a || d != b || e != a || f != b ||
+        g != a || h != b || i != a || j != b || k != 13 || l != k || m != k ||
+        n != k || o != k || p != k || q != k || r != k || s != a) return -1;
+    *state = 1;
+    return a + 1.0f;
+}
+
+uint64_t record_value(uint64_t *state, double x, float y, uint64_t seed) {
+    if (x != 6.25 || y != 2.5f || seed != 13) return 0;
+    *state += seed;
+    return *state;
+}
+
+extern double invoke_mixed(__typeof__(&probe), uint64_t *, double, float, uint64_t);
+extern double reverse_delta(double, double);
+
+float fraction_value(float a, uint64_t b, float c, uint64_t d, float e) {
+    return a == 32 && b == 32 && c == 32 && d == 32 && e == 31 ? 0.5f : -1;
+}
+
+uint64_t whole_value(float a, uint64_t b, float c, uint64_t d, float e) {
+    return a == 32 && b == 32 && c == 32 && d == 32 && e == 31 ? 5 : 0;
+}
+
+extern double call_pressure(const uint64_t *);
+
 static uint32_t bits32(float f) {
     union { float f; uint32_t u; } v = { .f = f };
     return v.u;
@@ -112,6 +142,12 @@ int run_floating(void) {
     CHECK(wide[0] == 1.0 && wide[1] == 1.0);
     root_and_signs(payload64.d, wide);
     CHECK(bits64(wide[0]) == (payload64.u ^ high) && bits64(wide[1]) == payload64.u);
+    uint64_t state = 0;
+    CHECK(invoke_mixed(probe, &state, 6.25, 2.5f, 13) == 36.75);
+    CHECK(state == 27);
+    CHECK(reverse_delta(9.5, 3.25) == -6.25);
+    for (int i = 0; i < 32; ++i) before[i] = i + 1;
+    CHECK(call_pressure(before) == 1061.5);
     return 0;
 }
 #ifdef NATIVE_TEST

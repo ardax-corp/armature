@@ -92,18 +92,26 @@ test("floating loads forward by type and operands survive renumbering") {
     }
 }
 
-test("unsupported floating calls and graphs cannot use the integer emitter") {
+test("floating calls support both register banks and require linking named symbols") {
     let w = Width::F64;
     let f = Function::new([Width::I64, w], w);
     f.output = f.push(Node::Call(0, [1], w));
-    assert!(matches!(Err(Error::Unsupported(_)), generate(new Aapcs(), f)));
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Lp64d(), f).is_ok());
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
     assert!(matches!(Err(Error::Unsupported(_)), generate_graph(new Lp64d(), g)));
     let i = Function::new([w, Width::I32], Width::I32);
     i.output = i.push(Node::Direct("external", [0], Width::I32));
-    assert!(matches!(Err(Error::Unsupported(_)), generate(new SystemV(), i)));
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate(new SystemV(), i)));
+    let args: Vec<int> = Vec::new();
+    while args.len() < 257 {
+        args.push(1);
+    }
+    f.nodes[0] = Node::Call(0, args, w);
+    assert!(matches!(Err(Error::TooManyArguments(257)), generate(new Aapcs(), f)));
 }
 
 test("precision changes must have the right source type and stay explicit") {

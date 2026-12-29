@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports fourteen functions. Compile it for the host and run the C checks with
+exports seventeen functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -73,8 +73,9 @@ For other targets, use the cross-link and emulation checks described below.
   removed, so do not depend on observing exception flags from dead results.
 
 The verifier rejects implicit precision changes and integer operations on floats.
-Native compilation currently returns `Error::Unsupported` for floating-point
-graphs and outgoing calls in functions containing floats. Vector operations
+Use [mixed scalar calls](calls.md#mixed-scalar-calls) to call C functions
+by symbol or pointer. Native compilation currently returns `Error::Unsupported`
+for floating-point graphs. Vector operations
 and floating-point import from Coil MIR remain future work.
 
 ## Converting integers to floats
@@ -206,7 +207,7 @@ zero-extends it to I64 for an integer sum.
 
 ## Register and stack conventions
 
-The first eight floating parameters share one sequence across F32 and F64.
+For both incoming and outgoing calls, the first eight floating parameters share one sequence across F32 and F64.
 Integer and pointer parameters advance a separate sequence. Declaration
 order determines which values overflow. All stack arguments occupy eight-byte
 slots. The limit is 256 total parameters and 4,080 bytes of local spills.
@@ -225,7 +226,10 @@ Target selection is explicit and independent of the host.
 To check the boundary against a real C compiler, run `scripts/test.sh --cross`
 then `scripts/check-link.sh`. The [C caller](../tests/floating.c) mixes
 20 arguments, checks signed zeros, infinities, NaNs, subnormals, halfway rounding and overflow,
-and exercises register pressure with 32 simultaneously live values.
+and exercises register pressure with 32 integers and 32 floats live
+across two calls. The `reverse_delta` wrapper swaps the two floating-point
+argument registers before a named call. `invoke_mixed` also tests repeated
+arguments, a discarded result and integer and floating return values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)

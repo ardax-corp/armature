@@ -259,5 +259,15 @@ A target can reject these functions with `Error::Unsupported` or call
    spill regions. Both use the same last-use analysis, including reads
    that produce a value in the other register file.
 
-The helper handles [floating-point leaf functions](floating.md).
+6. Provide `direct(code, machine, symbol)` to emit a call instruction
+   and its relocation. Indirect calls use `machine.call`. The shared
+   emitter classifies [outgoing arguments](calls.md#mixed-scalar-calls),
+   writes stack slots and resolves integer register moves before copying
+   any overflow floats into integer registers. Floating moves come last.
+   The `copy` callback with `wide = true` must preserve the entire low
+   64 bits, including boxed F32 values. Stack reloads use the stored width.
+   The helper saves live registers from both files before placing arguments
+   and captures the result before restoring those registers.
+
+The helper handles [straight-line functions with floats](floating.md).
 The shared integer graph emitter rejects floating-point values.

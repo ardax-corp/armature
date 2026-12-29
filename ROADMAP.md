@@ -41,9 +41,9 @@ order of analysis, correctness checks and allocator changes.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
   square root, sign operations, bit-pattern constants, bitcasts, precision
   changes, integer-to-float and
-  saturating float-to-integer conversions, memory, spills and mixed incoming scalar arguments
+  saturating float-to-integer conversions, memory, spills and mixed scalar calls
   in straight-line functions. Comparisons return Bool and can feed integer
-  computation. Add block arguments and outgoing calls. Cover rounding modes and conversion limits.
+  computation. Add block arguments and graph exits. Cover rounding modes and conversion limits.
 
 ## Milestones
 
@@ -82,7 +82,7 @@ Coil engines and all three Armature targets.
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use
    [callee-saved registers](docs/calls.md#preserved-registers) across
-   repeated calls. Add outgoing floating-point calls, aggregate passing and signature
+   repeated calls. Add aggregate passing and signature
    checking.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin

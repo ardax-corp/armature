@@ -87,48 +87,55 @@ fn emit_call(
     if overflow < 0 {
         overflow = 0;
     }
-    let words = overflow;
-    let limit = 0;
-    let mask = live;
-    while mask != 0 {
-        words = words + (mask & 1);
-        mask = mask >> 1;
-        limit = limit + 1;
-    }
-    let link = FIRST_SLOT + words;
-    if abi.link >= 0 {
-        words = words + 1;
-    }
-    words = (abi.aligned(words * 8 + abi.entry_bytes) - abi.entry_bytes) / 8;
-    adjust(code, target, words * 8, true);
-    if abi.link >= 0 {
-        access(code, target, abi.link, link, true);
-    }
-    let slot = FIRST_SLOT + overflow;
-    let r = 0;
-    while r < limit {
-        if (live & (1 << r)) != 0 {
-            access(code, target, r, slot, true);
-            slot = slot + 1;
-        }
-        r = r + 1;
-    }
+    let words = begin_call(code, target, overflow, live);
     arrange(code, target, regs, pointer, inputs, words);
     emit(code, target, symbol);
     if dst >= 0 && dst != abi.result {
         target.copy(code, dst, abi.result);
     }
-    if abi.link >= 0 {
-        access(code, target, abi.link, link, false);
+    end_call(code, target, overflow, live, words);
+}
+
+fn count_live(int mask) -> int {
+    let count = 0;
+    while mask != 0 {
+        count = count + 1;
+        mask = mask & (mask - 1);
     }
-    slot = FIRST_SLOT + overflow;
-    r = 0;
-    while r < limit {
-        if (live & (1 << r)) != 0 {
-            access(code, target, r, slot, false);
+    return count;
+}
+
+// The low words hold outgoing stack arguments and any extra register
+// file saves. The enclosing spill frame stays above this temporary area.
+fn transfer_live(Code code, Machine target, int low, int live, bool store) {
+    let slot = FIRST_SLOT + low;
+    let r = 0;
+    while live != 0 {
+        if (live & 1) != 0 {
+            access(code, target, r, slot, store);
             slot = slot + 1;
         }
+        live = live >> 1;
         r = r + 1;
     }
+    if target.abi.link >= 0 {
+        access(code, target, target.abi.link, slot, store);
+    }
+}
+
+fn begin_call(Code code, Machine target, int low, int live) -> int {
+    let abi = target.abi;
+    let words = low + count_live(live);
+    if abi.link >= 0 {
+        words = words + 1;
+    }
+    words = (abi.aligned(words * 8 + abi.entry_bytes) - abi.entry_bytes) / 8;
+    adjust(code, target, words * 8, true);
+    transfer_live(code, target, low, live, true);
+    return words;
+}
+
+fn end_call(Code code, Machine target, int low, int live, int words) {
+    transfer_live(code, target, low, live, false);
     adjust(code, target, words * 8, false);
 }

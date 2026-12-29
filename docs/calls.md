@@ -20,7 +20,7 @@ fn main() {
 }
 ```
 
-The same operation works in graph blocks. A name must be nonempty and
+The same operation works in integer graph blocks. A name must be nonempty and
 contain no NUL bytes. Supply argument IDs in declaration order. The caller
 is responsible for matching the callee's signature, including for functions
 defined in the [same module](modules.md). Use the exact linker symbol name.
@@ -30,7 +30,7 @@ defined in the [same module](modules.md). Use the exact linker symbol name.
 Use `Node::Call(pointer, arguments, result)` in a typed function or
 block. The first operand is the local ID holding a function pointer.
 The second is a vector of argument IDs in C declaration order.
-The last is the return width. The node produces the returned integer.
+The last is the return width. The node produces the returned scalar.
 
 The following program compiles the equivalent of
 `uint64_t apply(uint64_t (*fn)(uint64_t), uint64_t x) { return fn(x) + x; }`.
@@ -52,11 +52,48 @@ fn main() {
 }
 ```
 
+## Mixed scalar calls
+
+Straight-line `Function` bodies can mix F32, F64, I32, I64 and Bool in
+both named and indirect calls. Match F32 with C `float` and F64 with
+`double`. Graph blocks currently accept only integer and Bool values.
+
+This wrapper takes a pointer to a C function declared as
+`double evaluate(float x, uint64_t scale)` and adds a bias to its result.
+Armature preserves the bias across the call even if it occupies a register
+the callee can overwrite.
+
+```coil
+use armature::ir::{FloatOp, Function, Node, Width};
+use armature::Target;
+use armature::elf::typed_object;
+
+fn main() {
+    let d = Width::F64;
+    let f = Function::new([Width::I64, Width::F32, Width::I64, d], d);
+    let response = f.push(Node::Call(0, [1, 2], d));
+    f.output = f.push(Node::Float(FloatOp::Add, response, 3));
+    let object = typed_object(Target::SystemV64, "biased", f)?;
+}
+```
+
+Declare the wrapper in C as
+`double biased(double (*fn)(float, uint64_t), float x, uint64_t scale, double bias)`.
+For a named call, use `Node::Direct("evaluate", [1, 2], d)` instead.
+Remove the pointer parameter and renumber all value IDs if callers no
+longer need to pass it. Use an object or `generate_artifact` for named
+calls. The raw byte API reports `Error::UnresolvedRelocations`.
+
+The [complete example](../examples/floating.coil) calls a function
+pointer with 20 mixed arguments, calls a C symbol twice and calls
+another function in the same object. See [the C declarations](../tests/floating.c)
+and [build instructions](floating.md#generate-a-function).
+
 ## ABI contract
 
-These rules cover outgoing calls and integer entry points. See
+These rules cover incoming and outgoing calls. See
 [mixed scalar signatures](floating.md#register-and-stack-conventions)
-for incoming floating-point arguments and results.
+for register assignments and stack placement.
 
 - The pointer is an I64 value. Pass a valid executable function address
   for the selected target. The verifier checks the IDs and pointer width.
@@ -68,15 +105,17 @@ for incoming floating-point arguments and results.
   Declare them as `uint32_t` in C and pass or return exactly 0 or 1.
   The verifier cannot check incoming machine values. A native C `_Bool`
   may use a narrower ABI. Use a C wrapper for those signatures.
-- The built-in targets support up to 256 integer arguments in either direction.
-  System V x86-64 uses six argument registers and AAPCS64 and RV64 use eight.
+- The built-in targets support up to 256 total arguments in either direction.
+  System V x86-64 uses six integer argument registers and AAPCS64 and RV64 use eight.
+  Floating arguments use a separate sequence of eight registers. On RV64
+  excess floats use any remaining integer registers before the stack.
   Further arguments occupy successive eight-byte stack slots in declaration
   order. At function entry the first such slot is at RSP + 8 on x86-64
   and SP on AArch64 and RV64. On [RV64](riscv64.md), sign-extend I32
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
-- Use fixed signatures with one integer or pointer result. Variadic
-  functions, void results, floating-point arguments, aggregates and
+- Use fixed signatures with one scalar result. Variadic
+  functions, void results, aggregates and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved
@@ -89,7 +128,7 @@ for incoming floating-point arguments and results.
 
 Pass argument IDs in declaration order. The built-in targets handle
 permutations, repeated arguments and overlaps with the pointer register.
-For both named and indirect calls, the allocator prefers a free argument
+In integer-only functions, the allocator prefers a free argument
 register when the call is the computed value’s last use. For repeated
 arguments it tries positions in order. This preference applies to fresh
 register allocations only. It leaves input reuse and spill allocation
@@ -106,7 +145,8 @@ also saves and restores its link register.
 
 ## Preserved registers
 
-No IR changes are required. For values live across repeated calls, the
+Functions containing floats currently save live volatile registers at each
+call. In integer-only functions, for values live across repeated calls, the
 backend can use registers preserved by the callee. It saves the original
 contents once at function entry and restores them on returns and trap
 exits. Back edges to block zero skip this setup. A function without calls

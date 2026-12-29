@@ -76,7 +76,8 @@ postfix interface remains specific to x86-64 and AArch64.
   −1,048,576 through +1,048,572 bytes.
 - [Named calls](calls.md#calling-by-name) use AUIPC and JALR with
   `R_RISCV_CALL_PLT`. You can also pass an I64 function pointer.
-  Outgoing floating-point calls and vector instructions are pending.
+  [Floating-point calls](calls.md#mixed-scalar-calls) use fa0–fa7, then
+  available integer registers, then stack slots. Vector instructions are pending.
 
 ## Verification
 

@@ -1021,6 +1021,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_binary,
         fp_memory,
         fp_compare,
+        direct_call,
         emit_range,
     );
 }
