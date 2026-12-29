@@ -37,9 +37,10 @@ independent of whether an edge belongs to a natural loop.
 2. [#2](https://github.com/ardax-corp/armature/issues/2) has a
    [seeded differential suite](differential.md). Keep a reduced failure and
    its seed together. Rerun the same batch when changing either emitter.
-3. [#3](https://github.com/ardax-corp/armature/issues/3) checks locations
-   symbolically at uses, clobbers and edges. Exercise incorrect assignments
-   deliberately. Keep this analysis out of production compilation.
+3. [#3](https://github.com/ardax-corp/armature/issues/3) has a
+   [test-only allocation checker](differential.md#symbolic-allocation-checks).
+   Extend its register, spill and clobber model alongside any change to
+   the allocator or the call convention.
 4. [#4](https://github.com/ardax-corp/armature/issues/4) checks encodings
    against an independent disassembler. Cover byte registers, displacement
    boundaries, frame adjustments and all new base registers.

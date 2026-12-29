@@ -24,21 +24,25 @@ use armature::stack::FIRST_SLOT;
 
 class SystemV {}
 
+// RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
+fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    return layout(
+        f.params.len(),
+        f.nodes,
+        [f.output],
+        [7, 6, 2, 1, 8, 9],
+        0xfc7,
+        (1 << 10) | (1 << 11),
+    );
+}
+
 impl Backend for SystemV {
     pub fn emit_function(
         SystemV backend,
         Function f,
         Vec<Width> widths,
     ) -> Result<Vec<byte>, Error> {
-        // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
-        let (regs, frame, saved) = layout(
-            f.params.len(),
-            f.nodes,
-            [f.output],
-            [7, 6, 2, 1, 8, 9],
-            0xfc7,
-            (1 << 10) | (1 << 11),
-        )?;
+        let (regs, frame, saved) = function_layout(f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
         adjust(code, Target::SystemV64, frame, true);
         load_params(code, Target::SystemV64, f.params.len(), regs, frame, true);

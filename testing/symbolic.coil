@@ -1,0 +1,239 @@
+// Test-only checker for verified IR. Track value identities independently
+// of last-use analysis, including paths the emulator may never take.
+use armature::Target;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::branches::LocalAllocator;
+use armature::branches::MoveSink;
+use armature::branches::transfer;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use armature::x64::function_layout as x64_layout;
+use armature::a64::function_layout as a64_layout;
+
+class Symbols {
+    pub cells: Vec<int>,
+}
+
+impl MoveSink for Symbols {
+    pub fn move_value(Symbols sink, Target target, int dst, int src, int scratch) {
+        if dst >= FIRST_SLOT && src >= FIRST_SLOT {
+            sink.cells[scratch] = sink.cells[src];
+            sink.cells[dst] = sink.cells[scratch];
+        } else {
+            sink.cells[dst] = sink.cells[src];
+        }
+    }
+}
+
+fn read(Vec<int> cells, Vec<int> regs, int id) {
+    let loc = regs[id];
+    if loc < 0 || cells[loc] != id {
+        raise "lost value " + id.show() + " at location " + loc.show();
+    }
+}
+
+fn check_edge(Target t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, int scratch) {
+    // Each successor starts with the same snapshot. The overflow area
+    // follows the spill frame and is disjoint from all local homes.
+    let first = cells.len();
+    let state = new Symbols(cells);
+    for id in e.args {
+        read(cells, regs, id)?;
+    }
+    while state.cells.len() < first + e.args.len() - args.len() {
+        state.cells.push(-1);
+    }
+    transfer(state, t, e, regs, args, scratch, (first - FIRST_SLOT) * 8);
+    let i = 0;
+    for id in e.args {
+        let dst = if i < args.len() {
+            args[i]
+        } else {
+            first + i - args.len()
+        };
+        if state.cells[dst] != id {
+            raise "wrong argument " + i.show() + " on edge to block " + e.target.show();
+        }
+        i = i + 1;
+    }
+}
+
+fn check_block(
+    Target t,
+    Block b,
+    bool graph,
+    Vec<int> regs,
+    int frame,
+    Vec<int> saved,
+) -> Result<bool, string> {
+    if regs.len() != b.params.len() + b.nodes.len() || frame < 0 || frame > 4080 || frame % 16 != 0 {
+        raise "invalid layout size";
+    }
+    // Spell out the ABI independently of the allocator's masks.
+    let args: Vec<int> = [7, 6, 2, 1, 8, 9];
+    let scratch = 11;
+    let allowed = 0xfc7;
+    if t == Target::Aapcs64 {
+        args = [0, 1, 2, 3, 4, 5, 6, 7];
+        scratch = 16;
+        allowed = 0xffff;
+    } else if frame > 0 {
+        allowed = allowed & ~((1 << 10) | (1 << 11));
+    } else if graph {
+        allowed = allowed & ~(1 << 11);
+    }
+    let cells: Vec<int> = Vec::new();
+    while cells.len() < FIRST_SLOT + frame / 8 {
+        cells.push(-1);
+    }
+    for loc in regs {
+        if loc < EFFECT_ONLY ||
+           loc >= cells.len() ||
+           (loc >= 0 && loc < FIRST_SLOT && (allowed & (1 << loc)) == 0) {
+            raise "invalid location " + loc.show();
+        }
+    }
+    let id = 0;
+    while id < b.params.len() {
+        let loc = regs[id];
+        if loc != -1 {
+            if loc < 0 || (id < args.len() && args[id] != loc) {
+                raise "wrong input location for parameter " + id.show();
+            }
+            cells[loc] = id;
+        }
+        id = id + 1;
+    }
+    let call = 0;
+    for node in b.nodes {
+        let dst = regs[id];
+        let effect = match node {
+            Node::Call(_, _, _) => true,
+            Node::Store(_, _) => true,
+            Node::StoreNarrow(_, _, _) => true,
+            default => false,
+        };
+        if (effect && dst == -1) || (!effect && dst == EFFECT_ONLY) {
+            raise "incorrect effect at value " + id.show();
+        }
+        if dst == -1 {
+            id = id + 1;
+            continue;
+        }
+        // Do not share operand enumeration with allocator liveness.
+        match node {
+            Node::Const(_, _) => {},
+            Node::Apply(op, a, rhs) => {
+                read(cells, regs, a)?;
+                read(cells, regs, rhs)?;
+                if t == Target::SystemV64 &&
+                   dst < FIRST_SLOT &&
+                   dst == regs[rhs] &&
+                   a != rhs &&
+                   op != Binary::Eq &&
+                   op != Binary::LtS &&
+                   op != Binary::LtU {
+                    raise "two-address operation overwrites right operand";
+                }
+            },
+            Node::Convert(_, x) => read(cells, regs, x)?,
+            Node::Load(_, x) => read(cells, regs, x)?,
+            Node::LoadNarrow(_, _, _, x) => read(cells, regs, x)?,
+            Node::Store(p, x) => {
+                read(cells, regs, p)?;
+                read(cells, regs, x)?;
+            },
+            Node::StoreNarrow(_, p, x) => {
+                read(cells, regs, p)?;
+                read(cells, regs, x)?;
+            },
+            Node::Call(p, inputs, _) => {
+                read(cells, regs, p)?;
+                for x in inputs {
+                    read(cells, regs, x)?;
+                }
+                if call >= saved.len() || (saved[call] & ~allowed) != 0 {
+                    raise "invalid call mask";
+                }
+                let mask = saved[call];
+                if dst >= 0 && dst < FIRST_SLOT && (mask & (1 << dst)) != 0 {
+                    raise "restore overwrites call result";
+                }
+                let r = 0;
+                while r < FIRST_SLOT {
+                    if (mask & (1 << r)) == 0 {
+                        cells[r] = -1;
+                    }
+                    r = r + 1;
+                }
+                call = call + 1;
+            },
+        }
+        if dst >= 0 {
+            cells[dst] = id;
+        }
+        id = id + 1;
+    }
+    if call != saved.len() {
+        raise "extra call masks";
+    }
+    match b.exit {
+        Exit::Return(x) => read(cells, regs, x)?,
+        Exit::Jump(e) => check_edge(t, e, regs, cells, args, scratch)?,
+        Exit::Branch(cond, yes, no) => {
+            read(cells, regs, cond)?;
+            check_edge(t, yes, regs, cells, args, scratch)?;
+            check_edge(t, no, regs, cells, args, scratch)?;
+        },
+        Exit::Unset => {
+            raise "missing exit";
+        },
+    }
+    return Ok(true);
+}
+
+fn check_case(Target t, Graph g) -> Result<bool, string> {
+    if verify_graph(g).is_err() {
+        raise "invalid input graph";
+    }
+    let alloc = LocalAllocator::new(t);
+    let index = 0;
+    for b in g.blocks {
+        let graph = g.blocks.len() > 1;
+        let placement = if !graph {
+            let result = match b.exit {
+                Exit::Return(id) => id,
+                default => {
+                    raise "expected a function return";
+                },
+            };
+            let f = new Function(b.params, g.result, b.nodes, result);
+            match t {
+                Target::SystemV64 => x64_layout(f),
+                Target::Aapcs64 => a64_layout(f),
+            }
+        } else {
+            alloc.allocate(b)
+        };
+        match placement {
+            Ok(plan) => {
+                let (regs, frame, saved) = plan;
+                if let Err(message) = check_block(t, b, graph, regs, frame, saved) {
+                    raise "block " + index.show() + " " + message;
+                }
+            },
+            Err(_) => {
+                raise "allocation failed";
+            },
+        }
+        index = index + 1;
+    }
+    return Ok(true);
+}

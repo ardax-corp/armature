@@ -50,10 +50,26 @@ fn copy_reg(Code code, Target target, int dst, int src) {
     }
 }
 
+// A test sink can interpret the exact same sequence of moves symbolically.
+trait MoveSink<T> {
+    fn move_value(T sink, Target target, int dst, int src, int scratch) -> unit {}
+}
+
+impl MoveSink for Code {
+    pub fn move_value(Code sink, Target target, int dst, int src, int scratch) {
+        if dst >= FIRST_SLOT {
+            let reg = reload(sink, target, src, scratch);
+            access(sink, target, reg, dst, true);
+        } else {
+            copy_reg(sink, target, dst, src);
+        }
+    }
+}
+
 // Schedule parallel copies. A destination can be overwritten once no
 // pending move reads it. Save one old destination to break each cycle.
-fn transfer(
-    Code code,
+fn transfer<T: MoveSink>(
+    T sink,
     Target target,
     Edge edge,
     Vec<int> regs,
@@ -65,8 +81,8 @@ fn transfer(
     // before the parallel copy can overwrite any of their sources.
     let j = args.len();
     while j < edge.args.len() {
-        let reg = reload(code, target, regs[edge.args[j]], scratch);
-        access(code, target, reg, FIRST_SLOT + frame / 8 + j - args.len(), true);
+        let dst = FIRST_SLOT + frame / 8 + j - args.len();
+        sink.move_value(target, dst, regs[edge.args[j]], scratch);
         j = j + 1;
     }
     let sources: Vec<int> = Vec::with_capacity(args.len());
@@ -96,7 +112,7 @@ fn transfer(
         while i < sources.len() {
             if sources[i] >= 0 {
                 if (used & (1 << args[i])) == 0 {
-                    copy_reg(code, target, args[i], sources[i]);
+                    sink.move_value(target, args[i], sources[i], scratch);
                     sources[i] = -1;
                     pending = pending - 1;
                     progress = true;
@@ -107,7 +123,7 @@ fn transfer(
             i = i + 1;
         }
         if !progress {
-            copy_reg(code, target, scratch, cycle);
+            sink.move_value(target, scratch, cycle, scratch);
             i = 0;
             while i < sources.len() {
                 if sources[i] == cycle {

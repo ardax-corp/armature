@@ -98,7 +98,9 @@ def check(arch, blocks, args, path, mutate=False):
     except subprocess.TimeoutExpired:
         return "timeout", "compiler exceeded 10 seconds"
     if run.returncode:
-        return "compile", run.stderr.decode(errors="replace")
+        stderr = run.stderr.decode(errors="replace")
+        label = "allocation" if "symbolic check failed" in stderr else "compile"
+        return label, stderr
     try:
         code = break_swap(arch, run.stdout) if mutate else run.stdout
         actual = execute(arch, code, *args)

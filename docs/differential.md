@@ -45,6 +45,40 @@ The current generator uses integer parameters, a single shared memory word,
 and a fixed callback signature. Keep the dedicated narrow-memory, ABI and
 Coil adapter tests in `scripts/test.sh --cross` as additional coverage.
 
+## Symbolic allocation checks
+
+Every generated case also runs through the [allocation checker](../testing/symbolic.coil)
+before native execution. It uses each target's actual allocation routine
+and tracks which local ID occupies each register and frame slot. Two
+values with identical bits still have different IDs. Each emitted use
+must find its own ID. At a call the checker invalidates every volatile
+register outside the save mask and checks that restoration leaves the
+result intact.
+
+For a branch, the checker starts each edge with a separate copy of the
+same block state. It runs the backend's parallel move scheduler against
+a symbolic register file and compares the resulting registers and stack
+slots with the original edge arguments. This covers both successors even
+if the chosen input can only reach one. Independently checking each
+destination block's incoming parameters closes the check across loops.
+
+The checker models allocation and scheduled transfers. It assumes verified
+IR and correct instruction encodings. Execution tests still check the
+actual ABI, stack offsets and emitted bytes. The checker lives under
+`testing/` and adds no analysis pass to library builds.
+
+Run the dedicated [negative tests](../tests/symbolic.coil) without Python
+or an emulator from the repository root with the toolkit on PATH.
+
+```sh
+coil test --root testing --root src --root ../coil-stdlib/src tests/symbolic.coil
+```
+
+These tests inject a wrong input register, live values sharing a register
+or spill slot, an out-of-frame slot, missing saves and a restore that
+overwrites the result. They also exercise discarded effects and a
+32-parameter transfer with cyclic copies.
+
 ## Isolate a failure
 
 The runner reports the seed, target and mismatch category. It tries

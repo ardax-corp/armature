@@ -1,3 +1,6 @@
+use symbolic::check_case;
+use armature::Target;
+
 // Test-only reader for the integer records produced by differential.py.
 // One block exercises the Function API. Multiple blocks exercise Graph.
 use armature::ir::Node;
@@ -137,6 +140,14 @@ fn main() {
     }
     let reader = new Reader(data, 0);
     let g = reader.graph();
+    let target = if argv[1] == "aarch64" {
+        Target::Aapcs64
+    } else {
+        Target::SystemV64
+    };
+    if let Err(message) = check_case(target, g) {
+        raise "symbolic check failed: " + message;
+    }
     match compile(g, argv[1] == "aarch64") {
         Ok(code) => {
             if write_all(stdout(), code).is_err() {

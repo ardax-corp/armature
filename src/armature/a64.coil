@@ -24,16 +24,20 @@ use armature::stack::FIRST_SLOT;
 
 class Aapcs {}
 
+fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    return layout(
+        f.params.len(),
+        f.nodes,
+        [f.output],
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        0xffff,
+        (1 << 16) | (1 << 17),
+    );
+}
+
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
-        let (regs, frame, saved) = layout(
-            f.params.len(),
-            f.nodes,
-            [f.output],
-            [0, 1, 2, 3, 4, 5, 6, 7],
-            0xffff,
-            (1 << 16) | (1 << 17),
-        )?;
+        let (regs, frame, saved) = function_layout(f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
         adjust(code, Target::Aapcs64, frame, true);
         load_params(code, Target::Aapcs64, f.params.len(), regs, frame, true);

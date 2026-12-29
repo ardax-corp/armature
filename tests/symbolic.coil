@@ -1,0 +1,93 @@
+use tests::assert;
+use armature::Target;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use symbolic::{check_block, check_case};
+
+test("equal values with different IDs cannot occupy the same live register or slot") {
+    let w = Width::I64;
+    let b = Block::new(Vec::new());
+    let a = b.push(Node::Const(w, 42));
+    let c = b.push(Node::Const(w, 42));
+    let diff = b.push(Node::Apply(Binary::Sub, a, c));
+    b.exit = Exit::Return(diff);
+    let s = FIRST_SLOT;
+    for t in [Target::SystemV64, Target::Aapcs64] {
+        assert!(check_block(t, b, false, [0, 1, 0], 0, []).is_ok());
+        assert!(check_block(t, b, false, [0, 0, 0], 0, []).is_err());
+        assert!(check_block(t, b, false, [s, s + 1, s], 16, []).is_ok());
+        assert!(check_block(t, b, false, [s, s, s], 16, []).is_err());
+        assert!(check_block(t, b, false, [s, s + 2, s], 16, []).is_err());
+    }
+    assert!(check_block(Target::SystemV64, b, false, [0, 1, 1], 0, []).is_err());
+}
+
+test("missing and destructive call saves are detected") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let reply = b.push(Node::Call(0, [1, 1], w));
+    let total = b.push(Node::Apply(Binary::Add, reply, 1));
+    b.exit = Exit::Return(total);
+    let t = Target::SystemV64;
+    assert!(check_block(t, b, false, [7, 6, 0, 0], 0, [1 << 6]).is_ok());
+    assert!(check_block(t, b, false, [6, 7, 0, 0], 0, [1 << 7]).is_err());
+    assert!(check_block(t, b, false, [7, 6, 0, 0], 0, [0]).is_err());
+    assert!(check_block(t, b, false, [7, 6, 0, 0], 0, [65]).is_err());
+    assert!(check_block(t, b, false, [7, 6, 0, 0], 0, []).is_err());
+}
+
+test("discarded stores and calls still consume their operands") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Store(0, 1));
+    let _ = b.push(Node::Call(0, [1], w));
+    b.exit = Exit::Return(1);
+    let t = Target::Aapcs64;
+    let discard = EFFECT_ONLY;
+    assert!(check_block(t, b, false, [0, 1, discard, discard], 0, [2]).is_ok());
+    assert!(check_block(t, b, false, [0, 1, -1, discard], 0, [2]).is_err());
+    assert!(check_block(t, b, false, [0, 1, discard, -1], 0, []).is_err());
+    assert!(check_block(t, b, false, [0, 1, discard, discard], 0, [0]).is_err());
+}
+
+test("both edges start from the original values including swaps and overflow copies") {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    let swaps: Vec<int> = Vec::new();
+    while params.len() < 32 {
+        swaps.push(params.len() ^ 1);
+        params.push(w);
+    }
+    let b = Block::new(params);
+    let cond = b.push(Node::Apply(Binary::Eq, 0, 0));
+    // The second edge never executes. It must still be checked.
+    b.exit = Exit::Branch(cond, new Edge(1, swaps), new Edge(2, [0, 31, 31]));
+    let yes = Block::new(params);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w, w, w]);
+    no.exit = Exit::Return(2);
+    let g = new Graph([b, yes, no], w);
+    for t in [Target::SystemV64, Target::Aapcs64] {
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
+test("untaken successor cannot read an overwritten value") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let always = b.push(Node::Apply(Binary::Eq, 0, 0));
+    b.exit = Exit::Branch(always, new Edge(1, [0]), new Edge(1, [1]));
+    // Reusing the second input for the comparison destroys only the
+    // false edge's argument. Execution always follows the true edge.
+    assert!(check_block(Target::SystemV64, b, true, [7, 6, 0], 0, []).is_ok());
+    assert!(check_block(Target::SystemV64, b, true, [7, 6, 6], 0, []).is_err());
+    assert!(check_block(Target::Aapcs64, b, true, [0, 1, 2], 0, []).is_ok());
+    assert!(check_block(Target::Aapcs64, b, true, [0, 1, 1], 0, []).is_err());
+}
