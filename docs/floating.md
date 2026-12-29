@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports eleven functions. Compile it for the host and run the C checks with
+exports twelve functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -66,9 +66,32 @@ For other targets, use the cross-link and emulation checks described below.
 
 The verifier rejects implicit precision changes and integer operations on floats.
 Native compilation currently returns `Error::Unsupported` for floating-point
-graphs and outgoing calls in functions containing floats. Numeric conversions
-between floats and integers, vector operations and the Coil MIR adapter
-still need floating-point support.
+graphs and outgoing calls in functions containing floats. Float-to-integer
+numeric conversions, vector operations and floating-point import from Coil
+MIR remain future work.
+
+## Converting integers to floats
+
+Use `Conversion::ToF32` or `Conversion::ToF64` with `Extension::Signed` or
+`Extension::Unsigned` from `armature::ir`. Both accept I32 and I64. The
+signedness tells Armature how to interpret the input bits. For example,
+the I32 value `0xffffffff` becomes −1.0 or 4294967295.0 in F64.
+
+```coil
+use armature::ir::{Conversion, Extension, Function, Node, Width, verify};
+
+fn main() {
+    let f = Function::new([Width::I64], Width::F32);
+    f.output = f.push(Node::Convert(Conversion::ToF32(Extension::Unsigned), 0));
+    let _ = verify(f)?;
+}
+```
+
+Choose the final precision directly. With round-to-nearest, converting
+2⁶³ + 2³⁹ + 1 directly to F32 rounds up. Converting through F64 loses
+the last bit, producing an exact halfway case that rounds down to 2⁶³.
+The `unsigned_singles` example exercises both cases under register pressure.
+To convert a Bool, use `Conversion::BoolToI32` first.
 
 ## Reading and writing raw bits
 
@@ -162,11 +185,15 @@ and exercises register pressure with 32 simultaneously live values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 36,000 cases per target, including 19,200 comparisons and 4,800 bitcasts. It tests both operand orders using signed
+executes 45,720 cases per target, including 19,200 comparisons, 4,800 bitcasts
+and 9,720 integer conversions. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
-for NaNs produced by arithmetic or precision conversion, where any NaN is accepted. Bitcasts require an exact match even for NaNs. Tests use Python binary64 arithmetic
-and round F32 results to binary32.
+for NaNs produced by arithmetic or precision conversion, where any NaN is accepted.
+Bitcasts require an exact match even for NaNs. Tests use Python binary64
+arithmetic and round F32 results to binary32. For integer inputs the
+reference rounds using integer division and remainders at the requested
+precision.
 
 Unicorn 2.1.4 clears the upper word of RV64 floating-point registers after
 single-precision arithmetic, even for an isolated FADD.S. The runner checks

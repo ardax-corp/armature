@@ -116,7 +116,31 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Width::F64
         };
         let f = Function::new([w, w], w);
-        if a == 13 || a == 14 {
+        if a >= 15 {
+            let input = if bits == 32 {
+                Width::I32
+            } else {
+                Width::I64
+            };
+            let ext = if a < 17 {
+                Extension::Signed
+            } else {
+                Extension::Unsigned
+            };
+            let double = a == 16 || a == 18;
+            let out = if double {
+                Width::F64
+            } else {
+                Width::F32
+            };
+            f = Function::new([input, input], out);
+            let kind = if double {
+                Conversion::ToF64(ext)
+            } else {
+                Conversion::ToF32(ext)
+            };
+            f.output = f.push(Node::Convert(kind, b));
+        } else if a == 13 || a == 14 {
             let integer = if bits == 32 {
                 Width::I32
             } else {

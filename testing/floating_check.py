@@ -44,10 +44,31 @@ OPS = (operator.add, operator.sub, operator.mul, divide, lambda a, b: a,
        lambda a, b: not unordered(a, b), unordered)
 
 
-def inputs(width):
+def integer_bits(value, width, out, signed):
+    if signed and value >> (width - 1):
+        value -= 1 << width
+    # Round in integers before packing to avoid I64 -> F64 -> F32 double rounding.
+    precision = 24 if out == 32 else 53
+    step = 1 << max(0, abs(value).bit_length() - precision)
+    q, remainder = divmod(value, step)
+    if 2 * remainder > step or (2 * remainder == step and q & 1):
+        q += 1
+    return bits(q * step, out)
+
+
+def inputs(width, integer=False):
     rng = random.Random(347)
     special = [bits(x, width) for x in (0., -0., 1., -1., math.inf, -math.inf, math.nan)]
     special += [1, (1 << (width - 1)) + 1, bits(math.inf, width) - 1]
+    if integer:
+        high = 1 << (width - 1)
+        special = [0, 1, high - 1, high, 2 * high - 1]
+        for precision in (24, 53):
+            if width > precision:
+                half = high >> precision
+                for delta in (half - 1, half, half + 1, 3 * half, 3 * half + 1):
+                    yield high + delta, high + delta
+        special += [2, high + 1, 2 * high - 2, high // 2, high // 2 + 1]
     yield from product(special, repeat=2)
     for _ in range(500):
         yield rng.getrandbits(width), rng.getrandbits(width)
@@ -86,9 +107,9 @@ def check(arch):
     gp_args = {"x86_64": (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI),
                "aarch64": (arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1),
                "riscv64": (rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1)}[arch]
-    cpu.mem_map(BASE, 8192)
+    cpu.mem_map(BASE, 12288)
     cpu.mem_map(STACK - 4096, 12288)
-    cases = list(product((32, 64), range(len(OPS) + 2), (0, 1)))
+    cases = list(product((32, 64), range(len(OPS) + 6), (0, 1)))
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "floating"
         path.write_bytes(b"".join(struct.pack("<5Bq", 39, w, op, swap, 0, 0)
@@ -105,8 +126,10 @@ def check(arch):
         if arch == "riscv64" and op < 5:
             check_rv_precision(code, w, op)
         out = 96 - w if op == 4 else w
+        if op >= 15:
+            out = 32 if op in (15, 17) else 64
         upper = 0xffffffff00000000 if w == 32 else 0
-        for a, b in inputs(w):
+        for a, b in inputs(w, op >= 15):
             cpu.reg_write(reg, a | upper)
             cpu.reg_write(reg + 1, b | upper)
             if link is None:
@@ -120,6 +143,8 @@ def check(arch):
                 expected = OPS[op](y, x) if swap else OPS[op](x, y)
             else:
                 expected = b if swap else a
+                if op >= 15:
+                    expected = integer_bits(expected, w, out, op < 17)
                 if op == 13:
                     cpu.reg_write(gp_result, 0xdeadbeef)
                 else:
@@ -134,7 +159,7 @@ def check(arch):
                 if arch == "riscv64" and op == 13 and w == 32:
                     expected |= upper if expected >> 31 else 0
                 else:
-                    actual &= (1 << w) - 1
+                    actual &= (1 << out) - 1
                 assert actual == expected, (arch, cases[i], hex(actual), hex(expected), code.hex())
                 runs += 1
                 continue

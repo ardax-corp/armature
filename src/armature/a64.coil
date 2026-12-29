@@ -342,6 +342,8 @@ fn emit_range(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::ToF32(_) => {},
+                    Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
@@ -748,6 +750,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_copy,
         fp_bits,
         fp_to_bits,
+        fp_from_int,
         fp_const,
         fp_convert,
         fp_binary,
@@ -784,6 +787,20 @@ fn fp_to_bits(Code code, bool wide, int dst, int src) {
         0x1e260000
     };
     code.word(mov | (src << 5) | dst);
+}
+
+fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    let op = 0x1e220000; // SCVTF S, W
+    if wide {
+        op = op | (1 << 22);
+    }
+    if long {
+        op = op | (1 << 31);
+    }
+    if ext == Extension::Unsigned {
+        op = op | (1 << 16);
+    }
+    code.word(op | (src << 5) | dst);
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {

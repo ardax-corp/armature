@@ -12,6 +12,7 @@ use armature::convention::Location;
 use armature::passes::live_with;
 use armature::ir::FloatCmp;
 use armature::ir::Conversion;
+use armature::ir::Extension;
 use armature::ir::call_inputs;
 use armature::stack::reload;
 use armature::stack::access;
@@ -32,6 +33,7 @@ class FloatTarget {
     pub copy: fn(Code, bool, int, int) -> unit,
     pub bits: fn(Code, bool, int, int) -> unit,
     pub to_bits: fn(Code, bool, int, int) -> unit,
+    pub from_int: fn(Code, bool, bool, Extension, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
     pub convert: fn(Code, bool, int, int) -> unit,
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
@@ -240,8 +242,8 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
         }
         start = id + 1;
-        if let Node::Convert(Conversion::Bitcast, v) = node {
-            if floating(widths[id]) {
+        if let Node::Convert(kind, v) = node {
+            if !floating(widths[v]) {
                 let loc = regs[id];
                 if loc >= 0 {
                     let wide = widths[id] == Width::F64;
@@ -251,10 +253,30 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
                     } else {
                         loc
                     };
-                    t.bits(code, wide, dst, src);
+                    match kind {
+                        Conversion::ToF32(ext) => t.from_int(
+                            code,
+                            wide,
+                            widths[v] == Width::I64,
+                            ext,
+                            dst,
+                            src,
+                        ),
+                        Conversion::ToF64(ext) => t.from_int(
+                            code,
+                            wide,
+                            widths[v] == Width::I64,
+                            ext,
+                            dst,
+                            src,
+                        ),
+                        default => t.bits(code, wide, dst, src),
+                    }
                     write(code, t, wide, loc, dst);
                 }
-            } else {
+                id = id + 1;
+                continue;
+            } else if !floating(widths[id]) {
                 let loc = gp[id];
                 if loc >= 0 {
                     let wide = widths[v] == Width::F64;
@@ -269,9 +291,9 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
                         access(code, m, dst, loc, true);
                     }
                 }
+                id = id + 1;
+                continue;
             }
-            id = id + 1;
-            continue;
         }
         if let Node::CompareFloat(op, a, b) = node {
             let loc = gp[id];

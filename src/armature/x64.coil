@@ -515,6 +515,8 @@ fn emit_range(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::ToF32(_) => {},
+                    Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
@@ -1009,6 +1011,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_copy,
         fp_bits,
         fp_to_bits,
+        fp_from_int,
         fp_const,
         fp_convert,
         fp_binary,
@@ -1035,6 +1038,49 @@ fn fp_bits(Code code, bool wide, int dst, int src) {
 fn fp_to_bits(Code code, bool wide, int dst, int src) {
     code.emit(0x66);
     code.x86_rr(0x0f7e, src, dst, wide);
+}
+
+fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    let prefix = if wide {
+        0xf2
+    } else {
+        0xf3
+    };
+    if ext == Extension::Signed {
+        code.emit(prefix);
+        code.x86_rr(0x0f2a, dst, src, long);
+        return;
+    }
+    if !long {
+        code.x86_rr(0x8b, 10, src, false);
+        code.emit(prefix);
+        code.x86_rr(0x0f2a, dst, 10, true);
+        return;
+    }
+    code.x86_rr(0x85, src, src, true);
+    code.emit(0x78); // JS
+    let high = code.offset();
+    code.emit(0);
+    code.emit(prefix);
+    code.x86_rr(0x0f2a, dst, src, true);
+    code.emit(0xeb);
+    let done = code.offset();
+    code.emit(0);
+    code.patch_x86_short(high);
+    // Convert half with a sticky low bit so ties round correctly.
+    // Doubling the rounded result is exact at both precisions.
+    copy_reg(code, 10, src);
+    if src != 11 {
+        copy_reg(code, 11, src);
+    }
+    code.x86_rr(0xd1, 5, 10, true);
+    code.x86_rr(0x83, 4, 11, false);
+    code.emit(1);
+    code.x86_rr(0x0b, 10, 11, true);
+    code.emit(prefix);
+    code.x86_rr(0x0f2a, dst, 10, true);
+    fp_binary(code, FloatOp::Add, wide, dst, dst, dst);
+    code.patch_x86_short(done);
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {

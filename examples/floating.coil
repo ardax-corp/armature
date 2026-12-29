@@ -5,6 +5,7 @@ use armature::ir::Node;
 use armature::ir::FloatCmp;
 use armature::ir::Binary;
 use armature::ir::Conversion;
+use armature::ir::Extension;
 use armature::ir::FloatOp;
 use armature::ir::Width;
 use armature::ir::Function;
@@ -136,6 +137,24 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     }
     flip.output = changed[0];
     let _ = m.function("flip_signs", flip)?;
+
+    // Convert directly to single precision, including values above INT64_MAX.
+    let numeric = Function::new([p, p], s);
+    let ints: Vec<int> = Vec::new();
+    while ints.len() < 32 {
+        ints.push(numeric.push(Node::LoadAt(Width::I64, 0, ints.len() * 8)));
+    }
+    let singles: Vec<int> = Vec::new();
+    for v in ints {
+        singles.push(numeric.push(Node::Convert(Conversion::ToF32(Extension::Unsigned), v)));
+    }
+    index = 0;
+    for v in singles {
+        let _ = numeric.push(Node::StoreAt(1, index * 4, v));
+        index = index + 1;
+    }
+    numeric.output = singles[31];
+    let _ = m.function("unsigned_singles", numeric)?;
     return Ok(m.finish());
 }
 

@@ -177,3 +177,27 @@ test("bitcast exchanges equal-width integer and floating representations") {
     bad.output = bad.push(Node::Convert(Conversion::Bitcast, 0));
     assert!(matches!(Err(Error::InvalidConversion(1)), verify(bad)));
 }
+
+test("numeric conversions take integers and infer the requested precision") {
+    for w in [Width::I32, Width::I64] {
+        for ext in [Extension::Signed, Extension::Unsigned] {
+            let f = Function::new([w], Width::F64);
+            let a = f.push(Node::Convert(Conversion::ToF32(ext), 0));
+            let b = f.push(Node::Convert(Conversion::ToF64(ext), 0));
+            let c = f.push(Node::Convert(Conversion::Promote, a));
+            f.output = f.push(Node::Float(FloatOp::Sub, b, c));
+            let types = verify(f)?;
+            assert!(types[a] == Width::F32 && types[b] == Width::F64);
+            assert!(generate(new SystemV(), f).is_ok());
+            assert!(generate(new Aapcs(), f).is_ok());
+            assert!(generate(new Lp64d(), f).is_ok());
+        }
+    }
+    for w in [Width::F32, Width::F64, Width::Bool] {
+        let f = Function::new([w], Width::F32);
+        f.output = f.push(Node::Convert(Conversion::ToF32(Extension::Signed), 0));
+        assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
+        f.nodes[0] = Node::Convert(Conversion::ToF64(Extension::Unsigned), 0);
+        assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
+    }
+}

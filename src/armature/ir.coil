@@ -53,6 +53,13 @@ enum Extension {
     Unsigned,
 }
 
+fn integer_source(Width w, Width result, int id) -> Result<Width, Error> {
+    if w != Width::I32 && w != Width::I64 {
+        raise Error::InvalidConversion(id);
+    }
+    return Ok(result);
+}
+
 fn width_bytes(Width w) -> int {
     if w == Width::Bool {
         return 1;
@@ -81,6 +88,8 @@ enum Conversion {
     Promote,
     Demote,
     Bitcast,
+    ToF32(Extension),
+    ToF64(Extension),
 }
 
 /// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
@@ -457,6 +466,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let result = match kind {
+                Conversion::ToF32(_) => {
+                    return integer_source(widths[value], Width::F32, id);
+                },
+                Conversion::ToF64(_) => {
+                    return integer_source(widths[value], Width::F64, id);
+                },
                 Conversion::Bitcast => {
                     return match widths[value] {
                         Width::I32 => Ok(Width::F32),

@@ -232,7 +232,10 @@ A target can reject these functions with `Error::Unsupported` or call
    width flag is true for F64. Use `bits(code, wide, dst, src)` to move
    from integer to floating registers and `to_bits(code, wide, dst, src)`
    for the reverse. Preserve NaN payloads and follow the target ABI for
-   upper bits of F32 and I32 results. For `convert` it describes the destination
+   upper bits of F32 and I32 results. For numeric conversion, implement
+   `from_int(code, wide, long, ext, dst, src)`. The second flag selects
+   I64 instead of I32. Interpret the input according to `ext` and round
+   once to the destination precision. For `convert` it describes the destination
    precision. The source always has the other precision. The memory callback receives a floating register, integer
    base, signed byte displacement and store flag. Reserve any extra
    integer scratch registers outside the argument list. Arithmetic
