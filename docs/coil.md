@@ -592,12 +592,9 @@ references, partial application and user cleanup remain unsupported.
 ### Create a closure inside a loop
 
 A branch or loop can create a borrowed closure. Armature reserves one
-stack slot per construction site and rewrites its captures each time
-the site executes. The frame size stays fixed as the iteration count
-grows. The adapter follows the handle through block arguments and
-rejects a handle carried back into its own construction block. This
-conservative check can reject a loop even if its earlier handle would
-be used only at the start of the block.
+stack slot per construction site when no older handle reaches that site.
+It rewrites the captures each time the site executes. The frame size
+stays fixed as the iteration count grows.
 
 The [example](../adapters/fixtures/iteration.coil) captures the current
 index and adds it to a running total, skipping index 2. Build on x86-64
@@ -615,13 +612,41 @@ target/iteration
 ```
 
 The [C test](../tests/iteration.c) prints the totals for −2 through 20
-and checks that 10,000 iterations produce 49,994,998. In the
-[overlapping example](../adapters/fixtures/carried.coil), the loop
-creates a new closure before calling the previous one. That would
-overwrite the previous index, so the importer reports
-`MIR closure survives stack slot reuse`. Closures with overlapping
-lifetimes at one construction site need separate storage and remain
-unsupported.
+and checks that 10,000 iterations produce 49,994,998.
+
+### Keep closures across iterations
+
+The [overlapping example](../adapters/fixtures/carried.coil) constructs a
+new closure before invoking one saved from a previous iteration. The
+`carried` loop retains one previous closure and `lag` retains two. Both
+start with a closure supplied by their caller.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/carried.coil -o target/carried.ccoil
+scripts/archive-object.sh target/carried.ccoil --closure run_carried,run_lag \
+    x86_64 target/carried.o \
+    --callback consume 0 invoke_old i64,i64,i64 \
+    --capture-in carried invoke_old i64,i64,i64 \
+    --capture-in lag invoke_old i64,i64,i64 \
+    --capture-in run_carried invoke_old i64,i64,i64 \
+    --capture-in run_lag invoke_old i64,i64,i64
+cc -DCARRIED_MAIN tests/carried.c target/carried.o -o target/carried
+target/carried
+```
+
+The [test](../tests/carried.c) prints both totals for each input from
+−2 through 20, then checks 10,000 iterations. With a seed of 7 and two
+iterations, the totals are 7 and 14.
+
+The adapter follows each handle through block arguments, including
+merges and back edges. If up to *k* incoming arguments can hold older
+handles from the same site, it reserves *k + 1* slots there and chooses
+an unused one before writing the new captures. Duplicate handles and
+merges can cause conservative overestimates. Each slot includes the tag
+when sharing a dispatcher. The normal [stack frame limit](memory.md#local-stack-storage)
+still applies. Callers must keep all borrowed environments alive through
+the call. No closure may outlive the frame that owns its storage.
 
 ### Share one dispatcher across lambdas
 

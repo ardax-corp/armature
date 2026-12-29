@@ -1,7 +1,7 @@
 use io::sync::println;
 
 #[inline(never)]
-fn visit(fn(int x) -> int f, int y) -> int {
+fn consume(fn(int x) -> int f, int y) -> int {
     return f(y);
 }
 
@@ -12,13 +12,44 @@ fn carried(int n, fn(int x) -> int start) -> int {
     let total = 0;
     while i < n {
         let next = fn (int x) use (i) => x + i;
-        total = visit(prev, total);
+        total = consume(prev, total);
         prev = next;
         i += 1;
     }
     return total;
 }
 
+#[inline(never)]
+fn lag(int n, fn(int x) -> int start) -> int {
+    let first = start;
+    let second = start;
+    let i = 0;
+    let total = 0;
+    while i < n {
+        let next = fn (int x) use (i, n) => x + i + n;
+        total = consume(first, total);
+        first = second;
+        second = next;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn run_lag(int n, int seed) -> int {
+    return lag(n, fn (int x) use (seed) => x + seed);
+}
+
+#[inline(never)]
+fn run_carried(int n, int seed) -> int {
+    return carried(n, fn (int x) use (seed) => x + seed);
+}
+
 fn main() {
-    println(carried(5, fn (int x) => x + 1).show())?;
+    let n = -2;
+    while n <= 20 {
+        println(run_carried(n, 7).show())?;
+        println(run_lag(n, 7).show())?;
+        n += 1;
+    }
 }

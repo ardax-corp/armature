@@ -1,4 +1,4 @@
-use coil::lifetime::check_captures;
+use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
 use armature::copy::Access;
@@ -1104,7 +1104,7 @@ impl Reader {
         let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         if self.has_capture && n > 1 {
-            check_captures(graph)?;
+            graph = plan_captures(graph);
         }
         self.metadata(trace, trace.sites.len() > start)?;
         if self.homes.len() > 0 {

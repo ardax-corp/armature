@@ -2,53 +2,194 @@
 // permits borrowed environments only as call operands or edge arguments.
 // Calls return scalars, so every surviving alias crosses an explicit edge.
 use armature::graph::Graph;
+use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Edge;
 use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Unary;
+use armature::passes::remap_node;
+use coil::guards::finish;
 use collections::set::HashSet;
+use collections::map::HashMap;
 
-fn follow(Edge edge, int value, int origin, Vec<(int, int)> work, HashSet<int> seen) {
+fn follow(Edge edge, int value, Vec<(int, int)> work, HashSet<int> seen) {
     for i in 0..edge.args.len() {
-        if edge.args[i] != value {
-            continue;
-        }
-        if edge.target == origin {
-            raise "MIR closure survives stack slot reuse";
-        }
-        let key = (edge.target << 32) | i;
-        if seen.insert(key) {
+        if edge.args[i] == value && seen.insert((edge.target << 32) | i) {
             work.push((edge.target, i));
         }
     }
 }
 
-/// One slot per constructor. A value carried into its own defining
-/// block may alias an earlier iteration, even through a chain of merges.
-fn check_captures(Graph g) {
+// Count each returning parameter once. Continue through it to catch a
+// value shifted to another parameter by a later loop iteration.
+fn returning(Graph g, int origin, int slot, Vec<(int, int)> work, HashSet<int> seen) -> Vec<int> {
+    let aliases: Vec<int> = Vec::new();
+    if seen.len() > 0 {
+        seen.clear();
+    }
+    work.push((origin, slot));
+    while work.len() > 0 {
+        let (at, value) = work.pop() ?? (0, 0);
+        if at == origin && value != slot {
+            aliases.push(value);
+        }
+        match g.blocks[at].exit {
+            Exit::Jump(edge) => follow(edge, value, work, seen),
+            Exit::Branch(_, yes, no) => {
+                follow(yes, value, work, seen);
+                follow(no, value, work, seen);
+            },
+            default => {},
+        }
+    }
+    return aliases;
+}
+
+fn equal_word(Block b, int x, int y) -> int {
+    let bit = b.push(Node::Apply(Binary::Eq, x, y));
+    return b.push(Node::Convert(Conversion::ZeroExtend, bit));
+}
+
+// k incoming pointers can exclude at most k of k+1 slots. An unrelated
+// pointer from a merge may conservatively mark a bit too. Each pointer
+// marks at most one bit, and no incoming pointer is dereferenced here.
+fn available(Block b, int base, int bytes, Vec<int> aliases) -> int {
+    if aliases.len() == 1 {
+        return equal_word(b, base, aliases[0]);
+    }
+    let one = b.push(Node::Const(Width::I64, 1));
+    let zero = b.push(Node::Const(Width::I64, 0));
+    let ones = b.push(Node::Const(Width::I64, -1));
+    let words = 1 + aliases.len() / 64;
+    let occupied: Vec<int> = Vec::new();
+    let labels: Vec<int> = Vec::new();
+    for i in 0..words {
+        occupied.push(zero);
+        if words > 1 {
+            labels.push(b.push(Node::Const(Width::I64, i)));
+        }
+    }
+    // Only the low six bits are needed for one mask. Factor the
+    // stride into 2^bits * odd, then undo the odd factor modulo 64.
+    // A non-pool pointer can collide with a slot but never adds a
+    // second exclusion. Use full indices for multiple masks.
+    let bits = 0;
+    let odd = bytes;
+    while (odd & 1) == 0 {
+        bits += 1;
+        odd = odd >> 1;
+    }
+    let inverse = 1;
+    while ((inverse * odd) & 63) != 1 {
+        inverse += 2;
+    }
+    let shift = b.push(Node::Const(Width::I64, bits));
+    let factor = if odd == 1 {
+        one
+    } else {
+        let value = if words == 1 {
+            inverse
+        } else {
+            odd
+        };
+        b.push(Node::Const(Width::I64, value))
+    };
+    let word_shift = if words == 1 {
+        zero
+    } else {
+        b.push(Node::Const(Width::I64, 6))
+    };
+    for alias in aliases {
+        let delta = b.push(Node::Apply(Binary::Sub, alias, base));
+        let index = b.push(Node::Apply(Binary::ShrU, delta, shift));
+        if odd != 1 {
+            let op = if words == 1 {
+                Binary::Mul
+            } else {
+                Binary::DivU
+            };
+            index = b.push(Node::Apply(op, index, factor));
+        }
+        // Shifts take the low six count bits. For larger sets select
+        // the destination word separately.
+        let word = if words > 1 {
+            b.push(Node::Apply(Binary::ShrU, index, word_shift))
+        } else {
+            zero
+        };
+        for i in 0..words {
+            let flag = if words == 1 {
+                one
+            } else {
+                equal_word(b, word, labels[i])
+            };
+            let mask = b.push(Node::Apply(Binary::Shl, flag, index));
+            occupied[i] = b.push(Node::Apply(Binary::Or, occupied[i], mask));
+        }
+    }
+    let index = zero;
+    let searching = one;
+    for mask in occupied {
+        let free = b.push(Node::Apply(Binary::Xor, mask, ones));
+        let count = b.push(Node::Unary(Unary::Ctz, free));
+        if words == 1 {
+            return count;
+        }
+        let advance = b.push(Node::Apply(Binary::Mul, count, searching));
+        index = b.push(Node::Apply(Binary::Add, index, advance));
+        let full = equal_word(b, free, zero);
+        searching = b.push(Node::Apply(Binary::And, searching, full));
+    }
+    return index;
+}
+
+fn rewrite(Block src, HashMap<int, Vec<int>> pools) -> Block {
+    let out = Block::new(src.params);
+    let ids: Vec<int> = Vec::new();
+    for i in 0..src.params.len() {
+        ids.push(i);
+    }
+    for i in 0..src.nodes.len() {
+        let node = src.nodes[i];
+        if let Node::StackSlot(bytes) = node {
+            if let Some(aliases) = pools.get(i) {
+                let base = out.push(Node::StackSlot(bytes * (1 + aliases.len())));
+                let stride = out.push(Node::Const(Width::I64, bytes));
+                let index = available(out, base, bytes, aliases);
+                let offset = out.push(Node::Apply(Binary::Mul, index, stride));
+                ids.push(out.push(Node::Apply(Binary::Add, base, offset)));
+                continue;
+            }
+        }
+        ids.push(out.push(remap_node(node, ids)));
+    }
+    out.exit = finish(src.exit, ids);
+    return out;
+}
+
+/// Keep the ordinary single-slot path when no earlier handle survives.
+fn plan_captures(Graph g) -> Graph {
     let work: Vec<(int, int)> = Vec::new();
     let seen: HashSet<int> = HashSet::new();
+    let pools: HashMap<int, Vec<int>> = HashMap::new();
     for origin in 0..g.blocks.len() {
         let block = g.blocks[origin];
         for i in 0..block.nodes.len() {
             if let Node::StackSlot(_) = block.nodes[i] {
-                if seen.len() > 0 {
-                    seen.clear();
-                }
-                work.push((origin, block.params.len() + i));
-                while work.len() > 0 {
-                    let (at, value) = work.pop() ?? (0, 0);
-                    match g.blocks[at].exit {
-                        Exit::Jump(edge) => {
-                            follow(edge, value, origin, work, seen)?;
-                        },
-                        Exit::Branch(_, yes, no) => {
-                            follow(yes, value, origin, work, seen)?;
-                            follow(no, value, origin, work, seen)?;
-                        },
-                        default => {},
-                    }
+                let aliases = returning(g, origin, block.params.len() + i, work, seen);
+                if aliases.len() > 0 {
+                    let _ = pools.insert(i, aliases);
                 }
             }
         }
+        // Rewriting preserves parameter numbering and all edge positions.
+        if pools.len() > 0 {
+            g.blocks[origin] = rewrite(block, pools);
+            pools.clear();
+        }
     }
+    return g;
 }

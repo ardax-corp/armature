@@ -86,6 +86,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support scalar indirect calls through explicit runtime dispatchers,
    [borrowed closures with scalar captures](docs/coil.md#borrow-a-closure-with-scalar-captures),
    [loop-local closures](docs/coil.md#create-a-closure-inside-a-loop),
+   [closures carried across iterations](docs/coil.md#keep-closures-across-iterations),
    [shared dispatchers for different capture layouts](docs/coil.md#share-one-dispatcher-across-lambdas),
    [capture-free named functions](docs/coil.md#pass-named-functions-from-coil),
    [runtime selection in branches and loops](docs/coil.md#choose-a-callback-at-runtime)

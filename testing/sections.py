@@ -21,7 +21,11 @@ def fixture_bodies(fixture):
     header = data[:offset]
     source = Path(f"adapters/fixtures/{fixture}.coil").read_text()
     names = re.findall(r"^fn (\w+)\(", source, re.M)
-    if fixture in ("captures", "iteration", "carried"):
+    if fixture == "carried":
+        for parent in names[1:-1]:
+            name, = set(re.findall(rb"(?<![a-zA-Z_])" + re.escape(parent.encode()) + rb"::<lambda@[0-9]+>", data))
+            names.insert(names.index(parent) + 1, name.decode())
+    if fixture in ("captures", "iteration"):
         # Lambda names contain a byte offset that changes with source formatting.
         parent = names[-2].encode()
         name, = set(re.findall(re.escape(parent) + rb"::<lambda@[0-9]+>", data))
@@ -500,20 +504,19 @@ def iteration():
         header, bodies = fixture_bodies(fixture)
         key = ",".join(bodies)
         data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
-        target = list(bodies)[-1]
-        label, = struct.unpack_from("<I", bodies[target], 8 + len(target))
-        opts = ["--callback", "visit", "0", "invoke_i", "i64,i64,i64",
-                "--capture", str(label), "invoke_i", "i64,i64,i64"]
-        if fixture == "carried":
-            reject(data, "closure survives stack slot reuse", key, *opts)
-            continue
-        path = Path("target/iteration.cnmir")
+        dispatch = "invoke_old" if fixture == "carried" else "invoke_i"
+        opts = ["--callback", next(iter(bodies)), "0", dispatch, "i64,i64,i64"]
+        for target, body in bodies.items():
+            if "::<lambda@" in target:
+                label, = struct.unpack_from("<I", body, 8 + len(target))
+                opts.extend(["--capture", str(label), dispatch, "i64,i64,i64"])
+        path = Path(f"target/{fixture}.cnmir")
         path.write_bytes(data)
         for arch in ("x86_64", "aarch64", "riscv64"):
-            obj = Path(f"target/{arch}-iteration.o")
+            obj = Path(f"target/{arch}-{fixture}.o")
             obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
             assert not subprocess.check_output(["nm", "-u", obj])
-    print("Loop-local closure accepted and overlapping iterations rejected")
+    print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
 def memory():

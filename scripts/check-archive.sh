@@ -7,6 +7,10 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 work=$(mktemp -d target/archive-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 driver=scripts/archive-object.sh
+coil --root adapters --root src --root "$stdlib" --fold-calls off \
+    testing/capture_slots.coil -- "$(uname -m)" > "$work/slots.o"
+cc -shared "$work/slots.o" -o "$work/slots.so"
+python3 testing/capture_slots.py "$work/slots.so"
 input=$work/input.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/group.coil -o "$input"
 "$driver" "$input" --list > "$work/entries"
@@ -53,6 +57,10 @@ for fixture in iteration carried; do
         "adapters/fixtures/$fixture.coil" -o "$work/$fixture.ccoil"
 done
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$work/carried.ccoil" --closure run_carried,run_lag "$arch" "$work/carried.o" \
+        --callback consume 0 invoke_old i64,i64,i64 \
+        --capture-in carried invoke_old i64,i64,i64 --capture-in lag invoke_old i64,i64,i64 \
+        --capture-in run_carried invoke_old i64,i64,i64 --capture-in run_lag invoke_old i64,i64,i64
     "$driver" "$work/iteration.ccoil" --closure repeated "$arch" "$work/iteration.o" \
         --callback visit 0 invoke_i i64,i64,i64 --capture-in repeated invoke_i i64,i64,i64
     "$driver" "$two" --closure two "$arch" "$work/two.o" \
@@ -107,6 +115,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DCARRIED_MAIN tests/carried.c "$work/carried.o" -o "$work/test-carried"
+        "$work/test-carried" > "$work/carried.txt"
         cc -DITERATION_MAIN tests/iteration.c "$work/iteration.o" -o "$work/test-iteration"
         "$work/test-iteration" > "$work/iteration.txt"
         cc -DTWO_MAIN tests/two_captures.c "$work/two.o" -o "$work/test-two"
@@ -161,8 +171,6 @@ reject "$captures" 'no captured target' --closure captured x86_64 "$work/existin
     --capture-in apply_twice invoke_capture i64,i64,i64
 reject "$input" 'missing function' --closure weighted_total x86_64 "$work/existing.o" \
     --import @typo other i64
-reject "$work/carried.ccoil" 'closure survives stack slot reuse' --closure carried x86_64 \
-    "$work/existing.o" --callback visit 0 invoke_i i64,i64,i64 --capture-in carried invoke_i i64,i64,i64
 head -c 64 "$input" > "$work/broken.ccoil"
 reject "$work/broken.ccoil" 'cannot read Coil archive' weighted_total x86_64 "$work/existing.o"
 echo "Archive selection, linked execution, and failure handling passed"
