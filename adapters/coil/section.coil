@@ -1,3 +1,4 @@
+use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::guards::failure;
 use coil::lifetime::plan_captures;
@@ -2069,6 +2070,38 @@ fn import_coil_rc(
     bool locations,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     return retained_group(section, names, Retention::CoilRc, handler, locations);
+}
+
+/// Runtime callers check the context after each call. The driver maps
+/// the local TrapSite index to its native site before invoking Coil.
+fn import_coil_unwind(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    if symbol == "" ||
+       symbol == "coil_native_unwind" ||
+       symbol == "coil_native_index" ||
+       symbol == "coil_native_len" ||
+       symbol == "coil_native_alloc" ||
+       symbol == "coil_native_rc" {
+        raise "invalid MIR unwind symbol";
+    }
+    for b in to_bytes(symbol) {
+        if b == 0 as byte {
+            raise "invalid MIR unwind symbol";
+        }
+    }
+    for name in names {
+        if name == symbol {
+            raise "invalid MIR unwind symbol";
+        }
+    }
+    let (graphs, sites) = import_coil_rc(section, names, "", true)?;
+    for i in 0..graphs.len() {
+        graphs[i] = route_unwind(graphs[i], symbol)?;
+    }
+    return Ok((graphs, sites));
 }
 
 fn retained_group(

@@ -37,6 +37,8 @@ done
 host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o target/check-index
 target/check-index
+cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwind.o" -o target/check-unwind
+target/check-unwind
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
 target/check-tag
 for mode in group split; do

@@ -1,5 +1,5 @@
 // Test the driver boundary independently of Coil's private object layout.
-#ifndef CROSS_ENTRY
+#if !defined(CROSS_ENTRY) && !defined(UNWIND)
 #include <setjmp.h>
 static jmp_buf caught;
 #endif
@@ -34,6 +34,17 @@ __asm__(".text\n.globl _start\n_start:\nbl main\n.globl finish\nfinish:\nmov x8,
 #endif
 #endif
 
+#ifdef UNWIND
+static long panics;
+
+long report_panic(long context, long code, long location) {
+    if (context != (long)&reads) __builtin_trap();
+    ++panics;
+    reason = code;
+    site = location;
+    return 123; // The hook result must never become the function result.
+}
+#else
 long bounds(long code, long location) {
     reason = code;
     site = location;
@@ -43,14 +54,20 @@ long bounds(long code, long location) {
     longjmp(caught, 1);
 #endif
 }
+#endif
 
-#ifndef CROSS_ENTRY
+#if !defined(CROSS_ENTRY) || defined(UNWIND)
 static int fails(long i, long j, long expected_reason, long expected_site, long count) {
     reads = 0;
+#ifdef UNWIND
+    long before = panics;
+    if (read_pair(INPUT, i, j) != 0 || panics != before + 1) return 1;
+#else
     if (!setjmp(caught)) {
         (void)read_pair(INPUT, i, j);
         return 1;
     }
+#endif
     return reason != expected_reason || site != expected_site || reads != count;
 }
 #endif
@@ -67,7 +84,11 @@ int main(void) {
     if (!__builtin_signbit(read_float(INPUT, 1))) return 4;
     data[1] = 0x3ff8000000000000L;
     if (read_float(INPUT, 1) != 1.5) return 5;
-#ifdef CROSS_ENTRY
+#ifdef UNWIND
+    if (panics || read_float(INPUT, 3) != 0.0 || reason != 5 || site != 1) return 10;
+    if (read_bool(INPUT, -1) || reason != 5 || site != 2 || panics != 2) return 11;
+#endif
+#if defined(CROSS_ENTRY) && !defined(UNWIND)
     reads = 0;
     (void)read_pair(INPUT, 1, -1);
     return 6;

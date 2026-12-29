@@ -44,3 +44,43 @@ for engine in native wasm; do
     diff -u "$work/$engine" "$work/actual"
 done
 echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 102 length checks, 68 indexed reads, 102 retains and 34 releases"
+# Compare a real panic including its caller frame and process exit status.
+args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
+      --fold-calls off --auto-par off testing/bounds.coil)
+coil compile "${args[@]}" -o "$work/bounds.ccoil"
+coil package --release --emit obj "${args[@]}" -o "$work/bounds.o"
+scripts/archive-object.sh "$work/bounds.ccoil" samples::read_int x86_64 \
+    "$work/read.o" --coil-unwind report_panic 2>"$work/sites" || { cat "$work/sites" >&2; exit 1; }
+frame=$(python3 - "$work/sites" <<'PY'
+from pathlib import Path
+import sys
+site, body, value, file_id, start, end, scope = map(int, Path(sys.argv[1]).read_text().split())
+path = Path("adapters/fixtures/samples.coil")
+source = path.read_bytes()
+assert site == body == scope == 0 and source[start:end] == b"xs[i]"
+line = source[:start].count(b"\n") + 1
+column = start - source.rfind(b"\n", 0, start) - 1
+print(f"  in samples::read_int at {path}:{line}:{column}")
+PY
+)
+id=$(python3 testing/runtime_symbols.py "$work/bounds.o" samples::read_int)
+objcopy --globalize-symbol="$id" --globalize-symbol=coil_native_len \
+    --globalize-symbol=coil_native_index --globalize-symbol=coil_native_unwind \
+    --globalize-symbol=coil_rt_report_texts "$work/bounds.o" "$work/exposed.o"
+objcopy --weaken-symbol="$id" "$work/exposed.o" "$work/runtime.o"
+cc "-DREAD_INT=$id" "-DEXPECTED_FRAME=\"$frame\"" -DONLY_PANIC \
+    tests/runtime_bridge.S tests/runtime_unwind.c "$work/runtime.o" "$work/read.o" \
+    -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/panic"
+check_panic() {
+    local label=$1 status=0
+    shift
+    "$@" >"$work/$label.out" 2>"$work/$label.err" || status=$?
+    [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
+    grep -Fxq "$frame" "$work/$label.err"
+}
+check_panic mixed "$work/panic"
+for engine in native wasm; do
+    check_panic "$engine" coil --engine "$engine" "${args[@]}"
+    diff -u "$work/$engine.err" "$work/mixed.err"
+done
+echo "Coil panic message, source locations, caller trace and exit status matched native and Wasm"

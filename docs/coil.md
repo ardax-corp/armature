@@ -521,10 +521,52 @@ configured and traps if the handler returns. In `read_pair`, a failing
 first index prevents both reads. A failing second index prevents the
 addition. Each operation has its own site.
 
-This is the standalone trap ABI. It does not run Coil's panic unwinder,
-deferred cleanup or backtrace printer. Indexing in owning variants,
+For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Indexing in owning variants,
 reference results, writes and indexing through managed temporaries remain
 unsupported.
+
+### Propagate a panic to Coil
+
+Use `--coil-unwind SYMBOL` in place of `--coil-rc` when the caller is a
+Coil runtime frame that checks for panic after a call. This mode uses
+the same leading context argument and automatically emits a
+[site table](#report-source-locations-for-traps) on standard error.
+For example, build the [bounds fixture](../testing/bounds.coil) after
+building the archive driver.
+
+```bash
+coil compile --root adapters/fixtures --root ../coil-stdlib/src \
+    --fold-calls off --auto-par off testing/bounds.coil -o target/bounds.ccoil
+scripts/archive-object.sh target/bounds.ccoil samples::read_int x86_64 \
+    target/read.o --coil-unwind report_panic 2>target/read.sites
+```
+
+The library equivalent is
+`coil::section::import_coil_unwind(section, names, "report_panic")`.
+It returns the graphs and their shared `TrapSite` table. For each
+function with bounds or arithmetic guards, Armature redirects failures
+to one block that calls the supplied symbol and returns a zero value
+of the function's result type. Successful paths keep their ordinary results.
+
+The driver must provide the following hook and caller behavior.
+
+1. Define `int64_t report_panic(int64_t context, int64_t reason, int64_t site)`.
+   Use the [reason codes](#integer-traps) unchanged. Map the local site
+   through this object's table to the native site assigned by your linker
+   or runtime driver. Preserve the body, source span and inline scope.
+2. Call `coil_native_unwind(context, reason, native_site)` and return zero.
+   The hook's result is ignored. Passing `coil_native_unwind` directly is
+   rejected because the two site number spaces are independent.
+3. **Check the context before using the result.** On panic, discard the
+   placeholder, propagate the failure with the caller's site and perform
+   the caller's cleanup. A zero result alone cannot indicate failure.
+
+Run `scripts/check-runtime.sh` on x86-64 Linux to compare a mixed
+executable's panic output, caller trace and exit status with both Coil
+engines. The [test hook](../tests/runtime_unwind.c) looks up one known
+frame in the toolkit's private report table. That lookup is specific to
+the fixture. Production drivers need their own site mapping. Functions
+requiring local deferred cleanup or owning indexed reads remain unsupported.
 
 ### Transfer owned parameters
 

@@ -59,7 +59,7 @@ for ((i=0; i < $#; i++)); do
                 requests+=("forward:@${options[i+offset]:-}")
             done
             ((i+=2)) ;;
-        --retain-return) ((i+=1)) ;;
+        --retain-return|--coil-unwind) ((i+=1)) ;;
         --host) ((i+=3)) ;;
         --callback) ((i+=4)) ;;
     esac

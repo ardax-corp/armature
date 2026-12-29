@@ -1,0 +1,50 @@
+// The context is the first parameter of every Coil runtime entry.
+// Re-localize only functions with traps so SSA carries the context along
+// the paths that need it, even when a guard is inside an inlined block.
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ssa::number_graph;
+use armature::ssa::localize;
+
+fn route_unwind(Graph graph, string symbol) -> Result<Graph, string> {
+    let base = 0;
+    let trapped = false;
+    for block in graph.blocks {
+        base += block.params.len() + block.nodes.len();
+        if let Exit::Trap(_, _) = block.exit {
+            trapped = true;
+        }
+    }
+    if !trapped {
+        return Ok(graph);
+    }
+    let p = match number_graph(graph) {
+        Ok(proc) => proc,
+        Err(_) => {
+            raise "invalid MIR unwind input";
+        },
+    };
+    let target = p.blocks.len();
+    for i in 0..target {
+        if let Exit::Trap(reason, site) = p.blocks[i].exit {
+            p.blocks[i].exit = Exit::Jump(new Edge(target, [reason, site]));
+        }
+    }
+    // One cold return per function. The caller must inspect the panic
+    // state before using this placeholder, regardless of its scalar type.
+    let fail = Block::new([Width::I64, Width::I64]);
+    fail.nodes.push(Node::Direct(symbol, [0, base, base + 1], Width::I64));
+    fail.nodes.push(Node::Const(graph.result, 0));
+    fail.exit = Exit::Return(base + 3);
+    p.blocks.push(fail);
+    return match localize(p) {
+        Ok(g) => Ok(g),
+        Err(_) => {
+            raise "invalid MIR unwind exit";
+        },
+    };
+}

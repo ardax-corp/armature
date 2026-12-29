@@ -1,6 +1,7 @@
 // Test only. Coil's x86-64 AOT bodies receive the context in R15.
 // Shift the ordinary arguments right by one and tail-call the adapter.
 .text
+#ifndef ONLY_PANIC
 .globl CHOOSE
 CHOOSE:
     mov %rdx, %rcx
@@ -24,6 +25,7 @@ OWN:
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp "retained::sign_text$own"
+#endif
 .macro array_body symbol, target
 .globl \symbol
 \symbol:
@@ -32,11 +34,12 @@ OWN:
     mov %r15, %rdi
     jmp "samples::\target"
 .endm
+array_body READ_INT, read_int
+#ifndef ONLY_PANIC
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets
 array_body FITS, fits
-array_body READ_INT, read_int
 array_body READ_FLOAT, read_float
 array_body READ_BOOL, read_bool
 array_body READ_BYTE, read_byte
@@ -51,4 +54,5 @@ SIZE:
 DOUBLES:
     mov %r15, %rdi
     jmp "samples::doubles"
+#endif
 .section .note.GNU-stack,"",@progbits

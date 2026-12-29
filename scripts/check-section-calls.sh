@@ -7,10 +7,16 @@ for arch in aarch64 riscv64; do
     if [[ $arch == riscv64 ]]; then
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
-    clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
-        -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
-        -DCROSS_ENTRY -Wl,-e,_start tests/index.c "target/$arch-index.o" -o "target/$arch-index"
-    "qemu-$arch" "target/$arch-index"
+    for abi in index unwind; do
+        opts=()
+        if [[ $abi == unwind ]]; then
+            opts=(-DUNWIND)
+        fi
+        clang "--target=$arch-linux-gnu" "${flags[@]}" "${opts[@]}" -fuse-ld=lld \
+            -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
+            -DCROSS_ENTRY -Wl,-e,_start tests/index.c "target/$arch-$abi.o" -o "target/$arch-$abi"
+        "qemu-$arch" "target/$arch-$abi"
+    done
     for mode in group split; do
         objects=("target/$arch-group.o" "target/$arch-dispatch.o" "target/$arch-factory.o" "target/$arch-retained.o")
         if [[ $mode == split ]]; then

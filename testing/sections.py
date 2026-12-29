@@ -537,6 +537,10 @@ def indexed():
         run = subprocess.run(["target/test-section", arch, ",".join(names), path,
                               "bounds", "--coil-rc", "--sites"], capture_output=True, check=True)
         Path(f"target/{arch}-index.o").write_bytes(run.stdout)
+        unwind = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                                 "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        assert unwind.stderr == run.stderr
+        Path(f"target/{arch}-unwind.o").write_bytes(unwind.stdout)
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [(site, body, source[start:end].strip()) for site, body, _, _, start, end, _ in rows] == [
             (0, 0, b"xs[i]"), (1, 1, b"xs[i]"), (2, 2, b"xs[i]"), (3, 3, b"xs[i]"),
@@ -553,6 +557,10 @@ def indexed():
                              capture_output=True, text=True)
         assert run.returncode == 1 and expected in run.stderr, run
     single = header + struct.pack("<I", 1) + bodies["read_int"]
+    for symbol in ("read_int", "coil_native_unwind", "coil_native_len", "coil_native_index"):
+        reject(single, "invalid MIR unwind symbol", "read_int", "--coil-unwind", symbol)
+    reject(single, "without a trap handler", "read_int", "report", "--coil-unwind", "hook")
+    reject(single, "without a trap handler", "read_int", "--coil-unwind")
     op = struct.pack("<BIIIB", 9, 2, 0, 1, 0)
     assert single.count(op) == 1
     for args, error in [
