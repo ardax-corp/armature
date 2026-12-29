@@ -280,7 +280,7 @@ and catch every missing binding.
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
 path you may pass the handler and the same `--sites`, `--host`, `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
-output object unchanged.
+output object unchanged. See also [factory bindings](#return-a-closure-to-its-caller).
 
 The archive and native MIR versions are independent. If the reader rejects
 a newer archive, rebuild the selector using the same Coil revision as the
@@ -465,7 +465,7 @@ when the forwarding chain reaches such a call. The reader rejects
 conflicting, missing, duplicate or unused bindings, and keeps ordinary
 integers distinct from handles even though both occupy I64 registers.
 
-Returning handles, reading object fields, dictionary calls and multiword
+Returning borrowed parameters, reading object fields, dictionary calls and multiword
 results remain unsupported. The archive driver cannot infer targets
 chosen solely by an external dispatcher. Include those definitions as
 roots or link them separately. With `--closure`, the driver automatically
@@ -586,8 +586,64 @@ Trap site body indices still refer to the selected definitions.
 (`i64`, `f64`, `bool`) per environment. Each occupies an eight-byte slot. Repeated calls may borrow
 the same environment. Any external provider must use the matching
 dispatcher and must never retain the address. An arbitrary integer handle
-is invalid for these dispatchers. Returning closures, capturing managed
-references, partial application and user cleanup remain unsupported.
+is invalid for these dispatchers. To return a fresh closure, use a
+[factory](#return-a-closure-to-its-caller). Capturing managed references,
+partial application and user cleanup remain unsupported.
+
+### Return a closure to its caller
+
+Use `--factory FUNCTION DISPATCHER RESULT,i64[,PARAM...]` for a local
+function that constructs a new closure and returns it. The caller owns
+the storage, so the result remains valid when the factory returns. A
+factory binding includes the capture binding for its lambda. The types
+describe the dispatcher, starting with its result and environment address.
+
+In [this example](../adapters/fixtures/factory.coil), `adder` captures
+an integer and `adjust` captures a double and a Boolean. Both return
+functions from integer to integer. The caller `combine` keeps both
+results live and calls the first again after invoking the second.
+`rolling` creates the next closure before using the previous one.
+
+Run on x86-64 Linux after building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/factory.coil -o target/factory.ccoil
+scripts/archive-object.sh target/factory.ccoil --closure combine,rolling \
+    x86_64 target/factory.o \
+    --factory adder invoke_add i64,i64,i64 \
+    --factory adjust invoke_add i64,i64,i64
+cc -DFACTORY_MAIN tests/factory.c target/factory.o -o target/factory
+target/factory
+```
+
+The [C test](../tests/factory.c) checks both output buffers, prints the
+two results for each input from −10 to 20 and checks 10,000 iterations.
+For input 2 the results are 9 and 7.
+
+**Calling convention.** The generated factory takes its ordinary scalar
+arguments followed by an eight-byte-aligned writable address in an I64
+slot. It writes the environment there and returns the same address.
+Allow eight bytes per capture plus eight bytes for the tag if multiple
+targets share the dispatcher. Here `adder` needs 16 bytes and `adjust`
+needs 24. Keep buffers distinct until their last use. Generated Coil
+callers reserve these buffers automatically and reuse them across
+iterations when safe. The dispatcher borrows the address only for the
+duration of each invocation.
+
+The factory must be defined in the same group, take scalar arguments
+and have a single MIR block returning its one captured lambda directly.
+The closure cannot outlive the caller's buffer. General managed returns
+and forwarding a returned closure out of another Coil function remain
+unsupported.
+
+For raw sections, use `--factory LABEL,TARGET,WORDS SYMBOL TYPES`. The
+three numbers are the factory entry label, lambda entry label and
+capture count excluding the tag. Library users can call
+`coil::section::import_factories(section, names, options, functions, captures, factories)`.
+Pass a `new Factory(label, target, words)` in the last vector and the
+lambda's `CaptureBinding` in `captures`. The reader checks the binding
+against the constructor and the returned value.
 
 ### Create a closure inside a loop
 

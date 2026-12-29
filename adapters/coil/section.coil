@@ -137,6 +137,14 @@ fn capture_dispatch(
     return new Graph(blocks, sig.result);
 }
 
+/// A local scalar factory writes a fresh closure to a final caller-provided
+/// address. The target also needs its ordinary CaptureBinding.
+class Factory {
+    pub label: int,
+    pub target: int,
+    pub words: int,
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -176,6 +184,9 @@ class Reader {
     zeros: HashSet<int>,
     homes: HashSet<int>,
     home_limit: int,
+    factories: HashMap<int, Factory>,
+    factory: Option<Factory>,
+    output: int,
 }
 
 impl Reader {
@@ -465,7 +476,8 @@ impl Reader {
         block.outputs.push(dst);
     }
 
-    fn environment(Source block, int dst, int label, int count) {
+    fn environment(Source block, int dst, FunctionBinding item, int count) {
+        let label = item.label;
         if count == 0 || count > 16 {
             raise "expected 1 to 16 scalar captures";
         }
@@ -477,8 +489,19 @@ impl Reader {
         } else {
             0
         };
-        block.nodes.push(Node::StackSlot(offset + 8 * count));
-        block.outputs.push(dst);
+        if let Some(factory) = self.factory {
+            if self.output >= 0 ||
+               label != factory.target ||
+               count != factory.words ||
+               block.label != 0 {
+                raise "invalid MIR factory constructor";
+            }
+            self.output = dst;
+            self.forwarding.dispatch(self.active.get_or(dst, -1), item.symbol)?;
+        } else {
+            block.nodes.push(Node::StackSlot(offset + 8 * count));
+            block.outputs.push(dst);
+        }
         if offset != 0 {
             block.nodes.push(Node::Const(Width::I64, label));
             block.outputs.push(self.next);
@@ -523,7 +546,7 @@ impl Reader {
             raise "partial or captured MIR function unsupported";
         }
         if captured {
-            self.environment(block, dst, label, count)?;
+            self.environment(block, dst, item, count)?;
         } else {
             if self.word()? != 0 {
                 raise "captured MIR function unsupported";
@@ -534,6 +557,23 @@ impl Reader {
         let binding = self.callbacks.len() - self.functions.len() + i;
         let origin = self.forwarding.parameter(0xffffffff, 0, binding);
         self.forwarding.incoming(self.active.get_or(dst, -1), origin);
+    }
+
+    fn factory_call(Source block, Factory factory, int dst, Vec<int> args) {
+        let i = self.targets.get_or(factory.target, -1);
+        let binding = self.callbacks.len() - self.functions.len() + i;
+        let origin = self.forwarding.parameter(0xffffffff, 0, binding);
+        self.forwarding.incoming(self.active.get_or(dst, -1), origin);
+        let tag = if self.tagged.contains(factory.target) {
+            1
+        } else {
+            0
+        };
+        self.has_capture = true;
+        block.nodes.push(Node::StackSlot(8 * (factory.words + tag)));
+        block.outputs.push(dst);
+        // Track the actual slot through merges, never an opaque call result.
+        args.push(dst);
     }
 
     fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
@@ -716,7 +756,12 @@ impl Reader {
             block.phis.push(pairs);
         } else if tag == 8 {
             let dst = self.word()?;
-            let result = self.width(dst)?;
+            let heap = dst < self.count && self.data[self.types + dst] as int == 3;
+            let result = if heap {
+                Width::I64
+            } else {
+                self.width(dst)?
+            };
             self.expect(0)?;
             if self.word()? != 0 {
                 raise "multiple MIR call results unsupported";
@@ -724,6 +769,20 @@ impl Reader {
             let target = self.word()?;
             let count = self.word()?;
             let args = self.arguments(count, target)?;
+            if let Some(factory) = self.factories.get(target) {
+                if !heap {
+                    raise "invalid MIR factory call result";
+                }
+                // A phi can refer to this call before its loop body is read.
+                if !self.active.contains(dst) {
+                    let _ = self.active.insert(dst, self.forwarding.merged());
+                }
+                self.factory_call(block, factory, dst, args);
+                dst = self.next;
+                self.next = self.next + 1;
+            } else if heap {
+                raise "unbound MIR closure factory";
+            }
             // This temporary key cannot equal the handler injected by guards.
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
@@ -1002,6 +1061,8 @@ impl Reader {
         self.count = self.word()?;
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
+        self.factory = self.factories.get(label_id);
+        self.output = -1;
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
@@ -1030,13 +1091,25 @@ impl Reader {
             }
             entry.inputs.push(id);
         }
-        let result = scalar(self.octet()?)?;
+        let kind = self.octet()?;
+        let result = if let Some(factory) = self.factory {
+            if kind != 3 {
+                raise "expected MIR factory heap result";
+            }
+            self.forwarding.scalar_target(factory.label)?;
+            Width::I64
+        } else {
+            scalar(kind)?
+        };
         self.expect(255)?;
         if self.word()? != 0 {
             raise "multiple MIR results unsupported";
         }
         self.expect(0)?;
         let n = self.word()?;
+        if self.factories.contains(label_id) && n != 1 {
+            raise "expected single-block MIR factory";
+        }
         if n == 0 {
             raise "missing MIR entry";
         }
@@ -1068,6 +1141,9 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
+            if self.factories.contains(label_id) && (term != 2 || self.output < 0) {
+                raise "missing MIR factory return";
+            }
             if term == 0 {
                 block.successors.push(self.word()?);
             } else if term == 1 {
@@ -1076,7 +1152,14 @@ impl Reader {
                 block.successors.push(self.word()?);
             } else if term == 2 {
                 self.expect(1)?;
-                block.operand = self.value(result)?;
+                if self.output >= 0 {
+                    if self.word()? != self.output {
+                        raise "wrong MIR factory return";
+                    }
+                    block.operand = self.output;
+                } else {
+                    block.operand = self.value(result)?;
+                }
                 self.expect(0)?;
                 if self.word()? != 0 {
                     raise "multiple MIR return words unsupported";
@@ -1093,6 +1176,12 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if self.output >= 0 {
+            // A select can split a single MIR block. Bind the constructor
+            // result to the hidden final parameter on the true entry.
+            blocks[0].params.push(Width::I64);
+            blocks[0].inputs.push(self.output);
         }
         while self.choices.len() > 0 {
             let slot = self.choices.pop() ?? 0;
@@ -1190,6 +1279,7 @@ fn decode_group(
     Imports options,
     Vec<FunctionBinding> named,
     Vec<CaptureBinding> environments,
+    Vec<Factory> returns,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let handler = options.handler;
@@ -1252,6 +1342,18 @@ fn decode_group(
         }
         callbacks.push(new CallbackBinding("", 0, item.symbol, item.signature));
     }
+    let factories: HashMap<int, Factory> = HashMap::new();
+    for f in returns {
+        if f.label < 0 ||
+           f.label >= 0xffffffff ||
+           targets.contains(f.label) ||
+           !captures.contains(f.target) ||
+           f.words < 1 ||
+           f.words > 16 ||
+           !factories.insert(f.label, f) {
+            raise "invalid MIR factory binding";
+        }
+    }
     let reader = new Reader(
         section,
         0,
@@ -1275,6 +1377,9 @@ fn decode_group(
         HashSet::new(),
         HashSet::new(),
         0,
+        factories,
+        None,
+        -1,
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
@@ -1285,6 +1390,9 @@ fn decode_group(
         }
         if !symbols.insert(handler + "#" + item.label.show(), item.symbol) {
             raise "duplicate MIR entry label";
+        }
+        if factories.contains(item.label) {
+            raise "MIR factory must be defined locally";
         }
         if generated.contains(item.symbol) {
             raise "MIR capture dispatcher aliases import";
@@ -1326,6 +1434,11 @@ fn decode_group(
             raise "duplicate MIR function";
         }
         graphs.push(g);
+    }
+    for f in returns {
+        if !symbols.contains(handler + "#" + f.label.show()) {
+            raise "missing MIR factory definition";
+        }
     }
     for item in functions {
         let name = symbols.get_or(handler + "#" + item.label.show(), "");
@@ -1398,7 +1511,15 @@ fn import_group(
 ) -> Result<Vec<Graph>, string> {
     let options = Imports::new();
     options.handler = handler;
-    return decode_group(section, names, options, Vec::new(), Vec::new(), Trace::new(false));
+    return decode_group(
+        section,
+        names,
+        options,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Trace::new(false),
+    );
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -1479,8 +1600,19 @@ fn import_captures(
     Vec<FunctionBinding> functions,
     Vec<CaptureBinding> captures,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_factories(section, names, options, functions, captures, Vec::new());
+}
+
+fn import_factories(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    Vec<Factory> returns,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, functions, captures, trace)?;
+    let graphs = decode_group(section, names, options, functions, captures, returns, trace)?;
     return Ok((graphs, trace.sites));
 }
 

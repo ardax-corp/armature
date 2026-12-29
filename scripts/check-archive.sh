@@ -52,11 +52,13 @@ choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
 "$driver" "$two" --list > "$work/entries"
 mapfile -t targets < <(awk '$2 ~ /^two::<lambda@/ {print $1}' "$work/entries")
 [[ ${#targets[@]} == 2 ]]
-for fixture in iteration carried; do
+for fixture in iteration carried factory; do
     coil compile --root "$stdlib" --fold-calls off --auto-par off \
         "adapters/fixtures/$fixture.coil" -o "$work/$fixture.ccoil"
 done
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$work/factory.ccoil" --closure combine,rolling "$arch" "$work/factory.o" \
+        --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64
     "$driver" "$work/carried.ccoil" --closure run_carried,run_lag "$arch" "$work/carried.o" \
         --callback consume 0 invoke_old i64,i64,i64 \
         --capture-in carried invoke_old i64,i64,i64 --capture-in lag invoke_old i64,i64,i64 \
@@ -115,6 +117,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DFACTORY_MAIN tests/factory.c "$work/factory.o" -o "$work/test-factory"
+        "$work/test-factory" > "$work/factory.txt"
         cc -DCARRIED_MAIN tests/carried.c "$work/carried.o" -o "$work/test-carried"
         "$work/test-carried" > "$work/carried.txt"
         cc -DITERATION_MAIN tests/iteration.c "$work/iteration.o" -o "$work/test-iteration"
@@ -171,6 +175,10 @@ reject "$captures" 'no captured target' --closure captured x86_64 "$work/existin
     --capture-in apply_twice invoke_capture i64,i64,i64
 reject "$input" 'missing function' --closure weighted_total x86_64 "$work/existing.o" \
     --import @typo other i64
+reject "$two" 'expected one closure constructor' --closure two x86_64 "$work/existing.o" \
+    --factory two invoke_two i64,i64,i64
+reject "$captures" 'expected MIR factory heap result' --closure captured x86_64 "$work/existing.o" \
+    --factory captured invoke_capture i64,i64,i64
 head -c 64 "$input" > "$work/broken.ccoil"
 reject "$work/broken.ccoil" 'cannot read Coil archive' weighted_total x86_64 "$work/existing.o"
 echo "Archive selection, linked execution, and failure handling passed"

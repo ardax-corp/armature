@@ -1,0 +1,45 @@
+use io::sync::println;
+
+#[inline(never)]
+fn adder(int k) -> fn(int x) -> int {
+    return fn (int x) use (k) => x + k;
+}
+
+#[inline(never)]
+fn adjust(float delta, bool add) -> fn(int x) -> int {
+    return fn (int x) use (delta, add) => if add {
+        x + (delta as int)
+    } else {
+        x - (delta as int)
+    };
+}
+
+#[inline(never)]
+fn combine(int n) -> int {
+    let f = adder(n);
+    let g = adjust(3.5, n > 0);
+    return f(g(f(2)));
+}
+
+#[inline(never)]
+fn rolling(int n) -> int {
+    let prev = adder(7);
+    let i = 0;
+    let total = 0;
+    while i < n {
+        let next = adder(i);
+        total = prev(total);
+        prev = next;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let n = -10;
+    while n <= 20 {
+        println(combine(n).show())?;
+        println(rolling(n).show())?;
+        n += 1;
+    }
+}

@@ -1,6 +1,6 @@
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, import_captures};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, import_factories};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -49,7 +49,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS SYMBOL TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -62,6 +62,7 @@ fn main() {
     let callbacks: Vec<CallbackBinding> = Vec::new();
     let functions: Vec<FunctionBinding> = Vec::new();
     let captures: Vec<CaptureBinding> = Vec::new();
+    let factories: Vec<Factory> = Vec::new();
     let locations = false;
     let access = MemoryAccess::Disabled;
     while at < argv.len() {
@@ -75,6 +76,17 @@ fn main() {
                 MemoryAccess::Bytewise
             };
             at = at + 1;
+        } else if argv[at] == "--factory" && at + 3 < argv.len() {
+            let fields = argv[at + 1].split(",");
+            if fields.len() != 3 {
+                raise "expected factory label,target,words";
+            }
+            let label = parse_int(fields[0])?;
+            let target = parse_int(fields[1])?;
+            let words = parse_int(fields[2])?;
+            factories.push(new Factory(label, target, words));
+            captures.push(new CaptureBinding(target, argv[at + 2], signature(argv[at + 3])?));
+            at = at + 4;
         } else if argv[at] == "--capture" && at + 3 < argv.len() {
             let sig = signature(argv[at + 3])?;
             for value in argv[at + 1].split(",") {
@@ -116,7 +128,7 @@ fn main() {
     };
     let names = argv[2].split(",");
     let options = new Imports(handler, bindings, hosts, callbacks, locations, access);
-    let (graphs, sites) = import_captures(data, names, options, functions, captures)?;
+    let (graphs, sites) = import_factories(data, names, options, functions, captures, factories)?;
     let dispatchers: HashSet<string> = HashSet::new();
     for env in captures {
         if dispatchers.insert(env.symbol) {

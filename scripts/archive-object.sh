@@ -35,10 +35,12 @@ requests=()
 positions=()
 for ((i=0; i < $#; i++)); do
     case ${options[i]} in
-        --import|--capture|--function|--capture-in|--capture-all-in)
+        --import|--capture|--function|--factory|--capture-in|--capture-all-in)
             kind=${options[i]#--}
             value=${options[i+1]:-}
-            if [[ $kind == capture-in || $kind == capture-all-in ]]; then
+            if [[ $kind == factory ]]; then
+                value=@$value
+            elif [[ $kind == capture-in || $kind == capture-all-in ]]; then
                 options[i]=--capture
                 value=@$value
             fi

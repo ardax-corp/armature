@@ -21,8 +21,8 @@ def fixture_bodies(fixture):
     header = data[:offset]
     source = Path(f"adapters/fixtures/{fixture}.coil").read_text()
     names = re.findall(r"^fn (\w+)\(", source, re.M)
-    if fixture == "carried":
-        for parent in names[1:-1]:
+    if fixture in ("carried", "factory"):
+        for parent in (names[1:-1] if fixture == "carried" else names[:2]):
             name, = set(re.findall(rb"(?<![a-zA-Z_])" + re.escape(parent.encode()) + rb"::<lambda@[0-9]+>", data))
             names.insert(names.index(parent) + 1, name.decode())
     if fixture in ("captures", "iteration"):
@@ -519,6 +519,48 @@ def iteration():
     print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
+def factories():
+    header, bodies = fixture_bodies("factory")
+    def label(name):
+        return struct.unpack_from("<I", bodies[name], 8 + len(name))[0]
+    def binding(name, words):
+        target, = [n for n in bodies if n.startswith(name + "::")]
+        return f"{label(name)},{label(target)},{words}"
+    opts = ["--factory", binding("adder", 1), "invoke_add", "i64,i64,i64",
+            "--factory", binding("adjust", 2), "invoke_add", "i64,i64,i64"]
+    # Callers can precede both the factory and its lambda.
+    names = ["combine", "rolling"] + list(bodies)[:4]
+    key = ",".join(names)
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    path = Path("target/factory.cnmir")
+    path.write_bytes(data)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-factory.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
+        assert not subprocess.check_output(["nm", "-u", obj])
+    reject(data, "unbound MIR closure factory", key, *opts[4:])
+    reject(data, "invalid MIR factory constructor", key, "--factory", binding("adder", 2), *opts[2:])
+    reject(data, "invalid MIR factory binding", key, "--factory", binding("adder", 0), *opts[2:])
+    reject(data, "MIR factory must be defined locally", key, *opts,
+           "--import", str(label("adder")), "other", "i64,i64,i64")
+    ret = struct.pack("<BBIBI", 2, 1, 1, 0, 0)
+    assert ret in bodies["adder"]
+    bad = bodies["adder"].replace(ret, struct.pack("<BBIBI", 2, 1, 0, 0, 0))
+    reject(data.replace(bodies["adder"], bad), "wrong MIR factory return", key, *opts)
+    # A scalar select splits the MIR entry during lowering. The output
+    # address must remain an entry argument even when the stores move.
+    types = struct.pack("<I4B", 4, 0, 3, 3, 2)
+    allocation = struct.pack("<I BIB6I", 2, 16, 1, 4, label(names[3]), 65537, 0, 1, 0, 1)
+    extra = struct.pack("<I BQI BB4I", 4, 2, 1, 4, 70, 0, 5, 4, 0, 0)
+    assert allocation in bodies["adder"] and types in bodies["adder"]
+    split = bodies["adder"].replace(types, struct.pack("<I6B", 6, 0, 3, 3, 2, 2, 0), 1)
+    split = split.replace(allocation, extra + allocation[4:-8] + struct.pack("<II", 5, 1))
+    path = Path("target/factory-select.cnmir")
+    path.write_bytes(data.replace(bodies["adder"], split))
+    assert subprocess.check_output(["target/test-section", "x86_64", key, path, *opts])
+    print("Returned closures, caller storage and invalid factory contracts checked")
+
+
 def memory():
     header, bodies = fixture_bodies("raw")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -584,6 +626,7 @@ if __name__ == "__main__":
     captures()
     shared_dispatch()
     iteration()
+    factories()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])
