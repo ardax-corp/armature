@@ -81,6 +81,12 @@ postfix interface remains specific to x86-64 and AArch64.
 
 ## Verification
 
+The linked C fixture selects RV64IMFD with LP64D explicitly. F and D
+allow the compiler to use the double-float calling convention. This
+integer-only test runs in Unicorn and cannot assume optional extensions
+such as Zba. Inspect the linked ISA attributes with
+`readelf -A target/riscv64-linked`.
+
 Run `scripts/test.sh --cross` then `scripts/check-link.sh`. The suite
 checks ELF metadata, executes integer and memory examples, compares
 compiled Coil fixtures, exercises loops and stack copies, and links a

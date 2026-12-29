@@ -100,7 +100,18 @@ def check(arch):
         else:
             cpu.reg_write(sp, TOP)
             cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
-        cpu.emu_start(entry, STOP, count=1024)
+        try:
+            cpu.emu_start(entry, STOP, count=1024)
+        except u.UcError as error:
+            address = cpu.reg_read(pc)
+            try:
+                code = cpu.mem_read(address, 4).hex()
+            except u.UcError:
+                code = "unmapped"
+            raise AssertionError(
+                f"{arch} linked C call failed at {address:#x} with bytes {code}, "
+                f"a={a:#x}, b={b:#x}"
+            ) from error
         assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
         assert cpu.reg_read(result) == (((a + b) & MASK) ^ max(a, b)), (arch, a, b)
     print(arch, len(cases), "linked C executions passed")
