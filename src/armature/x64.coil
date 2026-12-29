@@ -1,5 +1,8 @@
 use armature::scalar_graph::lower_native;
 use armature::convention::Buffer;
+use armature::wide::has_wide;
+use armature::wide::expand_function;
+use armature::ir::verify;
 use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
@@ -64,6 +67,10 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
         let target = machine();
+        if has_wide(widths) {
+            f = expand_function(f, widths)?;
+            widths = verify(f)?;
+        }
         if f.result == Width::IndirectResult || has_float(widths) || needs_scalar_nodes(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
@@ -484,6 +491,7 @@ fn emit_body(
     let id = start;
     let flag_id = -1;
     let chain = -1;
+    let final_word = false;
     let last: Vec<int> = Vec::new();
     let carry_set = false;
     while id < end {
@@ -503,7 +511,11 @@ fn emit_body(
         }
         if id - 1 == chain {
             if let Node::Apply(_, a, b) = node {
-                let result = regs[chain + 3];
+                let result = regs[chain + (if final_word {
+                    2
+                } else {
+                    3
+                })];
                 let dest = if result == regs[b] && result != regs[a] {
                     10
                 } else {
@@ -522,18 +534,23 @@ fn emit_body(
                     copy_reg(code, result, dest);
                 }
             }
-            flag_id = chain + 5;
-            id = flag_id;
+            if final_word {
+                id = chain + 3;
+            } else {
+                flag_id = chain + 5;
+                id = flag_id;
+            }
             continue;
         }
         if id - 1 == flag_id {
             if output >= 0 {
-                let k = next_limb(nodes, widths, regs, flag_id, carry_set);
+                let (k, ends) = next_limb(nodes, widths, regs, flag_id, carry_set);
                 if k >= 0 {
                     if last.len() == 0 {
                         last = live_until(params, nodes, [output]);
                     }
-                    if internal_step(last, flag_id, k) {
+                    if internal_step(last, flag_id, k, ends) {
+                        final_word = ends;
                         chain = k;
                         continue;
                     }
@@ -573,6 +590,8 @@ fn emit_body(
             Node::Word(_, _) => {},
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
+            Node::WideConst(_, _) => {},
+            Node::Join(_, _) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},

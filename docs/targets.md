@@ -37,6 +37,24 @@ the legacy postfix compiler. Custom targets can stay in a separate package.
 See the [trace target test](../tests/machine.coil) for a custom convention
 with a nonzero result register.
 
+## Lowering I128
+
+Backends receive [I128](typed.md#128-bit-integers) as a single typed
+value. A little-endian target with two integer return registers can
+reuse `armature::wide::expand_function(f, widths)?` or
+`expand_graph(g, types)?` on verified IR. Run these after any wide
+optimizations and before allocation. Use `verify` or `verify_graph`
+on the result to rebuild the width tables. Skip this work on ordinary
+functions by checking `has_wide(widths)` first.
+
+The expansion assigns two independent I64 IDs to each internal I128,
+including block parameters and edge arguments. It maps I128 results
+to the existing `I64Pair` calling convention at the ABI boundary.
+Keep the original signature for module type checking. Targets with
+different word ordering or return conventions need their own lowering.
+The integer-only `GraphCompiler` requires already expanded graphs and
+cannot emit paired returns.
+
 ## Register convention
 
 Construct `armature::machine::Abi` with the following fields in order.

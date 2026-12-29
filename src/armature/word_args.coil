@@ -61,7 +61,7 @@ impl WordPlan {
             let stack = false;
             match arg {
                 Argument::Scalar(w) => {
-                    if record_width(w) || w == Width::IndirectResult {
+                    if record_width(w) || w == Width::I128 || w == Width::IndirectResult {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;

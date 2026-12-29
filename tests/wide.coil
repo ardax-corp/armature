@@ -1,0 +1,69 @@
+use tests::{assert, matches};
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::ir::transform;
+use armature::ir::verify;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::wide::expand_function;
+use armature::wide::has_wide;
+use armature::forward::forward_loads;
+use armature::passes::remove_unused;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+
+test("I128 layout respects C alignment and separate words retain their own alignment") {
+    let wide = Layout::scalar(Width::I128);
+    let flag = Layout::scalar(Width::Bool);
+    let record = Layout::record([flag, wide, flag])?;
+    assert!(wide.size() == 16 && wide.alignment() == 16);
+    assert!(Layout::scalar(Width::I64Pair).alignment() == 8);
+    assert!(record.size() == 48 && record.offset([1])? == 16 && record.offset([2])? == 32);
+    let array = wide.array(4)?;
+    assert!(array.offset([3])? == 48);
+    assert!(matches!(Node::LoadAt(Width::I128, 0, 16), record.load(0, [1])?));
+    let single = Layout::record([wide])?;
+    assert!(matches!(Err(LayoutError::WideMember), single.two_word_fields()));
+}
+
+test("wide operands and constants survive remapping, forwarding and displacement limits") {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let f = Function::new([w, w, w], w);
+    let _ = f.push(Node::WideConst(0, 0));
+    let x = f.push(Node::Join(1, 2));
+    let mask = f.push(Node::WideConst(1, -1));
+    let v = f.push(Node::Apply(Binary::Xor, x, mask));
+    let _ = f.push(Node::StoreAt(0, 2147483647, v));
+    let loaded = f.push(Node::LoadAt(wide, 0, 2147483647));
+    f.output = f.push(Node::Word(loaded, 1));
+    let clean = transform(transform(f, forward_loads)?, remove_unused)?;
+    assert!(matches!(Node::Join(1, 2), clean.nodes[0]));
+    assert!(matches!(Node::WideConst(1, -1), clean.nodes[1]));
+    for source in [f, clean] {
+        let expanded = expand_function(source, verify(source)?)?;
+        assert!(!has_wide(verify(expanded)?));
+        assert!(generate(new SystemV(), source).is_ok());
+        assert!(generate(new Aapcs(), source).is_ok());
+        assert!(generate(new Lp64d(), source).is_ok());
+    }
+}
+
+test("wide values cannot silently enter single-word operations") {
+    let f = Function::new([Width::I64], Width::I64);
+    let wide = f.push(Node::WideConst(0, -1));
+    f.output = f.push(Node::Word(wide, 2));
+    assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
+    f.nodes[1] = Node::Apply(Binary::Add, 0, wide);
+    assert!(matches!(Err(Error::MixedWidths(2)), verify(f)));
+    f.nodes[1] = Node::Convert(Conversion::Bitcast, wide);
+    assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
+    f.nodes[1] = Node::Apply(Binary::DivU, wide, wide);
+    assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
+}

@@ -303,6 +303,12 @@ fn check_with(
             Node::AlignedSlot(_, _) => {
                 raise "stack objects require the scalar frame planner";
             },
+            Node::WideConst(_, _) => {
+                raise "expand I128 before checking allocation";
+            },
+            Node::Join(_, _) => {
+                raise "expand I128 before checking allocation";
+            },
             Node::Words(_, _) => {
                 raise "two-word results use both register files";
             },

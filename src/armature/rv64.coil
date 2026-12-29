@@ -1,5 +1,8 @@
 use armature::scalar_graph::lower_native;
 use armature::convention::Buffer;
+use armature::wide::has_wide;
+use armature::wide::expand_function;
+use armature::ir::verify;
 use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
@@ -468,6 +471,8 @@ fn emit_range(
             Node::Word(_, _) => {},
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
+            Node::WideConst(_, _) => {},
+            Node::Join(_, _) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},
@@ -625,6 +630,10 @@ fn emit_range(
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
+        if has_wide(widths) {
+            f = expand_function(f, widths)?;
+            widths = verify(f)?;
+        }
         if f.result == Width::IndirectResult || has_float(widths) || needs_scalar_nodes(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }

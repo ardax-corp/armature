@@ -91,7 +91,7 @@ impl Convention {
                 bytes = bytes + 8;
             }
         }
-        let output = if result == Width::I64Pair {
+        let output = if result == Width::I64Pair || result == Width::I128 {
             let second = self.second_integer_result;
             if second < 0 || second >= 32 || second == self.integer.result {
                 raise Error::Unsupported("two integer result registers required");

@@ -229,6 +229,29 @@ PACKET(2, unsigned short, 9)
 PACKET(4, unsigned, 5)
 PACKET(8, word, 3)
 
+typedef unsigned __int128 wide;
+extern wide wide_pressure(const wide *);
+static int check_wide_pressure(word seed) {
+    wide values[12], total = -1;
+    for (unsigned i = 0; i < 12; ++i) {
+        values[i] = ((wide)(seed + i * 7) << 64) | (word)(i - seed);
+        total += values[i];
+    }
+    return wide_pressure(values) == total;
+}
+
+extern wide wide_result(word, word, wide (*)(word, word));
+wide external_wide(word a, word b) {
+    return ((wide)(a + 9) << 64) | (b ^ 42);
+}
+
+static int check_wide(word lo, word hi) {
+    wide x = ((wide)hi << 64) | lo;
+    wide constant = ((wide)(word)-2 << 64) | (word)-1;
+    wide expect = (x ^ external_wide(lo, hi)) + external_wide(hi, lo) + constant;
+    return wide_result(lo, hi, external_wide) == expect;
+}
+
 extern word aligned_locals(word);
 _Static_assert(_Alignof(__int128) == 16, "wide integer alignment");
 word check_alignment(void *first, word *small, void *second, word *other) {
@@ -245,6 +268,8 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!check_wide_pressure(23)) return __LINE__;
+    if (!check_wide(-1, 1) || !check_wide(0x8123abcd9876ULL, -7)) return __LINE__;
     if (aligned_locals(42) != 43) return __LINE__;
     if (local_triple(17, 81, -2.25) != 82) return __LINE__;
     if (local_loop(1) != 0 || local_loop(37) != 36) return __LINE__;

@@ -27,11 +27,15 @@ fn main() {
 ## Access rules
 
 - `Node::Load(width, address)` reads one byte for [Bool](typed.md#booleans),
-  four bytes for I32 or F32 and eight for I64 or F64. See the
+  four bytes for I32 or F32, eight for I64 or F64 and 16 for
+  [I128](typed.md#128-bit-integers). See the
   [floating-point restrictions](floating.md#operations). A boolean load maps any nonzero
   byte to true. A boolean store writes exactly one byte, zero or one.
   Use the ordinary or offset forms for Bool. Narrow operations require
-  an integer width.
+  I32 or I64.
+- Use 16-byte alignment for I128. The built-in targets split each
+  access into two non-atomic I64 operations, low word first. Reserve
+  local space with `Node::AlignedSlot(16, 16)`.
 - `Node::Store(address, value)` writes the width of the value. The node's
   result is the value written. Discarding that result preserves the write.
 - Use the [offset forms](#constant-byte-offsets) for fields or fixed array
@@ -84,7 +88,9 @@ fn main() {
 ```
 
 - The byte count is a positive compile-time integer. Use
-  `Node::StackSlot(layout.size())` for a naturally aligned LP64 record.
+  `Node::StackSlot(layout.size())` for records aligned up to eight
+  bytes and `Node::AlignedSlot(layout.size(), 16)` for records with
+  I128 fields.
   Initialize each field before reading it and stay within the requested
   extent. The verifier checks the size, not memory access bounds.
 - Each live slot instruction owns a distinct object for one function
@@ -136,7 +142,7 @@ IR is a single `Node::LoadAt(Width::F64, 0, 64)`.
 
 | Operation | Meaning |
 | --- | --- |
-| `Layout::scalar(w)` | Use Bool for C `_Bool`, I32 or I64 for integer storage, F32 or F64 for floating point, and I64 for pointers |
+| `Layout::scalar(w)` | Use Bool for C `_Bool`, I32, I64 or I128 for integer storage, F32 or F64 for floating point, and I64 for pointers |
 | `Layout::small(n, ext)` | Use one byte or a halfword, with signed or unsigned extension to I32 on load |
 | `Layout::record(fields)?` | Snapshot members in declaration order, aligning each member and rounding total size up to the largest alignment |
 | `item.array(count)?` | Fixed array with stride `item.size()`, storing one layout regardless of count |
@@ -165,7 +171,9 @@ to pass or return an integer-only struct of up to eight bytes.
 [Two-word arguments](calls.md#two-word-integer-arguments) and
 [results](calls.md#two-word-integer-results) support integer records
 of 9 through 16 bytes. `Layout::scalar(Width::I64Pair)` describes two
-full I64 words with size 16 and alignment 8. Use the original C layout
+full I64 words with size 16 and alignment 8. An I128 field has size
+16 and alignment 16. Records containing I128 are supported in memory
+only. The by-value record helpers reject them. Use the original C layout
 for a shorter or less aligned record. For [indirect results](calls.md#indirect-struct-results)
 use the actual record layout to size the output buffer. The signature
 marker describes only the address.

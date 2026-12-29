@@ -45,7 +45,7 @@ that change definition order.
 
 | Expression | Result |
 | --- | --- |
-| `Node::Const(w, n)` | Low 32 or 64 bits for integers, zero or one for [Bool](#booleans) |
+| `Node::Const(w, n)` | Low 32 or 64 bits for I32/I64, sign extension for [I128](#128-bit-integers), zero or one for [Bool](#booleans) |
 | `Node::Unary(op, value)` | [Reverse bytes or count bits](#byte-swaps-and-bit-counts) or negate a [Bool](#booleans) |
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
 | `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
@@ -205,6 +205,52 @@ fn main() {
 }
 ```
 
+## 128-bit integers
+
+Use `Width::I128` for one 128-bit integer. It occupies one value ID
+and has no inherent signedness. The built-in targets support the
+following operations in functions and graphs.
+
+| Expression | Meaning |
+| --- | --- |
+| `Node::WideConst(low, high)` | Two literal 64-bit bit patterns, least significant first |
+| `Node::Const(Width::I128, n)` | Sign-extend a Coil integer to 128 bits |
+| `Node::Join(low, high)` | Combine two I64 value IDs |
+| `Node::Word(value, index)` | Extract I64 word 0 (low) or 1 (high) using a literal index |
+| `Node::Apply(op, a, b)` | Two I128 inputs for wrapping Add, Sub, Mul, bitwise And, Or, Xor or any of the ten [integer comparisons](#integer-comparisons) |
+| `Load`, `LoadAt`, `Store`, `StoreAt` | Access 16 [little-endian bytes](memory.md#access-rules) |
+
+Arithmetic wraps modulo 2¹²⁸. Comparisons produce I32 zero or one.
+A signed comparison treats only the upper word as signed, breaking
+ties with an unsigned comparison of the lower words.
+
+This function adds a two-word constant to a value in memory and returns
+the sum. Its C declaration is
+`unsigned __int128 increment_high(const unsigned __int128 *p)`.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I128;
+    let f = Function::new([Width::I64], w);
+    let value = f.push(Node::Load(w, 0));
+    let delta = f.push(Node::WideConst(0, 1));
+    f.output = f.push(Node::Apply(Binary::Add, value, delta));
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+Use I128 for internal block parameters, function returns and results
+of named or indirect calls. For now pass inputs through an I64 pointer
+or define a signature with two explicit I64 words and join them.
+The verifier rejects I128 by-value arguments. Two separate arguments
+can have different register placement from a C `__int128`. Shifts,
+rotations, division, remainder, high products, unary operations and
+direct conversions on I128 are still pending. Use `Word` to truncate
+to I64 or `Join` with a zero high word to zero-extend an I64.
+
 ## Limb arithmetic
 
 Use `armature::limbs` to build multiword arithmetic from I64 limbs.
@@ -255,7 +301,7 @@ can then keep the bit in flags between register operations, including
 across I64 loads and stores. Reading an intermediate bit elsewhere,
 switching operation or crossing blocks can require an explicit integer
 bit. See [measurements and limits](design.md#carry-chains). The C
-by-value ABI for `__int128` remains open in
+argument ABI for `__int128` remains open in
 [#29](https://github.com/ardax-corp/armature/issues/29).
 
 ## High-half multiplication

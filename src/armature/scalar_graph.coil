@@ -1,6 +1,9 @@
 use armature::Code;
 use armature::Artifact;
 use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::wide::has_wide;
+use armature::wide::expand_graph;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -43,6 +46,13 @@ fn lower_native(
     fn(Machine) -> FloatTarget make_float,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
+    for row in types {
+        if has_wide(row) {
+            g = expand_graph(g, types)?;
+            types = verify_graph(g)?;
+            break;
+        }
+    }
     if needs_scalar_graph(g, types) {
         return emit_scalar_graph(target, make_float(target), g, types);
     }

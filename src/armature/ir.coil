@@ -5,6 +5,7 @@ use string::to_bytes;
 enum Width {
     I32,
     I64,
+    I128,
     Bool,
     F32,
     F64,
@@ -81,7 +82,7 @@ fn width_bytes(Width w) -> int {
     if w == Width::IndirectResult {
         return 8; // Address of the result, independent of the object size.
     }
-    if w == Width::I64Pair {
+    if w == Width::I64Pair || w == Width::I128 {
         return 16;
     }
     if w == Width::Bool {
@@ -209,6 +210,8 @@ class Prototype {
 /// Parameters occupy the first IDs, followed by nodes in definition order.
 enum Node {
     Const(Width, int),
+    WideConst(int, int),
+    Join(int, int),
     // A distinct, uninitialized, eight-byte aligned object per invocation.
     StackSlot(int),
     AlignedSlot(int, int),
@@ -251,6 +254,8 @@ fn operands(Node node) -> (int, int) {
         Node::StackSlot(_) => (-1, -1),
         Node::AlignedSlot(_, _) => (-1, -1),
         Node::Const(_, _) => (-1, -1),
+        Node::WideConst(_, _) => (-1, -1),
+        Node::Join(a, b) => (a, b),
         Node::Words(a, b) => (a, b),
         Node::Word(v, _) => (v, -1),
         Node::CompareFloat(_, a, b) => (a, b),
@@ -344,6 +349,9 @@ fn check_params(Vec<Width> params) -> Result<unit, Error> {
         if w == Width::IndirectResult {
             raise Error::Unsupported("indirect result is a signature result only");
         }
+        if w == Width::I128 {
+            raise Error::Unsupported("I128 arguments");
+        }
         if record_width(w) {
             raise Error::Unsupported("lower struct arguments to ABI slots");
         }
@@ -413,6 +421,9 @@ fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
     if arg < 0 || arg >= widths.len() {
         raise Error::InvalidOperand(id, arg);
     }
+    if widths[arg] == Width::I128 {
+        raise Error::Unsupported("I128 arguments");
+    }
     if record_width(widths[arg]) {
         raise Error::Unsupported("pack struct arguments into ABI slots");
     }
@@ -440,11 +451,11 @@ fn store_width(Vec<Width> widths, int id, int address, int value) -> Result<Widt
     if value < 0 || value >= widths.len() {
         raise Error::InvalidOperand(id, value);
     }
-    check_single_word(widths[value])?;
+    check_storage(widths[value])?;
     return Ok(widths[value]);
 }
 
-fn check_single_word(Width w) -> Result<unit, Error> {
+fn check_storage(Width w) -> Result<unit, Error> {
     if w == Width::IndirectResult {
         raise Error::Unsupported("indirect result is a signature result only");
     }
@@ -497,6 +508,15 @@ fn call_value(Vec<Width> widths, Vec<int> args, Width result) -> Result<Width, E
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
     match node {
+        Node::WideConst(_, _) => {
+            return Ok(Width::I128);
+        },
+        Node::Join(a, b) => {
+            if binary_width(widths, id, a, b, false)? != Width::I64 {
+                raise Error::MixedWidths(id);
+            }
+            return Ok(Width::I128);
+        },
         Node::Words(a, b) => {
             if binary_width(widths, id, a, b, false)? != Width::I64 {
                 raise Error::MixedWidths(id);
@@ -507,7 +527,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if v < 0 || v >= widths.len() {
                 raise Error::InvalidOperand(id, v);
             }
-            if widths[v] != Width::I64Pair || index < 0 || index > 1 {
+            if (widths[v] != Width::I64Pair && widths[v] != Width::I128) || index < 0 || index > 1 {
                 raise Error::InvalidConversion(id);
             }
             return Ok(Width::I64);
@@ -528,7 +548,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(Width::I64);
         },
         Node::Const(w, n) => {
-            check_single_word(w)?;
+            check_storage(w)?;
             if w == Width::Bool && n != 0 && n != 1 {
                 raise Error::InvalidBoolean(id);
             }
@@ -572,12 +592,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return call_value(widths, args, w);
         },
         Node::Load(w, address) => {
-            check_single_word(w)?;
+            check_storage(w)?;
             check_address(widths, id, address)?;
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
-            if floating(w) || w == Width::IndirectResult {
+            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -592,7 +612,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || w == Width::IndirectResult {
+            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -601,7 +621,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadAt(w, address, offset) => {
-            check_single_word(w)?;
+            check_storage(w)?;
             check_address(widths, id, address)?;
             check_offset(id, offset)?;
             return Ok(w);
@@ -613,7 +633,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
-            if floating(w) || w == Width::IndirectResult {
+            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -630,7 +650,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || w == Width::IndirectResult {
+            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -643,7 +663,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let fp = op == Unary::FloatNeg || op == Unary::FloatAbs || op == Unary::Sqrt;
-            if record_width(widths[value]) || fp != floating(widths[value]) {
+            if widths[value] == Width::I128 ||
+               record_width(widths[value]) ||
+               fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
@@ -656,7 +678,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let source = widths[value];
-            if record_width(source) {
+            if source == Width::I128 || record_width(source) {
                 match kind {
                     Conversion::PairBits => {
                         if source == Width::F32Pair {
@@ -713,6 +735,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::I32F32 => Err(Error::InvalidConversion(id)),
                         Width::F32I32 => Err(Error::InvalidConversion(id)),
                         Width::IndirectResult => Err(Error::InvalidConversion(id)),
+                        Width::I128 => Err(Error::InvalidConversion(id)),
                         Width::I64Pair => Err(Error::InvalidConversion(id)),
                         Width::F32Pair => Err(Error::InvalidConversion(id)),
                     };
@@ -741,6 +764,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::Apply(op, a, b) => {
             let _ = binary_width(widths, id, a, b, false)?;
+            if widths[a] == Width::I128 && (is_shift(op) || is_high_product(op) || is_division(op)) {
+                raise Error::Unsupported("I128 shift, high product or division");
+            }
             if widths[a] == Width::Bool &&
                op != Binary::And &&
                op != Binary::Or &&

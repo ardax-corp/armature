@@ -88,6 +88,8 @@ fn forward_loads(Function f) -> Function {
             Node::Convert(_, _) => {},
             Node::Unary(_, _) => {},
             Node::Word(_, _) => {},
+            Node::WideConst(_, _) => {},
+            Node::Join(_, _) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},

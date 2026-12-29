@@ -435,6 +435,36 @@ fn aligned_locals() -> Graph {
     return new Graph([entry, finish], w);
 }
 
+// Keep 24 words live before reduction, forcing spills on every target.
+fn wide_pressure() -> Function {
+    let w = Width::I128;
+    let f = Function::new([Width::I64], w);
+    let inputs: Vec<int> = Vec::new();
+    while inputs.len() < 12 {
+        inputs.push(f.push(Node::LoadAt(w, 0, inputs.len() * 16)));
+    }
+    let sum = f.push(Node::Const(w, -1));
+    for v in inputs {
+        sum = f.push(Node::Apply(Binary::Add, sum, v));
+    }
+    f.output = sum;
+    return f;
+}
+
+fn wide_result() -> Function {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let f = Function::new([w, w, w], wide);
+    let joined = f.push(Node::Join(0, 1));
+    let named = f.push(Node::Direct("external_wide", [0, 1], wide));
+    let callback = f.push(Node::Indirect(2, [1, 0], new Prototype([w, w], wide)));
+    let constant = f.push(Node::WideConst(-1, -2));
+    let a = f.push(Node::Apply(Binary::Xor, joined, named));
+    let b = f.push(Node::Apply(Binary::Add, callback, constant));
+    f.output = f.push(Node::Apply(Binary::Add, a, b));
+    return f;
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -496,7 +526,9 @@ fn main() {
             }
         }
     }
-    if m.graph("aligned_locals", aligned_locals()).is_err() ||
+    if m.function("wide_pressure", wide_pressure()).is_err() ||
+       m.function("wide_result", wide_result()).is_err() ||
+       m.graph("aligned_locals", aligned_locals()).is_err() ||
        m.graph("local_triple", local_triple()).is_err() ||
        m.graph("local_loop", local_loop()).is_err() {
         raise "local buffer emission failed";

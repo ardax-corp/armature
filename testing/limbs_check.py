@@ -16,6 +16,17 @@ CASES += [(40, 2, 1, 0), (40, 3, 1, 0), (41, 0, 2, 1), (41, 1, 2, 1)]
 CASES += list(product((42,), range(2), (2,), (0, 1, 2, 3, 5)))
 
 
+CASES += [(43, op, 2, 0) for op in range(16)] + [(44, 0, 2, 0)]
+
+
+def wide_result(op, x, y):
+    sign = 1 << 127
+    a, b = (x ^ sign) - sign, (y ^ sign) - sign
+    return (x + y, x - y, x * y, x & y, x | y, x ^ y,
+            x == y, a < b, x < y, x != y, a <= b, x <= y,
+            a > b, x > y, a >= b, x >= y)[op]
+
+
 def escape_value(op, x, y, field):
     mask = (1 << 64) - 1
     sign = -1 if op else 1
@@ -46,7 +57,7 @@ def check(arch):
         path = Path(tmp) / "limbs"
         path.write_bytes(b"".join(struct.pack("<5Bq", case[0], 64, *case[1:], 0) for case in CASES))
         data = subprocess.check_output(["target/test-encode", arch, path])
-    cpu.mem_map(BASE, 8192)
+    cpu.mem_map(BASE, 16384)
     cpu.mem_map(DATA, 8192)
     rng = random.Random(29)
     runs = pos = 0
@@ -56,14 +67,19 @@ def check(arch):
         code = data[pos + 1:pos + 1 + data[pos]]
         pos += 1 + len(code)
         instructions = list(decoder.disasm(code, start))
-        assert code and sum(ins.size for ins in instructions) == len(code)
+        assert code and sum(ins.size for ins in instructions) == len(code), (arch, kind, op, code.hex())
         names = [ins.mnemonic for ins in instructions]
-        if op < 2:
+        if kind < 43 and op < 2:
             assert "cmp" not in names, (arch, names)
             if arch == "aarch64":
                 assert ("adds", "subs")[op] in names
             if arch == "riscv64":
                 assert "sltu" in names
+        if kind == 43 and op < 2:
+            if arch == "x86_64":
+                assert ("adc", "sbb")[op] in names and "setb" not in names, names
+            if arch == "aarch64":
+                assert ("adcs", "sbcs")[op] in names and "cset" not in names, names
         if kind == 40 and limbs == 4 and not incoming:
             if arch == "x86_64":
                 assert names.count(("adc", "sbb")[op]) == 3 and names.count("setb") == 1
@@ -80,7 +96,7 @@ def check(arch):
             right = y.to_bytes(size, "little")
             cpu.mem_write(DATA, x.to_bytes(size, "little") + right + b"\xaa" * 8)
             cpu.reg_write(ptr, DATA)
-            cpu.reg_write(bit, carry)
+            cpu.reg_write(bit, 7 if kind == 44 else carry)
             cpu.reg_write(sp, STOP - 8 if arch == "x86_64" else STOP)
             if arch == "x86_64":
                 cpu.mem_write(STOP - 8, struct.pack("<Q", STOP))
@@ -88,6 +104,15 @@ def check(arch):
                 cpu.reg_write(arm.UC_ARM64_REG_LR if arch == "aarch64" else rv.UC_RISCV_REG_RA, STOP)
             cpu.emu_start(start, STOP, count=256)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STOP
+            if kind >= 43:
+                value = x + 7 * y if kind == 44 else wide_result(op, x, y)
+                stored = (value & mask) if op < 6 else x
+                result = stored >> 64 if op < 6 else int(value)
+                assert cpu.mem_read(DATA, 32) == stored.to_bytes(16, "little") + right, (
+                    arch, kind, op, x, y, names)
+                assert cpu.reg_read(out) == result, (arch, kind, op, x, y, names)
+                runs += 1
+                continue
             if op == 3:
                 x, y = ((v ^ (1 << 63)) - (1 << 63) for v in (x, y))
             exact = (x + y + carry, x - y - carry, x * y, x * y)[op]

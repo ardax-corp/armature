@@ -69,6 +69,9 @@ impl LargeArgument {
         if !layout.is_record() {
             raise LayoutError::ExpectedRecord;
         }
+        if layout.alignment() > 8 {
+            raise LayoutError::WideMember;
+        }
         if layout.size() <= 16 {
             raise LayoutError::RegisterArgument;
         }

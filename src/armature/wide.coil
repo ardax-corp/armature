@@ -1,0 +1,281 @@
+// Legalize wide integers before physical liveness. Internal edges pass two
+// independent words. Only the ABI boundary needs the paired return registers.
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Prototype;
+use armature::ir::is_comparison;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::passes::remap_node;
+use armature::limbs::add_carry;
+use armature::limbs::sub_borrow;
+use armature::limbs::widening_mul;
+
+fn has_wide(Vec<Width> widths) -> bool {
+    for w in widths {
+        if w == Width::I128 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn result_type(Width w) -> Width {
+    return if w == Width::I128 {
+        Width::I64Pair
+    } else {
+        w
+    };
+}
+
+fn compare(Block out, Binary op, int a, int ah, int b, int bh) -> int {
+    if op == Binary::Eq || op == Binary::Ne {
+        let low = out.push(Node::Apply(op, a, b));
+        let high = out.push(Node::Apply(op, ah, bh));
+        let combine = if op == Binary::Eq {
+            Binary::And
+        } else {
+            Binary::Or
+        };
+        return out.push(Node::Apply(combine, low, high));
+    }
+    // Only the most significant word carries a sign.
+    let signed = op == Binary::LtS || op == Binary::LeS || op == Binary::GtS || op == Binary::GeS;
+    let greater = op == Binary::GtS || op == Binary::GeS || op == Binary::GtU || op == Binary::GeU;
+    let equal = op == Binary::LeS || op == Binary::GeS || op == Binary::LeU || op == Binary::GeU;
+    if greater {
+        let tmp = a;
+        a = b;
+        b = tmp;
+        tmp = ah;
+        ah = bh;
+        bh = tmp;
+    }
+    let h = if signed {
+        Binary::LtS
+    } else {
+        Binary::LtU
+    };
+    let l = if equal {
+        Binary::LeU
+    } else {
+        Binary::LtU
+    };
+    let less = out.push(Node::Apply(h, ah, bh));
+    let same = out.push(Node::Apply(Binary::Eq, ah, bh));
+    let low = out.push(Node::Apply(l, a, b));
+    let tie = out.push(Node::Apply(Binary::And, same, low));
+    return out.push(Node::Apply(Binary::Or, less, tie));
+}
+
+fn arithmetic(Block out, Binary op, int a, int ah, int b, int bh) -> (int, int) {
+    if is_comparison(op) {
+        return (compare(out, op, a, ah, b, bh), -1);
+    }
+    if op == Binary::Add || op == Binary::Sub {
+        let (low, bit) = if op == Binary::Add {
+            add_carry(out, a, b, None)
+        } else {
+            sub_borrow(out, a, b, None)
+        };
+        let high = out.push(Node::Apply(op, ah, bh));
+        let carry = out.push(Node::Convert(Conversion::ZeroExtend, bit));
+        return (low, out.push(Node::Apply(op, high, carry)));
+    }
+    if op == Binary::Mul {
+        let (low, high) = widening_mul(out, Extension::Unsigned, a, b);
+        let x = out.push(Node::Apply(Binary::Mul, a, bh));
+        let y = out.push(Node::Apply(Binary::Mul, ah, b));
+        let cross = out.push(Node::Apply(Binary::Add, x, y));
+        return (low, out.push(Node::Apply(Binary::Add, high, cross)));
+    }
+    // AND, OR and XOR operate independently on both words.
+    let low = out.push(Node::Apply(op, a, b));
+    return (low, out.push(Node::Apply(op, ah, bh)));
+}
+
+fn memory(Block out, int ptr, int off, int low, int high) -> (int, int) {
+    // The second displacement must fit i32 even at the positive limit.
+    if off > 2147483639 {
+        let delta = out.push(Node::Const(Width::I64, off));
+        ptr = out.push(Node::Apply(Binary::Add, ptr, delta));
+        off = 0;
+    }
+    if low < 0 {
+        low = out.push(Node::LoadAt(Width::I64, ptr, off));
+        high = out.push(Node::LoadAt(Width::I64, ptr, off + 8));
+    } else {
+        let _ = out.push(Node::StoreAt(ptr, off, low));
+        let _ = out.push(Node::StoreAt(ptr, off + 8, high));
+    }
+    return (low, high);
+}
+
+fn constant(Block out, int lo, int hi) -> (int, int) {
+    let a = out.push(Node::Const(Width::I64, lo));
+    return (a, out.push(Node::Const(Width::I64, hi)));
+}
+
+fn unpack(Block out, Node call) -> (int, int) {
+    let pair = out.push(call);
+    let lo = out.push(Node::Word(pair, 0));
+    return (lo, out.push(Node::Word(pair, 1)));
+}
+
+fn expand_node(Block out, Node node, Width w, Vec<int> lo, Vec<int> hi) -> (int, int) {
+    if let Node::Word(v, index) = node {
+        if hi[v] >= 0 {
+            let id = if index == 0 {
+                lo[v]
+            } else {
+                hi[v]
+            };
+            return (id, -1);
+        }
+    }
+    if let Node::Apply(op, a, b) = node {
+        if hi[a] >= 0 {
+            let value = arithmetic(out, op, lo[a], hi[a], lo[b], hi[b]);
+            return value;
+        }
+    }
+    if w != Width::I128 {
+        return (out.push(remap_node(node, lo)), -1);
+    }
+    match node {
+        Node::WideConst(a, b) => {
+            let value = constant(out, a, b);
+            return value;
+        },
+        Node::Const(_, n) => {
+            return constant(
+                out,
+                n,
+                if n < 0 {
+                    -1
+                } else {
+                    0
+                },
+            );
+        },
+        Node::Join(a, b) => {
+            return (lo[a], lo[b]);
+        },
+        Node::Load(_, p) => {
+            let value = memory(out, lo[p], 0, -1, -1);
+            return value;
+        },
+        Node::LoadAt(_, p, off) => {
+            let value = memory(out, lo[p], off, -1, -1);
+            return value;
+        },
+        Node::Store(p, v) => {
+            let value = memory(out, lo[p], 0, lo[v], hi[v]);
+            return value;
+        },
+        Node::StoreAt(p, off, v) => {
+            let value = memory(out, lo[p], off, lo[v], hi[v]);
+            return value;
+        },
+        default => {},
+    }
+    let pair = Width::I64Pair;
+    match remap_node(node, lo) {
+        Node::Call(p, args, _) => {
+            let value = unpack(out, Node::Call(p, args, pair));
+            return value;
+        },
+        Node::Direct(name, args, _) => {
+            let value = unpack(out, Node::Direct(name, args, pair));
+            return value;
+        },
+        Node::Indirect(p, args, proto) => {
+            let value = unpack(out, Node::Indirect(p, args, new Prototype(proto.params, pair)));
+            return value;
+        },
+        default => {
+            return (-1, -1);
+        },
+    }
+}
+
+fn edge(Edge e, Vec<int> lo, Vec<int> hi) -> Edge {
+    let args: Vec<int> = Vec::new();
+    for id in e.args {
+        args.push(lo[id]);
+        if hi[id] >= 0 {
+            args.push(hi[id]);
+        }
+    }
+    return new Edge(e.target, args);
+}
+
+fn expand_block(Block source, Vec<Width> widths) -> Result<Block, Error> {
+    let lo: Vec<int> = Vec::with_capacity(widths.len());
+    let hi: Vec<int> = Vec::with_capacity(widths.len());
+    let params: Vec<Width> = Vec::new();
+    for w in source.params {
+        lo.push(params.len());
+        if w == Width::I128 {
+            params.push(Width::I64);
+            hi.push(params.len());
+            params.push(Width::I64);
+        } else {
+            hi.push(-1);
+            params.push(w);
+        }
+    }
+    let out = Block::new(params);
+    for node in source.nodes {
+        let pair = expand_node(out, node, widths[lo.len()], lo, hi);
+        let (a, b) = pair;
+        if a < 0 {
+            raise Error::Unsupported("I128 operation");
+        }
+        lo.push(a);
+        hi.push(b);
+    }
+    let exit = match source.exit {
+        Exit::Return(v) => {
+            let value = lo[v];
+            if hi[v] >= 0 {
+                value = out.push(Node::Words(value, hi[v]));
+            }
+            Exit::Return(value)
+        },
+        Exit::Jump(e) => Exit::Jump(edge(e, lo, hi)),
+        Exit::Branch(cond, yes, no) => Exit::Branch(lo[cond], edge(yes, lo, hi), edge(no, lo, hi)),
+        Exit::Trap(reason, site) => Exit::Trap(lo[reason], lo[site]),
+        Exit::Unset => Exit::Unset,
+    };
+    out.exit = exit;
+    return Ok(out);
+}
+
+fn expand_graph(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        let widths = types[blocks.len()];
+        if has_wide(widths) {
+            blocks.push(expand_block(block, widths)?);
+        } else {
+            blocks.push(block);
+        }
+    }
+    return Ok(new Graph(blocks, result_type(g.result)));
+}
+
+fn expand_function(Function f, Vec<Width> widths) -> Result<Function, Error> {
+    let block = expand_block(new Block(f.params, f.nodes, Exit::Return(f.output)), widths)?;
+    if let Exit::Return(v) = block.exit {
+        return Ok(new Function(block.params, result_type(f.result), block.nodes, v));
+    }
+    raise Error::WrongResult;
+}

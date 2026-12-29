@@ -16,6 +16,7 @@ enum LayoutError {
     RegisterResult,
     RegisterArgument,
     FloatingMember,
+    WideMember,
     FieldCount(int, int),
     InvalidCount(int),
     Overflow,
@@ -156,6 +157,9 @@ impl Layout {
     fn flatten_word(int base, Vec<WordField> out) -> Result<unit, LayoutError> {
         match self.shape {
             Shape::Scalar(w) => {
+                if w == Width::I128 {
+                    raise LayoutError::WideMember;
+                }
                 if w == Width::F32 || w == Width::F64 {
                     raise LayoutError::FloatingMember;
                 }

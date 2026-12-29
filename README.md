@@ -30,6 +30,8 @@ scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend
   values, [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   optimization passes and third-party backends. The built-in
   targets accept up to 256 scalar parameters per function.
+- Use [I128](docs/typed.md#128-bit-integers) for wrapping arithmetic,
+  comparisons, memory operations, block parameters and C return values.
 - Use [limb arithmetic](docs/typed.md#limb-arithmetic) for carry, borrow
   and full products of 64-bit integers.
 - Use [floating-point functions](docs/floating.md) for F32 and F64

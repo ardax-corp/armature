@@ -112,6 +112,47 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 43 {
+        let w = Width::I64;
+        let wide = Width::I128;
+        let f = Function::new([w], w);
+        let x = f.push(Node::Load(wide, 0));
+        let y = f.push(Node::LoadAt(wide, 0, 16));
+        let v = f.push(Node::Apply(binary[a], x, y));
+        if a < 6 {
+            let stored = f.push(Node::Store(0, v));
+            f.output = f.push(Node::Word(stored, 1));
+        } else {
+            f.result = Width::I32;
+            f.output = v;
+        }
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
+    } else if op == 44 {
+        let w = Width::I64;
+        let wide = Width::I128;
+        let entry = Block::new([w, w]);
+        let x = entry.push(Node::Load(wide, 0));
+        let y = entry.push(Node::LoadAt(wide, 0, 16));
+        entry.exit = Exit::Jump(new Edge(1, [0, 1, x, y]));
+        let body = Block::new([w, w, wide, wide]);
+        let sum = body.push(Node::Apply(Binary::Add, 2, 3));
+        let one = body.push(Node::Const(w, 1));
+        let count = body.push(Node::Apply(Binary::Sub, 1, one));
+        let test = body.push(Node::Apply(Binary::LtU, one, 1));
+        body.exit = Exit::Branch(test, new Edge(1, [0, count, sum, 3]), new Edge(2, [0, sum]));
+        let finish = Block::new([w, wide]);
+        let _ = finish.push(Node::Store(0, 1));
+        finish.exit = Exit::Return(finish.push(Node::Word(1, 1)));
+        let g = new Graph([entry, body, finish], w);
+        return match t {
+            Native::SystemV64 => Ok(generate_graph(new SystemV(), g).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
+        };
     } else if op == 41 {
         let w = Width::I64;
         let entry = Block::new([w, Width::I32]);

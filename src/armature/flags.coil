@@ -32,17 +32,18 @@ fn preserves_flags(Node node, Width w) -> bool {
     };
 }
 
-// Recognize the six nodes from limbs::step with a carry input. Only
+// Recognize limbs::step and the shorter final word of a wrapping add/sub.
+// The result gives the first node ID and whether the chain ends here. Only
 // collapse a step if the intermediate values cannot escape. Build the
 // last-use table lazily, once per function containing candidate chains.
-fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool add) -> int {
+fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool add) -> (int, bool) {
     let params = widths.len() - nodes.len();
     let k = flag + 1;
-    while k + 5 < widths.len() && preserves_flags(nodes[k - params], widths[k]) {
+    while k + 2 < widths.len() && preserves_flags(nodes[k - params], widths[k]) {
         k = k + 1;
     }
-    if k + 5 >= widths.len() || widths[k] != Width::I64 {
-        return -1;
+    if k + 2 >= widths.len() || widths[k] != Width::I64 {
+        return (-1, false);
     }
     let i = k - params;
     let op = if add {
@@ -50,29 +51,42 @@ fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool a
     } else {
         Binary::Sub
     };
+    let final_word = false;
     if let Node::Apply(kind, a, b) = nodes[i] {
-        if kind != op ||
-           !tests_wrap(nodes[i + 1], op, a, b, k) ||
-           !in_register(regs[a]) ||
-           !in_register(regs[b]) {
-            return -1;
+        if kind != op || !in_register(regs[a]) || !in_register(regs[b]) {
+            return (-1, false);
+        }
+        if let Node::Convert(Conversion::ZeroExtend, bit) = nodes[i + 1] {
+            if let Node::Apply(next, x, y) = nodes[i + 2] {
+                final_word = bit == flag &&
+                             next == op &&
+                             x == k &&
+                             y == k + 1 &&
+                             in_register(regs[k + 2]);
+            }
+        }
+        if !final_word && (k + 5 >= widths.len() || !tests_wrap(nodes[i + 1], op, a, b, k)) {
+            return (-1, false);
         }
         // Exclude literals, which may have no live home at this use.
         if a >= params && is_literal(nodes[a - params]) {
-            return -1;
+            return (-1, false);
         }
         if b >= params && is_literal(nodes[b - params]) {
-            return -1;
+            return (-1, false);
         }
     } else {
-        return -1;
+        return (-1, false);
+    }
+    if final_word {
+        return (k, true);
     }
     if let Node::Convert(Conversion::ZeroExtend, bit) = nodes[i + 2] {
         if bit != flag {
-            return -1;
+            return (-1, false);
         }
     } else {
-        return -1;
+        return (-1, false);
     }
     if let Node::Apply(kind, x, y) = nodes[i + 3] {
         if kind != op ||
@@ -80,22 +94,25 @@ fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool a
            y != k + 2 ||
            !in_register(regs[k + 3]) ||
            !tests_wrap(nodes[i + 4], op, x, y, k + 3) {
-            return -1;
+            return (-1, false);
         }
     } else {
-        return -1;
+        return (-1, false);
     }
     if let Node::Apply(Binary::Or, x, y) = nodes[i + 5] {
         if x != k + 1 || y != k + 4 || regs[k + 5] < 0 {
-            return -1;
+            return (-1, false);
         }
     } else {
-        return -1;
+        return (-1, false);
     }
-    return k;
+    return (k, false);
 }
 
-fn internal_step(Vec<int> last, int flag, int k) -> bool {
+fn internal_step(Vec<int> last, int flag, int k, bool final_word) -> bool {
+    if final_word {
+        return last[flag] == k + 1 && last[k] == k + 2 && last[k + 1] == k + 2;
+    }
     return last[flag] == k + 2 &&
            last[k] <= k + 4 &&
            last[k + 1] == k + 5 &&

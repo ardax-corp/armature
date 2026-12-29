@@ -115,6 +115,8 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         Node::StackSlot(bytes) => Node::StackSlot(bytes),
         Node::AlignedSlot(bytes, a) => Node::AlignedSlot(bytes, a),
         Node::Const(w, n) => Node::Const(w, n),
+        Node::WideConst(lo, hi) => Node::WideConst(lo, hi),
+        Node::Join(a, b) => Node::Join(ids[a], ids[b]),
         Node::Words(a, b) => Node::Words(ids[a], ids[b]),
         Node::Word(v, index) => Node::Word(ids[v], index),
         Node::CompareFloat(op, a, b) => Node::CompareFloat(op, ids[a], ids[b]),
