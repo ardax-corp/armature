@@ -153,3 +153,27 @@ test("float comparisons require two existing operands of the same floating type"
     f.nodes[0] = Node::CompareFloat(FloatCmp::Ordered, 0, 3);
     assert!(matches!(Err(Error::InvalidOperand(3, 3)), verify(f)));
 }
+
+test("bitcast exchanges equal-width integer and floating representations") {
+    for w in [Width::I32, Width::I64] {
+        let f = Function::new([w], w);
+        let _ = f.push(Node::Convert(Conversion::Bitcast, 0));
+        let raw = f.push(Node::Convert(Conversion::Bitcast, 0));
+        f.output = f.push(Node::Convert(Conversion::Bitcast, raw));
+        let types = verify(f)?;
+        let other = if w == Width::I32 {
+            Width::F32
+        } else {
+            Width::F64
+        };
+        assert!(types[raw] == other && types[f.output] == w);
+        let g = transform(f, remove_unused)?;
+        assert!(matches!(Node::Convert(Conversion::Bitcast, 1), g.nodes[1]));
+        assert!(generate(new SystemV(), f).is_ok());
+        assert!(generate(new Aapcs(), f).is_ok());
+        assert!(generate(new Lp64d(), f).is_ok());
+    }
+    let bad = Function::new([Width::Bool], Width::I32);
+    bad.output = bad.push(Node::Convert(Conversion::Bitcast, 0));
+    assert!(matches!(Err(Error::InvalidConversion(1)), verify(bad)));
+}

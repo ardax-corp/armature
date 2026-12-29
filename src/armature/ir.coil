@@ -80,6 +80,7 @@ enum Conversion {
     BoolToI32,
     Promote,
     Demote,
+    Bitcast,
 }
 
 /// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
@@ -456,6 +457,15 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let result = match kind {
+                Conversion::Bitcast => {
+                    return match widths[value] {
+                        Width::I32 => Ok(Width::F32),
+                        Width::I64 => Ok(Width::F64),
+                        Width::F32 => Ok(Width::I32),
+                        Width::F64 => Ok(Width::I64),
+                        Width::Bool => Err(Error::InvalidConversion(id)),
+                    };
+                },
                 Conversion::Promote => Width::F64,
                 Conversion::Demote => Width::F32,
                 Conversion::ToBool => Width::Bool,

@@ -11,6 +11,7 @@ use armature::convention::Convention;
 use armature::convention::Location;
 use armature::passes::live_with;
 use armature::ir::FloatCmp;
+use armature::ir::Conversion;
 use armature::ir::call_inputs;
 use armature::stack::reload;
 use armature::stack::access;
@@ -30,6 +31,7 @@ class FloatTarget {
     pub sp: int,
     pub copy: fn(Code, bool, int, int) -> unit,
     pub bits: fn(Code, bool, int, int) -> unit,
+    pub to_bits: fn(Code, bool, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
     pub convert: fn(Code, bool, int, int) -> unit,
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
@@ -225,11 +227,12 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     let saves: Vec<int> = Vec::new();
     let start = id;
     for node in f.nodes {
-        let compare = false;
-        if let Node::CompareFloat(_, _, _) = node {
-            compare = true;
-        }
-        if !floating(widths[id]) && !compare {
+        let cross = match node {
+            Node::CompareFloat(_, _, _) => true,
+            Node::Convert(Conversion::Bitcast, _) => true,
+            default => false,
+        };
+        if !floating(widths[id]) && !cross {
             id = id + 1;
             continue;
         }
@@ -237,6 +240,39 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
         }
         start = id + 1;
+        if let Node::Convert(Conversion::Bitcast, v) = node {
+            if floating(widths[id]) {
+                let loc = regs[id];
+                if loc >= 0 {
+                    let wide = widths[id] == Width::F64;
+                    let src = reload(code, m, gp[v], m.abi.pointer);
+                    let dst = if loc >= FIRST_SLOT {
+                        t.left
+                    } else {
+                        loc
+                    };
+                    t.bits(code, wide, dst, src);
+                    write(code, t, wide, loc, dst);
+                }
+            } else {
+                let loc = gp[id];
+                if loc >= 0 {
+                    let wide = widths[v] == Width::F64;
+                    let src = read(code, t, wide, regs[v], t.left);
+                    let dst = if loc >= FIRST_SLOT {
+                        m.abi.temporary
+                    } else {
+                        loc
+                    };
+                    t.to_bits(code, wide, dst, src);
+                    if loc >= FIRST_SLOT {
+                        access(code, m, dst, loc, true);
+                    }
+                }
+            }
+            id = id + 1;
+            continue;
+        }
         if let Node::CompareFloat(op, a, b) = node {
             let loc = gp[id];
             if loc >= 0 {

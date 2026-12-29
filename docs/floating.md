@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports ten functions. Compile it for the host and run the C checks with
+exports eleven functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -69,6 +69,30 @@ Native compilation currently returns `Error::Unsupported` for floating-point
 graphs and outgoing calls in functions containing floats. Numeric conversions
 between floats and integers, vector operations and the Coil MIR adapter
 still need floating-point support.
+
+## Reading and writing raw bits
+
+Use `Node::Convert(Conversion::Bitcast, value)` to switch between I32 and
+F32 or between I64 and F64. The input type determines the result. Every
+bit survives, including the sign of zero and the payload and quiet bit of
+a NaN. For example, bitcasting I32 `0x3f800000` yields F32 `1.0`.
+A Bool input produces `Error::InvalidConversion`.
+
+This function flips the sign of a C double without performing arithmetic
+on it. The [object writer](../examples/floating.coil) applies the same
+operation to an array of 32 doubles in place.
+
+```coil
+use armature::ir::{Binary, Conversion, Function, Node, Width};
+
+fn main() {
+    let f = Function::new([Width::F64], Width::F64);
+    let bits = f.push(Node::Convert(Conversion::Bitcast, 0));
+    let sign = f.push(Node::Const(Width::I64, 1 << 63));
+    let flipped = f.push(Node::Apply(Binary::Xor, bits, sign));
+    f.output = f.push(Node::Convert(Conversion::Bitcast, flipped));
+}
+```
 
 ## Comparisons
 
@@ -138,10 +162,10 @@ and exercises register pressure with 32 simultaneously live values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 31,200 cases per target, including 19,200 comparisons. It tests both operand orders using signed
+executes 36,000 cases per target, including 19,200 comparisons and 4,800 bitcasts. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
-for NaNs, where any NaN is accepted. Tests use Python binary64 arithmetic
+for NaNs produced by arithmetic or precision conversion, where any NaN is accepted. Bitcasts require an exact match even for NaNs. Tests use Python binary64 arithmetic
 and round F32 results to binary32.
 
 Unicorn 2.1.4 clears the upper word of RV64 floating-point registers after

@@ -484,6 +484,7 @@ fn emit_range(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::Bitcast => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -770,6 +771,7 @@ fn float_target(Machine m) -> FloatTarget {
         2,
         fp_copy,
         fp_bits,
+        fp_to_bits,
         fp_const,
         fp_convert,
         fp_binary,
@@ -797,6 +799,16 @@ fn fp_bits(Code code, bool wide, int dst, int src) {
             0xf0000053
         }) | (src << 15) | (dst << 7),
     );
+}
+
+fn fp_to_bits(Code code, bool wide, int dst, int src) {
+    // FMV.X.W sign-extends the low word as required by LP64D.
+    let mov = if wide {
+        0xe2000053
+    } else {
+        0xe0000053
+    };
+    code.word(mov | (src << 15) | (dst << 7));
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {

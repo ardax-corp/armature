@@ -116,7 +116,19 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Width::F64
         };
         let f = Function::new([w, w], w);
-        if a >= 5 {
+        if a == 13 || a == 14 {
+            let integer = if bits == 32 {
+                Width::I32
+            } else {
+                Width::I64
+            };
+            if a == 13 {
+                f.result = integer;
+            } else {
+                f = Function::new([integer, integer], w);
+            }
+            f.output = f.push(Node::Convert(Conversion::Bitcast, b));
+        } else if a >= 5 {
             let predicates = [
                 FloatCmp::Eq,
                 FloatCmp::Ne,

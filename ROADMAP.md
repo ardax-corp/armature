@@ -39,9 +39,9 @@ order of analysis, correctness checks and allocator changes.
   byte storage, branches and calls with canonical I32 arguments and results.
   Add native C `_Bool` lowering and Coil adapter support.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
-  bit-pattern constants, precision conversions, memory, spills and mixed incoming scalar arguments
+  bit-pattern constants, bitcasts, precision conversions, memory, spills and mixed incoming scalar arguments
   in straight-line functions. Comparisons return Bool and can feed integer
-  computation. Add integer conversions, bit reinterpretation, block arguments
+  computation. Add numeric integer conversions, block arguments
   and outgoing calls. Cover rounding modes and conversion limits.
 
 ## Milestones

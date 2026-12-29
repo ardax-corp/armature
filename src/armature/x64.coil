@@ -515,6 +515,7 @@ fn emit_range(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::Bitcast => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -1007,6 +1008,7 @@ fn float_target(Machine m) -> FloatTarget {
         4,
         fp_copy,
         fp_bits,
+        fp_to_bits,
         fp_const,
         fp_convert,
         fp_binary,
@@ -1028,6 +1030,11 @@ fn fp_copy(Code code, bool wide, int dst, int src) {
 fn fp_bits(Code code, bool wide, int dst, int src) {
     code.emit(0x66);
     code.x86_rr(0x0f6e, dst, src, wide);
+}
+
+fn fp_to_bits(Code code, bool wide, int dst, int src) {
+    code.emit(0x66);
+    code.x86_rr(0x0f7e, src, dst, wide);
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {

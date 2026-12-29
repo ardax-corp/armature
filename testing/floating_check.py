@@ -81,11 +81,14 @@ def check(arch):
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
         reg, pc, sp = rv.UC_RISCV_REG_F10, rv.UC_RISCV_REG_PC, rv.UC_RISCV_REG_SP
         link = rv.UC_RISCV_REG_RA
-    boolean = {"x86_64": x86.UC_X86_REG_RAX, "aarch64": arm.UC_ARM64_REG_X0,
+    gp_result = {"x86_64": x86.UC_X86_REG_RAX, "aarch64": arm.UC_ARM64_REG_X0,
                "riscv64": rv.UC_RISCV_REG_A0}[arch]
+    gp_args = {"x86_64": (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI),
+               "aarch64": (arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1),
+               "riscv64": (rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1)}[arch]
     cpu.mem_map(BASE, 8192)
     cpu.mem_map(STACK - 4096, 12288)
-    cases = list(product((32, 64), range(len(OPS)), (0, 1)))
+    cases = list(product((32, 64), range(len(OPS) + 2), (0, 1)))
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "floating"
         path.write_bytes(b"".join(struct.pack("<5Bq", 39, w, op, swap, 0, 0)
@@ -112,12 +115,31 @@ def check(arch):
             else:
                 cpu.reg_write(sp, STACK)
                 cpu.reg_write(link, STOP)
-            x, y = number(a, w), number(b, w)
-            expected = OPS[op](y, x) if swap else OPS[op](x, y)
+            if op < len(OPS):
+                x, y = number(a, w), number(b, w)
+                expected = OPS[op](y, x) if swap else OPS[op](x, y)
+            else:
+                expected = b if swap else a
+                if op == 13:
+                    cpu.reg_write(gp_result, 0xdeadbeef)
+                else:
+                    cpu.reg_write(reg, 0xdeadbeef)
+                    for arg, raw in zip(gp_args, (a, b)):
+                        high = upper if arch != "riscv64" or raw >> 31 else 0
+                        cpu.reg_write(arg, raw | high)
             cpu.emu_start(start, STOP, count=32)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
+            if op >= len(OPS):
+                actual = cpu.reg_read(gp_result if op == 13 else reg)
+                if arch == "riscv64" and op == 13 and w == 32:
+                    expected |= upper if expected >> 31 else 0
+                else:
+                    actual &= (1 << w) - 1
+                assert actual == expected, (arch, cases[i], hex(actual), hex(expected), code.hex())
+                runs += 1
+                continue
             if op >= 5:
-                actual = cpu.reg_read(boolean)
+                actual = cpu.reg_read(gp_result)
                 assert actual == expected, (arch, cases[i], hex(a), hex(b), actual, expected, code.hex())
                 runs += 1
                 continue

@@ -11,6 +11,7 @@ extern double delta(double, double);
 extern float payload(float *);
 extern double promote(float);
 extern float demote(double);
+extern double flip_signs(double *);
 extern double rounded_sum(const double *);
 extern uint64_t count_below(const double *, double, uint64_t, unsigned char *);
 
@@ -71,6 +72,15 @@ int run_floating(void) {
     CHECK(count_below(b, __builtin_nan(""), 47, flags) == 47);
     for (int i = 0; i < 32; ++i) {
         CHECK(flags[i] == 0);
+    }
+    union { uint64_t u; double d; } payload64 = { .u = 0x7ff0000000001234ULL };
+    b[0] = 0.0;
+    b[31] = payload64.d;
+    uint64_t before[32];
+    for (int i = 0; i < 32; ++i) before[i] = bits64(b[i]);
+    CHECK(bits64(flip_signs(b)) == 0x8000000000000000ULL);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(bits64(b[i]) == (before[i] ^ 0x8000000000000000ULL));
     }
     return 0;
 }

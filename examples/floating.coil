@@ -112,6 +112,30 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     }
     count.output = total_count;
     let _ = m.function("count_below", count)?;
+
+    // Flip only the sign bit, preserving even signaling NaN payloads.
+    let flip = Function::new([p], d);
+    let loaded: Vec<int> = Vec::new();
+    while loaded.len() < 32 {
+        loaded.push(flip.push(Node::LoadAt(d, 0, loaded.len() * 8)));
+    }
+    let words: Vec<int> = Vec::new();
+    for v in loaded {
+        words.push(flip.push(Node::Convert(Conversion::Bitcast, v)));
+    }
+    let mask = flip.push(Node::Const(Width::I64, 1 << 63));
+    let changed: Vec<int> = Vec::new();
+    for word in words {
+        let bits = flip.push(Node::Apply(Binary::Xor, word, mask));
+        changed.push(flip.push(Node::Convert(Conversion::Bitcast, bits)));
+    }
+    index = 0;
+    for v in changed {
+        let _ = flip.push(Node::StoreAt(0, index * 8, v));
+        index = index + 1;
+    }
+    flip.output = changed[0];
+    let _ = m.function("flip_signs", flip)?;
     return Ok(m.finish());
 }
 
