@@ -1,3 +1,4 @@
+use collections::set::HashSet;
 use armature::graph::Graph;
 use armature::graph::generate_graph;
 use armature::Target;
@@ -10,6 +11,11 @@ use armature::ir::generate;
 use armature::ir::Error;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
+
+class Definition {
+    pub name: Vec<byte>,
+    pub body: Vec<byte>,
+}
 
 class Writer {
     data: Vec<byte>,
@@ -54,12 +60,22 @@ impl Writer {
     }
 
     pub static fn object(int machine, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
+        return Writer::bundle(machine, [new Definition(symbol, body)]);
+    }
+
+    pub static fn bundle(int machine, Vec<Definition> functions) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
-        let strings = 64 + body.len();
-        let size = names.len() + symbol.len() + 1;
+        let text_size = 0;
+        let size = names.len();
+        for f in functions {
+            text_size = ((text_size + 15) & -16) + f.body.len();
+            size = size + f.name.len() + 1;
+        }
+        let strings = 64 + text_size;
         let symbols = (strings + size + 7) & -8;
-        let sections = symbols + 48;
+        let sym_size = 24 * (1 + functions.len());
+        let sections = symbols + sym_size;
         let out = new Writer(Vec::with_capacity(sections + 5 * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
@@ -76,22 +92,38 @@ impl Writer {
         out.put(5, 2);
         out.put(3, 2);
 
-        out.append(body);
+        for f in functions {
+            while (out.data.len() & 15) != 0 {
+                out.data.push(0);
+            }
+            out.append(f.body);
+        }
         out.append(names);
-        out.append(symbol);
+        for f in functions {
+            out.append(f.name);
+            out.data.push(0);
+        }
+        // Padding followed by the mandatory null symbol.
         while out.data.len() < symbols + 24 {
             out.data.push(0);
         }
-        out.put(names.len(), 4);
-        out.put(0x12, 1); // STB_GLOBAL | STT_FUNC
-        out.put(0, 1);
-        out.put(1, 2);
-        out.put(0, 8);
-        out.put(body.len(), 8);
+        let name = names.len();
+        let offset = 0;
+        for f in functions {
+            offset = (offset + 15) & -16;
+            out.put(name, 4);
+            out.put(0x12, 1); // STB_GLOBAL | STT_FUNC
+            out.put(0, 1);
+            out.put(1, 2);
+            out.put(offset, 8);
+            out.put(f.body.len(), 8);
+            name = name + f.name.len() + 1;
+            offset = offset + f.body.len();
+        }
 
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
-        out.section(1, 1, 6, 64, body.len(), 0, 0, 16, 0);
-        out.section(7, 2, 0, symbols, 48, 3, 1, 8, 24);
+        out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
+        out.section(7, 2, 0, symbols, sym_size, 3, 1, 8, 24);
         out.section(15, 3, 0, strings, size, 0, 0, 1, 0);
         out.section(23, 1, 0, strings, 0, 0, 0, 1, 0);
         return out.data;
@@ -113,6 +145,11 @@ fn wrap(int machine, string name, Vec<byte> body) -> Result<Vec<byte>, CompileEr
     if machine <= 0 || machine > 65535 {
         raise CompileError::BadMachine;
     }
+    let symbol = symbol_bytes(name)?;
+    return Ok(Writer::object(machine, body, symbol));
+}
+
+fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
     let symbol = to_bytes(name);
     if symbol.len() == 0 {
         raise CompileError::BadSymbol;
@@ -122,7 +159,7 @@ fn wrap(int machine, string name, Vec<byte> body) -> Result<Vec<byte>, CompileEr
             raise CompileError::BadSymbol;
         }
     }
-    return Ok(Writer::object(machine, body, symbol));
+    return Ok(symbol);
 }
 
 /// Select the matching ABI and ELF machine identifier together.
@@ -146,4 +183,61 @@ fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error>
         Ok(bytes) => Ok(bytes),
         Err(_) => Err(Error::BadSymbol),
     };
+}
+
+/// One ELF translation unit. Retain emitted bodies in definition order,
+/// without holding onto the input IR or relying on hash iteration order.
+class Module {
+    target: Target,
+    names: HashSet<string>,
+    functions: Vec<Definition>,
+}
+
+impl Module {
+    pub static fn new(Target target) -> Module {
+        return new Module(target, HashSet::new(), Vec::new());
+    }
+
+    /// Append a relocation-free body produced for this module's ABI.
+    pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        let symbol = match symbol_bytes(name) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                raise Error::BadSymbol;
+            },
+        };
+        if body.len() == 0 || (self.target == Target::Aapcs64 && body.len() % 4 != 0) {
+            raise Error::BadBody;
+        }
+        if !self.names.insert(name) {
+            raise Error::DuplicateSymbol;
+        }
+        let id = self.functions.len();
+        self.functions.push(new Definition(symbol, body));
+        return Ok(id);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        let body = match self.target {
+            Target::SystemV64 => generate(new SystemV(), f)?,
+            Target::Aapcs64 => generate(new Aapcs(), f)?,
+        };
+        return self.define(name, body);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        let body = match self.target {
+            Target::SystemV64 => generate_graph(new SystemV(), g)?,
+            Target::Aapcs64 => generate_graph(new Aapcs(), g)?,
+        };
+        return self.define(name, body);
+    }
+
+    pub fn finish() -> Vec<byte> {
+        let machine = match self.target {
+            Target::SystemV64 => 62,
+            Target::Aapcs64 => 183,
+        };
+        return Writer::bundle(machine, self.functions);
+    }
 }

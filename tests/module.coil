@@ -1,0 +1,22 @@
+use tests::{assert, matches};
+use armature::Target;
+use armature::elf::Module;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Width;
+
+test("definitions validate before reserving names and IDs") {
+    let m = Module::new(Target::Aapcs64);
+    let bad: Vec<byte> = [0];
+    assert!(matches!(Err(Error::BadBody), m.define("id", bad)));
+    let f = Function::new([Width::I64], Width::I64);
+    assert!(m.function("id", f).is_err());
+    f.output = 0;
+    assert!(matches!(Err(Error::BadSymbol), m.function("a\0b", f)));
+    assert!(matches!(Ok(0), m.function("id", f)));
+    assert!(matches!(Err(Error::DuplicateSymbol), m.function("id", f)));
+    assert!(matches!(Ok(1), m.function("another", f)));
+    let a = m.finish();
+    let b = m.finish();
+    assert!(a == b);
+}

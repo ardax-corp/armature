@@ -83,6 +83,8 @@ impl Function {
 
 enum Error {
     BadSymbol,
+    DuplicateSymbol,
+    BadBody,
     EmptyGraph,
     MissingExit(int),
     InvalidTarget(int, int),

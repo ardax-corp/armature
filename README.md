@@ -2,7 +2,7 @@
 
 Armature is a native compiler backend written in Coil. Its first working subset
 compiles integer functions with structured control flow to raw machine code or a linkable ELF64 object
-with a named C function. A Linux x86-64 host can produce both targets without
+with one or more C-callable functions. A Linux x86-64 host can produce both targets without
 a cross-assembler, target SDK or linker.
 
 | Target | Postfix arguments | Result | Object |
@@ -28,6 +28,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   values passed between blocks.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
+- Use [ELF modules](docs/modules.md) to export several functions in one object.
 - Use [C function pointers](docs/calls.md) for outgoing calls with integer
   arguments and results.
 - Use the postfix API below for structured branches and loops with two
@@ -102,7 +103,7 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates twelve functions per target, links the host objects
+The script generates fifteen functions per target, links the host objects
 into C tests and compares imported functions with Coil native and wasm. Emulated execution checks both targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.

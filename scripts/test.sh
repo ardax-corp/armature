@@ -10,7 +10,7 @@ mkdir -p target
 for arch in x86_64 aarch64; do
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
-    for example in typed blocks memory narrow callback; do
+    for example in typed blocks memory narrow callback module; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do
@@ -19,8 +19,8 @@ for arch in x86_64 aarch64; do
     readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
 done
 host=$(uname -m)
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c \
-    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-wide,-memory,-narrow,-callback}.o -o target/native
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
+    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-wide,-memory,-narrow,-callback,-module}.o -o target/native
 target/native
 scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then

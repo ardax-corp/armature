@@ -4,6 +4,7 @@
 
 typedef uint64_t word;
 typedef word (*callback)(word, word, word, word, word, word, word, word, word, word);
+extern word run_module(word, word);
 extern word invoke(word, word, word, word, word, word, word, word, callback);
 
 static unsigned calls;
@@ -101,6 +102,7 @@ int main(void) {
             if (!check_callback(a, b)) return 8;
             if (!check_narrow(a, b)) return 7;
             if (!check_memory(a, b)) return 6;
+            if (run_module(a, b) != ((a + b) ^ (a > b ? a : b))) return 11;
             if (!check_wide(a, b)) return 10;
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;
             uint64_t v = a, original;
