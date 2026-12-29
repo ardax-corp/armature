@@ -583,12 +583,45 @@ that symbol.
 Trap site body indices still refer to the selected definitions.
 
 **Lifetime and ABI.** The current reader accepts 1–16 scalar words
-(`i64`, `f64`, `bool`) created in a function's entry block with no back
-edge to entry. Each occupies an eight-byte slot. Repeated calls may borrow
+(`i64`, `f64`, `bool`) per environment. Each occupies an eight-byte slot. Repeated calls may borrow
 the same environment. Any external provider must use the matching
 dispatcher and must never retain the address. An arbitrary integer handle
 is invalid for these dispatchers. Returning closures, capturing managed
 references, partial application and user cleanup remain unsupported.
+
+### Create a closure inside a loop
+
+A branch or loop can create a borrowed closure. Armature reserves one
+stack slot per construction site and rewrites its captures each time
+the site executes. The frame size stays fixed as the iteration count
+grows. The adapter follows the handle through block arguments and
+rejects a handle carried back into its own construction block. This
+conservative check can reject a loop even if its earlier handle would
+be used only at the start of the block.
+
+The [example](../adapters/fixtures/iteration.coil) captures the current
+index and adds it to a running total, skipping index 2. Build on x86-64
+Linux after building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/iteration.coil -o target/iteration.ccoil
+scripts/archive-object.sh target/iteration.ccoil --closure repeated \
+    x86_64 target/iteration.o \
+    --callback visit 0 invoke_i i64,i64,i64 \
+    --capture-in repeated invoke_i i64,i64,i64
+cc -DITERATION_MAIN tests/iteration.c target/iteration.o -o target/iteration
+target/iteration
+```
+
+The [C test](../tests/iteration.c) prints the totals for −2 through 20
+and checks that 10,000 iterations produce 49,994,998. In the
+[overlapping example](../adapters/fixtures/carried.coil), the loop
+creates a new closure before calling the previous one. That would
+overwrite the previous index, so the importer reports
+`MIR closure survives stack slot reuse`. Closures with overlapping
+lifetimes at one construction site need separate storage and remain
+unsupported.
 
 ### Share one dispatcher across lambdas
 

@@ -48,7 +48,13 @@ choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
 "$driver" "$two" --list > "$work/entries"
 mapfile -t targets < <(awk '$2 ~ /^two::<lambda@/ {print $1}' "$work/entries")
 [[ ${#targets[@]} == 2 ]]
+for fixture in iteration carried; do
+    coil compile --root "$stdlib" --fold-calls off --auto-par off \
+        "adapters/fixtures/$fixture.coil" -o "$work/$fixture.ccoil"
+done
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$work/iteration.ccoil" --closure repeated "$arch" "$work/iteration.o" \
+        --callback visit 0 invoke_i i64,i64,i64 --capture-in repeated invoke_i i64,i64,i64
     "$driver" "$two" --closure two "$arch" "$work/two.o" \
         --callback apply 0 invoke_two i64,i64,i64 \
         --capture-all-in two invoke_two i64,i64,i64
@@ -101,6 +107,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DITERATION_MAIN tests/iteration.c "$work/iteration.o" -o "$work/test-iteration"
+        "$work/test-iteration" > "$work/iteration.txt"
         cc -DTWO_MAIN tests/two_captures.c "$work/two.o" -o "$work/test-two"
         "$work/test-two" > "$work/two.txt"
         cc -DCAPTURES_MAIN tests/captures.c "$work/captures.o" -o "$work/captures"
@@ -153,6 +161,8 @@ reject "$captures" 'no captured target' --closure captured x86_64 "$work/existin
     --capture-in apply_twice invoke_capture i64,i64,i64
 reject "$input" 'missing function' --closure weighted_total x86_64 "$work/existing.o" \
     --import @typo other i64
+reject "$work/carried.ccoil" 'closure survives stack slot reuse' --closure carried x86_64 \
+    "$work/existing.o" --callback visit 0 invoke_i i64,i64,i64 --capture-in carried invoke_i i64,i64,i64
 head -c 64 "$input" > "$work/broken.ccoil"
 reject "$work/broken.ccoil" 'cannot read Coil archive' weighted_total x86_64 "$work/existing.o"
 echo "Archive selection, linked execution, and failure handling passed"

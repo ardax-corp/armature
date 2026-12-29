@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures; do
+for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -25,6 +25,8 @@ for engine in native wasm; do
         adapters/fixtures/captures.coil >> "target/group-$engine.txt"
     coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
         adapters/fixtures/two_captures.coil >> "target/group-$engine.txt"
+    coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
+        adapters/fixtures/iteration.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
@@ -35,7 +37,8 @@ for mode in group split; do
         objects=("target/$host-caller.o" "target/$host-provider.o"
                  "target/$host-dispatch-consumer.o" "target/$host-dispatch-provider.o")
     fi
-    cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c "target/$host-two.o" "target/$host-captures.o" \
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c \
+        tests/iteration.c "target/$host-iteration.o" "target/$host-two.o" "target/$host-captures.o" \
         "target/$host-branch_sum.o" "${objects[@]}" "target/$host-choices-$mode.o" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" -o target/check-sections
     target/check-sections > "target/group-$mode.txt"
     for engine in native wasm; do

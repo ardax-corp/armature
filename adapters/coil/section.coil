@@ -1,4 +1,6 @@
-use coil::forwarding::{Forwarding, MERGED};
+use coil::lifetime::check_captures;
+use coil::forwarding::Forwarding;
+use coil::forwarding::MERGED;
 use armature::copy::Access;
 use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
@@ -464,10 +466,8 @@ impl Reader {
     }
 
     fn environment(Source block, int dst, int label, int count) {
-        // A single stack slot per instruction is valid only for a single
-        // dynamic allocation per activation. Entry has no incoming edges.
-        if block.label != 0 || count == 0 || count > 16 {
-            raise "expected 1 to 16 scalar captures in MIR entry";
+        if count == 0 || count > 16 {
+            raise "expected 1 to 16 scalar captures";
         }
         self.has_capture = true;
         let fields: Vec<Width> = Vec::new();
@@ -1103,6 +1103,9 @@ impl Reader {
         }
         let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
+        if self.has_capture && n > 1 {
+            check_captures(graph)?;
+        }
         self.metadata(trace, trace.sites.len() > start)?;
         if self.homes.len() > 0 {
             self.cleanup(name, trace)?;

@@ -21,9 +21,10 @@ def fixture_bodies(fixture):
     header = data[:offset]
     source = Path(f"adapters/fixtures/{fixture}.coil").read_text()
     names = re.findall(r"^fn (\w+)\(", source, re.M)
-    if fixture == "captures":
+    if fixture in ("captures", "iteration", "carried"):
         # Lambda names contain a byte offset that changes with source formatting.
-        name, = set(re.findall(rb"captured::<lambda@[0-9]+>", data))
+        parent = names[-2].encode()
+        name, = set(re.findall(re.escape(parent) + rb"::<lambda@[0-9]+>", data))
         names.insert(-1, name.decode())
     if fixture == "two_captures":
         targets = dict.fromkeys(re.findall(rb"two::<lambda@[0-9]+>", data))
@@ -461,7 +462,9 @@ def captures():
     entry = struct.pack("<III", 1, 0, 8) + alloc
     assert data.count(entry) == 1
     later = struct.pack("<IIIBIII", 2, 0, 0, 0, 1, 1, 8) + alloc
-    reject(data.replace(entry, later), "scalar captures in MIR entry", key, *opts)
+    path = Path("target/later.cnmir")
+    path.write_bytes(data.replace(entry, later))
+    assert subprocess.check_output(["target/test-section", "x86_64", key, path, *opts])
     ret = struct.pack("<BBIBI", 2, 1, 6, 0, 0)
     assert ret in bodies["captured"]
     for term, error in [(struct.pack("<BI", 0, 0), "entry re-entry"),
@@ -490,6 +493,27 @@ def shared_dispatch():
     reject(data, "conflicting MIR import signatures", key, *opts[:-1], "i64,i64,bool")
     reject(data, "unbound MIR function", key, *opts[:-4])
     print("Shared dispatcher with distinct closure layouts checked")
+
+
+def iteration():
+    for fixture in ("iteration", "carried"):
+        header, bodies = fixture_bodies(fixture)
+        key = ",".join(bodies)
+        data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+        target = list(bodies)[-1]
+        label, = struct.unpack_from("<I", bodies[target], 8 + len(target))
+        opts = ["--callback", "visit", "0", "invoke_i", "i64,i64,i64",
+                "--capture", str(label), "invoke_i", "i64,i64,i64"]
+        if fixture == "carried":
+            reject(data, "closure survives stack slot reuse", key, *opts)
+            continue
+        path = Path("target/iteration.cnmir")
+        path.write_bytes(data)
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            obj = Path(f"target/{arch}-iteration.o")
+            obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
+            assert not subprocess.check_output(["nm", "-u", obj])
+    print("Loop-local closure accepted and overlapping iterations rejected")
 
 
 def memory():
@@ -556,6 +580,7 @@ if __name__ == "__main__":
     choices()
     captures()
     shared_dispatch()
+    iteration()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

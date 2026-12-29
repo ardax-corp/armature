@@ -1,0 +1,27 @@
+use io::sync::println;
+
+#[inline(never)]
+fn visit(fn(int x) -> int f, int y) -> int {
+    return f(y);
+}
+
+#[inline(never)]
+fn repeated(int n) -> int {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        if i != 2 {
+            total = visit(fn (int x) use (i) => x + i, total);
+        }
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let n = -2;
+    while n <= 20 {
+        println(repeated(n).show())?;
+        n += 1;
+    }
+}

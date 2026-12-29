@@ -1,0 +1,54 @@
+// Run on verified, localized graphs before inlining. The section reader
+// permits borrowed environments only as call operands or edge arguments.
+// Calls return scalars, so every surviving alias crosses an explicit edge.
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::ir::Node;
+use collections::set::HashSet;
+
+fn follow(Edge edge, int value, int origin, Vec<(int, int)> work, HashSet<int> seen) {
+    for i in 0..edge.args.len() {
+        if edge.args[i] != value {
+            continue;
+        }
+        if edge.target == origin {
+            raise "MIR closure survives stack slot reuse";
+        }
+        let key = (edge.target << 32) | i;
+        if seen.insert(key) {
+            work.push((edge.target, i));
+        }
+    }
+}
+
+/// One slot per constructor. A value carried into its own defining
+/// block may alias an earlier iteration, even through a chain of merges.
+fn check_captures(Graph g) {
+    let work: Vec<(int, int)> = Vec::new();
+    let seen: HashSet<int> = HashSet::new();
+    for origin in 0..g.blocks.len() {
+        let block = g.blocks[origin];
+        for i in 0..block.nodes.len() {
+            if let Node::StackSlot(_) = block.nodes[i] {
+                if seen.len() > 0 {
+                    seen.clear();
+                }
+                work.push((origin, block.params.len() + i));
+                while work.len() > 0 {
+                    let (at, value) = work.pop() ?? (0, 0);
+                    match g.blocks[at].exit {
+                        Exit::Jump(edge) => {
+                            follow(edge, value, origin, work, seen)?;
+                        },
+                        Exit::Branch(_, yes, no) => {
+                            follow(yes, value, origin, work, seen)?;
+                            follow(no, value, origin, work, seen)?;
+                        },
+                        default => {},
+                    }
+                }
+            }
+        }
+    }
+}
