@@ -1,3 +1,5 @@
+use armature::ssa::scheduled_graph;
+use armature::loops::reorder;
 use armature::ssa::number_graph;
 use armature::ssa::localize;
 use armature::builtins::linux_target;
@@ -198,7 +200,17 @@ fn main() {
             if compile(restored, target).unwrap_or(Vec::new()) != code {
                 raise "function-wide round trip changed machine code";
             }
-            if write_all(stdout(), code).is_err() {
+            let scheduled = match scheduled_graph(numbered) {
+                Ok(graph) => graph,
+                Err(_) => {
+                    raise "could not schedule graph";
+                },
+            };
+            let output = compile(scheduled, target).unwrap_or(Vec::new());
+            if output.len() == 0 || output != compile(reorder(g), target).unwrap_or(Vec::new()) {
+                raise "inconsistent scheduled code";
+            }
+            if write_all(stdout(), output).is_err() {
                 raise "cannot write test code";
             }
         },

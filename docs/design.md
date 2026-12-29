@@ -79,10 +79,28 @@ Only cross-block reads need reader lists. To adapt a procedure to an
 existing target, walk backwards from those reads until the definition,
 visiting each live block at most once per value. This replaces the
 adapter's whole-function propagation loop. The current native backends
-still take explicit arguments for live inputs, so direct function-wide
-allocation and loop-aware layout remain work for
-[#6](https://github.com/ardax-corp/armature/issues/6) and
-[#7](https://github.com/ardax-corp/armature/issues/7).
+still take explicit arguments for live inputs. Function-wide allocation
+is tracked in [#7](https://github.com/ardax-corp/armature/issues/7).
+
+### Loop-aware layout
+
+The [optional scheduler](blocks.md#loop-aware-layout) implements
+[#6](https://github.com/ardax-corp/armature/issues/6). It visits headers
+from the end of reverse postorder, combining all back edges to each
+header. Contracting each inner loop into its header lets the outer walk
+skip the inner body. Siblings retain their reverse postorder. Acyclic
+graphs can go straight to emission without allocating loop tables.
+
+If a retreating edge's destination does not dominate its source, a
+second traversal over predecessors identifies strongly connected
+components. Each affected component stays together as one flat region.
+Its first block is a layout anchor and may not dominate the other blocks.
+Liveness follows actual predecessor edges even within these regions.
+
+On the checked loop benchmark, scheduling reduced the emitted code from
+247 to 242 bytes on x86-64, 248 to 244 on AArch64 and 232 to 228 on RV64.
+All three still use zero stack accesses. The other nine fixtures retained
+their sizes. The benchmark tracks both layouts separately.
 
 ### Function-wide analysis cost
 

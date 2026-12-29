@@ -1,0 +1,237 @@
+// Reachable reverse postorder with contiguous loop bodies.
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+
+class Layout {
+    pub order: Vec<int>,
+    pub position: Vec<int>,
+    pub header: Vec<int>,
+    pub outer: Vec<int>,
+    pub depth: Vec<int>,
+    pub limit: Vec<int>,
+    pub irreducible: Vec<bool>,
+}
+
+enum Cycles {
+    NoneFound,
+    Natural,
+    MultipleEntries,
+}
+
+fn cycles(Flow f) -> Cycles {
+    let kind = Cycles::NoneFound;
+    for dst in f.order {
+        let j = f.starts[dst];
+        while j < f.starts[dst + 1] {
+            let src = f.predecessors[j];
+            if f.rank[src] >= f.rank[dst] {
+                if !f.dominates(dst, src) {
+                    return Cycles::MultipleEntries;
+                }
+                kind = Cycles::Natural;
+            }
+            j = j + 1;
+        }
+    }
+    return kind;
+}
+
+// Only needed for irreducible control flow. DFS of the transpose in
+// decreasing finish order finds maximal strongly connected components.
+// Flatten a component containing a non-dominating retreating edge.
+fn mark_components(Flow f, Vec<int> header, Vec<int> outer, Vec<bool> irregular) {
+    let component = filled(f.rank.len(), -1);
+    let work: Vec<int> = Vec::new();
+    for root in f.order {
+        if component[root] >= 0 {
+            continue;
+        }
+        component[root] = root;
+        work.push(root);
+        while work.len() > 0 {
+            let dst = work.pop() ?? 0;
+            let j = f.starts[dst];
+            while j < f.starts[dst + 1] {
+                let src = f.predecessors[j];
+                if component[src] < 0 {
+                    component[src] = root;
+                    work.push(src);
+                }
+                if f.rank[src] >= f.rank[dst] && !f.dominates(dst, src) {
+                    irregular[root] = true;
+                }
+                j = j + 1;
+            }
+        }
+    }
+    for id in f.order {
+        let root = component[id];
+        if irregular[root] {
+            header[id] = root;
+            if id != root {
+                outer[id] = root;
+            }
+        }
+    }
+}
+
+// Compress already discovered inner loops. Only the header of a
+// single-entry loop can have predecessors outside that loop.
+fn representative(Vec<int> up, int id) -> int {
+    while up[id] >= 0 {
+        let parent = up[id];
+        if up[parent] >= 0 {
+            up[id] = up[parent];
+        }
+        id = up[id];
+    }
+    return id;
+}
+
+fn natural_loops(Flow f, Vec<int> header, Vec<int> outer, Vec<bool> irregular) {
+    let up = filled(f.rank.len(), -1);
+    let work: Vec<int> = Vec::new();
+    let i = f.order.len();
+    while i > 0 {
+        i = i - 1;
+        let h = f.order[i];
+        if header[h] >= 0 && irregular[header[h]] {
+            continue;
+        }
+        let j = f.starts[h];
+        while j < f.starts[h + 1] {
+            let src = f.predecessors[j];
+            if f.rank[src] >= i {
+                header[h] = h;
+                work.push(src);
+            }
+            j = j + 1;
+        }
+        while work.len() > 0 {
+            let child = representative(up, work.pop() ?? 0);
+            if child == h {
+                continue;
+            }
+            up[child] = h;
+            outer[child] = h;
+            if header[child] < 0 {
+                header[child] = h;
+            }
+            j = f.starts[child];
+            while j < f.starts[child + 1] {
+                work.push(f.predecessors[j]);
+                j = j + 1;
+            }
+        }
+    }
+}
+
+/// Place each region at its header's RPO position. Assign whole child
+/// intervals at once, retaining RPO among siblings, including loop exits.
+fn layout(Flow f) -> Layout {
+    return group(f, cycles(f));
+}
+
+fn group(Flow f, Cycles kind) -> Layout {
+    let n = f.rank.len();
+    let header = filled(n, -1);
+    let outer = filled(n, -1);
+    let irregular: Vec<bool> = Vec::with_capacity(n);
+    while irregular.len() < n {
+        irregular.push(false);
+    }
+    if kind == Cycles::MultipleEntries {
+        mark_components(f, header, outer, irregular);
+    }
+    if kind != Cycles::NoneFound {
+        natural_loops(f, header, outer, irregular);
+    }
+    let depth = filled(n, 0);
+    let limit = filled(n, 1);
+    let i = f.order.len();
+    while i > 0 {
+        i = i - 1;
+        let child = f.order[i];
+        let h = outer[child];
+        if h >= 0 {
+            limit[h] = limit[h] + limit[child];
+        }
+    }
+    let position = filled(n, -1);
+    let order = filled(f.order.len(), -1);
+    let next = 0;
+    for id in f.order {
+        let h = outer[id];
+        let start = next;
+        if h >= 0 {
+            start = limit[h];
+            limit[h] = start + limit[id];
+            depth[id] = depth[h];
+        } else {
+            next = next + limit[id];
+        }
+        if header[id] == id {
+            depth[id] = depth[id] + 1;
+        }
+        order[start] = id;
+        position[id] = start;
+        limit[id] = start + 1;
+    }
+    return new Layout(order, position, header, outer, depth, limit, irregular);
+}
+
+fn mapped(Edge e, Vec<int> position) -> Edge {
+    return new Edge(position[e.target], e.args);
+}
+
+// Only the branch targets change. Block-local IDs and edge payloads stay
+// valid. Return the original graph without copying if already in order.
+fn apply_order(Graph g, Vec<int> order, Vec<int> position) -> Graph {
+    let unchanged = g.blocks.len() == order.len();
+    let i = 0;
+    while unchanged && i < order.len() {
+        unchanged = order[i] == i;
+        i = i + 1;
+    }
+    if unchanged {
+        return g;
+    }
+    let blocks: Vec<Block> = Vec::with_capacity(order.len());
+    for id in order {
+        let b = g.blocks[id];
+        let exit = match b.exit {
+            Exit::Jump(e) => Exit::Jump(mapped(e, position)),
+            Exit::Branch(cond, y, n) => Exit::Branch(cond, mapped(y, position), mapped(n, position)),
+            default => b.exit,
+        };
+        blocks.push(new Block(b.params, b.nodes, exit));
+    }
+    return new Graph(blocks, g.result);
+}
+
+// Acyclic graphs already have a topological order. Skip all loop tables
+// on the emission path when the caller only needs a reordered graph.
+fn place(Graph g, Flow f) -> Graph {
+    let kind = cycles(f);
+    if kind == Cycles::NoneFound {
+        return apply_order(g, f.order, f.rank);
+    }
+    let plan = group(f, kind);
+    return apply_order(g, plan.order, plan.position);
+}
+
+/// Pass for transform_graph. Its input has already been verified.
+fn reorder(Graph g) -> Graph {
+    if g.blocks.len() < 2 {
+        return g;
+    }
+    return match analyze_flow(g.blocks) {
+        Ok(f) => place(g, f),
+        Err(_) => g,
+    };
+}

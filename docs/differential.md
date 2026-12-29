@@ -33,7 +33,10 @@ private test data and have no compatibility guarantee.
   generation under register pressure without changing the memory oracle.
 - Graphs vary the number of blocks and edge widths. They include
   permutations, repeated arguments, forward branches and bounded loops.
-  Each loop executes at most four times.
+  Each loop executes at most four times. Odd seeds reverse the layout
+  after entry and renumber every destination. The driver checks that the
+  block-local ordering pass and function-wide scheduler emit identical
+  bytes and executes the scheduled code against the original interpreter.
 - The [runner](../testing/differential.py) compares the return value, final
   memory word and ordered trace of stores and ten-argument callbacks.
   The callback checks stack alignment and overwrites volatile registers.

@@ -124,6 +124,12 @@ def generate(seed):
         acc = last.push("mul", 64, acc, last.push("const", 64, 31))
         acc = last.push("add", 64, acc, i)
     last.value = acc
+    # Deliberately move the exit ahead of loop and branch bodies. This
+    # preserves the entry and edge payloads but exercises layout remapping.
+    if seed % 2:
+        blocks = [blocks[0], *reversed(blocks[1:])]
+        for b in blocks:
+            b.edges = [(len(blocks) - dest if dest else 0, args) for dest, args in b.edges]
     return blocks
 
 

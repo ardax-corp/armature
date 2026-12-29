@@ -158,6 +158,80 @@ It preserves the relative layout of live blocks. It appends live inputs
 after explicit parameters, so the current native limit of 256 parameters
 per block still applies at emission.
 
+## Loop-aware layout
+
+Use `scheduled_graph(p)?` from `armature::ssa` in place of `localize(p)?`
+to group loops before emission. For a block-local graph, pass
+`armature::loops::reorder` to `transform_graph`. Both approaches remove
+unreachable blocks, remap jump targets and preserve the entry block.
+Direct `generate_graph` still respects your layout. Choose that path
+when you already have a block order, for example from profile data.
+
+This example stores the return block between a loop header and its body.
+The scheduled graph puts the body next to the header. The limit in
+parameter zero is live across the back edge. The counter changes on
+every iteration and gets a fresh value at the header.
+
+```coil
+use armature::ssa::{Builder, analyze, scheduled_graph};
+use armature::graph::{Exit, Edge, generate_graph};
+use armature::ir::{Node, Binary, Width};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let b = Builder::new([w]);
+    let zero = b.push(Node::Const(w, 0));
+    b.end(Exit::Jump(new Edge(1, [zero])));
+
+    let counter = b.begin([w]);
+    let done = b.push(Node::Apply(Binary::Eq, counter, 0));
+    b.end(Exit::Branch(done, new Edge(2, [counter]), new Edge(3, [])));
+
+    let result = b.begin([w]);
+    b.end(Exit::Return(result));
+
+    let _ = b.begin(Vec::new());
+    let one = b.push(Node::Const(w, 1));
+    let next = b.push(Node::Apply(Binary::Add, counter, one));
+    b.end(Exit::Jump(new Edge(1, [next])));
+
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    let schedule = facts.schedule();
+    let carried = schedule.crosses_back_edge[0];
+    let graph = scheduled_graph(p)?;
+    let bytes = generate_graph(new SystemV(), graph)?;
+}
+```
+
+For emission alone, call `scheduled_graph` directly. For a pass that
+needs value lifetimes, call `facts.schedule()`. The schedule uses the
+original IDs. Recompute it after changing the procedure.
+
+| Field | Interpretation |
+| --- | --- |
+| `schedule.layout.order` | Original block indices in emission order, here [0, 1, 3, 2] |
+| `layout.position[b]` | Position of original block b, or −1 if unreachable |
+| `layout.depth[b]` | Number of enclosing loops, including a loop headed by b |
+| `layout.header[b]` | Innermost loop header, or −1 outside loops |
+| `layout.outer[b]` | Enclosing header, excluding b itself, or −1 |
+| `layout.limit[h]` | Exclusive end of a loop starting at position `layout.position[h]` |
+| `schedule.inputs[b]` | Additional live inputs in the same format as `facts.live_inputs()` |
+| `schedule.first[v]`, `schedule.last[v]` | Inclusive layout positions from definition through last use or live predecessor exit, both −1 for unreachable definitions |
+| `schedule.crosses_back_edge[v]` | The same value ID must survive an edge to an equal or earlier position |
+
+`facts.uses[v]` still counts syntactic reads. An edge argument counts
+as a use at the source. Its destination parameter has a separate ID,
+so passing an argument alone does not extend the source ID's lifetime.
+These ranges can contain gaps. They do not prove a value is live at
+every intervening instruction.
+
+For control flow alone, use `armature::loops::layout(facts.flow)`.
+A multi-entry cycle is one flat region. `layout.irreducible[h]` is
+true at its first block h. Here h is a layout representative. Use
+`facts.flow.dominates` for actual dominance queries.
+
 ## Runtime traps
 
 Use `Exit::Trap(reason, site)` to end a block without returning. Both

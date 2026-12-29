@@ -1,3 +1,4 @@
+use armature::ssa::scheduled_graph;
 use armature::ssa::number_graph;
 use armature::ssa::analyze;
 use armature::ssa::localize;
@@ -230,7 +231,7 @@ fn compile(Native t, Graph g) -> Result<Vec<byte>, Error> {
     };
 }
 
-fn bench(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
+fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error> {
     let nodes = 0;
     for b in g.blocks {
         nodes = nodes + b.nodes.len() + 1;
@@ -256,6 +257,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
     if compile(t, localize(global)?)? != bytes {
         raise Error::Unsupported("function-wide round trip changed machine code");
     }
+    let ordered = compile(t, scheduled_graph(global)?)?;
     let check = 0;
     let i = 0;
     let start = mono_nanos();
@@ -307,15 +309,23 @@ fn bench(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
         i = i + 1;
     }
     let bridged = mono_nanos();
-    if check != rounds * (3 * g.blocks.len() + 4 * bytes.len()) {
+    i = 0;
+    while i < rounds {
+        let result = compile(t, scheduled_graph(global)?)?;
+        check = check + result.len();
+        i = i + 1;
+    }
+    let scheduled = mono_nanos();
+    if check != rounds * (3 * g.blocks.len() + 4 * bytes.len() + ordered.len()) {
         raise Error::Unsupported("inconsistent benchmark output");
     }
     let _ = println(
         nodes.show() + " " + (verified - start).show() + " " + (allocated - verified).show() + " " +
         (emitted - allocated).show() + " " + (done - emitted).show() + " " + (reused - done).show() +
-        " " + (analyzed - reused).show() + " " + (bridged - analyzed).show(),
+        " " + (analyzed - reused).show() + " " + (bridged - analyzed).show() + " " +
+        (scheduled - bridged).show(),
     );
-    return Ok(bytes);
+    return Ok((bytes, ordered));
 }
 
 fn main() {
@@ -347,7 +357,7 @@ fn main() {
     } else {
         raise "unknown case";
     };
-    let bytes = match bench(t, g, rounds) {
+    let (bytes, ordered) = match bench(t, g, rounds) {
         Ok(body) => body,
         Err(_) => {
             raise "benchmark compilation or replay failed";
@@ -358,7 +368,7 @@ fn main() {
             let _ = println(line);
         }
     }
-    if write_bytes(argv[5], bytes).is_err() {
+    if write_bytes(argv[5], bytes).is_err() || write_bytes(argv[5] + ".ordered", ordered).is_err() {
         raise "cannot save machine code";
     }
 }

@@ -42,7 +42,8 @@ readelf -hWs target/choose-arm.o
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
 Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
-The output exports that name. Use `int64_t` in the C declaration for
+The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
+after adding guards. The output exports that name. Use `int64_t` in the C declaration for
 each parameter and the result. The script replaces the output on success.
 It expects an existing output directory. Set `COIL_STDLIB` to an absolute
 stdlib source path if it isn't in a sibling checkout.

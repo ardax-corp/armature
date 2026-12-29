@@ -1,3 +1,4 @@
+use armature::loops::reorder;
 use armature::ir::Error;
 use coil::mir::import_with_handler;
 use armature::builtins::linux_elf;
@@ -25,7 +26,7 @@ fn main() {
         ""
     };
     let graph = import_with_handler(dump, argv[2], handler)?;
-    match graph_for(target, argv[2], graph) {
+    match graph_for(target, argv[2], reorder(graph)) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";

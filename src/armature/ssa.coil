@@ -1,5 +1,8 @@
 // Values are numbered in input order. Parameters precede instructions
 // within each block. Edges consume values at the source terminator.
+use armature::loops::Layout;
+use armature::loops::layout;
+use armature::loops::place;
 use armature::flow::Flow;
 use armature::flow::analyze_flow;
 use armature::flow::filled;
@@ -56,6 +59,17 @@ impl Builder {
     pub fn finish(Width result) -> Procedure {
         return new Procedure(self.blocks, result);
     }
+}
+
+/// Inclusive positions in layout.order, with -1 for unreachable definitions.
+/// A value passed as an edge argument is consumed by the predecessor.
+/// Only an unchanged ID needed on the next iteration crosses the edge.
+class Schedule {
+    pub layout: Layout,
+    pub inputs: Vec<Vec<int>>,
+    pub first: Vec<int>,
+    pub last: Vec<int>,
+    pub crosses_back_edge: Vec<bool>,
 }
 
 class Analysis {
@@ -205,6 +219,50 @@ impl Analysis {
         return Ok(facts);
     }
 
+    pub fn schedule() -> Schedule {
+        let plan = layout(self.flow);
+        let inputs = self.live_inputs();
+        let count = self.owner.len();
+        let first: Vec<int> = Vec::with_capacity(count);
+        let last: Vec<int> = Vec::with_capacity(count);
+        let crosses: Vec<bool> = Vec::with_capacity(count);
+        for b in self.owner {
+            first.push(plan.position[b]);
+            last.push(plan.position[b]);
+            crosses.push(false);
+        }
+        // Every live input is needed at each predecessor exit. Include
+        // all latches, even if the last actual read is in the header.
+        for b in plan.order {
+            if inputs[b].len() == 0 {
+                continue;
+            }
+            let pos = plan.position[b];
+            let end = pos;
+            let back = false;
+            let j = self.flow.starts[b];
+            while j < self.flow.starts[b + 1] {
+                let from = plan.position[self.flow.predecessors[j]];
+                if from >= pos {
+                    back = true;
+                }
+                if from > end {
+                    end = from;
+                }
+                j = j + 1;
+            }
+            for value in inputs[b] {
+                if end > last[value] {
+                    last[value] = end;
+                }
+                if back {
+                    crosses[value] = true;
+                }
+            }
+        }
+        return new Schedule(plan, inputs, first, last, crosses);
+    }
+
     // Walk backwards only from actual cross-block reads to the defining
     // block. The value ID is a visit stamp, including for irreducible cycles.
     pub fn live_inputs() -> Vec<Vec<int>> {
@@ -307,6 +365,15 @@ fn number_graph(Graph g) -> Result<Procedure, Error> {
 /// Compatibility lowering for any GraphBackend. Keep explicit parameters
 /// first and append only the values needed on each path.
 fn localize(Procedure p) -> Result<Graph, Error> {
+    return adapt(p, false);
+}
+
+/// Localize in loop order without recomputing dominance.
+fn scheduled_graph(Procedure p) -> Result<Graph, Error> {
+    return adapt(p, true);
+}
+
+fn adapt(Procedure p, bool scheduled) -> Result<Graph, Error> {
     if p.blocks.len() == 1 {
         let single = new Graph(p.blocks, p.result);
         let _ = verify_graph(single)?;
@@ -347,6 +414,9 @@ fn localize(Procedure p) -> Result<Graph, Error> {
         blocks.push(rewrite(b, params, ids, extras));
     }
     let result = new Graph(blocks, p.result);
+    if scheduled {
+        return Ok(place(result, facts.flow));
+    }
     if facts.flow.order.len() < blocks.len() {
         return Ok(remove_unreachable(result));
     }

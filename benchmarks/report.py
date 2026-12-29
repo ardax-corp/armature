@@ -46,19 +46,19 @@ def sample(arch, case, rounds, path):
     line, *status = result.stdout.splitlines()
     nodes, *elapsed = map(int, line.split())
     rss = int(status[0].split()[1]) if status else None
-    if len(elapsed) != 7 or nodes <= 0 or min(elapsed) <= 0:
+    if len(elapsed) != 8 or nodes <= 0 or min(elapsed) <= 0:
         raise ValueError(result.stdout)
-    return nodes, [t / rounds for t in elapsed], rss, path.read_bytes()
+    return nodes, [t / rounds for t in elapsed], rss, path.read_bytes(), Path(str(path) + ".ordered").read_bytes()
 
 
 def report(arch, case, samples, budget, path):
-    nodes, _, _, code = sample(arch, case, 1, path)
+    nodes, _, _, code, ordered = sample(arch, case, 1, path)
     rounds = max(1, budget // nodes)
     times = []
     peaks = []
     for _ in range(samples):
-        n, elapsed, rss, body = sample(arch, case, rounds, path)
-        if n != nodes or code != body:
+        n, elapsed, rss, body, scheduled = sample(arch, case, rounds, path)
+        if n != nodes or code != body or ordered != scheduled:
             raise ValueError(f"{arch} {case}: output changed between samples")
         times.append(elapsed)
         if rss is not None:
@@ -66,11 +66,12 @@ def report(arch, case, samples, budget, path):
     phases = [statistics.median(column) for column in zip(*times)]
     rss = str(max(peaks)) if peaks else "n/a"
     stack = stack_accesses(arch, code)
+    other = stack_accesses(arch, ordered)
     timings = " ".join(f"{t:9.0f}" for t in phases)
     print(f"{arch:8} {case:9} {nodes:5} {rounds:6} {timings} {phases[3]/nodes:8.1f}"
-          f" {len(code):6} {stack:5} {rss:7}    n/a", flush=True)
+          f" {len(code):6} {len(ordered):7} {stack:5} {other:7} {rss:7}    n/a", flush=True)
 
-    return len(code), stack
+    return (len(code), stack), (len(ordered), other)
 
 
 def regressions(name, actual, limits):
@@ -93,7 +94,7 @@ def check_limits(rows):
     failures = []
     for (arch, case), actual in rows.items():
         limit = limits[arch, case]
-        if case in ("add5", "diamonds", "nested", "series", "checked") and limit[1] != 0:
+        if case.removesuffix("-ordered") in ("add5", "diamonds", "nested", "series", "checked") and limit[1] != 0:
             failures.append(f"{arch} {case} must remain stack-free")
         failures.extend(regressions(f"{arch} {case}", actual, limit))
     # Exercise the detector with a real stack store. Give it enough byte
@@ -121,16 +122,18 @@ def main():
     if args.samples < 1 or args.nodes < 1:
         parser.error("samples and nodes must be positive")
     print(f"Median of {args.samples} samples, phase times in ns/function, peak RSS in KiB")
-    print("target   case      nodes rounds    verify     alloc      emit     total    reused       ssa    bridge  ns/node"
-          "  bytes stack RSS_KiB allocs")
+    print("target   case      nodes rounds    verify     alloc      emit     total    reused       ssa    bridge  schedule  ns/node"
+          "  bytes ordered stack o_stack RSS_KiB allocs")
     rows = {}
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         for case in CASES:
             for arch in ("x86_64", "aarch64", "riscv64"):
-                rows[arch, case] = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
+                plain, ordered = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
+                rows[arch, case] = plain
+                rows[arch, case + "-ordered"] = ordered
     if args.record:
         lines = ["# target case bytes stack_accesses"]
-        for (arch, case), (size, stack) in rows.items():
+        for (arch, case), (size, stack) in sorted(rows.items(), key=lambda row: row[0][1].endswith("-ordered")):
             lines.append(f"{arch} {case} {size} {stack}")
         LIMITS.write_text("\n".join(lines) + "\n")
     if args.check:

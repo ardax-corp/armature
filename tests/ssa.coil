@@ -1,3 +1,4 @@
+use armature::ssa::scheduled_graph;
 use tests::{assert, matches};
 use armature::ssa::Builder;
 use armature::ssa::Procedure;
@@ -171,4 +172,38 @@ test("a definition from the destination cannot be read on an incoming edge") {
     let param = b.begin([w]);
     b.end(Exit::Return(param));
     assert!(matches!(Err(Error::NotDominating(0, 1)), analyze(b.finish(w))));
+}
+
+test("schedule extends a live-through range to the latch and leaves edge-only values local") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    b.end(Exit::Jump(new Edge(1, [1])));
+    let count = b.begin([w]);
+    let done = b.push(Node::Apply(Binary::Eq, count, 0));
+    b.end(Exit::Branch(done, new Edge(2, [count]), new Edge(3, [])));
+    let result = b.begin([w]);
+    b.end(Exit::Return(result));
+    let _ = b.begin(Vec::new());
+    let one = b.push(Node::Const(w, 1));
+    let next = b.push(Node::Apply(Binary::Sub, count, one));
+    b.end(Exit::Jump(new Edge(1, [next])));
+    let _ = b.begin(Vec::new());
+    let dead = b.push(Node::Const(w, 0));
+    b.end(Exit::Return(dead));
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    let schedule = facts.schedule();
+    assert!(schedule.layout.position[3] == 2 && schedule.layout.position[2] == 3);
+    assert!(schedule.first[0] == 0 && schedule.last[0] == 2);
+    assert!(schedule.crosses_back_edge[0] && facts.uses[0] == 1);
+    assert!(schedule.first[count] == 1 && schedule.last[count] == 2);
+    assert!(!schedule.crosses_back_edge[count] && !schedule.crosses_back_edge[next]);
+    assert!(schedule.first[dead] == -1 && schedule.last[dead] == -1);
+    let g = scheduled_graph(p)?;
+    assert!(g.blocks.len() == 4);
+    assert!(matches!(Exit::Return(0), g.blocks[3].exit));
+    assert!(verify_graph(g).is_ok());
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
 }

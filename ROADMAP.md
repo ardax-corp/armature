@@ -54,7 +54,9 @@ and independently implemented targets. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
 add block parameters, jumps, loops, local definition checks and unreachable
 block elimination. [Function-wide IDs](docs/blocks.md#function-wide-value-ids)
-support dominance checks, use counts and live inputs. The compatibility
+support dominance checks, use counts and live inputs.
+[Loop-aware scheduling](docs/blocks.md#loop-aware-layout) groups loop
+bodies and computes value ranges through back edges. The compatibility
 path still materializes live inputs as block parameters. Both typed APIs spill excess values into reusable
 stack slots and restore the stack before each block transfer. Both support
 [8-, 16-, 32- and 64-bit memory operations](docs/memory.md).

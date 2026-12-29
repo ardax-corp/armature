@@ -32,6 +32,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   for a check that must stop execution on failure.
 - Use [function-wide IDs](docs/blocks.md#function-wide-value-ids) for
   direct references to dominating definitions, use counts and live inputs.
+  [Loop-aware layout](docs/blocks.md#loop-aware-layout) keeps loop bodies
+  contiguous and reports which values survive a back edge.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
@@ -193,6 +195,9 @@ once, using the requested node budget divided by its node count.
 | `reused` | End-to-end `generate_graph` with a [GraphCompiler](docs/targets.md) constructed once outside the timed loop |
 | `ssa` | Verify a pre-numbered procedure and compute dominance, widths and use counts |
 | `bridge` | Convert a pre-numbered procedure to a local graph and compile it, including both verification steps |
+| `schedule` | Convert and compile the same procedure with loop-aware block ordering |
+| `ordered` | Raw code bytes after loop-aware ordering |
+| `o_stack` | Static stack accesses in the ordered code |
 | `bytes` | Raw machine code size, excluding ELF metadata |
 | `stack` | Static instructions with an RSP or SP memory operand plus x86-64 PUSH and POP. Excludes address calculations and implicit call/return accesses |
 | `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
@@ -212,7 +217,7 @@ scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 ```
 
 CI fails when code bytes or stack accesses exceed the
-[checked-in limits](benchmarks/code-size.txt) for any target. Timing and
+[checked-in limits](benchmarks/code-size.txt) for either layout on any target. Timing and
 RSS are informational. The add, diamonds, nested loops and both versions of the series loop
 must stay stack-free. The checker also disassembles a deliberate stack
 store on each architecture and verifies that the zero-access limit rejects it.

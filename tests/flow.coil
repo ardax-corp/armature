@@ -1,3 +1,6 @@
+use armature::flow::Flow;
+use armature::loops::Layout;
+use armature::loops::layout;
 use armature::flow::analyze_flow;
 use armature::flow::filled;
 use armature::ir::Error;
@@ -82,6 +85,7 @@ test("compare all dominance queries against path deletion on generated graphs") 
             nodes.push(block(a, seed % size));
         }
         let f = analyze_flow(nodes)?;
+        check_regions(f, layout(f))?;
         let all = reachable(nodes, -1);
         let x = 0;
         while x < size {
@@ -111,4 +115,120 @@ test("a long chain needs no recursive traversal") {
 
 fn same(Vec<int> a, Vec<int> b) -> bool {
     return a == b;
+}
+
+test("natural loop intervals group side exits and nested self loops") {
+    // False path leads to the latch. Ordinary RPO visits the first exit
+    // before the body, even though the body belongs to the loop.
+    let f = analyze_flow(
+        [block(1, -1), block(2, 3), block(-1, -1), block(3, 4), block(1, 5), block(-1, -1)],
+    )?;
+    let plan = layout(f);
+    assert!(same(plan.order, [0, 1, 3, 4, 2, 5]));
+    assert!(same(plan.depth, [0, 1, 0, 2, 1, 0]));
+    assert!(same(plan.header, [-1, 1, -1, 3, 1, -1]));
+    assert!(plan.outer[3] == 1 && plan.limit[3] == 3 && plan.limit[1] == 4);
+    assert!(!plan.irreducible[1]);
+}
+
+test("multiple latches and a loop to entry have one header") {
+    let f = analyze_flow([block(1, 2), block(0, 3), block(0, 3), block(-1, -1), block(4, -1)])?;
+    let plan = layout(f);
+    assert!(same(plan.depth, [1, 1, 1, 0, 0]));
+    assert!(same(plan.header, [0, 0, 0, -1, -1]));
+    assert!(plan.limit[0] == 3 && plan.position[4] == -1);
+}
+
+test("multi-entry cycles are flat, adjacent natural loops retain their depth") {
+    let f = analyze_flow(
+        [
+            block(1, 2),
+            block(2, 3),
+            block(1, 3),
+            block(4, -1),
+            block(4, 5),
+            block(3, 6),
+            block(-1, -1),
+        ],
+    )?;
+    let plan = layout(f);
+    let h = plan.header[1];
+    assert!(h == plan.header[2] && plan.irreducible[h]);
+    assert!(plan.limit[h] - plan.position[h] == 2);
+    assert!(!f.dominates(1, 2) && !f.dominates(2, 1));
+    assert!(same(plan.depth, [0, 1, 1, 1, 2, 1, 0]));
+    assert!(!plan.irreducible[3] && plan.outer[4] == 3);
+}
+
+// Compare layout intervals with a separate reverse reachability search
+// for every potential header. Do not contract any inner loops here.
+fn check_regions(Flow flow, Layout plan) {
+    let n = flow.rank.len();
+    let expected_depth = filled(n, 0);
+    for h in flow.order {
+        assert!(plan.order[plan.position[h]] == h);
+        if plan.header[h] >= 0 && plan.irreducible[plan.header[h]] {
+            let root = plan.header[h];
+            assert!(plan.depth[h] == 1);
+            assert!(plan.position[root] <= plan.position[h] && plan.position[h] < plan.limit[root]);
+            continue;
+        }
+        let members = filled(n, 0);
+        let work: Vec<int> = Vec::new();
+        let j = flow.starts[h];
+        while j < flow.starts[h + 1] {
+            let src = flow.predecessors[j];
+            if flow.dominates(h, src) {
+                work.push(src);
+            }
+            j = j + 1;
+        }
+        if work.len() == 0 {
+            assert!(plan.header[h] != h);
+            continue;
+        }
+        assert!(plan.header[h] == h);
+        members[h] = 1;
+        while work.len() > 0 {
+            let v = work.pop() ?? 0;
+            if members[v] == 1 {
+                continue;
+            }
+            members[v] = 1;
+            j = flow.starts[v];
+            while j < flow.starts[v + 1] {
+                work.push(flow.predecessors[j]);
+                j = j + 1;
+            }
+        }
+        for v in flow.order {
+            let inside = plan.position[v] >= plan.position[h] && plan.position[v] < plan.limit[h];
+            assert!(inside == (members[v] == 1));
+            expected_depth[v] = expected_depth[v] + members[v];
+        }
+    }
+    for id in flow.order {
+        if plan.header[id] < 0 || !plan.irreducible[plan.header[id]] {
+            assert!(plan.depth[id] == expected_depth[id]);
+        }
+    }
+}
+
+test("deeply nested loops contract without recursive traversal") {
+    let n = 1024;
+    let blocks: Vec<Block> = Vec::new();
+    while blocks.len() < n {
+        blocks.push(block(blocks.len() + 1, -1));
+    }
+    while blocks.len() < n * 2 {
+        let i = blocks.len();
+        blocks.push(block(2 * n - 1 - i, i + 1));
+    }
+    blocks.push(block(-1, -1));
+    let f = analyze_flow(blocks)?;
+    let plan = layout(f);
+    assert!(plan.depth[0] == 1 && plan.depth[n] == n);
+    assert!(plan.limit[0] == n * 2);
+    assert!(plan.limit[n - 1] == n + 1);
+    assert!(plan.depth[2 * n] == 0);
 }
