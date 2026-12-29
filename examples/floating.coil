@@ -1,0 +1,85 @@
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
+use armature::elf::Module;
+use armature::ir::Node;
+use armature::ir::FloatOp;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Store the sum of the first 32 elements at out[0]. Keeping the loaded
+// values live together exercises spill slots without reassociating sums.
+fn reduction(Width w, int stride) -> Function {
+    let f = Function::new([Width::I64, Width::I64], w);
+    let inputs: Vec<int> = Vec::new();
+    while inputs.len() < 32 {
+        inputs.push(f.push(Node::LoadAt(w, 0, stride * inputs.len())));
+    }
+    let sum = inputs[0];
+    let i = 1;
+    while i < inputs.len() {
+        sum = f.push(Node::Float(FloatOp::Add, sum, inputs[i]));
+        i = i + 1;
+    }
+    f.output = f.push(Node::Store(1, sum));
+    return f;
+}
+
+fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
+    let m = match Module::with_target(target) {
+        Ok(module) => module,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let s = Width::F32;
+    let d = Width::F64;
+    let p = Width::I64;
+    let _ = m.function("sum32", reduction(s, 4))?;
+    let _ = m.function("sum64", reduction(d, 8))?;
+
+    // Nine floating arguments precede the second pointer. On LP64D
+    // the ninth consumes an integer register. The last pointer is stacked.
+    let f = Function::new([p, d, s, d, s, d, s, d, s, s, p, d, p, p, p, p, p, p, p, d], d);
+    let single = f.push(Node::Float(FloatOp::Sub, 9, 2));
+    let _ = f.push(Node::Store(10, single));
+    let product = f.push(Node::Float(FloatOp::Mul, 11, 1));
+    let total = f.push(Node::Float(FloatOp::Add, product, 19));
+    let two = f.push(Node::Const(d, 0x4000000000000000));
+    let half = f.push(Node::Float(FloatOp::Div, total, two));
+    f.output = f.push(Node::StoreAt(18, 8, half));
+    let _ = m.function("mixed", f)?;
+
+    let single_op = Function::new([s, s], s);
+    single_op.output = single_op.push(Node::Float(FloatOp::Div, 0, 1));
+    let _ = m.function("ratio", single_op)?;
+    let delta = Function::new([d, d], d);
+    delta.output = delta.push(Node::Float(FloatOp::Sub, 0, 1));
+    let _ = m.function("delta", delta)?;
+    let bits = Function::new([p], s);
+    let payload = bits.push(Node::Const(s, 0x7fc12345));
+    bits.output = bits.push(Node::StoreAt(0, -4, payload));
+    let _ = m.function("payload", bits)?;
+    return Ok(m.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected architecture";
+    }
+    let target = linux_elf(argv[1])?;
+    match build(target) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "floating-point emission failed";
+        },
+    }
+}

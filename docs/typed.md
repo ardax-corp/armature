@@ -5,6 +5,9 @@ multiple arguments and custom targets. Use [typed blocks](blocks.md) to add bran
 also supports structured control flow. These APIs produce functions with a
 single integer or boolean result.
 
+See [scalar floating point](floating.md) for F32 and F64 functions,
+including the bit representation of constants and supported signatures.
+
 ## Build a function
 
 This program compiles `uint32_t square_sum(uint32_t x, uint32_t y)` to

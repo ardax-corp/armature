@@ -54,6 +54,10 @@ fn main() {
 
 ## ABI contract
 
+These rules cover outgoing calls and integer entry points. See
+[mixed scalar signatures](floating.md#register-and-stack-conventions)
+for incoming floating-point arguments and results.
+
 - The pointer is an I64 value. Pass a valid executable function address
   for the selected target. The verifier checks the IDs and pointer width.
   It cannot check the C declaration behind an address.

@@ -12,9 +12,8 @@ readelf -h -s series.o
 
 Link with a Linux RV64 toolchain using the lp64d ABI. Armature emits
 little-endian ELF64, machine 243, flags 4. The integer subset uses RV64I
-and the M extension for multiplication. The floating-point ABI flag is
-required for compatibility with lp64d objects even though Armature
-does not yet accept floating-point parameters. Generated instructions
+and the M extension for multiplication. [Scalar floating-point functions](floating.md)
+use the F and D extensions and the LP64D calling convention. Generated instructions
 are four bytes each. A linker or C compiler may produce compressed
 instructions elsewhere in a linked executable.
 
@@ -77,13 +76,13 @@ postfix interface remains specific to x86-64 and AArch64.
   −1,048,576 through +1,048,572 bytes.
 - [Named calls](calls.md#calling-by-name) use AUIPC and JALR with
   `R_RISCV_CALL_PLT`. You can also pass an I64 function pointer.
-  Floating-point and vector instructions are pending.
+  Outgoing floating-point calls and vector instructions are pending.
 
 ## Verification
 
 The linked C fixture selects RV64IMFD with LP64D explicitly. F and D
-allow the compiler to use the double-float calling convention. This
-integer-only test runs in Unicorn and cannot assume optional extensions
+allow the compiler to use the double-float calling convention. These
+tests run in Unicorn and cannot assume optional extensions
 such as Zba. Inspect the linked ISA attributes with
 `readelf -A target/riscv64-linked`.
 

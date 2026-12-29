@@ -6,6 +6,28 @@ enum Width {
     I32,
     I64,
     Bool,
+    F32,
+    F64,
+}
+
+fn floating(Width w) -> bool {
+    return w == Width::F32 || w == Width::F64;
+}
+
+fn has_float(Vec<Width> widths) -> bool {
+    for w in widths {
+        if floating(w) {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum FloatOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 /// Memory width is independent of the integer register width.
@@ -23,7 +45,7 @@ fn width_bytes(Width w) -> int {
     if w == Width::Bool {
         return 1;
     }
-    return if w == Width::I64 {
+    return if w == Width::I64 || w == Width::F64 {
         8
     } else {
         4
@@ -128,6 +150,7 @@ fn is_comparison(Binary op) -> bool {
 enum Node {
     Const(Width, int),
     Apply(Binary, int, int),
+    Float(FloatOp, int, int),
     Load(Width, int),
     Store(int, int),
     LoadNarrow(Narrow, Extension, Width, int),
@@ -158,6 +181,7 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
 fn operands(Node node) -> (int, int) {
     return match node {
         Node::Const(_, _) => (-1, -1),
+        Node::Float(_, a, b) => (a, b),
         Node::Apply(_, a, b) => (a, b),
         Node::Load(_, address) => (address, -1),
         Node::Store(address, value) => (value, address),
@@ -223,6 +247,7 @@ enum Error {
     InvalidOffset(int, int),
     InvalidConversion(int),
     InvalidBoolean(int),
+    InvalidFloat(int),
     InvalidOutput(int),
     WrongResult,
     ChangedSignature,
@@ -322,6 +347,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
+            if floating(w) {
+                raise Error::InvalidFloat(id);
+            }
             if w == Width::Bool {
                 raise Error::InvalidBoolean(id);
             }
@@ -334,6 +362,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
+            if floating(w) {
+                raise Error::InvalidFloat(id);
+            }
             if w == Width::Bool {
                 raise Error::InvalidBoolean(id);
             }
@@ -351,6 +382,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
+            if floating(w) {
+                raise Error::InvalidFloat(id);
+            }
             if w == Width::Bool {
                 raise Error::InvalidBoolean(id);
             }
@@ -365,6 +399,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             let w = store_width(widths, id, address, value)?;
+            if floating(w) {
+                raise Error::InvalidFloat(id);
+            }
             if w == Width::Bool {
                 raise Error::InvalidBoolean(id);
             }
@@ -373,6 +410,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::Unary(op, value) => {
             if value < 0 || value >= widths.len() {
                 raise Error::InvalidOperand(id, value);
+            }
+            if floating(widths[value]) {
+                raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
                 raise Error::InvalidBoolean(id);
@@ -390,11 +430,27 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 Conversion::SignExtend => Width::I64,
                 Conversion::ZeroExtend => Width::I64,
             };
-            if widths[value] == result ||
+            if floating(widths[value]) ||
+               widths[value] == result ||
                (kind == Conversion::BoolToI32) != (widths[value] == Width::Bool) {
                 raise Error::InvalidConversion(id);
             }
             return Ok(result);
+        },
+        Node::Float(_, a, b) => {
+            if a < 0 || a >= widths.len() {
+                raise Error::InvalidOperand(id, a);
+            }
+            if b < 0 || b >= widths.len() {
+                raise Error::InvalidOperand(id, b);
+            }
+            if widths[a] != widths[b] {
+                raise Error::MixedWidths(id);
+            }
+            if !floating(widths[a]) {
+                raise Error::InvalidFloat(id);
+            }
+            return Ok(widths[a]);
         },
         Node::Apply(op, a, b) => {
             if a < 0 || a >= widths.len() {
@@ -405,6 +461,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             if widths[a] != widths[b] {
                 raise Error::MixedWidths(id);
+            }
+            if floating(widths[a]) {
+                raise Error::InvalidFloat(id);
             }
             if widths[a] == Width::Bool &&
                op != Binary::And &&

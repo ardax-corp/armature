@@ -1,0 +1,88 @@
+# Scalar floating point
+
+Use `Width::F32` for C `float` and `Width::F64` for C `double`. The built-in
+targets compile straight-line [functions](typed.md) that return one
+floating-point value. A function may take a mixture of scalar parameters
+and use I64 pointer parameters to read and write memory.
+
+## Generate a function
+
+This example computes `double scale(double x, double factor, double bias)`.
+Save it as `scale.coil` and run `coil --root src --root ../coil-stdlib/src scale.coil`
+from the checkout. It builds an object in memory.
+
+```coil
+use armature::Target;
+use armature::elf::typed_object;
+use armature::ir::{FloatOp, Function, Node, Width};
+
+fn main() {
+    let d = Width::F64;
+    let f = Function::new([d, d, d], d);
+    let scaled = f.push(Node::Float(FloatOp::Mul, 0, 1));
+    f.output = f.push(Node::Float(FloatOp::Add, scaled, 2));
+    let object = typed_object(Target::Aapcs64, "scale", f)?;
+}
+```
+
+For a complete object writer, [examples/floating.coil](../examples/floating.coil)
+exports six functions. Compile it for the host and run the C checks with
+
+```sh
+arch=$(uname -m)
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/floating.coil -- "$arch" > floating.o
+cc -std=c11 -O2 -DNATIVE_TEST tests/floating.c floating.o -o floating
+./floating
+```
+
+Use `x86_64`, `aarch64` or `riscv64` in place of `"$arch"` to cross-compile.
+For other targets, use the cross-link and emulation checks described below.
+
+## Operations
+
+- `Node::Float(op, left, right)` accepts `FloatOp::Add`, `Sub`, `Mul` and
+  `Div`. Both operands and the result have the same type. Each node emits
+  a separate scalar operation, so the example rounds the product before
+  adding the bias. No reassociation or multiply-add contraction occurs.
+- `Node::Const(width, bits)` uses the low 32 or 64 bits as an IEEE 754
+  encoding. For example, `Node::Const(Width::F32, 0x3f800000)` is 1.0,
+  `Node::Const(Width::F32, 0x80000000)` is negative zero and
+  `Node::Const(Width::F64, 0x4000000000000000)` is 2.0. Passing the integer
+  1 produces the smallest positive subnormal of the requested type.
+- Use `Load`, `LoadAt`, `Store` and `StoreAt` with an I64 pointer parameter.
+  F32 occupies four bytes and F64 occupies eight. A store returns the
+  original value. Follow the [memory rules](memory.md#access-rules).
+- The caller supplies the floating-point environment. Tests use default
+  rounding to nearest, ties to even, gradual underflow and masked exceptions.
+  Arithmetic follows target NaN propagation rules. Loading, copying and
+  storing preserve the bits of a valid input. Unused arithmetic may be
+  removed, so do not depend on observing exception flags from dead results.
+
+The verifier rejects mixed precision and integer operations on floats.
+Native compilation currently returns `Error::Unsupported` for floating-point
+graphs, outgoing calls, integer results in functions containing floats,
+and integer computation in a floating-point function. Comparisons, casts,
+vector operations and the Coil MIR adapter still need floating-point support.
+
+## Register and stack conventions
+
+The first eight floating parameters share one sequence across F32 and F64.
+Integer and pointer parameters advance a separate sequence. Declaration
+order determines which values overflow. All stack arguments occupy eight-byte
+slots. The limit is 256 total parameters and 4,080 bytes of local spills.
+
+| Linux target | Required instructions for floats | Floating arguments | Result | After eight floats |
+| --- | --- | --- | --- | --- |
+| x86-64 System V | SSE2 | XMM0–7 | XMM0 | Stack |
+| AArch64 AAPCS64 | Scalar FP | V0–7 | V0 | Stack |
+| RV64 LP64D | F and D | fa0–7 | fa0 | Remaining a0–7, then stack |
+
+On RV64, single-precision register inputs follow the LP64D NaN-boxing
+rule. Bits 63 through 32 of a floating register holding F32 must be ones.
+The backend also handles F32 bits arriving in integer registers or memory.
+Target selection is explicit and independent of the host.
+
+To check the boundary against a real C compiler, run `scripts/test.sh --cross`
+then `scripts/check-link.sh`. The [C caller](../tests/floating.c) mixes
+20 arguments, checks signed zeros, infinities, NaNs, subnormals and rounding,
+and exercises register pressure with 32 simultaneously live values.

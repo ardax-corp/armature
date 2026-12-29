@@ -1,0 +1,53 @@
+typedef __UINT64_TYPE__ uint64_t;
+typedef __UINT32_TYPE__ uint32_t;
+
+extern float sum32(const float *, float *);
+extern double sum64(const double *, double *);
+extern double mixed(uint64_t, double, float, double, float, double, float, double,
+                    float, float, float *, double, uint64_t, uint64_t, uint64_t,
+                    uint64_t, uint64_t, uint64_t, double *, double);
+extern float ratio(float, float);
+extern double delta(double, double);
+extern float payload(float *);
+
+static uint32_t bits32(float f) {
+    union { float f; uint32_t u; } v = { .f = f };
+    return v.u;
+}
+
+static uint64_t bits64(double d) {
+    union { double d; uint64_t u; } v = { .d = d };
+    return v.u;
+}
+
+// A freestanding C entry point for all three targets. Return the line of
+// the first failure so ABI or instruction regressions are easy to locate.
+#define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
+int run_floating(void) {
+    float a[32], out[3] = {1, 2, 3};
+    double b[32], wide[3] = {4, 5, 6};
+    for (int i = 0; i < 32; ++i) {
+        a[i] = i + 0.25f;
+        b[i] = i - 0.125;
+    }
+    CHECK(sum32(a, &out[1]) == 504.0f);
+    CHECK(out[0] == 1 && out[1] == 504.0f && out[2] == 3);
+    CHECK(sum64(b, wide) == 492.0);
+    CHECK(wide[0] == 492.0 && wide[1] == 5 && wide[2] == 6);
+    CHECK(mixed(3, 5.5, 1.25f, 4, 5, 6, 7, 8, 9, 7.5f, out, -4.5,
+                12, 13, 14, 15, 16, 17, wide, 8.25) == -8.25);
+    CHECK(out[0] == 6.25f && wide[1] == -8.25 && wide[2] == 6);
+    CHECK(bits32(payload(&out[1])) == 0x7fc12345);
+    CHECK(bits32(out[0]) == 0x7fc12345 && out[1] == 504.0f);
+    CHECK(bits32(ratio(-0.0f, 2.0f)) == 0x80000000);
+    CHECK(bits32(ratio(1.0f, -0.0f)) == 0xff800000);
+    CHECK((bits32(ratio(0.0f, 0.0f)) & 0x7fffffff) > 0x7f800000);
+    CHECK(bits32(ratio(1.0f, 3.0f)) == 0x3eaaaaab);
+    CHECK(bits32(ratio(0x1p-126f, 2.0f)) == 0x00400000);
+    CHECK(bits64(delta(-0.0, 0.0)) == 0x8000000000000000ULL);
+    CHECK(bits64(delta(0x1p-1022, 0x1p-1023)) == 0x8000000000000ULL);
+    return 0;
+}
+#ifdef NATIVE_TEST
+int main(void) { return run_floating(); }
+#endif

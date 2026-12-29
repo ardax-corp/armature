@@ -38,12 +38,11 @@ order of analysis, correctness checks and allocator changes.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
   byte storage, branches and calls with canonical I32 arguments and results.
   Add native C `_Bool` lowering and Coil adapter support.
-- **Floating point.** F32 and F64 need typed constants, arithmetic,
-  ordered and unordered comparisons, conversions, bit reinterpretation,
-  loads, stores, register classes, spills, block arguments and calls. Test
-  signed zeros, infinities, subnormals, NaNs, rounding and conversion limits.
-  Select target features explicitly, including RISC-V F and D. The current
-  LP64D ELF flag alone does not provide floating-point instructions.
+- **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
+  bit-pattern constants, memory, spills and mixed incoming scalar arguments
+  in straight-line functions. Add ordered and unordered comparisons,
+  conversions, bit reinterpretation, mixed arithmetic, block arguments
+  and outgoing calls. Cover rounding modes and conversion limits.
 
 ## Milestones
 
@@ -82,7 +81,7 @@ Coil engines and all three Armature targets.
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use
    [callee-saved registers](docs/calls.md#preserved-registers) across
-   repeated calls. Add floating point, aggregate passing and signature
+   repeated calls. Add outgoing floating-point calls, aggregate passing and signature
    checking.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin

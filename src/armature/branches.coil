@@ -10,6 +10,7 @@ use armature::graph::GraphBackend;
 use armature::Code;
 use armature::machine::Machine;
 use armature::ir::Node;
+use armature::ir::has_float;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::graph::Graph;
@@ -544,6 +545,11 @@ fn emit_plan(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
+    for block in types {
+        if has_float(block) {
+            raise Error::Unsupported("floating-point graph");
+        }
+    }
     // A rare range miss replays the same placements with long branches.
     let first = emit_graph_body(plan, target, g, types, emit_nodes, false);
     if let Err(Error::JumpRange(_)) = first {

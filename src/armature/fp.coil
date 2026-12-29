@@ -1,0 +1,228 @@
+use armature::Code;
+use armature::Artifact;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::FloatOp;
+use armature::ir::Error;
+use armature::ir::floating;
+use armature::machine::Machine;
+use armature::convention::Convention;
+use armature::convention::Location;
+use armature::passes::last_uses;
+use armature::registers::place;
+use armature::registers::SpillPolicy;
+use armature::stack::FIRST_SLOT;
+use armature::stack::adjust;
+
+// Leaf scalar operations. Two disjoint scratch registers are outside
+// available. Memory callbacks receive a byte offset and a physical base.
+class FloatTarget {
+    pub abi: Convention,
+    pub available: int,
+    pub left: int,
+    pub right: int,
+    pub sp: int,
+    pub copy: fn(Code, bool, int, int) -> unit,
+    pub bits: fn(Code, bool, int, int) -> unit,
+    pub constant: fn(Code, bool, int, int) -> unit,
+    pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
+    pub memory: fn(Code, bool, int, int, int, bool) -> unit,
+}
+
+fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
+    if loc < FIRST_SLOT {
+        return loc;
+    }
+    t.memory(code, wide, scratch, t.sp, (loc - FIRST_SLOT) * 8, false);
+    return scratch;
+}
+
+fn write(Code code, FloatTarget t, bool wide, int loc, int reg) {
+    if loc >= FIRST_SLOT {
+        t.memory(code, wide, reg, t.sp, (loc - FIRST_SLOT) * 8, true);
+    } else if loc >= 0 && loc != reg {
+        t.copy(code, wide, loc, reg);
+    }
+}
+
+fn base(Code code, Machine m, Location arg, int frame) -> Result<int, Error> {
+    match arg {
+        Location::Integer(reg) => {
+            return Ok(reg);
+        },
+        Location::Stack(off) => {
+            m.stack(code, m.abi.pointer, (off + frame + m.abi.entry_bytes) / 8, false);
+            return Ok(m.abi.pointer);
+        },
+        default => {
+            raise Error::Unsupported("floating-point address");
+        },
+    }
+}
+
+// The integer bank holds immutable incoming pointers. Empty lifetime
+// entries exclude them from the floating-point allocator.
+fn plan(
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Vec<Location> args,
+) -> Result<(Vec<int>, int), Error> {
+    let n = f.params.len();
+    let last = last_uses(f);
+    let incoming: Vec<int> = Vec::new();
+    let i = 0;
+    for arg in args {
+        if !floating(widths[i]) {
+            last[i] = -1;
+        }
+        if incoming.len() == i {
+            match arg {
+                Location::Float(reg) => incoming.push(reg),
+                default => {
+                    if !floating(widths[i]) {
+                        incoming.push(-1);
+                    }
+                },
+            }
+        }
+        i = i + 1;
+    }
+    for node in f.nodes {
+        if !floating(widths[i]) {
+            raise Error::Unsupported("integer computation in floating-point function");
+        }
+        match node {
+            Node::Const(_, _) => {},
+            Node::Float(_, _, _) => {},
+            Node::Load(_, _) => {},
+            Node::LoadAt(_, _, _) => {},
+            Node::Store(_, _) => {},
+            Node::StoreAt(_, _, _) => {},
+            default => {
+                raise Error::Unsupported("floating-point call or operation");
+            },
+        }
+        i = i + 1;
+    }
+    let abi = t.abi;
+    let (regs, frame, saves) = place(
+        n,
+        f.nodes,
+        incoming,
+        t.available,
+        last,
+        SpillPolicy::Slots,
+        f.output,
+        abi.float_result,
+        abi.integer.alignment,
+        abi.floats,
+    )?;
+    return Ok((regs, frame));
+}
+
+fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+    if !floating(f.result) {
+        raise Error::Unsupported("integer result in floating-point function");
+    }
+    let sig = t.abi.classify(f.params, f.result)?;
+    let (regs, frame) = plan(t, f, widths, sig.args)?;
+    let code = Code::reserve(8 * f.nodes.len() + 16);
+    adjust(code, m, frame, true);
+    let id = 0;
+    for arg in sig.args {
+        let loc = regs[id];
+        let wide = widths[id] == Width::F64;
+        id = id + 1;
+        if loc < 0 {
+            continue;
+        }
+        let dst = if loc >= FIRST_SLOT {
+            t.left
+        } else {
+            loc
+        };
+        match arg {
+            Location::Float(reg) => {
+                if reg != dst {
+                    t.copy(code, wide, dst, reg);
+                }
+            },
+            Location::Integer(reg) => t.bits(code, wide, dst, reg),
+            Location::Stack(off) => t.memory(
+                code,
+                wide,
+                dst,
+                t.sp,
+                frame + m.abi.entry_bytes + off,
+                false,
+            ),
+        }
+        write(code, t, wide, loc, dst);
+    }
+    for node in f.nodes {
+        let loc = regs[id];
+        let wide = widths[id] == Width::F64;
+        id = id + 1;
+        if loc == -1 {
+            continue;
+        }
+        let dst = if loc >= FIRST_SLOT {
+            t.left
+        } else {
+            loc
+        };
+        match node {
+            Node::Float(op, a, b) => {
+                let lhs = read(code, t, wide, regs[a], t.left);
+                let rhs = if a == b {
+                    lhs
+                } else {
+                    read(code, t, wide, regs[b], t.right)
+                };
+                t.binary(code, op, wide, dst, lhs, rhs);
+            },
+            Node::Const(_, bits) => t.constant(code, wide, dst, bits),
+            Node::Load(_, p) => t.memory(
+                code,
+                wide,
+                dst,
+                base(code, m, sig.args[p], frame)?,
+                0,
+                false,
+            ),
+            Node::LoadAt(_, p, off) => t.memory(
+                code,
+                wide,
+                dst,
+                base(code, m, sig.args[p], frame)?,
+                off,
+                false,
+            ),
+            Node::Store(p, v) => {
+                let src = read(code, t, wide, regs[v], t.left);
+                t.memory(code, wide, src, base(code, m, sig.args[p], frame)?, 0, true);
+                dst = src;
+            },
+            Node::StoreAt(p, off, v) => {
+                let src = read(code, t, wide, regs[v], t.left);
+                t.memory(code, wide, src, base(code, m, sig.args[p], frame)?, off, true);
+                dst = src;
+            },
+            default => {
+                raise Error::Unsupported("floating-point operation");
+            },
+        }
+        write(code, t, wide, loc, dst);
+    }
+    let result = t.abi.float_result;
+    let wide = f.result == Width::F64;
+    let src = read(code, t, wide, regs[f.output], result);
+    if src != result {
+        t.copy(code, wide, result, src);
+    }
+    adjust(code, m, frame, false);
+    m.ret(code);
+    return Ok(code.artifact());
+}

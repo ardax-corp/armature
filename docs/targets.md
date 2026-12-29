@@ -205,3 +205,35 @@ The shared graph emitter already handles these steps. See [x64.coil](../src/arma
 [a64.coil](../src/armature/a64.coil) for complete implementations.
 Package the output with [custom ELF flags](typed.md#custom-elf-flags)
 or [a custom module](modules.md#custom-targets).
+
+## Floating-point encoders
+
+The public `Backend` trait receives the complete verified scalar type
+table. Check `armature::ir::has_float(widths)` before integer allocation.
+A target can reject these functions with `Error::Unsupported` or call
+`armature::fp::emit_float(machine, target, f, widths)`. See
+[`float_target` in the AArch64 implementation](../src/armature/a64.coil).
+
+1. Build an `armature::convention::Convention` with the integer ABI,
+   ordered floating argument registers, floating result register and a
+   flag for floating overflow into unused integer registers. Use
+   `classify(params, result)` for fixed scalar signatures. The returned
+   `Signature` uses separate `Location::Integer` and `Location::Float`
+   register numbers. `Location::Stack` counts bytes from the caller's
+   SP before the call. `stack_bytes` excludes final alignment padding.
+2. Build an `armature::fp::FloatTarget` with the convention, a volatile
+   register mask including the argument and result registers, two distinct
+   scratch registers outside the mask and the target stack pointer.
+   Register numbers must be below 32. The shared allocator assigns live
+   floating values using that mask. It reserves both scratches, reuses
+   eight-byte slots and leaves integer parameter locations intact.
+3. Supply the scalar copy, integer register bit transfer, bit-pattern
+   constant, arithmetic and memory callbacks. The width flag is true
+   for F64. The memory callback receives a floating register, integer
+   base, signed byte displacement and store flag. Reserve any extra
+   integer scratch registers outside the argument list. Arithmetic
+   permits the result to overwrite the left input. A distinct right
+   register survives until the operation.
+
+The helper handles [floating-point leaf functions](floating.md).
+The shared integer graph emitter rejects floating-point values.

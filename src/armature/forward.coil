@@ -82,6 +82,7 @@ fn forward_loads(Function f) -> Function {
             Node::Apply(_, _, _) => {},
             Node::Convert(_, _) => {},
             Node::Unary(_, _) => {},
+            Node::Float(_, _, _) => {},
         }
         ids.push(out.push(remap_node(node, ids)));
     }

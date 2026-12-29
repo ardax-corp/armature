@@ -1,4 +1,9 @@
 use armature::ir::Unary;
+use armature::ir::FloatOp;
+use armature::ir::has_float;
+use armature::convention::Convention;
+use armature::fp::FloatTarget;
+use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::ir::is_comparison;
@@ -47,6 +52,9 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
+        if has_float(widths) {
+            return emit_float(target, float_target(target), f, widths);
+        }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
         enter(code, target, f.params.len(), regs, frame, kept);
@@ -280,6 +288,8 @@ fn emit_nodes(
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
             },
+            // The public entry points dispatch floating-point IR separately.
+            Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
                 let src = read_input(
                     code,
@@ -694,4 +704,90 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
     };
     code.word(cmp | (src << 5));
     code.word(0x1a9f07e0 | dst); // CSET wd, NE
+}
+
+// Skip V8-V15 (callee-saved low halves) and V16 (integer PopCount).
+fn float_target(Machine m) -> FloatTarget {
+    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false);
+    return new FloatTarget(
+        abi,
+        0x3ffe00ff,
+        30,
+        31,
+        31,
+        fp_copy,
+        fp_bits,
+        fp_const,
+        fp_binary,
+        fp_memory,
+    );
+}
+
+fn fp_copy(Code code, bool wide, int dst, int src) {
+    code.word(
+        (if wide {
+            0x1e604000
+        } else {
+            0x1e204000
+        }) | (src << 5) | dst,
+    );
+}
+
+fn fp_bits(Code code, bool wide, int dst, int src) {
+    code.word(
+        (if wide {
+            0x9e670000
+        } else {
+            0x1e270000
+        }) | (src << 5) | dst,
+    );
+}
+
+fn fp_const(Code code, bool wide, int dst, int bits) {
+    code.arm_constant(16, if wide {
+        bits
+    } else {
+        bits & 0xffffffff
+    });
+    fp_bits(code, wide, dst, 16);
+}
+
+fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {
+    let opcode = match op {
+        FloatOp::Add => 0x1e202800,
+        FloatOp::Sub => 0x1e203800,
+        FloatOp::Mul => 0x1e200800,
+        FloatOp::Div => 0x1e201800,
+    };
+    code.word(
+        opcode | (if wide {
+            1 << 22
+        } else {
+            0
+        }) | (b << 16) | (a << 5) | dst,
+    );
+}
+
+fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
+    let op = if wide {
+        0xfd000000
+    } else {
+        0xbd000000
+    };
+    if !store {
+        op = op | (1 << 22);
+    }
+    code.word(
+        memory_word(
+            code,
+            op,
+            base,
+            off,
+            if wide {
+                8
+            } else {
+                4
+            },
+        ) | reg,
+    );
 }

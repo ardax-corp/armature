@@ -97,6 +97,26 @@ def prepare(cpu, arch, sp):
         cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
 
 
+def check_floating(arch):
+    cpu, _, _, result, sp, pc, machine = registers(arch)
+    entry = load(cpu, Path(sys.argv[1]) / (arch + "-floating-linked"), machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    if arch == "riscv64":
+        # Set mstatus.FS for the F and D instructions.
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+    prepare(cpu, arch, sp)
+    try:
+        cpu.emu_start(entry, STOP, count=8192)
+    except u.UcError as error:
+        address = cpu.reg_read(pc)
+        raise AssertionError(f"{arch} floating-point call failed at {address:#x} "
+                             f"({cpu.mem_read(address, 4).hex()})") from error
+    assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+    line = cpu.reg_read(result)
+    assert line == 0, (arch, "tests/floating.c", line)
+    print(arch, "linked floating-point C calls passed")
+
+
 def check_traps(arch):
     cpu, x, y, result, sp, pc, machine = registers(arch)
     entry = load(cpu, Path(sys.argv[1]) / (arch + "-traps-linked"), machine)
@@ -160,3 +180,4 @@ def check(arch):
 for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_traps(target)
+    check_floating(target)

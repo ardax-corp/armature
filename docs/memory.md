@@ -27,7 +27,8 @@ fn main() {
 ## Access rules
 
 - `Node::Load(width, address)` reads one byte for [Bool](typed.md#booleans),
-  four bytes for I32 or eight for I64. A boolean load maps any nonzero
+  four bytes for I32 or F32 and eight for I64 or F64. See the
+  [floating-point restrictions](floating.md#operations). A boolean load maps any nonzero
   byte to true. A boolean store writes exactly one byte, zero or one.
   Use the ordinary or offset forms for Bool. Narrow operations require
   an integer width.
@@ -60,7 +61,7 @@ and use negative offsets to reach earlier fields.
 
 | Operation | Effect |
 | --- | --- |
-| `LoadAt(w, p, off)` | Load a Bool, I32 or I64 from p + off |
+| `LoadAt(w, p, off)` | Load a scalar from p + off |
 | `StoreAt(p, off, v)` | Store the full width of v and return v |
 | `LoadNarrowAt(size, ext, w, p, off)` | Read a byte or halfword and extend it to w |
 | `StoreNarrowAt(size, p, off, v)` | Store the low byte or halfword and return the full v |

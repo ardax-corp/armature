@@ -1,0 +1,106 @@
+use tests::{assert, matches};
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::FloatOp;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Unary;
+use armature::ir::Conversion;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::generate;
+use armature::ir::transform;
+use armature::ir::verify;
+use armature::ir::width_bytes;
+use armature::passes::remove_unused;
+use armature::forward::forward_loads;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::generate_graph;
+use armature::convention::Location;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+use armature::x64::float_target as x86;
+use armature::a64::float_target as arm;
+use armature::rv64::float_target as rv;
+use armature::builtins::native_machine;
+use armature::builtins::Native;
+
+test("independent scalar register files and overflow locations") {
+    let i = Width::I64;
+    let f = Width::F32;
+    let d = Width::F64;
+    let params: Vec<Width> = [i, f, d, f, d, f, d, f, d, f, i, d];
+    let x = x86(native_machine(Native::SystemV64)).abi.classify(params, d)?;
+    let a = arm(native_machine(Native::Aapcs64)).abi.classify(params, f)?;
+    let r = rv(native_machine(Native::Lp64d)).abi.classify(params, i)?;
+    assert!(matches!(Location::Integer(7), x.args[0]));
+    assert!(matches!(Location::Integer(0), a.args[0]));
+    for sig in [x, a] {
+        assert!(matches!(Location::Float(0), sig.args[1]));
+        assert!(matches!(Location::Float(7), sig.args[8]));
+        assert!(matches!(Location::Stack(0), sig.args[9]));
+        assert!(matches!(Location::Stack(8), sig.args[11]));
+        assert!(matches!(Location::Float(0), sig.result));
+        assert!(sig.stack_bytes == 16);
+    }
+    assert!(matches!(Location::Integer(10), r.args[0]));
+    assert!(matches!(Location::Float(10), r.args[1]));
+    assert!(matches!(Location::Integer(11), r.args[9]));
+    assert!(matches!(Location::Integer(12), r.args[10]));
+    assert!(matches!(Location::Integer(13), r.args[11]));
+    assert!(matches!(Location::Integer(10), r.result));
+    assert!(r.stack_bytes == 0);
+}
+
+test("floating types cannot enter integer operations or mix precision") {
+    let f = Function::new([Width::F32, Width::F64, Width::I64], Width::F32);
+    f.output = f.push(Node::Float(FloatOp::Mul, 0, 1));
+    assert!(matches!(Err(Error::MixedWidths(3)), verify(f)));
+    f.nodes[0] = Node::Float(FloatOp::Div, 2, 2);
+    assert!(matches!(Err(Error::InvalidFloat(3)), verify(f)));
+    f.nodes[0] = Node::Float(FloatOp::Sub, 0, 3);
+    assert!(matches!(Err(Error::InvalidOperand(3, 3)), verify(f)));
+    f.nodes[0] = Node::Apply(Binary::Add, 0, 0);
+    assert!(matches!(Err(Error::InvalidFloat(3)), verify(f)));
+    f.nodes[0] = Node::Unary(Unary::ByteSwap, 0);
+    assert!(matches!(Err(Error::InvalidFloat(3)), verify(f)));
+    f.nodes[0] = Node::Convert(Conversion::SignExtend, 0);
+    assert!(matches!(Err(Error::InvalidConversion(3)), verify(f)));
+    f.nodes[0] = Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::F32, 2);
+    assert!(matches!(Err(Error::InvalidFloat(3)), verify(f)));
+}
+
+test("floating loads forward by type and operands survive renumbering") {
+    assert!(width_bytes(Width::F32) == 4 && width_bytes(Width::F64) == 8);
+    for w in [Width::F32, Width::F64] {
+        let f = Function::new([Width::I64, w], w);
+        let _ = f.push(Node::Const(w, 42));
+        let store = f.push(Node::Store(0, 1));
+        let load = f.push(Node::Load(w, 0));
+        f.output = f.push(Node::Float(FloatOp::Mul, store, load));
+        let g = transform(transform(f, forward_loads)?, remove_unused)?;
+        assert!(g.nodes.len() == 2);
+        assert!(matches!(Node::Float(FloatOp::Mul, 2, 2), g.nodes[1]));
+        assert!(generate(new SystemV(), g).is_ok());
+        assert!(generate(new Aapcs(), g).is_ok());
+        assert!(generate(new Lp64d(), g).is_ok());
+    }
+}
+
+test("unsupported floating calls and graphs cannot use the integer emitter") {
+    let w = Width::F64;
+    let f = Function::new([Width::I64, w], w);
+    f.output = f.push(Node::Call(0, [1], w));
+    assert!(matches!(Err(Error::Unsupported(_)), generate(new Aapcs(), f)));
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], w);
+    assert!(matches!(Err(Error::Unsupported(_)), generate_graph(new Lp64d(), g)));
+    let i = Function::new([w, Width::I32], Width::I32);
+    i.output = 1;
+    assert!(matches!(Err(Error::Unsupported(_)), generate(new SystemV(), i)));
+}

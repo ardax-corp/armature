@@ -1,5 +1,10 @@
 use armature::registers::occupied;
 use armature::ir::Unary;
+use armature::ir::FloatOp;
+use armature::ir::has_float;
+use armature::convention::Convention;
+use armature::fp::FloatTarget;
+use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::calls::emit_call;
@@ -52,6 +57,9 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
         let target = machine();
+        if has_float(widths) {
+            return emit_float(target, float_target(target), f, widths);
+        }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
         enter(code, target, f.params.len(), regs, frame, kept);
@@ -450,6 +458,8 @@ fn emit_nodes(
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
             },
+            // The public entry points dispatch floating-point IR separately.
+            Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
                 let src = read_input(
                     code,
@@ -955,4 +965,72 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
     code.x86_rr(0x85, src, src, wide);
     code.x86_rr(0x0f95, 0, dst, false);
     code.x86_rr(0x0fb6, dst, dst, false);
+}
+
+// Baseline SSE2. XMM14 and XMM15 reload spills. R11 is never an argument.
+fn float_target(Machine m) -> FloatTarget {
+    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false);
+    return new FloatTarget(abi, 0x3fff, 14, 15, 4, fp_copy, fp_bits, fp_const, fp_binary, fp_memory);
+}
+
+fn fp_copy(Code code, bool wide, int dst, int src) {
+    code.emit(if wide {
+        0xf2
+    } else {
+        0xf3
+    });
+    code.x86_rr(0x0f10, dst, src, false);
+}
+
+fn fp_bits(Code code, bool wide, int dst, int src) {
+    code.emit(0x66);
+    code.x86_rr(0x0f6e, dst, src, wide);
+}
+
+fn fp_const(Code code, bool wide, int dst, int bits) {
+    code.x86_constant(11, if wide {
+        bits
+    } else {
+        bits & 0xffffffff
+    });
+    fp_bits(code, wide, dst, 11);
+}
+
+fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {
+    if dst != a {
+        fp_copy(code, wide, dst, a);
+    }
+    let opcode = match op {
+        FloatOp::Add => 0x0f58,
+        FloatOp::Sub => 0x0f5c,
+        FloatOp::Mul => 0x0f59,
+        FloatOp::Div => 0x0f5e,
+    };
+    code.emit(if wide {
+        0xf2
+    } else {
+        0xf3
+    });
+    code.x86_rr(opcode, dst, b, false);
+}
+
+fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
+    code.emit(if wide {
+        0xf2
+    } else {
+        0xf3
+    });
+    address(
+        code,
+        if store {
+            0x0f11
+        } else {
+            0x0f10
+        },
+        false,
+        base,
+        reg,
+        -1,
+        off,
+    );
 }

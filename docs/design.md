@@ -6,7 +6,8 @@ revision. Repeat them on the same host and compiler before comparing changes.
 
 ## Extending scalar types
 
-The current `Width` and `Abi` describe the integer subset. Keep the
+The IR uses `Width` for scalar types. [Scalar conventions](targets.md#floating-point-encoders)
+combine the integer `Abi` with a separate floating-point register sequence. Keep the
 [planned scalar work](../ROADMAP.md#scalar-coverage) independent of any
 particular frontend. The following rules guide new APIs.
 

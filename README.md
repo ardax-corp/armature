@@ -1,11 +1,12 @@
 # Armature
 
-Armature is a native compiler backend written in Coil. Its first working subset
-compiles integer functions with structured control flow to raw machine code or a linkable ELF64 object
+Armature is a native compiler backend written in Coil. It compiles integer functions
+with structured control flow and straight-line [F32 and F64 functions](docs/floating.md)
+to raw machine code or a linkable ELF64 object
 with one or more C-callable functions. A Linux x86-64 host can produce all three targets without
 a cross-assembler, target SDK or linker.
 
-| Target | First two integer arguments | Result | Object |
+| Target | First two integer arguments | Integer result | Object |
 | --- | --- | --- | --- |
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
@@ -26,7 +27,9 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 - Use [typed functions](docs/typed.md) for [Bool](docs/typed.md#booleans), I32 and I64 parameters, reusable
   values, [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   optimization passes and third-party backends. The built-in
-  targets accept up to 256 integer or pointer parameters per function.
+  targets accept up to 256 scalar parameters per function.
+- Use [floating-point functions](docs/floating.md) for F32 and F64
+  arithmetic, mixed C signatures and memory access.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.

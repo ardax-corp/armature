@@ -1,5 +1,10 @@
 use armature::registers::occupied;
 use armature::ir::Unary;
+use armature::ir::FloatOp;
+use armature::ir::has_float;
+use armature::convention::Convention;
+use armature::fp::FloatTarget;
+use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::calls::emit_call;
@@ -422,6 +427,8 @@ fn emit_nodes(
                 };
                 arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
             },
+            // The public entry points dispatch floating-point IR separately.
+            Node::Float(_, _, _) => {},
             Node::Unary(op, value) => {
                 let src = read_input(
                     code,
@@ -560,6 +567,9 @@ fn emit_nodes(
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
+        if has_float(widths) {
+            return emit_float(target, float_target(target), f, widths);
+        }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
         enter(code, target, f.params.len(), regs, frame, kept);
@@ -717,4 +727,84 @@ fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
 fn normalize_bool(Code code, int dst, int src, bool wide) {
     // Both Bool and I32 are canonical register values under lp64d.
     code.word(0x3033 | (dst << 7) | (src << 20)); // SLTU dst, zero, src
+}
+
+// LP64D uses fa0-fa7 then falls back to the integer convention.
+// FLW and FMV.W.X NaN-box single-precision inputs in the D register file.
+fn float_target(Machine m) -> FloatTarget {
+    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true);
+    return new FloatTarget(
+        abi,
+        0x3003fcff,
+        30,
+        31,
+        2,
+        fp_copy,
+        fp_bits,
+        fp_const,
+        fp_binary,
+        fp_memory,
+    );
+}
+
+fn fp_copy(Code code, bool wide, int dst, int src) {
+    code.word(
+        (if wide {
+            0x22000053
+        } else {
+            0x20000053
+        }) | (src << 20) | (src << 15) | (dst << 7),
+    );
+}
+
+fn fp_bits(Code code, bool wide, int dst, int src) {
+    code.word(
+        (if wide {
+            0xf2000053
+        } else {
+            0xf0000053
+        }) | (src << 15) | (dst << 7),
+    );
+}
+
+fn fp_const(Code code, bool wide, int dst, int bits) {
+    constant(code, 5, if wide {
+        bits
+    } else {
+        bits & 0xffffffff
+    });
+    fp_bits(code, wide, dst, 5);
+}
+
+fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {
+    let opcode = match op {
+        FloatOp::Add => 0,
+        FloatOp::Sub => 1,
+        FloatOp::Mul => 2,
+        FloatOp::Div => 3,
+    };
+    // Dynamic rounding, matching the caller's floating-point environment.
+    code.word(
+        0x7053 | (opcode << 27) | (if wide {
+            1 << 25
+        } else {
+            0
+        }) | (b << 20) | (a << 15) | (dst << 7),
+    );
+}
+
+fn fp_memory(Code code, bool wide, int reg, int base, int off, bool write) {
+    let (ptr, low) = address_parts(code, base, off);
+    let kind = if wide {
+        3
+    } else {
+        2
+    };
+    if write {
+        code.word(
+            0x27 | (kind << 12) | (ptr << 15) | (reg << 20) | ((low & 31) << 7) | ((low & 0xfe0) << 20),
+        );
+    } else {
+        i_type(code, 7 | (kind << 12), reg, ptr, low);
+    }
 }

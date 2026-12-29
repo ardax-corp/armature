@@ -1,0 +1,58 @@
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::floating;
+use armature::machine::Abi;
+use armature::registers::MAX_ARGUMENTS;
+
+// Register numbers are local to a register file. Stack offsets are bytes
+// from the caller's SP immediately before the call.
+enum Location {
+    Integer(int),
+    Float(int),
+    Stack(int),
+}
+
+class Signature {
+    pub args: Vec<Location>,
+    pub result: Location,
+    pub stack_bytes: int,
+}
+
+/// Non-variadic scalar convention with independent register sequences.
+class Convention {
+    pub integer: Abi,
+    pub floats: Vec<int>,
+    pub float_result: int,
+    pub float_overflow_to_integer: bool,
+}
+
+impl Convention {
+    pub fn classify(Vec<Width> params, Width result) -> Result<Signature, Error> {
+        if params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(params.len());
+        }
+        let args: Vec<Location> = Vec::with_capacity(params.len());
+        let gp = 0;
+        let fp = 0;
+        let bytes = 0;
+        for w in params {
+            if floating(w) && fp < self.floats.len() {
+                args.push(Location::Float(self.floats[fp]));
+                fp = fp + 1;
+            } else if (!floating(w) || self.float_overflow_to_integer) &&
+                      gp < self.integer.args.len() {
+                args.push(Location::Integer(self.integer.args[gp]));
+                gp = gp + 1;
+            } else {
+                args.push(Location::Stack(bytes));
+                bytes = bytes + 8;
+            }
+        }
+        let output = if floating(result) {
+            Location::Float(self.float_result)
+        } else {
+            Location::Integer(self.integer.result)
+        };
+        return Ok(new Signature(args, output, bytes));
+    }
+}
