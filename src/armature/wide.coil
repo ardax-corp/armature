@@ -6,6 +6,10 @@ use armature::wide_args::Policy;
 use armature::wide_args::Slots;
 use armature::wide_args::plan;
 use armature::ir::Node;
+use armature::ir::is_division;
+use armature::wide_div::expand as expand_divisions;
+use armature::wide_div::needs_loop;
+use armature::graph::verify_graph;
 use armature::ir::Width;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -166,6 +170,9 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
     }
     if let Node::Apply(op, a, b) = node {
         if hi[a] >= 0 {
+            if is_division(op) {
+                return (-1, -1);
+            }
             let value = arithmetic(out, op, lo[a], hi[a], lo[b], hi[b]);
             return value;
         }
@@ -352,6 +359,15 @@ fn expand_graph(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
 }
 
 fn expand_graph_for(Graph g, Vec<Vec<Width>> types, Option<Policy> policy) -> Result<Graph, Error> {
+    let i = 0;
+    for block in g.blocks {
+        if needs_loop(block.nodes, types[i]) {
+            g = expand_divisions(g, types)?;
+            types = verify_graph(g)?;
+            break;
+        }
+        i = i + 1;
+    }
     let entry = slots_for(policy, g.blocks[0].params, g.result == Width::IndirectResult)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {

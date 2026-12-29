@@ -112,6 +112,44 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 46 {
+        let w = Width::I64;
+        let wide = Width::I128;
+        let div = if a == 0 {
+            Binary::DivU
+        } else {
+            Binary::DivS
+        };
+        let rem = if a == 0 {
+            Binary::RemU
+        } else {
+            Binary::RemS
+        };
+        let f = Function::new([w], w);
+        let x = f.push(Node::Load(wide, 0));
+        let y = f.push(Node::LoadAt(wide, 0, 16));
+        let q = f.push(Node::Apply(div, x, y));
+        let _ = f.push(Node::Store(0, q));
+        let r = f.push(Node::Apply(rem, x, y));
+        let _ = f.push(Node::StoreAt(0, 16, r));
+        f.output = f.push(Node::Word(q, 1));
+        if a == 2 {
+            let entry = new Block(f.params, f.nodes, Exit::Jump(new Edge(1, [q, r])));
+            let finish = Block::new([wide, wide]);
+            let second = finish.push(Node::Apply(Binary::DivU, 0, 1));
+            finish.exit = Exit::Return(finish.push(Node::Word(second, 0)));
+            let g = new Graph([entry, finish], w);
+            return match t {
+                Native::SystemV64 => Ok(generate_graph(new SystemV(), g).unwrap_or(Vec::new())),
+                Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
+                Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
+            };
+        }
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
     } else if op == 43 || op == 45 {
         let w = Width::I64;
         let wide = Width::I128;

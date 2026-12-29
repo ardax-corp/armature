@@ -1,0 +1,220 @@
+// Fixed-width restoring division. Build the loop in SSA so values live
+// across a division are threaded through it by the normal graph adapter.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_division;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::passes::remap_args;
+use armature::passes::live_until;
+use armature::graph::verify_graph;
+use armature::reachability::mapped;
+use armature::reachability::remove_unreachable;
+use armature::passes::remap_node;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+fn as_graph(Function f) -> Graph {
+    return new Graph([new Block(f.params, f.nodes, Exit::Return(f.output))], f.result);
+}
+
+fn needs_loop(Vec<Node> nodes, Vec<Width> types) -> bool {
+    for node in nodes {
+        if let Node::Apply(op, a, _) = node {
+            if is_division(op) && types[a] == Width::I128 {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn negate_if(Builder out, int x, int sign) -> int {
+    let inverted = out.push(Node::Apply(Binary::Xor, x, sign));
+    return out.push(Node::Apply(Binary::Sub, inverted, sign));
+}
+
+fn divide(Builder out, int loop_id, int x, int y, bool signed) -> (int, int) {
+    let q = Width::I128;
+    let zero = out.push(Node::Const(q, 0));
+    let dividend = x;
+    let divisor = y;
+    let rem_sign = -1;
+    let div_sign = -1;
+    if signed {
+        let top = out.push(Node::Const(q, 127));
+        rem_sign = out.push(Node::Apply(Binary::ShrS, x, top));
+        let other = out.push(Node::Apply(Binary::ShrS, y, top));
+        dividend = negate_if(out, x, rem_sign);
+        divisor = negate_if(out, y, other);
+        let different = out.push(Node::Apply(Binary::Xor, rem_sign, other));
+        // Division by zero always returns all ones, even for negative x.
+        let nonzero = out.push(Node::Apply(Binary::Ne, y, zero));
+        let bit = out.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), nonzero));
+        let mask = out.push(Node::Apply(Binary::Sub, zero, bit));
+        div_sign = out.push(Node::Apply(Binary::And, different, mask));
+    }
+    let count = out.push(Node::Const(Width::I64, 128));
+    out.end(Exit::Jump(new Edge(loop_id, [dividend, zero, count])));
+
+    // High bits still hold the unread dividend. Each turn consumes one
+    // and appends one quotient bit below it. The partial remainder is
+    // bounded by the prefix already read, so this shift cannot overflow.
+    let bits = out.begin([q, q, Width::I64]);
+    let rem = bits + 1;
+    let left = bits + 2;
+    let last = out.push(Node::Const(q, 127));
+    let incoming = out.push(Node::Apply(Binary::ShrU, bits, last));
+    let twice = out.push(Node::Apply(Binary::Add, rem, rem));
+    let trial = out.push(Node::Apply(Binary::Or, twice, incoming));
+    let ge = out.push(Node::Apply(Binary::GeU, trial, divisor));
+    let take = out.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), ge));
+    let base = out.push(Node::Const(q, 0));
+    let mask = out.push(Node::Apply(Binary::Sub, base, take));
+    let sub = out.push(Node::Apply(Binary::And, divisor, mask));
+    let next_rem = out.push(Node::Apply(Binary::Sub, trial, sub));
+    let shifted = out.push(Node::Apply(Binary::Add, bits, bits));
+    let next_bits = out.push(Node::Apply(Binary::Or, shifted, take));
+    let one = out.push(Node::Const(Width::I64, 1));
+    let next = out.push(Node::Apply(Binary::Sub, left, one));
+    let more = out.push(Node::Apply(Binary::LtU, one, left));
+    out.end(
+        Exit::Branch(
+            more,
+            new Edge(loop_id, [next_bits, next_rem, next]),
+            new Edge(loop_id + 1, [next_bits, next_rem]),
+        ),
+    );
+
+    let result = out.begin([q, q]);
+    if signed {
+        let quotient = negate_if(out, result, div_sign);
+        let remainder = negate_if(out, result + 1, rem_sign);
+        return (quotient, remainder);
+    }
+    return (result, result + 1);
+}
+
+fn edge(Edge e, Vec<int> ids) -> Edge {
+    return new Edge(e.target, remap_args(e.args, ids));
+}
+
+fn signed_op(Binary op) -> bool {
+    return op == Binary::DivS || op == Binary::RemS;
+}
+
+fn roots(Exit exit) -> Vec<int> {
+    return match exit {
+        Exit::Return(id) => [id],
+        Exit::Trap(reason, site) => [reason, site],
+        Exit::Jump(e) => e.args,
+        Exit::Branch(cond, yes, no) => {
+            let ids: Vec<int> = [cond];
+            for v in yes.args {
+                ids.push(v);
+            }
+            for v in no.args {
+                ids.push(v);
+            }
+            ids
+        },
+        Exit::Unset => Vec::new(),
+    };
+}
+
+// The source graph is verified. Reachability matters because new loop
+// blocks capture dominating values through implicit SSA inputs.
+fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
+    let reachable = remove_unreachable(g);
+    if reachable.blocks.len() != g.blocks.len() {
+        g = reachable;
+        types = verify_graph(g)?;
+    }
+    let starts: Vec<int> = Vec::with_capacity(g.blocks.len() + 1);
+    let total = 0;
+    let out = Builder::new(g.blocks[0].params);
+    let index = 0;
+    for block in g.blocks {
+        let widths = types[index];
+        let first = if index == 0 {
+            0
+        } else {
+            out.begin(block.params)
+        };
+        let ids: Vec<int> = Vec::with_capacity(widths.len());
+        while ids.len() < block.params.len() {
+            ids.push(first + ids.len());
+        }
+        starts.push(total);
+        let loop_id = total + 1;
+        // Don't turn an unused pure operation into a 128-iteration loop.
+        let last = live_until(block.params.len(), block.nodes, roots(block.exit));
+        // Reuse the most recent division in this block for either projection.
+        let x = -1;
+        let y = -1;
+        let signed = false;
+        let quotient = -1;
+        let remainder = -1;
+        for node in block.nodes {
+            if last[ids.len()] < 0 {
+                ids.push(-1);
+                continue;
+            }
+            if let Node::Apply(op, a, b) = node {
+                if is_division(op) && widths[a] == Width::I128 {
+                    if x != a || y != b || signed != signed_op(op) {
+                        x = a;
+                        y = b;
+                        signed = signed_op(op);
+                        let (q, r) = divide(out, loop_id, ids[a], ids[b], signed);
+                        quotient = q;
+                        remainder = r;
+                        loop_id = loop_id + 2;
+                    }
+                    ids.push(
+                        if op == Binary::DivS || op == Binary::DivU {
+                            quotient
+                        } else {
+                            remainder
+                        },
+                    );
+                    continue;
+                }
+            }
+            ids.push(out.push(remap_node(node, ids)));
+        }
+        let exit = match block.exit {
+            Exit::Return(v) => Exit::Return(ids[v]),
+            Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+            Exit::Jump(e) => Exit::Jump(edge(e, ids)),
+            Exit::Branch(c, yes, no) => Exit::Branch(ids[c], edge(yes, ids), edge(no, ids)),
+            Exit::Unset => Exit::Unset,
+        };
+        out.end(exit);
+        total = loop_id;
+        index = index + 1;
+    }
+    // Only the final continuation of each source block has edges
+    // targeting original block indices. Loop-internal edges are final.
+    starts.push(total);
+    let proc = out.finish(g.result);
+    let i = 1;
+    while i < starts.len() {
+        let id = starts[i] - 1;
+        let exit = proc.blocks[id].exit;
+        proc.blocks[id].exit = match exit {
+            Exit::Jump(e) => Exit::Jump(mapped(e, starts)),
+            Exit::Branch(c, y, n) => Exit::Branch(c, mapped(y, starts), mapped(n, starts)),
+            default => exit,
+        };
+        i = i + 1;
+    }
+    return localize(proc);
+}

@@ -1,3 +1,11 @@
+use armature::wide_div::as_graph;
+use armature::wide_div::expand;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::graph::generate_graph;
 use armature::wide_args::Policy;
 use armature::wide_args::PairRule;
 use armature::wide_args::plan;
@@ -77,7 +85,7 @@ test("wide values cannot silently enter single-word operations") {
     assert!(matches!(Err(Error::MixedWidths(2)), verify(f)));
     f.nodes[1] = Node::Convert(Conversion::Bitcast, wide);
     assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
-    f.nodes[1] = Node::Apply(Binary::DivU, wide, wide);
+    f.nodes[1] = Node::Apply(Binary::MulHighU, wide, wide);
     assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
 }
 
@@ -139,4 +147,50 @@ test("wide API keeps logical types until target selection") {
     assert!(generate(new Lp64d(), f).is_ok());
     f.nodes[0] = Node::Indirect(1, [0], new Prototype([Width::I64Pair], q));
     assert!(matches!(Err(Error::CallWidth(2, 0, _, _)), verify(f)));
+}
+
+test("wide division shares both results, drops unused work and respects signedness") {
+    let w = Width::I128;
+    let f = Function::new([w, w], w);
+    let quotient = f.push(Node::Apply(Binary::DivS, 0, 1));
+    let rem = f.push(Node::Apply(Binary::RemS, 0, 1));
+    let other = f.push(Node::Apply(Binary::DivU, 0, 1));
+    let sum = f.push(Node::Apply(Binary::Add, quotient, rem));
+    let both = f.push(Node::Apply(Binary::Sub, sum, other));
+    for id in [0, sum, both] {
+        f.output = id;
+        let g = as_graph(f);
+        let lowered = expand(g, verify_graph(g)?)?;
+        let expected = if id == 0 {
+            1
+        } else if id == sum {
+            3
+        } else {
+            5
+        };
+        assert!(lowered.blocks.len() == expected);
+        assert!(verify_graph(lowered).is_ok());
+    }
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new Lp64d(), f).is_ok());
+}
+
+test("wide division inside a loop preserves back edges and ignores unreachable divisions") {
+    let w = Width::I128;
+    let entry = Block::new([w, w]);
+    let rem = entry.push(Node::Apply(Binary::RemU, 0, 1));
+    let zero = entry.push(Node::Const(w, 0));
+    let more = entry.push(Node::Apply(Binary::Ne, rem, zero));
+    entry.exit = Exit::Branch(more, new Edge(0, [1, rem]), new Edge(2, [1]));
+    let unused = Block::new([w, w]);
+    unused.exit = Exit::Return(unused.push(Node::Apply(Binary::DivS, 0, 1)));
+    let finish = Block::new([w]);
+    finish.exit = Exit::Return(0);
+    let g = new Graph([entry, unused, finish], w);
+    let lowered = expand(g, verify_graph(g)?)?;
+    assert!(lowered.blocks.len() == 4);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
 }

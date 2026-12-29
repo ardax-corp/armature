@@ -58,6 +58,14 @@ LP64D. See [register and stack placement](calls.md#128-bit-integer-arguments).
 The planner creates ordinary scalar slots for the physical signature.
 Only pass those slots to `Convention.classify`.
 
+[Wide division](typed.md#i128-division) needs control flow. If
+`wide_div::needs_loop(f.nodes, widths)` is true, convert the verified
+function with `wide_div::as_graph(f)` and pass `[widths]` as the graph's
+type table. Use the graph expansion above. The straight-line helper
+cannot represent a division loop. Graph expansion uses SSA to preserve
+values across each loop, so the 256-slot block limit applies to the
+loop state plus any live inputs.
+
 The expansion assigns two independent I64 IDs to each internal I128,
 including block parameters and edge arguments. It maps I128 results
 to the existing `I64Pair` calling convention at the ABI boundary.

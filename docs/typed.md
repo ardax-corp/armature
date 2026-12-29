@@ -218,6 +218,7 @@ following operations in functions and graphs.
 | `Node::Join(low, high)` | Combine two I64 value IDs |
 | `Node::Word(value, index)` | Extract I64 word 0 (low) or 1 (high) using a literal index |
 | `Node::Apply(op, a, b)` | Two I128 inputs for wrapping Add, Sub, Mul, bitwise And, Or, Xor or any of the ten [integer comparisons](#integer-comparisons) |
+| `Node::Apply(op, x, y)` | Signed or unsigned [division and remainder](#division-and-remainder) |
 | `Node::Apply(op, value, count)` | [Shift or rotate](#shifts-and-rotations) by the low seven bits of an I128 count |
 | `Node::Unary(op, value)` | [ByteSwap, Clz, Ctz or PopCount](#byte-swaps-and-bit-counts), returning I128 |
 | `Node::Convert(Conversion::Extend128(sign), x)` | Extend I32 or I64 using `Extension::Signed` or `Extension::Unsigned` |
@@ -249,9 +250,8 @@ fn main() {
 
 Use I128 for internal block parameters and [C arguments and results](calls.md#128-bit-integer-arguments).
 Two I64 parameters can have different register placement from one
-C `__int128`. Division,
-remainder, high products and floating-point conversions on I128 are
-still pending.
+C `__int128`. High products and floating-point conversions on I128
+are still pending.
 
 ## Limb arithmetic
 
@@ -338,7 +338,7 @@ comparison as a [branch to a trap block](blocks.md#runtime-traps).
 
 ## Division and remainder
 
-Use `Node::Apply(op, dividend, divisor)` with two I32 or two I64 operands.
+Use `Node::Apply(op, dividend, divisor)` with matching I32, I64 or I128 operands.
 The result keeps their width. Choose signedness explicitly.
 
 | Operation | Meaning | Example |
@@ -375,6 +375,36 @@ fn main() {
 If the source language requires an error, test the operands before the
 operation. The result alone cannot distinguish division by zero from a
 valid quotient. See [Coil's arithmetic guards](coil.md#integer-traps).
+
+### I128 division
+
+The built-in targets emit a 128-iteration loop directly in the function.
+Both raw code and ELF objects work without compiler runtime symbols such
+as `__divti3`. Each distinct loop adds code and takes the same number
+of iterations even for small operands. Use I64 division when both values
+fit the narrower operation.
+
+If you need both results, request them in the same block with the same
+operand IDs and signedness. The backend reuses the most recent I128
+division in that block until a different I128 division intervenes.
+For example, this function implements
+`unsigned __int128 divmod128(unsigned __int128 x, unsigned __int128 y, unsigned __int128 *remainder)`.
+The caller supplies 16 writable bytes aligned to 16.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate};
+use armature::rv64::Lp64d;
+
+fn main() {
+    let q = Width::I128;
+    let f = Function::new([q, q, Width::I64], q);
+    let quotient = f.push(Node::Apply(Binary::DivU, 0, 1));
+    let remainder = f.push(Node::Apply(Binary::RemU, 0, 1));
+    let _ = f.push(Node::Store(2, remainder));
+    f.output = quotient;
+    let code = generate(new Lp64d(), f)?;
+}
+```
 
 ## Shifts and rotations
 

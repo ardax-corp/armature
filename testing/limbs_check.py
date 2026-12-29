@@ -21,6 +21,22 @@ DISTANCES = (0, 1, 63, 64, 65, 127, 128, 255)
 CASES += list(product((45,), range(16, 21), (2,), DISTANCES))
 
 
+CASES += [(46, op, 2, 0) for op in range(3)]
+
+
+def division(x, y, signed):
+    mask = (1 << 128) - 1
+    if y == 0:
+        return mask, x
+    if signed:
+        sign = 1 << 127
+        x, y = (v - (1 << 128) if v >= sign else v for v in (x, y))
+    q = abs(x) // abs(y)
+    if (x < 0) != (y < 0):
+        q = -q
+    return q & mask, (x - q * y) & mask
+
+
 def wide_result(op, x, y):
     sign = 1 << 127
     a, b = (x ^ sign) - sign, (y ^ sign) - sign
@@ -73,6 +89,7 @@ def check(arch):
         data = subprocess.check_output(["target/test-encode", arch, path])
     cpu.mem_map(BASE, DATA - BASE)
     cpu.mem_map(DATA, 8192)
+    cpu.mem_map(0x40000, 3 * 4096)
     rng = random.Random(29)
     runs = pos = 0
     for i, (kind, op, limbs, field) in enumerate(CASES):
@@ -80,7 +97,11 @@ def check(arch):
         start = BASE + 512 * i
         header = 2 if kind >= 43 else 1
         length = int.from_bytes(data[pos:pos + header], "little")
-        assert 0 < length <= 512 and start + length < DATA, (arch, kind, op, length)
+        if kind == 46:
+            start = 0x40000 + op * 4096
+            assert 0 < length <= 4096, (arch, kind, op, length)
+        else:
+            assert 0 < length <= 512 and start + length < DATA, (arch, kind, op, length)
         pos += header
         code = data[pos:pos + length]
         pos += length
@@ -110,6 +131,9 @@ def check(arch):
         edges = [0, 1, mask, mask - 1, 1 << (width - 1), (1 << 64) - 1]
         pairs = list(product(edges, repeat=2))
         pairs += [(rng.getrandbits(width), rng.getrandbits(width)) for _ in range(128)]
+        if kind == 46:
+            pairs += [(rng.getrandbits(128), rng.getrandbits(n)) for n in range(129)]
+            pairs += list(product(edges, (3, mask - 2, 1 << 64, (1 << 64) + 1)))
         if kind == 43 and 16 <= op <= 20:
             pairs += list(product(edges, DISTANCES))
         if kind == 43 and 21 <= op <= 29:
@@ -124,8 +148,16 @@ def check(arch):
                 cpu.mem_write(STOP - 8, struct.pack("<Q", STOP))
             else:
                 cpu.reg_write(arm.UC_ARM64_REG_LR if arch == "aarch64" else rv.UC_RISCV_REG_RA, STOP)
-            cpu.emu_start(start, STOP, count=4096)
+            cpu.emu_start(start, STOP, count=100000 if kind == 46 else 4096)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STOP
+            if kind == 46:
+                q, r = division(x, y, op != 0)
+                expected = q.to_bytes(16, "little") + r.to_bytes(16, "little")
+                assert cpu.mem_read(DATA, 32) == expected, (arch, op, x, y, q, r)
+                result = division(q, r, False)[0] & ((1 << 64) - 1) if op == 2 else q >> 64
+                assert cpu.reg_read(out) == result, (arch, op, x, y, result)
+                runs += 1
+                continue
             if kind >= 43:
                 value = x + 7 * y if kind == 44 else wide_result(op, x, field if kind == 45 else y)
                 writes = op < 6 or 16 <= op < 29

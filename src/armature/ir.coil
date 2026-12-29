@@ -775,8 +775,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::Apply(op, a, b) => {
             let _ = binary_width(widths, id, a, b, false)?;
-            if widths[a] == Width::I128 && (is_high_product(op) || is_division(op)) {
-                raise Error::Unsupported("I128 high product or division");
+            if widths[a] == Width::I128 && is_high_product(op) {
+                raise Error::Unsupported("I128 high product");
             }
             if widths[a] == Width::Bool &&
                op != Binary::And &&
