@@ -1,0 +1,31 @@
+use clock::{mono_nanos, wall_nanos, sleep_ms};
+use io::sync::println;
+
+#[inline(never)]
+fn read_elapsed(int bias) -> int {
+    let _ = mono_nanos();
+    let first = mono_nanos();
+    let last = mono_nanos();
+    return last - first + bias;
+}
+
+#[inline(never)]
+fn read_wall(bool enabled) -> int {
+    if enabled {
+        return wall_nanos();
+    }
+    return 0;
+}
+
+#[inline(never)]
+fn delay_for(int n) -> int {
+    let a = mono_nanos();
+    sleep_ms(n);
+    return mono_nanos() - a;
+}
+
+fn main() {
+    println(delay_for(0).show())?;
+    println(read_elapsed(7).show())?;
+    println(read_wall(true).show())?;
+}

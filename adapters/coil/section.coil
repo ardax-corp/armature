@@ -1,3 +1,4 @@
+use text::{Searchable, Text};
 use coil::sites::{Trace, TrapSite};
 use collections::set::HashSet;
 
@@ -100,18 +101,39 @@ impl Reader {
         return Ok(id);
     }
 
-    // Frozen numeric HostInvoke IDs from Coil common/src/host.rs.
-    // These have scalar words, no high result and no runtime side effects.
-    fn numeric(Source block, HashMap<int, bool> flags, HashSet<int> wrapping) {
+    fn arguments(int count) -> Result<Vec<int>, string> {
+        if count > (self.data.len() - self.at) / 4 {
+            raise "truncated MIR arguments";
+        }
+        let args: Vec<int> = Vec::with_capacity(count);
+        for i in 0..count {
+            let id = self.word()?;
+            let _ = self.width(id)?;
+            args.push(id);
+        }
+        return Ok(args);
+    }
+
+    // Keep host IDs in a separate namespace from body labels. A driver
+    // must supply a scalar C shim for each non-intrinsic operation.
+    fn host_call(Source block, HashMap<int, bool> flags, HashSet<int> wrapping, string handler) {
         let dst = self.word()?;
-        self.expect(0)?;
+        self.expect(0)?; // No high result.
         let host = self.word()?;
-        self.expect(0)?;
+        self.expect(0)?; // Plain scalar layout.
         let count = self.word()?;
         let w = self.width(dst)?;
-        if host < 261 || host > 266 {
+        if host > 65535 {
             raise "unsupported MIR host " + host.show();
         }
+        if !intrinsic(host) {
+            let args = self.arguments(count)?;
+            block.nodes.push(Node::Direct(handler + "@" + host.show(), args, w));
+            block.outputs.push(dst);
+            return;
+        }
+
+        // Frozen numeric operations lower directly to pure IR.
         let arity = if host == 261 || host == 265 {
             1
         } else {
@@ -340,18 +362,13 @@ impl Reader {
             }
             let target = self.word()?;
             let count = self.word()?;
-            let args: Vec<int> = Vec::new();
-            for i in 0..count {
-                let id = self.word()?;
-                let _ = self.width(id)?;
-                args.push(id);
-            }
+            let args = self.arguments(count)?;
             // This temporary key cannot equal the handler injected by guards.
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
             block.outputs.push(dst);
         } else if tag == 28 {
-            self.numeric(block, flags, wrapping)?;
+            self.host_call(block, flags, wrapping, handler)?;
         } else if tag == 70 {
             let w = scalar(self.octet()?)?;
             let dst = self.value(w)?;
@@ -552,28 +569,32 @@ class Binding {
     pub signature: Prototype,
 }
 
+/// A driver-provided C shim for a scalar HostInvoke in this toolkit.
+class HostBinding {
+    pub id: int,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
+fn intrinsic(int id) -> bool {
+    return id >= 261 && id <= 266;
+}
+
 fn scalar_width(Width w) -> bool {
     return w == Width::I64 || w == Width::Bool || w == Width::F64;
 }
 
 // Register all external declarations before definitions so a local body
 // cannot silently capture a binding, even with an identical signature.
-fn bind(Binding item, string handler, HashMap<string, string> symbols, Signatures signatures) {
-    if item.label < 0 || item.label >= 0xffffffff {
-        raise "invalid MIR import label";
-    }
-    if item.symbol == "" || item.symbol == handler {
+fn declare_import(string symbol, Prototype sig, string handler, Signatures signatures) {
+    if symbol == "" || symbol == handler {
         raise "invalid MIR import symbol";
     }
-    for b in to_bytes(item.symbol) {
+    for b in to_bytes(symbol) {
         if b == 0 as byte {
             raise "invalid MIR import symbol";
         }
     }
-    if !symbols.insert(handler + "#" + item.label.show(), item.symbol) {
-        raise "duplicate MIR entry label";
-    }
-    let sig = item.signature;
     if !scalar_width(sig.result) {
         raise "invalid MIR import result";
     }
@@ -582,8 +603,8 @@ fn bind(Binding item, string handler, HashMap<string, string> symbols, Signature
             raise "invalid MIR import parameter";
         }
     }
-    if signatures.declare(item.symbol, sig.params, sig.result).is_err() {
-        raise "conflicting MIR import signatures for " + item.symbol;
+    if signatures.declare(symbol, sig.params, sig.result).is_err() {
+        raise "conflicting MIR import signatures for " + symbol;
     }
 }
 
@@ -593,6 +614,7 @@ fn decode_group(
     Vec<string> names,
     string handler,
     Vec<Binding> bindings,
+    Vec<HostBinding> hosts,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     if names.len() == 0 {
@@ -603,7 +625,22 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     for item in bindings {
-        bind(item, handler, symbols, signatures)?;
+        if item.label < 0 || item.label >= 0xffffffff {
+            raise "invalid MIR import label";
+        }
+        if !symbols.insert(handler + "#" + item.label.show(), item.symbol) {
+            raise "duplicate MIR entry label";
+        }
+        declare_import(item.symbol, item.signature, handler, signatures)?;
+    }
+    for host in hosts {
+        if host.id < 0 || host.id > 65535 || intrinsic(host.id) {
+            raise "invalid MIR host binding";
+        }
+        if !symbols.insert(handler + "@" + host.id.show(), host.symbol) {
+            raise "duplicate MIR host binding";
+        }
+        declare_import(host.symbol, host.signature, handler, signatures)?;
     }
     let graphs: Vec<Graph> = Vec::new();
     for name in names {
@@ -633,6 +670,10 @@ fn decode_group(
                     if key != handler {
                         let name = symbols.get_or(key, "");
                         if name == "" {
+                            if key.starts_with(handler + "@") {
+                                raise "unsupported MIR host " +
+                                      key.replace_first(handler + "@", "");
+                            }
                             raise "unbound MIR call target";
                         }
                         block.nodes[j] = Node::Direct(name, args, w);
@@ -659,7 +700,7 @@ fn import_group(
     Vec<string> names,
     string handler,
 ) -> Result<Vec<Graph>, string> {
-    return decode_group(section, names, handler, Vec::new(), Trace::new(false));
+    return decode_group(section, names, handler, Vec::new(), Vec::new(), Trace::new(false));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -680,8 +721,19 @@ fn import_bound(
     Vec<Binding> bindings,
     bool locations,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_linked(section, names, handler, bindings, Vec::new(), locations);
+}
+
+fn import_linked(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    Vec<Binding> bindings,
+    Vec<HostBinding> hosts,
+    bool locations,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(locations);
-    let graphs = decode_group(section, names, handler, bindings, trace)?;
+    let graphs = decode_group(section, names, handler, bindings, hosts, trace)?;
     return Ok((graphs, trace.sites));
 }
 

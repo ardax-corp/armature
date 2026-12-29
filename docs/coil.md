@@ -263,7 +263,7 @@ All lower to ordinary Armature IR without linking a runtime helper.
 For example, in `wrapping_add(a, b) + b`, only the final addition can
 raise an overflow trap. An overflowing product passed to `mul_fits`
 returns false. See the [numeric fixture](../adapters/fixtures/numeric.coil)
-for the imports. The reader rejects unknown host IDs, non-scalar layouts
+for the imports. The reader rejects unbound host IDs, non-scalar layouts
 and mismatched operand or result types.
 
 To try the file-based driver on an actual compiler fixture, run from
@@ -329,6 +329,43 @@ Here `weighted_total` calls `bump_base` in the second object and
 rejects missing labels, conflicting signatures and collisions with
 definitions or the handler. Ordinary direct-call bindings do not implement
 Coil's dynamic library initialization or `extern` calls.
+
+### Bind scalar runtime operations
+
+A driver can supply its own C entry points for scalar Coil `HostInvoke`
+operations. Call `coil::section::import_linked(section, names, handler,
+bindings, hosts, locations)`. It returns the same graphs and optional
+site table as `import_bound`. Use `Vec::new()` for an empty list of
+ordinary bindings or host bindings.
+
+Each `coil::section::HostBinding` contains the host ID from the compiler
+that produced the section, the linker symbol and an
+`armature::ir::Prototype`. For example, wall-clock time in nanoseconds
+uses `new HostBinding(121, "read_unix_nanos", new Prototype(Vec::new(), Width::I64))`
+with a C provider declared as `int64_t read_unix_nanos(void)`. The driver
+is responsible for supplying implementations with Coil's semantics,
+including scheduler behavior, permissions and error handling. An operation
+that needs runtime state can use a wrapper to retrieve it.
+
+The fixture below uses the [clock program](../adapters/fixtures/clock_calls.coil)
+and deterministic [test providers](../tests/section_calls.c). Run it
+after `scripts/check-sections.sh`. The last provider takes milliseconds.
+The unit result of this operation has an I64 zero word in the MIR.
+
+```sh
+target/test-section x86_64 read_elapsed,read_wall,delay_for target/clocks.cnmir \
+    --host 121 test_wall i64 --host 122 test_mono i64 \
+    --host 123 test_sleep i64,i64 > target/clock-calls.o
+readelf -rW target/clock-calls.o
+```
+
+The adapter checks the scalar argument and result widths and treats each
+call as observable even when its result is discarded. Host IDs and direct
+call labels occupy separate namespaces. Unbound operations, duplicate host
+IDs, high result words and nonzero layout flags are rejected. Numeric
+intrinsics 261–266 always use the built-in lowering. Only bind operations
+with plain I64, F64 or Boolean values. Boxed objects, ownership transfers
+and multiword returns require additional runtime integration.
 
 ### Report source locations for traps
 

@@ -7,6 +7,27 @@ double select_amount(_Bool yes, double amount, long delta) {
     return yes ? amount + (double)delta : amount;
 }
 
+// Deterministic clock shims expose dropped, reordered or speculative calls.
+extern long read_elapsed(long);
+extern long read_wall(_Bool);
+extern long delay_for(long);
+static long ticks, wall_reads, slept, before_sleep;
+long test_sleep(long millis) {
+    before_sleep = ticks;
+    slept += millis;
+    return 0;
+}
+
+long test_mono(void) {
+    ++ticks;
+    return ticks * ticks;
+}
+
+long test_wall(void) {
+    ++wall_reads;
+    return 1718000000000000000L;
+}
+
 extern long wrap_mix(long, long);
 extern _Bool fits_product(long, long);
 extern long guarded_wrap(long, long);
@@ -27,6 +48,11 @@ long numeric_trap(long reason, long site) {
 }
 
 int main(void) {
+    if (read_elapsed(7) != 12 || ticks != 3) return 10;
+    if (read_elapsed(-2) != 9 || ticks != 6) return 11;
+    if (read_wall(0) != 0 || wall_reads != 0) return 12;
+    if (read_wall(1) != 1718000000000000000L || wall_reads != 1) return 13;
+    if (delay_for(42) != 15 || before_sleep != 7 || ticks != 8 || slept != 42) return 14;
     for (long i = -10; i <= 10; ++i) {
         double base = 1.5 * i;
         double expected = i > 0 ? base + (i + 17) : base;

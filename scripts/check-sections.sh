@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric; do
+for fixture in integer floating boolean select recursion group numeric clock_calls; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -23,7 +23,7 @@ for mode in group split; do
         objects=("target/$host-caller.o" "target/$host-provider.o")
     fi
     cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c \
-        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" -o target/check-sections
+        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" "target/$host-clocks.o" -o target/check-sections
     target/check-sections > "target/group-$mode.txt"
     for engine in native wasm; do
         diff -u "target/group-$engine.txt" "target/group-$mode.txt"

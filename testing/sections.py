@@ -148,6 +148,37 @@ def bindings():
     print("Typed cross-object and C imports resolve, conflicting bindings rejected")
 
 
+def hosts():
+    header, bodies = fixture_bodies("clock_calls")
+    path = Path("target/clocks.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    names = ",".join(bodies)
+    wall = ["--host", "121", "test_wall", "i64", "--host", "123", "test_sleep", "i64,i64"]
+    mono = ["--host", "122", "test_mono", "i64"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-clocks.o")
+        # A regular entry label with the same number is independent.
+        obj.write_bytes(subprocess.check_output(
+            ["target/test-section", arch, names, path, *wall, *mono,
+             "--import", "122", "unrelated", "bool"]))
+        relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
+        assert relocs.count("test_mono") == 5 and relocs.count("test_wall") == 1
+        assert relocs.count("test_sleep") == 1
+        assert "unrelated" not in relocs
+
+    for options, message in [
+            (wall, "unsupported MIR host 122"),
+            (wall + mono[:-1] + ["f64"], "call signature mismatch"),
+            (wall + mono[:-1] + ["i64,bool"], "call signature mismatch"),
+            (mono + mono, "duplicate MIR host binding"),
+            (["--host", "261", "override", "f64,f64"], "invalid MIR host binding"),
+            (["--host", "65536", "too_high", "i64"], "invalid MIR host binding")]:
+        run = subprocess.run(["target/test-section", "x86_64", names, path, *options],
+                             capture_output=True)
+        assert run.returncode and not run.stdout and message.encode() in run.stderr, run
+    print("Explicit scalar host bindings and label isolation passed")
+
+
 def numeric():
     header, bodies = fixture_bodies("numeric")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -237,6 +268,7 @@ if __name__ == "__main__":
     recursion()
     group()
     bindings()
+    hosts()
     numeric()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
