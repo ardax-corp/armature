@@ -1,3 +1,4 @@
+use armature::ir::has_indirect_call;
 use armature::ir::is_comparison;
 use armature::ir::call_inputs;
 use armature::Artifact;
@@ -545,7 +546,15 @@ fn emit_plan(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
+    if g.result == Width::IndirectResult {
+        raise Error::Unsupported("indirect result requires scalar ABI");
+    }
+    let index = 0;
     for block in types {
+        if plan.saves[index].len() > 0 && has_indirect_call(g.blocks[index].nodes) {
+            raise Error::Unsupported("indirect call result requires scalar ABI");
+        }
+        index = index + 1;
         if has_float(block) {
             raise Error::Unsupported("floating-point graph");
         }

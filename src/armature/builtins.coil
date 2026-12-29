@@ -1,3 +1,5 @@
+use armature::layout::Layout;
+use armature::layout::LayoutError;
 use armature::word_args::Argument;
 use armature::word_args::LastRegister;
 use armature::word_args::PlanError;
@@ -149,4 +151,31 @@ fn word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, PlanError> {
         Native::Aapcs64 => WordPlan::new(8, LastRegister::Skip, args),
         Native::Lp64d => WordPlan::new(8, LastRegister::Split, args),
     };
+}
+
+/// Only natural LP64 records. AAPCS64 can still return up to four
+/// homogeneous doubles in FP registers, even above the two-word limit.
+fn indirect_result(Native target, Layout layout) -> Result<Width, LayoutError> {
+    if !layout.is_record() {
+        raise LayoutError::ExpectedRecord;
+    }
+    if layout.size() <= 16 ||
+       (target == Native::Aapcs64 && layout.size() <= 32 && layout.all_doubles()) {
+        raise LayoutError::RegisterResult;
+    }
+    return Ok(Width::IndirectResult);
+}
+
+/// Take the visible arguments and include the result pointer at ID zero.
+fn indirect_word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, PlanError> {
+    let full: Vec<Argument> = Vec::with_capacity(args.len() + 1);
+    full.push(Argument::Scalar(Width::I64));
+    for arg in args {
+        full.push(arg);
+    }
+    if target == Native::Aapcs64 {
+        // X8 precedes the eight ordinary argument registers in the plan.
+        return WordPlan::new(9, LastRegister::Skip, full);
+    }
+    return word_plan(target, full);
 }

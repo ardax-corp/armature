@@ -1,4 +1,4 @@
-use armature::ir::check_params;
+use armature::ir::check_signature;
 
 // Values are numbered in input order. Parameters precede instructions
 // within each block. Edges consume values at the source terminator.
@@ -173,7 +173,7 @@ impl Analysis {
     /// order. Unreachable blocks may only refer to their own local definitions.
     pub static fn compute(Procedure p) -> Result<Analysis, Error> {
         let flow = analyze_flow(p.blocks)?;
-        check_params(p.blocks[0].params)?;
+        check_signature(p.blocks[0].params, p.result)?;
         let base: Vec<int> = Vec::with_capacity(p.blocks.len() + 1);
         let count = 0;
         for b in p.blocks {
@@ -186,6 +186,9 @@ impl Analysis {
         let index = 0;
         for b in p.blocks {
             for w in b.params {
+                if w == Width::IndirectResult {
+                    raise Error::Unsupported("indirect result is a signature result only");
+                }
                 widths.push(w);
             }
             while owner.len() < base[index + 1] {

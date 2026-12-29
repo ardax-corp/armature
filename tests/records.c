@@ -181,7 +181,28 @@ word check_words_8(word p0, word p1, word p2, word p3, word p4, word p5, word p6
     return check_words(a, factor, b, tail);
 }
 
+struct triple { word x, y; double weight; };
+typedef struct triple (*triple_factory)(word, word, double);
+extern struct triple build_triple(word, word, word, word, word, word, word, word, word, double);
+extern struct triple call_triple(struct triple *, triple_factory, word, word, double);
+
+struct triple external_triple(word x, word y, double weight) {
+    return (struct triple){x + 1, y - 2, weight + 0.5};
+}
+
+static struct triple triple_callback(word x, word y, double weight) {
+    return (struct triple){x ^ 42, y ^ 17, -weight};
+}
+
 int run_records(void) {
+    struct triple built = build_triple(1,2,3,4,5,6,7,8,0xface0123456789abULL,3.75);
+    if (built.x != 36 || built.y != 0xface0123456789abULL || built.weight != 3.75)
+        return __LINE__;
+    struct { word before; struct triple temp; word after; } box = {123, {0, 0, 0}, 456};
+    struct triple called = call_triple(&box.temp, triple_callback, 10, 4, 2.25);
+    if (box.before != 123 || box.after != 456) return __LINE__;
+    if (box.temp.x != 32 || box.temp.y != 21 || box.temp.weight != -2.25) return __LINE__;
+    if (called.x != 22 || called.y != 30 || called.weight != 2.75) return __LINE__;
     word results[68];
     const word base = 0xfff8000000000000ULL;
     for (unsigned i = 0; i < 64; ++i) results[i] = base + i;

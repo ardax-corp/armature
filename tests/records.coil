@@ -1,3 +1,5 @@
+use armature::builtins::indirect_result;
+use armature::builtins::indirect_word_plan;
 use armature::builtins::word_plan;
 use armature::word_args::Argument;
 use armature::records::WideRecord;
@@ -370,4 +372,58 @@ test("two-word carriers cannot silently truncate to one slot") {
         assert!(verify(f).is_err());
     }
     assert!(verify(Function::new([pair], pair)).is_err());
+}
+
+test("indirect results account for nested AAPCS64 homogeneous aggregates") {
+    let d = Layout::scalar(Width::F64);
+    let w = Layout::scalar(Width::I64);
+    let pair = Layout::record([d, d])?;
+    let large = Layout::record([d, w, d])?;
+    let triple = Layout::record([pair, d])?;
+    let four = Layout::record([pair.array(2)?])?;
+    let five = Layout::record([d.array(5)?])?;
+    for target in [Native::SystemV64, Native::Lp64d, Native::Aapcs64] {
+        assert!(indirect_result(target, w).is_err());
+        assert!(indirect_result(target, pair).is_err());
+        assert!(indirect_result(target, large)? == Width::IndirectResult);
+        assert!(indirect_result(target, five)? == Width::IndirectResult);
+        assert!(indirect_result(target, triple).is_err() == (target == Native::Aapcs64));
+        assert!(indirect_result(target, four).is_err() == (target == Native::Aapcs64));
+    }
+}
+
+test("indirect result signatures require an address and calls produce it") {
+    let w = Width::I64;
+    let r = Width::IndirectResult;
+    let empty: Vec<Width> = Vec::new();
+    assert!(verify(Function::new(empty, r)).is_err());
+    assert!(verify(Function::new([Width::I32], r)).is_err());
+    assert!(verify(Function::new([r], w)).is_err());
+    let f = Function::new([w, Width::I32], w);
+    f.output = f.push(Node::Direct("fill", [0, 1], r));
+    let widths = verify(f)?;
+    assert!(widths[f.output] == w);
+    f.output = 0;
+    let clean = transform(f, remove_unused)?;
+    assert!(clean.nodes.len() == 1);
+    for bad in [
+        Node::Direct("fill", [], r),
+        Node::Call(0, [1], r),
+        Node::Load(r, 0),
+        Node::Const(r, 0),
+    ] {
+        f.nodes[0] = bad;
+        assert!(verify(f).is_err());
+    }
+}
+
+test("indirect result buffers consume a slot before two-word integer arguments") {
+    let w = Argument::Scalar(Width::I64);
+    let args: Vec<Argument> = [w, w, w, w, w, w, w, Argument::TwoWords];
+    let a = indirect_word_plan(Native::Aapcs64, args)?;
+    let r = indirect_word_plan(Native::Lp64d, args)?;
+    let x = indirect_word_plan(Native::SystemV64, [w, w, w, w, Argument::TwoWords, w])?;
+    assert!(a.parameters()[0] == 0 && a.parameters()[8] == 9);
+    assert!(r.parameters()[8] == 8);
+    assert!(x.parameters()[5] == 6 && x.parameters()[7] == 5);
 }

@@ -1,4 +1,4 @@
-use armature::ir::check_params;
+use armature::ir::check_signature;
 use armature::Artifact;
 use armature::Relocation;
 use armature::RelocKind;
@@ -366,7 +366,7 @@ impl Module {
         if symbol_bytes(name).is_err() {
             raise Error::BadSymbol;
         }
-        check_params(params)?;
+        check_signature(params, result)?;
         return self.signatures.declare(name, params, result);
     }
 

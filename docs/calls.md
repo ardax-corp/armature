@@ -277,8 +277,85 @@ a new result. The carrier itself occupies 16 bytes. Access the actual
 fields through their layout to avoid reading past a shorter object.
 Single-node constants, loads and stores reject `I64Pair`.
 
-For larger integer records, use a C wrapper with an explicit output
-pointer. Armature does not yet infer hidden return pointers.
+## Indirect struct results
+
+Use `builtins::indirect_result(target, layout)?` for naturally aligned C
+structs larger than 16 bytes. It returns the signature marker
+`Width::IndirectResult`. It rejects non-record layouts and returns
+`LayoutError::RegisterResult` for smaller records and for AAPCS64
+homogeneous aggregates of three or four doubles, including nested
+records and arrays. Those AAPCS64 aggregates still need a C wrapper.
+
+The C declaration returns the struct by value. In Armature, prepend an
+I64 buffer address to the parameters. Store the fields through that
+address and return the original address on every path. This generates
+a System V implementation of the following function.
+
+```c
+struct triple { uint64_t a, b, c; };
+extern struct triple make(uint64_t a, uint64_t b, uint64_t c);
+```
+
+```coil
+use armature::builtins::{Native, indirect_result};
+use armature::ir::{Function, Node, Width, generate};
+use armature::layout::{Layout, LayoutError};
+use armature::x64::SystemV;
+
+fn build() -> Result<Function, LayoutError> {
+    let w = Width::I64;
+    let field = Layout::scalar(w);
+    let triple = Layout::record([field, field, field])?;
+    let result = indirect_result(Native::SystemV64, triple)?;
+    let f = Function::new([w, w, w, w], result);
+    let _ = f.push(Node::Store(0, 1));
+    let _ = f.push(Node::StoreAt(0, 8, 2));
+    let _ = f.push(Node::StoreAt(0, 16, 3));
+    f.output = 0;
+    return Ok(f);
+}
+
+fn main() {
+    let f = match build() {
+        Ok(body) => body,
+        Err(_) => {
+            raise "invalid triple layout";
+        },
+    };
+    if generate(new SystemV(), f).is_err() {
+        raise "generation failed";
+    }
+}
+```
+
+To call this function from generated code, use
+`Node::Direct("make", [dst, a, b, c], result)`. For a callback use
+`Node::Indirect(ptr, [dst, a, b, c], new Prototype([w, w, w, w], result))`.
+Use the same lowered signature for module declarations. The call node
+produces the I64 address `dst`, which you can use immediately in loads.
+The call executes even when its ID is unused. The marker is valid only
+as a signature result. The verifier checks address types and cannot
+prove pointer identity, buffer capacity or non-aliasing.
+
+| Target | Buffer location | First visible integer argument | Address returned by C |
+| --- | --- | --- | --- |
+| System V | RDI | RSI | RAX |
+| AAPCS64 | X8 | X0 | Unspecified |
+| LP64D | A0 | A1 | Unspecified |
+
+On AAPCS64 and LP64D Armature preserves the destination across the call
+when the call ID is used. Supply writable storage of at least
+`layout.size()` bytes with `layout.alignment()` alignment. Keep it
+alive until the last read. Use storage separate from the callee's other
+inputs. Armature allocates no result object. A wrapper can forward its
+own destination to a callee producing the same layout.
+
+The buffer counts toward the 256-slot limit. With two-word arguments,
+pass only visible arguments to `builtins::indirect_word_plan(target, args)?`.
+The plan includes the buffer as its first parameter. Prepend its ID when
+calling `plan.arguments`. [The example](../examples/records.coil) and
+[linked C tests](../tests/records.c) cover incoming stack parameters,
+a callback and a named call with separate destinations.
 
 ## Floating-point structs
 
@@ -432,8 +509,8 @@ arithmetic and [argument packing](#mixed-struct-arguments).
 
 System V returns the packed word in RAX and AAPCS64 in X0. LP64D
 returns the integer in A0 and the float in FA0 for either order.
-Use a pointer for other mixed field combinations and larger floating-point
-structs. See the
+See [indirect results](#indirect-struct-results) for larger structs.
+Use a pointer for other unsupported field combinations. See the
 [complete example](../examples/records.coil) and [linked C tests](../tests/records.c)
 for register and stack cases.
 
@@ -467,8 +544,8 @@ for register assignments and stack placement.
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one result. Variadic
-  functions, void results, aggregates outside the [integer](#small-structs-by-value)
-  and [floating-point](#floating-point-structs) subsets and
+  functions, void results, aggregates outside the [integer](#small-structs-by-value),
+  [indirect result](#indirect-struct-results) and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved

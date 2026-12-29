@@ -289,6 +289,42 @@ fn reverse_results() -> Graph {
     return new Graph([entry, finish], pair);
 }
 
+// struct triple { word x, y; double weight; }. The leading parameter
+// is storage supplied by the C caller, separate from the C arguments.
+fn build_triple() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w, w, w, w, w, w, w, Width::F64], Width::IndirectResult);
+    let sum = 1;
+    let i = 2;
+    while i <= 8 {
+        sum = f.push(Node::Apply(Binary::Add, sum, i));
+        i = i + 1;
+    }
+    let _ = f.push(Node::Store(0, sum));
+    let _ = f.push(Node::StoreAt(0, 8, 9));
+    let _ = f.push(Node::StoreAt(0, 16, 10));
+    f.output = 0;
+    return f;
+}
+
+// Forward the caller's destination across a graph edge. A callback
+// writes a separate temporary, then a named C call writes the result.
+fn call_triple() -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let result = Width::IndirectResult;
+    let entry = Block::new([w, w, w, w, w, d]);
+    let proto = new Prototype([w, w, w, d], result);
+    let temp = entry.push(Node::Indirect(2, [1, 3, 4, 5], proto));
+    entry.exit = Exit::Jump(new Edge(1, [0, temp, 5]));
+    let finish = Block::new([w, w, d]);
+    let x = finish.push(Node::Load(w, 1));
+    let y = finish.push(Node::LoadAt(w, 1, 8));
+    let addr = finish.push(Node::Direct("external_triple", [0, y, x, 2], result));
+    finish.exit = Exit::Return(addr);
+    return new Graph([entry, finish], result);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -371,6 +407,16 @@ fn main() {
     scalar.output = scalar.push(Node::Unary(Unary::FloatNeg, 0));
     if m.function("negate_wrapper", scalar).is_err() {
         raise "wrapper emission failed";
+    }
+    // With no visible callback arguments, only the result buffer travels.
+    let fill = Function::new([Width::I64, Width::I64], Width::I64);
+    fill.output = fill.push(Node::Call(1, [0], Width::IndirectResult));
+    if m.function("fill_result", fill).is_err() {
+        raise "result pointer emission failed";
+    }
+    if m.function("build_triple", build_triple()).is_err() ||
+       m.graph("call_triple", call_triple()).is_err() {
+        raise "indirect result emission failed";
     }
     if m.function("swap_ends", swap_ends()).is_err() {
         raise "nine-byte return emission failed";

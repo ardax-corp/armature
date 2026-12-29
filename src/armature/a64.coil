@@ -1,4 +1,6 @@
-use armature::scalar_graph::needs_float;
+use armature::convention::Buffer;
+use armature::ir::has_indirect_call;
+use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::ir::FloatCmp;
 use armature::ir::Unary;
@@ -56,7 +58,7 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
-        if has_float(widths) {
+        if f.result == Width::IndirectResult || has_float(widths) || has_indirect_call(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
@@ -540,7 +542,7 @@ fn emit_range(
 impl GraphBackend for Aapcs {
     pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         let target = machine();
-        if needs_float(types) {
+        if needs_scalar_graph(g, types) {
             return emit_scalar_graph(target, float_target(target), g, types);
         }
         let alloc = new LocalAllocator(target);
@@ -764,7 +766,7 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 
 // Skip V8-V15 (callee-saved low halves) and V16 (integer PopCount).
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 1);
+    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 1, Buffer::Dedicated(8));
     return new FloatTarget(
         abi,
         0x3ffe00ff,

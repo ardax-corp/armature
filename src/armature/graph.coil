@@ -1,4 +1,5 @@
-use armature::ir::check_params;
+use armature::ir::check_signature;
+use armature::ir::result_value;
 use armature::Artifact;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -73,7 +74,7 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
             if id < 0 || id >= widths.len() {
                 raise Error::InvalidLocal(index, id);
             }
-            if widths[id] != g.result {
+            if widths[id] != result_value(g.result) {
                 raise Error::WrongResult;
             }
         },
@@ -108,7 +109,7 @@ fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
     if g.blocks.len() == 0 {
         raise Error::EmptyGraph;
     }
-    check_params(g.blocks[0].params)?;
+    check_signature(g.blocks[0].params, g.result)?;
     let types: Vec<Vec<Width>> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let index = types.len();

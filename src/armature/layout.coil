@@ -13,6 +13,7 @@ enum LayoutError {
     ExpectedRecord,
     RecordTooLarge(int),
     ExpectedTwoWords(int),
+    RegisterResult,
     FloatingMember,
     FieldCount(int, int),
     InvalidCount(int),
@@ -50,6 +51,9 @@ class Layout {
 
 impl Layout {
     pub static fn scalar(Width w) -> Layout {
+        if w == Width::IndirectResult {
+            return Layout::scalar(Width::I64);
+        }
         if w == Width::I64Pair {
             return new Layout(16, 8, Shape::Array(Layout::scalar(Width::I64), 2));
         }
@@ -73,6 +77,36 @@ impl Layout {
     pub static fn small(Narrow storage, Extension extension) -> Layout {
         let n = narrow_bytes(storage);
         return new Layout(n, n, Shape::Small(storage, extension));
+    }
+
+    pub fn is_record() -> bool {
+        if let Shape::Record(_, _) = self.shape {
+            return true;
+        }
+        return false;
+    }
+
+    /// Check leaf types without expanding fixed arrays.
+    pub fn all_doubles() -> bool {
+        match self.shape {
+            Shape::Scalar(w) => {
+                return w == Width::F64;
+            },
+            Shape::Array(element, _) => {
+                return element.all_doubles();
+            },
+            Shape::Record(fields, _) => {
+                for field in fields {
+                    if !field.all_doubles() {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            Shape::Small(_, _) => {
+                return false;
+            },
+        }
     }
 
     pub fn size() -> int {

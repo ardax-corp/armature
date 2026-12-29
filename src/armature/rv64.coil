@@ -1,4 +1,6 @@
-use armature::scalar_graph::needs_float;
+use armature::convention::Buffer;
+use armature::ir::has_indirect_call;
+use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
@@ -619,7 +621,7 @@ fn emit_range(
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
-        if has_float(widths) {
+        if f.result == Width::IndirectResult || has_float(widths) || has_indirect_call(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
@@ -636,7 +638,7 @@ impl Backend for Lp64d {
 impl GraphBackend for Lp64d {
     pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
         let target = machine();
-        if needs_float(widths) {
+        if needs_scalar_graph(g, widths) {
             return emit_scalar_graph(target, float_target(target), g, widths);
         }
         return lower(new LocalAllocator(target), target, g, widths, emit_nodes);
@@ -787,7 +789,7 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 // LP64D uses fa0-fa7 then falls back to the integer convention.
 // FLW and FMV.W.X NaN-box single-precision inputs in the D register file.
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true, 11);
+    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true, 11, Buffer::First);
     return new FloatTarget(
         abi,
         0x3003fcff,

@@ -9,6 +9,7 @@ use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
+use armature::ir::has_indirect_call;
 use armature::branches::GraphBody;
 use armature::branches::MoveSink;
 use armature::branches::roots;
@@ -27,6 +28,18 @@ use armature::stack::FIRST_SLOT;
 use armature::stack::access;
 use armature::stack::reload;
 use armature::registers::MAX_ARGUMENTS;
+
+fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
+    if g.result == Width::IndirectResult || needs_float(types) {
+        return true;
+    }
+    for block in g.blocks {
+        if has_indirect_call(block.nodes) {
+            return true;
+        }
+    }
+    return false;
+}
 
 fn needs_float(Vec<Vec<Width>> types) -> bool {
     for widths in types {

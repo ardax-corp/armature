@@ -306,3 +306,20 @@ test("two-word results use two distinct integer ABI registers") {
     r.second_integer_result = 10;
     assert!(r.classify(params, w).is_err());
 }
+
+test("AArch64 uses x8 without consuming x0, SysV and LP64D shift scalar parameters") {
+    let w = Width::I64;
+    let params: Vec<Width> = [w, w, Width::F64, w, w, w, w, w, w, w, w];
+    let result = Width::IndirectResult;
+    let x = x86(native_machine(Native::SystemV64)).abi.classify(params, result)?;
+    let a = arm(native_machine(Native::Aapcs64)).abi.classify(params, result)?;
+    let r = rv(native_machine(Native::Lp64d)).abi.classify(params, result)?;
+    assert!(matches!(Location::Integer(7), x.args[0]));
+    assert!(matches!(Location::Integer(6), x.args[1]));
+    assert!(matches!(Location::Integer(8), a.args[0]));
+    assert!(matches!(Location::Integer(0), a.args[1]));
+    assert!(matches!(Location::Float(0), a.args[2]));
+    assert!(matches!(Location::Integer(10), r.args[0]));
+    assert!(matches!(Location::Integer(11), r.args[1]));
+    assert!(x.stack_bytes == 32 && a.stack_bytes == 8 && r.stack_bytes == 16);
+}

@@ -10,6 +10,8 @@ use armature::ir::Error;
 use armature::ir::floating;
 use armature::machine::Machine;
 use armature::convention::Convention;
+use armature::convention::Buffer;
+use armature::ir::indirect_call;
 use armature::convention::Location;
 use armature::passes::live_with;
 use armature::ir::FloatCmp;
@@ -348,6 +350,7 @@ fn scalar_nodes(
                 pointer,
                 inputs,
                 name,
+                indirect_call(node),
                 id,
                 live,
                 fp_live[call_index],
@@ -699,6 +702,7 @@ fn mixed_call(
     int pointer,
     Vec<int> inputs,
     string name,
+    bool indirect,
     int id,
     int live,
     int fp_live,
@@ -707,11 +711,28 @@ fn mixed_call(
     for v in inputs {
         params.push(widths[v]);
     }
-    let sig = t.abi.classify(params, widths[id])?;
+    let result = if indirect {
+        Width::IndirectResult
+    } else {
+        widths[id]
+    };
+    let sig = t.abi.classify(params, result)?;
     let low = sig.stack_bytes / 8 + count_live(fp_live);
+    // Only System V promises to return the address. Preserve it when
+    // the call has a consumer on a target without this guarantee.
+    let saved_buffer = -1;
+    if indirect && gp[id] >= 0 && t.abi.buffer != Buffer::FirstAndReturn {
+        saved_buffer = low;
+        low = low + 1;
+    }
     let words = begin_call(code, m, low, live);
     float_saves(code, t, sig.stack_bytes, fp_live, true);
     arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words);
+    if saved_buffer >= 0 {
+        if let Location::Integer(r) = sig.args[0] {
+            m.stack(code, r, saved_buffer, true);
+        }
+    }
     if pointer >= 0 {
         m.call(code, m.abi.pointer);
     } else {
@@ -736,6 +757,9 @@ fn mixed_call(
         },
         Location::Integer(r) => {
             let dst = source(gp[id], words);
+            if saved_buffer >= 0 {
+                m.stack(code, r, saved_buffer, false);
+            }
             if dst >= 0 && widths[id] == Width::Bool {
                 m.import_bool(code, r);
             }

@@ -236,8 +236,8 @@ A target can reject these functions with `Error::Unsupported` or call
    register numbers. `Location::Stack` counts bytes from the caller's
    SP before the call. `stack_bytes` excludes final alignment padding.
 
-   The final constructor argument of `Convention` is now
-   `second_integer_result`. Provide the second integer return register
+   The last two constructor arguments of `Convention` are
+   `second_integer_result` and `buffer`. Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps
@@ -245,6 +245,16 @@ A target can reject these functions with `Error::Unsupported` or call
    bank or their respective spill slots. The target's 64-bit `bits`
    and `to_bits` callbacks must preserve arbitrary bits. These results
    bypass the single-register `record_result` callback.
+
+   For [indirect results](calls.md#indirect-struct-results), supply
+   `Buffer::FirstAndReturn` for a leading integer argument returned
+   in the integer result register, `Buffer::First` for a leading
+   argument with no return guarantee, or `Buffer::Dedicated(reg)` for a
+   distinct volatile integer register outside the argument and scratch
+   sets. Use `Buffer::Unsupported` for an unsupported ABI. The signature
+   reports the destination as argument zero. Its integer result location
+   carries the address after Armature restores it if necessary.
+
    For [two-word integer arguments](calls.md#two-word-integer-arguments),
    `word_args::WordPlan::new(registers, policy, args)?` accepts the
    integer argument register count and a `LastRegister` policy. Use

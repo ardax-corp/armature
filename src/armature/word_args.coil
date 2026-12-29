@@ -48,7 +48,7 @@ impl WordPlan {
         for arg in args {
             match arg {
                 Argument::Scalar(w) => {
-                    if record_width(w) {
+                    if record_width(w) || w == Width::IndirectResult {
                         raise PlanError::InvalidScalar(index);
                     }
                     if !floating(w) && hole >= 0 && policy == LastRegister::Reuse {

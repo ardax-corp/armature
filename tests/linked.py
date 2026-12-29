@@ -126,7 +126,7 @@ def function_symbols(path):
 
 def check_records(arch):
     """C may leave arbitrary padding. Repacking must zero it in both directions."""
-    cpu, x, _, result, sp, pc, machine = registers(arch)
+    cpu, x, y, result, sp, pc, machine = registers(arch)
     path = Path(sys.argv[1]) / (arch + "-records-linked")
     load(cpu, path, machine)
     cpu.mem_map(TOP - 8192, 16384)
@@ -143,6 +143,27 @@ def check_records(arch):
     callee = symbols["external_tag"]
     ret = {"x86_64": b"\xc3", "aarch64": struct.pack("<I", 0xd65f03c0),
            "riscv64": struct.pack("<I", 0x8067)}[arch]
+    # Call a factory with no visible parameters. Overwrite the integer
+    # result on ABIs where returning the buffer address is optional.
+    factory = symbols["external_triple"]
+    storage = TOP + 128
+    def fill(uc, address, length, data):
+        loc = arm.UC_ARM64_REG_X8 if arch == "aarch64" else x
+        assert uc.reg_read(loc) == storage
+        uc.mem_write(storage, bytes(range(24)))
+        uc.reg_write(result, storage if arch == "x86_64" else 0xbad)
+        if arch == "aarch64":
+            uc.reg_write(loc, 0xdead)
+
+    cpu.mem_write(factory, ret)
+    cpu.hook_add(u.UC_HOOK_CODE, fill, begin=factory, end=factory)
+    prepare(cpu, arch, sp)
+    cpu.reg_write(x, storage)
+    cpu.reg_write(y, factory)
+    cpu.emu_start(symbols["fill_result"], STOP, count=256)
+    assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+    assert cpu.mem_read(storage, 24) == bytes(range(24))
+    assert cpu.reg_read(result) == storage
     offset = 24 if arch == "x86_64" else 0
 
     def adjusted(raw, toggle):

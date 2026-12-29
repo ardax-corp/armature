@@ -92,7 +92,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support single-member structs and F32 pairs as arguments and results.
    [Mixed struct arguments](docs/calls.md#mixed-struct-arguments) and
    [results](docs/calls.md#mixed-struct-results) support one 32-bit integer
-   and one float in either order. Add larger aggregates and indirect result storage.
+   and one float in either order. [Indirect struct results](docs/calls.md#indirect-struct-results)
+   use caller-owned memory. Add larger by-value arguments and remaining
+   homogeneous floating-point aggregates.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

@@ -113,7 +113,9 @@ to pass or return an integer-only struct of up to eight bytes.
 [results](calls.md#two-word-integer-results) support integer records
 of 9 through 16 bytes. `Layout::scalar(Width::I64Pair)` describes two
 full I64 words with size 16 and alignment 8. Use the original C layout
-for a shorter or less aligned record.
+for a shorter or less aligned record. For [indirect results](calls.md#indirect-struct-results)
+use the actual record layout to size the output buffer. The signature
+marker describes only the address.
 `Width::F32Pair`, `Width::I32F32` and `Width::F32I32` layouts have size 8
 and alignment 4. A whole-record
 load or store uses one 64-bit access and requires 8-byte alignment.

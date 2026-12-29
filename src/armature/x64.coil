@@ -1,4 +1,6 @@
-use armature::scalar_graph::needs_float;
+use armature::convention::Buffer;
+use armature::ir::has_indirect_call;
+use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
@@ -61,7 +63,7 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
         let target = machine();
-        if has_float(widths) {
+        if f.result == Width::IndirectResult || has_float(widths) || has_indirect_call(f.nodes) {
             return emit_float(target, float_target(target), f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
@@ -725,7 +727,7 @@ fn emit_range(
 impl GraphBackend for SystemV {
     pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         let target = machine();
-        if needs_float(types) {
+        if needs_scalar_graph(g, types) {
             return emit_scalar_graph(target, float_target(target), g, types);
         }
         let alloc = new LocalAllocator(target);
@@ -1025,7 +1027,7 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 
 // Baseline SSE2. XMM14 and XMM15 reload spills. R11 is never an argument.
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 2);
+    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 2, Buffer::FirstAndReturn);
     return new FloatTarget(
         abi,
         0x3fff,
