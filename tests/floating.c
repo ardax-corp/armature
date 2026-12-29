@@ -20,6 +20,19 @@ extern double flip_signs(double *);
 extern double rounded_sum(const double *);
 extern uint64_t count_below(const double *, double, uint64_t, unsigned char *);
 
+_Bool flag_probe(_Bool a, _Bool b) {
+    return a != b;
+}
+
+_Bool flag_mixed(_Bool a, _Bool b, double value) {
+    return value == 3.5 && a == b;
+}
+
+extern _Bool invoke_flags(_Bool, uint64_t, uint64_t, uint64_t, uint64_t,
+                          uint64_t, uint64_t, uint64_t, _Bool, __typeof__(&flag_probe));
+extern uint32_t mixed_flags(_Bool, uint64_t, uint64_t, uint64_t, uint64_t,
+                            uint64_t, uint64_t, uint64_t, _Bool, double);
+
 static float probe(float a, double b, float c, double d, float e, double f,
                    float g, double h, float i, double j, uint64_t k,
                    uint64_t *state, uint64_t l, uint64_t m, uint64_t n,
@@ -64,6 +77,11 @@ static uint64_t bits64(double d) {
 // the first failure so ABI or instruction regressions are easy to locate.
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
 int run_floating(void) {
+    for (unsigned i = 0; i < 4; ++i) {
+        _Bool x = i & 1, y = i >> 1;
+        CHECK(invoke_flags(x, 1, 2, 3, 4, 5, 6, 7, y, flag_probe) == (x != y));
+        CHECK(mixed_flags(x, 1, 2, 3, 4, 5, 6, 7, y, 3.5) == (x == y));
+    }
     float a[32], out[3] = {1, 2, 3};
     double b[32], wide[3] = {4, 5, 6};
     for (int i = 0; i < 32; ++i) {

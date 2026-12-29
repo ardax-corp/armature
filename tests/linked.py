@@ -124,6 +124,43 @@ def function_symbols(path):
             if len(row) == 8 and row[3] == "FUNC"}
 
 
+def check_flags(arch):
+    """Poison unspecified bits at both boundaries, including the ninth argument."""
+    cpu, x, y, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-floating-linked")
+    load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    symbols = function_symbols(path)
+    if arch == "riscv64":
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+    ret = {"x86_64": b"\xc3", "aarch64": struct.pack("<I", 0xd65f03c0),
+           "riscv64": struct.pack("<I", 0x8067)}[arch]
+    poison = 0 if arch == "riscv64" else 0xdeadbeefdeadbe00
+    ninth = TOP + (16 if arch == "x86_64" else 0)
+
+    def callback(uc, address, length, data):
+        assert address == callee
+        assert uc.reg_read(x) & 0xffffffff == a
+        assert uc.reg_read(y) & 0xffffffff == b
+        calls.append(address)
+        uc.reg_write(result, poison | reply)
+
+    for wrapper, probe in (("invoke_flags", "flag_probe"), ("mixed_flags", "flag_mixed")):
+        callee = symbols[probe]
+        cpu.mem_write(callee, ret)
+        cpu.hook_add(u.UC_HOOK_CODE, callback, begin=callee, end=callee)
+        for bits in range(8):
+            a, b, reply = bits & 1, (bits >> 1) & 1, bits >> 2
+            calls = []
+            prepare(cpu, arch, sp)
+            cpu.reg_write(x, poison | a)
+            cpu.mem_write(ninth, struct.pack("<QQ", poison | b, callee))
+            cpu.emu_start(symbols[wrapper], STOP, count=256)
+            assert calls == [callee] and cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+            assert cpu.reg_read(result) & 0xffffffff == reply, (arch, wrapper, bits)
+    print(arch, "16 Boolean register, stack and callback checks passed")
+
+
 def check_rotation(arch):
     """Integer and floating-point cycles must preserve every payload bit."""
     cpu, x, y, _, sp, pc, machine = registers(arch)
@@ -286,5 +323,6 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_traps(target)
     check_floating(target)
+    check_flags(target)
     check_mixed_clobbers(target)
     check_rotation(target)

@@ -125,9 +125,10 @@ fn main() {
 }
 ```
 
-[Memory](memory.md#access-rules) uses one byte. [Function and call
-boundaries](calls.md#abi-contract) use the I32 calling convention with
-a value of zero or one. Ensure external functions honor that contract.
+[Memory](memory.md#access-rules) uses one byte. All three native targets
+support C `_Bool` at [function and call boundaries](calls.md#abi-contract).
+The example can also be declared as `_Bool toggle(uint8_t *p)`.
+Existing `uint32_t` signatures remain valid for values of zero or one.
 
 ## Byte swaps and bit counts
 

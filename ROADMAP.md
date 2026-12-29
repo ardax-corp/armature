@@ -36,8 +36,8 @@ order of analysis, correctness checks and allocator changes.
   division by zero, signed overflow and dynamic shift counts. Add checked
   exponentiation, source spans and integration with Coil's panic runtime.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
-  byte storage, branches and calls with canonical I32 arguments and results.
-  Add native C `_Bool` lowering.
+  byte storage, branches and native C `_Bool` arguments and results across
+  all three targets, including stacked arguments and callbacks.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
   square root, sign operations, bit-pattern constants, bitcasts, precision
   changes, integer-to-float and saturating float-to-integer conversions,

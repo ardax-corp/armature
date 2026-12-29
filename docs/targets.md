@@ -95,9 +95,11 @@ bytes. Register and offset arguments are Coil integers.
 | `branch(code, condition, invert, far)` | Emit a comparison and conditional jump together. Return the patch site |
 | `resolve(code, site, destination)` | Patch a short conditional jump. Return false on a range miss |
 | `trap(code)` | Emit a synchronous trap instruction. Preserve the first two integer argument registers |
+| `import_bool(code, reg)` | Normalize an incoming C Boolean to I32 zero or one in place without disturbing other registers |
 
-These last three callbacks extend the experimental constructor. A custom
-target using the previous constructor must supply them. For a target with
+Append `import_bool` after `trap` when migrating an existing machine.
+Use an empty callback if the ABI already guarantees a widened zero or one.
+For a target with
 one branch range, use the same patch function for `resolve` and `patch`.
 
 `armature::machine::Condition` supplies `op` (any [integer comparison](typed.md#integer-comparisons)), `wide` (I64),
@@ -142,6 +144,9 @@ For `Node::Direct`, use `calls::emit_call` with pointer ID −1, the name
 and a target callback. Call `code.relocate(kind, symbol, addend)` at
 the start of the field to patch. Return `code.artifact()` from the backend
 to preserve [relocations](modules.md#code-and-relocation-records).
+For any live Bool call result, invoke `target.import_bool(code, dst)`
+before spilling or using it. The shared mixed scalar path handles this
+automatically.
 For [division and remainder](typed.md#division-and-remainder), preserve
 the defined results on zero and signed overflow. RV64IM supplies these
 directly. AArch64 adjusts the quotient on zero and computes the remainder
@@ -202,9 +207,12 @@ For a verified straight-line function, use
 `(regs, frame, saved, kept)`. The first three fields have the same meaning
 as in `registers::layout_for`, with the promoted registers removed from
 the per-call masks. Call
-`preserve::enter(code, target, f.params.len(), regs, frame, kept)`
+`preserve::enter(code, target, f.params, regs, frame, kept)`
 before emitting nodes. It reserves the aligned frame, saves preserved
-registers and imports register and stack arguments. Copy the result
+registers and imports register and stack arguments. Both `preserve::enter`
+and `stack::load_params(code, target, params, regs, frame)` now take the
+parameter widths in place of a count. The latter handles external entry
+only and no longer takes an `external` flag. Copy the result
 to its ABI register **before** calling
 `preserve::leave(code, target, frame, kept)`, then emit the return.
 The shared graph emitter already handles these steps. See [x64.coil](../src/armature/x64.coil) and

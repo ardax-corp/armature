@@ -371,8 +371,8 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
             for reg, value in zip(regs, extra):
                 cpu.reg_write(reg, value)
         if suffix in FLAGS:
-            # Only the low word carries a Bool except on LP64D.
-            high = 0 if arch == "riscv64" else 0xdeadbeef00000000
+            # Only the low byte carries a C _Bool except on LP64D.
+            high = 0 if arch == "riscv64" else 0xdeadbeefdeadbe00
             if suffix in ("-flag_check", "-pick_int", "-pick_bool"):
                 reg = {"aarch64": UC_ARM64_REG_X2, "x86_64": UC_X86_REG_RDX,
                        "riscv64": rv.UC_RISCV_REG_A2}[arch]

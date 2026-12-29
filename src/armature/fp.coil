@@ -267,9 +267,14 @@ fn scalar_entry(
                         loc
                     };
                     m.stack(code, dst, (frame + m.abi.entry_bytes + off) / 8, false);
+                    if widths[id] == Width::Bool {
+                        m.import_bool(code, dst);
+                    }
                     if loc >= FIRST_SLOT {
                         access(code, m, dst, loc, true);
                     }
+                } else if widths[id] == Width::Bool {
+                    m.import_bool(code, loc);
                 }
             }
             id = id + 1;
@@ -649,6 +654,9 @@ fn mixed_call(
         Location::Float(r) => write(code, t, widths[id] == Width::F64, source(regs[id], words), r),
         Location::Integer(r) => {
             let dst = source(gp[id], words);
+            if dst >= 0 && widths[id] == Width::Bool {
+                m.import_bool(code, r);
+            }
             if dst >= FIRST_SLOT {
                 access(code, m, r, dst, true);
             } else if dst >= 0 && dst != r {

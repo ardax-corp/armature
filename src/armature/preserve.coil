@@ -6,6 +6,7 @@ use armature::machine::Abi;
 use armature::flow::filled;
 use armature::registers::layout_for;
 use armature::ir::Error;
+use armature::ir::Width;
 use armature::ir::Function;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
@@ -103,7 +104,7 @@ fn function_plan(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>,
 
 // The extra words follow the shared spill slots. Save the original
 // registers before loading any incoming values into them.
-fn enter(Code code, Machine t, int params, Vec<int> regs, int frame, int kept) {
+fn enter(Code code, Machine t, Vec<Width> params, Vec<int> regs, int frame, int kept) {
     let total = t.abi.aligned(frame + kept * 8);
     adjust(code, t, total, true);
     let i = 0;
@@ -111,7 +112,7 @@ fn enter(Code code, Machine t, int params, Vec<int> regs, int frame, int kept) {
         access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, true);
         i = i + 1;
     }
-    load_params(code, t, params, regs, total, true);
+    load_params(code, t, params, regs, total);
 }
 
 // Copy the return or trap payload out before restoring these registers.

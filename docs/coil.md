@@ -68,8 +68,9 @@ instructions enabled.
 
 ## Pass Booleans from C
 
-Use `uint32_t` for every Coil `bool` argument and result. Pass exactly 0 or 1.
-C `_Bool` uses a different ABI on some platforms. The
+Use C `_Bool` for Coil `bool` arguments and results on all three Linux targets.
+Existing `uint32_t` interfaces that use exactly 0 and 1 remain compatible.
+See the [ABI contract](calls.md#abi-contract). The
 [Boolean fixture](../adapters/fixtures/boolean.coil) includes a loop that
 flips a flag once per iteration.
 
@@ -78,7 +79,7 @@ mkdir -p target
 scripts/coil-object.sh adapters/fixtures/boolean.coil flag_loop "$(uname -m)" target/flags.o
 cat > target/flags.c <<'EOF'
 #include <stdint.h>
-extern uint32_t flag_loop(uint32_t initial, int64_t iterations);
+extern _Bool flag_loop(_Bool initial, int64_t iterations);
 int main(void) {
     return flag_loop(1, 3) != 0 || flag_loop(1, 4) != 1;
 }
@@ -95,7 +96,7 @@ Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
 Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
 The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
 after adding guards. The output exports that name. Match `int` with C `int64_t`,
-`bool` with `uint32_t` and `float` with `double`, including the result. The script replaces the output on success.
+`bool` with `_Bool` and `float` with `double`, including the result. The script replaces the output on success.
 It expects an existing output directory. Set `COIL_STDLIB` to an absolute
 stdlib source path if it isn't in a sibling checkout.
 

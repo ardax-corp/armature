@@ -579,7 +579,7 @@ class IntegerBody {
 
 impl GraphBody for IntegerBody {
     pub fn prologue(IntegerBody body, Code code, Machine m, Block entry, int frame) {
-        enter(code, m, entry.params.len(), body.plan.regs[0], frame, body.plan.kept);
+        enter(code, m, entry.params, body.plan.regs[0], frame, body.plan.kept);
     }
     pub fn instructions(
         IntegerBody body,

@@ -54,6 +54,8 @@ class Machine {
     pub branch: fn(Code, Condition, bool, bool) -> int,
     pub resolve: fn(Code, int, int) -> bool,
     pub trap: fn(Code) -> unit,
+    // Canonicalize an incoming C _Bool in place, including call results.
+    pub import_bool: fn(Code, int) -> unit,
 }
 
 impl Inputs for Machine {

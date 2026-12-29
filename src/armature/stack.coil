@@ -1,3 +1,4 @@
+use armature::ir::Width;
 use armature::Code;
 use armature::ir::Node;
 use armature::machine::Machine;
@@ -45,34 +46,33 @@ fn input(
     return reload(code, target, location, scratch);
 }
 
-// Copy live overflow parameters to their allocated homes before the first
-// instruction. Only an external entry can have a stacked return address.
-fn load_params(Code code, Machine target, int count, Vec<int> regs, int frame, bool external) {
+// External entry only. Normalize the ABI input before copying to a
+// preserved register or spill slot, so internal transfers need no masks.
+fn load_params(Code code, Machine target, Vec<Width> params, Vec<int> regs, int frame) {
     let fixed = target.abi.args.len();
     let scratch = target.abi.pointer;
-    let base = FIRST_SLOT + frame / 8;
-    if external && frame > 0 {
-        let arg = 0;
-        while arg < count && arg < fixed {
-            if regs[arg] >= FIRST_SLOT {
-                access(code, target, target.abi.args[arg], regs[arg], true);
-            } else if regs[arg] >= 0 && regs[arg] != target.abi.args[arg] {
-                target.copy(code, regs[arg], target.abi.args[arg]);
-            }
-            arg = arg + 1;
-        }
-    }
-    if external {
-        base = base + target.abi.entry_bytes / 8;
-    }
-    let i = fixed;
-    while i < count {
+    let base = FIRST_SLOT + (frame + target.abi.entry_bytes) / 8;
+    let i = 0;
+    while i < params.len() {
         let dst = regs[i];
-        if dst >= FIRST_SLOT {
-            access(code, target, scratch, base + i - fixed, false);
-            access(code, target, scratch, dst, true);
-        } else if dst >= 0 {
-            access(code, target, dst, base + i - fixed, false);
+        if dst >= 0 {
+            let src = dst;
+            if i < fixed {
+                src = target.abi.args[i];
+            } else {
+                if dst >= FIRST_SLOT {
+                    src = scratch;
+                }
+                access(code, target, src, base + i - fixed, false);
+            }
+            if params[i] == Width::Bool {
+                target.import_bool(code, src);
+            }
+            if dst >= FIRST_SLOT {
+                access(code, target, src, dst, true);
+            } else if dst != src {
+                target.copy(code, dst, src);
+            }
         }
         i = i + 1;
     }

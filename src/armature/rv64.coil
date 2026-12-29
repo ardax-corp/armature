@@ -28,6 +28,7 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::Node;
+use armature::ir::call_inputs;
 use armature::ir::Binary;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
@@ -81,8 +82,12 @@ fn machine() -> Machine {
         branch,
         resolve,
         trap,
+        import_bool,
     );
 }
+
+// LP64D widens unsigned byte arguments and results to XLEN.
+fn import_bool(Code code, int reg) {}
 
 fn i_type(Code code, int op, int dst, int src, int n) {
     code.word(op | (dst << 7) | (src << 15) | ((n & 4095) << 20));
@@ -598,6 +603,9 @@ fn emit_range(
                 calls = calls + 1;
             },
         }
+        if dst >= 0 && widths[id - 1] == Width::Bool && call_inputs(node).is_some() {
+            target.import_bool(code, dst);
+        }
         if loc >= FIRST_SLOT {
             access(code, target, dst, loc, true);
         }
@@ -612,7 +620,7 @@ impl Backend for Lp64d {
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
-        enter(code, target, f.params.len(), regs, frame, kept);
+        enter(code, target, f.params, regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
         copy_reg(code, 10, reload(code, target, regs[f.output], 10));
         leave(code, target, frame, kept);

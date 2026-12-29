@@ -303,6 +303,16 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let _ = m.function("call_pressure", stress)?;
     let _ = m.graph("bounded_delta", bounded_delta())?;
     let _ = m.graph("rotate_arrays", rotation())?;
+    // The ninth integer argument is stacked on every supported ABI.
+    let flag = Width::Bool;
+    let via_pointer = Function::new([flag, p, p, p, p, p, p, p, flag, p], flag);
+    let probe = new Prototype([flag, flag], flag);
+    via_pointer.output = via_pointer.push(Node::Indirect(9, [0, 8], probe));
+    let _ = m.function("invoke_flags", via_pointer)?;
+    let via_name = Function::new([flag, p, p, p, p, p, p, p, flag, d], Width::I32);
+    let accepted = via_name.push(Node::Direct("flag_mixed", [0, 8, 9], flag));
+    via_name.output = via_name.push(Node::Convert(Conversion::BoolToI32, accepted));
+    let _ = m.function("mixed_flags", via_name)?;
     return Ok(m.finish());
 }
 

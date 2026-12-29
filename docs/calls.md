@@ -119,10 +119,14 @@ for register assignments and stack placement.
 - Match I32 arguments and results with `uint32_t` or `int32_t`, I64 with
   `uint64_t`, `int64_t` or native pointers. For no arguments use
   `Vec::new()`. Use explicit [integer conversions](typed.md) when needed.
-- [Bool](typed.md#booleans) arguments and results use the I32 convention.
-  Declare them as `uint32_t` in C and pass or return exactly 0 or 1.
-  The verifier cannot check incoming machine values. A native C `_Bool`
-  may use a narrower ABI. Use a C wrapper for those signatures.
+- Use C `_Bool` for [Bool](typed.md#booleans) arguments and results on
+  the three built-in Linux targets. Existing `uint32_t` declarations
+  accepting and returning exactly 0 or 1 also work. Use the same C type
+  consistently for each function and its pointers. Armature takes the
+  low bit of incoming Boolean arguments and callback results on System V
+  x86-64 and AAPCS64. LP64D already requires widened values. Armature
+  sends a canonical 0 or 1 in the integer argument or return location.
+  Use `Conversion::ToBool` on an integer for general nonzero testing.
 - The built-in targets support up to 256 total arguments in either direction.
   System V x86-64 uses six integer argument registers and AAPCS64 and RV64 use eight.
   Floating arguments use a separate sequence of eight registers. On RV64

@@ -35,6 +35,7 @@ use armature::ir::Backend;
 use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Node;
+use armature::ir::call_inputs;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::layout_for;
@@ -65,7 +66,7 @@ impl Backend for SystemV {
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
-        enter(code, target, f.params.len(), regs, frame, kept);
+        enter(code, target, f.params, regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
         let src = reload(code, target, regs[f.output], 0);
         if src != 0 {
@@ -708,6 +709,9 @@ fn emit_range(
                 }
             },
         }
+        if dst >= 0 && widths[id - 1] == Width::Bool && call_inputs(node).is_some() {
+            target.import_bool(code, dst);
+        }
         if location >= FIRST_SLOT {
             access(code, target, dst, location, true);
         }
@@ -746,7 +750,12 @@ fn machine() -> Machine {
         branch,
         patch,
         trap,
+        import_bool,
     );
+}
+
+fn import_bool(Code code, int reg) {
+    immediate(code, Binary::And, false, reg, reg, 1);
 }
 
 fn copy_reg(Code code, int dst, int src) {
