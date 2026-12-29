@@ -1,0 +1,49 @@
+use env::args;
+use io::sync::println;
+use mem::raw::{load8, load16, load32, load64, store8, store16, store32, store64};
+
+#[inline(never)]
+fn exchange8(int p, int value) -> int {
+    let old = load8(p);
+    store8(p, value);
+    return old;
+}
+
+#[inline(never)]
+fn exchange16(int p, int value) -> int {
+    let old = load16(p);
+    store16(p, value);
+    return old;
+}
+
+#[inline(never)]
+fn exchange32(int p, int value) -> int {
+    let old = load32(p);
+    store32(p, value);
+    return old;
+}
+
+#[inline(never)]
+fn exchange64(int p, int value) -> int {
+    let old = load64(p);
+    store64(p, value);
+    return old;
+}
+
+#[inline(never)]
+fn read_after_write(int p, int q, int value) -> int {
+    store64(p, value);
+    return load32(q);
+}
+
+fn main() {
+    // Retain the C entry points in the archive without touching any memory.
+
+    let p = args().unwrap_or(Vec::new()).len();
+    if p < 0 {
+        println(
+            exchange8(p, exchange16(p, exchange32(p, exchange64(p, read_after_write(p, p, 0)))))
+                .show(),
+        )?;
+    }
+}

@@ -40,10 +40,10 @@ def sections(fixture):
         yield name, header + struct.pack("<I", 1) + body
 
 
-def reject(data, message, name="sum"):
+def reject(data, message, name="sum", *options):
     path = Path("target/rejected.cnmir")
     path.write_bytes(data)
-    run = subprocess.run(["target/test-section", "x86_64", name, path], capture_output=True)
+    run = subprocess.run(["target/test-section", "x86_64", name, path, *options], capture_output=True)
     assert run.returncode and not run.stdout and message.encode() in run.stderr, run
 
 
@@ -249,6 +249,29 @@ def locations():
     print("Trap sites match Coil expression spans across bodies and inline scopes")
 
 
+def memory():
+    header, bodies = fixture_bodies("raw")
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    names = ",".join(bodies)
+    path = Path("target/raw.cnmir")
+    path.write_bytes(data)
+    reject(data, "unsupported MIR host 270", names)
+    load = struct.pack("<BIBIBII", 28, 2, 0, 270, 0, 1, 0)
+    assert data.count(load) == 1
+    bad = struct.pack("<BIBIBII", 28, 2, 0, 274, 0, 1, 0)
+    reject(data.replace(load, bad), "invalid memory MIR signature", names, "--allow-memory")
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        command = ["target/test-section", arch, names, path, "--allow-memory"]
+        obj = Path(f"target/{arch}-raw.o")
+        obj.write_bytes(subprocess.check_output(command))
+        assert not subprocess.check_output(["nm", "-u", obj])
+    for extra, error in [(["--host", "270", "load", "i64,i64"], b"invalid MIR host binding"),
+                         (["--allow-memory"], b"invalid option")]:
+        result = subprocess.run(command + extra, capture_output=True)
+        assert result.returncode and not result.stdout and error in result.stderr, result
+    print("Raw memory lowering requires explicit permission")
+
+
 def check():
     count = 0
     for fixture in ("integer", "floating", "boolean", "select"):
@@ -270,6 +293,7 @@ if __name__ == "__main__":
     bindings()
     hosts()
     numeric()
+    memory()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

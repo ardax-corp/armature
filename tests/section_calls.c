@@ -47,7 +47,41 @@ long numeric_trap(long reason, long site) {
     finish(expecting_overflow && reason == 1 && site == 3 ? 0 : 7);
 }
 
+// Exercise every alignment with high bits set in both operands. Compare
+// bytes individually so the reference never makes an unaligned typed access.
+typedef unsigned long (*exchange_fn)(unsigned long, unsigned long);
+extern unsigned long exchange8(unsigned long, unsigned long);
+extern unsigned long exchange16(unsigned long, unsigned long);
+extern unsigned long exchange32(unsigned long, unsigned long);
+extern unsigned long exchange64(unsigned long, unsigned long);
+
+extern unsigned long read_after_write(unsigned long, unsigned long, unsigned long);
+
+static int check_memory(void) {
+    exchange_fn ops[] = {exchange8, exchange16, exchange32, exchange64};
+    unsigned char bytes[24];
+    unsigned long value = 0xfe0123456789abcdUL;
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned size = 1u << i;
+        for (unsigned p = 1; p <= 8; ++p) {
+            for (unsigned j = 0; j < sizeof bytes; ++j) bytes[j] = 0x80 + j;
+            unsigned long old = 0;
+            for (unsigned j = 0; j < size; ++j)
+                old |= (unsigned long)bytes[p + j] << (8 * j);
+            if (ops[i]((unsigned long)(bytes + p), value) != old) return 1;
+            for (unsigned j = 0; j < sizeof bytes; ++j) {
+                unsigned char expected = j >= p && j < p + size
+                    ? value >> (8 * (j - p)) : 0x80 + j;
+                if (bytes[j] != expected) return 1;
+            }
+        }
+    }
+    unsigned long p = (unsigned long)(bytes + 1);
+    return read_after_write(p, p + 1, value) != 0x456789abUL;
+}
+
 int main(void) {
+    if (check_memory()) return 10;
     if (read_elapsed(7) != 12 || ticks != 3) return 10;
     if (read_elapsed(-2) != 9 || ticks != 6) return 11;
     if (read_wall(0) != 0 || wall_reads != 0) return 12;

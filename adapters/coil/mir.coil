@@ -1,3 +1,4 @@
+use armature::records::Sink;
 use coil::sites::Trace;
 use collections::set::HashSet;
 use coil::power::Powers;
@@ -194,6 +195,18 @@ class Source {
     pub successors: Vec<int>,
     pub operand: int,
     pub ended: bool,
+    pub temporary: int,
+}
+
+// Binary expansions reserve a fresh range above the source value table.
+impl Sink for Source {
+    pub fn append_node(Source block, Node node) -> int {
+        let id = block.temporary;
+        block.temporary = id + 1;
+        block.nodes.push(node);
+        block.outputs.push(id);
+        return id;
+    }
 }
 
 impl Source {
@@ -209,6 +222,7 @@ impl Source {
             Vec::new(),
             -1,
             false,
+            0,
         );
     }
 
@@ -542,6 +556,25 @@ fn lower(
                 Node::CompareFloat(op, a, b) => {
                     let _ = block
                         .push(Node::CompareFloat(op, lookup(values, a)?, lookup(values, b)?));
+                },
+                Node::LoadAt(w, p, off) => {
+                    let _ = block.push(Node::LoadAt(w, lookup(values, p)?, off));
+                },
+                Node::StoreAt(p, off, v) => {
+                    let _ = block.push(Node::StoreAt(lookup(values, p)?, off, lookup(values, v)?));
+                },
+                Node::LoadNarrowAt(
+                    n,
+                    ext,
+                    w,
+                    p,
+                    off,
+                ) => {
+                    let _ = block.push(Node::LoadNarrowAt(n, ext, w, lookup(values, p)?, off));
+                },
+                Node::StoreNarrowAt(n, p, off, v) => {
+                    let _ = block
+                        .push(Node::StoreNarrowAt(n, lookup(values, p)?, off, lookup(values, v)?));
                 },
                 Node::Direct(name, args, w) => {
                     let mapped: Vec<int> = Vec::with_capacity(args.len());

@@ -80,7 +80,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    selects verified compiler output. Add an in-process handoff from Coil.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
-   let the driver supply runtime functions. Add managed values and indirect calls. Keep unsupported
+   let the driver supply runtime functions. [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
+   have opt-in native lowering. Add managed values and indirect calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack

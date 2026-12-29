@@ -15,7 +15,7 @@ for arch in aarch64 riscv64; do
         clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
             -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
             -DCROSS_ENTRY -Wl,-e,_start tests/section_calls.c "target/$arch-branch_sum.o" \
-            "${objects[@]}" "target/$arch-numeric.o" "target/$arch-clocks.o" -o "target/$arch-section-calls"
+            "${objects[@]}" "target/$arch-numeric.o" "target/$arch-clocks.o" "target/$arch-raw.o" -o "target/$arch-section-calls"
         "qemu-$arch" "target/$arch-section-calls"
     done
     echo "$arch binary MIR recursive, mixed scalar, host and numeric calls passed"

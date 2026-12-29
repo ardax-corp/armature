@@ -429,6 +429,42 @@ intrinsics 261–266 always use the built-in lowering. Only bind operations
 with plain I64, F64 or Boolean values. Boxed objects, ownership transfers
 and multiword returns require additional runtime integration.
 
+### Compile raw memory operations
+
+For a trusted module using `mem::raw`, explicitly enable memory access
+both when compiling Coil source and when importing its MIR. For example,
+after [building the archive driver](#compile-selected-functions-from-a-coil-archive)
+run the following commands.
+
+```sh
+coil compile --allow-memory --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/raw.coil -o target/raw.ccoil
+scripts/archive-object.sh target/raw.ccoil exchange32 riscv64 target/exchange.o --allow-memory
+```
+
+The example exports `int64_t exchange32(int64_t address, int64_t value)`.
+It reads the old unsigned 32-bit value, writes the low 32 bits of
+`value` and returns the old value. This sequence is **not atomic**.
+The caller must supply valid, live, readable and writable storage.
+Generated code has no pointer checks.
+
+The binary adapter supports `load8/16/32/64` and `store8/16/32/64`
+(host IDs 270–277). Narrow loads zero-extend to I64. Stores truncate
+and produce Coil's zero unit word. Accesses may be unaligned and use
+little-endian byte order. The CLI uses native loads and stores for
+ordinary memory on Linux x86-64 and AArch64. RV64 uses byte operations
+to avoid depending on misaligned hardware accesses.
+
+For an embedding driver, use `coil::section::import_with_memory` with
+the same arguments as `import_linked` followed by a `MemoryAccess` value.
+Use `Disabled` for the default behavior, `Bytewise` for portable little-endian
+accesses, or `Native` only when the target supports unaligned integer
+accesses of all four widths. Only enable direct access for authorized
+bodies. The section alone cannot establish source-module permissions.
+Explicit host bindings for IDs 270–277 remain available in disabled mode
+and conflict with direct lowering. Atomics and heap management operations
+remain separate.
+
 ### Report source locations for traps
 
 Call `coil::section::import_located(section, names, handler)` to

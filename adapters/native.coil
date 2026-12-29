@@ -1,4 +1,4 @@
-use coil::section::{Binding, HostBinding, import_linked};
+use coil::section::{Binding, HostBinding, MemoryAccess, import_with_memory};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -40,7 +40,7 @@ fn signature(string types) -> Result<Prototype, string> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -51,9 +51,17 @@ fn main() {
     let bindings: Vec<Binding> = Vec::new();
     let hosts: Vec<HostBinding> = Vec::new();
     let locations = false;
+    let access = MemoryAccess::Disabled;
     while at < argv.len() {
         if argv[at] == "--sites" && !locations {
             locations = true;
+            at = at + 1;
+        } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
+            access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
+                MemoryAccess::Native
+            } else {
+                MemoryAccess::Bytewise
+            };
             at = at + 1;
         } else if (argv[at] == "--import" || argv[at] == "--host") && at + 3 < argv.len() {
             let id = parse_int(argv[at + 1])?;
@@ -77,7 +85,15 @@ fn main() {
         },
     };
     let names = argv[2].split(",");
-    let (graphs, sites) = import_linked(data, names, handler, bindings, hosts, locations)?;
+    let (graphs, sites) = import_with_memory(
+        data,
+        names,
+        handler,
+        bindings,
+        hosts,
+        locations,
+        access,
+    )?;
     let module = match Module::with_target(target) {
         Ok(m) => m,
         Err(_) => {

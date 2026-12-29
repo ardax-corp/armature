@@ -1,3 +1,4 @@
+use armature::records::Sink;
 use text::{Searchable, Text};
 use coil::sites::{Trace, TrapSite};
 use collections::set::HashSet;
@@ -7,6 +8,9 @@ use collections::set::HashSet;
 use armature::graph::Graph;
 use armature::signatures::Signatures;
 use armature::ir::Node;
+use armature::chunks::load_chunk;
+use armature::chunks::store_chunk;
+use armature::chunks::shift;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -32,12 +36,22 @@ fn scalar(int tag) -> Result<Width, string> {
     raise "unsupported MIR type " + tag.show();
 }
 
+/// Raw operations require explicit driver authorization. Native requires
+/// unaligned integer accesses in ordinary memory on the output target.
+enum MemoryAccess {
+    Disabled,
+    Bytewise,
+    Native,
+}
+
 class Reader {
     data: Vec<byte>,
     at: int,
     types: int,
     count: int,
     scopes: int,
+    access: MemoryAccess,
+    next: int,
 }
 
 impl Reader {
@@ -114,6 +128,48 @@ impl Reader {
         return Ok(args);
     }
 
+    fn memory_call(Source block, int dst, int host, int count, Width w) {
+        let store = host >= 274;
+        let arity = if store {
+            2
+        } else {
+            1
+        };
+        if count != arity || w != Width::I64 {
+            raise "invalid memory MIR signature";
+        }
+        let ptr = self.value(Width::I64)?;
+        let size = 1 << ((host - 270) & 3);
+        let step = if self.access == MemoryAccess::Native {
+            size
+        } else {
+            1
+        };
+        block.temporary = self.next;
+        if store {
+            let value = self.value(Width::I64)?;
+            let off = 0;
+            while off < size {
+                let piece = shift(block, Binary::ShrU, value, off);
+                store_chunk(block, ptr, off, step, piece);
+                off = off + step;
+            }
+            // Coil's unit result is zero. Armature stores return the input.
+            let _ = block.append_node(Node::Const(Width::I64, 0));
+        } else {
+            let bits = load_chunk(block, ptr, 0, step);
+            let off = step;
+            while off < size {
+                let piece = load_chunk(block, ptr, off, step);
+                let high = shift(block, Binary::Shl, piece, off);
+                bits = block.append_node(Node::Apply(Binary::Or, bits, high));
+                off = off + step;
+            }
+        }
+        self.next = block.temporary;
+        block.outputs[block.outputs.len() - 1] = dst;
+    }
+
     // Keep host IDs in a separate namespace from body labels. A driver
     // must supply a scalar C shim for each non-intrinsic operation.
     fn host_call(Source block, HashMap<int, bool> flags, HashSet<int> wrapping, string handler) {
@@ -125,6 +181,10 @@ impl Reader {
         let w = self.width(dst)?;
         if host > 65535 {
             raise "unsupported MIR host " + host.show();
+        }
+        if self.access != MemoryAccess::Disabled && raw_memory(host) {
+            self.memory_call(block, dst, host, count, w)?;
+            return;
         }
         if !intrinsic(host) {
             let args = self.arguments(count)?;
@@ -489,6 +549,8 @@ impl Reader {
             raise "expected MIR entry bb0";
         }
         self.count = self.word()?;
+        // Follow the type table and the four mul_fits slots per ID.
+        self.next = 5 * self.count;
         self.types = self.take(self.count)?;
         let entry = Source::new(0);
         let arity = self.word()?;
@@ -576,6 +638,10 @@ class HostBinding {
     pub signature: Prototype,
 }
 
+fn raw_memory(int id) -> bool {
+    return id >= 270 && id <= 277;
+}
+
 fn intrinsic(int id) -> bool {
     return id >= 261 && id <= 266;
 }
@@ -616,11 +682,12 @@ fn decode_group(
     Vec<Binding> bindings,
     Vec<HostBinding> hosts,
     Trace trace,
+    MemoryAccess access,
 ) -> Result<Vec<Graph>, string> {
     if names.len() == 0 {
         raise "empty MIR group";
     }
-    let reader = new Reader(section, 0, 0, 0, 0);
+    let reader = new Reader(section, 0, 0, 0, 0, access, 0);
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
@@ -634,7 +701,10 @@ fn decode_group(
         declare_import(item.symbol, item.signature, handler, signatures)?;
     }
     for host in hosts {
-        if host.id < 0 || host.id > 65535 || intrinsic(host.id) {
+        if host.id < 0 ||
+           host.id > 65535 ||
+           intrinsic(host.id) ||
+           (access != MemoryAccess::Disabled && raw_memory(host.id)) {
             raise "invalid MIR host binding";
         }
         if !symbols.insert(handler + "@" + host.id.show(), host.symbol) {
@@ -700,7 +770,15 @@ fn import_group(
     Vec<string> names,
     string handler,
 ) -> Result<Vec<Graph>, string> {
-    return decode_group(section, names, handler, Vec::new(), Vec::new(), Trace::new(false));
+    return decode_group(
+        section,
+        names,
+        handler,
+        Vec::new(),
+        Vec::new(),
+        Trace::new(false),
+        MemoryAccess::Disabled,
+    );
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -732,8 +810,28 @@ fn import_linked(
     Vec<HostBinding> hosts,
     bool locations,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_with_memory(
+        section,
+        names,
+        handler,
+        bindings,
+        hosts,
+        locations,
+        MemoryAccess::Disabled,
+    );
+}
+
+fn import_with_memory(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    Vec<Binding> bindings,
+    Vec<HostBinding> hosts,
+    bool locations,
+    MemoryAccess access,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(locations);
-    let graphs = decode_group(section, names, handler, bindings, hosts, trace)?;
+    let graphs = decode_group(section, names, handler, bindings, hosts, trace, access)?;
     return Ok((graphs, trace.sites));
 }
 

@@ -1,9 +1,7 @@
 // Memory-class records use normal load/store IR. Keep target choices
 // outside the optimizer and preserve every byte, including padding.
 use armature::ir::Binary;
-use armature::ir::Conversion;
-use armature::ir::Extension;
-use armature::ir::Narrow;
+pub use armature::chunks::{load_chunk, store_chunk, shift};
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::layout::Layout;
@@ -22,46 +20,6 @@ class LargeArgument {
     bytes: int,
     alignment: int,
     passing: Passing,
-}
-
-fn load_chunk<T: Sink>(T sink, int ptr, int off, int size) -> int {
-    if size == 8 {
-        return sink.append_node(Node::LoadAt(Width::I64, ptr, off));
-    }
-    if size == 4 {
-        let v = sink.append_node(Node::LoadAt(Width::I32, ptr, off));
-        return sink.append_node(Node::Convert(Conversion::ZeroExtend, v));
-    }
-    let n = if size == 2 {
-        Narrow::Half
-    } else {
-        Narrow::Byte
-    };
-    return sink.append_node(Node::LoadNarrowAt(n, Extension::Unsigned, Width::I64, ptr, off));
-}
-
-fn store_chunk<T: Sink>(T sink, int ptr, int off, int size, int bits) {
-    if size == 8 {
-        let _ = sink.append_node(Node::StoreAt(ptr, off, bits));
-    } else if size == 4 {
-        let v = sink.append_node(Node::Convert(Conversion::Truncate, bits));
-        let _ = sink.append_node(Node::StoreAt(ptr, off, v));
-    } else {
-        let n = if size == 2 {
-            Narrow::Half
-        } else {
-            Narrow::Byte
-        };
-        let _ = sink.append_node(Node::StoreNarrowAt(n, ptr, off, bits));
-    }
-}
-
-fn shift<T: Sink>(T sink, Binary op, int bits, int byte_offset) -> int {
-    if byte_offset == 0 {
-        return bits;
-    }
-    let amount = sink.append_node(Node::Const(Width::I64, byte_offset * 8));
-    return sink.append_node(Node::Apply(op, bits, amount));
 }
 
 impl LargeArgument {
