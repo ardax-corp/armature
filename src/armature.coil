@@ -202,7 +202,7 @@ impl Code {
                 }
             },
             Target::Aapcs64 => {
-                if delta < -134217728 || delta >= 134217728 {
+                if ((site | dest) & 3) != 0 || delta < -134217728 || delta >= 134217728 {
                     raise CompileError::BranchRange(index);
                 }
                 bits = 0x14000000 | ((delta >> 2) & 0x03ffffff);

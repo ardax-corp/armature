@@ -1,3 +1,4 @@
+use armature::Code;
 use tests::{assert, matches};
 use armature::Target;
 use armature::Op;
@@ -79,5 +80,26 @@ test("both arms may transform the same incoming value") {
             )
                 .is_ok(),
         );
+    }
+}
+
+test("branch patching rejects out-of-range and unaligned destinations") {
+    let code = Code::reserve(8);
+    code.word(0);
+    code.word(0);
+    for dest in [-134217732, 134217728, 2] {
+        assert!(
+            matches!(Err(CompileError::BranchRange(9)), code.patch(Target::Aapcs64, 0, dest, 9)),
+        );
+    }
+    assert!(matches!(Err(CompileError::BranchRange(9)), code.patch(Target::Aapcs64, 1, 5, 9)));
+    for dest in [4 - 2147483649, 4 + 2147483648] {
+        assert!(
+            matches!(Err(CompileError::BranchRange(9)), code.patch(Target::SystemV64, 0, dest, 9)),
+        );
+    }
+    let bytes = code.finish();
+    for b in bytes {
+        assert!(b == 0);
     }
 }

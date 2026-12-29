@@ -117,7 +117,12 @@ With the emulation dependencies above, add Capstone and run the CI batch.
 ```sh
 python3 -m pip install capstone==5.0.6
 scripts/differential.sh --seed 0 --count 48
+scripts/check-encodings.sh
 ```
+
+The [encoding checks](docs/differential.md#instruction-encodings) disassemble
+the emitted instructions for both targets, including register combinations
+and displacement boundaries.
 
 ### Inspect an object
 

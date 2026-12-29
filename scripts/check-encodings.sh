@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+mkdir -p target
+coil package --release --fold-calls off --allow-read --root src \
+    --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/encode.coil -o target/test-encode
+python3 -B testing/encodings_check.py

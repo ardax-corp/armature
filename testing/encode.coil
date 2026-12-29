@@ -1,0 +1,162 @@
+// Test driver. Each 13-byte input record describes one emitter invocation.
+// The output is a stream of length-prefixed instruction sequences.
+use armature::Code;
+use armature::Target;
+use armature::Op;
+use armature::compile;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Conversion;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::x64::emit_nodes as x64;
+use armature::a64::emit_nodes as a64;
+use armature::branches::branch;
+use armature::stack::adjust;
+use armature::stack::access;
+use armature::stack::FIRST_SLOT;
+use armature::registers::EFFECT_ONLY;
+use io::file::read_bytes;
+use io::sync::write_all;
+use io::stdout;
+use env::args;
+
+fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<byte>, string> {
+    let code = Code::reserve(32);
+    if op == 22 || op == 23 {
+        adjust(code, t, n, op == 22);
+    } else if op == 24 || op == 25 {
+        access(code, t, a, FIRST_SLOT + n, op == 24);
+    } else if op == 26 || op == 27 {
+        let condition = if op == 26 {
+            a
+        } else {
+            -1
+        };
+        let site = branch(code, t, condition);
+        let dest = if t == Target::SystemV64 {
+            site + 4 + n
+        } else {
+            site + n
+        };
+        if code.patch(t, site, dest, 0).is_err() {
+            raise "patch failed";
+        }
+    } else if op >= 28 {
+        let ops = [Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Eq, Op::LtS, Op::LtU];
+        let body: Vec<Op> = Vec::new();
+        while body.len() <= a {
+            body.push(Op::Arg(0));
+        }
+        if op == 28 {
+            body.push(Op::Arg(1));
+            body.push(ops[b]);
+        } else if op == 29 {
+            body.push(Op::Loop);
+            body.push(Op::Dup);
+            body.push(Op::RepeatIf);
+        } else {
+            body.push(Op::Dup);
+            body.push(Op::If);
+            body.push(Op::Else);
+            body.push(Op::End);
+        }
+        let i = 0;
+        while i < a {
+            body.push(Op::Add);
+            i = i + 1;
+        }
+        return Ok(compile(t, body).unwrap_or(Vec::new()));
+    } else {
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let binary = [
+            Binary::Add,
+            Binary::Sub,
+            Binary::Mul,
+            Binary::And,
+            Binary::Or,
+            Binary::Xor,
+            Binary::Eq,
+            Binary::LtS,
+            Binary::LtU,
+        ];
+        let node = match op {
+            0 => Node::Const(w, n),
+            10 => Node::Convert(Conversion::Truncate, 0),
+            11 => Node::Convert(Conversion::ZeroExtend, 0),
+            12 => Node::Convert(Conversion::SignExtend, 0),
+            13 => Node::Load(w, 0),
+            14 => Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 0),
+            15 => Node::LoadNarrow(Narrow::Half, Extension::Unsigned, w, 0),
+            16 => Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, 0),
+            17 => Node::LoadNarrow(Narrow::Half, Extension::Signed, w, 0),
+            18 => Node::Store(0, 1),
+            19 => Node::StoreNarrow(Narrow::Byte, 0, 1),
+            20 => Node::StoreNarrow(Narrow::Half, 0, 1),
+            21 => Node::Call(0, Vec::new(), w),
+            default => Node::Apply(binary[op - 1], 0, 1),
+        };
+        let dst = if op >= 18 && op <= 20 {
+            EFFECT_ONLY
+        } else {
+            d
+        };
+        let saved: Vec<int> = [0];
+        match t {
+            Target::SystemV64 => x64(code, [node], [w, w, w], [a, b, dst], saved),
+            Target::Aapcs64 => a64(code, [node], [w, w, w], [a, b, dst], saved),
+        }
+    }
+    return Ok(code.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 {
+        raise "expected architecture and input file";
+    }
+    let raw = read_bytes(argv[2]).unwrap_or(Vec::new());
+    if raw.len() == 0 || raw.len() % 13 != 0 {
+        raise "invalid test data";
+    }
+    let t = if argv[1] == "aarch64" {
+        Target::Aapcs64
+    } else {
+        Target::SystemV64
+    };
+    let out = Code::reserve(raw.len());
+    let i = 0;
+    while i < raw.len() {
+        let n = 0;
+        let j = 0;
+        while j < 8 {
+            n = n | ((raw[i + 5 + j] as int) << (j * 8));
+            j = j + 1;
+        }
+        let bytes = encode(
+            t,
+            raw[i] as int,
+            raw[i + 1] as int,
+            raw[i + 2] as int,
+            raw[i + 3] as int,
+            raw[i + 4] as int,
+            n,
+        )?;
+        if bytes.len() > 255 {
+            raise "oversized sequence";
+        }
+        out.emit(bytes.len());
+        for v in bytes {
+            out.emit(v as int);
+        }
+        i = i + 13;
+    }
+    if write_all(stdout(), out.finish()).is_err() {
+        raise "write failed";
+    }
+}

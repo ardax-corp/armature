@@ -41,9 +41,10 @@ independent of whether an edge belongs to a natural loop.
    [test-only allocation checker](differential.md#symbolic-allocation-checks).
    Extend its register, spill and clobber model alongside any change to
    the allocator or the call convention.
-4. [#4](https://github.com/ardax-corp/armature/issues/4) checks encodings
-   against an independent disassembler. Cover byte registers, displacement
-   boundaries, frame adjustments and all new base registers.
+4. [#4](https://github.com/ardax-corp/armature/issues/4) has
+   [independent disassembly checks](differential.md#instruction-encodings)
+   in CI. Extend the operand matrix whenever a new instruction form or
+   allocatable register is added.
 
 ### Initial code generation baseline
 
@@ -82,9 +83,9 @@ both depend on the host.
 - [#14](https://github.com/ardax-corp/armature/issues/14) should share a
   parallel move scheduler between calls and edges. Include the indirect
   target in the move set. Preserve repeated sources and break cycles.
-  Before [#15](https://github.com/ardax-corp/armature/issues/15), cover
-  RBP/R12/R13 addressing, remove hard-coded save ranges and verify register
-  restoration. Preserve frameless leaf functions.
+  RBP/R12/R13 memory addressing is covered.
+  Before [#15](https://github.com/ardax-corp/armature/issues/15), remove
+  hard-coded save ranges and verify register restoration. Preserve frameless leaf functions.
 - [#16](https://github.com/ardax-corp/armature/issues/16) has
   [multi-function objects](modules.md) and cross-linked C callers.
   Next, return code and fixups together from both target interfaces.

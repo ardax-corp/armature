@@ -1,0 +1,216 @@
+"""Compare native emitter output to independent assembly expectations."""
+from itertools import product
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+import capstone as cs
+
+BASE = 1 << 32
+MASK = (1 << 64) - 1
+X86 = {
+    8: "al cl dl bl spl bpl sil dil".split(),
+    16: "ax cx dx bx sp bp si di".split(),
+    32: "eax ecx edx ebx esp ebp esi edi".split(),
+    64: "rax rcx rdx rbx rsp rbp rsi rdi".split(),
+}
+SIZES = {8: "byte", 16: "word", 32: "dword", 64: "qword"}
+CONSTANTS = [
+    -(1 << 63), -(1 << 31) - 1, -(1 << 31), -65537, -65536, -129, -128,
+    -2, -1, 0, 1, 127, 128, 65535, 65536, (1 << 31) - 1, 1 << 31,
+    (1 << 32) - 1, 1 << 32, 1 << 48, 0x1234000056780000,
+    0x123456789abcdef0, (1 << 63) - 1,
+]
+
+
+def xreg(i, bits=64):
+    if i < 8:
+        return X86[bits][i]
+    return f"r{i}" + {8: "b", 16: "w", 32: "d", 64: ""}[bits]
+
+
+def areg(i, bits=64):
+    return ("x" if bits == 64 else "w") + str(i)
+
+
+def cases(arm):
+    regs = range(18) if arm else (0, 1, 2, 6, 7, 8, 9, 10, 11)
+    for w in (32, 64):
+        for d, n in product(regs, CONSTANTS):
+            yield 0, w, 0, 0, d, n
+        for op, a, b, d in product(range(1, 10), regs, regs, regs):
+            if not arm and op <= 6 and d == b and a != b:
+                continue  # invalid destructive two-address assignment
+            yield op, w, a, b, d, 0
+        # Include future x86 callee-saved bases, SIB and forced disp8 forms.
+        bases = regs if arm else range(16)
+        for op, a, d in product(range(13, 21), bases, bases):
+            yield op, w, a, d, d, 0
+    for op, a, d in product(range(10, 13), regs, regs):
+        yield op, 64 if op == 10 else 32, a, 0, d, 0
+    call_regs = range(16) if arm else regs
+    for a, d in product(call_regs, call_regs):
+        yield 21, 64, a, 0, d, 0
+    for op, size in product((22, 23), (0, 16, 112, 128, 144, 4080)):
+        yield op, 64, 0, 0, 0, size
+    stack_regs = [*regs, 30] if arm else regs
+    for op, r, slot in product((24, 25), stack_regs, (0, 1, 14, 15, 16, 17, 509, 4095)):
+        yield op, 64, r, 0, 0, slot
+    limits = (-134217728, 134217724) if arm else (-2147483648, 2147483647)
+    for n in (*limits, -4, 0, 4):
+        for a in regs:
+            yield 26, 32, a, 0, 0, n
+        yield 27, 32, 0, 0, 0, n
+    for depth, op in product(range(6), range(9)):
+        yield 28, 64, depth, op, 0, 0
+    for kind, depth in product((29, 30), range(6)):
+        yield kind, 64, depth, 0, 0, 0
+
+
+def arithmetic(arm, op, w, a, b, d, postfix=False):
+    reg = areg if arm else xreg
+    x, y, z = reg(a, w), reg(b, w), reg(d, w)
+    if op >= 7:
+        if arm:
+            cc = ("eq", "lt", "lo")[op - 7]
+            return [f"cmp {x}, {y}", f"cset {areg(d, 64 if postfix else 32)}, {cc}"]
+        cc = ("e", "l", "b")[op - 7]
+        low = xreg(d, 8)
+        return [f"cmp {x}, {y}", f"set{cc} {low}",
+                f"movzx {xreg(d, 64 if postfix else 32)}, {low}"]
+    if arm:
+        mnemonic = "add sub mul and orr eor".split()[op - 1]
+        return [f"{mnemonic} {z}, {x}, {y}"]
+    mnemonic = "add sub imul and or xor".split()[op - 1]
+    return ([] if a == d else [f"mov {z}, {x}"]) + [f"{mnemonic} {z}, {y}"]
+
+
+def postfix(arm, kind, depth, op):
+    slots = list(range(2, 9)) if arm else [0, 1, 2, 8, 9, 10, 11]
+    reg = areg if arm else xreg
+    lhs, rhs = ("x0", "x1") if arm else ("rdi", "rsi")
+    seq = [f"mov {reg(r)}, {lhs}" for r in slots[:depth + 1]]
+    top, tmp = slots[depth:depth + 2]
+    if kind == 28:
+        seq.append(f"mov {reg(tmp)}, {rhs}")
+        seq += arithmetic(arm, op + 1, 64, top, tmp, top, True)
+    else:
+        head = BASE + len(seq) * (4 if arm else 3)
+        seq.append(f"mov {reg(tmp)}, {reg(top)}")
+        if arm:
+            if kind == 29:
+                seq.extend([f"cbz {reg(tmp)}, {head + 12}", f"b {head}"])
+            else:
+                seq.extend([f"cbnz {reg(tmp)}, {head + 12}", f"b {head + 16}", f"b {head + 16}"])
+        else:
+            seq.append(f"test {reg(tmp)}, {reg(tmp)}")
+            if kind == 29:
+                seq.append(f"jne {head}")
+            else:
+                seq.extend([f"je {head + 17}", f"jmp {head + 17}"])
+    for i in reversed(range(depth)):
+        seq += arithmetic(arm, 1, 64, slots[i], slots[i + 1], slots[i])
+    return seq + (["mov x0, x2", "ret"] if arm else ["ret"])
+
+
+def expected(arm, op, w, a, b, d, n):
+    reg = areg if arm else xreg
+    if op == 0:
+        value = n if w == 64 else n & 0xffffffff
+        if not arm:
+            if 0 <= value < BASE:
+                return [f"mov {reg(d, 32)}, {value}"]
+            return [f"movabs {reg(d)}, {value & MASK}"]
+        seq = [f"mov {reg(d)}, {value & 65535}"]
+        for shift in (16, 32, 48):
+            chunk = (value >> shift) & 65535
+            if chunk:
+                seq.append(f"movk {reg(d)}, {chunk}, lsl {shift}")
+        return seq
+    if op <= 9:
+        return arithmetic(arm, op, w, a, b, d)
+    if op <= 11:
+        if op == 10 and a == d:
+            return []
+        return [f"mov {reg(d, 32)}, {reg(a, 32)}"]
+    if op == 12:
+        mnemonic = "sxtw" if arm else "movsxd"
+        return [f"{mnemonic} {reg(d)}, {reg(a, 32)}"]
+    if op <= 20:
+        size = (w, 8, 16, 8, 16, w, 8, 16)[op - 13]
+        address = f"[{reg(a)}]"
+        if arm:
+            mnemonic = "ldr ldrb ldrh ldrsb ldrsh str strb strh".split()[op - 13]
+            bits = 32 if op in (14, 15, 19, 20) else w
+            return [f"{mnemonic} {reg(d, bits)}, {address}"]
+        mem = f"{SIZES[size]} ptr {address}"
+        if op >= 18:
+            return [f"mov {mem}, {reg(b, size)}"]
+        mnemonic = "mov movzx movzx movsx movsx".split()[op - 13]
+        return [f"{mnemonic} {reg(d, w)}, {mem}"]
+    if op == 21:
+        move = [f"mov {reg(d)}, {reg(0)}"] if d else []
+        if arm:
+            return ["sub sp, sp, 16", "str x30, [sp, 8]", f"str x{a}, [sp]",
+                    "ldr x16, [sp]", "blr x16", *move, "ldr x30, [sp, 8]", "add sp, sp, 16"]
+        return ["sub rsp, 8", f"mov qword ptr [rsp], {reg(a)}",
+                "mov r11, qword ptr [rsp]", "call r11", *move, "add rsp, 8"]
+    if op <= 23:
+        operation = "sub" if op == 22 else "add"
+        operands = "sp, sp" if arm else "rsp"
+        return [f"{operation} {operands}, {n}"] if n else []
+    if op <= 25:
+        if arm:
+            mem = f"[sp, {n * 8}]" if n else "[sp]"
+            return [f"{'str' if op == 24 else 'ldr'} {reg(a)}, {mem}"]
+        mem = "qword ptr " + (f"[rsp + {n * 8}]" if n else "[rsp]")
+        return [f"mov {mem}, {reg(a)}" if op == 24 else f"mov {reg(a)}, {mem}"]
+    if op == 26:
+        if arm:
+            return [f"cbnz w{a}, {BASE + 8}", f"b {BASE + 4 + n}"]
+        return [f"test {reg(a, 32)}, {reg(a, 32)}", f"je {BASE + 9 + n}"]
+    if op == 27:
+        return [f"b {BASE + n}" if arm else f"jmp {BASE + 5 + n}"]
+    return postfix(arm, op, a, b)
+
+
+def check(arch):
+    arm = arch == "aarch64"
+    decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM) if arm else cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "requests"
+        path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases(arm)))
+        data = subprocess.check_output(["target/test-encode", arch, path])
+    pos = 0
+    count = 0
+    for case in cases(arm):
+        length = data[pos]
+        code = data[pos + 1:pos + 1 + length]
+        pos += 1 + length
+        actual = []
+        consumed = 0
+        for _, size, mnemonic, operands in decoder.disasm_lite(code, BASE):
+            consumed += size
+            operands = re.sub(r"0x[0-9a-f]+", lambda m: str(int(m[0], 16)), operands.replace("#", ""))
+            actual.append(f"{mnemonic} {operands}".strip())
+        want = expected(arm, *case)
+        if length != consumed or actual != want:
+            raise AssertionError((arch, case, code.hex(), want, actual))
+        op, _, _, _, _, n = case
+        if not arm and op in (22, 23, 24, 25):
+            if op < 24:
+                shortest = 0 if n == 0 else 4 if n < 128 else 7
+            else:
+                shortest = 4 if n == 0 else 5 if n < 16 else 8
+            if length != shortest:
+                raise AssertionError((arch, case, length, shortest))
+        count += 1
+    if pos != len(data):
+        raise AssertionError("extra sequences")
+    print(arch, count, "encoding cases passed")
+
+
+check("x86_64")
+check("aarch64")

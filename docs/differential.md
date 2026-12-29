@@ -101,3 +101,26 @@ scripts/differential.sh --seed 52 --replay target/reduced-aarch64-52.txt
 The runner stops at the first mismatch. Copy the file out of `target/`
 before repeating a failing run if you need to preserve it. Turn a confirmed
 failure into a focused regression test alongside the existing fixtures.
+
+## Instruction encodings
+
+Run `scripts/check-encodings.sh` after installing the dependencies above.
+This test packages a [Coil driver](../testing/encode.coil) and passes it
+batches of register numbers, widths and immediates. The [Python checker](../testing/encodings_check.py)
+uses Capstone to decode every byte and compares the mnemonic and operands
+with assembly expectations. It also checks instruction lengths at stack
+slots 15 and 16 and around the 128-byte x86 frame adjustment boundary.
+
+The matrix covers typed arithmetic and comparisons, conversions, loads,
+stores, indirect calls, stack operations, constants, branches and postfix
+operations at different stack depths. It tests destructive x86 instructions
+only with valid register assignments. Addressing cases also exercise all
+16 x86 base registers, including bases the current allocator reserves.
+Testing the encoding of a register does not enable its use by the allocator.
+
+On failure the diagnostic gives the target, input record, emitted bytes,
+expected assembly and actual disassembly. The six record fields are
+operation number, operand width, first source, second source, destination
+and immediate. For postfix tests the first two source fields select stack
+depth and operation. When adding an instruction, extend both the driver and
+the expectations. Keep the independent execution tests for semantics.

@@ -57,7 +57,7 @@ impl Backend for SystemV {
     }
 }
 
-// Allocator excludes RSP, RBP and R12-R15, so [base] needs no SIB or displacement.
+// Encode [base] including the special ModRM forms for stack and frame bases.
 fn memory(Code code, int opcode, bool wide, int base, int reg) {
     let rex = 0x40 | ((reg >> 3) << 2) | (base >> 3);
     if wide {
@@ -68,7 +68,18 @@ fn memory(Code code, int opcode, bool wide, int base, int reg) {
         code.emit(opcode >> 8);
     }
     code.emit(opcode);
-    code.emit(((reg & 7) << 3) | (base & 7));
+    let rm = base & 7;
+    let modrm = ((reg & 7) << 3) | rm;
+    if rm == 5 {
+        // RBP/R13 without a displacement would select RIP-relative addressing.
+        code.emit(0x40 | modrm);
+        code.emit(0);
+    } else {
+        code.emit(modrm);
+        if rm == 4 {
+            code.emit(0x24); // RSP/R12 requires a SIB with no index.
+        }
+    }
 }
 
 fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {

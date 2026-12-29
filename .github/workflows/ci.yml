@@ -21,6 +21,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - run: scripts/check-encodings.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/differential.sh --seed 0 --count 48
         env:
           COIL_STDLIB: .tools/stdlib/src
