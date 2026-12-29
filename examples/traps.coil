@@ -1,0 +1,54 @@
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::elf::graph_for;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+/// checked_shift(log, count) records entry and either the result or a failure.
+/// The log address doubles as a site token understood by this example's runtime.
+fn build() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let one = entry.push(Node::Const(w, 1));
+    let _ = entry.push(Node::Store(0, one));
+    let limit = entry.push(Node::Const(w, 64));
+    let valid = entry.push(Node::Apply(Binary::LtU, 1, limit));
+    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, one]), new Edge(2, [0]));
+
+    let ok = Block::new([w, w, w]);
+    let value = ok.push(Node::Apply(Binary::Shl, 2, 1));
+    let _ = ok.push(Node::StoreAt(0, 8, value));
+    ok.exit = Exit::Return(value);
+
+    let fail = Block::new([w]);
+    let reason = fail.push(Node::Const(w, 7));
+    let _ = fail.push(Node::Direct("report", [reason, 0], w));
+    fail.exit = Exit::Trap(reason, 0);
+    return new Graph([entry, ok, fail], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64, aarch64 or riscv64";
+    }
+    let target = linux_elf(argv[1])?;
+    match graph_for(target, "checked_shift", build()) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "code generation failed";
+        },
+    }
+}

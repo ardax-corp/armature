@@ -27,7 +27,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   optimization passes and third-party backends. The built-in
   targets accept up to 256 integer or pointer parameters per function.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
-  values passed between blocks.
+  values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
+  for a check that must stop execution on failure.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.

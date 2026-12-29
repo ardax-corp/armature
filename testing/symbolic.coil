@@ -286,6 +286,7 @@ fn check_block(
     }
     match b.exit {
         Exit::Return(x) => read(cells, regs, x)?,
+        Exit::Trap(r, s) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, scratch)?,
         Exit::Jump(e) => check_edge(t, e, regs, cells, args, scratch)?,
         Exit::Branch(cond, yes, no) => {
             if regs[cond] == -1 && cond >= b.params.len() {
@@ -331,7 +332,10 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
     let alloc = new LocalAllocator(machine(t));
     let index = 0;
     for b in g.blocks {
-        let graph = g.blocks.len() > 1;
+        let graph = match b.exit {
+            Exit::Return(_) => g.blocks.len() > 1,
+            default => true,
+        };
         let placement = if !graph {
             let result = match b.exit {
                 Exit::Return(id) => id,

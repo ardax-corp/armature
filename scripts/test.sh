@@ -17,7 +17,7 @@ for arch in x86_64 aarch64 riscv64; do
         coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
         readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
     fi
-    for example in typed blocks memory narrow callback module; do
+    for example in typed blocks memory narrow callback module traps; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do

@@ -553,6 +553,11 @@ impl GraphBackend for SystemV {
     }
 }
 
+fn trap(Code code) {
+    code.emit(0x0f);
+    code.emit(0x0b); // UD2
+}
+
 fn machine() -> Machine {
     let abi = new Abi([7, 6, 2, 1, 8, 9], 0, 0xfc7, 11, 10, 16, 8, -1);
     return new Machine(
@@ -568,6 +573,7 @@ fn machine() -> Machine {
         fits,
         branch,
         patch,
+        trap,
     );
 }
 

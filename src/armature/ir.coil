@@ -188,6 +188,7 @@ enum Error {
     EdgeArity(int, int),
     EdgeWidth(int, int, int),
     InvalidLocal(int, int),
+    InvalidTrapOperand(int, int),
     InvalidCondition(int),
     JumpRange(int),
     InvalidOperand(int, int),

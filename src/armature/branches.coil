@@ -75,6 +75,10 @@ fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
     let ids: Vec<int> = Vec::new();
     match block.exit {
         Exit::Return(id) => ids.push(id),
+        Exit::Trap(reason, site) => {
+            ids.push(reason);
+            ids.push(site);
+        },
         Exit::Jump(edge) => {
             return edge.args;
         },
@@ -402,6 +406,15 @@ fn emit_graph_body<T: Locations>(
                 adjust(code, target, frame, false);
                 adjust(code, target, area, false);
                 target.ret(code);
+            },
+            Exit::Trap(reason, site) => {
+                if args.len() < 2 {
+                    raise Error::Unsupported("trap needs two integer argument registers");
+                }
+                parallel(code, target, args, [regs[reason], regs[site]], scratch);
+                adjust(code, target, frame, false);
+                adjust(code, target, area, false);
+                target.trap(code);
             },
             Exit::Jump(edge) => {
                 if !unchanged(edge, regs, args, 0) {

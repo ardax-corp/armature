@@ -37,6 +37,10 @@ use armature::calls::indirect;
 
 class Lp64d {}
 
+fn trap(Code code) {
+    code.word(0x00100073); // EBREAK
+}
+
 fn machine() -> Machine {
     // a0-a7, t0-t5. Reserve t6 for large addresses, including stack copies.
     let abi = new Abi([10, 11, 12, 13, 14, 15, 16, 17], 10, 0x7003fce0, 5, 6, 16, 0, 1);
@@ -53,6 +57,7 @@ fn machine() -> Machine {
         branch_fits,
         branch,
         resolve,
+        trap,
     );
 }
 

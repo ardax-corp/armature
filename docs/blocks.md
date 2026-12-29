@@ -64,6 +64,49 @@ readelf -Ws swaps.o
    received or defined in a block are available there. To carry a value
    across several blocks, pass it through each intervening edge.
 
+## Runtime traps
+
+Use `Exit::Trap(reason, site)` to end a block without returning. Both
+arguments are local I64 **value IDs**. Your frontend chooses their meaning.
+For example, use a small reason code and an index into a source location
+table. Use an I64 constant of zero for an unknown site.
+
+```coil
+use armature::graph::{Block, Exit};
+use armature::ir::{Node, Width};
+
+fn failure_block() -> Block {
+    let fail = Block::new(Vec::new());
+    let reason = fail.push(Node::Const(Width::I64, 7));
+    let site = fail.push(Node::Const(Width::I64, 42));
+    fail.exit = Exit::Trap(reason, site);
+    return fail;
+}
+
+fn main() {
+    let _ = failure_block();
+}
+```
+
+Append this block to the graph and send the failing branch to it with an
+empty argument list. To report the failure first, insert
+`let _ = fail.push(Node::Direct("report", [reason, site], Width::I64));`
+before setting the exit. Emit an ELF object and link your own
+`uint64_t report(uint64_t reason, uint64_t site)`. Armature ignores the
+return value. If the handler returns, execution still traps. The bare exit
+requires no runtime symbol and works in raw code.
+
+At the trap instruction the stack pointer is back at its function entry
+value. The first two integer argument registers hold the reason and site,
+respectively. The instructions are UD2 on x86-64, BRK #0 on AArch64 and
+EBREAK on RV64. Treat the fault as terminal. Resuming past it is unsupported.
+
+[The checked shift example](../examples/traps.coil) uses one unsigned
+comparison against 64 to reject both negative and oversized I64 counts.
+Ordinary shifts still mask the count. Keep the guard even when the shift
+result goes unused. A pass can remove a proven unreachable failure path,
+but must preserve the order of reachable traps, calls and stores.
+
 ## Validation, passes and emission
 
 `verify_graph(g)` returns a width vector for each block. It checks every
@@ -74,6 +117,7 @@ it reports the following errors from `armature::ir::Error`.
 | --- | --- |
 | `EmptyGraph`, `MissingExit(block)` | Entry or terminator is missing |
 | `InvalidLocal(block, id)` | An exit reads an unknown value |
+| `InvalidTrapOperand(block, id)` | A reason or site is not I64 |
 | `InvalidCondition(block)` | The condition has the wrong width |
 | `InvalidTarget(source, destination)` | A destination block is missing |
 | `EdgeArity(source, destination)` | The argument count differs |

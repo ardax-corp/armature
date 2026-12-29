@@ -86,3 +86,37 @@ test("unreachable blocks removed without breaking loops or forward branches") {
     assert!(generate_graph(new SystemV(), compact).is_ok());
     assert!(generate_graph(new Aapcs(), compact).is_ok());
 }
+
+test("trap metadata must be two local I64 values independent of return width") {
+    let b = Block::new([Width::I64, Width::I32]);
+    b.exit = Exit::Trap(-1, 0);
+    assert!(matches!(Err(Error::InvalidLocal(0, -1)), verify_graph(new Graph([b], Width::I32))));
+    b.exit = Exit::Trap(0, 2);
+    assert!(matches!(Err(Error::InvalidLocal(0, 2)), verify_graph(new Graph([b], Width::I32))));
+    b.exit = Exit::Trap(1, 0);
+    assert!(
+        matches!(Err(Error::InvalidTrapOperand(0, 1)), verify_graph(new Graph([b], Width::I32))),
+    );
+    b.exit = Exit::Trap(0, 1);
+    assert!(
+        matches!(Err(Error::InvalidTrapOperand(0, 1)), verify_graph(new Graph([b], Width::I32))),
+    );
+    b.exit = Exit::Trap(0, 0);
+    assert!(generate_graph(new SystemV(), new Graph([b], Width::I32)).is_ok());
+}
+
+test("reachability retains only the reachable trap and its handler") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    entry.exit = Exit::Jump(new Edge(2, [0, 1]));
+    let dead = Block::new([w, w]);
+    dead.exit = Exit::Trap(0, 1);
+    let fail = Block::new([w, w]);
+    let _ = fail.push(Node::Direct("report", [1, 0], w));
+    fail.exit = Exit::Trap(1, 0);
+    let g = new Graph([entry, dead, fail], w);
+    let live = transform_graph(g, remove_unreachable).unwrap_or(g);
+    assert!(live.blocks.len() == 2);
+    assert!(matches!(Exit::Trap(1, 0), live.blocks[1].exit));
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), live)));
+}

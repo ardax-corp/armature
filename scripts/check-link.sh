@@ -20,6 +20,8 @@ for arch in x86_64 aarch64 riscv64; do
     fi
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_module tests/module.c "target/$arch-module.o" -o "target/$arch-linked"
+    "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
+        -Wl,-e,checked_shift tests/traps.c "target/$arch-traps.o" -o "target/$arch-traps-linked"
 done
 readelf -A target/riscv64-linked
 python3 tests/linked.py target

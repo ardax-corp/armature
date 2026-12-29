@@ -404,6 +404,10 @@ impl GraphBackend for Aapcs {
     }
 }
 
+fn trap(Code code) {
+    code.word(0xd4200000); // BRK #0
+}
+
 fn machine() -> Machine {
     let abi = new Abi([0, 1, 2, 3, 4, 5, 6, 7], 0, 0xffff, 16, 17, 16, 0, 30);
     return new Machine(
@@ -419,6 +423,7 @@ fn machine() -> Machine {
         fits,
         branch,
         resolve,
+        trap,
     );
 }
 

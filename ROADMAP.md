@@ -29,7 +29,9 @@ order of analysis, correctness checks and allocator changes.
   and explicit extension and truncation. Add bit counts, byte swaps and
   checked arithmetic.
 - **Runtime traps.** [Issue #28](https://github.com/ardax-corp/armature/issues/28)
-  tracks observable failures, including division by zero, signed overflow
+  tracks Coil checks using [graph trap exits](docs/blocks.md#runtime-traps).
+  The three CPU targets support explicit traps and optional calls to a
+  runtime handler. Add adapter checks for division by zero, signed overflow
   and invalid dynamic shift counts in Coil. Preserve source-language
   behavior across optimization passes and all target ABIs.
 - **Booleans.** Comparisons yield I32 zero or one. Branches require I32

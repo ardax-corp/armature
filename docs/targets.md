@@ -80,6 +80,7 @@ bytes. Register and offset arguments are Coil integers.
 | `branch_fits(op, n)` | Decide whether an exit comparison can use the literal directly. RV64 accepts zero via x0 |
 | `branch(code, condition, invert, far)` | Emit a comparison and conditional jump together. Return the patch site |
 | `resolve(code, site, destination)` | Patch a short conditional jump. Return false on a range miss |
+| `trap(code)` | Emit a synchronous trap instruction. Preserve the first two integer argument registers |
 
 These last three callbacks extend the experimental constructor. A custom
 target using the previous constructor must supply them. For a target with

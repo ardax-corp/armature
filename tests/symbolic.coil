@@ -107,3 +107,16 @@ test("call target participates in cycles with argument and scratch registers") {
     let s = FIRST_SLOT;
     assert!(check_block(Native::Aapcs64, b, false, [0, 1, s, s + 1, 0], 16, [0]).is_ok());
 }
+
+test("trap metadata can swap argument registers and survive a returning handler") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Trap(1, 0);
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, new Graph([b], w)).is_ok());
+    }
+    let _ = b.push(Node::Direct("report", [1, 0], w));
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, new Graph([b], w)).is_ok());
+    }
+}

@@ -52,6 +52,7 @@ class Machine {
     pub branch_fits: fn(Binary, int) -> bool,
     pub branch: fn(Code, Condition, bool, bool) -> int,
     pub resolve: fn(Code, int, int) -> bool,
+    pub trap: fn(Code) -> unit,
 }
 
 impl Inputs for Machine {

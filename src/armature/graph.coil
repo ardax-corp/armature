@@ -13,6 +13,7 @@ class Edge {
 enum Exit {
     Unset,
     Return(int),
+    Trap(int, int),
     Jump(Edge),
     Branch(int, Edge, Edge),
 }
@@ -81,6 +82,16 @@ fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
                 }
                 if widths[id] != g.result {
                     raise Error::WrongResult;
+                }
+            },
+            Exit::Trap(reason, site) => {
+                for id in [reason, site] {
+                    if id < 0 || id >= widths.len() {
+                        raise Error::InvalidLocal(index, id);
+                    }
+                    if widths[id] != Width::I64 {
+                        raise Error::InvalidTrapOperand(index, id);
+                    }
                 }
             },
             Exit::Jump(edge) => {

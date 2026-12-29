@@ -69,7 +69,7 @@ def load(cpu, path, machine):
     return entry
 
 
-def check(arch):
+def registers(arch):
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         x, y = x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI
@@ -85,6 +85,51 @@ def check(arch):
         x, y = arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1
         result, sp, pc = x, arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
         machine = 183
+    return cpu, x, y, result, sp, pc, machine
+
+
+def prepare(cpu, arch, sp):
+    if arch == "x86_64":
+        cpu.reg_write(sp, TOP - 8)
+        cpu.mem_write(TOP - 8, struct.pack("<Q", STOP))
+    else:
+        cpu.reg_write(sp, TOP)
+        cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
+
+
+def check_traps(arch):
+    cpu, x, y, result, sp, pc, machine = registers(arch)
+    entry = load(cpu, Path(sys.argv[1]) / (arch + "-traps-linked"), machine)
+    cpu.mem_map(TOP - 4096, 12288)
+    log = TOP + 128
+    opcode = bytes.fromhex({"x86_64": "0f0b", "aarch64": "000020d4",
+                            "riscv64": "73001000"}[arch])
+    trace = []
+    cpu.hook_add(u.UC_HOOK_CODE, lambda cpu, addr, size, data: trace.append(addr))
+    for count in (MASK, 0, 1, 63, 64, 65):
+        trace.clear()
+        prepare(cpu, arch, sp)
+        initial = cpu.reg_read(sp)
+        cpu.reg_write(x, log)
+        cpu.reg_write(y, count)
+        cpu.mem_write(log, bytes(24))
+        try:
+            cpu.emu_start(entry, STOP, count=128)
+        except u.UcError as error:
+            assert count >= 64 and error.errno in (u.UC_ERR_INSN_INVALID, u.UC_ERR_EXCEPTION)
+            assert trace and cpu.mem_read(trace[-1], len(opcode)) == opcode
+            assert cpu.reg_read(sp) == initial
+            assert (cpu.reg_read(x), cpu.reg_read(y)) == (7, log)
+            assert struct.unpack("<QQQ", cpu.mem_read(log, 24)) == (1, 0, 8)
+        else:
+            assert count < 64 and cpu.reg_read(pc) == STOP
+            assert cpu.reg_read(sp) == TOP and cpu.reg_read(result) == 1 << count
+            assert struct.unpack("<QQQ", cpu.mem_read(log, 24)) == (1, 1 << count, 0)
+    print(arch, "checked shifts and returning trap handler passed")
+
+
+def check(arch):
+    cpu, x, y, result, sp, pc, machine = registers(arch)
     check_relocations(Path(sys.argv[1]) / (arch + "-module.o"), machine)
     entry = load(cpu, Path(sys.argv[1]) / (arch + "-linked"), machine)
     cpu.mem_map(TOP - 4096, 12288)
@@ -94,12 +139,7 @@ def check(arch):
     for a, b in cases:
         cpu.reg_write(x, a)
         cpu.reg_write(y, b)
-        if arch == "x86_64":
-            cpu.reg_write(sp, TOP - 8)
-            cpu.mem_write(TOP - 8, struct.pack("<Q", STOP))
-        else:
-            cpu.reg_write(sp, TOP)
-            cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
+        prepare(cpu, arch, sp)
         try:
             cpu.emu_start(entry, STOP, count=1024)
         except u.UcError as error:
@@ -117,6 +157,6 @@ def check(arch):
     print(arch, len(cases), "linked C executions passed")
 
 
-check("x86_64")
-check("aarch64")
-check("riscv64")
+for target in ("x86_64", "aarch64", "riscv64"):
+    check(target)
+    check_traps(target)
