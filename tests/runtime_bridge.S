@@ -24,4 +24,21 @@ OWN:
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp "retained::sign_text$own"
+.macro array_body symbol, target
+.globl \symbol
+\symbol:
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "samples::\target"
+.endm
+array_body NUMBERS, numbers
+array_body FLAGS, flags
+array_body OCTETS, octets
+
+// Both floating arguments remain in XMM0 and XMM1.
+.globl DOUBLES
+DOUBLES:
+    mov %r15, %rdi
+    jmp "samples::doubles"
 .section .note.GNU-stack,"",@progbits

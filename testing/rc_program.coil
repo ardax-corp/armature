@@ -1,4 +1,5 @@
 use io::sync::println;
+use samples::{numbers, doubles, flags, octets};
 use retained::{choose_text, sign_text};
 
 fn main() {
@@ -17,6 +18,14 @@ fn main() {
         println(c)?;
         // This last call can transfer all three owners to the callee.
         println(sign_text(n, a, b, c))?;
+        let ints = numbers(n, n + 1);
+        let floats = doubles(n as float, 0.25);
+        let bits = flags(n < 0, n == 0);
+        let bytes = octets((n + 8) as byte, 255 as byte);
+        println(ints[2].show())?;
+        println(floats[1].show())?;
+        println(bits[0].show())?;
+        println(bytes[1].show())?;
         n += 1;
     }
 }

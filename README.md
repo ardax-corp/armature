@@ -28,8 +28,9 @@ For several functions or separate compilation, the optional
 [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
 selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
-runs borrowed and owning selectors inside an x86-64 Linux Coil program and
-checks ownership transfers against Coil's native runtime.
+runs borrowed and owning selectors and [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal)
+inside an x86-64 Linux Coil program. It checks allocations and ownership
+transfers against Coil's native runtime.
 
 ## Choose an API
 

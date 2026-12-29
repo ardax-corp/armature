@@ -1116,6 +1116,63 @@ impl Reader {
         return phi;
     }
 
+    fn temporary(Source block, Node node) -> int {
+        let id = self.next;
+        self.next = self.next + 1;
+        block.nodes.push(node);
+        block.outputs.push(id);
+        return id;
+    }
+
+    // coil_native_alloc copies an array from full-width words, including
+    // for byte storage. The runtime owns allocation and object layout.
+    fn runtime_array(Source block, string handler, int context) -> Result<int, string> {
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 3 {
+            raise "expected MIR array result";
+        }
+        self.expect(0)?; // MirAllocKind::Array
+        let count = self.word()?;
+        if count > (self.data.len() - self.at) / 4 || count > 4080 / 8 {
+            raise "invalid MIR array size";
+        }
+        let kind = self.temporary(block, Node::Const(Width::I64, 0));
+        let words = if count == 0 {
+            kind
+        } else {
+            self.temporary(block, Node::StackSlot(count * 8))
+        };
+        let element = Width::I64;
+        for i in 0..count {
+            let value = self.word()?;
+            let width = self.width(value)?;
+            if i != 0 && width != element {
+                raise "mixed MIR array elements";
+            }
+            element = width;
+            if width == Width::Bool {
+                let bit = self.temporary(block, Node::Convert(Conversion::BoolToI32, value));
+                value = self.temporary(block, Node::Convert(Conversion::ZeroExtend, bit));
+            }
+            let _ = self.temporary(block, Node::StoreAt(words, i * 8, value));
+        }
+        let storage = self.word()?;
+        if (storage != 1 && storage != 3) ||
+           (storage == 1 && element == Width::Bool) ||
+           (storage == 3 && element == Width::F64) {
+            raise "unsupported MIR array storage";
+        }
+        let length = self.temporary(block, Node::Const(Width::I64, count));
+        let extra = self.temporary(block, Node::Const(Width::I64, storage));
+        block
+            .nodes
+            .push(
+                Node::Direct(handler + "!alloc", [context, kind, words, length, extra], Width::I64),
+            );
+        block.outputs.push(dst);
+        return Ok(dst);
+    }
+
     // coil_native_rc returns unit. The result of a selector is always
     // the original argument, independently of the runtime call's result.
     fn runtime_count(Source block, string handler, int context, int source, int how) {
@@ -1263,8 +1320,19 @@ impl Reader {
             labels.push(label);
             let count = self.word()?;
             let retained = -1;
+            let array = -1;
             for i in 0..count {
                 let tag = self.octet()?;
+                if tag == 16 && retention == Retention::CoilRc && !owned {
+                    if i + 2 != count {
+                        raise "expected array allocation before final retain";
+                    }
+                    array = self.runtime_array(block, handler, context)?;
+                    continue;
+                }
+                if array >= 0 && tag != 52 {
+                    raise "missing MIR array retain";
+                }
                 if owned && tag == 53 {
                     let _ = self.value(Width::Bool)?;
                     let source = self.word()?;
@@ -1285,7 +1353,8 @@ impl Reader {
                     if i + 1 != count ||
                        retained >= self.count ||
                        self.data[self.types + retained] as int != 3 ||
-                       position(entry.inputs, retained) < 0 {
+                       (array >= 0 && retained != array) ||
+                       (array < 0 && position(entry.inputs, retained) < 0) {
                         raise "expected final retain of a MIR parameter";
                     }
                     continue;
@@ -1712,6 +1781,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc {
+        let _ = symbols.insert(handler + "!alloc", "coil_native_alloc");
+        declare_import(
+            "coil_native_alloc",
+            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!count", "coil_native_rc");
         declare_import(
             "coil_native_rc",

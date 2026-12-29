@@ -23,6 +23,31 @@ extern long choose_owned(long ctx, _Bool first, long a, long b) __asm__("choose_
 #define CONTEXT (long)&calls,
 static long releases;
 
+extern long numbers(long, long, long);
+extern long doubles(long, double, double);
+extern long flags(long, _Bool, _Bool);
+extern long octets(long, long, long);
+
+static struct text sample;
+static long length, storage;
+static unsigned long values[3];
+
+long coil_native_alloc(long ctx, long kind, long words, long n, long tag) {
+    if (ctx != (long)&calls || kind || !words || n < 1 || n > 3 || sample.refs)
+        return (long)&sample;
+    length = n;
+    storage = tag;
+    for (long i = 0; i < n; ++i) values[i] = ((unsigned long *)words)[i];
+    return (long)&sample;
+}
+
+static int matches(long result, long n, long tag, unsigned long a, unsigned long b) {
+    int ok = result == (long)&sample && sample.refs == 1 && length == n && storage == tag
+             && values[0] == a && values[1] == b && (n == 2 || values[2] == a);
+    sample.refs = length = 0;
+    return ok;
+}
+
 long coil_native_rc(long ctx, long word, long how) {
     if (ctx != (long)&calls) return 0;
     if (how == 0) retain_text(word);
@@ -76,6 +101,11 @@ int check_retained(void) {
     if (choose_owned(CONTEXT 1, (long)&a, (long)&a) != (long)&a) return 8;
     if (a.refs != 2 || releases != 3 || calls != before) return 9;
     --a.refs;
+    if (!matches(numbers(CONTEXT -4, 5), 3, 1, -4, 5)) return 10;
+    if (!matches(doubles(CONTEXT 1.5, -0.0), 2, 1, 0x8000000000000000UL,
+                 0x3ff8000000000000UL)) return 11;
+    if (!matches(flags(CONTEXT 0, 1), 2, 3, 0, 1)) return 12;
+    if (!matches(octets(CONTEXT 1, 255), 2, 3, 255, 1)) return 13;
 #endif
     return 0;
 }

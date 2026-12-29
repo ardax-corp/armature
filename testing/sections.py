@@ -525,6 +525,35 @@ def iteration():
     print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
+def arrays():
+    header, bodies = fixture_bodies("samples")
+    names = "numbers,doubles,flags,octets"
+    data = header + struct.pack("<I", 4) + b"".join(bodies[n] for n in names.split(","))
+    section = Path("target/samples.cnmir")
+    section.write_bytes(data)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-samples.o")
+        obj.write_bytes(subprocess.check_output(
+            ["target/test-section", arch, names, section, "--coil-rc"]))
+        assert subprocess.check_output(["nm", "-u", obj]).split() == [
+            b"U", b"coil_native_alloc", b"U", b"coil_native_rc"]
+    reject(data, "unsupported managed MIR instruction", names, "--retain-return", "retain_text")
+    alloc = struct.pack("<BIB5I", 16, 2, 0, 3, 0, 1, 0, 1)
+    inc = struct.pack("<BIIB", 52, 4, 2, 0)
+    floats = struct.pack("<BIB4I", 16, 2, 0, 2, 1, 0, 1)
+    for old, new, error in [
+        (alloc, alloc[:-4] + struct.pack("<I", 2), "unsupported MIR array storage"),
+        (floats, floats[:-4] + struct.pack("<I", 3), "unsupported MIR array storage"),
+        (alloc, alloc[:6] + struct.pack("<I", 511) + alloc[10:], "invalid MIR array size"),
+        (alloc, alloc[:1] + bytes(4) + alloc[5:], "expected MIR array result"),
+        (alloc, alloc[:10] + struct.pack("<I", 2) + alloc[14:], "unsupported MIR type 3"),
+        (alloc + inc, alloc + bytes([53]) + inc[1:], "missing MIR array retain"),
+        (alloc + inc, alloc + struct.pack("<BIIB", 52, 4, 1, 0), "expected final retain"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, names, "--coil-rc")
+
+
 def retained():
     header, bodies = fixture_bodies("retained")
     names = "choose_text,sign_text"
@@ -822,6 +851,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    arrays()
     retained()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",

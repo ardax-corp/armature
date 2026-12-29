@@ -3,7 +3,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static unsigned retains, releases;
+static unsigned allocations, retains, releases;
+
+extern long __real_coil_native_alloc(long, long, long, long, long);
+long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long storage) {
+    if (!ctx || kind != 0 || !words || (n != 2 && n != 3)) abort();
+    if (storage != 1 && storage != 3) abort();
+    ++allocations;
+    return __real_coil_native_alloc(ctx, kind, words, n, storage);
+}
+
 extern long __real_coil_native_rc(long ctx, long word, long how);
 
 long __wrap_coil_native_rc(long ctx, long word, long how) {
@@ -14,5 +23,5 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 }
 
 __attribute__((destructor)) static void report(void) {
-    fprintf(stderr, "Armature retains %u releases %u\n", retains, releases);
+    fprintf(stderr, "Armature allocations %u retains %u releases %u\n", allocations, retains, releases);
 }

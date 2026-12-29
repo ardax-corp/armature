@@ -435,9 +435,10 @@ scripts/check-runtime.sh
 
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
-The test counts 34 retains and 34 releases through a link-time wrapper
-that forwards each call to the real runtime. It compares the output with
-Coil native and Wasm.
+It also builds and reads four kinds of scalar vectors. Link-time wrappers
+forward 68 allocations, 102 retains and 34 releases from Armature code to
+the real runtime. These counts exclude calls within Coil's own object,
+including caller cleanup. The test compares output with Coil native and Wasm.
 
 For this fixture only, the script resolves private implementation names
 from DWARF in a temporary Coil object. A small [assembly bridge](../tests/runtime_bridge.S)
@@ -445,6 +446,34 @@ passes the toolkit's pinned x86-64 context register as the first argument.
 The bridge depends on the current toolkit's internal calling convention.
 The ordinary section tests also exercise the explicit context ABI with a test runtime
 on x86-64, AArch64 and RISC-V.
+
+### Return a scalar vector literal
+
+Use `--coil-rc` or `import_coil_rc` for functions that return a fresh
+`Vec<int>`, `Vec<float>`, `Vec<bool>` or `Vec<byte>` literal. For example,
+compile the [sample functions](../adapters/fixtures/samples.coil) after
+building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/samples.coil -o target/samples.ccoil
+scripts/archive-object.sh target/samples.ccoil numbers,doubles,flags,octets \
+    x86_64 target/samples.o --coil-rc
+```
+
+Call `numbers(context, a, b)` with three I64 arguments to get an owned
+handle to `[a, b, a]`. Use the matching Coil runtime to consume and
+eventually release it. The adapter passes a temporary buffer of eight-byte
+words to `coil_native_alloc(context, 0, words, count, storage)`. The runtime
+copies integer or floating-point bits for word storage (1) and packs
+booleans or bytes for byte storage (3). Only the runtime needs to know the
+heap layout. The temporary buffer shares the 4080-byte frame budget with
+spills and other stack slots.
+
+The optimized MIR must end the block with array allocation, unconditional
+retain and return of that same result. Reference elements, intermediate
+managed values, constructor calls and allocations in owning variants
+remain unsupported.
 
 ### Transfer owned parameters
 

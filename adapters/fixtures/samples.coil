@@ -1,0 +1,28 @@
+use io::sync::println;
+
+#[inline(never)]
+fn numbers(int a, int b) -> Vec<int> {
+    return [a, b, a];
+}
+
+#[inline(never)]
+fn doubles(float a, float b) -> Vec<float> {
+    return [b, a];
+}
+
+#[inline(never)]
+fn flags(bool a, bool b) -> Vec<bool> {
+    return [a, b];
+}
+
+#[inline(never)]
+fn octets(byte a, byte b) -> Vec<byte> {
+    return [b, a];
+}
+
+fn main() {
+    println(numbers(-4, 5)[0].show())?;
+    println(doubles(0.5, -3.25)[0].show())?;
+    println(flags(false, true)[1].show())?;
+    println(octets(1 as byte, 255 as byte)[0].show())?;
+}
