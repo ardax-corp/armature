@@ -2,6 +2,7 @@
 from pathlib import Path
 import random
 import struct
+import subprocess
 import sys
 
 import unicorn as u
@@ -117,6 +118,76 @@ def check_floating(arch):
     print(arch, "linked floating-point C calls passed")
 
 
+def check_mixed_clobbers(arch):
+    """Stress the two spill banks independently of the C compiler's register choices."""
+    cpu, x, y, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-floating-linked")
+    load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    table = subprocess.check_output(["readelf", "-Ws", path], text=True)
+    symbols = {row[-1]: int(row[1], 16) for row in map(str.split, table.splitlines())
+               if len(row) == 8 and row[3] == "FUNC"}
+    first, second = symbols["fraction_value"], symbols["whole_value"]
+    if arch == "x86_64":
+        gp = [getattr(x86, "UC_X86_REG_" + r)
+              for r in ("RAX", "RDI", "RSI", "RCX", "RDX", "R8", "R9", "R10", "R11")]
+        f0 = arg = x86.UC_X86_REG_XMM0
+        volatile = set(range(16))
+        preserved = []
+        ret = b"\xc3"
+    elif arch == "aarch64":
+        gp = [arm.UC_ARM64_REG_X0 + i for i in range(18)]
+        f0 = arg = arm.UC_ARM64_REG_Q0
+        volatile = set(range(32)) - set(range(8, 16))
+        preserved = list(range(8, 16))
+        ret = struct.pack("<I", 0xd65f03c0)
+    else:
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+        gp = [rv.UC_RISCV_REG_A0 + i for i in range(8)]
+        gp += [getattr(rv, f"UC_RISCV_REG_T{i}") for i in range(7)]
+        f0, arg = rv.UC_RISCV_REG_F0, rv.UC_RISCV_REG_F10
+        volatile = set(range(8)) | set(range(10, 18)) | set(range(28, 32))
+        preserved = sorted(set(range(32)) - volatile)
+        ret = struct.pack("<I", 0x8067)
+
+    def callback(uc, address, length, data):
+        assert address == (first, second)[len(calls)]
+        calls.append(address)
+        assert (uc.reg_read(sp) + (8 if arch == "x86_64" else 0)) % 16 == 0
+        assert uc.reg_read(x) == uc.reg_read(y) == values[-1]
+        for i, v in enumerate((values[-1], values[-1], values[-2])):
+            assert uc.reg_read(arg + i) & 0xffffffff == int.from_bytes(struct.pack("<f", v), "little")
+        for r in gp:
+            uc.reg_write(r, 0xdeadbeefdeadbeef)
+        for i in volatile:
+            uc.reg_write(f0 + i, 0x7ff800007fc00000)
+        if address == first:
+            uc.reg_write(arg, 0xffffffff3f000000)  # boxed 0.5f
+        else:
+            uc.reg_write(result, 5)
+
+    # Replace only the two callees in this fresh emulator with return stubs.
+    for address in (first, second):
+        cpu.mem_write(address, ret)
+        cpu.hook_add(u.UC_HOOK_CODE, callback, begin=address, end=address)
+    rng = random.Random(168)
+    for _ in range(64):
+        calls = []
+        values = [rng.randrange(1, 10000) for _ in range(32)]
+        cpu.mem_write(TOP + 256, struct.pack("<32Q", *values))
+        cpu.reg_write(x, TOP + 256)
+        for i in preserved:
+            cpu.reg_write(f0 + i, 0x4000000000000000 + i)
+        prepare(cpu, arch, sp)
+        cpu.emu_start(symbols["call_pressure"], STOP, count=2048)
+        assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+        assert calls == [first, second]
+        assert all(cpu.reg_read(f0 + i) & MASK == 0x4000000000000000 + i for i in preserved)
+        expected = 2 * sum(values) + 5.5
+        assert cpu.reg_read(arg) & MASK == int.from_bytes(struct.pack("<d", expected), "little")
+    print(arch, "64 mixed callback clobber checks passed")
+
+
 def check_traps(arch):
     cpu, x, y, result, sp, pc, machine = registers(arch)
     entry = load(cpu, Path(sys.argv[1]) / (arch + "-traps-linked"), machine)
@@ -181,3 +252,4 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_traps(target)
     check_floating(target)
+    check_mixed_clobbers(target)

@@ -231,6 +231,12 @@ across two calls. The `reverse_delta` wrapper swaps the two floating-point
 argument registers before a named call. `invoke_mixed` also tests repeated
 arguments, a discarded result and integer and floating return values.
 
+After the linked C tests, [the emulator](../tests/linked.py) runs
+`call_pressure` on 64 seeded arrays per target. In a separate emulator
+instance, both callbacks overwrite all volatile scalar registers before
+returning. This checks live values, stack alignment, spilled call arguments
+and results, and the low 64 bits of callee-saved floating registers.
+
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
 executes 63,088 cases per target, including 19,200 comparisons, 4,800 bitcasts,
