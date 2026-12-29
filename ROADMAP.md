@@ -71,12 +71,13 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports I64, Bool and F64 functions
-from optimized MIR text or a [single-body CNMIR section](docs/coil.md#binary-mir-from-a-compiler-driver).
+from optimized MIR text or a [binary CNMIR section](docs/coil.md#binary-mir-from-a-compiler-driver).
 The fixtures cover scalar selections, branches,
 loops and arithmetic across both Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Connect Coil’s driver to the binary reader.
-   Add cross-function label resolution and multi-body input. Keep unsupported
+   Direct calls within a group of scalar functions now use checked entry
+   labels. Add runtime imports and indirect calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack

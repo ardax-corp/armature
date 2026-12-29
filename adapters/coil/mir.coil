@@ -540,7 +540,11 @@ fn lower(
                         .push(Node::CompareFloat(op, lookup(values, a)?, lookup(values, b)?));
                 },
                 Node::Direct(name, args, w) => {
-                    let _ = block.push(Node::Direct(name, [lookup(values, args[0])?], w));
+                    let mapped: Vec<int> = Vec::with_capacity(args.len());
+                    for arg in args {
+                        mapped.push(lookup(values, arg)?);
+                    }
+                    let _ = block.push(Node::Direct(name, mapped, w));
                 },
                 Node::Unary(op, v) => {
                     let _ = block.push(Node::Unary(op, lookup(values, v)?));

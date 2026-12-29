@@ -1,6 +1,7 @@
-use coil::section::import_section;
+use coil::section::import_group;
 use armature::builtins::linux_elf;
-use armature::elf::graph_for;
+use armature::elf::Module;
+use text::Searchable;
 use armature::loops::reorder;
 use env::args;
 use io::file::read_bytes;
@@ -10,7 +11,7 @@ use io::stdout;
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 4 && argv.len() != 5 {
-        raise "expected ARCH FUNCTION SECTION [HANDLER]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER]";
     }
     let target = linux_elf(argv[1])?;
     let data = match read_bytes(argv[3]) {
@@ -24,15 +25,22 @@ fn main() {
     } else {
         ""
     };
-    let graph = import_section(data, argv[2], handler)?;
-    match graph_for(target, argv[2], reorder(graph)) {
-        Ok(bytes) => {
-            if write_all(stdout(), bytes).is_err() {
-                raise "write failed";
-            }
-        },
+    let names = argv[2].split(",");
+    let graphs = import_group(data, names, handler)?;
+    let module = match Module::with_target(target) {
+        Ok(m) => m,
         Err(_) => {
-            raise "target cannot emit this graph";
+            raise "invalid ELF target";
         },
+    };
+    let i = 0;
+    for graph in graphs {
+        if module.graph(names[i], reorder(graph)).is_err() {
+            raise "target cannot emit " + names[i];
+        }
+        i = i + 1;
+    }
+    if write_all(stdout(), module.finish()).is_err() {
+        raise "write failed";
     }
 }

@@ -1,0 +1,24 @@
+use io::sync::println;
+
+#[inline(never)]
+fn bump_base() -> int {
+    return 17;
+}
+
+#[inline(never)]
+fn weighted_pick(bool yes, float amount, int delta) -> float {
+    if yes {
+        return amount + delta as float;
+    }
+    return amount;
+}
+
+#[inline(never)]
+fn weighted_total(int x, float y) -> float {
+    let n = x + bump_base();
+    return weighted_pick(x > 0, y, n);
+}
+
+fn main() {
+    println(weighted_total(2, 1.5).show())?;
+}

@@ -1,6 +1,7 @@
-// Coil compiler/src/mir/archive.rs, format 35. The driver supplies one
-// NativeBody with its section header. No dependence on host archive layout.
+// Coil compiler/src/mir/archive.rs, format 35. The driver supplies
+// verified bodies with a shared section header. No dependence on host archive layout.
 use armature::graph::Graph;
+use armature::signatures::Signatures;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -94,7 +95,7 @@ impl Reader {
         return Ok(id);
     }
 
-    fn instruction(Source block, HashMap<int, bool> flags, string name, int self_label) {
+    fn instruction(Source block, HashMap<int, bool> flags, string handler) {
         let tag = self.octet()?;
         if tag <= 2 {
             let w = scalar(tag)?;
@@ -254,19 +255,23 @@ impl Reader {
             }
             block.phis.push(pairs);
         } else if tag == 8 {
-            let dst = self.value(Width::I64)?;
+            let dst = self.word()?;
+            let result = self.width(dst)?;
             self.expect(0)?;
             if self.word()? != 0 {
                 raise "multiple MIR call results unsupported";
             }
-            if self_label == 0xffffffff || self.word()? != self_label {
-                raise "unbound MIR call target";
+            let target = self.word()?;
+            let count = self.word()?;
+            let args: Vec<int> = Vec::new();
+            for i in 0..count {
+                let id = self.word()?;
+                let _ = self.width(id)?;
+                args.push(id);
             }
-            if self.word()? != 1 {
-                raise "expected one recursive argument";
-            }
-            let arg = self.value(Width::I64)?;
-            block.nodes.push(Node::Direct(name, [arg], Width::I64));
+            // This temporary key cannot equal the handler injected by guards.
+            // Resolve once the section's forward definitions are known.
+            block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
             block.outputs.push(dst);
         } else if tag == 70 {
             let w = scalar(self.octet()?)?;
@@ -304,12 +309,13 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
-        if self.at != self.data.len() {
-            raise "trailing MIR bytes";
-        }
     }
 
-    pub fn decode(string name, string handler) -> Result<Graph, string> {
+    pub fn done() -> bool {
+        return self.at == self.data.len();
+    }
+
+    pub fn header(int count) {
         for b in to_bytes("CNMIR") {
             if self.octet()? != b as int {
                 raise "not a CNMIR section";
@@ -323,14 +329,29 @@ impl Reader {
             self.table(1)?;
             let _ = self.take(17)?;
         }
-        if self.word()? != 1 {
-            raise "expected one MIR body";
+        if self.word()? != count {
+            raise "wrong MIR body count";
         }
+    }
+
+    pub fn body(
+        string name,
+        string handler,
+        HashMap<string, string> symbols,
+    ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
+        for b in bytes {
+            if b == 0 as byte {
+                raise "invalid MIR function name";
+            }
+        }
         self.name(bytes)?;
         // Body IDs and call labels are different namespaces.
         let _ = self.word()?;
         let label_id = self.word()?;
+        if label_id != 0xffffffff && !symbols.insert(handler + "#" + label_id.show(), name) {
+            raise "duplicate MIR entry label";
+        }
         self.name(bytes)?;
         if self.word()? != 0 {
             raise "expected MIR entry bb0";
@@ -345,12 +366,6 @@ impl Reader {
             entry.inputs.push(id);
         }
         let result = scalar(self.octet()?)?;
-        let recursive = arity == 1 && entry.params[0] == Width::I64 && result == Width::I64;
-        let self_label = if recursive {
-            label_id
-        } else {
-            0xffffffff
-        };
         self.expect(255)?;
         if self.word()? != 0 {
             raise "multiple MIR results unsupported";
@@ -377,7 +392,7 @@ impl Reader {
             labels.push(label);
             let count = self.word()?;
             for i in 0..count {
-                self.instruction(block, flags, name, self_label)?;
+                self.instruction(block, flags, handler)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -407,14 +422,73 @@ impl Reader {
             blocks.push(block);
         }
         self.metadata()?;
-        return lower(blocks, labels, result, flags, handler, recursive);
+        return lower(blocks, labels, result, flags, handler, false);
     }
 }
 
-fn import_section(Vec<byte> section, string name, string handler) -> Result<Graph, string> {
-    if name == "" || handler == name {
-        raise "invalid MIR function or trap handler";
+/// Import in section order. Bind only the supplied bodies and the optional
+/// trap handler. No partial group escapes if a signature disagrees.
+fn import_group(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+) -> Result<Vec<Graph>, string> {
+    if names.len() == 0 {
+        raise "empty MIR group";
     }
     let reader = new Reader(section, 0, 0, 0);
-    return reader.decode(name, handler);
+    reader.header(names.len())?;
+    let symbols: HashMap<string, string> = HashMap::new();
+    let signatures = Signatures::new();
+    let graphs: Vec<Graph> = Vec::new();
+    for name in names {
+        if name == "" || handler == name {
+            raise "invalid MIR function or trap handler";
+        }
+        let g = reader.body(name, handler, symbols)?;
+        if !signatures.declare(name, g.blocks[0].params, g.result).unwrap_or(false) {
+            raise "duplicate MIR function";
+        }
+        graphs.push(g);
+    }
+    if !reader.done() {
+        raise "trailing MIR bytes";
+    }
+    let pending = Signatures::new();
+    let i = 0;
+    while i < graphs.len() {
+        let b = 0;
+        while b < graphs[i].blocks.len() {
+            let block = graphs[i].blocks[b];
+            let j = 0;
+            let changed = false;
+            while j < block.nodes.len() {
+                if let Node::Direct(key, args, w) = block.nodes[j] {
+                    if key != handler {
+                        let name = symbols.get_or(key, "");
+                        if name == "" {
+                            raise "unbound MIR call target";
+                        }
+                        block.nodes[j] = Node::Direct(name, args, w);
+                        changed = true;
+                    }
+                }
+                j = j + 1;
+            }
+            if changed {
+                if signatures.calls(pending, block.params, block.nodes).is_err() {
+                    raise "MIR call signature mismatch in " + names[i];
+                }
+                graphs[i].blocks[b] = block;
+            }
+            b = b + 1;
+        }
+        i = i + 1;
+    }
+    return Ok(graphs);
+}
+
+fn import_section(Vec<byte> section, string name, string handler) -> Result<Graph, string> {
+    let graphs = import_group(section, [name], handler)?;
+    return Ok(graphs[0]);
 }

@@ -229,15 +229,25 @@ guards. Apply optional graph transforms, then choose a backend. The
 decoder reads the type table in place and translates operands directly
 into graph nodes without printing or parsing instructions.
 
-A driver using Coil's `compiler/src/mir/archive.rs` can encode one
-optimized `NativeBody` with its body ID map and inline scopes. Send
+For a group of functions, call
+`coil::section::import_group(section, names, handler)`. Supply the
+`Vec<string>` of exact function names in section order. The result is
+`Result<Vec<Graph>, string>` in the same order. Resolve each graph's
+definition under its matching name in one [ELF module](modules.md).
+The reader checks that every direct call targets a definition in the
+group and that all argument and result widths agree. Forward calls,
+backward calls and recursion use the callee's entry label. The separate
+body ID cannot bind a call. A handler, if present, must have a distinct
+name and is the only external dependency.
+
+A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
+optimized `NativeBody` values with their body ID map and inline scopes. Send
 the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with matching outer
 and inner names, entry block zero, scalar arguments and one scalar result.
 It supports the integer, floating-point, Boolean, phi and select operations
-described above. A recursive `(i64) -> i64` call must reference the
-body's entry label. The separate body ID cannot bind a call. Other calls,
-heap operations, cleanup pads and multiword results are unsupported.
+described above. Indirect calls, heap operations, cleanup pads and
+multiword results are unsupported.
 Source locations are skipped. Trap sites still use MIR value IDs.
 
 To try the file-based driver on an actual compiler fixture, run from
@@ -249,15 +259,20 @@ scripts/check-sections.sh
 target/test-section aarch64 series target/series.cnmir > target/series-arm.o
 target/test-section riscv64 divide target/divide.cnmir report > target/divide-rv.o
 readelf -rW target/divide-rv.o
+target/test-section x86_64 weighted_pick,weighted_total,bump_base target/group.cnmir > target/calls.o
+readelf -rW target/calls.o
 ```
 
 The first script builds reference objects. The second packages
 `adapters/native.coil`, compiles the fixtures, compares objects across
-all three targets and links a recursive function on the host. It also
-checks malformed data and the optional handler relocation.
+all three targets and runs recursive and mixed scalar calls on the host.
+It also checks malformed data and the optional handler relocation.
+With Clang, LLD and QEMU user mode installed, run
+`scripts/check-section-calls.sh` next to verify the linked AArch64 and
+RISC-V callers.
 
 A complete `.ccoil` archive contains additional data and many functions.
-The binary reader requires the compiler to provide a single-body section.
+The binary reader requires the compiler to provide a section containing only supported bodies.
 The test helper extracts known adjacent bodies from controlled fixtures
 only. For arbitrary source files, keep using `scripts/coil-object.sh`
 until Coil's driver exposes this boundary. Use trusted compiler output,

@@ -2,7 +2,7 @@
 
 Only the driver knows body boundaries in general. These fixtures put their
 non-inlined scalar functions next to one another immediately before main.
-Keep inline scopes intact and replace the body count with one.
+Keep inline scopes intact and rebuild the body count for each test.
 """
 from pathlib import Path
 import re
@@ -10,7 +10,7 @@ import struct
 import subprocess
 
 
-def sections(fixture):
+def fixture_bodies(fixture):
     archive = Path(f"target/{fixture}.ccoil").read_bytes()
     assert archive.count(b"CNMIR") == 1
     data = archive[archive.index(b"CNMIR"):]
@@ -18,7 +18,7 @@ def sections(fixture):
     offset = 10
     for _ in range(struct.unpack_from("<I", data, 6)[0]):
         offset += 4 + struct.unpack_from("<I", data, offset)[0] + 17
-    header = data[:offset] + struct.pack("<I", 1)
+    header = data[:offset]
     source = Path(f"adapters/fixtures/{fixture}.coil").read_text()
     names = re.findall(r"^fn (\w+)\(", source, re.M)
     assert names[-1] == "main"
@@ -27,9 +27,17 @@ def sections(fixture):
         key = re.escape(struct.pack("<I", len(name)) + name.encode())
         match, = re.finditer(key + b".{8}" + key, data, re.S)
         starts.append(match.start())
+    bodies = {}
     for name, start, end in zip(names, starts, starts[1:]):
         assert start < end, name
-        yield name, header + data[start:end]
+        bodies[name] = data[start:end]
+    return header, bodies
+
+
+def sections(fixture):
+    header, bodies = fixture_bodies(fixture)
+    for name, body in bodies.items():
+        yield name, header + struct.pack("<I", 1) + body
 
 
 def reject(data, message, name="sum"):
@@ -70,6 +78,31 @@ def recursion():
     print("Recursive calls use the MIR entry label on all three targets")
 
 
+def group():
+    header, bodies = fixture_bodies("group")
+    names = ["weighted_pick", "weighted_total", "bump_base"]
+    labels = [4 + len(n) + 4 for n in names]
+    data = header + struct.pack("<I", len(names))
+    path = Path("target/group.cnmir")
+    key = ",".join(names)
+    path.write_bytes(data + b"".join(bodies[n] for n in names))
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-group.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path]))
+        relocations = subprocess.check_output(["readelf", "-rW", obj], text=True)
+        for callee in ("weighted_pick", "bump_base"):
+            assert relocations.count(callee) == 1, relocations
+    reject(path.read_bytes(), "wrong MIR body count", "weighted_pick")
+    a, caller, b = [bytearray(bodies[n]) for n in names]
+    left, right = labels[0], labels[2]
+    first = a[left:left+4]
+    a[left:left+4] = b[right:right+4]
+    reject(data + a + caller + b, "duplicate MIR entry label", key)
+    b[right:right+4] = first
+    reject(data + a + caller + b, "call signature mismatch", key)
+    print("Forward and backward MIR calls resolve with checked scalar signatures")
+
+
 def check():
     count = 0
     for fixture in ("integer", "floating", "boolean", "select"):
@@ -87,6 +120,7 @@ if __name__ == "__main__":
     check()
     negative_cases()
     recursion()
+    group()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])
     assert handled == Path("target/divide-handler.o").read_bytes()
