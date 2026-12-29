@@ -17,6 +17,9 @@ Evaluate API additions with standalone examples and independent reference
 implementations. Use Cranelift as one behavioral comparison during migration.
 Its internal representations and optimizer passes are outside the contract.
 
+See the [design decisions and research issues](docs/design.md) for the
+order of analysis, correctness checks and allocator changes.
+
 ## Milestones
 
 The postfix API now supports word comparisons, structured branches and

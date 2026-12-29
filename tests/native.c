@@ -17,6 +17,7 @@ static int check_callback(word a, word b) {
     word sum = a + b;
     word v = combine(a,b,sum,a,b,a,b,a,sum,b) ^ sum;
     word expected = combine(v,a,b,sum,18,2,a,b,18,v) + v + 171;
+    for (word i = 1; i <= 18; ++i) expected += sum ^ i;
     calls = 0;
     word actual = invoke(0, a, b, 3, 4, 5, 6, 7, combine);
     return calls == 3 && actual == expected;

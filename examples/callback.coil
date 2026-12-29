@@ -26,6 +26,12 @@ fn build() -> Function {
     while live.len() < 18 {
         live.push(f.push(Node::Const(w, live.len() + 1)));
     }
+    // Runtime-dependent words, never passed to the callee. The emulator
+    // checks their physical locations while the caller is suspended.
+    let words: Vec<int> = Vec::new();
+    for id in live {
+        words.push(f.push(Node::Apply(Binary::Xor, sum, id)));
+    }
     let zero = f.push(Node::Const(w, 0));
     let ptr = f.push(Node::Apply(Binary::Add, 8, zero));
     let last = f.push(
@@ -33,6 +39,9 @@ fn build() -> Function {
     );
     let result = f.push(Node::Apply(Binary::Add, last, value));
     for id in live {
+        result = f.push(Node::Apply(Binary::Add, result, id));
+    }
+    for id in words {
         result = f.push(Node::Apply(Binary::Add, result, id));
     }
     f.output = result;

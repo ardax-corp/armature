@@ -1,0 +1,91 @@
+# Backend decisions and implementation order
+
+This record connects the [open research issues](https://github.com/ardax-corp/armature/issues)
+to specific decisions. Measurements in the issues describe an earlier
+revision. Repeat them on the same host and compiler before comparing changes.
+
+## Value numbering and control flow
+
+Adopt dense function-wide IDs for the next graph representation
+([#5](https://github.com/ardax-corp/armature/issues/5)). Preserve the
+[existing block-local API](blocks.md) as a builder input. Renumber its
+definitions once, mapping each local ID to its block's base plus the ID.
+Keep parameters for merges and loop-carried values. A direct reference to
+a definition in another block requires dominance. Within a block the
+definition must precede the use. Check edge operands at the source exit.
+
+This removes the need for the Coil adapter to thread an unchanged value
+through every intervening block. It also makes use counts and liveness
+available to optional optimization passes and third-party targets. Keep
+the current enum instructions until allocation measurements justify a
+different representation. The new representation is a design decision,
+not yet a public API.
+
+Before switching lowering, compare the representations on the graph cases
+below. Test dominance failures, unreachable blocks, self-loops, nested
+loops, multiple exits and irreducible control flow. Share the reachable
+block order, loop information and value uses across passes
+([#6](https://github.com/ardax-corp/armature/issues/6)). Keep correctness
+independent of whether an edge belongs to a natural loop.
+
+## Measurement and correctness before allocator changes
+
+1. [#1](https://github.com/ardax-corp/armature/issues/1) establishes the
+   baseline. Include diamonds, nested loops, live-through values, calls and
+   imported MIR. Record verification, allocation and emission time, code
+   bytes, stack accesses, peak RSS and allocation counts where available.
+2. [#2](https://github.com/ardax-corp/armature/issues/2) varies IR shapes
+   with reproducible seeds and compares an independent interpreter with
+   both targets. Include repeated operands, aliasing, bounded loops and
+   register pressure. Keep a reduced failing case with its seed.
+3. [#3](https://github.com/ardax-corp/armature/issues/3) checks locations
+   symbolically at uses, clobbers and edges. Exercise incorrect assignments
+   deliberately. Keep this analysis out of production compilation.
+4. [#4](https://github.com/ardax-corp/armature/issues/4) checks encodings
+   against an independent disassembler. Cover byte registers, displacement
+   boundaries, frame adjustments and all new base registers.
+
+## Frames, calls and object formats
+
+- [#7](https://github.com/ardax-corp/armature/issues/7) is partly addressed.
+  Wide edges now work, but still use ABI registers and a shared overflow
+  area. Move toward one function frame and freely allocated internal
+  parameters. Exercise 32 carried values and slot-to-slot cycles before
+  replacing the current transfer code.
+- [#18](https://github.com/ardax-corp/armature/issues/18) establishes the
+  [live-word contract](calls.md#finding-live-values-during-a-call).
+  Coil owns object lifetimes. Its MIR distinguishes root handles and
+  pointer words, and its native runtime captures preserved registers
+  (see [frame_words.rs](https://github.com/ardax-corp/coil-lang/blob/211da185/compiler/src/mir/frame_words.rs)
+  and [coil-native](https://github.com/ardax-corp/coil-lang/blob/211da185/coil-native/src/lib.rs)).
+  Recheck these assumptions at adapter integration.
+- [#14](https://github.com/ardax-corp/armature/issues/14) should share a
+  parallel move scheduler between calls and edges. Include the indirect
+  target in the move set. Preserve repeated sources and break cycles.
+  Before [#15](https://github.com/ardax-corp/armature/issues/15), cover
+  RBP/R12/R13 addressing, remove hard-coded save ranges and verify register
+  restoration. Preserve frameless leaf functions.
+- [#16](https://github.com/ardax-corp/armature/issues/16) has
+  [multi-function objects](modules.md) and cross-linked C callers.
+  Next, return code and fixups together from both target interfaces.
+  Describe each fixup by section-relative offset, operation, symbol and
+  addend. Map operations to relocation numbers in the object writer.
+  Raw-byte APIs must reject unresolved fixups. Test mutually calling
+  functions and an external C callee on both architectures.
+
+## Code quality experiments
+
+- Compare [next-use eviction](https://github.com/ardax-corp/armature/issues/8)
+  and [constant rematerialization](https://github.com/ardax-corp/armature/issues/9)
+  against the baseline. Include functions with no spills.
+- Test [short constants](https://github.com/ardax-corp/armature/issues/10)
+  and [immediate operands](https://github.com/ardax-corp/armature/issues/11)
+  at signed and unsigned boundaries. Skip materialization only if every
+  use permits it.
+- [Comparison fusion](https://github.com/ardax-corp/armature/issues/12)
+  requires a single use, live inputs and intact flags. Test
+  [fallthrough selection](https://github.com/ardax-corp/armature/issues/13)
+  with edge moves, frame changes and out-of-range AArch64 branches.
+- [Memory displacements](https://github.com/ardax-corp/armature/issues/17)
+  affect aliasing. Include offsets and access widths in forwarding checks
+  and invalidate potentially overlapping reads after stores.

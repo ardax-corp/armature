@@ -25,6 +25,8 @@ def check(arch):
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         args = [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RDX,
                 x86.UC_X86_REG_RCX, x86.UC_X86_REG_R8, x86.UC_X86_REG_R9]
+        preserved = [getattr(x86, "UC_X86_REG_" + r)
+                     for r in ("RBX", "RBP", "R12", "R13", "R14", "R15")]
         result = x86.UC_X86_REG_RAX
         volatile = args + [result, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
         sp, pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
@@ -33,6 +35,7 @@ def check(arch):
         cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
         volatile = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18)]
         args = volatile[:8]
+        preserved = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(19, 30)]
         result = args[0]
         sp, pc = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
         ret, pushed = struct.pack("<I", 0xd65f03c0), 0
@@ -51,6 +54,16 @@ def check(arch):
         calls.append(values)
         for reg in volatile:
             uc.reg_write(reg, 0xdeadbeefdeadbeef)
+        # Check after clobbering volatile registers, without looking at the
+        # outgoing arguments, the caller's inputs or the return address.
+        begin = stack + (10 - len(args)) * 8
+        end = TOP - pushed
+        raw = uc.mem_read(begin, end - begin)
+        visible = {word for word, in struct.iter_unpack("<Q", raw)}
+        visible.update(uc.reg_read(reg) for reg in preserved)
+        required = [{a, b, total, CALLBACK}, {a, b, total, CALLBACK},
+                    {value, *words}][len(calls) - 1]
+        assert required <= visible, (arch, len(calls), required - visible)
         uc.reg_write(result, combine(values))
 
     cpu.hook_add(u.UC_HOOK_CODE, callback, begin=CALLBACK, end=CALLBACK)
@@ -58,11 +71,16 @@ def check(arch):
     for _ in range(512):
         a, b = rng.getrandbits(64), rng.getrandbits(64)
         total = (a + b) & MASK
+        words = [total ^ i for i in range(1, 19)]
         first = [b, a, total, b, a, b, a, b, total, a]
         second = [a, b, total, a, b, a, b, a, total, b]
         value = combine(second) ^ total
         third = [value, a, b, total, 18, 2, a, b, 18, value]
         calls.clear()
+        # A previous invocation must not accidentally supply a missing word.
+        cpu.mem_write(TOP - 4096, bytes(4096))
+        for reg in preserved:
+            cpu.reg_write(reg, 0x12340000 + reg)
         inputs = [0, a, b, 3, 4, 5, 6, 7, CALLBACK]
         stack = b"".join(struct.pack("<Q", v) for v in inputs[len(args):])
         cpu.mem_write(TOP, stack)
@@ -76,8 +94,9 @@ def check(arch):
         cpu.emu_start(BASE, STOP, count=2048)
         assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
         assert cpu.mem_read(TOP, len(stack)) == stack
+        assert all(cpu.reg_read(reg) == 0x12340000 + reg for reg in preserved)
         assert calls == [first, second, third], (arch, calls)
-        assert cpu.reg_read(result) == (combine(third) + value + 171) & MASK
+        assert cpu.reg_read(result) == (combine(third) + value + 171 + sum(words)) & MASK
     print(arch, "512 callback executions passed")
 
 

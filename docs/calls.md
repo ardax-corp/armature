@@ -81,3 +81,34 @@ An unsupported backend can return `Error::Unsupported`.
 These calls use runtime pointers. Calling an external symbol by name
 requires relocation support. The experimental Coil MIR adapter still
 rejects calls.
+
+## Finding live values during a call
+
+The built-in System V and AAPCS64 targets support **conservative scanning**
+at synchronous calls. For every nonconstant I64 value defined before the
+call and needed after it in the final IR, the suspended caller retains a
+whole, unmodified word in an aligned stack slot or a callee-saved integer
+register. The current emitters use stack slots. A scanner must cover both
+locations, including register saves made by intervening callees. No fixed
+slot numbering is part of the API.
+
+This contract covers pointers represented as I64, independent of the
+source language. It excludes constants, dead values, arguments with no
+later use and the pending result. An optimizer may discard a source value
+with no remaining IR use. Scanning can also find stale words. There is no
+precise root list, address rewriting for moving collectors, or guarantee at
+arbitrary instruction boundaries.
+
+Keep the original allocation address live when passing an interior address
+such as `base + 16` across a call. Armature cannot infer the owner of that
+address. If the base has no subsequent IR use, publish it through the
+runtime's root mechanism before the call and release it afterwards. A
+frontend must preserve those effects through optimization. The experimental
+Coil adapter still rejects managed values and calls. Its eventual integration
+must cover explicit root lifetimes, tagged words and collector safepoints.
+
+[The callback test](../tests/callback.py) overwrites the volatile registers
+and inspects the suspended frame and preserved registers before returning.
+It checks runtime values held across three calls, including 18 words that
+never appear in the argument list. Run `scripts/test.sh --cross` to exercise
+both targets.
