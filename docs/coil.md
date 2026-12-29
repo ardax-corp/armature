@@ -418,8 +418,8 @@ run on Linux x86-64 with the following commands.
 ```sh
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/callbacks.coil -o target/callbacks.ccoil
-scripts/archive-object.sh target/callbacks.ccoil \
-    bump,scale,positive,compose_word,choose_amount x86_64 target/dispatch.o \
+scripts/archive-object.sh target/callbacks.ccoil --closure \
+    bump,scale,positive,chain_word,relay_amount x86_64 target/dispatch.o \
     --callback compose_word 0 apply_word i64,i64,i64 \
     --callback choose_amount 1 test_word bool,i64,i64 \
     --callback choose_amount 2 apply_amount f64,i64,f64,i64
@@ -427,9 +427,16 @@ cc -DDISPATCH_MAIN tests/dispatch.c target/dispatch.o -o target/dispatch
 target/dispatch
 ```
 
+The example also exercises forwarding through direct calls. The archive
+driver follows `chain_word → relay_word → compose_word` and
+`relay_amount → choose_amount`. Bind only parameters that actually invoke
+the callback. A wrapper that just forwards a handle needs no additional
+binding. The adapter tracks parameter positions even when a helper changes
+their order. The same borrowed handle reaches the dispatcher.
+
 With the Coil API, create `options = Imports::new()` from
 `coil::section`. Push a `CallbackBinding` into `options.callbacks` for
-each function parameter. For example, use
+each parameter used as a callee. For example, use
 `new CallbackBinding("compose_word", 0, "apply_word", new Prototype([Width::I64, Width::I64], Width::I64))`.
 Call `import_configured(section, names, options)?` to obtain the graphs
 and optional site table. Set `options.handler`, `bindings`, `hosts`,
@@ -442,13 +449,19 @@ value's behavior, including runtime state and error handling. Armature
 does not inspect the handle or treat it as a code address. For actual C
 function pointers use the [typed callback API](calls.md#calling-through-a-function-pointer).
 
-This adapter accepts a `HeapRef` parameter only as the callee of an
-explicitly bound one-result `CallIndirect`. The reader rejects missing,
-duplicate or unused bindings and checks each call's signature. Passing
-the handle on as an argument, returning it, reading object fields,
-dictionary calls and multiword results remain unsupported. The archive
-driver cannot infer targets chosen by the dispatcher. Select any Coil
-definitions the dispatcher uses explicitly, or link them separately.
+A `HeapRef` parameter may be invoked by a bound one-result `CallIndirect`
+or forwarded to a callback parameter of a function in the same import
+group. Each handle must reach a bound call, and all its uses must agree
+on one dispatcher symbol and signature. Recursive groups are allowed
+when the forwarding chain reaches such a call. The reader rejects
+conflicting, missing, duplicate or unused bindings, and keeps ordinary
+integers distinct from handles even though both occupy I64 registers.
+
+Forwarding to an external provider, returning handles, reading object
+fields, dictionary calls and multiword results remain unsupported.
+The archive driver cannot infer targets chosen by the dispatcher.
+Select any Coil definitions the dispatcher uses explicitly, or link
+them separately.
 
 ### Bind scalar runtime operations
 

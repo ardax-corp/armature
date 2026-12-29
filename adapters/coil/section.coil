@@ -1,3 +1,4 @@
+use coil::forwarding::Forwarding;
 use armature::copy::Access;
 use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
@@ -84,6 +85,7 @@ class Reader {
     callbacks: Vec<CallbackBinding>,
     positions: HashMap<string, int>,
     active: HashMap<int, int>,
+    forwarding: Forwarding,
     used: HashSet<int>,
 }
 
@@ -148,15 +150,25 @@ impl Reader {
         return Ok(id);
     }
 
-    fn arguments(int count) -> Result<Vec<int>, string> {
+    fn arguments(int count, int target) -> Result<Vec<int>, string> {
         if count > (self.data.len() - self.at) / 4 {
             raise "truncated MIR arguments";
         }
         let args: Vec<int> = Vec::with_capacity(count);
+        let direct = target >= 0 && self.callbacks.len() > 0;
+        let handles = 0;
         for i in 0..count {
             let id = self.word()?;
-            let _ = self.width(id)?;
+            if direct && self.active.contains(id) {
+                self.forwarding.forward(self.active.get_or(id, -1), target, i);
+                handles = handles + 1;
+            } else {
+                let _ = self.width(id)?;
+            }
             args.push(id);
+        }
+        if direct {
+            self.forwarding.call(target, handles)?;
         }
         return Ok(args);
     }
@@ -224,7 +236,7 @@ impl Reader {
             self.has_copy = true;
         }
         if !intrinsic(host) {
-            let args = self.arguments(count)?;
+            let args = self.arguments(count, -1)?;
             block.nodes.push(Node::Direct(handler + "@" + host.show(), args, w));
             block.outputs.push(dst);
             return;
@@ -295,9 +307,13 @@ impl Reader {
         let dst = self.word()?;
         let result = self.width(dst)?;
         let callee = self.word()?;
-        let index = self.active.get_or(callee, -1);
-        if index < 0 {
+        let slot = self.active.get_or(callee, -1);
+        if slot < 0 {
             raise "unbound MIR callback";
+        }
+        let index = self.forwarding.binding(slot);
+        if index < 0 {
+            raise "unbound MIR heap parameter at indirect call";
         }
         let count = self.word()?;
         let sig = self.callbacks[index].signature;
@@ -312,6 +328,7 @@ impl Reader {
         if self.word()? != 0 {
             raise "MIR callback dictionaries unsupported";
         }
+        self.forwarding.dispatch(slot, self.callbacks[index].symbol)?;
         let _ = self.used.insert(index);
         block.nodes.push(Node::Direct(handler + "%" + index.show(), args, result));
         block.outputs.push(dst);
@@ -485,7 +502,7 @@ impl Reader {
             }
             let target = self.word()?;
             let count = self.word()?;
-            let args = self.arguments(count)?;
+            let args = self.arguments(count, target)?;
             // This temporary key cannot equal the handler injected by guards.
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
@@ -590,8 +607,11 @@ impl Reader {
         }
     }
 
-    pub fn all_callbacks_used() -> bool {
-        return self.used.len() == self.callbacks.len();
+    pub fn verify_callbacks() {
+        self.forwarding.verify()?;
+        if self.used.len() != self.callbacks.len() {
+            raise "unused MIR callback binding";
+        }
     }
 
     pub fn body(
@@ -624,8 +644,8 @@ impl Reader {
         self.types = self.take(self.count)?;
         let entry = Source::new(0);
         let arity = self.word()?;
-        // Permit HeapRef only for explicitly named entry parameters.
-        // width() still rejects every scalar use of these handles.
+        // A heap parameter must lead to a bound indirect call. Keep
+        // width() strict so it cannot be consumed as a scalar.
         if self.active.len() > 0 {
             self.active.clear();
         }
@@ -633,10 +653,8 @@ impl Reader {
             let id = self.word()?;
             if id < self.count && self.data[self.types + id] as int == 3 {
                 let index = self.positions.get_or(name + "#" + i.show(), -1);
-                if index < 0 {
-                    raise "unbound MIR heap parameter in " + name;
-                }
-                let _ = self.active.insert(id, index);
+                let slot = self.forwarding.parameter(label_id, i, index);
+                let _ = self.active.insert(id, slot);
                 entry.params.push(Width::I64);
             } else {
                 entry.params.push(self.width(id)?);
@@ -802,6 +820,7 @@ fn decode_group(
         options.callbacks,
         positions,
         HashMap::new(),
+        Forwarding::new(),
         HashSet::new(),
     );
     reader.header(names.len())?;
@@ -849,9 +868,7 @@ fn decode_group(
         }
         graphs.push(g);
     }
-    if !reader.all_callbacks_used() {
-        raise "unused MIR callback binding";
-    }
+    reader.verify_callbacks()?;
     if !reader.done() {
         raise "trailing MIR bytes";
     }

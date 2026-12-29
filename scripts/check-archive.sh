@@ -20,7 +20,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
 for arch in x86_64 aarch64 riscv64; do
-    "$driver" "$callbacks" --closure bump,scale,positive,compose_word,choose_amount "$arch" "$work/callbacks.o" \
+    "$driver" "$callbacks" --closure bump,scale,positive,chain_word,relay_amount "$arch" "$work/callbacks.o" \
         --callback compose_word 0 apply_word i64,i64,i64 \
         --callback choose_amount 1 test_word bool,i64,i64 \
         --callback choose_amount 2 apply_amount f64,i64,f64,i64

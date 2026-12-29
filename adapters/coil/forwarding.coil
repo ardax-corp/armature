@@ -1,0 +1,99 @@
+// A borrowed function value can cross an internal call only as another
+// borrowed parameter. Keep this evidence separate from lowered I64 widths.
+use collections::map::HashMap;
+
+class Parameter {
+    pub binding: int,
+    pub dispatcher: string,
+    pub sources: Vec<int>,
+}
+
+class Forwarding {
+    params: Vec<Parameter>,
+    slots: HashMap<int, int>,
+    expected: HashMap<int, int>,
+    supplied: HashMap<int, int>,
+    edges: Vec<(int, int)>,
+    pending: Vec<int>,
+}
+
+impl Forwarding {
+    pub static fn new() -> Forwarding {
+        return new Forwarding(
+            Vec::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+
+    pub fn parameter(int label, int position, int binding) -> int {
+        let index = self.params.len();
+        self.params.push(new Parameter(binding, "", Vec::new()));
+        if label != 0xffffffff {
+            let _ = self.slots.insert((label << 32) | position, index);
+            let count = self.expected.get_or(label, 0);
+            let _ = self.expected.insert(label, count + 1);
+        }
+        return index;
+    }
+
+    pub fn binding(int index) -> int {
+        return self.params[index].binding;
+    }
+
+    pub fn forward(int source, int target, int position) {
+        self.edges.push((source, (target << 32) | position));
+    }
+
+    // All call sites must supply the same number of handles. Check their
+    // positions once forward references have been resolved.
+    pub fn call(int target, int count) {
+        if self.supplied.get_or(target, count) != count {
+            raise "inconsistent MIR callback arguments";
+        }
+        let _ = self.supplied.insert(target, count);
+    }
+
+    pub fn dispatch(int index, string symbol) {
+        let prior = self.params[index].dispatcher;
+        if prior == "" {
+            self.params[index].dispatcher = symbol;
+            self.pending.push(index);
+        } else if prior != symbol {
+            raise "conflicting MIR callback dispatchers";
+        }
+    }
+
+    pub fn verify() {
+        for entry in self.supplied {
+            if self.expected.get_or(entry.key, 0) != entry.value {
+                raise "wrong number of MIR callback arguments";
+            }
+        }
+        for edge in self.edges {
+            let (source, key) = edge;
+            let target = self.slots.get_or(key, -1);
+            if target < 0 {
+                raise "invalid MIR callback destination";
+            }
+            self.params[target].sources.push(source);
+        }
+        // Propagate from actual callind sites back to every origin. Each
+        // parameter enters the worklist once, even in recursive groups.
+        while self.pending.len() > 0 {
+            let index = self.pending.pop() ?? 0;
+            let symbol = self.params[index].dispatcher;
+            for source in self.params[index].sources {
+                self.dispatch(source, symbol)?;
+            }
+        }
+        for param in self.params {
+            if param.dispatcher == "" {
+                raise "unbound MIR heap parameter";
+            }
+        }
+    }
+}

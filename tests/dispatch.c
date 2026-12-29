@@ -6,6 +6,8 @@
 
 extern long compose_word(long, long);
 extern double choose_amount(long, long, long, double);
+extern long chain_word(long, long);
+extern double relay_amount(long, long, long);
 extern long bump(long);
 extern double scale(double, long);
 extern _Bool positive(long);
@@ -33,14 +35,17 @@ double apply_amount(long token, double amount, long n) {
 int check_dispatch(void) {
     for (long i = -10; i <= 10; ++i) {
         long a = compose_word(handle, i);
+        long c = chain_word(handle, i);
+        double d = relay_amount(31, i, 17);
         double b = choose_amount(i, 17, 31, 2.5);
+        if (c != a + 2 || d != b) return 3;
         if (a != 2 * i + 6 || b != (i > 0 ? 2.5 * i : 2.5)) return 1;
 #ifndef CROSS_ENTRY
-        printf("%ld\n%ld\n", a, (long)(b * 2));
+        printf("%ld\n%ld\n%ld\n%ld\n", a, c, (long)(d * 2), (long)(b * 2));
 #endif
     }
-    if (words != 42 || predicates != 21 || changes != 10) return 2;
-    return compose_word(9, 7) != 12 || words != 44;
+    if (words != 84 || predicates != 42 || changes != 20) return 2;
+    return compose_word(9, 7) != 12 || chain_word(9, 7) != 14 || words != 88;
 }
 
 #ifdef DISPATCH_MAIN

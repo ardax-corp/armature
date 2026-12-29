@@ -33,10 +33,27 @@ fn choose_amount(
     return x;
 }
 
+#[inline(never)]
+fn relay_word(int n, fn(int x) -> int f) -> int {
+    return compose_word(f, n) + 2;
+}
+
+#[inline(never)]
+fn relay_amount(fn(float amount, int n) -> float f, int n, fn(int n) -> bool pred) -> float {
+    return choose_amount(n, pred, f, 2.5);
+}
+
+#[inline(never)]
+fn chain_word(fn(int x) -> int f, int n) -> int {
+    return relay_word(n, f);
+}
+
 fn main() {
     let i = -10;
     while i <= 10 {
         println(compose_word(bump, i).show())?;
+        println(chain_word(bump, i).show())?;
+        println(((relay_amount(scale, i, positive) * 2.0) as int).show())?;
         println(((choose_amount(i, positive, scale, 2.5) * 2.0) as int).show())?;
         i = i + 1;
     }

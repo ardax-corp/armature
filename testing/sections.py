@@ -285,7 +285,31 @@ def callbacks():
     assert data.count(pred) == 1
     bad = struct.pack("<B5I", 30, 4, 0, 1, 0, 0)
     reject(data.replace(pred, bad), "unbound MIR callback", names, *options)
-    print("Explicit callback dispatch, parameter isolation and signature checks passed")
+    # Direct calls encode every handle as an ordinary word after lowering.
+    # Check provenance before that representation can hide an invalid edge.
+    def label(function):
+        return struct.unpack_from("<I", bodies[function], 8 + len(function))[0]
+
+    def direct(dest, function, *args):
+        return struct.pack("<BIBIII", 8, dest, 0, 0, label(function), len(args)) + struct.pack(
+            f"<{len(args)}I", *args)
+
+    forward = direct(2, "compose_word", 1, 0)
+    assert data.count(forward) == 1
+    for wrong, reason in [
+        (direct(2, "compose_word", 0, 1), "invalid MIR callback destination"),
+        (direct(2, "compose_word", 0, 0), "wrong number of MIR callback arguments"),
+        (direct(2, "chain_word", 1, 0), "unbound MIR heap parameter"),
+    ]:
+        reject(data.replace(forward, wrong), reason, names, *options)
+    mixed = direct(4, "choose_amount", 1, 2, 0, 3)
+    assert data.count(mixed) == 1
+    conflict = direct(4, "choose_amount", 1, 2, 2, 3)
+    reject(data.replace(mixed, conflict), "conflicting MIR callback dispatchers", names, *options)
+    external = header + struct.pack("<I", 1) + bodies["relay_word"]
+    reject(external, "wrong number of MIR callback arguments", "relay_word",
+           *word, "--import", str(label("compose_word")), "outside", "i64,i64,i64")
+    print("Callback dispatch, forwarding, parameter isolation and signature checks passed")
 
 
 def memory():
