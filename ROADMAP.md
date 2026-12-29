@@ -71,8 +71,8 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports I64, Bool and F64 functions
-from optimized MIR text. The integer, Boolean and floating-point fixtures run against both
-Coil engines and all three Armature targets.
+from optimized MIR text. The fixtures cover scalar selections, branches,
+loops and arithmetic across both Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a
    versioned interface for optimized MIR. Keep unsupported operations

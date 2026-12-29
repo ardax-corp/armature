@@ -24,6 +24,10 @@ extern uint32_t flag_loop(uint32_t, int64_t);
 extern uint32_t flag_test(uint32_t, uint32_t);
 extern uint32_t flag_cmp(int64_t, int64_t);
 
+extern int64_t pick_int(uint32_t, int64_t, int64_t);
+extern uint32_t pick_bool(uint32_t, uint32_t, uint32_t);
+extern double pick_float(double, double);
+
 static void print_flag(uint32_t value) {
     puts(value > 1 ? "invalid" : value ? "true" : "false");
 }
@@ -62,6 +66,14 @@ int main(void) {
             print_flag(flag_loop(a, n));
             print_flag(flag_test(a, b));
             print_flag(flag_cmp(i, n));
+        }
+    }
+    for (int i = -8; i <= 8; ++i) {
+        for (int n = 0; n < 6; ++n) {
+            uint32_t c = n & 1;
+            printf("%" PRId64 "\n", pick_int(c, i, n));
+            print_flag(pick_bool(c, i < 0, n < 3));
+            printf("%" PRId64 "\n", (int64_t)pick_float(i, n));
         }
     }
     return 0;

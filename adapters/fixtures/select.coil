@@ -1,0 +1,46 @@
+use io::sync::println;
+
+#[inline(never)]
+fn pick_int(bool c, int a, int b) -> int {
+    let x = if c {
+        a
+    } else {
+        b
+    };
+    return x ^ a;
+}
+
+#[inline(never)]
+fn pick_float(float a, float b) -> float {
+    let x = if a < b {
+        a
+    } else {
+        b
+    };
+    return -x;
+}
+
+#[inline(never)]
+fn pick_bool(bool c, bool a, bool b) -> bool {
+    let x = if c {
+        a
+    } else {
+        b
+    };
+    return !x;
+}
+
+fn main() {
+    let i = -8;
+    while i <= 8 {
+        let n = 0;
+        while n < 6 {
+            let c = (n & 1) != 0;
+            println(pick_int(c, i, n).show())?;
+            println(pick_bool(c, i < 0, n < 3).show())?;
+            println((pick_float(i as float, n as float) as int).show())?;
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+}

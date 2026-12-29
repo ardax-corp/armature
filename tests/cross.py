@@ -229,7 +229,7 @@ def check_imported_floats(arch):
     rng = random.Random(351)
     top = STOP + 4096
     runs = 0
-    for name in ("blend_steps", "ratio_or", "guarded_scale"):
+    for name in ("blend_steps", "ratio_or", "guarded_scale", "pick_float"):
         if arch == "x86_64":
             cpu = Uc(UC_ARCH_X86, UC_MODE_64)
             fp, arg, result = UC_X86_REG_XMM0, UC_X86_REG_RDI, UC_X86_REG_RAX
@@ -251,6 +251,9 @@ def check_imported_floats(arch):
                      for _ in range(256))
         if name == "guarded_scale":
             cases.append((1., 1., (1 << 63) - 1))
+        if name == "pick_float":
+            payload = struct.unpack("<d", struct.pack("<Q", 0x7ff8000000001234))[0]
+            cases.extend([(2., payload, 0), (0., -0., 0)])
         for a, b, n in cases:
             cpu.reg_write(fp, float_word(a))
             cpu.reg_write(fp + 1, float_word(b))
@@ -275,6 +278,11 @@ def check_imported_floats(arch):
                 expected = 0 if math.isnan(value) else int(max(-2**63, min(2**63 - 1, value)))
                 assert signed(cpu.reg_read(result)) == expected, (arch, name, a, n)
                 continue
+            if name == "pick_float":
+                # A select preserves the chosen bits. Only fneg flips the sign.
+                expected = float_word(a if a < b else b) ^ (1 << 63)
+                assert cpu.reg_read(fp) & MASK == expected, (arch, name, a, b)
+                continue
             if name == "blend_steps":
                 expected = -a
                 for _ in range(n):
@@ -291,6 +299,8 @@ def check_imported_floats(arch):
 
 
 FLAGS = {
+    "-pick_bool": lambda c, a, b: not (a if c else b),
+    "-pick_int": lambda c, a, b: (a if c else b) ^ a,
     "-flag_check": lambda enabled, a, b: enabled and signed(a) < signed(b),
     "-flag_loop": lambda x, n: x ^ (n & 1),
     "-flag_flip": lambda x, y: not x or x == y,
@@ -363,11 +373,15 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         if suffix in FLAGS:
             # Only the low word carries a Bool except on LP64D.
             high = 0 if arch == "riscv64" else 0xdeadbeef00000000
-            if suffix == "-flag_check":
+            if suffix in ("-flag_check", "-pick_int", "-pick_bool"):
                 reg = {"aarch64": UC_ARM64_REG_X2, "x86_64": UC_X86_REG_RDX,
                        "riscv64": rv.UC_RISCV_REG_A2}[arch]
-                cpu.reg_write(reg, b)
+                if suffix == "-pick_bool":
+                    a, b = a & 1, b & 1
                 expected = oracle(case & 1, a, b)
+                if suffix == "-pick_bool":
+                    a, b = high | a, high | b
+                cpu.reg_write(reg, b)
                 a, b = high | (case & 1), a
             elif suffix == "-flag_cmp":
                 expected = oracle(a, b)
@@ -423,7 +437,8 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
         if arch != "x86_64" or oracle not in (series, choose, product, divide, modulo, left_shift, right_shift):
             assert bool(writes) == (oracle in (reduction, spill_loop, wide)), (arch, suffix)
-        mask = 0xffffffff if oracle is mix or (suffix in FLAGS and arch != "riscv64") else MASK
+        flag_result = suffix in FLAGS and suffix != "-pick_int"
+        mask = 0xffffffff if oracle is mix or (flag_result and arch != "riscv64") else MASK
         assert cpu.reg_read(result) & mask == expected, (arch, suffix, a, b)
         if oracle is narrow:
             assert cpu.mem_read(data_base, 8) == struct.pack("<Q", updated)

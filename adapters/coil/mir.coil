@@ -171,7 +171,17 @@ fn float_expression(string op, int a, int b) -> Result<Node, string> {
     raise "unsupported MIR operation " + op;
 }
 
+// Both operands have already been evaluated. Each edge passes one
+// operand to the same continuation, without duplicating computations.
+class Selection {
+    pub dst: int,
+    pub width: Width,
+    pub yes: int,
+    pub no: int,
+}
+
 class Source {
+    pub selection: Option<Selection>,
     pub params: Vec<Width>,
     pub label: int,
     pub inputs: Vec<int>,
@@ -186,6 +196,7 @@ class Source {
 impl Source {
     pub static fn new(int label) -> Source {
         return new Source(
+            None,
             Vec::new(),
             label,
             Vec::new(),
@@ -270,7 +281,7 @@ impl Source {
             let dst = number(words[0], "v")?;
             let op = words[2];
             if op == "phi.i64" || op == "phi.f64" || op == "phi.bool" {
-                if self.nodes.len() != 0 || self.label == 0 {
+                if self.nodes.len() != 0 || self.label == 0 || self.inputs.len() != self.phis.len() {
                     raise "invalid phi placement";
                 }
                 let body = line.replace_first(words[0] + " = " + op + " ", "");
@@ -305,6 +316,24 @@ impl Source {
                     );
                 self.inputs.push(dst);
                 self.phis.push(pairs);
+                return;
+            }
+            if op == "select.i64" || op == "select.bool" || op == "select.f64" {
+                if words.len() != 6 || !words[3].ends_with(",") || !words[4].ends_with(",") {
+                    raise "invalid select";
+                }
+                let width = if op == "select.f64" {
+                    Width::F64
+                } else if op == "select.bool" {
+                    Width::Bool
+                } else {
+                    Width::I64
+                };
+                self.operand = number(words[3].replace_first(",", ""), "v")?;
+                let yes = number(words[4].replace_first(",", ""), "v")?;
+                let no = number(words[5], "v")?;
+                self.selection = Some(new Selection(dst, width, yes, no));
+                self.ended = true;
                 return;
             }
             if op == "ineg" && words.len() == 4 {
@@ -427,7 +456,10 @@ fn lower(
                 raise "unknown destination bb" + label.show();
             }
         }
-        if block.successors.len() == 0 {
+        if let Some(choice) = block.selection {
+            value_use(flags, choice.yes);
+            value_use(flags, choice.no);
+        } else if block.successors.len() == 0 {
             value_use(flags, block.operand);
         }
         for node in block.nodes {
@@ -440,6 +472,11 @@ fn lower(
                 let (pred, value) = pair;
                 value_use(flags, value);
                 let index = position(labels, pred);
+                // Only the final segment of a split MIR predecessor
+                // contains its original outgoing edges.
+                while index >= 0 && index + 1 < labels.len() && labels[index + 1] < 0 {
+                    index = index + 1;
+                }
                 if index < 0 || position(blocks[index].successors, block.label) < 0 {
                     raise "invalid phi predecessor";
                 }
@@ -510,7 +547,12 @@ fn lower(
                 },
             }
         }
-        if src.successors.len() == 0 {
+        if let Some(choice) = src.selection {
+            let next = out.len() + 1;
+            let yes = new Edge(next, [lookup(values, choice.yes)?]);
+            let no = new Edge(next, [lookup(values, choice.no)?]);
+            block.exit = Exit::Branch(lookup(values, src.operand)?, yes, no);
+        } else if src.successors.len() == 0 {
             block.exit = Exit::Return(lookup(values, src.operand)?);
         } else {
             let yes = edge(src, blocks, labels, src.successors[0], values)?;
@@ -640,7 +682,17 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
             if blocks.len() == 0 {
                 raise "missing block";
             }
-            blocks[blocks.len() - 1].instruction(line, flags)?;
+            let last = blocks.len() - 1;
+            blocks[last].instruction(line, flags)?;
+            if let Some(choice) = blocks[last].selection {
+                // Keep the MIR label for outgoing phi inputs. A negative
+                // label prevents MIR jumps into the middle of a block.
+                let continuation = Source::new(blocks[last].label);
+                continuation.params.push(choice.width);
+                continuation.inputs.push(choice.dst);
+                labels.push(-blocks.len());
+                blocks.push(continuation);
+            }
         }
     }
     if !closed || blocks.len() == 0 {

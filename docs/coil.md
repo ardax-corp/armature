@@ -123,11 +123,21 @@ by the installed compiler. This prototype accepts the following subset.
 | Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
 | Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64` |
+| Selection | `select.i64`, `select.bool`, `select.f64` with a Boolean condition and two values of the specified type |
 | Control flow | `phi.i64`, `phi.f64`, `phi.bool`, `jump`, `brif`, `return` |
 
 Comparisons can produce Boolean results, feed logical operations or flow
 through a merge. An integer comparison used only by `brif` stays available
 for direct branch lowering. Use `word.i64.bool` to widen a Boolean to I64.
+
+Coil can optimize an `if` expression into a [scalar selection](../adapters/fixtures/select.coil).
+For example, `select.f64 v2, v0, v1` picks `v0` when `v2` is true and `v1`
+otherwise. Both inputs have already been computed, so an earlier checked
+operation can trap even when its result isn't picked. Selection preserves
+the exact bits of the chosen value, including signed zeros and NaN payloads.
+The adapter currently emits a branch with two edges passing different
+values to one continuation block. Each selection adds a block and counts
+toward the same live parameter limits as other branches.
 
 Floating constants use unsigned decimal encodings from the dump, preserving
 negative zero and NaN payloads. Of the listed predicates, only `fcmp.une`
