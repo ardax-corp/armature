@@ -16,24 +16,28 @@ BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
 TARGETS = ("x86_64", "aarch64", "riscv64")
 
 
-def execute(arch, code, params, memory):
+def execute(arch, code, params, memory, traffic=None):
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         regs = [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RDX,
                 x86.UC_X86_REG_RCX, x86.UC_X86_REG_R8, x86.UC_X86_REG_R9]
         result = x86.UC_X86_REG_RAX
+        preserved = [getattr(x86, "UC_X86_REG_" + r)
+                     for r in ("RBX", "RBP", "R12", "R13", "R14", "R15")]
         clobbers = regs + [result, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
         sp, pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
         ret, pushed = b"\xc3", 8
     elif arch == "riscv64":
         cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
         regs = [rv.UC_RISCV_REG_A0 + i for i in range(8)]
+        preserved = [getattr(rv, f"UC_RISCV_REG_S{i}") for i in range(12)]
         clobbers = regs + [getattr(rv, f"UC_RISCV_REG_T{i}") for i in range(7)]
         result = regs[0]
         sp, pc = rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC
         ret, pushed = struct.pack("<I", 0x8067), 0
     else:
         cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+        preserved = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(19, 30)]
         clobbers = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18)]
         regs = clobbers[:8]
         result = regs[0]
@@ -49,6 +53,13 @@ def execute(arch, code, params, memory):
     cpu.mem_write(DATA, struct.pack("<Q", memory))
     for reg, value in zip(regs, params):
         cpu.reg_write(reg, value)
+    for reg in preserved:
+        cpu.reg_write(reg, 0x1234000000000000 + reg)
+    if traffic is not None:
+        def count_stack(uc, access, addr, size, value, data):
+            traffic.append(addr)
+        cpu.hook_add(u.UC_HOOK_MEM_READ | u.UC_HOOK_MEM_WRITE, count_stack,
+                     begin=TOP - 16384, end=TOP - 1)
     cpu.reg_write(sp, TOP - pushed)
     if pushed:
         cpu.mem_write(TOP - pushed, struct.pack("<Q", STOP))
@@ -79,6 +90,9 @@ def execute(arch, code, params, memory):
     cpu.emu_start(BASE, STOP, count=50000)
     if cpu.reg_read(pc) != STOP or cpu.reg_read(sp) != TOP:
         raise ValueError("return or stack pointer")
+    for reg in preserved:
+        if cpu.reg_read(reg) != 0x1234000000000000 + reg:
+            raise ValueError(f"callee-saved register {reg} not restored")
     return cpu.reg_read(result), int.from_bytes(cpu.mem_read(DATA, 8), "little"), events
 
 
@@ -168,6 +182,35 @@ def shrink(arch, blocks, args, path, label, mutate=False):
                 break
         else:
             return blocks
+
+
+def call_loop(arch, path):
+    # The pointer, counter and two inputs remain live through the call.
+    # A branch to block zero must skip the initial register saves.
+    b = Block(5)
+    reply = b.push("call", 64, *([0, 1, 2, 0, 1] * 2))
+    one = b.push("const", 64, 1)
+    left = b.push("sub", 64, 4, one)
+    b.value = b.push("geu", 32, left, one)
+    b.edges = [(0, [reply, 1, 2, 3, left]), (1, [reply])]
+    graph = [b, Block(1)]
+    path.write_text(encode(graph))
+    code = subprocess.check_output(["target/test-compile", arch, path, "0"])
+    counts = []
+    for rounds in (1, 8):
+        args, memory = inputs(0)
+        args[4] = rounds
+        traffic = []
+        expected = interpret(graph, args, memory)
+        if execute(arch, code, args, memory, traffic) != expected:
+            raise RuntimeError(f"{arch} incorrect callback loop")
+        counts.append(len(traffic))
+    # Per call, four stack arguments and a pushed/popped return address
+    # on x86, or two stack arguments and a saved/restored link register.
+    limit = 6 if arch == "x86_64" else 4
+    if counts[1] - counts[0] > 7 * limit:
+        raise RuntimeError(f"{arch} per-iteration stack traffic increased: {counts}")
+    print(f"{arch} callback loop stack accesses for 1 and 8 iterations: {counts}")
 
 
 def constants(arch, path):
@@ -275,6 +318,7 @@ def main():
             wide_loop(arch, path)
             delayed_inputs(arch, path)
             constants(arch, path)
+            call_loop(arch, path)
         for seed in range(opts.seed, opts.seed + opts.count):
             blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
             args = inputs(seed)

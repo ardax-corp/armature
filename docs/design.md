@@ -227,14 +227,48 @@ for the same fixture before and after direct transfers are below.
   to 1235 and 136 on x86-64. AArch64 dropped from 2064 bytes and 414
   accesses to 1920 and 293.
   RBP/R12/R13 memory addressing is covered.
-  Before [#15](https://github.com/ardax-corp/armature/issues/15), remove
-  hard-coded save ranges and verify register restoration. Preserve frameless leaf functions.
+  [Callee-saved registers](#callee-saved-registers) further reduce these
+  counts.
 - [#16](https://github.com/ardax-corp/armature/issues/16) has
   [multi-function objects](modules.md) and cross-linked C callers.
   Both target interfaces return code with function-relative fixups.
   The ELF writer translates them to section offsets and relocation numbers.
   Byte-only generation rejects unresolved fixups. All three native targets
   run mutually recursive generated functions with an external C callee.
+
+### Callee-saved registers
+
+For [#15](https://github.com/ardax-corp/armature/issues/15), reuse the
+volatile register masks already computed at calls. Each live bit scores
+one point, or two inside a loop. The loop analysis runs only on graphs
+that have live values across calls and more than one block. A single
+block can identify a self-loop directly. A score of two justifies trying
+a preserved register. This is a static estimate. Mutually exclusive calls
+can overestimate the benefit and a loop may run only once.
+
+Rank by score, breaking ties by register number. Rename each selected
+register throughout the function and remove it from call masks. A
+one-to-one mapping keeps existing edge identities and operand aliasing.
+This can also rename unrelated short-lived values that reuse the same
+register. The emitter saves a prefix of the target's preserved list after
+the spill slots, then copies incoming arguments. Returns and traps move
+their payloads out before restoring that prefix.
+
+The 20-call graph compared with `6670056` has the following static counts.
+
+| Target | Bytes before → after | Stack accesses before → after |
+| --- | ---: | ---: |
+| x86-64 | 1174 → 838 | 136 → 58 |
+| AArch64 | 1920 → 1168 | 293 → 101 |
+| RV64 | 1600 → 1104 | 221 → 93 |
+
+The one-argument `call_loop` benchmark grows from 77 to 94 bytes on
+x86-64, 80 to 100 on AArch64 and 88 to 112 on RV64. It moves the saves
+outside the loop. A separate [ten-argument callback test](differential.md)
+counts executed stack reads and writes, including the x86 return address.
+Over eight iterations the total falls from 113 to 57 on x86-64 and
+96 to 40 on AArch64 and RV64. One iteration stays at 15, 12 and 12
+respectively. All prior leaf cases retain their sizes and stack counts.
 
 ## Code quality experiments
 

@@ -56,6 +56,8 @@ fn load_params(Code code, Machine target, int count, Vec<int> regs, int frame, b
         while arg < count && arg < fixed {
             if regs[arg] >= FIRST_SLOT {
                 access(code, target, target.abi.args[arg], regs[arg], true);
+            } else if regs[arg] >= 0 && regs[arg] != target.abi.args[arg] {
+                target.copy(code, regs[arg], target.abi.args[arg]);
             }
             arg = arg + 1;
         }

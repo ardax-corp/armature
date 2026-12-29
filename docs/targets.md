@@ -51,6 +51,14 @@ Construct `armature::machine::Abi` with the following fields in order.
 | `alignment` | Stack alignment in bytes, a power of two of at least eight |
 | `entry_bytes` | Bytes occupied by the stacked return address, zero for a link register |
 | `link` | Link register saved across calls, or -1 for a stacked return address |
+| `preserved` | Ordered list of callee-saved integer registers available for promotion |
+
+The experimental `Abi` constructor now takes `preserved` as its last
+argument. Append `[]` to an existing constructor to keep caller saves
+only. Otherwise supply distinct registers outside `available`, the result,
+link, scratch and fixed registers. The allocator stops at the first
+duplicate or conflict with a declared register. Include only registers
+that every instruction callback can encode, including stack accesses.
 
 Use register numbers 0 through 31. Exclude fixed registers from the mask.
 Scratch registers must be distinct and outside the argument list. They may
@@ -147,7 +155,7 @@ Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.
 
 For graphs, the shared emitter reserves the largest block spill frame
-once before block zero. Only external entry reads the caller's stack
+and any callee saves once before block zero. Only external entry reads the caller's stack
 arguments. Your node encoder must accept internal parameters in any
 allocatable register or spill slot. The pointer scratch holds a saved
 value during edge cycles. When both blocks spill, the second scratch
@@ -162,16 +170,24 @@ An empty `incoming` means there are no hints. You may ignore the hints.
 Return a tuple of locations, aligned frame size in bytes and call masks.
 Honor the external ABI for block zero. Keep parameter homes distinct for
 live inputs and reserve the scratch registers as described above.
-`branches::placements(policy, graph)?` collects the plan for a verified
-graph. Reuse it only with that graph, target and instruction selection.
+`branches::placements(policy, graph)?` collects the initial volatile
+assignments for a verified graph. Use
+`branches::plan_for(policy, target, graph)?` for the final plan with
+callee saves, as used by `lower`. Reuse it only with that graph, target
+and instruction selection. The first `plan.kept` entries of `preserved`
+are saved above the `plan.frame` bytes of spill space.
 
-For straight-line functions, `registers::layout_for(target, f)` returns
-locations, frame size in bytes and live masks in call order. Verify the
-function first. After reserving the frame, call
-`stack::load_params(code, target, f.params.len(), regs, frame, true)`
-even for signatures that fit in argument registers. This saves any
-register inputs assigned to spill slots and loads incoming stack words.
-The shared graph emitter already does this. See [x64.coil](../src/armature/x64.coil) and
+For a verified straight-line function, use
+`preserve::function_plan(target, f)?`. It returns
+`(regs, frame, saved, kept)`. The first three fields have the same meaning
+as in `registers::layout_for`, with the promoted registers removed from
+the per-call masks. Call
+`preserve::enter(code, target, f.params.len(), regs, frame, kept)`
+before emitting nodes. It reserves the aligned frame, saves preserved
+registers and imports register and stack arguments. Copy the result
+to its ABI register **before** calling
+`preserve::leave(code, target, frame, kept)`, then emit the return.
+The shared graph emitter already handles these steps. See [x64.coil](../src/armature/x64.coil) and
 [a64.coil](../src/armature/a64.coil) for complete implementations.
 Package the output with [custom ELF flags](typed.md#custom-elf-flags)
 or [a custom module](modules.md#custom-targets).

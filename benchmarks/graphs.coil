@@ -20,7 +20,7 @@ use armature::graph::verify_graph;
 use armature::graph::generate_graph;
 use armature::branches::LocalAllocator;
 use armature::branches::Placements;
-use armature::branches::placements;
+use armature::branches::plan_for;
 use armature::branches::emit_plan;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
@@ -132,6 +132,22 @@ fn carried() -> Graph {
     body.exit = Exit::Branch(end, new Edge(2, out), new Edge(1, back));
     finish.exit = Exit::Return(sum);
     return new Graph([start, body, finish], w);
+}
+
+// An indirect call inside a counted loop. Keep the pointer, counter and
+// increment across the call. A back edge to block zero skips the prologue.
+fn callback_loop() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w]);
+    let reply = b.push(Node::Call(0, [1], w));
+    let acc = b.push(Node::Apply(Binary::Add, reply, 2));
+    let one = b.push(Node::Const(w, 1));
+    let next = b.push(Node::Apply(Binary::Sub, 3, one));
+    let more = b.push(Node::Apply(Binary::GeU, next, one));
+    b.exit = Exit::Branch(more, new Edge(0, [0, acc, 2, next]), new Edge(1, [acc]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    return new Graph([b, end], w);
 }
 
 fn calls() -> Graph {
@@ -247,7 +263,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     }
     let alloc = new LocalAllocator(machine(t));
     let types = verify_graph(g)?;
-    let plan = placements(alloc, g)?;
+    let plan = plan_for(alloc, alloc.target, g)?;
     let bytes = compile(t, g)?;
     let compiler = match t {
         Native::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
@@ -278,7 +294,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     let verified = mono_nanos();
     i = 0;
     while i < rounds {
-        let result = placements(alloc, g)?;
+        let result = plan_for(alloc, alloc.target, g)?;
         check = check + result.regs.len();
         i = i + 1;
     }
@@ -361,6 +377,8 @@ fn main() {
         delayed(14)
     } else if argv[2] == "delay6" {
         delayed(6)
+    } else if argv[2] == "call_loop" {
+        callback_loop()
     } else if argv[2] == "calls" {
         calls()
     } else if argv[2] == "apply" || argv[2] == "add5" {

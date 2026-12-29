@@ -17,9 +17,9 @@ riscv64 nested 40 0
 x86_64 carried 953 106
 aarch64 carried 652 70
 riscv64 carried 700 88
-x86_64 calls 1174 136
-aarch64 calls 1920 293
-riscv64 calls 1600 221
+x86_64 calls 838 58
+aarch64 calls 1168 101
+riscv64 calls 1104 93
 x86_64 apply 29 2
 aarch64 apply 44 4
 riscv64 apply 48 4
@@ -50,6 +50,9 @@ riscv64 const12 244 0
 x86_64 const20 264 0
 aarch64 const20 324 0
 riscv64 const20 404 0
+x86_64 call_loop 94 6
+aarch64 call_loop 100 8
+riscv64 call_loop 112 8
 x86_64 add5-ordered 5 0
 aarch64 add5-ordered 8 0
 riscv64 add5-ordered 8 0
@@ -68,9 +71,9 @@ riscv64 nested-ordered 40 0
 x86_64 carried-ordered 953 106
 aarch64 carried-ordered 652 70
 riscv64 carried-ordered 700 88
-x86_64 calls-ordered 1174 136
-aarch64 calls-ordered 1920 293
-riscv64 calls-ordered 1600 221
+x86_64 calls-ordered 838 58
+aarch64 calls-ordered 1168 101
+riscv64 calls-ordered 1104 93
 x86_64 apply-ordered 29 2
 aarch64 apply-ordered 44 4
 riscv64 apply-ordered 48 4
@@ -101,3 +104,6 @@ riscv64 const12-ordered 244 0
 x86_64 const20-ordered 264 0
 aarch64 const20-ordered 324 0
 riscv64 const20-ordered 404 0
+x86_64 call_loop-ordered 94 6
+aarch64 call_loop-ordered 100 8
+riscv64 call_loop-ordered 112 8

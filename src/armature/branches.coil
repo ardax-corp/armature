@@ -18,8 +18,13 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::registers::layout_with;
 use armature::registers::MAX_ARGUMENTS;
-use armature::stack::adjust;
-use armature::stack::load_params;
+use armature::preserve::tally;
+use armature::preserve::choose;
+use armature::preserve::rename;
+use armature::preserve::enter;
+use armature::preserve::leave;
+use armature::flow::analyze_flow;
+use armature::loops::layout;
 use armature::stack::reload;
 use armature::stack::access;
 use armature::flow::filled;
@@ -375,6 +380,8 @@ class Placements {
     pub saves: Vec<Vec<int>>,
     pub sizes: Vec<int>,
     pub frame: int,
+    pub kept: int,
+    pub live_calls: bool,
 }
 
 fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
@@ -384,6 +391,8 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
         Vec::with_capacity(n),
         Vec::with_capacity(n),
         0,
+        0,
+        false,
     );
     for block in g.blocks {
         if block.params.len() > MAX_ARGUMENTS {
@@ -413,9 +422,55 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
         let (regs, frame, saved) = source.at(index, block, incoming, previous)?;
         plan.sizes.push(frame);
         plan.regs.push(regs);
+        if !plan.live_calls && saved.len() > 0 {
+            for mask in saved {
+                if mask != 0 {
+                    plan.live_calls = true;
+                    break;
+                }
+            }
+        }
         plan.saves.push(saved);
         if frame > plan.frame {
             plan.frame = frame;
+        }
+    }
+    return Ok(plan);
+}
+
+// Leaf graphs do not need flow analysis or a register score table.
+fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {
+    let plan = placements(source, g)?;
+    if !plan.live_calls || target.abi.preserved.len() == 0 {
+        return Ok(plan);
+    }
+    let scores: Vec<int> = Vec::new();
+    if g.blocks.len() == 1 {
+        let repeated = match g.blocks[0].exit {
+            Exit::Jump(_) => true,
+            Exit::Branch(_, _, _) => true,
+            default => false,
+        };
+        if !repeated && plan.saves[0].len() < 2 {
+            return Ok(plan);
+        }
+        scores = filled(FIRST_SLOT, 0);
+        tally(scores, plan.saves[0], repeated);
+    } else {
+        let flow = analyze_flow(g.blocks)?;
+        let loops = layout(flow);
+        scores = filled(FIRST_SLOT, 0);
+        for id in flow.order {
+            tally(scores, plan.saves[id], loops.depth[id] > 0);
+        }
+    }
+    let (count, removed) = choose(target.abi, scores, plan.frame);
+    if count > 0 {
+        plan.kept = count;
+        let i = 0;
+        while i < g.blocks.len() {
+            rename(plan.regs[i], plan.saves[i], scores, removed);
+            i = i + 1;
         }
     }
     return Ok(plan);
@@ -466,7 +521,7 @@ fn lower<T: Locations>(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
-    return emit_plan(placements(source, g)?, target, g, types, emit_nodes);
+    return emit_plan(plan_for(source, target, g)?, target, g, types, emit_nodes);
 }
 
 fn emit_plan(
@@ -496,9 +551,8 @@ fn emit_graph_body(
     let scratch = target.abi.pointer;
     let frame = plan.frame;
     let code = Code::reserve(g.blocks.len() * 16);
-    adjust(code, target, frame, true);
     // Back edges to block zero land after the external ABI prologue.
-    load_params(code, target, g.blocks[0].params.len(), plan.regs[0], frame, true);
+    enter(code, target, g.blocks[0].params.len(), plan.regs[0], frame, plan.kept);
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
     let fixes: Vec<(int, int, bool)> = Vec::new();
     for block in g.blocks {
@@ -512,7 +566,7 @@ fn emit_graph_body(
             },
             Exit::Return(id) => {
                 copy_reg(code, target, target.abi.result, regs[id]);
-                adjust(code, target, frame, false);
+                leave(code, target, frame, plan.kept);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
@@ -520,7 +574,7 @@ fn emit_graph_body(
                     raise Error::Unsupported("trap needs two integer argument registers");
                 }
                 parallel(code, target, args, [regs[reason], regs[site]], scratch);
-                adjust(code, target, frame, false);
+                leave(code, target, frame, plan.kept);
                 target.trap(code);
             },
             Exit::Jump(edge) => {

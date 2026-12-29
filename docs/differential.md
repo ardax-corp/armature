@@ -40,7 +40,12 @@ private test data and have no compatibility guarantee.
 - The [runner](../testing/differential.py) compares the return value, final
   memory word and ordered trace of stores and ten-argument callbacks.
   The callback checks stack alignment and overwrites volatile registers.
-  The runner also checks that the function returns with the stack restored.
+  The runner seeds all callee-saved registers with distinct 64-bit words
+  and checks that every word and the stack pointer survive the function.
+- A callback loop runs once and eight times. The difference in stack
+  accesses isolates the work per additional call. It may include
+  outgoing stack arguments and return-address traffic. Saving loop inputs
+  on every iteration fails the test.
 - Constant-pressure cases force both operands into scratch registers
   with a spilled result. They cover I32 and I64 arithmetic, conversions,
   AArch64 remainder and a constant kept across a callback. Ordered stores

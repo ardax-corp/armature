@@ -1,5 +1,5 @@
 use armature::ir::is_comparison;
-use armature::registers::layout_for;
+use armature::preserve::function_plan;
 use armature::machine::Machine;
 use armature::builtins::native_machine as machine;
 use armature::calls::arrange;
@@ -19,12 +19,10 @@ use armature::ir::Binary;
 use armature::branches::LocalAllocator;
 use armature::branches::MoveSink;
 use armature::branches::transfer;
-use armature::branches::placements;
+use armature::branches::plan_for;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::stack::REMATERIALIZE;
-use armature::x64::function_layout as x64_layout;
-use armature::a64::function_layout as a64_layout;
 
 class Symbols {
     pub cells: Vec<int>,
@@ -131,6 +129,7 @@ fn check_call(
     int call,
     Vec<int> saved,
     int allowed,
+    int kept_mask,
     int dst,
 ) -> Result<bool, string> {
     for x in inputs {
@@ -146,7 +145,7 @@ fn check_call(
     }
     let r = 0;
     while r < FIRST_SLOT {
-        if (mask & (1 << r)) == 0 {
+        if ((mask | kept_mask) & (1 << r)) == 0 {
             cells[r] = -1;
         }
         r = r + 1;
@@ -162,7 +161,7 @@ fn check_block(
     int frame,
     Vec<int> saved,
 ) -> Result<bool, string> {
-    return check_with(t, b, graph, regs, frame, saved, [], true);
+    return check_with(t, b, graph, regs, frame, saved, [], true, 0);
 }
 
 fn check_with(
@@ -174,6 +173,7 @@ fn check_with(
     Vec<int> saved,
     Vec<Vec<int>> plans,
     bool external,
+    int kept,
 ) -> Result<bool, string> {
     if regs.len() != b.params.len() + b.nodes.len() || frame < 0 || frame > 4080 || frame % 16 != 0 {
         raise "invalid layout size";
@@ -206,6 +206,20 @@ fn check_with(
     } else if graph {
         allowed = allowed & ~(1 << 11);
     }
+    let preserved: Vec<int> = match t {
+        Native::SystemV64 => [3, 12, 13, 14, 15],
+        Native::Aapcs64 => [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        Native::Lp64d => [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+    };
+    if kept < 0 || kept > preserved.len() || frame + kept * 8 > 4080 {
+        raise "invalid callee saves";
+    }
+    let kept_mask = 0;
+    let k = 0;
+    while k < kept {
+        kept_mask = kept_mask | (1 << preserved[k]);
+        k = k + 1;
+    }
     let cells: Vec<int> = Vec::new();
     while cells.len() < FIRST_SLOT + frame / 8 {
         cells.push(-1);
@@ -213,7 +227,7 @@ fn check_with(
     for loc in regs {
         if loc < REMATERIALIZE ||
            loc >= cells.len() ||
-           (loc >= 0 && loc < FIRST_SLOT && (allowed & (1 << loc)) == 0) {
+           (loc >= 0 && loc < FIRST_SLOT && ((allowed | kept_mask) & (1 << loc)) == 0) {
             raise "invalid location " + loc.show();
         }
     }
@@ -221,7 +235,12 @@ fn check_with(
     while id < b.params.len() {
         let loc = regs[id];
         if loc != -1 {
-            if loc < 0 || (external && id < args.len() && loc < FIRST_SLOT && args[id] != loc) {
+            if loc < 0 ||
+               (external &&
+                id < args.len() &&
+                loc < FIRST_SLOT &&
+                args[id] != loc &&
+                (kept_mask & (1 << loc)) == 0) {
                 raise "wrong input location for parameter " + id.show();
             }
             if cells[loc] >= 0 {
@@ -310,11 +329,37 @@ fn check_with(
             },
             Node::Call(p, inputs, _) => {
                 read(cells, regs, p)?;
-                check_call(t, regs, cells, p, inputs, args, scratch, call, saved, allowed, dst)?;
+                check_call(
+                    t,
+                    regs,
+                    cells,
+                    p,
+                    inputs,
+                    args,
+                    scratch,
+                    call,
+                    saved,
+                    allowed,
+                    kept_mask,
+                    dst,
+                )?;
                 call = call + 1;
             },
             Node::Direct(_, inputs, _) => {
-                check_call(t, regs, cells, -1, inputs, args, scratch, call, saved, allowed, dst)?;
+                check_call(
+                    t,
+                    regs,
+                    cells,
+                    -1,
+                    inputs,
+                    args,
+                    scratch,
+                    call,
+                    saved,
+                    allowed,
+                    kept_mask,
+                    dst,
+                )?;
                 call = call + 1;
             },
         }
@@ -376,19 +421,15 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
     if g.blocks.len() == 1 {
         if let Exit::Return(id) = b.exit {
             let f = new Function(b.params, g.result, b.nodes, id);
-            let result = match t {
-                Native::SystemV64 => x64_layout(f),
-                Native::Aapcs64 => a64_layout(f),
-                Native::Lp64d => layout_for(alloc.target, f),
-            };
+            let result = function_plan(alloc.target, f);
             if let Ok(p) = result {
-                let (regs, frame, saved) = p;
-                return check_block(t, b, false, regs, frame, saved);
+                let (regs, frame, saved, kept) = p;
+                return check_with(t, b, false, regs, frame, saved, [], true, kept);
             }
             raise "allocation failed";
         }
     }
-    if let Ok(p) = placements(alloc, g) {
+    if let Ok(p) = plan_for(alloc, alloc.target, g) {
         let i = 0;
         for block in g.blocks {
             if let Err(message) = check_with(
@@ -400,6 +441,7 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
                 p.saves[i],
                 p.regs,
                 i == 0,
+                p.kept,
             ) {
                 raise "block " + i.show() + " " + message;
             }

@@ -74,8 +74,8 @@ fn main() {
 - Each call temporarily reserves space for stack arguments, saved
   registers and alignment. The backend preserves values used after the
   call and restores the stack pointer. AArch64 and RV64 also save the
-  caller's link register. This storage is separate from the block spill
-  frame.
+  caller's link register. This storage is separate from the shared
+  function frame.
 
 ## Argument placement
 
@@ -87,6 +87,26 @@ pointer as an extra destination. A scratch register breaks cycles. Only
 registers holding values needed after the call need a save and reload.
 For the `apply` example above, x86-64 saves and restores `x` once. AArch64
 also saves and restores its link register.
+
+## Preserved registers
+
+No IR changes are required. For values live across repeated calls, the
+backend can use registers preserved by the callee. It saves the original
+contents once at function entry and restores them on returns and trap
+exits. Back edges to block zero skip this setup. A function without calls
+never reserves space for these saves. An isolated call outside a loop
+keeps the usual caller saves.
+
+| Target | Eligible registers | Left available for a frame pointer |
+| --- | --- | --- |
+| System V x86-64 | RBX, R12–R15 | RBP |
+| AArch64 | X19–X28 | X29 |
+| RV64 | s1–s11 | s0 |
+
+These registers share the 4,080-byte function frame limit with spill slots.
+Spills take priority. If the saves would exceed the limit, the remaining
+values use caller saves. The choice is an optimization and may change
+between releases. See the [measurements](design.md#callee-saved-registers).
 
 ## Try a round trip
 
@@ -123,11 +143,11 @@ rejects calls.
 
 ## Finding live values during a call
 
-The built-in System V and AAPCS64 targets support **conservative scanning**
+The built-in System V, AAPCS64 and RV64 targets support **conservative scanning**
 at synchronous calls. For every nonconstant I64 value defined before the
 call and needed after it in the final IR, the suspended caller retains a
 whole, unmodified word in an aligned stack slot or a callee-saved integer
-register. The current emitters use stack slots. A scanner must cover both
+register. A scanner must cover both
 locations, including register saves made by intervening callees. No fixed
 slot numbering is part of the API.
 

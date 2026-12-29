@@ -27,13 +27,13 @@ use armature::graph::Graph;
 use armature::graph::GraphBackend;
 use armature::branches::LocalAllocator;
 use armature::branches::lower;
-use armature::registers::layout_for;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::stack::access;
-use armature::stack::adjust;
+use armature::preserve::enter;
+use armature::preserve::leave;
+use armature::preserve::function_plan;
 use armature::stack::reload;
-use armature::stack::load_params;
 use armature::immediates::select;
 use armature::immediates::literal;
 use armature::calls::indirect;
@@ -46,7 +46,17 @@ fn trap(Code code) {
 
 fn machine() -> Machine {
     // a0-a7, t0-t5. Reserve t6 for large addresses, including stack copies.
-    let abi = new Abi([10, 11, 12, 13, 14, 15, 16, 17], 10, 0x7003fce0, 5, 6, 16, 0, 1);
+    let abi = new Abi(
+        [10, 11, 12, 13, 14, 15, 16, 17],
+        10,
+        0x7003fce0,
+        5,
+        6,
+        16,
+        0,
+        1,
+        [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+    );
     return new Machine(
         abi,
         copy_reg,
@@ -521,13 +531,12 @@ fn emit_nodes(
 impl Backend for Lp64d {
     pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
-        let (regs, frame, saved) = layout_for(target, f)?;
+        let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
-        adjust(code, target, frame, true);
-        load_params(code, target, f.params.len(), regs, frame, true);
+        enter(code, target, f.params.len(), regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
         copy_reg(code, 10, reload(code, target, regs[f.output], 10));
-        adjust(code, target, frame, false);
+        leave(code, target, frame, kept);
         ret(code);
         return Ok(code.artifact());
     }

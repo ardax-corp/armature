@@ -30,8 +30,9 @@ use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::layout_for;
 use armature::registers::EFFECT_ONLY;
-use armature::stack::adjust;
-use armature::stack::load_params;
+use armature::preserve::enter;
+use armature::preserve::leave;
+use armature::preserve::function_plan;
 use armature::stack::reload;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
@@ -45,13 +46,11 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
-        let (regs, frame, saved) = layout_for(target, f)?;
+        let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
-        adjust(code, target, frame, true);
-        load_params(code, target, f.params.len(), regs, frame, true);
+        enter(code, target, f.params.len(), regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
         let src = reload(code, target, regs[f.output], 0);
-        adjust(code, target, frame, false);
         if src != 0 {
             let mov = 0x2a0003e0;
             if f.result == Width::I64 {
@@ -59,6 +58,7 @@ impl Backend for Aapcs {
             }
             code.word(mov | (src << 16));
         }
+        leave(code, target, frame, kept);
         code.word(0xd65f03c0);
         return Ok(code.artifact());
     }
@@ -468,7 +468,17 @@ fn trap(Code code) {
 }
 
 fn machine() -> Machine {
-    let abi = new Abi([0, 1, 2, 3, 4, 5, 6, 7], 0, 0xffff, 16, 17, 16, 0, 30);
+    let abi = new Abi(
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        0,
+        0xffff,
+        16,
+        17,
+        16,
+        0,
+        30,
+        [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+    );
     return new Machine(
         abi,
         copy_reg,

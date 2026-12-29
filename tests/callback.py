@@ -68,7 +68,12 @@ def check(arch):
         end = TOP - pushed
         raw = uc.mem_read(begin, end - begin)
         visible = {word for word, in struct.iter_unpack("<Q", raw)}
-        visible.update(uc.reg_read(reg) for reg in preserved)
+        kept = {uc.reg_read(reg) for reg in preserved}
+        visible.update(kept)
+        if len(calls) <= 2:
+            # These four words cross both calls. No per-call stack saves
+            # should be necessary even for the callback pointer passed on the stack.
+            assert {a, b, total, CALLBACK} <= kept, (arch, len(calls), kept)
         required = [{a, b, total, CALLBACK}, {a, b, total, CALLBACK},
                     {value, *words}][len(calls) - 1]
         assert required <= visible, (arch, len(calls), required - visible)

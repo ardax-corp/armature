@@ -80,8 +80,10 @@ Coil engines and all three Armature targets.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
-3. **Calls and FFI.** Add callee-saved register
-   allocation, floating point, aggregate passing and signature checking.
+3. **Calls and FFI.** The three integer backends now use
+   [callee-saved registers](docs/calls.md#preserved-registers) across
+   repeated calls. Add floating point, aggregate passing and signature
+   checking.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

@@ -1,3 +1,6 @@
+use armature::preserve::choose;
+use armature::preserve::tally;
+use armature::flow::filled;
 use tests::{assert, matches};
 use armature::Code;
 use armature::Artifact;
@@ -45,7 +48,7 @@ fn trace_stack(Code code, int reg, int slot, bool store) {
 
 fn trace_machine() -> Machine {
     let m = machine();
-    m.abi = new Abi([11], 10, (1 << 10) | (1 << 11), 5, 6, 32, 0, 1);
+    m.abi = new Abi([11], 10, (1 << 10) | (1 << 11), 5, 6, 32, 0, 1, []);
     m.copy = trace_copy;
     m.ret = trace_return;
     m.call = trace_call;
@@ -119,4 +122,40 @@ test("wide transfers adjust the frame only at external entry and return") {
     }
     assert!(adjustments == 2);
     assert!(bytes[0] == 32 as byte && bytes[bytes.len() - 2] == 32 as byte);
+}
+
+test("trap arguments are copied before restoring preserved registers") {
+    let m = trace_machine();
+    m.abi.args = [11, 10];
+    m.abi.preserved = [12, 13];
+    m.trap = trace_return;
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Direct("tick", [], w));
+    let _ = b.push(Node::Direct("tick", [], w));
+    b.exit = Exit::Trap(0, 1);
+    let g = new Graph([b], w);
+    let code = lower(new LocalAllocator(m), m, g, verify_graph(g)?, empty)?;
+    // Save both original words, import arguments and emit the body marker.
+    // The trap reads its payload before either saved word is restored.
+    let expected: Vec<byte> = [
+        32, 12, 0, 13, 1, 13, 11, 12, 10, 255, 11, 13, 10, 12, 12, 0, 13, 1, 32, 99,
+    ];
+    assert!(code.bytes == expected);
+}
+
+test("preservation honors target alignment, reserved registers and the frame cap") {
+    let abi = trace_machine().abi;
+    abi.preserved = [12, 13];
+    let scores = filled(32, 0);
+    tally(scores, [1 << 10, (1 << 10) | (1 << 11)], false);
+    let (none, empty_mask) = choose(abi, scores, 4064);
+    assert!(none == 0 && empty_mask == 0);
+    let (one, mask) = choose(abi, scores, 4032);
+    assert!(one == 1 && mask == 1 << 10);
+    abi.preserved = [abi.pointer];
+    let hot = filled(32, 0);
+    tally(hot, [1 << 10], true);
+    let (blocked, zero) = choose(abi, hot, 0);
+    assert!(blocked == 0 && zero == 0);
 }

@@ -29,8 +29,9 @@ use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::layout_for;
 use armature::registers::EFFECT_ONLY;
-use armature::stack::adjust;
-use armature::stack::load_params;
+use armature::preserve::enter;
+use armature::preserve::leave;
+use armature::preserve::function_plan;
 use armature::stack::reload;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
@@ -49,16 +50,15 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
         let target = machine();
-        let (regs, frame, saved) = layout_for(target, f)?;
+        let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
-        adjust(code, target, frame, true);
-        load_params(code, target, f.params.len(), regs, frame, true);
+        enter(code, target, f.params.len(), regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
         let src = reload(code, target, regs[f.output], 0);
-        adjust(code, target, frame, false);
         if src != 0 {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
         }
+        leave(code, target, frame, kept);
         code.emit(0xc3);
         return Ok(code.artifact());
     }
@@ -663,7 +663,7 @@ fn trap(Code code) {
 }
 
 fn machine() -> Machine {
-    let abi = new Abi([7, 6, 2, 1, 8, 9], 0, 0xfc7, 11, 10, 16, 8, -1);
+    let abi = new Abi([7, 6, 2, 1, 8, 9], 0, 0xfc7, 11, 10, 16, 8, -1, [3, 12, 13, 14, 15]);
     return new Machine(
         abi,
         copy_reg,

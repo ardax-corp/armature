@@ -1,0 +1,125 @@
+// Rank volatile registers by the saves they would require. Rename each
+// chosen register throughout the function so edge permutations, aliases
+// and per-instruction constraints stay valid.
+use armature::machine::Machine;
+use armature::machine::Abi;
+use armature::flow::filled;
+use armature::registers::layout_for;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::stack::FIRST_SLOT;
+use armature::stack::adjust;
+use armature::stack::access;
+use armature::stack::load_params;
+use armature::Code;
+
+fn tally(Vec<int> scores, Vec<int> saves, bool repeated) {
+    for bits in saves {
+        let mask = bits;
+        let r = 0;
+        while mask != 0 {
+            if (mask & 1) != 0 {
+                scores[r] = scores[r] + (if repeated {
+                    2
+                } else {
+                    1
+                });
+            }
+            mask = mask >> 1;
+            r = r + 1;
+        }
+    }
+}
+
+// Use a prefix of the ABI's ordered list. A single save outside a
+// loop cannot amortize a function-wide save and restore.
+fn choose(Abi abi, Vec<int> scores, int frame) -> (int, int) {
+    let count = 0;
+    let removed = 0;
+    let occupied = abi.available | abi.reserved() | (1 << abi.result);
+    if abi.link >= 0 {
+        occupied = occupied | (1 << abi.link);
+    }
+    for dst in abi.preserved {
+        // An invalid or duplicate entry ends the usable prefix.
+        if dst < 0 || dst >= FIRST_SLOT || (occupied & (1 << dst)) != 0 {
+            break;
+        }
+        occupied = occupied | (1 << dst);
+        if abi.aligned(frame + (count + 1) * 8) > 4080 {
+            break;
+        }
+        let best = -1;
+        let weight = 1;
+        let r = 0;
+        while r < FIRST_SLOT {
+            if scores[r] > weight {
+                best = r;
+                weight = scores[r];
+            }
+            r = r + 1;
+        }
+        if best < 0 {
+            break;
+        }
+        // Negative entries encode the new register, including register 0.
+        scores[best] = -1 - dst;
+        removed = removed | (1 << best);
+        count = count + 1;
+    }
+    return (count, removed);
+}
+
+fn rename(Vec<int> regs, Vec<int> saves, Vec<int> scores, int removed) {
+    let i = 0;
+    while i < regs.len() {
+        let loc = regs[i];
+        if loc >= 0 && loc < FIRST_SLOT && scores[loc] < 0 {
+            regs[i] = -1 - scores[loc];
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < saves.len() {
+        saves[i] = saves[i] & ~removed;
+        i = i + 1;
+    }
+}
+
+fn function_plan(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>, int), Error> {
+    let (regs, frame, saves) = layout_for(target, f)?;
+    let kept = 0;
+    if saves.len() > 1 && target.abi.preserved.len() > 0 {
+        let scores = filled(FIRST_SLOT, 0);
+        tally(scores, saves, false);
+        let (count, removed) = choose(target.abi, scores, frame);
+        if count > 0 {
+            rename(regs, saves, scores, removed);
+            kept = count;
+        }
+    }
+    return Ok((regs, frame, saves, kept));
+}
+
+// The extra words follow the shared spill slots. Save the original
+// registers before loading any incoming values into them.
+fn enter(Code code, Machine t, int params, Vec<int> regs, int frame, int kept) {
+    let total = t.abi.aligned(frame + kept * 8);
+    adjust(code, t, total, true);
+    let i = 0;
+    while i < kept {
+        access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, true);
+        i = i + 1;
+    }
+    load_params(code, t, params, regs, total, true);
+}
+
+// Copy the return or trap payload out before restoring these registers.
+fn leave(Code code, Machine t, int frame, int kept) {
+    let i = 0;
+    while i < kept {
+        access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, false);
+        i = i + 1;
+    }
+    adjust(code, t, t.abi.aligned(frame + kept * 8), false);
+}
