@@ -32,7 +32,7 @@ fn assign(
         raise Error::TooManyParameters(params);
     }
     let last = live_until(params, nodes, roots);
-    let (regs, size, saved) = place(params, nodes, args, available, last, false)?;
+    let (regs, size, saved) = place(params, nodes, args, available, last, false, -1, -1)?;
     return Ok(regs);
 }
 
@@ -59,7 +59,7 @@ fn layout(
     int available,
     int scratch,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout_with(new PlainInputs(), params, nodes, roots, args, available, scratch);
+    return layout_with(new PlainInputs(), params, nodes, roots, args, available, scratch, -1, -1);
 }
 
 fn layout_with<T: Inputs>(
@@ -70,15 +70,17 @@ fn layout_with<T: Inputs>(
     Vec<int> args,
     int available,
     int scratch,
+    int return_id,
+    int result_reg,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
     let last = live_with(policy, params, nodes, roots);
-    if let Ok(layout) = place(params, nodes, args, available, last, false) {
+    if let Ok(layout) = place(params, nodes, args, available, last, false, return_id, result_reg) {
         return Ok(layout);
     }
-    return place(params, nodes, args, available & ~scratch, last, true);
+    return place(params, nodes, args, available & ~scratch, last, true, return_id, result_reg);
 }
 
 fn place(
@@ -88,6 +90,8 @@ fn place(
     int available,
     Vec<int> last,
     bool spill,
+    int return_id,
+    int result_reg,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
@@ -188,6 +192,15 @@ fn place(
             regs.push(EFFECT_ONLY);
             free = free | release;
             continue;
+        }
+        // Replace a dying input's register only when the ABI result
+        // register is already free. Never displace a live value or slot.
+        if id == return_id && dst < FIRST_SLOT && (free & (1 << result_reg)) != 0 {
+            if dst >= 0 {
+                release = release | (1 << dst);
+            }
+            dst = result_reg;
+            free = free & ~(1 << dst);
         }
         if dst < 0 {
             if free != 0 {

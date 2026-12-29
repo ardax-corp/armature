@@ -37,6 +37,8 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
         [7, 6, 2, 1, 8, 9],
         0xfc7,
         (1 << 10) | (1 << 11),
+        f.output,
+        0,
     );
 }
 
@@ -61,9 +63,12 @@ impl Backend for SystemV {
     }
 }
 
-// Encode [base] including the special ModRM forms for stack and frame bases.
-fn memory(Code code, int opcode, bool wide, int base, int reg) {
+// Shared addressing for loads, stores and LEA. An index of -1 means no index.
+fn address(Code code, int opcode, bool wide, int base, int reg, int index, int displacement) {
     let rex = 0x40 | ((reg >> 3) << 2) | (base >> 3);
+    if index >= 8 {
+        rex = rex | 2;
+    }
     if wide {
         rex = rex | 8;
     }
@@ -73,22 +78,49 @@ fn memory(Code code, int opcode, bool wide, int base, int reg) {
     }
     code.emit(opcode);
     let rm = base & 7;
-    let modrm = ((reg & 7) << 3) | rm;
-    if rm == 5 {
-        // RBP/R13 without a displacement would select RIP-relative addressing.
-        code.emit(0x40 | modrm);
-        code.emit(0);
-    } else {
-        code.emit(modrm);
-        if rm == 4 {
-            code.emit(0x24); // RSP/R12 requires a SIB with no index.
-        }
+    // RBP/R13 with mod=00 would encode a different addressing mode.
+    let mode = 0;
+    if displacement < -128 || displacement > 127 {
+        mode = 0x80;
+    } else if displacement != 0 || rm == 5 {
+        mode = 0x40;
     }
+    let modrm = mode | ((reg & 7) << 3);
+    if index >= 0 || rm == 4 {
+        code.emit(modrm | 4);
+        let scale_index = if index < 0 {
+            0x20
+        } else {
+            (index & 7) << 3
+        };
+        code.emit(scale_index | rm);
+    } else {
+        code.emit(modrm | rm);
+    }
+    if mode == 0x40 {
+        code.emit(displacement);
+    } else if mode == 0x80 {
+        code.word(displacement);
+    }
+}
+
+fn memory(Code code, int opcode, bool wide, int base, int reg) {
+    address(code, opcode, wide, base, reg, -1, 0);
 }
 
 // Group 1 immediate instructions use a ModRM opcode extension.
 // IMUL instead encodes a separate destination and source register.
 fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
+    // LEA writes an independent destination and leaves flags unchanged.
+    if dst != src && (op == Binary::Add || (op == Binary::Sub && n != -2147483648)) {
+        let displacement = if op == Binary::Sub {
+            -n
+        } else {
+            n
+        };
+        address(code, 0x8d, wide, src, dst, -1, displacement);
+        return;
+    }
     let short = n >= -128 && n <= 127;
     if op == Binary::Mul {
         let opcode = if short {
@@ -224,6 +256,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                     let rhs = reload(code, Target::SystemV64, regs[b], 11);
                     if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
+                    } else if op == Binary::Add && dst != lhs {
+                        address(code, 0x8d, wide, lhs, dst, rhs, 0);
                     } else {
                         if dst != lhs {
                             code.x86_rr(0x8b, dst, lhs, wide);

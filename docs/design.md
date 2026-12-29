@@ -169,3 +169,29 @@ The first useful test would fill a buffer through a device address, validate
 the module with `spirv-val`, run it through coil-vulkan on lavapipe and
 compare every word against a CPU reference. Shader syntax and annotations
 belong to the language frontend. No shader support is available yet.
+
+## Return register measurements
+
+For [#20](https://github.com/ardax-corp/armature/issues/20), the native
+allocators now prefer the target's result register when it is free.
+On x86-64, a separate destination lets the encoder use LEA for addition
+and for subtraction of a negatable signed 32-bit immediate. The add5 case
+drops one move and shrinks from 8 to 5 bytes. The pressure case drops
+from 680 to 632 bytes. Stack access counts stay unchanged across all
+18 cases. Call argument and edge preferences remain open.
+
+Median total compilation time in ns/function on one shared Linux x86-64
+host, alternating the 420e59b and updated binaries for ten samples each
+(Coil 6e55327, release, call folding off). Each sample compiled add5
+30,000 times or pressure 2,000 times.
+
+| Target | Case | Before | After |
+| --- | --- | ---: | ---: |
+| x86-64 | add5 | 2828 | 3087 |
+| x86-64 | pressure | 21892 | 20076 |
+| AArch64 | add5 | 3251 | 3080 |
+| AArch64 | pressure | 20897 | 21385 |
+
+Timings varied across runs, including an increase on x86-64 add5. Treat
+the byte reductions as reproducible and retest compilation cost on a
+dedicated host before drawing speed conclusions.

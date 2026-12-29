@@ -125,6 +125,10 @@ during register allocation, so a separate cleanup pass is optional.
 
 ## Stack use
 
+For returns, the native allocator prefers the ABI result register when free.
+A live value there keeps its register. On x86-64 a separate destination
+can turn an addition and a copy into one LEA instruction.
+
 The built-in targets first try to keep every live temporary in a register.
 When pressure is too high, the allocator reserves two scratch registers
 and places excess values in eight-byte stack slots. Slots become available

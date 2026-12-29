@@ -213,6 +213,11 @@ impl LocalAllocator {
             self.args,
             self.available,
             self.reserved,
+            match block.exit {
+                Exit::Return(id) => id,
+                default => -1,
+            },
+            0,
         );
     }
 }

@@ -92,11 +92,18 @@ def check_immediate(arm, cpu, pc, code, instructions, case):
         arg = result = arm64.UC_ARM64_REG_X0
     else:
         possible &= -(1 << 31) <= signed < 1 << 31
-        folded = instructions[0].split()[0] in ("add", "sub", "imul", "and", "or", "xor", "cmp")
-        if folded:
+        copied = instructions[0] in ("mov eax, edi", "mov rax, rdi")
+        mnemonic = instructions[int(copied)].split()[0]
+        folded = mnemonic in ("add", "sub", "imul", "and", "or", "xor", "cmp", "lea")
+        if mnemonic == "lea":
+            displacement = -signed if op == 2 else signed
+            size = 0 if displacement == 0 else 1 if -128 <= displacement < 128 else 4
+            if op not in (1, 2) or len(code) != 4 + size:
+                raise AssertionError((case, "lea size", code.hex()))
+        elif folded:
             short = -128 <= signed <= 127
             expected_opcode = (0x6b if short else 0x69) if op == 3 else (0x83 if short else 0x81)
-            if code[1] != expected_opcode:
+            if code[4 if copied else 1] != expected_opcode:
                 raise AssertionError((case, "immediate size", code.hex()))
         arg, result = x86.UC_X86_REG_RDI, x86.UC_X86_REG_RAX
     if possible != folded or instructions[-1] != "ret":
@@ -128,6 +135,8 @@ def arithmetic(arm, op, w, a, b, d, postfix=False):
     if arm:
         mnemonic = "add sub mul and orr eor".split()[op - 1]
         return [f"{mnemonic} {z}, {x}, {y}"]
+    if op == 1 and d != a:
+        return [f"lea {z}, [{xreg(a)} + {xreg(b)}]"]
     mnemonic = "add sub imul and or xor".split()[op - 1]
     return ([] if a == d else [f"mov {z}, {x}"]) + [f"{mnemonic} {z}, {y}"]
 

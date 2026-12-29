@@ -20,7 +20,7 @@ test("folded uses need no physical home and remain logical uses") {
             Ok(plan) => {
                 let (regs, frame, saved) = plan;
                 assert!(regs[k] == -1 && frame == 0);
-                assert!(regs[a] == regs[0] && regs[b] == regs[a]);
+                assert!(regs[a] == regs[0] && regs[b] == 0);
             },
             Err(_) => {
                 raise "layout failed";
@@ -61,6 +61,26 @@ test("a later folded use does not force a save at a call") {
             Ok(plan) => {
                 let (regs, frame, saved) = plan;
                 assert!(regs[k] >= 0 && saved.len() == 1 && saved[0] == 0);
+            },
+            Err(_) => {
+                raise "layout failed";
+            },
+        }
+    }
+}
+
+test("return preference preserves a live ABI result register") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let value = f.push(Node::Const(w, 123));
+    f.output = f.push(Node::Apply(Binary::Add, 1, 0));
+    let _ = f.push(Node::Store(0, value));
+    for result in [x64(f), a64(f)] {
+        match result {
+            Ok(plan) => {
+                let (regs, frame, saved) = plan;
+                assert!(frame == 0 && regs[f.output] == regs[1]);
+                assert!(regs[0] == 0 || regs[value] == 0);
             },
             Err(_) => {
                 raise "layout failed";

@@ -1,7 +1,7 @@
 # target case bytes stack_accesses
-x86_64 add5 8 0
+x86_64 add5 5 0
 aarch64 add5 8 0
-x86_64 pressure 680 38
+x86_64 pressure 632 38
 aarch64 pressure 572 20
 x86_64 constants 520 36
 aarch64 constants 468 18
@@ -9,9 +9,9 @@ x86_64 diamonds 3204 0
 aarch64 diamonds 3076 0
 x86_64 nested 85 0
 aarch64 nested 68 0
-x86_64 carried 2689 321
+x86_64 carried 2588 321
 aarch64 carried 1356 248
-x86_64 calls 1235 136
+x86_64 calls 1174 136
 aarch64 calls 1920 293
 x86_64 apply 29 2
 aarch64 apply 44 4
