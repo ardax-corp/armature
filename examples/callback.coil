@@ -1,3 +1,4 @@
+use armature::ir::Prototype;
 use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::ir::Node;
@@ -18,9 +19,10 @@ fn build() -> Function {
     let w = Width::I64;
     let f = Function::new([w, w, w, w, w, w, w, w, w], w);
     let _ = f.push(Node::Const(w, 42));
+    let callback = new Prototype([w, w, w, w, w, w, w, w, w, w], w);
     let sum = f.push(Node::Apply(Binary::Add, 1, 2));
-    let _ = f.push(Node::Call(8, [2, 1, sum, 2, 1, 2, 1, 2, sum, 1], w));
-    let reply = f.push(Node::Call(8, [1, 2, sum, 1, 2, 1, 2, 1, sum, 2], w));
+    let _ = f.push(Node::Indirect(8, [2, 1, sum, 2, 1, 2, 1, 2, sum, 1], callback));
+    let reply = f.push(Node::Indirect(8, [1, 2, sum, 1, 2, 1, 2, 1, sum, 2], callback));
     let value = f.push(Node::Apply(Binary::Xor, reply, sum));
     // Force live spills across the last call, including a spilled pointer.
     let live: Vec<int> = Vec::new();
@@ -36,7 +38,7 @@ fn build() -> Function {
     let zero = f.push(Node::Const(w, 0));
     let ptr = f.push(Node::Apply(Binary::Add, 8, zero));
     let last = f.push(
-        Node::Call(ptr, [value, 1, 2, sum, live[17], live[1], 1, 2, live[17], value], w),
+        Node::Indirect(ptr, [value, 1, 2, sum, live[17], live[1], 1, 2, live[17], value], callback),
     );
     let result = f.push(Node::Apply(Binary::Add, last, value));
     for id in live {

@@ -94,6 +94,7 @@ fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
 fn remap_node(Node node, Vec<int> ids) -> Node {
     return match node {
         Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
+        Node::Indirect(p, args, proto) => Node::Indirect(ids[p], remap_args(args, ids), proto),
         Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
         Node::Unary(op, v) => Node::Unary(op, ids[v]),
         Node::Convert(kind, v) => Node::Convert(kind, ids[v]),

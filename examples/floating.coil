@@ -1,3 +1,4 @@
+use armature::ir::Prototype;
 use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
@@ -253,8 +254,15 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     // Reverse the first two FP registers and repeat both arguments.
     // Later arguments exercise LP64D fallback and interleaved stack slots.
     let invoke = Function::new([p, p, d, s, p], d);
+    let callback = new Prototype([s, d, s, d, s, d, s, d, s, d, p, p, p, p, p, p, p, p, p, s], s);
     let response = invoke
-        .push(Node::Call(0, [3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 4, 1, 4, 4, 4, 4, 4, 4, 4, 3], s));
+        .push(
+            Node::Indirect(
+                0,
+                [3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 4, 1, 4, 4, 4, 4, 4, 4, 4, 3],
+                callback,
+            ),
+        );
     let _ = invoke.push(Node::Direct("record_value", [1, 2, 3, 4], p));
     let recorded = invoke.push(Node::Direct("record_value", [1, 2, 3, 4], p));
     let value = invoke.push(Node::Convert(Conversion::ToF64(Extension::Unsigned), recorded));

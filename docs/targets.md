@@ -69,6 +69,12 @@ eight-byte stack slots, with the first overflow argument at the caller's
 stack pointer. ABIs requiring shadow space or aggregate classification
 will need additional rules.
 
+When implementing a custom emitter, handle `Node::Indirect` alongside
+`Node::Call`. Both have the same pointer and argument operands.
+`armature::ir::call_inputs(node)` returns those IDs for either form and
+uses a pointer ID of −1 for `Node::Direct`. The verified width table
+already contains the result type for all three.
+
 ## Instruction callbacks
 
 Pass the ABI followed by these callbacks to `new Machine(...)`. They write

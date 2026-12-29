@@ -29,10 +29,10 @@ to match the linked C implementation.
 
 ## Calling through a function pointer
 
-Use `Node::Call(pointer, arguments, result)` in a typed function or
-block. The first operand is the local ID holding a function pointer.
-The second is a vector of argument IDs in C declaration order.
-The last is the return width. The node produces the returned scalar.
+Use `Node::Indirect(pointer, arguments, prototype)` when the callback type
+is known. The pointer is an I64 value ID. Supply argument IDs in C
+declaration order. Create a reusable `armature::ir::Prototype` with the
+parameter widths and one result width. The call produces that result type.
 
 The following program compiles the equivalent of
 `uint64_t apply(uint64_t (*fn)(uint64_t), uint64_t x) { return fn(x) + x; }`.
@@ -41,18 +41,33 @@ generated object independent of the address space of the compiler.
 
 ```coil
 use armature::Target;
-use armature::ir::{Node, Function, Width, Binary};
+use armature::ir::{Node, Function, Width, Binary, Prototype};
 use armature::elf::typed_object;
 
 fn main() {
     let w = Width::I64;
     let f = Function::new([w, w], w);
-    let response = f.push(Node::Call(0, [1], w));
+    let callback = new Prototype([w], w);
+    let response = f.push(Node::Indirect(0, [1], callback));
     let out = f.push(Node::Apply(Binary::Add, response, 1));
     f.output = out;
     let object = typed_object(Target::SystemV64, "apply", f)?;
 }
 ```
+
+Verification checks the argument count and each argument's type, even
+when two types share a calling convention such as Bool and I32. A call
+with the wrong count returns `Error::CallArity(id, expected, actual)`.
+A type mismatch returns `Error::CallWidth(id, index, expected, actual)`
+with a zero-based argument index. The prototype travels with the call
+through SSA localization and optimization. Treat it as immutable after use.
+
+For a callback without parameters, pass `Vec::new()` for both the argument
+IDs and the prototype's parameter list. If the frontend already checked
+the signature, `Node::Call(pointer, arguments, result)` still infers the
+parameter types from the supplied values. Both forms use the same machine
+code paths. A prototype describes one call site. The caller must ensure
+the runtime pointer actually refers to a compatible function.
 
 ## Mixed scalar calls
 
@@ -66,14 +81,15 @@ Armature preserves the bias across the call even if it occupies a register
 the callee can overwrite.
 
 ```coil
-use armature::ir::{FloatOp, Function, Node, Width};
+use armature::ir::{FloatOp, Function, Node, Width, Prototype};
 use armature::Target;
 use armature::elf::typed_object;
 
 fn main() {
     let d = Width::F64;
     let f = Function::new([Width::I64, Width::F32, Width::I64, d], d);
-    let response = f.push(Node::Call(0, [1, 2], d));
+    let evaluate = new Prototype([Width::F32, Width::I64], d);
+    let response = f.push(Node::Indirect(0, [1, 2], evaluate));
     f.output = f.push(Node::Float(FloatOp::Add, response, 3));
     let object = typed_object(Target::SystemV64, "biased", f)?;
 }

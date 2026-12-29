@@ -486,6 +486,10 @@ fn emit_range(
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
             },
+            Node::Indirect(pointer, inputs, _) => {
+                indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
+                call_index = call_index + 1;
+            },
             // The public entry points dispatch floating-point IR separately.
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},

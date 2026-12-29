@@ -593,6 +593,10 @@ fn emit_range(
                 indirect(code, target, regs, pointer, inputs, saved[calls], dst);
                 calls = calls + 1;
             },
+            Node::Indirect(pointer, inputs, _) => {
+                indirect(code, target, regs, pointer, inputs, saved[calls], dst);
+                calls = calls + 1;
+            },
         }
         if loc >= FIRST_SLOT {
             access(code, target, dst, loc, true);

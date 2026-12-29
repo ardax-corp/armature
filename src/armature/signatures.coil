@@ -1,15 +1,10 @@
 use collections::map::HashMap;
-use armature::ir::{Error, Node, Width, infer};
-
-class Signature {
-    pub params: Vec<Width>,
-    pub result: Width,
-}
+use armature::ir::{Error, Node, Width, infer, Prototype};
 
 /// Stage only new names until the object writer accepts the entire definition.
 /// Keep this independent of the target, object format and relocation layout.
 class Signatures {
-    known: HashMap<string, Signature>,
+    known: HashMap<string, Prototype>,
 }
 
 impl Signatures {
@@ -28,7 +23,7 @@ impl Signatures {
         for width in params {
             snapshot.push(width);
         }
-        return Ok(self.known.insert(name, new Signature(snapshot, result)));
+        return Ok(self.known.insert(name, new Prototype(snapshot, result)));
     }
 
     pub fn begin(string name, Vec<Width> params, Width result) -> Result<Signatures, Error> {
@@ -69,7 +64,7 @@ impl Signatures {
                     for arg in args {
                         types.push(widths[arg]);
                     }
-                    let _ = pending.known.insert(name, new Signature(types, result));
+                    let _ = pending.known.insert(name, new Prototype(types, result));
                 }
             }
         }

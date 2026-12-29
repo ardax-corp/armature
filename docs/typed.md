@@ -54,6 +54,7 @@ that change definition order.
 | `Node::LoadAt(w, p, off)`, `Node::StoreAt(p, off, v)` | Access a [fixed byte offset](memory.md#constant-byte-offsets) from p |
 | `Node::LoadNarrowAt(size, ext, w, p, off)`, `Node::StoreNarrowAt(size, p, off, v)` | Access a byte or halfword at a fixed offset |
 | `Node::Direct(name, args, result)` | Call a [linker symbol](calls.md#calling-by-name) with integer arguments |
+| `Node::Indirect(pointer, args, prototype)` | Invoke a [typed C callback](calls.md#calling-through-a-function-pointer) with checked argument types |
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
 | `Node::Convert(kind, value)` | Convert between integer widths or between integers and Bool |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
@@ -360,7 +361,9 @@ during register allocation, so a separate cleanup pass is optional.
 | --- | --- |
 | `InvalidOperand(id, operand)` | An operand is negative, missing or defined too late |
 | `InvalidConversion(id)` | Truncation requires I64 and widening requires I32 |
-| `InvalidAddress(id)` | A load or store needs an I64 address |
+| `InvalidAddress(id)` | A load, store or indirect call needs an I64 address |
+| `CallArity(id, expected, actual)` | Argument count differs from the callback prototype |
+| `CallWidth(id, index, expected, actual)` | The argument at this zero-based position has the wrong type |
 | `InvalidOffset(id, offset)` | Byte displacement must fit a signed 32-bit integer |
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |

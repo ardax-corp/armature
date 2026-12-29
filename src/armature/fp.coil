@@ -297,6 +297,7 @@ fn scalar_nodes(
     for node in nodes {
         let cross = match node {
             Node::Call(_, _, _) => true,
+            Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),

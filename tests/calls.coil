@@ -1,3 +1,9 @@
+use armature::ir::Prototype;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+use armature::graph::Edge;
+use armature::rv64::Lp64d;
+use symbolic::check_case;
 use armature::builtins::native_machine;
 use armature::builtins::Native;
 use armature::registers::layout_for;
@@ -92,4 +98,66 @@ test("direct calls prefer available argument registers without evicting inputs")
         assert!(frame == 0 && regs[a] == target.abi.args[2]);
         assert!(regs[0] == target.abi.args[0] && regs[b] != regs[0]);
     }
+}
+
+test("typed callbacks check address, arity, argument widths and result") {
+    let w = Width::I64;
+    let d = Width::F64;
+    let proto = new Prototype([Width::Bool, d], Width::F32);
+    let f = Function::new([w, Width::I32, d, Width::Bool], Width::F32);
+    f.output = f.push(Node::Indirect(1, [3, 2], proto));
+    assert!(matches!(Err(Error::InvalidAddress(4)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [3], proto);
+    assert!(matches!(Err(Error::CallArity(4, 2, 1)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [3, 2, 2], proto);
+    assert!(matches!(Err(Error::CallArity(4, 2, 3)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [3, 4], proto);
+    assert!(matches!(Err(Error::InvalidOperand(4, 4)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [1, 2], proto);
+    assert!(matches!(Err(Error::CallWidth(4, 0, Width::Bool, Width::I32)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [3, 0], proto);
+    assert!(matches!(Err(Error::CallWidth(4, 1, Width::F64, Width::I64)), verify(f)));
+    f.nodes[0] = Node::Indirect(0, [3, 2], proto);
+    let old = Function::new(f.params, f.result);
+    old.output = old.push(Node::Call(0, [3, 2], Width::F32));
+    assert!(generate(new SystemV(), f)? == generate(new SystemV(), old)?);
+    assert!(generate(new Aapcs(), f)? == generate(new Aapcs(), old)?);
+    assert!(generate(new Lp64d(), f)? == generate(new Lp64d(), old)?);
+    f.result = d;
+    assert!(matches!(Err(Error::WrongResult), verify(f)));
+}
+
+test("typed calls retain their contract through optimization and invalidate loads") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let _ = f.push(Node::Const(w, 19));
+    let before = f.push(Node::Load(w, 1));
+    let _ = f.push(Node::Indirect(0, [before, before], new Prototype([w, w], Width::Bool)));
+    f.output = f.push(Node::Load(w, 1));
+    let g = transform(transform(f, forward_loads)?, remove_unused)?;
+    assert!(g.nodes.len() == 3 && g.output == 4);
+    if let Node::Indirect(pointer, args, proto) = g.nodes[1] {
+        assert!(pointer == 0 && args[0] == 2 && args[1] == 2);
+        assert!(proto.params.len() == 2 && proto.result == Width::Bool);
+    } else {
+        raise "missing typed call";
+    }
+    assert!(matches!(Node::Load(Width::I64, 1), g.nodes[2]));
+}
+
+test("SSA localization remaps callback pointers and repeated inputs") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    b.end(Exit::Jump(new Edge(1, [])));
+    let _ = b.begin(Vec::new());
+    let p = b.push(Node::Indirect(0, [], new Prototype(Vec::new(), w)));
+    let answer = b.push(Node::Indirect(p, [1, 1], new Prototype([w, w], w)));
+    b.end(Exit::Return(answer));
+    let g = localize(b.finish(w))?;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
 }

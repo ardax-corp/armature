@@ -32,6 +32,9 @@ fn forward_loads(Function f) -> Function {
             Node::Call(_, _, _) => {
                 address = -1;
             },
+            Node::Indirect(_, _, _) => {
+                address = -1;
+            },
             Node::StoreNarrow(_, _, _) => {
                 address = -1;
             },

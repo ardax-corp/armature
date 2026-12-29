@@ -262,6 +262,7 @@ fn check_with(
         }
         let effect = match node {
             Node::Call(_, _, _) => true,
+            Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
             Node::StoreAt(_, _, _) => true,
             Node::StoreNarrowAt(_, _, _, _) => true,
@@ -339,6 +340,24 @@ fn check_with(
                 read(cells, regs, x)?;
             },
             Node::Call(p, inputs, _) => {
+                read(cells, regs, p)?;
+                check_call(
+                    t,
+                    regs,
+                    cells,
+                    p,
+                    inputs,
+                    args,
+                    scratch,
+                    call,
+                    saved,
+                    allowed,
+                    kept_mask,
+                    dst,
+                )?;
+                call = call + 1;
+            },
+            Node::Indirect(p, inputs, _) => {
                 read(cells, regs, p)?;
                 check_call(
                     t,

@@ -175,6 +175,12 @@ fn is_comparison(Binary op) -> bool {
     };
 }
 
+/// A fixed scalar call contract, independent of target register assignments.
+class Prototype {
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
 /// Parameters occupy the first IDs, followed by nodes in definition order.
 enum Node {
     Const(Width, int),
@@ -194,12 +200,14 @@ enum Node {
     Unary(Unary, int),
     // C ABI function pointer, argument IDs, result width.
     Call(int, Vec<int>, Width),
+    Indirect(int, Vec<int>, Prototype),
     Direct(string, Vec<int>, Width),
 }
 
 // A named call has no pointer operand to allocate.
 fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     return match node {
+        Node::Indirect(p, args, _) => Some((p, args)),
         Node::Call(p, args, _) => Some((p, args)),
         Node::Direct(_, args, _) => Some((-1, args)),
         default => None,
@@ -232,6 +240,7 @@ fn operands(Node node) -> (int, int) {
         Node::StoreNarrowAt(_, address, _, value) => (value, address),
         // Variable-arity calls are handled separately by liveness and allocation.
         Node::Call(_, _, _) => (-1, -1),
+        Node::Indirect(_, _, _) => (-1, -1),
         Node::Direct(_, _, _) => (-1, -1),
     };
 }
@@ -261,6 +270,8 @@ enum Error {
     BadRelocation,
     DuplicateSymbol,
     SignatureMismatch(string),
+    CallArity(int, int, int),
+    CallWidth(int, int, Width, Width),
     BadBody,
     EmptyGraph,
     MissingExit(int),
@@ -380,6 +391,24 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 }
             }
             return Ok(w);
+        },
+        Node::Indirect(pointer, args, prototype) => {
+            check_address(widths, id, pointer)?;
+            let params = prototype.params;
+            if args.len() != params.len() {
+                raise Error::CallArity(id, params.len(), args.len());
+            }
+            let index = 0;
+            for arg in args {
+                if arg < 0 || arg >= widths.len() {
+                    raise Error::InvalidOperand(id, arg);
+                }
+                if widths[arg] != params[index] {
+                    raise Error::CallWidth(id, index, params[index], widths[arg]);
+                }
+                index = index + 1;
+            }
+            return Ok(prototype.result);
         },
         Node::Call(pointer, args, w) => {
             check_address(widths, id, pointer)?;
