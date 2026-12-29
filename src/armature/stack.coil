@@ -1,9 +1,14 @@
 use armature::Code;
+use armature::ir::Node;
 use armature::machine::Machine;
 
 // Locations below 32 are register numbers. Each spill slot stores a whole
 // register, including the unspecified upper bits of narrow values.
 const FIRST_SLOT = 32;
+
+// A constant with no home. Emit it directly into a reserved scratch
+// register at its single consuming instruction.
+const REMATERIALIZE = -3;
 
 fn adjust(Code code, Machine target, int size, bool enter) {
     if size != 0 {
@@ -21,6 +26,23 @@ fn reload(Code code, Machine target, int location, int scratch) -> int {
     }
     access(code, target, scratch, location, false);
     return scratch;
+}
+
+fn input(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    int params,
+    int id,
+    int location,
+    int scratch,
+    fn(Code, int, Node) -> unit emit_constant,
+) -> int {
+    if location == REMATERIALIZE {
+        emit_constant(code, scratch, nodes[id - params]);
+        return scratch;
+    }
+    return reload(code, target, location, scratch);
 }
 
 // Copy live overflow parameters to their allocated homes before the first

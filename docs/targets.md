@@ -109,7 +109,20 @@ It emits one block without the exit. Use `immediates::select(target.fits,
 nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
 A location of -1 has no code to emit. A location of -2 still requires
 the effect. Locations 32 and above are stack slots starting at 32.
-Use `stack::reload` and `stack::access` for those locations. Pass each
+Use `stack::reload` and `stack::access` for those locations.
+
+A location of `stack::REMATERIALIZE` (−3) marks a deferred constant.
+Skip its definition. For each register operand of `Apply` or `Convert`,
+use `stack::input(code, target, nodes, params, id, regs[id], scratch, emit_constant)`.
+It returns the register holding the input. Supply a callback of type
+`fn(Code, int, Node) -> unit` that writes the constant into the requested
+register using your target's I32 extension convention. Choose distinct
+scratch registers for the left and right operands. Even when the final
+frame is empty, the allocator reserves both scratches if it defers a
+constant. If an operation destroys an input and needs it again, repeat
+the input lookup. See AArch64 remainder in [a64.coil](../src/armature/a64.coil).
+
+Pass each
 indirect call's corresponding live mask from `saved` to `calls::indirect`.
 For `Node::Direct`, use `calls::emit_call` with pointer ID −1, the name
 and a target callback. Call `code.relocate(kind, symbol, addend)` at

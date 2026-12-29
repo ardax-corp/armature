@@ -1,3 +1,7 @@
+use armature::stack::REMATERIALIZE;
+use armature::builtins::native_machine;
+use armature::builtins::Native;
+use armature::registers::layout_for;
 use armature::ir::verify;
 use tests::assert;
 use armature::ir::Node;
@@ -123,5 +127,51 @@ test("division consumes its divisor and preserves operand width") {
             f.output = 0;
             assert!(last_uses(f)[d] == -1);
         }
+    }
+}
+
+test("single-use constants can exceed the frame limit without allocating slots") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < 600 {
+        ids.push(f.push(Node::Const(w, 0x123456789 + ids.len())));
+    }
+    let sum = 0;
+    for id in ids {
+        sum = f.push(Node::Apply(Binary::Xor, sum, id));
+    }
+    f.output = sum;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let (regs, frame, saved) = layout_for(native_machine(t), f)?;
+        assert!(frame == 0 && regs[ids[599]] == REMATERIALIZE);
+        assert!(regs[sum] >= 0);
+    }
+}
+
+test("a deferred literal cannot escape to a call, store or second register use") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let live: Vec<int> = Vec::new();
+    while live.len() < 20 {
+        live.push(f.push(Node::Apply(Binary::Add, 0, 1)));
+    }
+    let call = f.push(Node::Const(w, 0x123456789));
+    let store = f.push(Node::Const(w, 0x123456788));
+    let shared = f.push(Node::Const(w, 0x123456787));
+    let delayed = f.push(Node::Const(w, 0x123456786));
+    let _ = f.push(Node::Store(0, store));
+    let sum = f.push(Node::Call(1, [call], w));
+    for id in [shared, delayed, call, shared, store] {
+        sum = f.push(Node::Apply(Binary::Xor, sum, id));
+    }
+    for id in live {
+        sum = f.push(Node::Apply(Binary::Add, sum, id));
+    }
+    f.output = sum;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let (regs, frame, saved) = layout_for(native_machine(t), f)?;
+        assert!(regs[delayed] == REMATERIALIZE);
+        assert!(regs[call] >= 0 && regs[store] >= 0 && regs[shared] >= 0);
     }
 }

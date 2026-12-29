@@ -239,9 +239,8 @@ for the same fixture before and after direct transfers are below.
 ## Code quality experiments
 
 - [Next-use spill decisions](#next-use-spill-decisions) currently cover
-  single-read inputs in blocks without calls. Compare
-  [constant rematerialization](https://github.com/ardax-corp/armature/issues/9)
-  against the same baseline, including functions with no spills.
+  single-read inputs in blocks without calls. [Constant rematerialization](#constant-rematerialization)
+  can avoid a slot altogether.
 - [Short constants](https://github.com/ardax-corp/armature/issues/10)
   use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
   and one instruction on AArch64. The disassembly suite executes constant
@@ -258,6 +257,33 @@ for the same fixture before and after direct transfers are below.
   remembered access and any partial store invalidates it. AArch64 forms
   large addresses before reloading a spilled store value. RV64 forms
   them after both reloads, since stack accesses can themselves use t6.
+
+### Constant rematerialization
+
+For [#9](https://github.com/ardax-corp/armature/issues/9), the spill retry
+marks constants whose only physical consumer is an arithmetic operation
+or conversion. A prior use can disqualify a candidate, even if it folds
+to an immediate. Only a constant that would otherwise occupy a slot gets
+the [deferred location](targets.md#instruction-callbacks). This keeps
+the register-only path free of the extra analysis. The temporary table
+has one Boolean per instruction and is discarded after placement.
+
+The graph benchmark defines all the I64 constants before reducing them
+with XOR starting from a runtime input. Values start at `0x123456789`
+to exceed the immediate ranges. Each cell gives bytes and static stack
+accesses before → after, with the same fixtures on `571ccf8` and the
+updated allocator. All three targets emit stack-free reductions.
+
+| Constants | x86-64 | AArch64 | RV64 |
+| ---: | ---: | ---: | ---: |
+| 8 | 134 / 4 → 108 / 0 | 132 / 0 → 132 / 0 | 164 / 0 → 164 / 0 |
+| 12 | 226 / 12 → 160 / 0 | 196 / 0 → 196 / 0 | 244 / 0 → 244 / 0 |
+| 20 | 410 / 28 → 264 / 0 | 372 / 10 → 324 / 0 | 484 / 18 → 404 / 0 |
+| 24 | 520 / 36 → 316 / 0 | 468 / 18 → 388 / 0 | 596 / 26 → 484 / 0 |
+
+Repeated materialization of a wide constant could cost several instructions
+per read. Shared constants keep their existing homes pending a target cost
+model. Memory operands, calls and terminators also retain ordinary locations.
 
 ### Next-use spill decisions
 

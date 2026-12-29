@@ -1,3 +1,5 @@
+use armature::stack::REMATERIALIZE;
+use armature::stack::input as read_input;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
@@ -400,6 +402,16 @@ fn direct_call(Code code, Machine target, string symbol) {
     code.word(0);
 }
 
+fn emit_constant(Code code, int dst, Node node) {
+    if let Node::Const(w, n) = node {
+        let value = n;
+        if w == Width::I32 {
+            value = n & 0xffffffff;
+        }
+        code.x86_constant(dst, value);
+    }
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -424,7 +436,7 @@ fn emit_nodes(
             paired = false;
             continue;
         }
-        if dst == -1 {
+        if dst == -1 || dst == REMATERIALIZE {
             continue;
         }
         match node {
@@ -447,7 +459,16 @@ fn emit_nodes(
                 call_index = call_index + 1;
             },
             Node::Convert(kind, value) => {
-                let src = reload(code, target, regs[value], 10);
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    10,
+                    emit_constant,
+                );
                 match kind {
                     Conversion::Truncate => {
                         if dst != src {
@@ -535,13 +556,7 @@ fn emit_nodes(
                 widths[v],
                 narrow_bytes(size),
             ),
-            Node::Const(w, n) => {
-                let value = n;
-                if w == Width::I32 {
-                    value = n & 0xffffffff;
-                }
-                code.x86_constant(dst, value);
-            },
+            Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 if op == Binary::Mul && dst == 0 && id < widths.len() {
                     if let Node::Apply(next, x, y) = nodes[id - params] {
@@ -565,7 +580,16 @@ fn emit_nodes(
                     }
                 }
                 let (src, imm) = select(target.fits, nodes, params, op, a, b);
-                let lhs = reload(code, target, regs[src], 10);
+                let lhs = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    src,
+                    regs[src],
+                    10,
+                    emit_constant,
+                );
                 let wide = widths[a] == Width::I64;
                 let opcode = operation_code(op);
                 let compare = opcode >= 0x90 && opcode <= 0x9f;
@@ -573,13 +597,22 @@ fn emit_nodes(
                     let count = if imm >= 0 {
                         literal(nodes[imm - params])
                     } else {
-                        reload(code, target, regs[b], 11)
+                        read_input(code, target, nodes, params, b, regs[b], 11, emit_constant)
                     };
                     shift(code, opcode, wide, dst, lhs, count, imm >= 0);
                 } else if imm >= 0 {
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
-                    let rhs = reload(code, target, regs[b], 11);
+                    let rhs = read_input(
+                        code,
+                        target,
+                        nodes,
+                        params,
+                        b,
+                        regs[b],
+                        11,
+                        emit_constant,
+                    );
                     if is_division(op) || is_high_product(op) {
                         if used < 0 {
                             used = occupied(regs);

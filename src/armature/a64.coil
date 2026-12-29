@@ -1,3 +1,5 @@
+use armature::stack::REMATERIALIZE;
+use armature::stack::input as read_input;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
@@ -189,6 +191,9 @@ fn divide(
     int lhs,
     int rhs,
     int original,
+    Vec<Node> nodes,
+    int params,
+    int dividend,
 ) {
     let rem = op == Binary::RemS || op == Binary::RemU;
     let q = dst;
@@ -203,7 +208,7 @@ fn divide(
     if rem && q == rhs {
         code.word(div | dst);
         code.word(size | 0x1b007c00 | (rhs << 16) | (dst << 5) | dst);
-        let fresh = reload(code, t, original, 17);
+        let fresh = read_input(code, t, nodes, params, dividend, original, 17, emit_constant);
         code.word(size | 0x4b000000 | (dst << 16) | (fresh << 5) | dst);
     } else if rem {
         // SDIV/UDIV return zero on division by zero, leaving lhs intact here.
@@ -219,6 +224,16 @@ fn divide(
 fn direct_call(Code code, Machine target, string symbol) {
     code.relocate(RelocKind::ArmCall26, symbol, 0);
     code.word(0x94000000);
+}
+
+fn emit_constant(Code code, int dst, Node node) {
+    if let Node::Const(w, n) = node {
+        let value = n;
+        if w == Width::I32 {
+            value = n & 0xffffffff;
+        }
+        code.arm_constant(dst, value);
+    }
 }
 
 fn emit_nodes(
@@ -239,7 +254,7 @@ fn emit_nodes(
             dst = 16;
         }
         id = id + 1;
-        if dst == -1 {
+        if dst == -1 || dst == REMATERIALIZE {
             continue;
         }
         match node {
@@ -262,7 +277,16 @@ fn emit_nodes(
                 call_index = call_index + 1;
             },
             Node::Convert(kind, value) => {
-                let src = reload(code, target, regs[value], 16);
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    16,
+                    emit_constant,
+                );
                 match kind {
                     Conversion::Truncate => {
                         if dst != src {
@@ -350,16 +374,19 @@ fn emit_nodes(
                 widths[v],
                 narrow_bytes(size),
             ),
-            Node::Const(w, n) => {
-                let value = n;
-                if w == Width::I32 {
-                    value = n & 0xffffffff;
-                }
-                code.arm_constant(dst, value);
-            },
+            Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 let (input, imm) = select(target.fits, nodes, params, op, a, b);
-                let lhs = reload(code, target, regs[input], 16);
+                let lhs = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    input,
+                    regs[input],
+                    16,
+                    emit_constant,
+                );
                 let size = 0;
                 if widths[a] == Width::I64 {
                     size = 0x80000000;
@@ -371,7 +398,16 @@ fn emit_nodes(
                 } else if imm >= 0 {
                     immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
-                    let rhs = reload(code, target, regs[b], 17);
+                    let rhs = read_input(
+                        code,
+                        target,
+                        nodes,
+                        params,
+                        b,
+                        regs[b],
+                        17,
+                        emit_constant,
+                    );
                     if op == Binary::RotL {
                         // Negate the count into the reserved RHS scratch for RORV.
                         code.word(size | 0x4b0003f1 | (rhs << 16));
@@ -379,7 +415,20 @@ fn emit_nodes(
                     }
                     let src = size | (rhs << 16) | (lhs << 5);
                     if is_division(op) {
-                        divide(code, target, op, size, opcode, dst, lhs, rhs, regs[a]);
+                        divide(
+                            code,
+                            target,
+                            op,
+                            size,
+                            opcode,
+                            dst,
+                            lhs,
+                            rhs,
+                            regs[a],
+                            nodes,
+                            params,
+                            a,
+                        );
                     } else if size == 0 && is_high_product(op) {
                         // SMULL/UMULL widen W inputs to X, then LSR #32.
                         let widen = if op == Binary::MulHighS {

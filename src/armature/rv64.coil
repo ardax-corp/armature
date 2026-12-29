@@ -1,3 +1,5 @@
+use armature::stack::REMATERIALIZE;
+use armature::stack::input as read_input;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
@@ -357,6 +359,10 @@ fn direct_call(Code code, Machine target, string symbol) {
     code.word(0x80e7); // jalr ra, ra, 0
 }
 
+fn emit_constant(Code code, int dst, Node node) {
+    constant(code, dst, literal(node));
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -371,7 +377,7 @@ fn emit_nodes(
     for node in nodes {
         let loc = regs[id];
         id = id + 1;
-        if loc == -1 {
+        if loc == -1 || loc == REMATERIALIZE {
             continue;
         }
         let dst = if loc >= FIRST_SLOT {
@@ -380,19 +386,37 @@ fn emit_nodes(
             loc
         };
         match node {
-            Node::Const(_, _) => constant(code, dst, literal(node)),
+            Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 let (input, imm) = select(target.fits, nodes, params, op, a, b);
-                let lhs = reload(code, target, regs[input], 5);
+                let lhs = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    input,
+                    regs[input],
+                    5,
+                    emit_constant,
+                );
                 let rhs = if imm >= 0 {
                     literal(nodes[imm - params])
                 } else {
-                    reload(code, target, regs[b], 6)
+                    read_input(code, target, nodes, params, b, regs[b], 6, emit_constant)
                 };
                 arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
             },
             Node::Convert(kind, value) => {
-                let src = reload(code, target, regs[value], 5);
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    5,
+                    emit_constant,
+                );
                 match kind {
                     Conversion::SignExtend => copy_reg(code, dst, src),
                     Conversion::Truncate => i_type(code, 0x1b, dst, src, 0),

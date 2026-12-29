@@ -132,18 +132,19 @@ test("comparison fusion cannot push an otherwise valid block past the frame limi
     let w = Width::I64;
     let entry = Block::new([w, w]);
     let cmp = entry.push(Node::Apply(Binary::Eq, 0, 1));
-    // Seven registers plus 510 slots fit the Boolean and 516 constants.
+    // Seven registers plus 510 slots fit the Boolean and 516 loaded words.
     // Deferring the test instead would keep two arguments live.
-    let first = entry.nodes.len() + 2;
+    let words: Vec<int> = Vec::new();
     let i = 0;
     while i < 516 {
-        let _ = entry.push(Node::Const(w, 0x100000000 + i));
+        let address = entry.push(Node::Const(w, 0x100000000 + i * 8));
+        words.push(entry.push(Node::Load(w, address)));
         i = i + 1;
     }
-    let sum = first;
+    let sum = words[0];
     i = 1;
     while i < 516 {
-        sum = entry.push(Node::Apply(Binary::Add, sum, first + i));
+        sum = entry.push(Node::Apply(Binary::Add, sum, words[i]));
         i = i + 1;
     }
     entry.exit = Exit::Branch(cmp, new Edge(1, [sum]), new Edge(1, [sum]));

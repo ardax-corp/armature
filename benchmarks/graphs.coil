@@ -197,11 +197,11 @@ fn delayed(int count) -> Graph {
 }
 
 // Wide constants prevent arithmetic immediates from masking spill costs.
-fn pressure(bool constants) -> Graph {
+fn pressure(bool constants, int count) -> Graph {
     let w = Width::I64;
     let b = Block::new([w]);
     let live: Vec<int> = Vec::new();
-    while live.len() < 24 {
+    while live.len() < count {
         let k = b.push(Node::Const(w, 0x123456789 + live.len()));
         if constants {
             live.push(k);
@@ -366,7 +366,13 @@ fn main() {
     } else if argv[2] == "apply" || argv[2] == "add5" {
         small(argv[2] == "apply")
     } else if argv[2] == "pressure" || argv[2] == "constants" {
-        pressure(argv[2] == "constants")
+        pressure(argv[2] == "constants", 24)
+    } else if argv[2] == "const8" {
+        pressure(true, 8)
+    } else if argv[2] == "const12" {
+        pressure(true, 12)
+    } else if argv[2] == "const20" {
+        pressure(true, 20)
     } else if argv[2] == "series" {
         series()
     } else if argv[2] == "checked" {

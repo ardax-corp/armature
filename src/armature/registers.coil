@@ -5,6 +5,7 @@ use armature::ir::operands;
 use armature::ir::Error;
 use armature::passes::live_until;
 use armature::stack::FIRST_SLOT;
+use armature::stack::REMATERIALIZE;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::passes::Inputs;
@@ -228,6 +229,48 @@ fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots
     }
 }
 
+// Only consider literals with one physical consumer. A previous use
+// (including a call or memory operation) cancels the recipe. A logical
+// use folded to an immediate may conservatively cancel it as well.
+fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
+    let allowed: Vec<bool> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let id = params + allowed.len();
+        let eligible = false;
+        if let Node::Const(_, _) = node {
+            let at = last[id];
+            if at > id && at < last.len() {
+                eligible = match nodes[at - params] {
+                    Node::Apply(_, a, b) => a != b,
+                    Node::Convert(_, _) => true,
+                    default => false,
+                };
+            }
+        } else if last[id] >= 0 {
+            let (a, b) = operands(node);
+            if a >= params && last[a] > id {
+                allowed[a - params] = false;
+            }
+            if b >= params && last[b] > id {
+                allowed[b - params] = false;
+            }
+            if let Some(pair) = call_inputs(node) {
+                let (pointer, args) = pair;
+                if pointer >= params {
+                    allowed[pointer - params] = false;
+                }
+                for v in args {
+                    if v >= params {
+                        allowed[v - params] = false;
+                    }
+                }
+            }
+        }
+        allowed.push(eligible);
+    }
+    return allowed;
+}
+
 fn place(
     int params,
     Vec<Node> nodes,
@@ -243,6 +286,10 @@ fn place(
     let slots = 0;
     let recycled: Vec<int> = Vec::new();
     let regs: Vec<int> = Vec::with_capacity(last.len());
+    let deferred: Vec<bool> = Vec::new();
+    if spill && result_reg >= 0 {
+        deferred = recipes(params, nodes, last);
+    }
     let free = available;
     while regs.len() < params {
         let id = regs.len();
@@ -270,6 +317,10 @@ fn place(
         let id = regs.len();
         if last[id] < 0 {
             regs.push(-1);
+            continue;
+        }
+        if free == 0 && deferred.len() > 0 && deferred[id - params] {
+            regs.push(REMATERIALIZE);
             continue;
         }
         let dst = -1;
@@ -323,7 +374,7 @@ fn place(
             b = -1;
         }
         let discard = last[id] == id;
-        if a >= 0 && last[a] == id {
+        if a >= 0 && last[a] == id && regs[a] >= 0 {
             if regs[a] >= FIRST_SLOT && (free != 0 || discard) {
                 recycled.push(regs[a]);
             } else if discard {
@@ -332,7 +383,7 @@ fn place(
                 dst = regs[a];
             }
         }
-        if b >= 0 && b != a && last[b] == id {
+        if b >= 0 && b != a && last[b] == id && regs[b] >= 0 {
             if regs[b] >= FIRST_SLOT {
                 recycled.push(regs[b]);
             } else {

@@ -41,6 +41,10 @@ private test data and have no compatibility guarantee.
   memory word and ordered trace of stores and ten-argument callbacks.
   The callback checks stack alignment and overwrites volatile registers.
   The runner also checks that the function returns with the stack restored.
+- Constant-pressure cases force both operands into scratch registers
+  with a spilled result. They cover I32 and I64 arithmetic, conversions,
+  AArch64 remainder and a constant kept across a callback. Ordered stores
+  expose each intermediate result.
 - Fixed functions keep four inputs live through three batches of 6 or
   16 temporary sums. They exercise late input reads both at external
   entry and after a permuted graph edge.

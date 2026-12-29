@@ -7,7 +7,10 @@ import tempfile
 
 import capstone as cs
 
-CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series", "checked", "delay2", "delay4", "delay6", "delay14")
+CASES = ("add5", "pressure", "constants", "diamonds", "nested", "carried", "calls", "apply", "series", "checked", "delay2", "delay4", "delay6", "delay14",
+         "const8", "const12", "const20")
+STACK_FREE = ("add5", "delay2", "diamonds", "nested", "series", "checked",
+              "const8", "const12", "const20", "constants")
 LIMITS = Path(__file__).with_name("code-size.txt")
 
 
@@ -94,7 +97,7 @@ def check_limits(rows):
     failures = []
     for (arch, case), actual in rows.items():
         limit = limits[arch, case]
-        if case.removesuffix("-ordered") in ("add5", "delay2", "diamonds", "nested", "series", "checked") and limit[1] != 0:
+        if case.removesuffix("-ordered") in STACK_FREE and limit[1] != 0:
             failures.append(f"{arch} {case} must remain stack-free")
         failures.extend(regressions(f"{arch} {case}", actual, limit))
     # Exercise the detector with a real stack store. Give it enough byte

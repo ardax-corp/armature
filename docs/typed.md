@@ -250,6 +250,13 @@ The backend materializes the literal if another instruction, a call or
 a block edge still needs it. Logical uses reported by `last_uses` stay
 unchanged. This selection runs after any user-supplied IR passes.
 
+If a constant would spill, the native backends can build it in a scratch
+register at its only arithmetic or conversion use. This is automatic for
+both `Function` and `Graph`. Keep using ordinary `Node::Const` values.
+Constants shared across register uses, supplied to a call, used directly
+by memory operations or passed across block edges still need a location.
+They can still consume [stack space](#stack-use).
+
 ## Validate and optimize
 
 `armature::ir::verify(f)` returns one inferred width per ID. It checks all

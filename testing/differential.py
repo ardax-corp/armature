@@ -170,6 +170,35 @@ def shrink(arch, blocks, args, path, label, mutate=False):
             return blocks
 
 
+def constants(arch, path):
+    # Force both operands into scratch registers while the result spills.
+    # AArch64 remainder also needs the dividend again after the multiply.
+    for width in (32, 64):
+        block = Block(5)
+        live = [block.push("add", 64, 0, 1) for _ in range(22)]
+        for op in ("rems", "remu", "divs", "mulhu", "mulhs", "sub", "shl", "rotl"):
+            left = block.push("const", width, -0x123456789ab)
+            right = block.push("const", width, 0x10000000f)
+            result = block.push(op, width, left, right)
+            if width == 32:
+                result = block.push("sext", 64, result)
+            live.append(result)
+        narrow = block.push("const", 32, -1234567)
+        live.append(block.push("zext", 64, narrow))
+        # One physical arithmetic use after a call. Shared constants
+        # needed for both the call and arithmetic must keep their home.
+        delayed = block.push("const", 64, -0x123456789abcd)
+        shared = block.push("const", 64, 0x111111111)
+        acc = block.push("call", 64, *([shared, 0] * 5))
+        for value in [shared, delayed, *live]:
+            acc = block.push("xor", 64, acc, value)
+            block.push("store", 64, acc)
+        block.value = acc
+        failure = check(arch, [block], inputs(width), path)
+        if failure:
+            raise RuntimeError(f"{arch} i{width} constants failed: {failure}")
+
+
 def delayed_inputs(arch, path):
     # Reuse slots across three batches while four inputs wait. Exercise
     # both the external register save and internal edge placement.
@@ -245,6 +274,7 @@ def main():
             probe(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)
+            constants(arch, path)
         for seed in range(opts.seed, opts.seed + opts.count):
             blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
             args = inputs(seed)
