@@ -1,0 +1,420 @@
+// Coil compiler/src/mir/archive.rs, format 35. The driver supplies one
+// NativeBody with its section header. No dependence on host archive layout.
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Unary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use coil::mir::{Source, Split, lower, position};
+use collections::map::HashMap;
+use string::to_bytes;
+
+fn scalar(int tag) -> Result<Width, string> {
+    if tag == 0 {
+        return Ok(Width::I64);
+    }
+    if tag == 1 {
+        return Ok(Width::F64);
+    }
+    if tag == 2 {
+        return Ok(Width::Bool);
+    }
+    raise "unsupported MIR type " + tag.show();
+}
+
+class Reader {
+    data: Vec<byte>,
+    at: int,
+    types: int,
+    count: int,
+}
+
+impl Reader {
+    fn take(int size) -> Result<int, string> {
+        if size > self.data.len() - self.at {
+            raise "truncated MIR section";
+        }
+        let start = self.at;
+        self.at = start + size;
+        return Ok(start);
+    }
+
+    fn octet() -> Result<int, string> {
+        let start = self.take(1)?;
+        return Ok(self.data[start] as int);
+    }
+
+    fn word() -> Result<int, string> {
+        let start = self.take(4)?;
+        let n = 0;
+        for i in 0..4 {
+            n = n | ((self.data[start + i] as int) << (8 * i));
+        }
+        return Ok(n);
+    }
+
+    fn expect(int tag) {
+        if self.octet()? != tag {
+            raise "unexpected MIR tag at " + (self.at - 1).show();
+        }
+    }
+
+    fn table(int stride) {
+        let count = self.word()?;
+        let _ = self.take(count * stride)?;
+    }
+
+    fn name(Vec<byte> expected) {
+        if self.word()? != expected.len() {
+            raise "wrong MIR function name";
+        }
+        for b in expected {
+            if self.octet()? != b as int {
+                raise "wrong MIR function name";
+            }
+        }
+    }
+
+    fn width(int id) -> Result<Width, string> {
+        if id >= self.count {
+            raise "invalid MIR value index";
+        }
+        return scalar(self.data[self.types + id] as int);
+    }
+
+    fn value(Width expected) -> Result<int, string> {
+        let id = self.word()?;
+        if self.width(id)? != expected {
+            raise "wrong type for MIR v" + id.show();
+        }
+        return Ok(id);
+    }
+
+    fn instruction(Source block, HashMap<int, bool> flags, string name, int self_label) {
+        let tag = self.octet()?;
+        if tag <= 2 {
+            let w = scalar(tag)?;
+            let lo = self.word()?;
+            let hi = self.word()?;
+            let bits = lo | (hi << 32);
+            if w == Width::Bool && bits != 0 && bits != 1 {
+                raise "invalid MIR Boolean";
+            }
+            block.outputs.push(self.value(w)?);
+            block.nodes.push(Node::Const(w, bits));
+        } else if tag == 3 || tag == 4 {
+            let op = self.octet()?;
+            let w = scalar(self.octet()?)?;
+            let result = if tag == 4 {
+                Width::Bool
+            } else {
+                w
+            };
+            let dst = self.value(result)?;
+            let a = self.value(w)?;
+            let b = self.value(w)?;
+            if tag == 3 && w == Width::I64 && op == 10 {
+                block.split = Some(new Split(true, dst, w, a, b));
+                block.ended = true;
+                return;
+            }
+            if tag == 4 && w == Width::F64 {
+                let kind = match op {
+                    0 => FloatCmp::Lt,
+                    1 => FloatCmp::Le,
+                    2 => FloatCmp::Gt,
+                    3 => FloatCmp::Ge,
+                    4 => FloatCmp::Eq,
+                    5 => FloatCmp::Ne,
+                    default => {
+                        raise "unsupported MIR operator " + op.show();
+                    },
+                };
+                block.nodes.push(Node::CompareFloat(kind, a, b));
+            } else if tag == 4 {
+                if w == Width::Bool && op != 4 && op != 5 {
+                    raise "invalid MIR Boolean comparison";
+                }
+                let _ = flags.insert(dst, false);
+                let kind = match op {
+                    0 => Binary::LtS,
+                    1 => Binary::LeS,
+                    2 => Binary::GtS,
+                    3 => Binary::GeS,
+                    4 => Binary::Eq,
+                    5 => Binary::Ne,
+                    6 => Binary::LtU,
+                    7 => Binary::LeU,
+                    8 => Binary::GtU,
+                    9 => Binary::GeU,
+                    default => {
+                        raise "unsupported MIR operator " + op.show();
+                    },
+                };
+                block.nodes.push(Node::Apply(kind, a, b));
+            } else if w == Width::F64 {
+                let kind = match op {
+                    0 => FloatOp::Add,
+                    1 => FloatOp::Sub,
+                    2 => FloatOp::Mul,
+                    3 => FloatOp::Div,
+                    default => {
+                        raise "unsupported MIR operator " + op.show();
+                    },
+                };
+                block.nodes.push(Node::Float(kind, a, b));
+            } else {
+                if w == Width::Bool && (op < 5 || op > 7) {
+                    raise "invalid MIR Boolean operation";
+                }
+                let kind = match op {
+                    0 => Binary::Add,
+                    1 => Binary::Sub,
+                    2 => Binary::Mul,
+                    3 => Binary::DivS,
+                    4 => Binary::RemS,
+                    5 => Binary::And,
+                    6 => Binary::Or,
+                    7 => Binary::Xor,
+                    8 => Binary::Shl,
+                    9 => Binary::ShrS,
+                    default => {
+                        raise "unsupported MIR operator " + op.show();
+                    },
+                };
+                block.nodes.push(Node::Apply(kind, a, b));
+            }
+            block.outputs.push(dst);
+        } else if tag == 5 {
+            let op = self.octet()?;
+            let dst = self.word()?;
+            let w = self.width(dst)?;
+            let src = self.value(w)?;
+            if op == 0 && w == Width::I64 {
+                if position(block.outputs, -1) < 0 {
+                    block.nodes.push(Node::Const(w, 0));
+                    block.outputs.push(-1);
+                }
+                block.nodes.push(Node::Apply(Binary::Sub, -1, src));
+            } else if op == 0 && w == Width::F64 {
+                block.nodes.push(Node::Unary(Unary::FloatNeg, src));
+            } else if op == 1 && w == Width::Bool {
+                block.nodes.push(Node::Unary(Unary::Not, src));
+            } else {
+                raise "unsupported MIR unary operation";
+            }
+            block.outputs.push(dst);
+        } else if tag == 6 {
+            let op = self.octet()?;
+            let w = scalar(self.octet()?)?;
+            let dst = self.value(w)?;
+            if op == 0 && w == Width::F64 {
+                block
+                    .nodes
+                    .push(
+                        Node::Convert(Conversion::ToF64(Extension::Signed), self.value(Width::I64)?),
+                    );
+            } else if op == 1 && w == Width::I64 {
+                block
+                    .nodes
+                    .push(
+                        Node::Convert(
+                            Conversion::SaturateI64(Extension::Signed),
+                            self.value(Width::F64)?,
+                        ),
+                    );
+            } else if op == 2 && w == Width::I64 {
+                block.nodes.push(Node::Convert(Conversion::BoolToI32, self.value(Width::Bool)?));
+                block.outputs.push(-2);
+                block.nodes.push(Node::Convert(Conversion::ZeroExtend, -2));
+            } else {
+                raise "unsupported MIR cast";
+            }
+            block.outputs.push(dst);
+        } else if tag == 7 {
+            if block.label == 0 || block.nodes.len() != 0 || block.inputs.len() != block.phis.len() {
+                raise "invalid MIR phi placement";
+            }
+            let w = scalar(self.octet()?)?;
+            block.params.push(w);
+            block.inputs.push(self.value(w)?);
+            let pairs: Vec<(int, int)> = Vec::new();
+            let seen: HashMap<int, bool> = HashMap::new();
+            let n = self.word()?;
+            for i in 0..n {
+                let pred = self.word()?;
+                if !seen.insert(pred, true) {
+                    raise "duplicate MIR phi predecessor";
+                }
+                pairs.push((pred, self.value(w)?));
+            }
+            block.phis.push(pairs);
+        } else if tag == 8 {
+            let dst = self.value(Width::I64)?;
+            self.expect(0)?;
+            if self.word()? != 0 {
+                raise "multiple MIR call results unsupported";
+            }
+            if self_label == 0xffffffff || self.word()? != self_label {
+                raise "unbound MIR call target";
+            }
+            if self.word()? != 1 {
+                raise "expected one recursive argument";
+            }
+            let arg = self.value(Width::I64)?;
+            block.nodes.push(Node::Direct(name, [arg], Width::I64));
+            block.outputs.push(dst);
+        } else if tag == 70 {
+            let w = scalar(self.octet()?)?;
+            let dst = self.value(w)?;
+            block.operand = self.value(Width::Bool)?;
+            let yes = self.value(w)?;
+            let no = self.value(w)?;
+            block.split = Some(new Split(false, dst, w, yes, no));
+            block.ended = true;
+        } else {
+            raise "unsupported MIR instruction " + tag.show();
+        }
+    }
+
+    fn metadata() {
+        for i in 0..3 {
+            self.table(16)?;
+            self.table(8)?;
+        }
+        self.table(8)?;
+        self.table(4)?;
+        self.table(4)?;
+        self.table(8)?;
+        self.expect(255)?; // No native emission refusal.
+        let _ = self.octet()?;
+        for i in 0..8 {
+            self.table(4)?;
+        }
+        if self.word()? != 0 {
+            raise "MIR defer homes unsupported";
+        }
+        self.expect(0)?;
+        self.expect(0)?;
+        self.expect(0)?;
+        if self.word()? != 0xffffffff {
+            raise "paired MIR body unsupported";
+        }
+        if self.at != self.data.len() {
+            raise "trailing MIR bytes";
+        }
+    }
+
+    pub fn decode(string name, string handler) -> Result<Graph, string> {
+        for b in to_bytes("CNMIR") {
+            if self.octet()? != b as int {
+                raise "not a CNMIR section";
+            }
+        }
+        if self.octet()? != 35 {
+            raise "expected CNMIR format 35";
+        }
+        let scopes = self.word()?;
+        for i in 0..scopes {
+            self.table(1)?;
+            let _ = self.take(17)?;
+        }
+        if self.word()? != 1 {
+            raise "expected one MIR body";
+        }
+        let bytes = to_bytes(name);
+        self.name(bytes)?;
+        // Body IDs and call labels are different namespaces.
+        let _ = self.word()?;
+        let label_id = self.word()?;
+        self.name(bytes)?;
+        if self.word()? != 0 {
+            raise "expected MIR entry bb0";
+        }
+        self.count = self.word()?;
+        self.types = self.take(self.count)?;
+        let entry = Source::new(0);
+        let arity = self.word()?;
+        for i in 0..arity {
+            let id = self.word()?;
+            entry.params.push(self.width(id)?);
+            entry.inputs.push(id);
+        }
+        let result = scalar(self.octet()?)?;
+        let recursive = arity == 1 && entry.params[0] == Width::I64 && result == Width::I64;
+        let self_label = if recursive {
+            label_id
+        } else {
+            0xffffffff
+        };
+        self.expect(255)?;
+        if self.word()? != 0 {
+            raise "multiple MIR results unsupported";
+        }
+        self.expect(0)?;
+        let n = self.word()?;
+        if n == 0 {
+            raise "missing MIR entry";
+        }
+        let labels: Vec<int> = Vec::new();
+        let blocks: Vec<Source> = Vec::new();
+        let seen: HashMap<int, bool> = HashMap::new();
+        let flags: HashMap<int, bool> = HashMap::new();
+        for index in 0..n {
+            let label = self.word()?;
+            if !seen.insert(label, true) || (index == 0 && label != 0) {
+                raise "invalid MIR block";
+            }
+            let block = if index == 0 {
+                entry
+            } else {
+                Source::new(label)
+            };
+            labels.push(label);
+            let count = self.word()?;
+            for i in 0..count {
+                self.instruction(block, flags, name, self_label)?;
+                if let Some(choice) = block.split {
+                    blocks.push(block);
+                    labels.push(-blocks.len());
+                    block = Source::new(label);
+                    block.params.push(choice.width);
+                    block.inputs.push(choice.dst);
+                }
+            }
+            let term = self.octet()?;
+            if term == 0 {
+                block.successors.push(self.word()?);
+            } else if term == 1 {
+                block.operand = self.value(Width::Bool)?;
+                block.successors.push(self.word()?);
+                block.successors.push(self.word()?);
+            } else if term == 2 {
+                self.expect(1)?;
+                block.operand = self.value(result)?;
+                self.expect(0)?;
+                if self.word()? != 0 {
+                    raise "multiple MIR return words unsupported";
+                }
+            } else {
+                raise "unsupported MIR terminator";
+            }
+            block.ended = true;
+            blocks.push(block);
+        }
+        self.metadata()?;
+        return lower(blocks, labels, result, flags, handler, recursive);
+    }
+}
+
+fn import_section(Vec<byte> section, string name, string handler) -> Result<Graph, string> {
+    if name == "" || handler == name {
+        raise "invalid MIR function or trap handler";
+    }
+    let reader = new Reader(section, 0, 0, 0);
+    return reader.decode(name, handler);
+}

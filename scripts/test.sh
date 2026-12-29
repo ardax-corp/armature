@@ -35,6 +35,7 @@ target/float-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/records.c "target/$host-records.o" -o target/records-native
 target/records-native
 scripts/check-adapter.sh
+scripts/check-sections.sh
 if [[ ${1:-} == --cross ]]; then
     coil --fold-calls off --root src --root "$stdlib" testing/rv64_stress.coil > target/rv64-stress.bin
     python3 tests/cross.py target

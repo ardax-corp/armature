@@ -33,8 +33,8 @@ order of analysis, correctness checks and allocator changes.
   tracks Coil checks using [graph trap exits](docs/blocks.md#runtime-traps).
   The three CPU targets support explicit traps and optional calls to a
   runtime handler. The [Coil adapter](docs/coil.md#integer-traps) checks
-  division by zero, signed overflow and dynamic shift counts. Add checked
-  exponentiation, source spans and integration with Coil's panic runtime.
+  division by zero, signed overflow, dynamic shift counts and exponentiation.
+  Add source spans and integration with Coil's panic runtime.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
   byte storage, branches and native C `_Bool` arguments and results across
   all three targets, including stacked arguments and callbacks.
@@ -71,12 +71,13 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports I64, Bool and F64 functions
-from optimized MIR text. The fixtures cover scalar selections, branches,
+from optimized MIR text or a [single-body CNMIR section](docs/coil.md#binary-mir-from-a-compiler-driver).
+The fixtures cover scalar selections, branches,
 loops and arithmetic across both Coil engines and all three Armature targets.
 
-1. **Compiler interface.** Replace the diagnostic text boundary with a
-   versioned interface for optimized MIR. Keep unsupported operations
-   explicit and preserve independent use of the core library.
+1. **Compiler interface.** Connect Coil’s driver to the binary reader.
+   Add cross-function label resolution and multi-body input. Keep unsupported
+   operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.

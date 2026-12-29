@@ -182,6 +182,7 @@ On Linux with a native Coil kit, Python 3.10+ and a C compiler, run
 in release mode with `--auto-par off --fold-calls off`. Coil packages a
 Cranelift static library. Armature compiles the function's optimized MIR
 to an ELF object with [recursive calls](docs/coil.md#recursive-calls).
+Compiler drivers can pass a [versioned binary MIR section](docs/coil.md#binary-mir-from-a-compiler-driver) directly.
 Both link to the same C timing harness. The C compiler builds only the driver.
 
 The script pins each pair to the same CPU, reverses order for the next pair,

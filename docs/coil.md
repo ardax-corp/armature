@@ -1,6 +1,7 @@
 # Compile a Coil function to an ELF object
 
 The experimental adapter imports one optimized function from `coil dissect`
+or a [binary MIR section](#binary-mir-from-a-compiler-driver)
 and converts it to [typed blocks](blocks.md). It lives in `adapters/` so
 applications using Armature directly do not depend on Coil's MIR format.
 The existing Coil compiler still builds the adapter and runs the frontend.
@@ -217,6 +218,51 @@ masked and total arithmetic semantics for other frontends. See
 [issue #28](https://github.com/ardax-corp/armature/issues/28) for remaining
 runtime integration work.
 
+## Binary MIR from a compiler driver
+
+With both `adapters` and `src` on the module search path, call
+`coil::section::import_section(section, name, handler)`. It consumes
+a `Vec<byte>` containing a single-body native MIR section, the exact
+function name and a handler symbol (`""` for direct traps). It returns
+`Result<Graph, string>`. The graph already contains the arithmetic
+guards. Apply optional graph transforms, then choose a backend. The
+decoder reads the type table in place and translates operands directly
+into graph nodes without printing or parsing instructions.
+
+A driver using Coil's `compiler/src/mir/archive.rs` can encode one
+optimized `NativeBody` with its body ID map and inline scopes. Send
+the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
+and rejects other versions. Supply a verified body with matching outer
+and inner names, entry block zero, scalar arguments and one scalar result.
+It supports the integer, floating-point, Boolean, phi and select operations
+described above. A recursive `(i64) -> i64` call must reference the
+body's entry label. The separate body ID cannot bind a call. Other calls,
+heap operations, cleanup pads and multiword results are unsupported.
+Source locations are skipped. Trap sites still use MIR value IDs.
+
+To try the file-based driver on an actual compiler fixture, run from
+the repository root with the usual toolkit and standard library installed.
+
+```sh
+scripts/check-adapter.sh
+scripts/check-sections.sh
+target/test-section aarch64 series target/series.cnmir > target/series-arm.o
+target/test-section riscv64 divide target/divide.cnmir report > target/divide-rv.o
+readelf -rW target/divide-rv.o
+```
+
+The first script builds reference objects. The second packages
+`adapters/native.coil`, compiles the fixtures, compares objects across
+all three targets and links a recursive function on the host. It also
+checks malformed data and the optional handler relocation.
+
+A complete `.ccoil` archive contains additional data and many functions.
+The binary reader requires the compiler to provide a single-body section.
+The test helper extracts known adjacent bodies from controlled fixtures
+only. For arbitrary source files, keep using `scripts/coil-object.sh`
+until Coil's driver exposes this boundary. Use trusted compiler output,
+since the adapter does not replace Coil's archive verifier.
+
 ## Integration and testing
 
 With `adapters` on the module search path, call
@@ -227,8 +273,7 @@ imported. A graph with a handler call requires relocation support.
 Pass a successful graph through your own transforms or to any graph
 backend. The dump is a diagnostic text format that can change between
 toolkits. This path is intended for small functions and compatibility
-testing. A production integration will need a versioned compiler interface
-and measurements that exclude text formatting and command startup.
+testing. For compiler integration, use the versioned binary reader above.
 
 Run `scripts/check-adapter.sh` to compare the native Armature objects with
 Coil's native and WebAssembly engines. `scripts/test.sh --cross` also
