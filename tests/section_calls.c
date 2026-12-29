@@ -109,6 +109,8 @@ static int check_copy(void) {
     return 0;
 }
 
+extern int check_dispatch(void);
+
 int main(void) {
     int copy_error = check_copy();
     if (copy_error) return 10 + copy_error;
@@ -127,6 +129,7 @@ int main(void) {
         printf("%ld\n", (long)(actual * 2));
 #endif
     }
+    if (check_dispatch()) return 16;
     if (branch_sum(0) != 0 || branch_sum(1) != 1 || branch_sum(10) != 55) return 2;
     const long max = 0x7fffffffffffffffL, min = -max - 1;
     const long values[] = {min, min + 1, -3037000500L, -2, -1, 0, 1, 2,

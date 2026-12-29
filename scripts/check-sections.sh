@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls; do
+for fixture in integer floating boolean select recursion group numeric clock_calls callbacks; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -17,6 +17,8 @@ python3 -B testing/sections.py
 for engine in native wasm; do
     coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
         adapters/fixtures/group.coil > "target/group-$engine.txt"
+    coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
+        adapters/fixtures/callbacks.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
 for mode in group split; do
@@ -24,8 +26,8 @@ for mode in group split; do
     if [[ $mode == split ]]; then
         objects=("target/$host-caller.o" "target/$host-provider.o")
     fi
-    cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c \
-        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" -o target/check-sections
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c \
+        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" "target/$host-dispatch.o" -o target/check-sections
     target/check-sections > "target/group-$mode.txt"
     for engine in native wasm; do
         diff -u "target/group-$engine.txt" "target/group-$mode.txt"

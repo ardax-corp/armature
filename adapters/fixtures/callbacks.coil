@@ -1,0 +1,43 @@
+use io::sync::println;
+
+#[inline(never)]
+fn bump(int x) -> int {
+    return x + 3;
+}
+
+#[inline(never)]
+fn scale(float amount, int n) -> float {
+    return amount * (n as float);
+}
+
+#[inline(never)]
+fn positive(int n) -> bool {
+    return n > 0;
+}
+
+#[inline(never)]
+fn compose_word(fn(int x) -> int f, int x) -> int {
+    return f(f(x)) + x;
+}
+
+#[inline(never)]
+fn choose_amount(
+    int n,
+    fn(int n) -> bool test,
+    fn(float amount, int n) -> float change,
+    float x,
+) -> float {
+    if test(n) {
+        return change(x, n);
+    }
+    return x;
+}
+
+fn main() {
+    let i = -10;
+    while i <= 10 {
+        println(compose_word(bump, i).show())?;
+        println(((choose_amount(i, positive, scale, 2.5) * 2.0) as int).show())?;
+        i = i + 1;
+    }
+}

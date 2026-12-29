@@ -37,6 +37,7 @@ if $closure; then
         case ${options[i]} in
             --import) imports+=("${options[i+1]:-}"); ((i+=3)) ;;
             --host) ((i+=3)) ;;
+            --callback) ((i+=4)) ;;
         esac
     done
     names=$("$selector" "$archive" --closure "$names" "$tmp/bodies.cnmir" "${imports[@]}")

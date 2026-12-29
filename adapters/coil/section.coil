@@ -47,6 +47,31 @@ enum MemoryAccess {
     Native,
 }
 
+/// Bind one incoming function value to a runtime dispatcher. Its C signature
+/// starts with the opaque handle, followed by the scalar call arguments.
+class CallbackBinding {
+    pub function: string,
+    pub parameter: int,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
+/// Per-import options. Existing entry points use the same defaults.
+class Imports {
+    pub handler: string,
+    pub bindings: Vec<Binding>,
+    pub hosts: Vec<HostBinding>,
+    pub callbacks: Vec<CallbackBinding>,
+    pub locations: bool,
+    pub access: MemoryAccess,
+}
+
+impl Imports {
+    pub static fn new() -> Imports {
+        return new Imports("", Vec::new(), Vec::new(), Vec::new(), false, MemoryAccess::Disabled);
+    }
+}
+
 class Reader {
     data: Vec<byte>,
     at: int,
@@ -56,6 +81,10 @@ class Reader {
     access: MemoryAccess,
     next: int,
     has_copy: bool,
+    callbacks: Vec<CallbackBinding>,
+    positions: HashMap<string, int>,
+    active: HashMap<int, int>,
+    used: HashSet<int>,
 }
 
 impl Reader {
@@ -262,6 +291,32 @@ impl Reader {
         let _ = wrapping.insert(dst);
     }
 
+    fn callback_call(Source block, string handler) {
+        let dst = self.word()?;
+        let result = self.width(dst)?;
+        let callee = self.word()?;
+        let index = self.active.get_or(callee, -1);
+        if index < 0 {
+            raise "unbound MIR callback";
+        }
+        let count = self.word()?;
+        let sig = self.callbacks[index].signature;
+        if sig.result != result || sig.params.len() != count + 1 {
+            raise "MIR callback signature mismatch";
+        }
+        let args: Vec<int> = Vec::with_capacity(count + 1);
+        args.push(callee);
+        for i in 0..count {
+            args.push(self.value(sig.params[i + 1])?);
+        }
+        if self.word()? != 0 {
+            raise "MIR callback dictionaries unsupported";
+        }
+        let _ = self.used.insert(index);
+        block.nodes.push(Node::Direct(handler + "%" + index.show(), args, result));
+        block.outputs.push(dst);
+    }
+
     fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
         let tag = self.octet()?;
         if tag <= 2 {
@@ -437,6 +492,8 @@ impl Reader {
             block.outputs.push(dst);
         } else if tag == 28 {
             self.host_call(block, flags, wrapping, handler)?;
+        } else if tag == 30 {
+            self.callback_call(block, handler)?;
         } else if tag == 70 {
             let w = scalar(self.octet()?)?;
             let dst = self.value(w)?;
@@ -533,6 +590,10 @@ impl Reader {
         }
     }
 
+    pub fn all_callbacks_used() -> bool {
+        return self.used.len() == self.callbacks.len();
+    }
+
     pub fn body(
         string name,
         string handler,
@@ -563,9 +624,23 @@ impl Reader {
         self.types = self.take(self.count)?;
         let entry = Source::new(0);
         let arity = self.word()?;
+        // Permit HeapRef only for explicitly named entry parameters.
+        // width() still rejects every scalar use of these handles.
+        if self.active.len() > 0 {
+            self.active.clear();
+        }
         for i in 0..arity {
             let id = self.word()?;
-            entry.params.push(self.width(id)?);
+            if id < self.count && self.data[self.types + id] as int == 3 {
+                let index = self.positions.get_or(name + "#" + i.show(), -1);
+                if index < 0 {
+                    raise "unbound MIR heap parameter in " + name;
+                }
+                let _ = self.active.insert(id, index);
+                entry.params.push(Width::I64);
+            } else {
+                entry.params.push(self.width(id)?);
+            }
             entry.inputs.push(id);
         }
         let result = scalar(self.octet()?)?;
@@ -700,20 +775,39 @@ fn declare_import(string symbol, Prototype sig, string handler, Signatures signa
 fn decode_group(
     Vec<byte> section,
     Vec<string> names,
-    string handler,
-    Vec<Binding> bindings,
-    Vec<HostBinding> hosts,
+    Imports options,
     Trace trace,
-    MemoryAccess access,
 ) -> Result<Vec<Graph>, string> {
+    let handler = options.handler;
+    let access = options.access;
     if names.len() == 0 {
         raise "empty MIR group";
     }
-    let reader = new Reader(section, 0, 0, 0, 0, access, 0, false);
+    let positions: HashMap<string, int> = HashMap::new();
+    for i in 0..options.callbacks.len() {
+        let cb = options.callbacks[i];
+        if !positions.insert(cb.function + "#" + cb.parameter.show(), i) {
+            raise "duplicate MIR callback binding";
+        }
+    }
+    let reader = new Reader(
+        section,
+        0,
+        0,
+        0,
+        0,
+        access,
+        0,
+        false,
+        options.callbacks,
+        positions,
+        HashMap::new(),
+        HashSet::new(),
+    );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
-    for item in bindings {
+    for item in options.bindings {
         if item.label < 0 || item.label >= 0xffffffff {
             raise "invalid MIR import label";
         }
@@ -722,7 +816,7 @@ fn decode_group(
         }
         declare_import(item.symbol, item.signature, handler, signatures)?;
     }
-    for host in hosts {
+    for host in options.hosts {
         if host.id < 0 ||
            host.id > 65535 ||
            intrinsic(host.id) ||
@@ -733,6 +827,15 @@ fn decode_group(
             raise "duplicate MIR host binding";
         }
         declare_import(host.symbol, host.signature, handler, signatures)?;
+    }
+    for i in 0..options.callbacks.len() {
+        let cb = options.callbacks[i];
+        let params = cb.signature.params;
+        if cb.parameter < 0 || params.len() == 0 || params[0] != Width::I64 {
+            raise "expected callback parameter and leading i64 handle";
+        }
+        let _ = symbols.insert(handler + "%" + i.show(), cb.symbol);
+        declare_import(cb.symbol, cb.signature, handler, signatures)?;
     }
     let graphs: Vec<Graph> = Vec::new();
     for name in names {
@@ -745,6 +848,9 @@ fn decode_group(
             raise "duplicate MIR function";
         }
         graphs.push(g);
+    }
+    if !reader.all_callbacks_used() {
+        raise "unused MIR callback binding";
     }
     if !reader.done() {
         raise "trailing MIR bytes";
@@ -792,15 +898,9 @@ fn import_group(
     Vec<string> names,
     string handler,
 ) -> Result<Vec<Graph>, string> {
-    return decode_group(
-        section,
-        names,
-        handler,
-        Vec::new(),
-        Vec::new(),
-        Trace::new(false),
-        MemoryAccess::Disabled,
-    );
+    let options = Imports::new();
+    options.handler = handler;
+    return decode_group(section, names, options, Trace::new(false));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -852,8 +952,17 @@ fn import_with_memory(
     bool locations,
     MemoryAccess access,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    let trace = Trace::new(locations);
-    let graphs = decode_group(section, names, handler, bindings, hosts, trace, access)?;
+    let options = new Imports(handler, bindings, hosts, Vec::new(), locations, access);
+    return import_configured(section, names, options);
+}
+
+fn import_configured(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let trace = Trace::new(options.locations);
+    let graphs = decode_group(section, names, options, trace)?;
     return Ok((graphs, trace.sites));
 }
 

@@ -270,8 +270,8 @@ fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
-path you may pass the handler and the same `--sites`, `--host` and
-`--import` options as the file driver. An error leaves any existing
+path you may pass the handler and the same `--sites`, `--host`, `--callback`,
+`--allow-memory` and `--import` options as the file driver. An error leaves any existing
 output object unchanged.
 
 The archive and native MIR versions are independent. If the reader rejects
@@ -311,8 +311,9 @@ the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with matching outer
 and inner names, entry block zero, scalar arguments and one scalar result.
 It supports the integer, floating-point, Boolean, phi and select operations
-described above. Indirect calls, heap operations, cleanup pads and
-multiword results are unsupported.
+described above. [Explicit dispatchers](#dispatch-function-parameters)
+support indirect calls through incoming function parameters. General
+heap operations, cleanup pads and multiword results are unsupported.
 For source-level diagnostics, opt into [trap locations](#report-source-locations-for-traps).
 
 The binary reader also recognizes six scalar `prelude::num` operations.
@@ -391,6 +392,63 @@ Here `weighted_total` calls `bump_base` in the second object and
 rejects missing labels, conflicting signatures and collisions with
 definitions or the handler. Ordinary direct-call bindings do not implement
 Coil's dynamic library initialization or `extern` calls.
+
+### Dispatch function parameters
+
+For a scalar Coil function that calls a function parameter, bind that
+parameter to a C dispatcher with
+`--callback FUNCTION INDEX SYMBOL RESULT,i64[,PARAM...]`. The index is
+zero-based in the selected function's MIR parameter list. The compiled
+entry takes a borrowed I64 handle in place of the function value. At each
+indirect call, Armature passes that handle as the dispatcher's first
+argument, followed by the original arguments in order. The dispatcher
+returns the scalar result.
+
+For example, `compose_word(f, x)` in the
+[fixture](../adapters/fixtures/callbacks.coil) calls `f(f(x))` and adds
+`x`. Its C signature is `int64_t compose_word(int64_t handle, int64_t x)`.
+The binding below calls `int64_t apply_word(int64_t handle, int64_t x)`
+twice. The [example provider](../tests/dispatch.c) uses the handle to
+choose an implementation. The second function has two independent
+bindings with Boolean and floating-point results.
+
+After [building the archive driver](#compile-selected-functions-from-a-coil-archive),
+run on Linux x86-64 with the following commands.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/callbacks.coil -o target/callbacks.ccoil
+scripts/archive-object.sh target/callbacks.ccoil \
+    bump,scale,positive,compose_word,choose_amount x86_64 target/dispatch.o \
+    --callback compose_word 0 apply_word i64,i64,i64 \
+    --callback choose_amount 1 test_word bool,i64,i64 \
+    --callback choose_amount 2 apply_amount f64,i64,f64,i64
+cc -DDISPATCH_MAIN tests/dispatch.c target/dispatch.o -o target/dispatch
+target/dispatch
+```
+
+With the Coil API, create `options = Imports::new()` from
+`coil::section`. Push a `CallbackBinding` into `options.callbacks` for
+each function parameter. For example, use
+`new CallbackBinding("compose_word", 0, "apply_word", new Prototype([Width::I64, Width::I64], Width::I64))`.
+Call `import_configured(section, names, options)?` to obtain the graphs
+and optional site table. Set `options.handler`, `bindings`, `hosts`,
+`locations` and `access` as needed. Defaults use direct traps, no
+bindings, no site table and disabled raw memory.
+
+The embedding runtime owns the handle and keeps its target and captures
+alive through the entire call. Its dispatcher must implement the function
+value's behavior, including runtime state and error handling. Armature
+does not inspect the handle or treat it as a code address. For actual C
+function pointers use the [typed callback API](calls.md#calling-through-a-function-pointer).
+
+This adapter accepts a `HeapRef` parameter only as the callee of an
+explicitly bound one-result `CallIndirect`. The reader rejects missing,
+duplicate or unused bindings and checks each call's signature. Passing
+the handle on as an argument, returning it, reading object fields,
+dictionary calls and multiword results remain unsupported. The archive
+driver cannot infer targets chosen by the dispatcher. Select any Coil
+definitions the dispatcher uses explicitly, or link them separately.
 
 ### Bind scalar runtime operations
 

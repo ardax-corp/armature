@@ -82,7 +82,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    in another object. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
    let the driver supply runtime functions. [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
-   use reusable target objects. Add managed values and indirect calls. Keep unsupported
+   use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
+   support scalar indirect calls through explicit runtime dispatchers.
+   Add managed values, closure construction and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack

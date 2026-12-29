@@ -249,6 +249,45 @@ def locations():
     print("Trap sites match Coil expression spans across bodies and inline scopes")
 
 
+def callbacks():
+    header, bodies = fixture_bodies("callbacks")
+    names = ",".join(bodies)
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    path = Path("target/callbacks.cnmir")
+    path.write_bytes(data)
+    word = ["--callback", "compose_word", "0", "apply_word", "i64,i64,i64"]
+    options = word + ["--callback", "choose_amount", "1", "test_word", "bool,i64,i64",
+                      "--callback", "choose_amount", "2", "apply_amount", "f64,i64,f64,i64"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-dispatch.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, names, path, *options]))
+        relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
+        for symbol, count in (("apply_word", 2), ("test_word", 1), ("apply_amount", 1)):
+            assert relocs.count(symbol) == count, relocs
+    single = header + struct.pack("<I", 1) + bodies["compose_word"]
+    name = "compose_word"
+    reject(single, "unbound MIR heap parameter", name)
+    reject(single, "duplicate MIR callback", name, *word, *word)
+    reject(single, "unused MIR callback", name, *options)
+    reject(single, "leading i64 handle", name, *word[:-1], "i64,f64,i64")
+    reject(single, "signature mismatch", name, *word[:-1], "bool,i64,i64")
+    reject(single, "wrong type", name, *word[:-1], "i64,i64,f64")
+    call = struct.pack("<B5I", 30, 2, 0, 1, 1, 0)
+    assert single.count(call) == 1
+    for target, arg, dicts, reason in [(1, 1, 0, "unbound MIR callback"),
+                                       (0, 0, 0, "unsupported MIR type"),
+                                       (0, 1, 1, "dictionaries unsupported")]:
+        wrong = struct.pack("<B5I", 30, 2, target, 1, arg, dicts)
+        reject(single.replace(call, wrong), reason, name, *word)
+    # Parameter zero was a callback in the previous body, but is a plain
+    # integer in choose_amount. Reusing the prior map would accept this call.
+    pred = struct.pack("<B5I", 30, 4, 1, 1, 0, 0)
+    assert data.count(pred) == 1
+    bad = struct.pack("<B5I", 30, 4, 0, 1, 0, 0)
+    reject(data.replace(pred, bad), "unbound MIR callback", names, *options)
+    print("Explicit callback dispatch, parameter isolation and signature checks passed")
+
+
 def memory():
     header, bodies = fixture_bodies("raw")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -309,6 +348,7 @@ if __name__ == "__main__":
     hosts()
     numeric()
     memory()
+    callbacks()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])
