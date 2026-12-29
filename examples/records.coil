@@ -1,6 +1,9 @@
 use armature::records::mixed_result;
 use armature::records::mixed_fields;
 use armature::records::mixed_width;
+use armature::builtins::word_plan;
+use armature::word_args::Argument;
+use armature::word_args::PlanError;
 use armature::ir::Conversion;
 use armature::builtins::mixed_argument;
 use armature::records::MixedOrder;
@@ -10,6 +13,7 @@ use armature::records::unpack_mixed;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
 use armature::records::WordRecord;
+use armature::records::WideRecord;
 use armature::records::extract;
 use armature::records::pack;
 use armature::ir::Binary;
@@ -190,6 +194,42 @@ fn combine_mixed(MixedOrder order) -> Graph {
     return new Graph([entry, finish], mixed_width(order));
 }
 
+// Only the low byte of the second word is data.
+fn ninth_byte() -> Result<Function, LayoutError> {
+    let byte_layout = Layout::small(Narrow::Byte, Extension::Unsigned);
+    let record = WideRecord::new(Layout::record([byte_layout.array(9)?])?)?;
+    // A leading two-word argument always occupies the first two GPRs.
+    let f = Function::new([Width::I64, Width::I64], Width::I32);
+    f.output = extract(f, record.second, 1, 0)?;
+    return Ok(f);
+}
+
+// Exchange two structs and reverse their fields. A final integer may
+// occupy a register skipped by both structs under System V.
+fn exchange_words(Native native, int prefix) -> Result<Function, PlanError> {
+    let w = Argument::Scalar(Width::I64);
+    let params: Vec<Argument> = Vec::new();
+    while params.len() < prefix {
+        params.push(w);
+    }
+    params.push(Argument::TwoWords);
+    params.push(Argument::Scalar(Width::F64));
+    params.push(Argument::TwoWords);
+    params.push(Argument::Scalar(Width::I32));
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.parameters();
+    let first = ids[prefix];
+    let second = ids[prefix + 1];
+    ids[prefix] = ids[prefix + 4];
+    ids[prefix + 1] = ids[prefix + 3];
+    ids[prefix + 3] = second;
+    ids[prefix + 4] = first;
+    let values = plan.arguments(f, ids)?;
+    f.output = f.push(Node::Direct("check_words_" + prefix.show(), values, Width::I64));
+    return Ok(f);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -218,6 +258,26 @@ fn main() {
         raise "emission failed";
     }
     let native = linux_target(argv[1])?;
+    let ninth = match ninth_byte() {
+        Ok(f) => f,
+        Err(_) => {
+            raise "invalid nine-byte record";
+        },
+    };
+    if m.function("ninth_byte", ninth).is_err() {
+        raise "nine-byte record emission failed";
+    }
+    for prefix in [0, 5, 7, 8] {
+        let body = match exchange_words(native, prefix) {
+            Ok(f) => f,
+            Err(_) => {
+                raise "invalid two-word signature";
+            },
+        };
+        if m.function("exchange_words_" + prefix.show(), body).is_err() {
+            raise "two-word argument emission failed";
+        }
+    }
     let plan = mixed_argument(native, [], MixedOrder::IntegerFirst);
     let signed = Function::new(mixed_slots(plan), Width::I64);
     let (field, unused) = unpack_mixed(signed, plan, 0);

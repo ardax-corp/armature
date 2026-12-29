@@ -12,6 +12,7 @@ enum LayoutError {
     EmptyRecord,
     ExpectedRecord,
     RecordTooLarge(int),
+    ExpectedTwoWords(int),
     FloatingMember,
     FieldCount(int, int),
     InvalidCount(int),
@@ -150,8 +151,20 @@ impl Layout {
 
     /// Check the entire shape before expanding any array elements.
     pub fn word_fields() -> Result<Vec<WordField>, LayoutError> {
+        return self.integer_fields(8);
+    }
+
+    pub fn two_word_fields() -> Result<Vec<WordField>, LayoutError> {
+        let fields = self.integer_fields(16)?;
+        if self.bytes <= 8 {
+            raise LayoutError::ExpectedTwoWords(self.bytes);
+        }
+        return Ok(fields);
+    }
+
+    fn integer_fields(int limit) -> Result<Vec<WordField>, LayoutError> {
         if let Shape::Record(_, _) = self.shape {
-            if self.bytes > 8 {
+            if self.bytes > limit {
                 raise LayoutError::RecordTooLarge(self.bytes);
             }
             let out: Vec<WordField> = Vec::new();

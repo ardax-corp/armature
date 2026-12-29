@@ -1,3 +1,7 @@
+use armature::word_args::Argument;
+use armature::word_args::LastRegister;
+use armature::word_args::PlanError;
+use armature::word_args::WordPlan;
 use armature::records::Mixed32;
 use armature::records::MixedOrder;
 use armature::ir::Width;
@@ -137,4 +141,12 @@ fn mixed_argument(Native target, Vec<Width> prefix, MixedOrder order) -> Mixed32
         }
     }
     return Mixed32::Packed(order);
+}
+
+fn word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, PlanError> {
+    return match target {
+        Native::SystemV64 => WordPlan::new(6, LastRegister::Reuse, args),
+        Native::Aapcs64 => WordPlan::new(8, LastRegister::Skip, args),
+        Native::Lp64d => WordPlan::new(8, LastRegister::Split, args),
+    };
 }

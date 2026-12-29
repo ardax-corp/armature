@@ -109,6 +109,8 @@ displacement range. Use `offset` and explicit pointer arithmetic there.
 Packed and over-aligned structs, unions, flexible arrays and bit-fields are
 outside this API. See [small structs by value](calls.md#small-structs-by-value)
 to pass or return an integer-only struct of up to eight bytes.
+[Two-word arguments](calls.md#two-word-integer-arguments) support
+integer records of 9 through 16 bytes.
 `Width::F32Pair`, `Width::I32F32` and `Width::F32I32` layouts have size 8
 and alignment 4. A whole-record
 load or store uses one 64-bit access and requires 8-byte alignment.

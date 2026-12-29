@@ -1,0 +1,127 @@
+// Plan a whole signature because an integer register skipped by one
+// aggregate can still belong to a later scalar on System V.
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::floating;
+use armature::ir::record_width;
+use armature::records::Sink;
+use armature::registers::MAX_ARGUMENTS;
+
+enum Argument {
+    Scalar(Width),
+    TwoWords,
+}
+
+enum LastRegister {
+    Reuse,
+    Skip,
+    Split,
+}
+
+enum PlanError {
+    InvalidRegisterCount,
+    InvalidScalar(int),
+    TooManySlots,
+    ValueCount(int, int),
+}
+
+class WordPlan {
+    widths: Vec<Width>,
+    positions: Vec<int>,
+    hole: int,
+}
+
+impl WordPlan {
+    pub static fn new(
+        int registers,
+        LastRegister policy,
+        Vec<Argument> args,
+    ) -> Result<WordPlan, PlanError> {
+        if registers < 0 {
+            raise PlanError::InvalidRegisterCount;
+        }
+        let widths: Vec<Width> = Vec::new();
+        let positions: Vec<int> = Vec::new();
+        let hole = -1;
+        let remaining = registers;
+        let index = 0;
+        for arg in args {
+            match arg {
+                Argument::Scalar(w) => {
+                    if record_width(w) {
+                        raise PlanError::InvalidScalar(index);
+                    }
+                    if !floating(w) && hole >= 0 && policy == LastRegister::Reuse {
+                        widths[hole] = w;
+                        positions.push(hole);
+                        hole = -1;
+                    } else {
+                        if !floating(w) && remaining > 0 {
+                            remaining = remaining - 1;
+                        }
+                        positions.push(widths.len());
+                        widths.push(w);
+                    }
+                },
+                Argument::TwoWords => {
+                    if remaining == 1 && policy != LastRegister::Split {
+                        hole = widths.len();
+                        widths.push(Width::I64);
+                    }
+                    remaining = if remaining > 2 {
+                        remaining - 2
+                    } else {
+                        0
+                    };
+                    positions.push(widths.len());
+                    widths.push(Width::I64);
+                    positions.push(widths.len());
+                    widths.push(Width::I64);
+                },
+            }
+            if widths.len() > MAX_ARGUMENTS {
+                raise PlanError::TooManySlots;
+            }
+            index = index + 1;
+        }
+        return Ok(new WordPlan(widths, positions, hole));
+    }
+
+    /// Physical signature, including any unused register.
+    pub fn slots() -> Vec<Width> {
+        let result: Vec<Width> = Vec::with_capacity(self.widths.len());
+        for w in self.widths {
+            result.push(w);
+        }
+        return result;
+    }
+
+    /// Parameter IDs in source order, with two entries for each struct.
+    pub fn parameters() -> Vec<int> {
+        let result: Vec<int> = Vec::with_capacity(self.positions.len());
+        for id in self.positions {
+            result.push(id);
+        }
+        return result;
+    }
+
+    /// Convert flattened source-order IDs into outgoing call order.
+    pub fn arguments<T: Sink>(T sink, Vec<int> values) -> Result<Vec<int>, PlanError> {
+        if values.len() != self.positions.len() {
+            raise PlanError::ValueCount(self.positions.len(), values.len());
+        }
+        let ids: Vec<int> = Vec::with_capacity(self.widths.len());
+        for w in self.widths {
+            ids.push(-1);
+        }
+        if self.hole >= 0 {
+            ids[self.hole] = sink.append_node(Node::Const(Width::I64, 0));
+        }
+        let i = 0;
+        for position in self.positions {
+            ids[position] = values[i];
+            i = i + 1;
+        }
+        return Ok(ids);
+    }
+}

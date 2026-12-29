@@ -235,6 +235,14 @@ A target can reject these functions with `Error::Unsupported` or call
    `Signature` uses separate `Location::Integer` and `Location::Float`
    register numbers. `Location::Stack` counts bytes from the caller's
    SP before the call. `stack_bytes` excludes final alignment padding.
+   For [two-word integer arguments](calls.md#two-word-integer-arguments),
+   `word_args::WordPlan::new(registers, policy, args)?` accepts the
+   integer argument register count and a `LastRegister` policy. Use
+   `Reuse` to leave a single remaining register for a later scalar,
+   `Skip` to exhaust the bank or `Split` to pass the first word there.
+   Split uses ordinary scalar placement, including floating overflow
+   into integer registers. Reuse and Skip assume independent banks.
+
 2. Build an `armature::fp::FloatTarget` with the convention, a volatile
    register mask including the argument and result registers, two distinct
    scratch registers outside the mask and the target stack pointer.

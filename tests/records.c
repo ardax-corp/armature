@@ -128,7 +128,50 @@ word check_mixed_gp8(word a, word b, word c, word d, word e, word f, word g, wor
     return mixed_payload(p, t, end);
 }
 
+struct nine { unsigned char bytes[9]; };
+extern unsigned ninth_byte(struct nine);
+struct words { word x, y; };
+
+static word check_words(struct words a, double factor, struct words b, unsigned tail) {
+    return a.x == 0xfedcba9876543210ULL && a.y == 3 && factor == 1.25 &&
+           b.x == 2 && b.y == 0x8000000000000001ULL && tail == 0xdeadbeefu;
+}
+
+extern word exchange_words_0(struct words, double, struct words, unsigned);
+word check_words_0(struct words a, double factor, struct words b, unsigned tail) {
+    return check_words(a, factor, b, tail);
+}
+
+extern word exchange_words_5(word, word, word, word, word, struct words, double, struct words, unsigned);
+word check_words_5(word p0, word p1, word p2, word p3, word p4,
+                   struct words a, double factor, struct words b, unsigned tail) {
+    if (p0 != 1 || p1 != 2 || p2 != 3 || p3 != 4 || p4 != 5) return 0;
+    return check_words(a, factor, b, tail);
+}
+
+extern word exchange_words_7(word, word, word, word, word, word, word, struct words, double, struct words, unsigned);
+word check_words_7(word p0, word p1, word p2, word p3, word p4, word p5, word p6,
+                   struct words a, double factor, struct words b, unsigned tail) {
+    if (p0 != 1 || p1 != 2 || p2 != 3 || p3 != 4 || p4 != 5 || p5 != 6 || p6 != 7) return 0;
+    return check_words(a, factor, b, tail);
+}
+
+extern word exchange_words_8(word, word, word, word, word, word, word, word, struct words, double, struct words, unsigned);
+word check_words_8(word p0, word p1, word p2, word p3, word p4, word p5, word p6, word p7,
+                   struct words a, double factor, struct words b, unsigned tail) {
+    if (p0 != 1 || p1 != 2 || p2 != 3 || p3 != 4 || p4 != 5 || p5 != 6 || p6 != 7 || p7 != 8) return 0;
+    return check_words(a, factor, b, tail);
+}
+
 int run_records(void) {
+    struct nine nine = {{1,2,3,4,5,6,7,8,0xfe}};
+    if (ninth_byte(nine) != 0xfe) return __LINE__;
+    struct words first = {0x8000000000000001ULL, 2};
+    struct words second = {3, 0xfedcba9876543210ULL};
+    if (!exchange_words_0(first,1.25,second,0xdeadbeefu)) return __LINE__;
+    if (!exchange_words_5(1,2,3,4,5,first,1.25,second,0xdeadbeefu)) return __LINE__;
+    if (!exchange_words_7(1,2,3,4,5,6,7,first,1.25,second,0xdeadbeefu)) return __LINE__;
+    if (!exchange_words_8(1,2,3,4,5,6,7,8,first,1.25,second,0xdeadbeefu)) return __LINE__;
     word words[32];
     for (unsigned i = 0; i < 32; ++i) words[i] = 0x7ff8abc080000000ULL + i;
     struct pair last = reverse_words(words);

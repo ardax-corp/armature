@@ -162,11 +162,71 @@ functions with the same struct type.
   your C declarations and layouts in sync.
 
 `WordRecord::new` rejects a non-struct root, layouts over eight bytes
-and floating-point members. Use pointers for those larger or mixed
-aggregates. Packed structs, bit-fields, unions and over-aligned structs
+and floating-point members. Larger arguments have separate plans. Packed structs, bit-fields, unions and over-aligned structs
 are unsupported. The [complete example](../examples/records.coil)
 passes a struct as the ninth argument and calls a [C function](../tests/records.c)
 that returns another struct by value.
+
+### Two-word integer arguments
+
+Use `Argument::TwoWords` for naturally aligned integer-only C structs
+of **9 through 16 bytes**, including padding. Plan the complete signature
+once for the selected target. A later scalar may reuse a register that
+the struct could not use.
+
+For example, this wrapper takes five `uint64_t` arguments, a
+`struct words { uint64_t x, y; }` and a `uint32_t`. It swaps the two
+fields and calls `consume` with the same signature, returning a
+`uint64_t`. Compile the function in a [module](modules.md).
+
+```coil
+use armature::builtins::{Native, word_plan};
+use armature::ir::{Function, Node, Width};
+use armature::word_args::Argument;
+
+fn main() {
+    let w = Argument::Scalar(Width::I64);
+    let tail = Argument::Scalar(Width::I32);
+    let plan = word_plan(Native::SystemV64, [w, w, w, w, w, Argument::TwoWords, tail])?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.parameters();
+    let x = ids[5];
+    ids[5] = ids[6];
+    ids[6] = x;
+    let args = plan.arguments(f, ids)?;
+    f.output = f.push(Node::Direct("consume", args, Width::I64));
+}
+```
+
+- List scalar arguments in declaration order with `Argument::Scalar(w)`.
+  Use I64 for pointers and already packed single-word integer records.
+  The planner accepts scalar widths and two-word integer records.
+- Use `plan.slots()` for the function parameters, declarations and
+  callback prototypes. `plan.parameters()` returns the incoming IDs in
+  source order with two adjacent entries per struct, low address first.
+  The vectors are independent copies. For the example on System V the
+  last three IDs are 6, 7 and 5.
+- For calls, build a vector of IDs in the same flattened source order.
+  `plan.arguments(builder, ids)?` returns the physical argument list,
+  inserting a zero for any skipped register. It checks the ID count
+  before emitting instructions. The builder can be a function, block
+  or SSA builder. The limit of 256 slots includes skipped registers.
+- For nested fields or padding, build `WideRecord::new(layout)?`. Its
+  `first` and `second` members are independent `WordRecord` plans.
+  Use `extract` and `pack` as above on each word, restarting field
+  indices at zero for the second word. The first word covers offsets
+  0–7, the second starts at offset 8. Natural fields never straddle
+  this boundary. Packing clears unused bits, including tail padding.
+
+| Target with one integer register left | Placement |
+| --- | --- |
+| System V | Both words on the stack. A later integer scalar can use the register. |
+| AAPCS64 | Both words on the stack. Later integers also use the stack. |
+| LP64D | First word in the register and second on the stack. |
+
+Use a pointer-based C interface for larger integer records and for
+two-word results. The [linked example](../examples/records.coil)
+exchanges two structs separated by a double.
 
 ## Floating-point structs
 

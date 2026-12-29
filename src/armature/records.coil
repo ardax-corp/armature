@@ -277,3 +277,25 @@ fn mixed_fields<T: Sink>(T sink, MixedOrder order, int id) -> (int, int) {
     let word = sink.append_node(Node::Convert(Conversion::Bitcast, bits));
     return unpack_mixed(sink, Mixed32::Packed(order), word);
 }
+
+/// Natural integer fields cannot straddle an eight-byte boundary.
+class WideRecord {
+    pub first: WordRecord,
+    pub second: WordRecord,
+}
+
+impl WideRecord {
+    pub static fn new(Layout layout) -> Result<WideRecord, LayoutError> {
+        let first: Vec<WordField> = Vec::new();
+        let second: Vec<WordField> = Vec::new();
+        for field in layout.two_word_fields()? {
+            if field.shift < 64 {
+                first.push(field);
+            } else {
+                field.shift = field.shift - 64;
+                second.push(field);
+            }
+        }
+        return Ok(new WideRecord(new WordRecord(first), new WordRecord(second)));
+    }
+}

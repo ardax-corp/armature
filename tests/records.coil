@@ -1,3 +1,6 @@
+use armature::builtins::word_plan;
+use armature::word_args::Argument;
+use armature::records::WideRecord;
 use armature::builtins::mixed_argument;
 use armature::records::MixedOrder;
 use armature::records::mixed_slots;
@@ -255,4 +258,72 @@ test("mixed result order survives optimization and mismatched extraction fails")
         f.nodes[last] = Node::Direct("bad", [id], w);
         assert!(verify(f).is_err());
     }
+}
+
+test("two-word records split only between fields and reject unsupported layouts") {
+    let w = Layout::scalar(Width::I64);
+    let b = Layout::small(Narrow::Byte, Extension::Unsigned);
+    let tail = Layout::record([b, Layout::scalar(Width::I32)])?;
+    let wide = WideRecord::new(Layout::record([w, tail])?)?;
+    assert!(wide.first.count() == 1 && wide.second.count() == 2);
+    assert!((wide.first.field(0)?).width == Width::I64);
+    assert!((wide.second.field(0)?).shift == 0 && (wide.second.field(1)?).shift == 32);
+    let f = Function::new([Width::I32, Width::I32], Width::I64);
+    f.output = pack(f, wide.second, [0, 1])?;
+    assert!(verify(f).is_ok());
+    let bytes = WideRecord::new(Layout::record([b.array(9)?])?)?;
+    assert!(bytes.first.count() == 8 && bytes.second.count() == 1);
+    assert!(WideRecord::new(Layout::record([w])?).is_err());
+    assert!(WideRecord::new(Layout::record([w, w, b])?).is_err());
+    assert!(WideRecord::new(Layout::record([w, Layout::scalar(Width::F32)])?).is_err());
+}
+
+test("last integer register is reused, skipped or split by target") {
+    for native in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let n = if native == Native::SystemV64 {
+            5
+        } else {
+            7
+        };
+        let args: Vec<Argument> = Vec::new();
+        while args.len() < n {
+            args.push(Argument::Scalar(Width::I64));
+        }
+        args.push(Argument::TwoWords);
+        let short = word_plan(native, args)?;
+        let f = Function::new(short.slots(), Width::I64);
+        let ids = short.arguments(f, short.parameters())?;
+        if native != Native::Lp64d {
+            assert!(ids[n] == f.params.len());
+            assert!(matches!(Node::Const(Width::I64, 0), f.nodes[0]));
+        }
+        args.push(Argument::Scalar(Width::Bool));
+        let plan = word_plan(native, args)?;
+        let params = plan.parameters();
+        let slots = plan.slots();
+        if native == Native::SystemV64 {
+            assert!(params[n] == 6 && params[n + 2] == 5 && slots[5] == Width::Bool);
+        } else if native == Native::Aapcs64 {
+            assert!(params[n] == 8 && params[n + 2] == 10 && slots[10] == Width::Bool);
+        } else {
+            assert!(params[n] == 7 && params[n + 2] == 9 && slots[9] == Width::Bool);
+        }
+        let g = Function::new(slots, Width::I64);
+        assert!(plan.arguments(g, [0]).is_err());
+        assert!(g.nodes.len() == 0);
+        let actual = plan.arguments(g, params)?;
+        g.output = g.push(Node::Direct("roundtrip", actual, Width::I64));
+        assert!(verify(g).is_ok());
+    }
+}
+
+test("two-word plans enforce physical slot count and scalar input types") {
+    let args: Vec<Argument> = Vec::new();
+    while args.len() < 128 {
+        args.push(Argument::TwoWords);
+    }
+    assert!(word_plan(Native::SystemV64, args).is_ok());
+    args.push(Argument::Scalar(Width::I32));
+    assert!(word_plan(Native::SystemV64, args).is_err());
+    assert!(word_plan(Native::Lp64d, [Argument::Scalar(Width::F32Pair)]).is_err());
 }
