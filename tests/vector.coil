@@ -1,0 +1,103 @@
+use tests::{assert, matches};
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::verify as verify_function;
+use armature::builtins::Native;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::verify;
+use armature::vector::generate;
+use armature::vector::scalarize;
+use armature::vector::transform;
+use armature::vector::VectorBackend;
+use armature::vector_native::Linux;
+use armature::vector_native::Mode;
+
+class Probe {}
+
+impl VectorBackend for Probe {
+    pub fn emit_vector(Probe backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
+        if last.len() != 4 || last[0] != 2 || last[1] != -1 || last[2] != 4 || last[3] != -1 {
+            raise Error::BadBody;
+        }
+        let bytes: Vec<byte> = [1 as byte];
+        return Ok(bytes);
+    }
+}
+
+fn wrong_shape(Kernel k) -> Kernel {
+    k.shape = Shape::I64x2;
+    return k;
+}
+
+fn invalid(Kernel k) -> Kernel {
+    k.output = -1;
+    return k;
+}
+
+test("vector targets receive live ranges and rewrites preserve the signature") {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 0));
+    let _ = k.push(Step::Apply(Binary::Sub, 1, 0));
+    let body = generate(new Probe(), k)?;
+    assert!(body.len() == 1);
+    assert!(matches!(Err(Error::InvalidOutput(-1)), transform(k, invalid)));
+    k.output = 2;
+    assert!(matches!(Err(Error::ChangedSignature), transform(k, wrong_shape)));
+}
+
+test("vector checks reject malformed operands even in dead steps") {
+    let k = Kernel::new(Shape::I32x4, 1);
+    assert!(verify(k).is_err());
+    k.output = 0;
+    for step in [
+        Step::Permute(0, [0, 1, 2]),
+        Step::Permute(0, [0, 1, 2, 4]),
+        Step::Permute(0, [0, 1, 2, -1]),
+        Step::Apply(Binary::Add, 0, 1),
+        Step::Apply(Binary::Add, -1, 0),
+        Step::Apply(Binary::Mul, 0, 0),
+    ] {
+        let f = Kernel::new(Shape::I32x4, 1);
+        f.output = 0;
+        let _ = f.push(step);
+        assert!(generate(new Probe(), f).is_err());
+    }
+    assert!(verify(Kernel::new(Shape::I32x4, 256)).is_err());
+}
+
+test("unsupported vector shapes use the selected target's scalar emitter") {
+    let k = Kernel::new(Shape::I16x8, 1);
+    k.output = k.push(Step::Permute(0, [3, 2, 1, 0, 7, 6, 5, 4]));
+    let f = scalarize(k)?;
+    let _ = verify_function(f)?;
+    for target in [Native::SystemV64, Native::Lp64d] {
+        assert!(generate(new Linux(target, Mode::RequireSimd), k).is_err());
+        let auto = generate(new Linux(target, Mode::Auto), k)?;
+        let scalar = generate(new Linux(target, Mode::Scalar), k)?;
+        assert!(auto == scalar);
+    }
+    assert!(generate(new Linux(Native::Aapcs64, Mode::RequireSimd), k).is_ok());
+}
+
+test("vector pressure falls back without emitting a partial kernel") {
+    let k = Kernel::new(Shape::I64x2, 2);
+    let i = 0;
+    while i < 25 {
+        let _ = k.push(Step::Apply(Binary::Sub, 0, 1));
+        i = i + 1;
+    }
+    k.output = 2;
+    i = 3;
+    while i < 27 {
+        k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        i = i + 1;
+    }
+    for target in [Native::SystemV64, Native::Aapcs64] {
+        assert!(generate(new Linux(target, Mode::RequireSimd), k).is_err());
+        let auto = generate(new Linux(target, Mode::Auto), k)?;
+        let scalar = generate(new Linux(target, Mode::Scalar), k)?;
+        assert!(auto == scalar);
+    }
+}

@@ -460,9 +460,101 @@ def check_limbs(arch):
     print(arch, "limb arrays passed, multiply step uses", len(ops), "instructions")
 
 
+def check_vectors(arch):
+    import capstone as cs
+
+    cpu, dst, lhs, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-vector-linked")
+    load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    symbols = function_symbols(path)
+    rhs, isa, mode = {
+        "x86_64": (x86.UC_X86_REG_RDX, cs.CS_ARCH_X86, cs.CS_MODE_64),
+        "aarch64": (arm.UC_ARM64_REG_X2, cs.CS_ARCH_ARM64, 0),
+        "riscv64": (rv.UC_RISCV_REG_A2, cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64),
+    }[arch]
+    decoder = cs.Cs(isa, mode)
+    rng = random.Random(681)
+    count = 0
+    for bits, fmt in zip((8, 16, 32, 64), "BHIQ"):
+        n = 128 // bits
+        lanes = struct.Struct(f"<{n}{fmt}")
+        mask = (1 << bits) - 1
+        for op in ("mix", "reverse", "pick"):
+            name = op + str(bits)
+            if arch != "riscv64" and op == "mix":
+                ops = []
+                for ins in decoder.disasm(cpu.mem_read(symbols[name], 128), symbols[name]):
+                    ops.append(ins.mnemonic)
+                    if ins.mnemonic == "ret":
+                        break
+                assert ops[-1] == "ret", ops
+                if arch == "x86_64":
+                    suffix = {8: "b", 16: "w", 32: "d", 64: "q"}[bits]
+                    assert {"padd" + suffix, "psub" + suffix, "pand", "por", "pxor"} <= set(ops), ops
+                else:
+                    assert {"add", "sub", "and", "orr", "eor"} <= set(ops), ops
+            for i in range(48):
+                a = [rng.getrandbits(bits) for _ in range(n)]
+                b = [rng.getrandbits(bits) for _ in range(n)]
+                if i < 4:
+                    a = [mask, 0] * (n // 2)
+                    b = [1] * n
+                if op == "mix":
+                    expected = [(((x + y) & x) ^ ((x - y) | y)) & mask for x, y in zip(a, b)]
+                elif op == "reverse":
+                    expected = a[::-1]
+                else:
+                    expected = [a[(j*j + 1) % n] for j in range(n)]
+                # All pointers are lane-aligned, deliberately offset from a vector boundary.
+                p = TOP + 128 + bits // 8
+                q = p + 48
+                out = (p, q, p + bits // 8, p + 96)[i % 4]
+                for suffix in ("", "_scalar"):
+                    cpu.mem_write(p, lanes.pack(*a))
+                    cpu.mem_write(q, lanes.pack(*b))
+                    before = cpu.mem_read(out - 8, 32)
+                    prepare(cpu, arch, sp)
+                    cpu.reg_write(dst, out)
+                    cpu.reg_write(lhs, p)
+                    cpu.reg_write(rhs, q)
+                    cpu.emu_start(symbols[name + suffix], STOP, count=4096)
+                    assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+                    assert cpu.reg_read(result) == out
+                    before[8:24] = lanes.pack(*expected)
+                    assert cpu.mem_read(out - 8, 32) == before, (arch, name, suffix, i)
+                    count += 1
+    more = {
+        "x86_64": (x86.UC_X86_REG_RCX, x86.UC_X86_REG_R8, x86.UC_X86_REG_R9),
+        "aarch64": (arm.UC_ARM64_REG_X3, arm.UC_ARM64_REG_X4, arm.UC_ARM64_REG_X5),
+        "riscv64": (rv.UC_RISCV_REG_A3, rv.UC_RISCV_REG_A4, rv.UC_RISCV_REG_A5),
+    }[arch]
+    for _ in range(32):
+        values = [[rng.getrandbits(32) for _ in range(4)] for _ in range(5)]
+        expected = [0] * 4
+        for i in range(5):
+            for j in range(i + 1, 5):
+                for lane in range(4):
+                    expected[lane] ^= (values[i][lane] - values[j][lane]) & 0xffffffff
+        for suffix in ("", "_scalar"):
+            prepare(cpu, arch, sp)
+            for i, reg in enumerate((lhs, rhs, *more)):
+                addr = TOP + 128 + i * 16
+                cpu.mem_write(addr, struct.pack("<4I", *values[i]))
+                cpu.reg_write(reg, addr)
+            cpu.reg_write(dst, addr)
+            cpu.emu_start(symbols["differences" + suffix], STOP, count=4096)
+            assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+            assert cpu.reg_read(result) == addr
+            assert cpu.mem_read(addr, 16) == struct.pack("<4I", *expected)
+            count += 1
+    print(arch, count, "vector executions passed")
+
+
 for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_limbs(target)
+    check_vectors(target)
     check_traps(target)
     check_c_entry(target, "floating")
     check_c_entry(target, "records")

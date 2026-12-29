@@ -1,0 +1,93 @@
+use armature::builtins::linux_target;
+use armature::builtins::linux_elf;
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::vector::Kernel;
+use armature::vector::Step;
+use armature::vector::Shape;
+use armature::vector::generate;
+use armature::vector::lanes;
+use armature::vector_native::Linux;
+use armature::vector_native::Mode;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn export(Module m, Native target, string name, Kernel k) -> Result<unit, Error> {
+    let _ = m.declare(name, k.signature(), Width::I64)?;
+    let _ = m.define(name, generate(new Linux(target, Mode::Auto), k)?)?;
+    let _ = m.define(name + "_scalar", generate(new Linux(target, Mode::Scalar), k)?)?;
+    return Ok(());
+}
+
+fn build(Module m, Native target) -> Result<Vec<byte>, Error> {
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        let n = lanes(shape);
+        let suffix = (128 / n).show();
+        let k = Kernel::new(shape, 2);
+        let sum = k.push(Step::Apply(Binary::Add, 0, 1));
+        let diff = k.push(Step::Apply(Binary::Sub, 0, 1));
+        let both = k.push(Step::Apply(Binary::And, sum, 0));
+        let either = k.push(Step::Apply(Binary::Or, diff, 1));
+        k.output = k.push(Step::Apply(Binary::Xor, both, either));
+        export(m, target, "mix" + suffix, k)?;
+        let reverse: Vec<int> = Vec::new();
+        let gather: Vec<int> = Vec::new();
+        while reverse.len() < n {
+            let i = reverse.len();
+            reverse.push(n - 1 - i);
+            gather.push((i * i + 1) % n);
+        }
+        let p = Kernel::new(shape, 1);
+        p.output = p.push(Step::Permute(0, reverse));
+        export(m, target, "reverse" + suffix, p)?;
+        let g = Kernel::new(shape, 1);
+        g.output = g.push(Step::Permute(0, gather));
+        export(m, target, "pick" + suffix, g)?;
+    }
+    // Keep ten pairwise differences live to exercise upper registers.
+    let pairs = Kernel::new(Shape::I32x4, 5);
+    let i = 0;
+    while i < 5 {
+        let j = i + 1;
+        while j < 5 {
+            let _ = pairs.push(Step::Apply(Binary::Sub, i, j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    pairs.output = 5;
+    i = 6;
+    while i < 15 {
+        pairs.output = pairs.push(Step::Apply(Binary::Xor, pairs.output, i));
+        i = i + 1;
+    }
+    export(m, target, "differences", pairs)?;
+    return Ok(m.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected architecture";
+    }
+    let target = linux_target(argv[1])?;
+    let m = match Module::with_target(linux_elf(argv[1])?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "invalid target";
+        },
+    };
+    let bytes = match build(m, target) {
+        Ok(body) => body,
+        Err(_) => {
+            raise "vector emission failed";
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

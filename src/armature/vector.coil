@@ -1,0 +1,210 @@
+// Fixed-width, homogeneous vector expressions. Inputs are snapshots and
+// the only effect is a single result written after all input reads.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::flow::filled;
+use armature::registers::MAX_ARGUMENTS;
+
+enum Shape {
+    I8x16,
+    I16x8,
+    I32x4,
+    I64x2,
+}
+
+fn lanes(Shape shape) -> int {
+    return match shape {
+        Shape::I8x16 => 16,
+        Shape::I16x8 => 8,
+        Shape::I32x4 => 4,
+        Shape::I64x2 => 2,
+    };
+}
+
+enum Step {
+    Apply(Binary, int, int),
+    Permute(int, Vec<int>),
+}
+
+class Kernel {
+    pub shape: Shape,
+    pub inputs: int,
+    pub steps: Vec<Step>,
+    pub output: int,
+}
+
+impl Kernel {
+    pub static fn new(Shape shape, int inputs) -> Kernel {
+        return new Kernel(shape, inputs, Vec::new(), -1);
+    }
+
+    pub fn push(Step step) -> int {
+        let id = self.inputs + self.steps.len();
+        self.steps.push(step);
+        return id;
+    }
+
+    // Destination pointer, then one pointer per input. Returns destination.
+    pub fn signature() -> Vec<Width> {
+        let args: Vec<Width> = Vec::new();
+        while args.len() <= self.inputs {
+            args.push(Width::I64);
+        }
+        return args;
+    }
+}
+
+fn operands(Step step) -> (int, int) {
+    return match step {
+        Step::Apply(_, a, b) => (a, b),
+        Step::Permute(a, _) => (a, -1),
+    };
+}
+
+// Check dead code too. Traverse backwards to compute last uses only
+// for values contributing to the selected result.
+fn verify(Kernel k) -> Result<Vec<int>, Error> {
+    if k.inputs < 1 || k.inputs >= MAX_ARGUMENTS {
+        raise Error::TooManyParameters(k.inputs);
+    }
+    let count = k.inputs + k.steps.len();
+    if k.output < 0 || k.output >= count {
+        raise Error::InvalidOutput(k.output);
+    }
+    let n = lanes(k.shape);
+    let last = filled(count, -1);
+    last[k.output] = count;
+    let id = count;
+    while id > k.inputs {
+        id = id - 1;
+        let step = k.steps[id - k.inputs];
+        let (a, b) = operands(step);
+        if a < 0 || a >= id {
+            raise Error::InvalidOperand(id, a);
+        }
+        match step {
+            Step::Apply(op, _, _) => {
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+                if op != Binary::Add &&
+                   op != Binary::Sub &&
+                   op != Binary::And &&
+                   op != Binary::Or &&
+                   op != Binary::Xor {
+                    raise Error::Unsupported("vector operation");
+                }
+            },
+            Step::Permute(_, order) => {
+                if order.len() != n {
+                    raise Error::InvalidOperand(id, order.len());
+                }
+                for index in order {
+                    if index < 0 || index >= n {
+                        raise Error::InvalidOperand(id, index);
+                    }
+                }
+            },
+        }
+        if last[id] >= 0 {
+            if last[a] < 0 {
+                last[a] = id;
+            }
+            if b >= 0 && last[b] < 0 {
+                last[b] = id;
+            }
+        }
+    }
+    return Ok(last);
+}
+
+trait VectorBackend<T> {
+    fn emit_vector(T backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {}
+}
+
+fn generate<T: VectorBackend>(T backend, Kernel k) -> Result<Vec<byte>, Error> {
+    let last = verify(k)?;
+    return backend.emit_vector(k, last);
+}
+
+fn scalarize(Kernel k) -> Result<Function, Error> {
+    let last = verify(k)?;
+    return Ok(expand(k, last));
+}
+
+// No intermediate narrowing is required. Each supported operation
+// computes the same low bits in I32 as it would in I8 or I16.
+fn expand(Kernel k, Vec<int> last) -> Function {
+    let f = Function::new(k.signature(), Width::I64);
+    let n = lanes(k.shape);
+    let stride = 16 / n;
+    let w = if stride == 8 {
+        Width::I64
+    } else {
+        Width::I32
+    };
+    let small = if stride == 1 {
+        Narrow::Byte
+    } else {
+        Narrow::Half
+    };
+    let ids = filled(n * last.len(), -1);
+    let id = 0;
+    while id < last.len() {
+        if last[id] >= 0 {
+            let i = 0;
+            while i < n {
+                let v = -1;
+                if id < k.inputs {
+                    let load = if stride < 4 {
+                        Node::LoadNarrowAt(small, Extension::Unsigned, w, id + 1, i * stride)
+                    } else {
+                        Node::LoadAt(w, id + 1, i * stride)
+                    };
+                    v = f.push(load);
+                } else {
+                    v = match k.steps[id - k.inputs] {
+                        Step::Apply(op, a, b) => f.push(
+                            Node::Apply(op, ids[a * n + i], ids[b * n + i]),
+                        ),
+                        Step::Permute(a, order) => ids[a * n + order[i]],
+                    };
+                }
+                ids[id * n + i] = v;
+                i = i + 1;
+            }
+        }
+        id = id + 1;
+    }
+    let i = 0;
+    while i < n {
+        let v = ids[k.output * n + i];
+        let store = if stride < 4 {
+            Node::StoreNarrowAt(small, 0, i * stride, v)
+        } else {
+            Node::StoreAt(0, i * stride, v)
+        };
+        let _ = f.push(store);
+        i = i + 1;
+    }
+    f.output = 0;
+    return f;
+}
+
+/// Check a target-independent rewrite at both boundaries.
+fn transform(Kernel k, Kernel -> Kernel pass) -> Result<Kernel, Error> {
+    let _ = verify(k)?;
+    let shape = k.shape;
+    let inputs = k.inputs;
+    let next = pass(k);
+    if next.shape != shape || next.inputs != inputs {
+        raise Error::ChangedSignature;
+    }
+    let _ = verify(next)?;
+    return Ok(next);
+}

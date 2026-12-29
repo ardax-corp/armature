@@ -1,0 +1,258 @@
+use armature::Code;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::generate as scalar;
+use armature::builtins::Native;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+use armature::x64::SystemV;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::VectorBackend;
+use armature::vector::expand;
+use armature::vector::operands;
+use armature::flow::filled;
+
+enum Mode {
+    Auto,
+    Scalar,
+    RequireSimd,
+}
+
+class Linux {
+    pub target: Native,
+    pub mode: Mode,
+}
+
+impl VectorBackend for Linux {
+    pub fn emit_vector(Linux backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
+        let target = backend.target;
+        if backend.mode != Mode::Scalar {
+            if let Some(bytes) = packed(target, k, last) {
+                return Ok(bytes);
+            }
+            if backend.mode == Mode::RequireSimd {
+                raise Error::Unsupported("no packed lowering for vector kernel");
+            }
+        }
+        let f = expand(k, last);
+        return match target {
+            Native::SystemV64 => scalar(new SystemV(), f),
+            Native::Aapcs64 => scalar(new Aapcs(), f),
+            Native::Lp64d => scalar(new Lp64d(), f),
+        };
+    }
+}
+
+// Use only volatile registers. SSE2 overwrites its left operand, so keep
+// a distinct right operand reserved until the instruction is complete.
+fn packed(Native target, Kernel k, Vec<int> last) -> Option<Vec<byte>> {
+    let x86 = target == Native::SystemV64;
+    let limit = if x86 {
+        5
+    } else {
+        7
+    };
+    if target == Native::Lp64d || k.inputs > limit {
+        return None;
+    }
+    let code = Code::reserve(32 + k.steps.len() * 5);
+    let regs = filled(last.len(), -1);
+    let free = if x86 {
+        0xffff
+    } else {
+        0x7fff00ff
+    };
+    let id = 0;
+    while id < last.len() {
+        if last[id] < 0 {
+            id = id + 1;
+            continue;
+        }
+        let a = -1;
+        let b = -1;
+        if id >= k.inputs {
+            let (left, right) = operands(k.steps[id - k.inputs]);
+            a = left;
+            b = right;
+        }
+        let dst = -1;
+        if a >= 0 && last[a] == id {
+            dst = regs[a];
+        } else {
+            if free == 0 {
+                return None;
+            }
+            dst = 0;
+            while (free & (1 << dst)) == 0 {
+                dst = dst + 1;
+            }
+            free = free ^ (1 << dst);
+        }
+        regs[id] = dst;
+        if id < k.inputs {
+            if x86 {
+                let base = match id {
+                    0 => 6,
+                    1 => 2,
+                    2 => 1,
+                    default => id + 5,
+                };
+                memory(code, dst, base, false);
+            } else {
+                code.word(0x3dc00000 | ((id + 1) << 5) | dst);
+            }
+        } else {
+            match k.steps[id - k.inputs] {
+                Step::Apply(op, _, _) => {
+                    if x86 {
+                        sse(code, k.shape, op, dst, regs[a], regs[b]);
+                    } else {
+                        neon(code, k.shape, op, dst, regs[a], regs[b]);
+                    }
+                },
+                Step::Permute(_, order) => {
+                    if x86 {
+                        if order.len() > 4 {
+                            return None;
+                        }
+                        shuffle(code, dst, regs[a], order);
+                    } else {
+                        permute(code, k.shape, dst, regs[a], order);
+                    }
+                },
+            }
+            if b >= 0 && b != a && last[b] == id {
+                free = free | (1 << regs[b]);
+            }
+        }
+        id = id + 1;
+    }
+    let result = regs[k.output];
+    if x86 {
+        memory(code, result, 7, true);
+        code.x86_rr(0x8b, 0, 7, true);
+        code.emit(0xc3);
+    } else {
+        code.word(0x3d800000 | result);
+        code.word(0xd65f03c0);
+    }
+    return Some(code.finish());
+}
+
+// The pointer arguments never use SP/BP, so no SIB or displacement.
+fn prefix(Code code, int mandatory, int reg, int rm) {
+    code.emit(mandatory);
+    if reg >= 8 || rm >= 8 {
+        code.emit(0x40 | ((reg >> 3) << 2) | (rm >> 3));
+    }
+    code.emit(0x0f);
+}
+
+fn memory(Code code, int reg, int base, bool store) {
+    prefix(code, 0xf3, reg, base);
+    code.emit(if store {
+        0x7f
+    } else {
+        0x6f
+    });
+    code.emit(((reg & 7) << 3) | (base & 7));
+}
+
+fn rr(Code code, int op, int dst, int src) {
+    prefix(code, 0x66, dst, src);
+    code.emit(op);
+    code.emit(0xc0 | ((dst & 7) << 3) | (src & 7));
+}
+
+fn size(Shape shape) -> int {
+    return match shape {
+        Shape::I8x16 => 0,
+        Shape::I16x8 => 1,
+        Shape::I32x4 => 2,
+        Shape::I64x2 => 3,
+    };
+}
+
+fn sse(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    if dst != a {
+        rr(code, 0x6f, dst, a);
+    }
+    let opcode = match op {
+        Binary::Add => if shape == Shape::I64x2 {
+            0xd4
+        } else {
+            0xfc + size(shape)
+        },
+        Binary::Sub => 0xf8 + size(shape),
+        Binary::And => 0xdb,
+        Binary::Or => 0xeb,
+        default => 0xef,
+    };
+    rr(code, opcode, dst, b);
+}
+
+fn shuffle(Code code, int dst, int src, Vec<int> order) {
+    let control = 0;
+    let i = 0;
+    while i < 4 {
+        let index = if order.len() == 2 {
+            order[i / 2] * 2 + (i & 1)
+        } else {
+            order[i]
+        };
+        control = control | (index << (2 * i));
+        i = i + 1;
+    }
+    rr(code, 0x70, dst, src);
+    code.emit(control);
+}
+
+fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    let opcode = match op {
+        Binary::Add => 0x4e208400 | (size(shape) << 22),
+        Binary::Sub => 0x6e208400 | (size(shape) << 22),
+        Binary::And => 0x4e201c00,
+        Binary::Or => 0x4ea01c00,
+        default => 0x6e201c00,
+    };
+    code.word(opcode | (b << 16) | (a << 5) | dst);
+}
+
+// DUP broadcasts lane zero of the result. INS fills only differing lanes.
+// Keep an aliased source in V31 until the last read.
+fn permute(Code code, Shape shape, int dst, int src, Vec<int> order) {
+    let s = size(shape);
+    let i = 0;
+    let reverse = true;
+    while i < order.len() {
+        if order[i] != order.len() - 1 - i {
+            reverse = false;
+        }
+        i = i + 1;
+    }
+    if reverse {
+        if s < 3 {
+            code.word(0x4e200800 | (s << 22) | (src << 5) | dst);
+            src = dst;
+        }
+        code.word(0x6e004000 | (src << 16) | (src << 5) | dst);
+        return;
+    }
+    if src == dst {
+        code.word(0x4ea01c00 | (src << 16) | (src << 5) | 31);
+        src = 31;
+    }
+    let lane = (order[0] * 2 + 1) << s;
+    code.word(0x4e000400 | (lane << 16) | (src << 5) | dst);
+    i = 1;
+    while i < order.len() {
+        if order[i] != order[0] {
+            let to = (i * 2 + 1) << s;
+            let from = order[i] << s;
+            code.word(0x6e000400 | (to << 16) | (from << 11) | (src << 5) | dst);
+        }
+        i = i + 1;
+    }
+}
