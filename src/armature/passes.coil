@@ -21,6 +21,9 @@ fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
         let node = nodes[id - params];
         if last[id] < 0 {
             match node {
+                Node::StoreNarrow(_, _, _) => {
+                    last[id] = id;
+                },
                 Node::Store(_, _) => {
                     last[id] = id;
                 },
@@ -52,6 +55,9 @@ fn remove_unused(Function f) -> Function {
     for node in f.nodes {
         if ids[id] >= 0 {
             let rewritten = match node {
+                Node::Convert(kind, v) => Node::Convert(kind, ids[v]),
+                Node::LoadNarrow(size, ext, w, p) => Node::LoadNarrow(size, ext, w, ids[p]),
+                Node::StoreNarrow(size, p, v) => Node::StoreNarrow(size, ids[p], ids[v]),
                 Node::Load(w, address) => Node::Load(w, ids[address]),
                 Node::Store(address, value) => Node::Store(ids[address], ids[value]),
                 Node::Const(w, n) => Node::Const(w, n),

@@ -1,3 +1,6 @@
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::Conversion;
 use armature::forward::forward_loads;
 use tests::{assert, matches};
 use armature::ir::Width;
@@ -89,4 +92,45 @@ test("a narrow store cannot supply a wider load") {
     let g = forward_loads(f);
     assert!(g.nodes.len() == 2);
     assert!(verify(g).is_ok());
+}
+
+test("integer conversions validate source width and operand IDs") {
+    let f = Function::new([Width::I32, Width::I64], Width::I32);
+    let id = f.push(Node::Convert(Conversion::Truncate, 1));
+    f.output = id;
+    assert!(verify(f).is_ok());
+    f.nodes[0] = Node::Convert(Conversion::Truncate, 0);
+    assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
+    f.nodes[0] = Node::Convert(Conversion::SignExtend, 1);
+    assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
+    f.nodes[0] = Node::Convert(Conversion::ZeroExtend, 2);
+    assert!(matches!(Err(Error::InvalidOperand(2, 2)), verify(f)));
+    f.nodes[0] = Node::LoadNarrow(Narrow::Half, Extension::Signed, Width::I32, 0);
+    assert!(matches!(Err(Error::InvalidAddress(2)), verify(f)));
+    f.nodes[0] = Node::StoreNarrow(Narrow::Byte, 1, -1);
+    assert!(matches!(Err(Error::InvalidOperand(2, -1)), verify(f)));
+}
+
+test("partial writes invalidate forwarded words and survive result cleanup") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::StoreNarrow(Narrow::Half, 0, 1));
+    let read = f.push(Node::Load(w, 0));
+    f.output = read;
+    let g = remove_unused(forward_loads(f));
+    assert!(verify(g).is_ok());
+    assert!(g.nodes.len() == 2);
+    assert!(matches!(Node::StoreNarrow(Narrow::Half, 0, 1), g.nodes[0]));
+    assert!(matches!(Node::Load(Width::I64, 0), g.nodes[1]));
+}
+
+test("a narrow write returns the original value width") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let saved = f.push(Node::StoreNarrow(Narrow::Byte, 0, 1));
+    let output = f.push(Node::Apply(Binary::Add, saved, 1));
+    f.output = output;
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
 }

@@ -81,6 +81,19 @@ def memory(words, index):
     return words[1]
 
 
+def narrow(word, value):
+    acc = word
+    raw = word.to_bytes(8, "little")
+    for size in (1, 2):
+        for signed in (True, False):
+            field = int.from_bytes(raw[:size], "little", signed=signed)
+            acc = (acc * 31 + (field & 0xffffffff)) & MASK
+            acc = (acc * 31 + field) & MASK
+    signed = int.from_bytes(value.to_bytes(8, "little")[:4], "little", signed=True)
+    updated = (word & ~65535) | (value & 255) | ((acc & 255) << 8)
+    return ((updated ^ signed) + acc) & MASK, updated
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     obj = (Path(sys.argv[1]) / (arch + suffix + ".o")).read_bytes()
     assert obj[:6] == b"\x7fELF\x02\x01"
@@ -97,7 +110,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     stores = []
 
     def check_stack(uc, access, addr, size, value, data):
-        if oracle is memory and data_base <= addr and addr + size <= data_base + 32:
+        if oracle in (memory, narrow) and data_base <= addr and addr + size <= data_base + 32:
             stores.append((addr - data_base, size))
             return
         current = uc.reg_read(sp)
@@ -109,6 +122,8 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     cpu.mem_write(BASE, obj[offset:offset + size])
     rng = random.Random(42)
     edges = [0, 1, (1 << 63) - 1, 1 << 63, MASK]
+    if oracle is narrow:
+        edges += [127, 128, 255, 32767, 32768, 65535, (1 << 31) - 1, 1 << 31]
     cases = [(a, b) for a in edges for b in edges]
     cases.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(512))
     for case, (a, b) in enumerate(cases):
@@ -123,7 +138,12 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
             extra = [rng.getrandbits(64) for _ in regs]
             for reg, value in zip(regs, extra):
                 cpu.reg_write(reg, value)
-        if oracle is memory:
+        if oracle is narrow:
+            stores.clear()
+            expected, updated = narrow(a, b)
+            cpu.mem_write(data_base, struct.pack("<Q", a))
+            a = data_base
+        elif oracle is memory:
             stores.clear()
             words = [a, b, MASK ^ a, MASK ^ b]
             index = case % 4
@@ -147,6 +167,9 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         assert bool(writes) == (oracle in (reduction, spill_loop)), (arch, suffix)
         mask = 0xffffffff if oracle is mix else MASK
         assert cpu.reg_read(result) & mask == expected, (arch, suffix, a, b)
+        if oracle is narrow:
+            assert cpu.mem_read(data_base, 8) == struct.pack("<Q", updated)
+            assert stores == [(0, 2), (1, 1)], (arch, stores)
         if oracle is memory:
             assert cpu.mem_read(data_base, 32) == struct.pack("<4Q", *words)
             assert stores == [(index * 8, 8), (8, 8), (16, 4)], (arch, stores)
@@ -155,7 +178,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
 
 for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
-    ("-memory", memory),
+    ("-memory", memory), ("-narrow", narrow),
     ("-reduction", reduction), ("-loop", spill_loop), ("-choose", choose), ("-series", series),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),

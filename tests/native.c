@@ -2,6 +2,20 @@
 #include <stdio.h>
 #include <string.h>
 
+extern uint64_t narrow(uint64_t *word, uint64_t value);
+
+static int check_narrow(uint64_t x, uint64_t y) {
+    uint64_t acc = x;
+    const int64_t fields[] = {(int8_t)x, (uint8_t)x, (int16_t)x, (uint16_t)x};
+    for (unsigned i = 0; i < 4; ++i) {
+        acc = acc * 31 + (uint32_t)fields[i];
+        acc = acc * 31 + (uint64_t)fields[i];
+    }
+    uint64_t updated = (x & ~UINT64_C(65535)) | (uint8_t)y | ((uint64_t)(uint8_t)acc << 8);
+    uint64_t result = narrow(&x, y);
+    return x == updated && result == (updated ^ (uint64_t)(int64_t)(int32_t)y) + acc;
+}
+
 extern uint64_t update_words(uint64_t *a, uint64_t *b);
 
 static int check_memory(uint64_t x, uint64_t y) {
@@ -54,6 +68,7 @@ int main(void) {
             uint64_t mask = a | ((uint64_t)-17 & (UINT32_MAX ^ b));
             uint64_t expected = ((a + b * (0x123456789abcdef0ULL - mask)) * a) ^ b;
             uint32_t x = a, y = b, z = (a >> 32) + 3, k = b >> 32;
+            if (!check_narrow(a, b)) return 7;
             if (!check_memory(a, b)) return 6;
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;
             uint64_t v = a, original;

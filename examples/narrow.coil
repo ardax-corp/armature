@@ -1,0 +1,76 @@
+use armature::Target;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::transform;
+use armature::forward::forward_loads;
+use armature::passes::remove_unused;
+use armature::elf::typed_object;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+/// Read the low byte and halfword at each supported extension and width.
+/// Replace the low halfword, then overwrite its second byte.
+fn build() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let factor = f.push(Node::Const(w, 31));
+    let acc = f.push(Node::Load(w, 0));
+    for size in [Narrow::Byte, Narrow::Half] {
+        for ext in [Extension::Signed, Extension::Unsigned] {
+            for width in [Width::I32, Width::I64] {
+                let v = f.push(Node::LoadNarrow(size, ext, width, 0));
+                if width == Width::I32 {
+                    v = f.push(Node::Convert(Conversion::ZeroExtend, v));
+                }
+                let scaled = f.push(Node::Apply(Binary::Mul, acc, factor));
+                acc = f.push(Node::Apply(Binary::Add, scaled, v));
+            }
+        }
+    }
+    let input = f.push(Node::Convert(Conversion::Truncate, 1));
+    let saved = f.push(Node::StoreNarrow(Narrow::Half, 0, input));
+    let signed = f.push(Node::Convert(Conversion::SignExtend, saved));
+    let one = f.push(Node::Const(w, 1));
+    let second = f.push(Node::Apply(Binary::Add, 0, one));
+    let _ = f.push(Node::StoreNarrow(Narrow::Byte, second, acc));
+    let updated = f.push(Node::Load(w, 0));
+    let result = f.push(Node::Apply(Binary::Xor, updated, signed));
+    let output = f.push(Node::Apply(Binary::Add, result, acc));
+    f.output = output;
+    return f;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64 or aarch64";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    let bytes = match compile_narrow(target) {
+        Ok(data) => data,
+        Err(_) => {
+            raise "compilation failed";
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}
+
+fn compile_narrow(Target target) -> Result<Vec<byte>, Error> {
+    let f = transform(build(), forward_loads)?;
+    let clean = transform(f, remove_unused)?;
+    return typed_object(target, "narrow", clean);
+}

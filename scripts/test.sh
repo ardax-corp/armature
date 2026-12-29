@@ -10,9 +10,9 @@ mkdir -p target
 for arch in x86_64 aarch64; do
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
-    coil --fold-calls off --root src --root "$stdlib" examples/typed.coil -- "$arch" > "target/$arch-typed.o"
-    coil --fold-calls off --root src --root "$stdlib" examples/blocks.coil -- "$arch" > "target/$arch-blocks.o"
-    coil --fold-calls off --root src --root "$stdlib" examples/memory.coil -- "$arch" > "target/$arch-memory.o"
+    for example in typed blocks memory narrow; do
+        coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
+    done
     for case in reduction loop; do
         coil --fold-calls off --root src --root "$stdlib" examples/pressure.coil -- "$arch" "$case" > "target/$arch-$case.o"
     done
@@ -20,7 +20,7 @@ for arch in x86_64 aarch64; do
 done
 host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c \
-    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-memory}.o -o target/native
+    "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-memory,-narrow}.o -o target/native
 target/native
 scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then

@@ -27,7 +27,7 @@ information to allocate registers for typed functions. [Typed graphs](docs/block
 add block parameters, jumps, loops, local definition checks and unreachable
 block elimination. Both typed APIs spill excess values into reusable
 stack slots and restore the stack before each block transfer. Both support
-[32-bit and 64-bit memory operations](docs/memory.md).
+[8-, 16-, 32- and 64-bit memory operations](docs/memory.md).
 
 The [experimental Coil adapter](docs/coil.md) imports integer functions
 from optimized MIR text. The branch and loop fixtures run against both
@@ -36,7 +36,7 @@ Coil engines and both Armature targets.
 1. **Compiler interface.** Replace the diagnostic text boundary with a
    versioned interface for optimized MIR. Keep unsupported operations
    explicit and preserve independent use of the core library.
-2. **Register allocation and memory.** Add byte and halfword accesses. Reuse per-function scratch buffers.
+2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** Extend register-based C entry points to

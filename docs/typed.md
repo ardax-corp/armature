@@ -45,11 +45,18 @@ that change definition order.
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
 | `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
 | `Node::Store(address, value)` | Write and return the supplied value |
+| `Node::LoadNarrow(size, ext, w, address)` | Read and extend a [byte or halfword](memory.md#bytes-and-halfwords) |
+| `Node::StoreNarrow(size, address, value)` | Write the low byte or halfword and return the full input |
+| `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
 | `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
 
-Both operands of a binary operation must have the same width. An I32 result defines only the
+Both operands of a binary operation must have the same width.
+`Conversion::Truncate` keeps the low 32 bits of I64.
+`Conversion::SignExtend` and `Conversion::ZeroExtend` widen I32 to I64
+using the sign bit or zeros. Import `Conversion` from `armature::ir`.
+An I32 result defines only the
 low 32 bits of the ABI result register. Match the parameter and result
 widths in the calling language.
 
@@ -75,6 +82,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `armature::ir::Error` | Interpretation |
 | --- | --- |
 | `InvalidOperand(id, operand)` | An operand is negative, missing or defined too late |
+| `InvalidConversion(id)` | Truncation requires I64 and widening requires I32 |
 | `InvalidAddress(id)` | A load or store needs an I64 address |
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |

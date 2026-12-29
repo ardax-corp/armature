@@ -1,3 +1,6 @@
+use armature::ir::Conversion;
+use armature::ir::Narrow;
+use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::branches::lower;
@@ -58,6 +61,44 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
             continue;
         }
         match node {
+            Node::Convert(kind, value) => {
+                let src = reload(code, Target::Aapcs64, regs[value], 16);
+                match kind {
+                    Conversion::Truncate => {
+                        if dst != src {
+                            code.word(0x2a0003e0 | (src << 16) | dst);
+                        }
+                    },
+                    Conversion::ZeroExtend => code.word(0x2a0003e0 | (src << 16) | dst),
+                    Conversion::SignExtend => code.word(0x93407c00 | (src << 5) | dst),
+                }
+            },
+            Node::LoadNarrow(size, ext, w, address) => {
+                let base = reload(code, Target::Aapcs64, regs[address], 16);
+                let op = 0x39400000;
+                if ext == Extension::Signed {
+                    op = 0x39800000;
+                    if w == Width::I32 {
+                        op = 0x39c00000;
+                    }
+                }
+                if size == Narrow::Half {
+                    op = op | 0x40000000;
+                }
+                code.word(op | (base << 5) | dst);
+            },
+            Node::StoreNarrow(size, address, value) => {
+                let src = reload(code, Target::Aapcs64, regs[value], 16);
+                let base = reload(code, Target::Aapcs64, regs[address], 17);
+                let op = 0x39000000;
+                if size == Narrow::Half {
+                    op = 0x79000000;
+                }
+                code.word(op | (base << 5) | src);
+                if dst != EFFECT_ONLY && dst != src {
+                    code.word(0xaa0003e0 | (src << 16) | dst);
+                }
+            },
             Node::Load(w, address) => {
                 let base = reload(code, Target::Aapcs64, regs[address], 16);
                 let op = 0xb9400000;

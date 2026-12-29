@@ -22,6 +22,15 @@ fn forward_loads(Function f) -> Function {
         match node {
             Node::Const(w, n) => ids.push(out.push(Node::Const(w, n))),
             Node::Apply(op, a, b) => ids.push(out.push(Node::Apply(op, ids[a], ids[b]))),
+            Node::Convert(kind, v) => ids.push(out.push(Node::Convert(kind, ids[v]))),
+            Node::LoadNarrow(size, ext, w, p) => ids.push(
+                out.push(Node::LoadNarrow(size, ext, w, ids[p])),
+            ),
+            Node::StoreNarrow(size, p, v) => {
+                // Partial writes invalidate every previous full-width access.
+                address = -1;
+                ids.push(out.push(Node::StoreNarrow(size, ids[p], ids[v])));
+            },
             Node::Store(p, v) => {
                 address = ids[p];
                 width = widths[v];
