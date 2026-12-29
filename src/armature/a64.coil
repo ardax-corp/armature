@@ -756,6 +756,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_from_int,
         fp_const,
         fp_convert,
+        fp_unary,
         fp_binary,
         fp_memory,
         fp_compare,
@@ -837,6 +838,18 @@ fn fp_convert(Code code, bool wide, int dst, int src) {
         0x1e624000
     };
     code.word(op | (src << 5) | dst);
+}
+
+fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
+    let ins = match op {
+        Unary::FloatNeg => 0x1e214000,
+        Unary::FloatAbs => 0x1e20c000,
+        default => 0x1e21c000,
+    };
+    if wide {
+        ins = ins | (1 << 22);
+    }
+    code.word(ins | (src << 5) | dst);
 }
 
 fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {

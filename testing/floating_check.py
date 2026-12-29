@@ -64,10 +64,15 @@ def saturated(value, width, signed):
     return int(max(low, min(limit - 1, value))) & ((1 << width) - 1)
 
 
-def inputs(width, integer=False, saturate=False):
+def inputs(width, integer=False, saturate=False, unary=False):
     rng = random.Random(347)
     special = [bits(x, width) for x in (0., -0., 1., -1., math.inf, -math.inf, math.nan)]
     special += [1, (1 << (width - 1)) + 1, bits(math.inf, width) - 1]
+    if unary:
+        signaling = bits(math.inf, width) | 0x1234
+        negative = signaling | (1 << (width - 1))
+        yield signaling, negative
+        yield negative, signaling
     if saturate:
         # Adjacent representable values on either side of every boundary.
         for power in (31, 32, 63, 64):
@@ -126,9 +131,9 @@ def check(arch):
     gp_args = {"x86_64": (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI),
                "aarch64": (arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1),
                "riscv64": (rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1)}[arch]
-    cpu.mem_map(BASE, 12288)
+    cases = list(product((32, 64), range(26), (0, 1)))
+    cpu.mem_map(BASE, (128 * len(cases) + 4095) & ~4095)
     cpu.mem_map(STACK - 4096, 12288)
-    cases = list(product((32, 64), range(len(OPS) + 10), (0, 1)))
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "floating"
         path.write_bytes(b"".join(struct.pack("<5Bq", 39, w, op, swap, 0, 0)
@@ -145,10 +150,10 @@ def check(arch):
         if arch == "riscv64" and op < 5:
             check_rv_precision(code, w, op)
         out = 96 - w if op == 4 else w
-        if op >= 15:
+        if 15 <= op < 23:
             out = 32 if op in (15, 17, 19, 21) else 64
         upper = 0xffffffff00000000 if w == 32 else 0
-        for a, b in inputs(w, 15 <= op < 19, op >= 19):
+        for a, b in inputs(w, integer=15 <= op < 19, saturate=19 <= op < 23, unary=op >= 23):
             cpu.reg_write(reg, a | upper)
             cpu.reg_write(reg + 1, b | upper)
             if link is None:
@@ -157,7 +162,17 @@ def check(arch):
             else:
                 cpu.reg_write(sp, STACK)
                 cpu.reg_write(link, STOP)
-            if op < len(OPS):
+            if op >= 23:
+                raw = b if swap else a
+                sign = 1 << (w - 1)
+                if op == 23:
+                    expected = raw ^ sign
+                elif op == 24:
+                    expected = raw & ~sign
+                else:
+                    value = number(raw, w)
+                    expected = math.sqrt(value) if value >= 0 else math.nan
+            elif op < len(OPS):
                 x, y = number(a, w), number(b, w)
                 expected = OPS[op](y, x) if swap else OPS[op](x, y)
             else:
@@ -175,6 +190,15 @@ def check(arch):
                         cpu.reg_write(arg, raw | high)
             cpu.emu_start(start, STOP, count=32)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
+            if op >= 23:
+                actual = cpu.reg_read(reg) & ((1 << w) - 1)
+                if op == 25:
+                    assert (math.isnan(number(actual, w)) if math.isnan(expected)
+                            else actual == bits(expected, w)), (arch, cases[i], hex(raw), code.hex())
+                else:
+                    assert actual == expected, (arch, cases[i], hex(raw), hex(actual), code.hex())
+                runs += 1
+                continue
             if op >= len(OPS):
                 actual = cpu.reg_read(gp_result if op == 13 or op >= 19 else reg)
                 if arch == "riscv64" and (op == 13 or op >= 19) and out == 32:

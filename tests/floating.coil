@@ -225,3 +225,27 @@ test("saturating conversions require floats and preserve integer result width") 
         assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
     }
 }
+
+test("floating unary operations preserve precision and reject other inputs") {
+    for w in [Width::F32, Width::F64] {
+        let f = Function::new([w], w);
+        let _ = f.push(Node::Const(w, 0));
+        let neg = f.push(Node::Unary(Unary::FloatNeg, 0));
+        let abs = f.push(Node::Unary(Unary::FloatAbs, neg));
+        f.output = f.push(Node::Unary(Unary::Sqrt, abs));
+        let g = transform(f, remove_unused)?;
+        let widths = verify(g)?;
+        assert!(widths[1] == w && widths[2] == w && widths[3] == w);
+        assert!(matches!(Node::Unary(Unary::Sqrt, 2), g.nodes[2]));
+        assert!(generate(new SystemV(), g).is_ok());
+        assert!(generate(new Aapcs(), g).is_ok());
+        assert!(generate(new Lp64d(), g).is_ok());
+    }
+    for w in [Width::I32, Width::I64, Width::Bool] {
+        for op in [Unary::FloatNeg, Unary::FloatAbs, Unary::Sqrt] {
+            let f = Function::new([w], w);
+            f.output = f.push(Node::Unary(op, 0));
+            assert!(matches!(Err(Error::InvalidFloat(1)), verify(f)));
+        }
+    }
+}

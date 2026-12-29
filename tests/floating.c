@@ -13,6 +13,7 @@ extern double promote(float);
 extern float demote(double);
 extern uint64_t clamp_doubles(const double *, uint64_t *, uint64_t *);
 extern float unsigned_singles(const uint64_t *, float *);
+extern double root_and_signs(double, double *);
 extern double flip_signs(double *);
 extern double rounded_sum(const double *);
 extern uint64_t count_below(const double *, double, uint64_t, unsigned char *);
@@ -103,6 +104,14 @@ int run_floating(void) {
         CHECK(before[i] == natural[i % 8]);
         CHECK(result[i] == signed_bits[i % 8]);
     }
+    CHECK(root_and_signs(2.25, wide) == 1.5);
+    CHECK(wide[0] == -2.25 && wide[1] == 2.25);
+    CHECK(bits64(root_and_signs(-0.0, wide)) == high);
+    CHECK(bits64(wide[0]) == 0 && bits64(wide[1]) == 0);
+    CHECK((bits64(root_and_signs(-1.0, wide)) & max) > 0x7ff0000000000000ULL);
+    CHECK(wide[0] == 1.0 && wide[1] == 1.0);
+    root_and_signs(payload64.d, wide);
+    CHECK(bits64(wide[0]) == (payload64.u ^ high) && bits64(wide[1]) == payload64.u);
     return 0;
 }
 #ifdef NATIVE_TEST

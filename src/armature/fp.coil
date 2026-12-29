@@ -4,6 +4,7 @@ use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::FloatOp;
+use armature::ir::Unary;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::machine::Machine;
@@ -37,6 +38,7 @@ class FloatTarget {
     pub from_int: fn(Code, bool, bool, Extension, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
     pub convert: fn(Code, bool, int, int) -> unit,
+    pub unary: fn(Code, Unary, bool, int, int) -> unit,
     pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
     pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
@@ -340,6 +342,10 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
                 // immediately reused for the other precision.
                 let src = read(code, t, widths[v] == Width::F64, regs[v], t.left);
                 t.convert(code, wide, dst, src);
+            },
+            Node::Unary(op, v) => {
+                let src = read(code, t, wide, regs[v], t.left);
+                t.unary(code, op, wide, dst, src);
             },
             Node::Float(op, a, b) => {
                 let lhs = read(code, t, wide, regs[a], t.left);

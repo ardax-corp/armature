@@ -246,7 +246,11 @@ A target can reject these functions with `Error::Unsupported` or call
    permits the result to overwrite the left input. A distinct right
    register survives until the operation.
 
-4. Supply a comparison callback with two floating inputs and an integer
+4. For `unary(code, op, wide, dst, src)`, handle `Unary::FloatNeg`,
+   `Unary::FloatAbs` and `Unary::Sqrt`. Allow the destination to alias
+   the source. When registers differ, keep the input intact. Sign operations
+   must preserve NaN payloads, including the signaling bit.
+5. Supply a comparison callback with two floating inputs and an integer
    destination. Return a canonical Bool for every [predicate](floating.md#comparisons).
    Keep extra integer scratch registers outside the allocatable mask.
    The integer range callback receives a half-open range of value IDs

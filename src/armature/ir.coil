@@ -96,6 +96,9 @@ enum Conversion {
 
 /// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
 enum Unary {
+    FloatNeg,
+    FloatAbs,
+    Sqrt,
     ByteSwap,
     Clz,
     Ctz,
@@ -455,7 +458,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if value < 0 || value >= widths.len() {
                 raise Error::InvalidOperand(id, value);
             }
-            if floating(widths[value]) {
+            let fp = op == Unary::FloatNeg || op == Unary::FloatAbs || op == Unary::Sqrt;
+            if fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {

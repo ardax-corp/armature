@@ -116,7 +116,10 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Width::F64
         };
         let f = Function::new([w, w], w);
-        if a >= 19 {
+        if a >= 23 {
+            let unary = [Unary::FloatNeg, Unary::FloatAbs, Unary::Sqrt];
+            f.output = f.push(Node::Unary(unary[a - 23], b));
+        } else if a >= 19 {
             let ext = if a < 21 {
                 Extension::Signed
             } else {

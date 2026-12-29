@@ -1017,6 +1017,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_from_int,
         fp_const,
         fp_convert,
+        fp_unary,
         fp_binary,
         fp_memory,
         fp_compare,
@@ -1194,6 +1195,42 @@ fn fp_convert(Code code, bool wide, int dst, int src) {
         0xf2
     });
     code.x86_rr(0x0f5a, dst, src, false);
+}
+
+fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
+    if op == Unary::Sqrt {
+        code.emit(if wide {
+            0xf2
+        } else {
+            0xf3
+        });
+        code.x86_rr(0x0f51, dst, src, false);
+        return;
+    }
+    // Logical operations preserve signaling NaNs and signed zeros.
+    let sign = if wide {
+        1 << 63
+    } else {
+        1 << 31
+    };
+    let neg = op == Unary::FloatNeg;
+    let mask = if neg {
+        sign
+    } else {
+        ~sign
+    };
+    let opcode = if neg {
+        0x0f57
+    } else {
+        0x0f54
+    };
+    if dst == src {
+        fp_const(code, wide, 15, mask);
+        code.x86_rr(opcode, dst, 15, false);
+    } else {
+        fp_const(code, wide, dst, mask);
+        code.x86_rr(opcode, dst, src, false);
+    }
 }
 
 fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {

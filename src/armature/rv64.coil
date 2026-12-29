@@ -780,6 +780,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_from_int,
         fp_const,
         fp_convert,
+        fp_unary,
         fp_binary,
         fp_memory,
         fp_compare,
@@ -866,6 +867,19 @@ fn fp_convert(Code code, bool wide, int dst, int src) {
         0x40107053
     };
     code.word(op | (src << 15) | (dst << 7));
+}
+
+fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
+    // FSGNJN and FSGNJX with identical operands negate or clear the sign.
+    let ins = match op {
+        Unary::FloatNeg => 0x20001053 | (src << 20),
+        Unary::FloatAbs => 0x20002053 | (src << 20),
+        default => 0x58007053, // FSQRT with dynamic rounding
+    };
+    if wide {
+        ins = ins | (1 << 25);
+    }
+    code.word(ins | (src << 15) | (dst << 7));
 }
 
 fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {

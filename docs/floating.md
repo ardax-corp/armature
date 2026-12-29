@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports thirteen functions. Compile it for the host and run the C checks with
+exports fourteen functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -44,6 +44,14 @@ For other targets, use the cross-link and emulation checks described below.
   `Div`. Both operands and the result have the same type. Each node emits
   a separate scalar operation, so the example rounds the product before
   adding the bias. No reassociation or multiply-add contraction occurs.
+- `Node::Unary(Unary::FloatNeg, x)` flips the sign bit.
+  `Node::Unary(Unary::FloatAbs, x)` clears it. Both preserve the remaining
+  bits, even for signaling NaNs. Negating positive zero gives negative zero.
+- `Node::Unary(Unary::Sqrt, x)` computes the square root at the input
+  precision using the caller's rounding mode. The square root of negative
+  zero is negative zero. Negative nonzero inputs produce NaN with exceptions
+  masked. Import `Unary` from `armature::ir`. See `root_and_signs` in the
+  [object writer](../examples/floating.coil) for all three operations.
 - `Node::Convert(Conversion::Promote, x)` widens F32 to F64. Every finite
   F32 is exactly representable. `Node::Convert(Conversion::Demote, x)` rounds
   F64 to F32 using the caller's rounding mode. Widening the result again
@@ -136,8 +144,9 @@ bit survives, including the sign of zero and the payload and quiet bit of
 a NaN. For example, bitcasting I32 `0x3f800000` yields F32 `1.0`.
 A Bool input produces `Error::InvalidConversion`.
 
-This function flips the sign of a C double without performing arithmetic
-on it. The [object writer](../examples/floating.coil) applies the same
+For a custom bit mask, first reinterpret the input as an integer.
+This example uses the sign mask to demonstrate how `Unary::FloatNeg`
+behaves. The [object writer](../examples/floating.coil) applies the same
 operation to an array of 32 doubles in place.
 
 ```coil
@@ -220,12 +229,13 @@ and exercises register pressure with 32 simultaneously live values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 55,864 cases per target, including 19,200 comparisons, 4,800 bitcasts,
-9,720 integer-to-float and 10,144 float-to-integer conversions. It tests both operand orders using signed
+executes 63,088 cases per target, including 19,200 comparisons, 4,800 bitcasts,
+9,720 integer-to-float conversions, 10,144 float-to-integer conversions
+and 7,224 unary operations. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
 for NaNs produced by arithmetic or precision conversion, where any NaN is accepted.
-Bitcasts require an exact match even for NaNs. Tests use Python binary64
+Bitcasts and sign operations require an exact match even for NaNs. Tests use Python binary64
 arithmetic and round F32 results to binary32. For integer inputs the
 reference rounds using integer division and remainders at the requested
 precision.

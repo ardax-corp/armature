@@ -2,6 +2,7 @@ use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
 use armature::ir::Node;
+use armature::ir::Unary;
 use armature::ir::FloatCmp;
 use armature::ir::Binary;
 use armature::ir::Conversion;
@@ -177,6 +178,16 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     }
     clamp.output = signed[31];
     let _ = m.function("clamp_doubles", clamp)?;
+
+    // Keep x live across the sign operations. Return sqrt(x) and write
+    // both exact sign transformations to a two-element array.
+    let unary = Function::new([d, p], d);
+    let neg = unary.push(Node::Unary(Unary::FloatNeg, 0));
+    let abs = unary.push(Node::Unary(Unary::FloatAbs, 0));
+    let _ = unary.push(Node::Store(1, neg));
+    let _ = unary.push(Node::StoreAt(1, 8, abs));
+    unary.output = unary.push(Node::Unary(Unary::Sqrt, 0));
+    let _ = m.function("root_and_signs", unary)?;
     return Ok(m.finish());
 }
 
