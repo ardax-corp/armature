@@ -323,6 +323,7 @@ fn emit_range(
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
             Node::StackSlot(_) => {},
+            Node::AlignedSlot(_, _) => {},
             Node::Words(_, _) => {},
             Node::CompareFloat(_, _, _) => {},
             Node::Float(_, _, _) => {},

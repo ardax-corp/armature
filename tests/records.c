@@ -229,9 +229,23 @@ PACKET(2, unsigned short, 9)
 PACKET(4, unsigned, 5)
 PACKET(8, word, 3)
 
+extern word aligned_locals(word);
+_Static_assert(_Alignof(__int128) == 16, "wide integer alignment");
+word check_alignment(void *first, word *small, void *second, word *other) {
+    if (((word)first | (word)second) & 15) return 0;
+    if (((word)small | (word)other) & 7) return 0;
+    volatile __int128 *a = first, *b = second;
+    *a = ((__int128)5 << 64) | 3;
+    *b = ((__int128)7 << 64) | 4;
+    *other = 8;
+    return *a == (((__int128)5 << 64) | 3) && *b == (((__int128)7 << 64) | 4)
+        && *small == 42 && *other == 8;
+}
+
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (aligned_locals(42) != 43) return __LINE__;
     if (local_triple(17, 81, -2.25) != 82) return __LINE__;
     if (local_loop(1) != 0 || local_loop(37) != 36) return __LINE__;
     if (!run_packet1() || !run_packet2() || !run_packet4() || !run_packet8()) return __LINE__;

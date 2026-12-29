@@ -53,7 +53,13 @@ side effect.
 `Node::StackSlot(bytes)` produces an I64 address of uninitialized
 storage aligned to eight bytes. Use it for local arrays, writable
 copies and [indirect results](calls.md#indirect-struct-results).
-For example, this function calls a C factory and reads the last
+When a callee requires stricter alignment, use
+`Node::AlignedSlot(bytes, alignment)`. Both arguments are in bytes.
+For example, `f.push(Node::AlignedSlot(16, 16))` reserves space for
+one C `__int128` passed by pointer. Alignment 8 is equivalent to
+`StackSlot`. Other alignments besides 8 and 16 are rejected.
+
+This function calls a C factory and reads the last
 field of the returned struct.
 
 ```c
@@ -85,9 +91,13 @@ fn main() {
   invocation. Loop iterations reuse its address and contents. A pointer
   can cross block edges or be passed to a synchronous callee. Never
   return the pointer or let a callee retain it beyond the invocation.
-- A dead slot consumes no space. Live sizes round up individually to
-  eight bytes. Add them across all blocks to the largest block spill
-  requirement. The frame rounds up to 16 bytes on built-in targets.
+- A dead slot consumes no space. Each live size rounds up to its
+  requested alignment. The largest block spill area comes first,
+  followed by all eight-byte locals, then all 16-byte locals.
+  The planner inserts up to eight bytes between groups, accounting
+  for x86-64's return address. The frame rounds up to 16 bytes on
+  built-in targets. A single 16-byte object aligned to 16 needs
+  32 bytes on x86-64 and 16 on AArch64 and RV64.
   Code generation returns `Error::FrameLimit` above 4,080 bytes. For
   larger buffers, pass a pointer to caller-owned storage.
 

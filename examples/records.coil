@@ -419,6 +419,22 @@ fn local_loop() -> Graph {
     return new Graph([entry, body, end], w);
 }
 
+fn aligned_locals() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let first = entry.push(Node::AlignedSlot(16, 16));
+    let small = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(small, 0));
+    entry.exit = Exit::Jump(new Edge(1, [first, small]));
+    let finish = Block::new([w, w]);
+    let second = finish.push(Node::AlignedSlot(16, 16));
+    let other = finish.push(Node::StackSlot(8));
+    let ok = finish.push(Node::Direct("check_alignment", [0, 1, second, other], w));
+    let old = finish.push(Node::Load(w, 1));
+    finish.exit = Exit::Return(finish.push(Node::Apply(Binary::Add, old, ok)));
+    return new Graph([entry, finish], w);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -480,7 +496,8 @@ fn main() {
             }
         }
     }
-    if m.graph("local_triple", local_triple()).is_err() ||
+    if m.graph("aligned_locals", aligned_locals()).is_err() ||
+       m.graph("local_triple", local_triple()).is_err() ||
        m.graph("local_loop", local_loop()).is_err() {
         raise "local buffer emission failed";
     }

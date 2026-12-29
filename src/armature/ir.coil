@@ -211,6 +211,7 @@ enum Node {
     Const(Width, int),
     // A distinct, uninitialized, eight-byte aligned object per invocation.
     StackSlot(int),
+    AlignedSlot(int, int),
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
     CompareFloat(FloatCmp, int, int),
@@ -248,6 +249,7 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
 fn operands(Node node) -> (int, int) {
     return match node {
         Node::StackSlot(_) => (-1, -1),
+        Node::AlignedSlot(_, _) => (-1, -1),
         Node::Const(_, _) => (-1, -1),
         Node::Words(a, b) => (a, b),
         Node::Word(v, _) => (v, -1),
@@ -321,6 +323,7 @@ enum Error {
     InvalidAddress(int),
     InvalidOffset(int, int),
     InvalidSlot(int, int),
+    InvalidAlignment(int, int),
     InvalidConversion(int),
     InvalidBoolean(int),
     InvalidFloat(int),
@@ -373,9 +376,17 @@ fn indirect_call(Node node) -> bool {
     };
 }
 
+fn local_slot(Node node) -> Option<(int, int)> {
+    return match node {
+        Node::StackSlot(bytes) => Some((bytes, 8)),
+        Node::AlignedSlot(bytes, alignment) => Some((bytes, alignment)),
+        default => None,
+    };
+}
+
 fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
     for node in nodes {
-        if let Node::StackSlot(_) = node {
+        if let Some(_) = local_slot(node) {
             return true;
         }
         if indirect_call(node) {
@@ -498,6 +509,15 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             if widths[v] != Width::I64Pair || index < 0 || index > 1 {
                 raise Error::InvalidConversion(id);
+            }
+            return Ok(Width::I64);
+        },
+        Node::AlignedSlot(bytes, alignment) => {
+            if alignment != 8 && alignment != 16 {
+                raise Error::InvalidAlignment(id, alignment);
+            }
+            if bytes <= 0 {
+                raise Error::InvalidSlot(id, bytes);
             }
             return Ok(Width::I64);
         },

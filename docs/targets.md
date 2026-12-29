@@ -299,7 +299,12 @@ A target can reject these functions with `Error::Unsupported` or call
    plus the byte offset in integer register `dst`, preserving all other
    live registers. Handle offsets from 0 to 4,072 in steps of eight.
    The planner reserves disjoint storage above spills. Keep distinct
-   `StackSlot` instructions separate when optimizing, even for equal sizes.
+   `StackSlot` and `AlignedSlot` instructions separate when optimizing,
+   even for equal sizes. Set `abi.entry_bytes` to the space occupied
+   on entry (eight for the x86-64 return address, zero for link-register
+   targets). The planner uses this offset to align addresses relative to
+   the caller's stack. Sixteen-byte locals require `abi.alignment` of
+   at least 16 and a multiple of 16.
 
    Use `bits(code, wide, dst, src)` to move
    from integer to floating registers and `to_bits(code, wide, dst, src)`

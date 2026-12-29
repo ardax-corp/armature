@@ -373,7 +373,9 @@ during register allocation, so a separate cleanup pass is optional.
 | `TooManyArguments(count)` | A call exceeds the built-in limit of 256 outgoing arguments |
 | `TooManyParameters(count)` | The signature exceeds the target limit (256 for built-in backends) |
 | `RegisterPressure(id)` | A register-only allocator ran out of registers |
-| `FrameLimit(id)` | This value would require a 511th stack slot |
+| `InvalidSlot(id, bytes)` | A [local object](memory.md#local-stack-storage) needs a positive byte count |
+| `InvalidAlignment(id, alignment)` | Use 8 or 16 bytes and check the target stack alignment |
+| `FrameLimit(id)` | Spills, local objects and padding exceed the 4,080-byte fixed frame limit |
 | `BadSymbol` | The export name is empty or contains a NUL |
 | `Unsupported(reason)` | A target declined a feature |
 

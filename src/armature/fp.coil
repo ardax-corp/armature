@@ -2,6 +2,7 @@ use armature::Code;
 use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::ir::local_slot;
 use armature::ir::Width;
 use armature::ir::record_width;
 use armature::ir::FloatOp;
@@ -154,16 +155,26 @@ class ScalarPlan {
     pub gp_live: Vec<int>,
     pub frame: int,
     pub local_bytes: int,
+    pub aligned_bytes: int,
 }
 
 // Spills may reuse space between blocks. Addressable objects must stay
 // distinct even when the pointer survives only in memory or a callee.
-fn frame_size(Machine m, int spills, int locals, int id) -> Result<int, Error> {
-    let bytes = m.abi.aligned(spills + locals);
+fn frame_size(Machine m, int spills, int locals, int wide, int id) -> Result<(int, int), Error> {
+    // Group by alignment across all blocks so padding is paid just once.
+    // The entry return address can shift SP by eight even after frame setup.
+    let start = spills + locals;
+    if wide > 0 {
+        if m.abi.alignment % 16 != 0 {
+            raise Error::InvalidAlignment(id, 16);
+        }
+        start = start + ((m.abi.entry_bytes - start) & 15);
+    }
+    let bytes = m.abi.aligned(start + wide);
     if bytes > 4080 {
         raise Error::FrameLimit(id);
     }
-    return Ok(bytes);
+    return Ok((bytes, start));
 }
 
 fn scalar_plan(
@@ -176,6 +187,7 @@ fn scalar_plan(
 ) -> Result<ScalarPlan, Error> {
     let last = live_with(m, f.params.len(), f.nodes, roots);
     let local_bytes = 0;
+    let aligned_bytes = 0;
     let integer_last: Vec<int> = Vec::new();
     if needs_integer(widths) {
         integer_last = Vec::with_capacity(last.len());
@@ -187,11 +199,16 @@ fn scalar_plan(
                 index
             };
             if index >= f.params.len() && last[index] >= 0 {
-                if let Node::StackSlot(size) = f.nodes[index - f.params.len()] {
-                    if size > 4080 - local_bytes {
+                if let Some(slot) = local_slot(f.nodes[index - f.params.len()]) {
+                    let (size, alignment) = slot;
+                    if size > 4080 - local_bytes - aligned_bytes {
                         raise Error::FrameLimit(index);
                     }
-                    local_bytes = local_bytes + ((size + 7) & -8);
+                    if alignment == 16 {
+                        aligned_bytes = aligned_bytes + ((size + 15) & -16);
+                    } else {
+                        local_bytes = local_bytes + ((size + 7) & -8);
+                    }
                 }
             }
             if widths[index] == Width::I64Pair {
@@ -227,16 +244,22 @@ fn scalar_plan(
             }
         }
     }
-    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes));
+    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes, aligned_bytes));
 }
 
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
     let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
     let code = Code::reserve(8 * f.nodes.len() + 16);
-    let frame = frame_size(m, plan.frame, plan.local_bytes, f.output)?;
+    let (frame, aligned) = frame_size(
+        m,
+        plan.frame,
+        plan.local_bytes,
+        plan.aligned_bytes,
+        f.output,
+    )?;
     scalar_entry(code, m, t, sig, f.params, plan, frame);
-    scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame)?;
+    scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
     scalar_result(code, m, t, plan, f.output, f.result);
     adjust(code, m, frame, false);
     m.ret(code);
@@ -324,6 +347,7 @@ fn scalar_nodes(
     Vec<Width> widths,
     ScalarPlan plan,
     int local_base,
+    int aligned_base,
 ) -> Result<unit, Error> {
     let regs = plan.regs;
     let gp = plan.gp;
@@ -340,6 +364,7 @@ fn scalar_nodes(
             Node::Indirect(_, _, _) => true,
             Node::Direct(_, _, _) => true,
             Node::StackSlot(_) => true,
+            Node::AlignedSlot(_, _) => true,
             Node::Word(_, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),
@@ -383,7 +408,8 @@ fn scalar_nodes(
             id = id + 1;
             continue;
         }
-        if let Node::StackSlot(size) = node {
+        if let Some(slot) = local_slot(node) {
+            let (size, alignment) = slot;
             let loc = gp[id];
             if loc >= 0 {
                 let dst = if loc >= FIRST_SLOT {
@@ -391,11 +417,16 @@ fn scalar_nodes(
                 } else {
                     loc
                 };
-                t.local_address(code, dst, local_base);
+                if alignment == 16 {
+                    t.local_address(code, dst, aligned_base);
+                    aligned_base = aligned_base + ((size + 15) & -16);
+                } else {
+                    t.local_address(code, dst, local_base);
+                    local_base = local_base + ((size + 7) & -8);
+                }
                 if loc >= FIRST_SLOT {
                     access(code, m, dst, loc, true);
                 }
-                local_base = local_base + ((size + 7) & -8);
             }
             id = id + 1;
             continue;

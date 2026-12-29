@@ -81,7 +81,7 @@ class ScalarBody {
     pub entry: Signature,
     pub plans: Vec<ScalarPlan>,
     pub first_float: int,
-    pub local_bases: Vec<int>,
+    pub local_bases: Vec<(int, int)>,
 }
 
 class EdgeMoves {
@@ -160,12 +160,21 @@ impl GraphBody for ScalarBody {
         Block block,
         Vec<Width> widths,
     ) -> Result<unit, Error> {
-        let start = if body.local_bases.len() == 0 {
-            0
+        let (start, aligned) = if body.local_bases.len() == 0 {
+            (0, 0)
         } else {
             body.local_bases[index]
         };
-        return scalar_nodes(code, m, body.target, block.nodes, widths, body.plans[index], start);
+        return scalar_nodes(
+            code,
+            m,
+            body.target,
+            block.nodes,
+            widths,
+            body.plans[index],
+            start,
+            aligned,
+        );
     }
     pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
         scalar_result(code, m, body.target, body.plans[index], id, w);
@@ -205,6 +214,7 @@ fn emit_scalar_graph(
     let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
     let frame = 0;
     let locals = 0;
+    let wide = 0;
     for block in g.blocks {
         let index = plans.len();
         if block.params.len() > MAX_ARGUMENTS {
@@ -225,22 +235,25 @@ fn emit_scalar_graph(
             frame = plan.frame;
         }
         locals = locals + plan.local_bytes;
-        if locals > 4080 - frame {
+        wide = wide + plan.aligned_bytes;
+        if locals + wide > 4080 - frame {
             raise Error::FrameLimit(index);
         }
         plans.push(plan);
     }
     let cursor = frame;
-    let local_bases: Vec<int> = Vec::new();
-    if locals > 0 {
+    let local_bases: Vec<(int, int)> = Vec::new();
+    if locals + wide > 0 {
         local_bases = Vec::with_capacity(n);
     }
-    frame = frame_size(m, frame, locals, n - 1)?;
+    let (total, aligned) = frame_size(m, frame, locals, wide, n - 1)?;
+    frame = total;
     let base = FIRST_SLOT + frame / 8;
     let homes: Vec<Vec<int>> = Vec::with_capacity(n);
     for plan in plans {
-        if locals > 0 {
-            local_bases.push(cursor);
+        if locals + wide > 0 {
+            local_bases.push((cursor, aligned));
+            aligned = aligned + plan.aligned_bytes;
             cursor = cursor + plan.local_bytes;
         }
         let widths = types[homes.len()];
