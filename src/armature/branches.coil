@@ -87,18 +87,28 @@ fn transfer<T: MoveSink>(
         j = j + 1;
     }
     let sources: Vec<int> = Vec::with_capacity(args.len());
-    let pending = 0;
     for id in edge.args {
-        let i = sources.len();
-        if i == args.len() {
+        if sources.len() == args.len() {
             break;
         }
-        if args[i] == regs[id] {
-            sources.push(-1);
-        } else {
-            sources.push(regs[id]);
+        sources.push(regs[id]);
+    }
+    parallel(sink, target, args, sources, scratch);
+}
+
+// Destinations are distinct registers, sources are registers or stack slots.
+// Scratch cannot be a destination. If it is a source it is consumed before
+// any cycle break, since a stalled schedule has only destination sources.
+fn parallel<T: MoveSink>(T sink, Target target, Vec<int> args, Vec<int> sources, int scratch) {
+    let pending = 0;
+    let j = 0;
+    while j < sources.len() {
+        if sources[j] == args[j] {
+            sources[j] = -1;
+        } else if sources[j] >= 0 {
             pending = pending + 1;
         }
+        j = j + 1;
     }
     while pending > 0 {
         let used = 0;

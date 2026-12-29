@@ -53,7 +53,8 @@ and tracks which local ID occupies each register and frame slot. Two
 values with identical bits still have different IDs. Each emitted use
 must find its own ID. At a call the checker invalidates every volatile
 register outside the save mask and checks that restoration leaves the
-result intact.
+result intact. It also checks the scheduled pointer, argument registers
+and outgoing stack words against the call's original input IDs.
 
 For a branch, the checker starts each edge with a separate copy of the
 same block state. It runs the backend's parallel move scheduler against

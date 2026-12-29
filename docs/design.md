@@ -97,9 +97,11 @@ when changing call lowering.
   (see [frame_words.rs](https://github.com/ardax-corp/coil-lang/blob/211da185/compiler/src/mir/frame_words.rs)
   and [coil-native](https://github.com/ardax-corp/coil-lang/blob/211da185/coil-native/src/lib.rs)).
   Recheck these assumptions at adapter integration.
-- [#14](https://github.com/ardax-corp/armature/issues/14) should share a
-  parallel move scheduler between calls and edges. Include the indirect
-  target in the move set. Preserve repeated sources and break cycles.
+- [#14](https://github.com/ardax-corp/armature/issues/14) shares a
+  [parallel move scheduler](calls.md#argument-placement) between calls and
+  edges. The 20-call case dropped from 1501 bytes and 230 stack accesses
+  to 1235 and 136 on x86-64. AArch64 dropped from 2064 bytes and 414
+  accesses to 1920 and 293.
   RBP/R12/R13 memory addressing is covered.
   Before [#15](https://github.com/ardax-corp/armature/issues/15), remove
   hard-coded save ranges and verify register restoration. Preserve frameless leaf functions.

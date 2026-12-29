@@ -91,3 +91,19 @@ test("untaken successor cannot read an overwritten value") {
     assert!(check_block(Target::Aapcs64, b, true, [0, 1, 2], 0, []).is_ok());
     assert!(check_block(Target::Aapcs64, b, true, [0, 1, 1], 0, []).is_err());
 }
+
+test("call target participates in cycles with argument and scratch registers") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let x = b.push(Node::Const(w, 42));
+    let y = b.push(Node::Const(w, 13));
+    // RDI and R11 swap. R10 is also a source and must be read before
+    // the cycle breaker can use it. RSI occurs in the outgoing stack area.
+    let result = b.push(Node::Call(0, [x, y, 1, x, 0, y, 1, x], w));
+    b.exit = Exit::Return(result);
+    assert!(check_block(Target::SystemV64, b, false, [7, 6, 11, 10, 0], 0, [0]).is_ok());
+    // Swap X0 and X1, duplicate the old X0 and pass a spilled pointer.
+    b.nodes[2] = Node::Call(x, [1, 0, 0, y, 0, 1, 0, y, y, x], w);
+    let s = FIRST_SLOT;
+    assert!(check_block(Target::Aapcs64, b, false, [0, 1, s, s + 1, 0], 16, [0]).is_ok());
+}

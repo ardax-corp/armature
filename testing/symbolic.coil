@@ -1,3 +1,4 @@
+use armature::calls::arrange;
 use armature::immediates::select;
 
 // Test-only checker for verified IR. Track value identities independently
@@ -62,6 +63,47 @@ fn check_edge(Target t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, in
         };
         if state.cells[dst] != id {
             raise "wrong argument " + i.show() + " on edge to block " + e.target.show();
+        }
+        i = i + 1;
+    }
+}
+
+// Model a temporary call frame below the current slots. Its padding
+// is arbitrary here. The execution tests check the actual ABI alignment.
+fn check_arguments(
+    Target t,
+    Vec<int> regs,
+    Vec<int> cells,
+    int pointer,
+    Vec<int> inputs,
+    Vec<int> args,
+    int scratch,
+) {
+    let words = inputs.len() + 2;
+    let before: Vec<int> = Vec::with_capacity(cells.len() + words);
+    while before.len() < FIRST_SLOT {
+        before.push(cells[before.len()]);
+    }
+    while before.len() < FIRST_SLOT + words {
+        before.push(-1);
+    }
+    while before.len() < cells.len() + words {
+        before.push(cells[before.len() - words]);
+    }
+    let state = new Symbols(before);
+    arrange(state, t, regs, pointer, inputs, words);
+    if state.cells[scratch] != pointer {
+        raise "lost function pointer";
+    }
+    let i = 0;
+    for id in inputs {
+        let dst = if i < args.len() {
+            args[i]
+        } else {
+            FIRST_SLOT + i - args.len()
+        };
+        if state.cells[dst] != id {
+            raise "wrong call argument " + i.show();
         }
         i = i + 1;
     }
@@ -168,6 +210,7 @@ fn check_block(
                 if call >= saved.len() || (saved[call] & ~allowed) != 0 {
                     raise "invalid call mask";
                 }
+                check_arguments(t, regs, cells, p, inputs, args, scratch)?;
                 let mask = saved[call];
                 if dst >= 0 && dst < FIRST_SLOT && (mask & (1 << dst)) != 0 {
                     raise "restore overwrites call result";

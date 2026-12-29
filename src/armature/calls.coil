@@ -4,13 +4,50 @@ use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
 use armature::stack::access;
 
-// The first words hold stack arguments, followed by saved registers.
-// Sources can also be in the enclosing block's spill frame.
-fn source(int loc, Vec<int> slots, int words) -> int {
+use armature::branches::{MoveSink, parallel};
+
+// Spill slots belong to the enclosing block, above the temporary call frame.
+fn source(int loc, int words) -> int {
     if loc >= FIRST_SLOT {
         return loc + words;
     }
-    return slots[loc];
+    return loc;
+}
+
+// The last destination holds the function pointer. Stage stack arguments
+// first so register permutations cannot overwrite their sources. If there
+// are spills the allocator has reserved both scratch registers.
+fn arrange<T: MoveSink>(
+    T sink,
+    Target target,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    int words,
+) {
+    let args: Vec<int> = [7, 6, 2, 1, 8, 9, 11];
+    let scratch = 10;
+    if target == Target::Aapcs64 {
+        args = [0, 1, 2, 3, 4, 5, 6, 7, 16];
+        scratch = 17;
+    }
+    let fixed = args.len() - 1;
+    let sources: Vec<int> = Vec::with_capacity(args.len());
+    let i = 0;
+    for id in inputs {
+        let src = source(regs[id], words);
+        if i < fixed {
+            sources.push(src);
+        } else {
+            sink.move_value(target, FIRST_SLOT + i - fixed, src, scratch);
+        }
+        i = i + 1;
+    }
+    while sources.len() < fixed {
+        sources.push(-1);
+    }
+    sources.push(source(regs[pointer], words));
+    parallel(sink, target, args, sources, scratch);
 }
 
 fn indirect(
@@ -22,37 +59,21 @@ fn indirect(
     int live,
     int dst,
 ) {
-    let args: Vec<int> = [7, 6, 2, 1, 8, 9];
-    let tmp = 11;
-    let limit = 12;
-    if target == Target::Aapcs64 {
-        args = [0, 1, 2, 3, 4, 5, 6, 7];
-        tmp = 16;
-        limit = 16;
+    let (fixed, limit) = match target {
+        Target::SystemV64 => (6, 12),
+        Target::Aapcs64 => (8, 16),
+    };
+    let overflow = inputs.len() - fixed;
+    if overflow < 0 {
+        overflow = 0;
     }
-    // Stage register sources before writing any ABI destination. This
-    // handles repeated arguments and permutations including the pointer.
-    let stage = live;
-    if regs[pointer] < FIRST_SLOT {
-        stage = stage | (1 << regs[pointer]);
-    }
-    for id in inputs {
-        if regs[id] < FIRST_SLOT {
-            stage = stage | (1 << regs[id]);
-        }
-    }
-    let words = inputs.len() - args.len();
-    if words < 0 {
-        words = 0;
-    }
-    let slots: Vec<int> = Vec::with_capacity(limit);
-    while slots.len() < limit {
-        if (stage & (1 << slots.len())) != 0 {
-            slots.push(FIRST_SLOT + words);
+    let words = overflow;
+    let r = 0;
+    while r < limit {
+        if (live & (1 << r)) != 0 {
             words = words + 1;
-        } else {
-            slots.push(-1);
         }
+        r = r + 1;
     }
     // SysV enters with RSP mod 16 = 8. AAPCS64 enters aligned and must
     // preserve its incoming link register across BLR.
@@ -66,25 +87,16 @@ fn indirect(
     if target == Target::Aapcs64 {
         access(code, target, 30, link, true);
     }
-    let r = 0;
+    let slot = FIRST_SLOT + overflow;
+    r = 0;
     while r < limit {
-        if slots[r] >= 0 {
-            access(code, target, r, slots[r], true);
+        if (live & (1 << r)) != 0 {
+            access(code, target, r, slot, true);
+            slot = slot + 1;
         }
         r = r + 1;
     }
-    let i = 0;
-    for id in inputs {
-        let slot = source(regs[id], slots, words);
-        if i < args.len() {
-            access(code, target, args[i], slot, false);
-        } else {
-            access(code, target, tmp, slot, false);
-            access(code, target, tmp, FIRST_SLOT + i - args.len(), true);
-        }
-        i = i + 1;
-    }
-    access(code, target, tmp, source(regs[pointer], slots, words), false);
+    arrange(code, target, regs, pointer, inputs, words);
     match target {
         Target::SystemV64 => {
             code.emit(0x41);
@@ -102,10 +114,12 @@ fn indirect(
             access(code, target, 30, link, false);
         },
     }
+    slot = FIRST_SLOT + overflow;
     r = 0;
     while r < limit {
         if (live & (1 << r)) != 0 {
-            access(code, target, r, slots[r], false);
+            access(code, target, r, slot, false);
+            slot = slot + 1;
         }
         r = r + 1;
     }

@@ -48,6 +48,17 @@ fn main() {
   caller's link register. This storage is separate from the block spill
   frame.
 
+## Argument placement
+
+Pass argument IDs in declaration order. The built-in targets handle
+permutations, repeated arguments and overlaps with the pointer register.
+They write outgoing stack arguments before moving register inputs. They
+use the same parallel copy scheduler as block transfers, with the function
+pointer as an extra destination. A scratch register breaks cycles. Only
+registers holding values needed after the call need a save and reload.
+For the `apply` example above, x86-64 saves and restores `x` once. AArch64
+also saves and restores its link register.
+
 ## Try a round trip
 
 The [callback example](../examples/callback.coil) takes eight integer words

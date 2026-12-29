@@ -211,10 +211,10 @@ def expected(arm, op, w, a, b, d, n):
     if op == 21:
         move = [f"mov {reg(d)}, {reg(0)}"] if d else []
         if arm:
-            return ["sub sp, sp, 16", "str x30, [sp, 8]", f"str x{a}, [sp]",
-                    "ldr x16, [sp]", "blr x16", *move, "ldr x30, [sp, 8]", "add sp, sp, 16"]
-        return ["sub rsp, 8", f"mov qword ptr [rsp], {reg(a)}",
-                "mov r11, qword ptr [rsp]", "call r11", *move, "add rsp, 8"]
+            return ["sub sp, sp, 16", "str x30, [sp]", f"mov x16, x{a}",
+                    "blr x16", *move, "ldr x30, [sp]", "add sp, sp, 16"]
+        pointer = [] if a == 11 else [f"mov r11, {reg(a)}"]
+        return ["sub rsp, 8", *pointer, "call r11", *move, "add rsp, 8"]
     if op <= 23:
         operation = "sub" if op == 22 else "add"
         operands = "sp, sp" if arm else "rsp"
