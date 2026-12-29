@@ -238,7 +238,8 @@ The reader checks that every direct call targets a definition in the
 group and that all argument and result widths agree. Forward calls,
 backward calls and recursion use the callee's entry label. The separate
 body ID cannot bind a call. A handler, if present, must have a distinct
-name and is the only external dependency.
+name and is the only external dependency for this API. For other
+providers, use [typed imports](#link-a-second-object-or-c-helper).
 
 A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
 optimized `NativeBody` values with their body ID map and inline scopes. Send
@@ -292,6 +293,42 @@ The test helper extracts known adjacent bodies from controlled fixtures
 only. For arbitrary source files, keep using `scripts/coil-object.sh`
 until Coil's driver exposes this boundary. Use trusted compiler output,
 since the adapter does not replace Coil's archive verifier.
+
+### Link a second object or C helper
+
+Use `coil::section::import_bound(section, names, handler, bindings, locations)`
+when a direct call targets a scalar function outside the group. It returns
+`Result<(Vec<Graph>, Vec<TrapSite>), string>`. Set `locations` to true for
+the [source site table](#report-source-locations-for-traps). Otherwise the
+table is empty and the handler receives ordinary MIR value numbers.
+
+Each `coil::section::Binding` takes the original entry label, the linker
+symbol and an `armature::ir::Prototype`. For example, a driver can use
+`new Binding(label, "select_amount", new Prototype([Width::Bool, Width::F64, Width::I64], Width::F64))`
+for a provider with the C signature
+`double select_amount(_Bool yes, double amount, int64_t delta)`.
+Get the label from the callee's entry in the same compilation. It can
+change on recompilation. The symbol can name another Armature definition
+or a C implementation with the same behavior and ABI. The driver must
+ensure the linked provider implements that contract.
+
+The command-line equivalent is `--import LABEL SYMBOL RESULT[,PARAM...]`.
+Repeat the option for each binding. Types are `i64`, `bool` and `f64`.
+Omit the comma and parameters for a zero-argument function. The fixture
+scripts above write the current compilation's arguments to `target/caller.args`.
+
+```sh
+read -r -a imports < target/caller.args
+target/test-section x86_64 weighted_total target/caller.cnmir "${imports[@]}" > target/caller.o
+target/test-section x86_64 bump_base target/provider.cnmir > target/provider.o
+readelf -rW target/caller.o
+```
+
+Here `weighted_total` calls `bump_base` in the second object and
+`select_amount` in the [C test](../tests/section_calls.c). The reader
+rejects missing labels, conflicting signatures and collisions with
+definitions or the handler. Ordinary direct-call bindings do not implement
+Coil's dynamic library initialization or `extern` calls.
 
 ### Report source locations for traps
 

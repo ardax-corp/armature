@@ -20,5 +20,10 @@ fn weighted_total(int x, float y) -> float {
 }
 
 fn main() {
-    println(weighted_total(2, 1.5).show())?;
+    let i = -10;
+    while i <= 10 {
+        let y = 1.5 * (i as float);
+        println(((weighted_total(i, y) * 2.0) as int).show())?;
+        i = i + 1;
+    }
 }

@@ -103,6 +103,51 @@ def group():
     print("Forward and backward MIR calls resolve with checked scalar signatures")
 
 
+def bindings():
+    header, bodies = fixture_bodies("group")
+
+    def label(name):
+        return str(struct.unpack_from("<I", bodies[name], 8 + len(name))[0])
+
+    caller = "weighted_total"
+    path = Path("target/caller.cnmir")
+    path.write_bytes(header + struct.pack("<I", 1) + bodies[caller])
+    provider = Path("target/provider.cnmir")
+    provider.write_bytes(header + struct.pack("<I", 1) + bodies["bump_base"])
+    base = ["--import", label("bump_base"), "bump_base", "i64"]
+    pick = ["--import", label("weighted_pick"), "select_amount", "f64,bool,f64,i64"]
+    Path("target/caller.args").write_text(" ".join(base + pick) + "\n")
+
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        driver = ["target/test-section", arch]
+        obj = Path(f"target/{arch}-caller.o")
+        run = subprocess.run(driver + [caller, path, *base, "--sites", *pick],
+                             capture_output=True, check=True)
+        assert run.stderr.split()[:3] == [b"0", b"0", b"3"]
+        obj.write_bytes(run.stdout)
+        Path(f"target/{arch}-provider.o").write_bytes(
+            subprocess.check_output(driver + ["bump_base", provider]))
+        symbols = subprocess.check_output(["readelf", "-Ws", obj], text=True)
+        assert sorted(row.split()[-1] for row in symbols.splitlines()
+                      if " UND " in row and "GLOBAL" in row) == ["bump_base", "select_amount"]
+
+    for options, message in [
+            (base, "unbound MIR call target"),
+            (base + pick[:-1] + ["f64,i64,f64,i64"], "call signature mismatch"),
+            (base + pick[:-1] + ["i64,bool,f64,i64"], "call signature mismatch"),
+            (base + pick[:-1] + ["f64,bool,f64"], "call signature mismatch"),
+            (base + base, "duplicate MIR entry label"),
+            (["--import", label(caller), "other", "i64"], "duplicate MIR entry label"),
+            (base + pick[:2] + [caller, pick[3]], "duplicate MIR function"),
+            (["bump_base", *base], "invalid MIR import symbol"),
+            (base + pick[:2] + ["bump_base", pick[3]], "conflicting MIR import"),
+            (["--import", "4294967295", "other", "i64"], "invalid MIR import label")]:
+        run = subprocess.run(["target/test-section", "x86_64", caller, path, *options],
+                             capture_output=True)
+        assert run.returncode and not run.stdout and message.encode() in run.stderr, run
+    print("Typed cross-object and C imports resolve, conflicting bindings rejected")
+
+
 def numeric():
     header, bodies = fixture_bodies("numeric")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -191,6 +236,7 @@ if __name__ == "__main__":
     negative_cases()
     recursion()
     group()
+    bindings()
     numeric()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",

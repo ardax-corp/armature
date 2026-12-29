@@ -2,6 +2,11 @@
 extern long branch_sum(long);
 extern double weighted_total(long, double);
 
+// A separately compiled caller can bind weighted_pick to this C definition.
+double select_amount(_Bool yes, double amount, long delta) {
+    return yes ? amount + (double)delta : amount;
+}
+
 extern long wrap_mix(long, long);
 extern _Bool fits_product(long, long);
 extern long guarded_wrap(long, long);
@@ -11,6 +16,7 @@ extern double square_root(double);
 extern _Noreturn void finish(int);
 #else
 #include <stdlib.h>
+#include <stdio.h>
 #define finish _Exit
 #endif
 
@@ -24,7 +30,11 @@ int main(void) {
     for (long i = -10; i <= 10; ++i) {
         double base = 1.5 * i;
         double expected = i > 0 ? base + (i + 17) : base;
-        if (weighted_total(i, base) != expected) return 1;
+        double actual = weighted_total(i, base);
+        if (actual != expected) return 1;
+#ifndef CROSS_ENTRY
+        printf("%ld\n", (long)(actual * 2));
+#endif
     }
     if (branch_sum(0) != 0 || branch_sum(1) != 1 || branch_sum(10) != 55) return 2;
     const long max = 0x7fffffffffffffffL, min = -max - 1;
@@ -41,6 +51,9 @@ int main(void) {
     if (square_root(6.25) != 2.5 || !__builtin_isnan(square_root(-1.0))
         || !__builtin_signbit(square_root(-0.0))) return 5;
     if (guarded_wrap(max, 1) != min + 1) return 6;
+#ifndef CROSS_ENTRY
+    if (fflush(stdout)) return 9;
+#endif
     expecting_overflow = 1;
     (void)guarded_wrap(max - 1, 1);
     return 8;

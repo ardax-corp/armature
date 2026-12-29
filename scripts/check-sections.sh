@@ -12,7 +12,21 @@ for fixture in integer floating boolean select recursion group numeric; do
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
 python3 -B testing/sections.py
+for engine in native wasm; do
+    coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \
+        adapters/fixtures/group.coil > "target/group-$engine.txt"
+done
 host=$(uname -m)
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c \
-    "target/$host-branch_sum.o" "target/$host-group.o" "target/$host-numeric.o" -o target/check-sections
-target/check-sections
+for mode in group split; do
+    objects=("target/$host-group.o")
+    if [[ $mode == split ]]; then
+        objects=("target/$host-caller.o" "target/$host-provider.o")
+    fi
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c \
+        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" -o target/check-sections
+    target/check-sections > "target/group-$mode.txt"
+    for engine in native wasm; do
+        diff -u "target/group-$engine.txt" "target/group-$mode.txt"
+    done
+done
+echo "Single and split modules match Coil native and wasm"

@@ -1,4 +1,6 @@
-use coil::section::{import_group, import_located};
+use coil::section::{Binding, import_bound};
+use armature::ir::{Width, Prototype};
+use conv::parse_int;
 use io::sync::eprintln;
 use armature::builtins::linux_elf;
 use armature::elf::Module;
@@ -9,10 +11,55 @@ use io::file::read_bytes;
 use io::sync::write_all;
 use io::stdout;
 
+fn width(string tag) -> Result<Width, string> {
+    if tag == "i64" {
+        return Ok(Width::I64);
+    }
+    if tag == "f64" {
+        return Ok(Width::F64);
+    }
+    if tag == "bool" {
+        return Ok(Width::Bool);
+    }
+    raise "expected i64, f64 or bool";
+}
+
+fn binding(string label, string symbol, string types) -> Result<Binding, string> {
+    let parts = types.split(",");
+    if parts.len() == 0 {
+        raise "missing MIR import signature";
+    }
+    let result = width(parts[0])?;
+    let params: Vec<Width> = Vec::new();
+    for i in 1..parts.len() {
+        params.push(width(parts[i])?);
+    }
+    return Ok(new Binding(parse_int(label)?, symbol, new Prototype(params, result)));
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() < 4 || argv.len() > 6 || (argv.len() == 6 && argv[5] != "--sites") {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER [--sites]]";
+    if argv.len() < 4 {
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--import LABEL SYMBOL RESULT[,PARAM...]]...";
+    }
+    let at = 4;
+    let handler = "";
+    if at < argv.len() && !argv[at].starts_with("--") {
+        handler = argv[at];
+        at = at + 1;
+    }
+    let bindings: Vec<Binding> = Vec::new();
+    let locations = false;
+    while at < argv.len() {
+        if argv[at] == "--sites" && !locations {
+            locations = true;
+            at = at + 1;
+        } else if argv[at] == "--import" && at + 3 < argv.len() {
+            bindings.push(binding(argv[at + 1], argv[at + 2], argv[at + 3])?);
+            at = at + 4;
+        } else {
+            raise "invalid option " + argv[at];
+        }
     }
     let target = linux_elf(argv[1])?;
     let data = match read_bytes(argv[3]) {
@@ -21,28 +68,8 @@ fn main() {
             raise "cannot read native MIR section";
         },
     };
-    let handler = if argv.len() >= 5 {
-        argv[4]
-    } else {
-        ""
-    };
     let names = argv[2].split(",");
-    let graphs = if argv.len() == 6 {
-        let (located, sites) = import_located(data, names, handler)?;
-        let i = 0;
-        for site in sites {
-            let row = i.show() + " " + site.body.show() + " " + site.value.show() + " " +
-                      site.file.show() + " " + site.start_byte.show() + " " + site.end_byte.show() +
-                      " " + site.scope.show();
-            if eprintln(row).is_err() {
-                raise "cannot write trap sites";
-            }
-            i = i + 1;
-        }
-        located
-    } else {
-        import_group(data, names, handler)?
-    };
+    let (graphs, sites) = import_bound(data, names, handler, bindings, locations)?;
     let module = match Module::with_target(target) {
         Ok(m) => m,
         Err(_) => {
@@ -55,6 +82,18 @@ fn main() {
             raise "target cannot emit " + names[i];
         }
         i = i + 1;
+    }
+    if locations {
+        let i = 0;
+        for site in sites {
+            let row = i.show() + " " + site.body.show() + " " + site.value.show() + " " +
+                      site.file.show() + " " + site.start_byte.show() + " " + site.end_byte.show() +
+                      " " + site.scope.show();
+            if eprintln(row).is_err() {
+                raise "cannot write trap sites";
+            }
+            i = i + 1;
+        }
     }
     if write_all(stdout(), module.finish()).is_err() {
         raise "write failed";

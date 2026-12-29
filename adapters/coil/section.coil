@@ -6,6 +6,7 @@ use collections::set::HashSet;
 use armature::graph::Graph;
 use armature::signatures::Signatures;
 use armature::ir::Node;
+use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::FloatCmp;
@@ -543,12 +544,55 @@ impl Reader {
     }
 }
 
-/// Import in section order. Bind only the supplied bodies and the optional
-/// trap handler. No partial group escapes if a signature disagrees.
+/// One driver-supplied scalar definition outside this section. Label refers
+/// to the original compilation, while symbol names the link-time definition.
+class Binding {
+    pub label: int,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
+fn scalar_width(Width w) -> bool {
+    return w == Width::I64 || w == Width::Bool || w == Width::F64;
+}
+
+// Register all external declarations before definitions so a local body
+// cannot silently capture a binding, even with an identical signature.
+fn bind(Binding item, string handler, HashMap<string, string> symbols, Signatures signatures) {
+    if item.label < 0 || item.label >= 0xffffffff {
+        raise "invalid MIR import label";
+    }
+    if item.symbol == "" || item.symbol == handler {
+        raise "invalid MIR import symbol";
+    }
+    for b in to_bytes(item.symbol) {
+        if b == 0 as byte {
+            raise "invalid MIR import symbol";
+        }
+    }
+    if !symbols.insert(handler + "#" + item.label.show(), item.symbol) {
+        raise "duplicate MIR entry label";
+    }
+    let sig = item.signature;
+    if !scalar_width(sig.result) {
+        raise "invalid MIR import result";
+    }
+    for w in sig.params {
+        if !scalar_width(w) {
+            raise "invalid MIR import parameter";
+        }
+    }
+    if signatures.declare(item.symbol, sig.params, sig.result).is_err() {
+        raise "conflicting MIR import signatures for " + item.symbol;
+    }
+}
+
+/// Import in section order. No partial group escapes if a signature disagrees.
 fn decode_group(
     Vec<byte> section,
     Vec<string> names,
     string handler,
+    Vec<Binding> bindings,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     if names.len() == 0 {
@@ -558,6 +602,9 @@ fn decode_group(
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
+    for item in bindings {
+        bind(item, handler, symbols, signatures)?;
+    }
     let graphs: Vec<Graph> = Vec::new();
     for name in names {
         if name == "" || handler == name {
@@ -612,7 +659,7 @@ fn import_group(
     Vec<string> names,
     string handler,
 ) -> Result<Vec<Graph>, string> {
-    return decode_group(section, names, handler, Trace::new(false));
+    return decode_group(section, names, handler, Vec::new(), Trace::new(false));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -621,8 +668,20 @@ fn import_located(
     Vec<string> names,
     string handler,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    let trace = Trace::new(true);
-    let graphs = decode_group(section, names, handler, trace)?;
+    return import_bound(section, names, handler, Vec::new(), true);
+}
+
+/// Supply checked link-time bindings for direct calls outside the group.
+/// With locations disabled, the second result is empty and site IDs stay local.
+fn import_bound(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    Vec<Binding> bindings,
+    bool locations,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let trace = Trace::new(locations);
+    let graphs = decode_group(section, names, handler, bindings, trace)?;
     return Ok((graphs, trace.sites));
 }
 
