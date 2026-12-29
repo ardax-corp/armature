@@ -309,7 +309,38 @@ def callbacks():
     external = header + struct.pack("<I", 1) + bodies["relay_word"]
     reject(external, "wrong number of MIR callback arguments", "relay_word",
            *word, "--import", str(label("compose_word")), "outside", "i64,i64,i64")
-    print("Callback dispatch, forwarding, parameter isolation and signature checks passed")
+    # Split across both an invoking parameter and a forwarding-only one.
+    relay = ["--callback", "relay_word", "1", "apply_word", "i64,i64,i64"]
+    shared = relay + options[len(word):]
+    imports = ["--import", str(label("relay_word")), "relay_word", "i64,i64,i64",
+               "--import", str(label("choose_amount")), "choose_amount", "f64,i64,i64,i64,f64"]
+    consumers = ["chain_word", "relay_amount"]
+    providers = [key for key in bodies if key not in consumers]
+    for part, keys, args in [("consumer", consumers, imports + shared),
+                              ("provider", providers, word + shared)]:
+        path = Path(f"target/dispatch-{part}.cnmir")
+        path.write_bytes(header + struct.pack("<I", len(keys)) + b"".join(bodies[k] for k in keys))
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            obj = Path(f"target/{arch}-dispatch-{part}.o")
+            obj.write_bytes(subprocess.check_output(
+                ["target/test-section", arch, ",".join(keys), path, *args]))
+            if part == "consumer":
+                undefined = subprocess.check_output(["nm", "-u", obj], text=True)
+                assert {line.split()[-1] for line in undefined.splitlines()} == {
+                    "relay_word", "choose_amount"}, undefined
+
+    chain = header + struct.pack("<I", 1) + bodies["chain_word"]
+    target = imports[:4]
+    reject(chain, "invalid MIR callback destination", "chain_word", *target,
+           "--callback", "relay_word", "0", "apply_word", "i64,i64,i64")
+    reject(chain, "must occupy an i64 parameter", "chain_word", *target[:-1], "i64,i64,f64", *relay)
+    reject(chain, "aliases host", "chain_word", *target, *relay,
+           "--host", "121", "relay_word", "i64,i64,i64")
+    reject(chain, "aliases dispatcher", "chain_word", *target, *relay[:3], "relay_word", relay[4])
+    reject(data, "conflicting MIR callback dispatchers", names, *options,
+           *relay[:3], "another_dispatcher", relay[4])
+    reject(single, "unused MIR callback binding", name, *word, *target, *relay)
+    print("Callback dispatch and checked forwarding across definitions and imports passed")
 
 
 def memory():

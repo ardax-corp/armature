@@ -84,7 +84,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers
-   and forwarding through direct calls in the same group.
+   and [forwarding across objects](docs/coil.md#forward-callbacks-across-objects)
+   through typed imports.
    Add managed values, closure construction and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

@@ -1,6 +1,7 @@
-// A borrowed function value can cross an internal call only as another
+// A borrowed function value can cross a direct call only as another
 // borrowed parameter. Keep this evidence separate from lowered I64 widths.
 use collections::map::HashMap;
+use collections::set::HashSet;
 
 class Parameter {
     pub binding: int,
@@ -67,7 +68,16 @@ impl Forwarding {
         }
     }
 
-    pub fn verify() {
+    // Only a referenced import can consume a declared callback binding.
+    // The provider promises that this position borrows through this dispatcher.
+    pub fn imported(int label, int position, int binding, string symbol) {
+        if self.supplied.contains(label) {
+            let slot = self.parameter(label, position, binding);
+            self.dispatch(slot, symbol)?;
+        }
+    }
+
+    pub fn verify(Vec<string> dispatchers) {
         for entry in self.supplied {
             if self.expected.get_or(entry.key, 0) != entry.value {
                 raise "wrong number of MIR callback arguments";
@@ -81,7 +91,7 @@ impl Forwarding {
             }
             self.params[target].sources.push(source);
         }
-        // Propagate from actual callind sites back to every origin. Each
+        // Propagate from callind sites and imported parameters to every origin. Each
         // parameter enters the worklist once, even in recursive groups.
         while self.pending.len() > 0 {
             let index = self.pending.pop() ?? 0;
@@ -90,10 +100,22 @@ impl Forwarding {
                 self.dispatch(source, symbol)?;
             }
         }
+        // A declaration on a local relay is an assertion, never evidence
+        // by itself. A forwarding cycle still needs an actual destination.
+        let used: HashSet<int> = HashSet::new();
         for param in self.params {
             if param.dispatcher == "" {
                 raise "unbound MIR heap parameter";
             }
+            if param.binding >= 0 {
+                if dispatchers[param.binding] != param.dispatcher {
+                    raise "conflicting MIR callback dispatchers";
+                }
+                let _ = used.insert(param.binding);
+            }
+        }
+        if used.len() != dispatchers.len() {
+            raise "unused MIR callback binding";
         }
     }
 }

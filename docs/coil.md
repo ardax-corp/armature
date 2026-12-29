@@ -450,18 +450,59 @@ does not inspect the handle or treat it as a code address. For actual C
 function pointers use the [typed callback API](calls.md#calling-through-a-function-pointer).
 
 A `HeapRef` parameter may be invoked by a bound one-result `CallIndirect`
-or forwarded to a callback parameter of a function in the same import
-group. Each handle must reach a bound call, and all its uses must agree
+or forwarded to a callback parameter of a definition or declared import.
+Each handle must reach a bound call or imported callback parameter.
+All uses must agree
 on one dispatcher symbol and signature. Recursive groups are allowed
 when the forwarding chain reaches such a call. The reader rejects
 conflicting, missing, duplicate or unused bindings, and keeps ordinary
 integers distinct from handles even though both occupy I64 registers.
 
-Forwarding to an external provider, returning handles, reading object
-fields, dictionary calls and multiword results remain unsupported.
-The archive driver cannot infer targets chosen by the dispatcher.
-Select any Coil definitions the dispatcher uses explicitly, or link
-them separately.
+Returning handles, reading object fields, dictionary calls and multiword
+results remain unsupported. The archive driver cannot infer targets
+chosen by the dispatcher. Select any Coil definitions the dispatcher
+uses explicitly, or link them separately.
+
+### Forward callbacks across objects
+
+Declare a borrowed parameter on a [typed import](#link-a-second-object-or-c-helper)
+with `--callback`. Use the import's **linker symbol** as the function name
+and give the parameter an I64 slot in the import signature. A scalar I64
+declaration alone does not accept a handle. Use the same callback declarations
+on the provider to check the definition, including wrappers that only
+forward the handle. On such wrappers the declaration checks the inferred
+dispatcher and cannot establish one by itself.
+
+For example, split the preceding archive into two objects. The caller
+contains `chain_word` and `relay_amount`. The provider contains the remaining
+definitions, including the callback targets used by the C test. Run in Bash
+after creating `target/callbacks.ccoil` above.
+
+```sh
+archive=target/callbacks.ccoil
+scripts/archive-object.sh "$archive" --list > target/entries.txt
+relay=$(awk '$2 == "relay_word" {print $1}' target/entries.txt)
+choose=$(awk '$2 == "choose_amount" {print $1}' target/entries.txt)
+contract=(--callback relay_word 1 apply_word i64,i64,i64
+          --callback choose_amount 1 test_word bool,i64,i64
+          --callback choose_amount 2 apply_amount f64,i64,f64,i64)
+scripts/archive-object.sh "$archive" --closure chain_word,relay_amount x86_64 target/consumer.o \
+    "${contract[@]}" --import "$relay" relay_word i64,i64,i64 \
+    --import "$choose" choose_amount f64,i64,i64,i64,f64
+scripts/archive-object.sh "$archive" --closure bump,scale,positive,relay_word,choose_amount \
+    x86_64 target/dispatch-provider.o "${contract[@]}" --callback compose_word 0 apply_word i64,i64,i64
+cc -DDISPATCH_MAIN tests/dispatch.c target/consumer.o target/dispatch-provider.o -o target/split-dispatch
+target/split-dispatch
+```
+
+With `import_configured`, add the `Binding` to `options.bindings` and
+the corresponding `CallbackBinding` to `options.callbacks`. The reader
+checks the position, handle width, dispatcher name and consistency of
+prototypes within each import group. Each provider must borrow the handle
+only for the duration of the call and must use the declared dispatcher.
+The linker cannot verify these semantics across independently built objects.
+Keep the declarations shared between builds. A provider with borrowed
+parameters cannot double as a host shim or dispatcher in the same group.
 
 ### Bind scalar runtime operations
 

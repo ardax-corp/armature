@@ -19,11 +19,20 @@ deps=$work/deps.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/dependencies.coil -o "$deps"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
+"$driver" "$callbacks" --list > "$work/entries"
+relay=$(label relay_word)
+choose=$(label choose_amount)
+contract=(--callback relay_word 1 apply_word i64,i64,i64
+          --callback choose_amount 1 test_word bool,i64,i64
+          --callback choose_amount 2 apply_amount f64,i64,f64,i64)
 for arch in x86_64 aarch64 riscv64; do
     "$driver" "$callbacks" --closure bump,scale,positive,chain_word,relay_amount "$arch" "$work/callbacks.o" \
-        --callback compose_word 0 apply_word i64,i64,i64 \
-        --callback choose_amount 1 test_word bool,i64,i64 \
-        --callback choose_amount 2 apply_amount f64,i64,f64,i64
+        --callback compose_word 0 apply_word i64,i64,i64 "${contract[@]}"
+    "$driver" "$callbacks" --closure chain_word,relay_amount "$arch" "$work/consumer.o" \
+        "${contract[@]}" --import "$relay" relay_word i64,i64,i64 \
+        --import "$choose" choose_amount f64,i64,i64,i64,f64
+    "$driver" "$callbacks" --closure bump,scale,positive,relay_word,choose_amount "$arch" "$work/dispatch-provider.o" \
+        "${contract[@]}" --callback compose_word 0 apply_word i64,i64,i64
     "$driver" "$input" weighted_pick,weighted_total,bump_base "$arch" "$work/group.o"
     "$driver" "$input" weighted_total "$arch" "$work/caller.o" \
         --import "$base" bump_base i64 --import "$pick" weighted_pick f64,bool,f64,i64
@@ -45,6 +54,9 @@ for arch in x86_64 aarch64 riscv64; do
     if [[ $arch == "$(uname -m)" ]]; then
         cc -DDISPATCH_MAIN tests/dispatch.c "$work/callbacks.o" -o "$work/dispatch"
         "$work/dispatch" > "$work/dispatch.txt"
+        cc -DDISPATCH_MAIN tests/dispatch.c "$work/consumer.o" "$work/dispatch-provider.o" -o "$work/split-dispatch"
+        "$work/split-dispatch" > "$work/split-dispatch.txt"
+        cmp "$work/dispatch.txt" "$work/split-dispatch.txt"
         cat > "$work/check.c" <<'C'
 extern long combined(long);
 extern double weighted_total(long, double);

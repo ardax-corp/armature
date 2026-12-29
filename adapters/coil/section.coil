@@ -48,7 +48,7 @@ enum MemoryAccess {
     Native,
 }
 
-/// Bind one incoming function value to a runtime dispatcher. Its C signature
+/// Bind a function parameter of a definition or import to a dispatcher. Its C signature
 /// starts with the opaque handle, followed by the scalar call arguments.
 class CallbackBinding {
     pub function: string,
@@ -86,7 +86,6 @@ class Reader {
     positions: HashMap<string, int>,
     active: HashMap<int, int>,
     forwarding: Forwarding,
-    used: HashSet<int>,
 }
 
 impl Reader {
@@ -329,7 +328,6 @@ impl Reader {
             raise "MIR callback dictionaries unsupported";
         }
         self.forwarding.dispatch(slot, self.callbacks[index].symbol)?;
-        let _ = self.used.insert(index);
         block.nodes.push(Node::Direct(handler + "%" + index.show(), args, result));
         block.outputs.push(dst);
     }
@@ -607,11 +605,39 @@ impl Reader {
         }
     }
 
-    pub fn verify_callbacks() {
-        self.forwarding.verify()?;
-        if self.used.len() != self.callbacks.len() {
-            raise "unused MIR callback binding";
+    pub fn verify_callbacks(Vec<Binding> imports, Vec<HostBinding> hosts) {
+        let dispatchers: Vec<string> = Vec::with_capacity(self.callbacks.len());
+        for cb in self.callbacks {
+            dispatchers.push(cb.symbol);
         }
+        if imports.len() > 0 && self.callbacks.len() > 0 {
+            let providers: HashSet<string> = HashSet::new();
+            for item in imports {
+                let params = item.signature.params;
+                for i in 0..params.len() {
+                    let index = self.positions.get_or(item.symbol + "#" + i.show(), -1);
+                    if index >= 0 {
+                        if params[i] != Width::I64 {
+                            raise "imported MIR callback must occupy an i64 parameter";
+                        }
+                        let _ = providers.insert(item.symbol);
+                        self.forwarding.imported(item.label, i, index, dispatchers[index])?;
+                    }
+                }
+            }
+            // These other call forms have no borrowed-parameter evidence.
+            for host in hosts {
+                if providers.contains(host.symbol) {
+                    raise "MIR callback provider aliases host";
+                }
+            }
+            for symbol in dispatchers {
+                if providers.contains(symbol) {
+                    raise "MIR callback provider aliases dispatcher";
+                }
+            }
+        }
+        self.forwarding.verify(dispatchers)?;
     }
 
     pub fn body(
@@ -821,7 +847,6 @@ fn decode_group(
         positions,
         HashMap::new(),
         Forwarding::new(),
-        HashSet::new(),
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
@@ -868,7 +893,7 @@ fn decode_group(
         }
         graphs.push(g);
     }
-    reader.verify_callbacks()?;
+    reader.verify_callbacks(options.bindings, options.hosts)?;
     if !reader.done() {
         raise "trailing MIR bytes";
     }

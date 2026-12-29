@@ -22,12 +22,13 @@ for engine in native wasm; do
 done
 host=$(uname -m)
 for mode in group split; do
-    objects=("target/$host-group.o")
+    objects=("target/$host-group.o" "target/$host-dispatch.o")
     if [[ $mode == split ]]; then
-        objects=("target/$host-caller.o" "target/$host-provider.o")
+        objects=("target/$host-caller.o" "target/$host-provider.o"
+                 "target/$host-dispatch-consumer.o" "target/$host-dispatch-provider.o")
     fi
     cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c \
-        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" "target/$host-dispatch.o" -o target/check-sections
+        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" -o target/check-sections
     target/check-sections > "target/group-$mode.txt"
     for engine in native wasm; do
         diff -u "target/group-$engine.txt" "target/group-$mode.txt"

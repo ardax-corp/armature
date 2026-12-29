@@ -8,14 +8,15 @@ for arch in aarch64 riscv64; do
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
     for mode in group split; do
-        objects=("target/$arch-group.o")
+        objects=("target/$arch-group.o" "target/$arch-dispatch.o")
         if [[ $mode == split ]]; then
-            objects=("target/$arch-caller.o" "target/$arch-provider.o")
+            objects=("target/$arch-caller.o" "target/$arch-provider.o"
+                     "target/$arch-dispatch-consumer.o" "target/$arch-dispatch-provider.o")
         fi
         clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
             -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
             -DCROSS_ENTRY -Wl,-e,_start tests/section_calls.c tests/dispatch.c "target/$arch-branch_sum.o" \
-            "${objects[@]}" "target/$arch-numeric.o" "target/$arch-clocks.o" "target/$arch-raw.o" "target/$arch-dispatch.o" -o "target/$arch-section-calls"
+            "${objects[@]}" "target/$arch-numeric.o" "target/$arch-clocks.o" "target/$arch-raw.o" -o "target/$arch-section-calls"
         "qemu-$arch" "target/$arch-section-calls"
     done
     echo "$arch binary MIR recursive, mixed scalar, host and numeric calls passed"
