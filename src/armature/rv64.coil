@@ -352,6 +352,9 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
         op = op | 0x4000;
     }
     i_type(code, op, dst, base, low);
+    if w == Width::Bool {
+        normalize_bool(code, dst, dst, false);
+    }
 }
 
 fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
@@ -447,6 +450,13 @@ fn emit_nodes(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::ToBool => normalize_bool(
+                        code,
+                        dst,
+                        src,
+                        widths[value] == Width::I64,
+                    ),
+                    Conversion::BoolToI32 => copy_reg(code, dst, src),
                     Conversion::SignExtend => copy_reg(code, dst, src),
                     Conversion::Truncate => i_type(code, 0x1b, dst, src, 0),
                     Conversion::ZeroExtend => {
@@ -616,6 +626,10 @@ fn resolve(Code code, int site, int dest) -> bool {
 // RV64IM fallback without Zbb. t6 is reserved by the encoder. A second
 // temporary is needed only for byte reversal and clearing the lowest bit.
 fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
+    if op == Unary::Not {
+        i_type(code, 0x4013, dst, src, 1);
+        return;
+    }
     let tmp = if dst == 6 {
         7
     } else {
@@ -698,4 +712,9 @@ fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
         i_type(code, 0x3003, tmp, 2, 0);
         frame_change(code, 16, false);
     }
+}
+
+fn normalize_bool(Code code, int dst, int src, bool wide) {
+    // Both Bool and I32 are canonical register values under lp64d.
+    code.word(0x3033 | (dst << 7) | (src << 20)); // SLTU dst, zero, src
 }

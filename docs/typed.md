@@ -1,9 +1,9 @@
-# Typed integer functions
+# Typed integer and boolean functions
 
 Use this API for straight-line functions, reusable intermediate values,
 multiple arguments and custom targets. Use [typed blocks](blocks.md) to add branches and loops. The [postfix API](../README.md#postfix-api)
 also supports structured control flow. These APIs produce functions with a
-single integer result.
+single integer or boolean result.
 
 ## Build a function
 
@@ -41,8 +41,8 @@ that change definition order.
 
 | Expression | Result |
 | --- | --- |
-| `Node::Const(w, n)` | Low 32 or 64 bits of the Coil integer, according to `w` |
-| `Node::Unary(op, value)` | [Reverse bytes or count bits](#byte-swaps-and-bit-counts) |
+| `Node::Const(w, n)` | Low 32 or 64 bits for integers, zero or one for [Bool](#booleans) |
+| `Node::Unary(op, value)` | [Reverse bytes or count bits](#byte-swaps-and-bit-counts) or negate a [Bool](#booleans) |
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
 | `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
 | `Node::Store(address, value)` | Write and return the supplied value |
@@ -52,7 +52,7 @@ that change definition order.
 | `Node::LoadNarrowAt(size, ext, w, p, off)`, `Node::StoreNarrowAt(size, p, off, v)` | Access a byte or halfword at a fixed offset |
 | `Node::Direct(name, args, result)` | Call a [linker symbol](calls.md#calling-by-name) with integer arguments |
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
-| `Node::Convert(kind, value)` | Change register width explicitly |
+| `Node::Convert(kind, value)` | Convert between integer widths or between integers and Bool |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | [`Binary::MulHighS`, `MulHighU`](#high-half-multiplication) | Upper half of the full product |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
@@ -82,6 +82,48 @@ widths in the calling language.
 All three targets accept up to 256 parameters. Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
+
+## Booleans
+
+Use `Width::Bool` for a logical value. Construct constants with
+`Node::Const(Width::Bool, 0)` or `Node::Const(Width::Bool, 1)`.
+The verifier rejects other boolean literals. Block parameters and
+function results must match their declared types exactly.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `Node::Convert(Conversion::ToBool, x)` | I32 or I64 | Bool, true for any nonzero value |
+| `Node::Convert(Conversion::BoolToI32, x)` | Bool | I32 zero or one |
+| `Node::Unary(Unary::Not, x)` | Bool | Bool, logical negation |
+| `Node::Apply(Binary::And, x, y)`, `Or`, `Xor` | Two Bool values | Bool, both operands evaluated |
+| `Node::Apply(Binary::Eq, x, y)`, `Ne` | Two Bool values | I32 zero or one |
+
+For short-circuit evaluation put the second operation in a separate
+[block](blocks.md) and branch on the first. Both Bool and I32 can be
+branch conditions. Integer comparisons still produce I32. Use `ToBool`
+to pass one into a Bool parameter. To widen a Bool to I64, first convert
+it to I32 and then use `ZeroExtend`.
+
+The following function sets a byte to one when its previous value was
+zero and to zero otherwise. Its C signature is
+`uint32_t toggle(uint8_t *p)`.
+
+```coil
+use armature::ir::{Function, Node, Unary, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let f = Function::new([Width::I64], Width::Bool);
+    let old = f.push(Node::Load(Width::Bool, 0));
+    let next = f.push(Node::Unary(Unary::Not, old));
+    f.output = f.push(Node::Store(0, next));
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+[Memory](memory.md#access-rules) uses one byte. [Function and call
+boundaries](calls.md#abi-contract) use the I32 calling convention with
+a value of zero or one. Ensure external functions honor that contract.
 
 ## Byte swaps and bit counts
 

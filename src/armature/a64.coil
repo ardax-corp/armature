@@ -129,6 +129,9 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
         });
     }
     code.word(memory_word(code, op, base, off, bytes) | dst);
+    if w == Width::Bool {
+        normalize_bool(code, dst, dst, false);
+    }
 }
 
 fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
@@ -302,6 +305,13 @@ fn emit_nodes(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::ToBool => normalize_bool(
+                        code,
+                        dst,
+                        src,
+                        widths[value] == Width::I64,
+                    ),
+                    Conversion::BoolToI32 => copy_reg(code, dst, src),
                     Conversion::Truncate => {
                         if dst != src {
                             code.word(0x2a0003e0 | (src << 16) | dst);
@@ -638,6 +648,10 @@ fn resolve(Code code, int site, int dest) -> bool {
 }
 
 fn unary(Code code, Unary op, bool wide, int dst, int src) {
+    if op == Unary::Not {
+        code.word(0x52000000 | (src << 5) | dst); // EOR wd, wn, #1
+        return;
+    }
     let size = if wide {
         0x80000000
     } else {
@@ -670,4 +684,14 @@ fn unary(Code code, Unary op, bool wide, int dst, int src) {
         }
         code.word(size | 0x5ac01000 | (input << 5) | dst); // CLZ
     }
+}
+
+fn normalize_bool(Code code, int dst, int src, bool wide) {
+    let cmp = if wide {
+        0xf100001f
+    } else {
+        0x7100001f
+    };
+    code.word(cmp | (src << 5));
+    code.word(0x1a9f07e0 | dst); // CSET wd, NE
 }

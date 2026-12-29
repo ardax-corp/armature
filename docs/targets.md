@@ -150,6 +150,20 @@ operands as one instruction when the low result is in RAX, both inputs
 and the high result are in registers, and any live RDX can be saved in
 a free R11. Other placements work independently.
 
+For [unary integer operations](typed.md#byte-swaps-and-bit-counts), preserve
+the input width and define both zero counts on zero input. Allow the
+destination to alias the input. If an expansion uses additional registers,
+preserve their contents or reserve them in the target. For example, the
+AArch64 population count uses V16, which future vector allocation must
+account for.
+
+[Bool](typed.md#booleans) has one byte of storage. Normalize loaded bytes
+and `Conversion::ToBool` results to zero or one, ignoring unused input
+bits on targets that allow them. `Unary::Not` inverts this logical value.
+The built-in targets pass Bool as a canonical I32 and can implement
+`Conversion::BoolToI32` as a register copy. Accept both types in branch
+conditions.
+
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.

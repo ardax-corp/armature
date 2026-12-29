@@ -81,6 +81,55 @@ def check(arch):
     assert pos == len(data)
     print(arch, len(cases) * 25, "conditional executions passed")
     check_functions(arch, cpu, lhs, rhs, pc)
+    check_booleans(arch, cpu, lhs, rhs, pc)
+
+
+def check_booleans(arch, cpu, lhs, rhs, pc):
+    cases = list(product((32, 64), (4, 5, 6)))
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "booleans"
+        path.write_bytes(b"".join(struct.pack("<5Bq", 38, w, op, 0, 0, 0) for w, op in cases))
+        data = subprocess.check_output(["target/test-encode", arch, path])
+    stop, stack, ptr = 0x300000, 0x2f0000, 0x200000
+    pos = runs = 0
+    for i, (w, op) in enumerate(cases):
+        length = data[pos]
+        code = data[pos + 1:pos + 1 + length]
+        pos += length + 1
+        assert length, (arch, w, op)
+        start = 0x100000 + 256 * i
+        cpu.mem_write(start, code)
+        for x, byte, flag in product((0, 1, -1, 1 << 32, 1 << (w - 1)), (0, 1, 2, 255), (0, 1)):
+            word = x & ((1 << w) - 1)
+            cpu.mem_write(ptr, bytes([77, byte, 99, 55, 33, 22]))
+            cpu.reg_write(rhs, ptr)
+            if arch == "riscv64":
+                sign = 1 << (w - 1)
+                cpu.reg_write(lhs, (word ^ sign) - sign)
+                cpu.reg_write(rv.UC_RISCV_REG_A2, flag)
+                cpu.reg_write(rv.UC_RISCV_REG_RA, stop)
+                result = lhs
+            else:
+                cpu.reg_write(lhs, word | (0x123400000000 if w == 32 else 0))
+                if arch == "x86_64":
+                    cpu.reg_write(x86.UC_X86_REG_RSP, stack)
+                    cpu.mem_write(stack, struct.pack("<Q", stop))
+                    cpu.reg_write(x86.UC_X86_REG_RDX, flag | (1 << 42))
+                    result = x86.UC_X86_REG_RAX
+                else:
+                    cpu.reg_write(arm.UC_ARM64_REG_X2, flag | (1 << 42))
+                    cpu.reg_write(arm.UC_ARM64_REG_LR, stop)
+                    result = lhs
+            a, b = bool(word), bool(byte)
+            stored = (a & b, a | b, a ^ b)[op - 4]
+            expected = 2 if (not stored) ^ flag else int(stored)
+            cpu.emu_start(start, stop, count=64)
+            assert cpu.reg_read(pc) == stop and cpu.reg_read(result) & 0xffffffff == expected, (
+                arch, w, op, x, byte, flag, code.hex())
+            assert cpu.mem_read(ptr, 6) == bytes([77, byte, stored, 55, 33, 22])
+            runs += 1
+    assert pos == len(data)
+    print(arch, runs, "boolean executions passed")
 
 
 def check_functions(arch, cpu, lhs, rhs, pc):

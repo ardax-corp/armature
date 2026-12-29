@@ -1,10 +1,11 @@
 use armature::Artifact;
 use string::to_bytes;
 
-/// Integer bit widths. Signedness is a property of the operation.
+/// Scalar types. Integer signedness is a property of the operation.
 enum Width {
     I32,
     I64,
+    Bool,
 }
 
 /// Memory width is independent of the integer register width.
@@ -19,6 +20,9 @@ enum Extension {
 }
 
 fn width_bytes(Width w) -> int {
+    if w == Width::Bool {
+        return 1;
+    }
     return if w == Width::I64 {
         8
     } else {
@@ -38,14 +42,17 @@ enum Conversion {
     Truncate,
     SignExtend,
     ZeroExtend,
+    ToBool,
+    BoolToI32,
 }
 
-/// Bit operations preserve width. Clz and Ctz of zero return the bit width.
+/// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
 enum Unary {
     ByteSwap,
     Clz,
     Ctz,
     PopCount,
+    Not,
 }
 
 enum Binary {
@@ -215,6 +222,7 @@ enum Error {
     InvalidAddress(int),
     InvalidOffset(int, int),
     InvalidConversion(int),
+    InvalidBoolean(int),
     InvalidOutput(int),
     WrongResult,
     ChangedSignature,
@@ -278,7 +286,10 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
     match node {
-        Node::Const(w, _) => {
+        Node::Const(w, n) => {
+            if w == Width::Bool && n != 0 && n != 1 {
+                raise Error::InvalidBoolean(id);
+            }
             return Ok(w);
         },
         Node::Direct(name, args, w) => {
@@ -311,6 +322,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
+            if w == Width::Bool {
+                raise Error::InvalidBoolean(id);
+            }
             check_address(widths, id, address)?;
             return Ok(w);
         },
@@ -320,6 +334,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
+            if w == Width::Bool {
+                raise Error::InvalidBoolean(id);
+            }
             return Ok(w);
         },
         Node::LoadAt(w, address, offset) => {
@@ -334,6 +351,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
+            if w == Width::Bool {
+                raise Error::InvalidBoolean(id);
+            }
             check_address(widths, id, address)?;
             check_offset(id, offset)?;
             return Ok(w);
@@ -344,11 +364,18 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
-            return Ok(store_width(widths, id, address, value)?);
+            let w = store_width(widths, id, address, value)?;
+            if w == Width::Bool {
+                raise Error::InvalidBoolean(id);
+            }
+            return Ok(w);
         },
-        Node::Unary(_, value) => {
+        Node::Unary(op, value) => {
             if value < 0 || value >= widths.len() {
                 raise Error::InvalidOperand(id, value);
+            }
+            if (op == Unary::Not) != (widths[value] == Width::Bool) {
+                raise Error::InvalidBoolean(id);
             }
             return Ok(widths[value]);
         },
@@ -357,11 +384,14 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let result = match kind {
+                Conversion::ToBool => Width::Bool,
+                Conversion::BoolToI32 => Width::I32,
                 Conversion::Truncate => Width::I32,
                 Conversion::SignExtend => Width::I64,
                 Conversion::ZeroExtend => Width::I64,
             };
-            if widths[value] == result {
+            if widths[value] == result ||
+               (kind == Conversion::BoolToI32) != (widths[value] == Width::Bool) {
                 raise Error::InvalidConversion(id);
             }
             return Ok(result);
@@ -375,6 +405,14 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             if widths[a] != widths[b] {
                 raise Error::MixedWidths(id);
+            }
+            if widths[a] == Width::Bool &&
+               op != Binary::And &&
+               op != Binary::Or &&
+               op != Binary::Xor &&
+               op != Binary::Eq &&
+               op != Binary::Ne {
+                raise Error::InvalidBoolean(id);
             }
             let width = if is_comparison(op) {
                 Width::I32

@@ -93,7 +93,7 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
             if cond < 0 || cond >= widths.len() {
                 raise Error::InvalidLocal(index, cond);
             }
-            if widths[cond] != Width::I32 {
+            if widths[cond] != Width::I32 && widths[cond] != Width::Bool {
                 raise Error::InvalidCondition(index);
             }
             let _ = edge_valid(g, index, widths, yes)?;

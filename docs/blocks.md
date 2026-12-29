@@ -53,7 +53,8 @@ readelf -Ws swaps.o
 2. Set `block.exit` before inserting the block into the graph. Use
    `Exit::Return(id)` for a result, `Exit::Jump(edge)` for an unconditional
    transfer or `Exit::Branch(condition, yes, no)` for a choice. The
-   condition must be I32. Zero selects `no`, any other I32 selects `yes`.
+   condition must be [Bool](typed.md#booleans) or I32. False or zero selects `no`.
+   True or any nonzero I32 selects `yes`.
 3. Build each edge with `new Edge(destination, ids)`. The destination is
    an index into the final block vector. The IDs are local to the source.
    Each ID must match the corresponding destination parameter's width.

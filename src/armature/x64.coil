@@ -173,6 +173,9 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
         }
     }
     address(code, opcode, w == Width::I64, base, dst, -1, off);
+    if w == Width::Bool {
+        normalize_bool(code, dst, dst, false);
+    }
 }
 
 fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
@@ -475,6 +478,13 @@ fn emit_nodes(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::ToBool => normalize_bool(
+                        code,
+                        dst,
+                        src,
+                        widths[value] == Width::I64,
+                    ),
+                    Conversion::BoolToI32 => copy_reg(code, dst, src),
                     Conversion::Truncate => {
                         if dst != src {
                             code.x86_rr(0x8b, dst, src, false);
@@ -824,6 +834,14 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
 
 // Baseline x86-64 does not guarantee POPCNT, LZCNT or TZCNT.
 fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
+    if op == Unary::Not {
+        if dst != src {
+            code.x86_rr(0x8b, dst, src, false);
+        }
+        code.x86_rr(0x83, 6, dst, false);
+        code.emit(1);
+        return;
+    }
     if op == Unary::Clz || op == Unary::Ctz {
         let leading = op == Unary::Clz;
         let width = if wide {
@@ -931,4 +949,10 @@ fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
         code.emit(0x41);
         code.emit(0x58 + (tmp & 7));
     }
+}
+
+fn normalize_bool(Code code, int dst, int src, bool wide) {
+    code.x86_rr(0x85, src, src, wide);
+    code.x86_rr(0x0f95, 0, dst, false);
+    code.x86_rr(0x0fb6, dst, dst, false);
 }

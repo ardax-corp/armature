@@ -23,7 +23,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 
 ## Choose an API
 
-- Use [typed functions](docs/typed.md) for I32 and I64 parameters, reusable
+- Use [typed functions](docs/typed.md) for [Bool](docs/typed.md#booleans), I32 and I64 parameters, reusable
   values, [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   optimization passes and third-party backends. The built-in
   targets accept up to 256 integer or pointer parameters per function.

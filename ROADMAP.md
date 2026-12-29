@@ -35,9 +35,9 @@ order of analysis, correctness checks and allocator changes.
   runtime handler. The [Coil adapter](docs/coil.md#integer-traps) checks
   division by zero, signed overflow and dynamic shift counts. Add checked
   exponentiation, source spans and integration with Coil's panic runtime.
-- **Booleans.** Comparisons yield I32 zero or one. Branches require I32
-  and test for nonzero. Add explicit boolean operations and verification,
-  and distinguish logical values from byte storage and C ABI conventions.
+- **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
+  byte storage, branches and calls with canonical I32 arguments and results.
+  Add native C `_Bool` lowering and Coil adapter support.
 - **Floating point.** F32 and F64 need typed constants, arithmetic,
   ordered and unordered comparisons, conversions, bit reinterpretation,
   loads, stores, register classes, spills, block arguments and calls. Test
@@ -48,7 +48,7 @@ order of analysis, correctness checks and allocator changes.
 ## Milestones
 
 The postfix API now supports word comparisons, structured branches and
-loops. The [typed API](docs/typed.md) supports straight-line I32 and I64
+loops. The [typed API](docs/typed.md) supports straight-line Bool, I32 and I64
 functions, reusable values, verification, optional optimization passes
 and independently implemented targets. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)

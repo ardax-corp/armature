@@ -60,6 +60,10 @@ fn main() {
 - Match I32 arguments and results with `uint32_t` or `int32_t`, I64 with
   `uint64_t`, `int64_t` or native pointers. For no arguments use
   `Vec::new()`. Use explicit [integer conversions](typed.md) when needed.
+- [Bool](typed.md#booleans) arguments and results use the I32 convention.
+  Declare them as `uint32_t` in C and pass or return exactly 0 or 1.
+  The verifier cannot check incoming machine values. A native C `_Bool`
+  may use a narrower ABI. Use a C wrapper for those signatures.
 - The built-in targets support up to 256 integer arguments in either direction.
   System V x86-64 uses six argument registers and AAPCS64 and RV64 use eight.
   Further arguments occupy successive eight-byte stack slots in declaration

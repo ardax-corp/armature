@@ -107,6 +107,32 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 38 {
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let flag = Width::Bool;
+        let entry = Block::new([w, Width::I64, flag]);
+        let x = entry.push(Node::Convert(Conversion::ToBool, 0));
+        let y = entry.push(Node::LoadAt(flag, 1, 1));
+        let v = entry.push(Node::Apply(binary[a - 1], x, y));
+        let stored = entry.push(Node::StoreAt(1, 2, v));
+        let inverse = entry.push(Node::Unary(Unary::Not, stored));
+        let take = entry.push(Node::Apply(Binary::Xor, inverse, 2));
+        entry.exit = Exit::Branch(take, new Edge(1, [take]), new Edge(2, [stored]));
+        let yes = Block::new([flag]);
+        let one = yes.push(Node::Convert(Conversion::BoolToI32, 0));
+        yes.exit = Exit::Return(yes.push(Node::Apply(Binary::Add, one, one)));
+        let no = Block::new([flag]);
+        no.exit = Exit::Return(no.push(Node::Convert(Conversion::BoolToI32, 0)));
+        let g = new Graph([entry, yes, no], Width::I32);
+        return match t {
+            Native::SystemV64 => Ok(generate_graph(new SystemV(), g).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
+        };
     } else if op == 34 {
         let w = if bits == 32 {
             Width::I32
