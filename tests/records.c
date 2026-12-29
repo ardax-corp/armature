@@ -72,6 +72,48 @@ word check_pair_full(double a, double b, double c, double d, double e, double f,
     return check_pair_8(a,b,c,d,e,f,g,h,p,tail);
 }
 
+struct float_first { float value; unsigned tag; };
+struct integer_first { unsigned tag; float value; };
+
+static word mixed_payload(struct integer_first p, float tail, word end) {
+    union { float f; unsigned bits; } x = {p.value};
+    return tail == 6.25f && end == 42 ? (word)p.tag << 32 | x.bits : 0;
+}
+
+extern word mixed_fp0(struct float_first, float, word);
+word check_mixed_fp0(struct integer_first p, float t, word end) {
+    return mixed_payload(p, t, end);
+}
+
+extern word mixed_fp7(double, double, double, double, double, double, double, struct float_first, float, word);
+word check_mixed_fp7(double a, double b, double c, double d, double e, double f, double g, struct integer_first p, float t, word end) {
+    if (a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 || g != 7) return 0;
+    return mixed_payload(p, t, end);
+}
+
+extern word mixed_fp8(double, double, double, double, double, double, double, double, struct float_first, float, word);
+word check_mixed_fp8(double a, double b, double c, double d, double e, double f, double g, double h, struct integer_first p, float t, word end) {
+    if (a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 || g != 7 || h != 8) return 0;
+    return mixed_payload(p, t, end);
+}
+
+extern word mixed_gp0(struct float_first, float, word);
+word check_mixed_gp0(struct integer_first p, float t, word end) {
+    return mixed_payload(p, t, end);
+}
+
+extern word mixed_gp7(word, word, word, word, word, word, word, struct float_first, float, word);
+word check_mixed_gp7(word a, word b, word c, word d, word e, word f, word g, struct integer_first p, float t, word end) {
+    if (a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 || g != 7) return 0;
+    return mixed_payload(p, t, end);
+}
+
+extern word mixed_gp8(word, word, word, word, word, word, word, word, struct float_first, float, word);
+word check_mixed_gp8(word a, word b, word c, word d, word e, word f, word g, word h, struct integer_first p, float t, word end) {
+    if (a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 || g != 7 || h != 8) return 0;
+    return mixed_payload(p, t, end);
+}
+
 int run_records(void) {
     word words[32];
     for (unsigned i = 0; i < 32; ++i) words[i] = 0x7ff8abc080000000ULL + i;
@@ -89,6 +131,13 @@ int run_records(void) {
         union { unsigned bits; float f; } x = {samples[k][0]}, y = {samples[k][1]};
         struct pair p = {x.f, y.f};
         word expected = (word)y.bits << 32 | x.bits;
+        struct float_first mixed = {x.f, y.bits};
+        if (mixed_fp0(mixed,6.25f,42) != expected) return __LINE__;
+        if (mixed_fp7(1,2,3,4,5,6,7,mixed,6.25f,42) != expected) return __LINE__;
+        if (mixed_fp8(1,2,3,4,5,6,7,8,mixed,6.25f,42) != expected) return __LINE__;
+        if (mixed_gp0(mixed,6.25f,42) != expected) return __LINE__;
+        if (mixed_gp7(1,2,3,4,5,6,7,mixed,6.25f,42) != expected) return __LINE__;
+        if (mixed_gp8(1,2,3,4,5,6,7,8,mixed,6.25f,42) != expected) return __LINE__;
         struct pair combined = combine_pairs(x.f, y.f, identity_pair);
         if (payload(combined, 6.25f) != expected) return __LINE__;
         if (reverse_pair_0(p, 6.25f) != expected) return __LINE__;

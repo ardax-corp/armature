@@ -131,6 +131,15 @@ def check_records(arch):
     load(cpu, path, machine)
     cpu.mem_map(TOP - 8192, 16384)
     symbols = function_symbols(path)
+    if arch == "riscv64":
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+        for tag in [0, 0x7fffffff, 0x80000000, 0xffffffff]:
+            prepare(cpu, arch, sp)
+            cpu.reg_write(x, 0x1234567800000000 | tag)
+            cpu.reg_write(rv.UC_RISCV_REG_F10, 0xffffffff3f800000)
+            cpu.emu_start(symbols["signed_tag"], STOP, count=100)
+            assert cpu.reg_read(pc) == STOP
+            assert cpu.reg_read(result) == (tag if tag < 2**31 else 0xffffffff00000000 | tag)
     callee = symbols["external_tag"]
     ret = {"x86_64": b"\xc3", "aarch64": struct.pack("<I", 0xd65f03c0),
            "riscv64": struct.pack("<I", 0x8067)}[arch]

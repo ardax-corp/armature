@@ -1,3 +1,8 @@
+use armature::builtins::mixed_argument;
+use armature::records::MixedOrder;
+use armature::records::mixed_slots;
+use armature::records::unpack_mixed;
+use armature::records::pack_mixed;
 use armature::ir::Conversion;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
@@ -175,4 +180,39 @@ test("pair calls and returns survive cleanup on all register conventions") {
     assert!(generate(new SystemV(), clean).is_ok());
     assert!(generate(new Aapcs(), clean).is_ok());
     assert!(generate(new Lp64d(), clean).is_ok());
+}
+
+test("mixed arguments need room in both LP64D banks and one word elsewhere") {
+    for native in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        for order in [MixedOrder::IntegerFirst, MixedOrder::FloatFirst] {
+            let prefix: Vec<Width> = Vec::new();
+            for count in [0, 7, 8] {
+                while prefix.len() < count * 2 {
+                    prefix.push(Width::F32);
+                    prefix.push(Width::I32);
+                }
+                let plan = mixed_argument(native, prefix, order);
+                let slots = mixed_slots(plan);
+                assert!(
+                    slots.len() == if native == Native::Lp64d && count < 8 {
+                        2
+                    } else {
+                        1
+                    },
+                );
+                let f = Function::new(slots, Width::I64);
+                let (i, x) = unpack_mixed(f, plan, 0);
+                let args = pack_mixed(f, plan, i, x);
+                f.output = args[0];
+                let widths = verify(f)?;
+                assert!(widths[i] == Width::I32 && widths[x] == Width::F32);
+                assert!(args.len() == slots.len());
+                let index = 0;
+                for arg in args {
+                    assert!(widths[arg] == slots[index]);
+                    index = index + 1;
+                }
+            }
+        }
+    }
 }

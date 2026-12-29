@@ -121,6 +121,21 @@ fn extract<T: Sink>(T sink, WordRecord record, int word, int index) -> Result<in
     return Ok(sink.append_node(Node::Convert(conversion, value)));
 }
 
+fn join_halves<T: Sink>(T sink, int a, int b) -> int {
+    let low = sink.append_node(Node::Convert(Conversion::ZeroExtend, a));
+    let high = sink.append_node(Node::Convert(Conversion::ZeroExtend, b));
+    let shifted = literal_op(sink, Binary::Shl, high, 32);
+    let bits = sink.append_node(Node::Apply(Binary::Or, low, shifted));
+    return bits;
+}
+
+fn split_halves<T: Sink>(T sink, int bits) -> (int, int) {
+    let low = sink.append_node(Node::Convert(Conversion::Truncate, bits));
+    let shifted = literal_op(sink, Binary::ShrU, bits, 32);
+    let high = sink.append_node(Node::Convert(Conversion::Truncate, shifted));
+    return (low, high);
+}
+
 /// Scalar carriers for a naturally aligned struct containing two floats.
 /// Packed F64 slots are opaque bits. Never use floating arithmetic on them.
 enum F32Pair {
@@ -147,10 +162,7 @@ fn pack_pair<T: Sink>(T sink, F32Pair plan, int x, int y) -> Vec<int> {
     }
     let a = sink.append_node(Node::Convert(Conversion::Bitcast, x));
     let b = sink.append_node(Node::Convert(Conversion::Bitcast, y));
-    let low = sink.append_node(Node::Convert(Conversion::ZeroExtend, a));
-    let high = sink.append_node(Node::Convert(Conversion::ZeroExtend, b));
-    let shifted = literal_op(sink, Binary::Shl, high, 32);
-    let bits = sink.append_node(Node::Apply(Binary::Or, low, shifted));
+    let bits = join_halves(sink, a, b);
     if plan == F32Pair::PackedInteger {
         return [bits];
     }
@@ -175,9 +187,7 @@ fn unpack_pair<T: Sink>(T sink, F32Pair plan, int first) -> (int, int) {
         };
         bits = sink.append_node(Node::Convert(Conversion::Bitcast, payload));
     }
-    let low = sink.append_node(Node::Convert(Conversion::Truncate, bits));
-    let shifted = literal_op(sink, Binary::ShrU, bits, 32);
-    let high = sink.append_node(Node::Convert(Conversion::Truncate, shifted));
+    let (low, high) = split_halves(sink, bits);
     let x = sink.append_node(Node::Convert(Conversion::Bitcast, low));
     let y = sink.append_node(Node::Convert(Conversion::Bitcast, high));
     return (x, y);
@@ -193,4 +203,55 @@ fn pair_result<T: Sink>(T sink, int x, int y) -> int {
 fn result_fields<T: Sink>(T sink, int pair) -> (int, int) {
     let packed = sink.append_node(Node::Convert(Conversion::PairBits, pair));
     return unpack_pair(sink, F32Pair::PackedFloat, packed);
+}
+
+/// Declaration order in an eight-byte C struct.
+enum MixedOrder {
+    IntegerFirst,
+    FloatFirst,
+}
+
+/// Separate carriers always use integer then float, one in each bank.
+enum Mixed32 {
+    Separate,
+    Packed(MixedOrder),
+}
+
+fn mixed_slots(Mixed32 plan) -> Vec<Width> {
+    return match plan {
+        // LP64D leaves the upper bits unspecified for a narrow struct field.
+        Mixed32::Separate => [Width::I64, Width::F32],
+        Mixed32::Packed(_) => [Width::I64],
+    };
+}
+
+fn pack_mixed<T: Sink>(T sink, Mixed32 plan, int integer, int value) -> Vec<int> {
+    match plan {
+        Mixed32::Separate => {
+            return [sink.append_node(Node::Convert(Conversion::SignExtend, integer)), value];
+        },
+        Mixed32::Packed(order) => {
+            let bits = sink.append_node(Node::Convert(Conversion::Bitcast, value));
+            if order == MixedOrder::IntegerFirst {
+                return [join_halves(sink, integer, bits)];
+            }
+            return [join_halves(sink, bits, integer)];
+        },
+    }
+}
+
+/// Return (I32, F32) in both declaration orders.
+fn unpack_mixed<T: Sink>(T sink, Mixed32 plan, int first) -> (int, int) {
+    match plan {
+        Mixed32::Separate => {
+            return (sink.append_node(Node::Convert(Conversion::Truncate, first)), first + 1);
+        },
+        Mixed32::Packed(order) => {
+            let (low, high) = split_halves(sink, first);
+            if order == MixedOrder::IntegerFirst {
+                return (low, sink.append_node(Node::Convert(Conversion::Bitcast, high)));
+            }
+            return (high, sink.append_node(Node::Convert(Conversion::Bitcast, low)));
+        },
+    }
 }

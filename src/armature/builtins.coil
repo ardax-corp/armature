@@ -1,3 +1,5 @@
+use armature::records::Mixed32;
+use armature::records::MixedOrder;
 use armature::ir::Width;
 use armature::ir::floating;
 use armature::records::F32Pair;
@@ -118,4 +120,21 @@ fn f32_pair_argument(Native target, Vec<Width> prefix) -> F32Pair {
         return F32Pair::SkipLastFloat;
     }
     return F32Pair::PackedFloat;
+}
+
+/// LP64D requires a free register in each bank, otherwise pass one word.
+fn mixed_argument(Native target, Vec<Width> prefix, MixedOrder order) -> Mixed32 {
+    if target == Native::Lp64d {
+        let fp = 0;
+        for w in prefix {
+            if floating(w) {
+                fp = fp + 1;
+            }
+        }
+        // With fewer than eight floats none can have overflowed into GPRs.
+        if fp < 8 && prefix.len() - fp < 8 {
+            return Mixed32::Separate;
+        }
+    }
+    return Mixed32::Packed(order);
 }

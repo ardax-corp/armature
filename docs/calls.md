@@ -246,8 +246,47 @@ directly as a result. Extract the fields before doing arithmetic or
 using `pack_pair` for another call. The verifier rejects `Width::F32Pair`
 as a function parameter or call argument.
 
-Mixed integer and floating-point records and larger floating-point
-structs still require a pointer-based interface. See the
+### Mixed struct arguments
+
+For an eight-byte C struct containing one `float` and one signed or
+unsigned 32-bit integer, choose `MixedOrder::IntegerFirst` or
+`MixedOrder::FloatFirst` to match the C declaration. This example reads
+the weight from `struct item { float weight; unsigned tag; }` after an
+initial 64-bit argument.
+
+```coil
+use armature::builtins::{Native, mixed_argument};
+use armature::records::{MixedOrder, mixed_slots, unpack_mixed};
+use armature::ir::{Function, Width};
+
+fn main() {
+    let params: Vec<Width> = [Width::I64];
+    let first = params.len();
+    let plan = mixed_argument(Native::Lp64d, params, MixedOrder::FloatFirst);
+    for w in mixed_slots(plan) {
+        params.push(w);
+    }
+    let f = Function::new(params, Width::F32);
+    let (tag, weight) = unpack_mixed(f, plan, first);
+    f.output = weight;
+}
+```
+
+Pass the already lowered parameter widths preceding the struct to
+`mixed_argument`. Compute a plan for each position in each signature.
+For either field order, `unpack_mixed` returns the I32 ID followed by
+the F32 ID. For outgoing calls append the IDs from
+`pack_mixed(builder, plan, tag, weight)` in order. Use `mixed_slots(plan)`
+for the matching declaration or prototype.
+
+System V and AAPCS64 pass a single I64 word in memory order. LP64D uses
+one integer and one float register when both are available. The helpers
+use an I64 slot for the register containing the integer and discard its
+unspecified upper bits on entry. If either bank is full, LP64D uses one
+packed integer word in a register or on the stack.
+
+Use a pointer for mixed struct results, other mixed field combinations
+and larger floating-point structs. See the
 [complete example](../examples/records.coil) and [linked C tests](../tests/records.c)
 for register and stack cases.
 

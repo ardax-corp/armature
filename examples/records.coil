@@ -1,3 +1,9 @@
+use armature::ir::Conversion;
+use armature::builtins::mixed_argument;
+use armature::records::MixedOrder;
+use armature::records::mixed_slots;
+use armature::records::pack_mixed;
+use armature::records::unpack_mixed;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
 use armature::records::WordRecord;
@@ -133,6 +139,34 @@ fn reverse_words() -> Function {
     return f;
 }
 
+// Receive {float, unsigned}, then pass {unsigned, float} back to C.
+// Preserve a trailing argument from each register bank.
+fn reorder_mixed(Native target, int count, Width prefix, string name) -> Function {
+    let params: Vec<Width> = Vec::new();
+    let args: Vec<int> = Vec::new();
+    while params.len() < count {
+        args.push(params.len());
+        params.push(prefix);
+    }
+    let input = mixed_argument(target, params, MixedOrder::FloatFirst);
+    let output = mixed_argument(target, params, MixedOrder::IntegerFirst);
+    for w in mixed_slots(input) {
+        params.push(w);
+    }
+    let tail = params.len();
+    params.push(Width::F32);
+    params.push(Width::I64);
+    let f = Function::new(params, Width::I64);
+    let (tag, value) = unpack_mixed(f, input, count);
+    for id in pack_mixed(f, output, tag, value) {
+        args.push(id);
+    }
+    args.push(tail);
+    args.push(tail + 1);
+    f.output = f.push(Node::Direct("check_" + name, args, Width::I64));
+    return f;
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -161,6 +195,26 @@ fn main() {
         raise "emission failed";
     }
     let native = linux_target(argv[1])?;
+    let plan = mixed_argument(native, [], MixedOrder::IntegerFirst);
+    let signed = Function::new(mixed_slots(plan), Width::I64);
+    let (field, unused) = unpack_mixed(signed, plan, 0);
+    signed.output = signed.push(Node::Convert(Conversion::SignExtend, field));
+    if m.function("signed_tag", signed).is_err() {
+        raise "mixed sign extension failed";
+    }
+    for count in [0, 7, 8] {
+        for prefix in [Width::I64, Width::F64] {
+            let bank = if prefix == Width::I64 {
+                "gp"
+            } else {
+                "fp"
+            };
+            let name = "mixed_" + bank + count.show();
+            if m.function(name, reorder_mixed(native, count, prefix, name)).is_err() {
+                raise "mixed argument emission failed";
+            }
+        }
+    }
     for count in [0, 6, 7, 8] {
         let body = reverse_pair(native, count, false);
         if m.function("reverse_pair_" + count.show(), body).is_err() {
