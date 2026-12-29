@@ -49,6 +49,7 @@ neither its name nor an index. As well as IR errors, handle these cases.
 | --- | --- |
 | `BadSymbol` | Empty name or embedded NUL |
 | `DuplicateSymbol` | A previous definition has this name |
+| `SignatureMismatch(name)` | A typed definition, declaration or named call disagrees with an earlier signature |
 | `BadRelocation` | Wrong architecture, misaligned, overlapping, unordered or out-of-bounds patch |
 | `BadBody` | Empty code or AArch64 or RV64 code whose size is not a multiple of four |
 
@@ -59,6 +60,45 @@ bytes. [Named calls](calls.md) can refer to definitions in either order.
 The writer resolves names when finishing the module and emits one undefined
 symbol per remaining name in first-use order. The linker resolves those
 imports. Objects with no fixups omit `.rela.text`.
+
+## Checking call signatures
+
+The first typed definition, named call or explicit declaration establishes
+a symbol's parameter types in order and its result type. Each subsequent
+use must match exactly. This includes forward calls, recursion and calls in
+different graph blocks. `Bool` and `I32` are distinct even though both use
+the same registers. Use an explicit conversion when required.
+
+To check a call against an external C prototype such as
+`double measure(float value, uint64_t scale)`, declare it before adding
+the caller.
+
+```coil
+use armature::Target;
+use armature::elf::Module;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let _ = m.declare("measure", [Width::F32, Width::I64], Width::F64)?;
+    let f = Function::new([Width::I64, Width::F32], Width::F64);
+    f.output = f.push(Node::Direct("measure", [1, 0], Width::F64));
+    let _ = m.function("scaled", f)?;
+    let bytes = m.finish();
+}
+```
+
+`m.declare(name, params, result)` returns `Ok(true)` for a new signature
+and `Ok(false)` for a matching repeat. It snapshots the parameter list.
+An unused declaration adds no ELF symbol and takes no definition index.
+If a definition fails, the module discards all signatures inferred from it.
+The single-function and graph object helpers apply the same checks within
+their one definition.
+
+Armature cannot inspect external binaries, raw bodies supplied to
+`define` or `define_artifact`, or function pointers. A declaration for a
+raw body checks its typed callers only. Low-level artifact generators
+and IR verification have no module symbol table.
 
 ## Code and relocation records
 

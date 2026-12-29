@@ -1,0 +1,84 @@
+use collections::map::HashMap;
+use armature::ir::{Error, Node, Width, infer};
+
+class Signature {
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
+/// Stage only new names until the object writer accepts the entire definition.
+/// Keep this independent of the target, object format and relocation layout.
+class Signatures {
+    known: HashMap<string, Signature>,
+}
+
+impl Signatures {
+    pub static fn new() -> Signatures {
+        return new Signatures(HashMap::new());
+    }
+
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if let Some(old) = self.known.get(name) {
+            if old.result != result || old.params != params {
+                raise Error::SignatureMismatch(name);
+            }
+            return Ok(false);
+        }
+        let snapshot: Vec<Width> = Vec::with_capacity(params.len());
+        for width in params {
+            snapshot.push(width);
+        }
+        return Ok(self.known.insert(name, new Signature(snapshot, result)));
+    }
+
+    pub fn begin(string name, Vec<Width> params, Width result) -> Result<Signatures, Error> {
+        let pending = Signatures::new();
+        if self.known.contains(name) {
+            let _ = self.declare(name, params, result)?;
+        } else {
+            let _ = pending.declare(name, params, result)?;
+        }
+        return Ok(pending);
+    }
+
+    /// Infer local widths only for blocks containing named calls.
+    pub fn calls(Signatures pending, Vec<Width> params, Vec<Node> nodes) -> Result<bool, Error> {
+        let widths: Vec<Width> = Vec::new();
+        for node in nodes {
+            if let Node::Direct(name, args, result) = node {
+                if widths.len() == 0 {
+                    widths = infer(params, nodes)?;
+                }
+                let previous = match self.known.get(name) {
+                    Some(sig) => Some(sig),
+                    None => pending.known.get(name),
+                };
+                if let Some(old) = previous {
+                    if old.result != result || old.params.len() != args.len() {
+                        raise Error::SignatureMismatch(name);
+                    }
+                    let i = 0;
+                    for arg in args {
+                        if widths[arg] != old.params[i] {
+                            raise Error::SignatureMismatch(name);
+                        }
+                        i = i + 1;
+                    }
+                } else {
+                    let types: Vec<Width> = Vec::with_capacity(args.len());
+                    for arg in args {
+                        types.push(widths[arg]);
+                    }
+                    let _ = pending.known.insert(name, new Signature(types, result));
+                }
+            }
+        }
+        return Ok(true);
+    }
+
+    pub fn commit(Signatures pending) {
+        for entry in pending.known {
+            let _ = self.known.insert(entry.key, entry.value);
+        }
+    }
+}

@@ -260,6 +260,7 @@ enum Error {
     UnresolvedRelocations,
     BadRelocation,
     DuplicateSymbol,
+    SignatureMismatch(string),
     BadBody,
     EmptyGraph,
     MissingExit(int),

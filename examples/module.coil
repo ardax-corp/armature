@@ -22,6 +22,7 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
         },
     };
     let w = Width::I64;
+    let _ = m.declare("external_mix", [w, w, w, w, w, w, w, w, w, w], w)?;
     let add = Function::new([w, w], w);
     let sum = add.push(Node::Apply(Binary::Add, 0, 1));
     add.output = sum;

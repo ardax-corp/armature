@@ -82,8 +82,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use
    [callee-saved registers](docs/calls.md#preserved-registers) across
-   repeated calls. Add aggregate passing and signature
-   checking.
+   repeated calls. [Module signature checks](docs/modules.md#checking-call-signatures)
+   cover named scalar calls. Add aggregate passing and typed indirect calls.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

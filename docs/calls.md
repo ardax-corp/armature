@@ -21,9 +21,11 @@ fn main() {
 ```
 
 The same operation works in graph blocks. A name must be nonempty and
-contain no NUL bytes. Supply argument IDs in declaration order. The caller
-is responsible for matching the callee's signature, including for functions
-defined in the [same module](modules.md). Use the exact linker symbol name.
+contain no NUL bytes. Supply argument IDs in declaration order. Use the exact linker
+symbol name. [Module signature checks](modules.md#checking-call-signatures)
+ensure typed calls and definitions agree within one object. Declare external
+prototypes with `Module.declare` to check the first use too. You still need
+to match the linked C implementation.
 
 ## Calling through a function pointer
 

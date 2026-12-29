@@ -1,3 +1,10 @@
+use armature::graph::Edge;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::elf::typed_object;
+use armature::elf::graph_object;
+use armature::builtins::linux_elf;
 use armature::ir::Node;
 use armature::ir::generate;
 use armature::ir::generate_artifact;
@@ -81,4 +88,80 @@ test("named calls keep effects, remap repeated arguments and invalidate memory")
     } else {
         assert!(false);
     }
+}
+
+fn mismatch<T>(string expected, Result<T, Error> value) -> bool {
+    return match value {
+        Err(Error::SignatureMismatch(name)) => name == expected,
+        default => false,
+    };
+}
+
+test("external declarations snapshot ordered scalar widths and emit no symbols") {
+    let m = Module::new(Target::SystemV64);
+    let initial = m.finish();
+    let w = Width::I64;
+    let d = Width::F64;
+    let params: Vec<Width> = [w, d];
+    assert!(matches!(Err(Error::BadSymbol), m.declare("", Vec::new(), w)));
+    assert!(m.declare("mix", params, w)?);
+    params[0] = d;
+    assert!(!(m.declare("mix", [w, d], w)?));
+    assert!(mismatch("mix", m.declare("mix", params, w)));
+    assert!(mismatch("mix", m.declare("mix", [w, d], d)));
+    assert!(mismatch("mix", m.declare("mix", [w], w)));
+    assert!(initial == m.finish());
+    let f = Function::new([d, w], w);
+    f.output = f.push(Node::Direct("mix", [0, 1], w));
+    assert!(mismatch("mix", m.function("test", f)));
+    f.nodes[0] = Node::Direct("mix", [1, 0], w);
+    assert!(matches!(Ok(0), m.function("test", f)));
+}
+
+test("graph calls constrain later definitions on every target") {
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let m = Module::with_target(linux_elf(arch)?)?;
+        let w = Width::I64;
+        let b = Block::new([w]);
+        let arg = b.push(Node::Const(Width::Bool, 1));
+        let answer = b.push(Node::Direct("pick", [arg, 0], w));
+        b.exit = Exit::Return(answer);
+        assert!(matches!(Ok(0), m.graph("caller", new Graph([b], w))));
+        let wrong = Function::new([Width::I32, w], w);
+        wrong.output = 1;
+        assert!(mismatch("pick", m.function("pick", wrong)));
+        let good = Function::new([Width::Bool, w], w);
+        good.output = 1;
+        assert!(matches!(Ok(1), m.function("pick", good)));
+        assert!(mismatch("caller", m.declare("caller", Vec::new(), w)));
+    }
+}
+
+test("failed bodies never publish inferred signatures") {
+    let m = Module::new(Target::SystemV64);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::Direct("first", Vec::new(), w));
+    f.output = f.push(Node::Direct("first", [0], w));
+    assert!(mismatch("first", m.function("failed", f)));
+    assert!(m.declare("first", [w], w)?);
+    assert!(m.declare("failed", Vec::new(), w)?);
+    let invalid = Function::new(Vec::new(), w);
+    let _ = invalid.push(Node::Direct("other", Vec::new(), w));
+    assert!(m.function("bad", invalid).is_err());
+    assert!(m.declare("other", [w], w)?);
+}
+
+test("single object helpers check recursion and conflicting calls across blocks") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("recur", Vec::new(), w));
+    assert!(mismatch("recur", typed_object(Target::SystemV64, "recur", f)));
+    let a = Block::new(Vec::new());
+    let _ = a.push(Node::Direct("external", Vec::new(), Width::F32));
+    a.exit = Exit::Jump(new Edge(1, Vec::new()));
+    let b = Block::new(Vec::new());
+    let reply = b.push(Node::Direct("external", Vec::new(), w));
+    b.exit = Exit::Return(reply);
+    assert!(mismatch("external", graph_object(Target::SystemV64, "wrap", new Graph([a, b], w))));
 }

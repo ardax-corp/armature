@@ -11,7 +11,10 @@ use armature::Op;
 use armature::CompileError;
 use armature::compile;
 use string::to_bytes;
-use armature::ir::{Function, Error};
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::signatures::Signatures;
 
 // (ELF machine, relocation number, bytes patched)
 fn encoding(RelocKind kind) -> (int, int, int) {
@@ -257,8 +260,9 @@ fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Err
 }
 
 fn typed_for(ElfTarget format, string name, Function f) -> Result<Vec<byte>, Error> {
-    let body = format.function(f)?;
-    return package_body(format, name, body);
+    let m = object_module(format)?;
+    let _ = m.function(name, f)?;
+    return Ok(m.finish());
 }
 
 fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error> {
@@ -266,19 +270,24 @@ fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error>
 }
 
 fn graph_for(ElfTarget format, string name, Graph g) -> Result<Vec<byte>, Error> {
-    let body = format.graph(g)?;
-    return package_body(format, name, body);
+    let m = object_module(format)?;
+    let _ = m.graph(name, g)?;
+    return Ok(m.finish());
 }
 
 fn package_body(ElfTarget format, string name, Artifact body) -> Result<Vec<byte>, Error> {
-    let m = match Module::with_target(format) {
-        Ok(module) => module,
+    let m = object_module(format)?;
+    let _ = m.define_artifact(name, body)?;
+    return Ok(m.finish());
+}
+
+fn object_module(ElfTarget format) -> Result<Module, Error> {
+    return match Module::with_target(format) {
+        Ok(module) => Ok(module),
         Err(_) => {
             raise Error::BadBody;
         },
     };
-    m.define_artifact(name, body)?;
-    return Ok(m.finish());
 }
 
 /// One ELF translation unit. Retain emitted bodies in definition order,
@@ -287,11 +296,12 @@ class Module {
     target: ElfTarget,
     names: HashSet<string>,
     functions: Vec<Definition>,
+    signatures: Signatures,
 }
 
 impl Module {
     pub static fn new(Target target) -> Module {
-        return new Module(elf_target(target), HashSet::new(), Vec::new());
+        return new Module(elf_target(target), HashSet::new(), Vec::new(), Signatures::new());
     }
 
     /// Use a custom ELF target without extending the built-in target enum.
@@ -307,7 +317,7 @@ impl Module {
             format.function,
             format.graph,
         );
-        return Ok(new Module(snapshot, HashSet::new(), Vec::new()));
+        return Ok(new Module(snapshot, HashSet::new(), Vec::new(), Signatures::new()));
     }
 
     /// Append a relocation-free body produced for this module's ABI.
@@ -350,14 +360,35 @@ impl Module {
         return Ok(id);
     }
 
+    /// Record a scalar prototype without emitting an ELF symbol.
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if symbol_bytes(name).is_err() {
+            raise Error::BadSymbol;
+        }
+        return self.signatures.declare(name, params, result);
+    }
+
     pub fn function(string name, Function f) -> Result<int, Error> {
+        let pending = self.signatures.begin(name, f.params, f.result)?;
+        let _ = self.signatures.calls(pending, f.params, f.nodes)?;
         let body = self.target.function(f)?;
-        return self.define_artifact(name, body);
+        let id = self.define_artifact(name, body)?;
+        self.signatures.commit(pending);
+        return Ok(id);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
+        if g.blocks.len() == 0 {
+            raise Error::EmptyGraph;
+        }
+        let pending = self.signatures.begin(name, g.blocks[0].params, g.result)?;
+        for block in g.blocks {
+            let _ = self.signatures.calls(pending, block.params, block.nodes)?;
+        }
         let body = self.target.graph(g)?;
-        return self.define_artifact(name, body);
+        let id = self.define_artifact(name, body)?;
+        self.signatures.commit(pending);
+        return Ok(id);
     }
 
     pub fn finish() -> Vec<byte> {
