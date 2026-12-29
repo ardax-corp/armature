@@ -1,6 +1,8 @@
 typedef __UINT64_TYPE__ uint64_t;
 typedef __UINT32_TYPE__ uint32_t;
 
+extern double bounded_delta(double, double, uint64_t);
+extern double rotate_arrays(uint64_t *, float *, uint64_t);
 extern float sum32(const float *, float *);
 extern double sum64(const double *, double *);
 extern double mixed(uint64_t, double, float, double, float, double, float, double,
@@ -148,6 +150,20 @@ int run_floating(void) {
     CHECK(reverse_delta(9.5, 3.25) == -6.25);
     for (int i = 0; i < 32; ++i) before[i] = i + 1;
     CHECK(call_pressure(before) == 1061.5);
+    CHECK(bounded_delta(10.5, 2.0, 0) == 10.5);
+    CHECK(bounded_delta(10.5, 2.0, 3) == 4.5);
+    CHECK(bounded_delta(10.5, 2.0, 12) == 0.5);
+    CHECK(bounded_delta(10.5, __builtin_nan(""), 4) == 10.5);
+    CHECK(bits64(bounded_delta(-0.0, 0.0, 4)) == high);
+    for (int i = 0; i < 32; ++i) {
+        before[i] = high + i;
+        a[i] = i + 0.25f;
+    }
+    CHECK(rotate_arrays(before, a, 3) == 2.25);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(before[i] == high + ((i + 3) % 32));
+        CHECK(a[i] == ((i + 3) % 32) + 0.25f);
+    }
     return 0;
 }
 #ifdef NATIVE_TEST

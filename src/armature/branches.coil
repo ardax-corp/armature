@@ -550,42 +550,102 @@ fn emit_plan(
             raise Error::Unsupported("floating-point graph");
         }
     }
+    let body = new IntegerBody(plan, emit_nodes);
+    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept);
+}
+
+// The driver owns branch layout, fixups, trap exits and the common
+// epilogue. A body provides the register-file-specific operations.
+// Home IDs must be unique across files. Conditions and trap operands
+// always use the machine's integer locations.
+trait GraphBody<T> {
+    fn prologue(T body, Code code, Machine m, Block entry, int frame) -> unit {}
+    fn instructions(
+        T body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+    ) -> Result<unit, Error> {}
+    fn result(T body, Code code, Machine m, int index, int id, Width w) -> unit {}
+    fn moves(T body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) -> unit {}
+}
+
+class IntegerBody {
+    pub plan: Placements,
+    pub emit: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+}
+
+impl GraphBody for IntegerBody {
+    pub fn prologue(IntegerBody body, Code code, Machine m, Block entry, int frame) {
+        enter(code, m, entry.params.len(), body.plan.regs[0], frame, body.plan.kept);
+    }
+    pub fn instructions(
+        IntegerBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+    ) -> Result<unit, Error> {
+        body.emit(code, m, block.nodes, widths, body.plan.regs[index], body.plan.saves[index]);
+        return Ok(());
+    }
+    pub fn result(IntegerBody body, Code code, Machine m, int index, int id, Width w) {
+        copy_reg(code, m, m.abi.result, body.plan.regs[index][id]);
+    }
+    pub fn moves(IntegerBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
+        transfer(code, m, edge, regs, homes);
+    }
+}
+
+fn emit_layout<T: GraphBody>(
+    T body,
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<Vec<int>> homes,
+    int frame,
+    int kept,
+) -> Result<Artifact, Error> {
     // A rare range miss replays the same placements with long branches.
-    let first = emit_graph_body(plan, target, g, types, emit_nodes, false);
+    let first = emit_graph_body(body, target, g, types, homes, frame, kept, false);
     if let Err(Error::JumpRange(_)) = first {
-        return emit_graph_body(plan, target, g, types, emit_nodes, true);
+        return emit_graph_body(body, target, g, types, homes, frame, kept, true);
     }
     return first;
 }
 
-fn emit_graph_body(
-    Placements plan,
+fn emit_graph_body<T: GraphBody>(
+    T body,
     Machine target,
     Graph g,
     Vec<Vec<Width>> types,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    Vec<Vec<int>> homes,
+    int frame,
+    int kept,
     bool far,
 ) -> Result<Artifact, Error> {
     let args = target.abi.args;
     let scratch = target.abi.pointer;
-    let frame = plan.frame;
     let code = Code::reserve(g.blocks.len() * 16);
     // Back edges to block zero land after the external ABI prologue.
-    enter(code, target, g.blocks[0].params.len(), plan.regs[0], frame, plan.kept);
+    body.prologue(code, target, g.blocks[0], frame);
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
     let fixes: Vec<(int, int, bool)> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
-        let regs = plan.regs[index];
-        emit_nodes(code, target, block.nodes, types[index], regs, plan.saves[index]);
+        let regs = homes[index];
+        body.instructions(code, target, index, block, types[index])?;
         match block.exit {
             Exit::Unset => {
                 raise Error::MissingExit(index);
             },
             Exit::Return(id) => {
-                copy_reg(code, target, target.abi.result, regs[id]);
-                leave(code, target, frame, plan.kept);
+                body.result(code, target, index, id, g.result);
+                leave(code, target, frame, kept);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
@@ -593,12 +653,12 @@ fn emit_graph_body(
                     raise Error::Unsupported("trap needs two integer argument registers");
                 }
                 parallel(code, target, args, [regs[reason], regs[site]], scratch);
-                leave(code, target, frame, plan.kept);
+                leave(code, target, frame, kept);
                 target.trap(code);
             },
             Exit::Jump(edge) => {
-                if !unchanged(edge, regs, plan.regs[edge.target]) {
-                    transfer(code, target, edge, regs, plan.regs[edge.target]);
+                if !unchanged(edge, regs, homes[edge.target]) {
+                    body.moves(code, target, edge, regs, homes[edge.target]);
                 }
                 if edge.target != index + 1 {
                     fixes.push((target.jump(code, -1), edge.target, false));
@@ -608,8 +668,8 @@ fn emit_graph_body(
                 // Branch directly when the destination already has its
                 // arguments. Keep the next block on the fallthrough path.
                 let next = index + 1;
-                let direct_yes = unchanged(yes, regs, plan.regs[yes.target]);
-                let direct_no = unchanged(no, regs, plan.regs[no.target]);
+                let direct_yes = unchanged(yes, regs, homes[yes.target]);
+                let direct_no = unchanged(no, regs, homes[no.target]);
                 let direct = direct_yes || direct_no;
                 let take_yes = if direct {
                     direct_yes && (!direct_no || no.target == next)
@@ -635,7 +695,7 @@ fn emit_graph_body(
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {
-                    transfer(code, target, fall, regs, plan.regs[fall.target]);
+                    body.moves(code, target, fall, regs, homes[fall.target]);
                 }
                 if !direct || fall.target != next {
                     fixes.push((target.jump(code, -1), fall.target, false));
@@ -644,7 +704,7 @@ fn emit_graph_body(
                     if !fix(code, target, site, code.offset(), !far) {
                         raise Error::JumpRange(index);
                     }
-                    transfer(code, target, taken, regs, plan.regs[taken.target]);
+                    body.moves(code, target, taken, regs, homes[taken.target]);
                     if taken.target != next {
                         fixes.push((target.jump(code, -1), taken.target, false));
                     }

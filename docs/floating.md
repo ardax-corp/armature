@@ -1,7 +1,7 @@
 # Scalar floating point
 
 Use `Width::F32` for C `float` and `Width::F64` for C `double`. The built-in
-targets compile straight-line [functions](typed.md) that return one
+targets compile [functions](typed.md) and [graphs](blocks.md#floating-point-branches) that return one
 scalar value. A function may take a mixture of scalar parameters
 and use I64 pointer parameters to read and write memory.
 
@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports seventeen functions. Compile it for the host and run the C checks with
+exports nineteen functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -74,8 +74,8 @@ For other targets, use the cross-link and emulation checks described below.
 
 The verifier rejects implicit precision changes and integer operations on floats.
 Use [mixed scalar calls](calls.md#mixed-scalar-calls) to call C functions
-by symbol or pointer. Native compilation currently returns `Error::Unsupported`
-for floating-point graphs. Vector operations
+by symbol or pointer. For loops and conditionals, carry floats as
+[block parameters](blocks.md#floating-point-branches). Vector operations
 and floating-point import from Coil MIR remain future work.
 
 ## Converting integers to floats
@@ -230,6 +230,11 @@ and exercises register pressure with 32 integers and 32 floats live
 across two calls. The `reverse_delta` wrapper swaps the two floating-point
 argument registers before a named call. `invoke_mixed` also tests repeated
 arguments, a discarded result and integer and floating return values.
+
+The `bounded_delta` graph calls another function in a loop and stops on
+unordered inputs. The `rotate_arrays` graph moves 32 integers and 32 floats
+simultaneously. The emulator checks 0 through 33 rotations per target with
+seeded values, signed zero, subnormals and both kinds of NaN.
 
 After the linked C tests, [the emulator](../tests/linked.py) runs
 `call_pressure` on 64 seeded arrays per target. In a separate emulator

@@ -118,15 +118,49 @@ def check_floating(arch):
     print(arch, "linked floating-point C calls passed")
 
 
+def function_symbols(path):
+    table = subprocess.check_output(["readelf", "-Ws", path], text=True)
+    return {row[-1]: int(row[1], 16) for row in map(str.split, table.splitlines())
+            if len(row) == 8 and row[3] == "FUNC"}
+
+
+def check_rotation(arch):
+    """Integer and floating-point cycles must preserve every payload bit."""
+    cpu, x, y, _, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-floating-linked")
+    load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    entry = function_symbols(path)["rotate_arrays"]
+    if arch == "riscv64":
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
+    count = {"x86_64": x86.UC_X86_REG_RDX, "aarch64": arm.UC_ARM64_REG_X2,
+             "riscv64": rv.UC_RISCV_REG_A2}[arch]
+    rng = random.Random(761)
+    for turns in range(34):
+        words = [rng.getrandbits(64) for _ in range(32)]
+        floats = [0x80000000, 0x7f801234, 0xffc12345, 1]
+        floats.extend(rng.getrandbits(32) for _ in range(28))
+        for ptr, addr, fmt, items in ((x, TOP + 256, "<32Q", words),
+                                      (y, TOP + 512, "<32I", floats)):
+            cpu.reg_write(ptr, addr)
+            cpu.mem_write(addr, struct.pack(fmt, *items))
+        cpu.reg_write(count, turns)
+        prepare(cpu, arch, sp)
+        cpu.emu_start(entry, STOP, count=16384)
+        assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
+        n = turns % 32
+        assert cpu.mem_read(TOP + 256, 256) == struct.pack("<32Q", *(words[n:] + words[:n]))
+        assert cpu.mem_read(TOP + 512, 128) == struct.pack("<32I", *(floats[n:] + floats[:n]))
+    print(arch, "34 mixed graph rotations passed")
+
+
 def check_mixed_clobbers(arch):
     """Stress the two spill banks independently of the C compiler's register choices."""
     cpu, x, y, result, sp, pc, machine = registers(arch)
     path = Path(sys.argv[1]) / (arch + "-floating-linked")
     load(cpu, path, machine)
     cpu.mem_map(TOP - 8192, 16384)
-    table = subprocess.check_output(["readelf", "-Ws", path], text=True)
-    symbols = {row[-1]: int(row[1], 16) for row in map(str.split, table.splitlines())
-               if len(row) == 8 and row[3] == "FUNC"}
+    symbols = function_symbols(path)
     first, second = symbols["fraction_value"], symbols["whole_value"]
     if arch == "x86_64":
         gp = [getattr(x86, "UC_X86_REG_" + r)
@@ -253,3 +287,4 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check_traps(target)
     check_floating(target)
     check_mixed_clobbers(target)
+    check_rotation(target)

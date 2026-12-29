@@ -1,7 +1,8 @@
 # Armature
 
-Armature is a native compiler backend written in Coil. It compiles integer functions
-with structured control flow and straight-line [F32 and F64 functions](docs/floating.md)
+Armature is a native compiler backend written in Coil. It compiles
+functions with integers, booleans and [F32 and F64 values](docs/floating.md),
+including [branches and loops](docs/blocks.md#floating-point-branches),
 to raw machine code or a linkable ELF64 object
 with one or more C-callable functions. A Linux x86-64 host can produce all three targets without
 a cross-assembler, target SDK or linker.
@@ -43,7 +44,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
-- Use [named symbols or C function pointers](docs/calls.md) for outgoing calls with integer
+- Use [named symbols or C function pointers](docs/calls.md) for outgoing calls with scalar
   arguments and results.
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.

@@ -1,3 +1,6 @@
+use armature::ssa::Builder;
+use armature::ssa::scheduled_graph;
+use armature::graph::Edge;
 use tests::{assert, matches};
 use armature::ir::Node;
 use armature::ir::Function;
@@ -102,7 +105,7 @@ test("floating calls support both register banks and require linking named symbo
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    assert!(matches!(Err(Error::Unsupported(_)), generate_graph(new Lp64d(), g)));
+    assert!(generate_graph(new Lp64d(), g).is_ok());
     let i = Function::new([w, Width::I32], Width::I32);
     i.output = i.push(Node::Direct("external", [0], Width::I32));
     assert!(matches!(Err(Error::UnresolvedRelocations), generate(new SystemV(), i)));
@@ -256,4 +259,35 @@ test("floating unary operations preserve precision and reject other inputs") {
             assert!(matches!(Err(Error::InvalidFloat(1)), verify(f)));
         }
     }
+}
+
+test("scheduled mixed graphs carry dominating floats into both arms") {
+    let d = Width::F64;
+    let b = Builder::new([d, d]);
+    let pred = b.push(Node::CompareFloat(FloatCmp::Lt, 0, 1));
+    b.end(Exit::Branch(pred, new Edge(1, []), new Edge(2, [])));
+    let _ = b.begin(Vec::new());
+    let diff = b.push(Node::Float(FloatOp::Sub, 1, 0));
+    b.end(Exit::Return(diff));
+    let _ = b.begin(Vec::new());
+    let inv = b.push(Node::Float(FloatOp::Sub, 0, 1));
+    b.end(Exit::Return(inv));
+    let g = scheduled_graph(b.finish(d))?;
+    assert!(g.blocks[1].params.len() == 2 && g.blocks[2].params.len() == 2);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
+}
+
+test("floating edges require explicit conversion and comparison") {
+    let f = Block::new([Width::F32]);
+    let end = Block::new([Width::F64]);
+    end.exit = Exit::Return(0);
+    f.exit = Exit::Jump(new Edge(1, [0]));
+    let g = new Graph([f, end], Width::F64);
+    assert!(matches!(Err(Error::EdgeWidth(0, 1, 0)), generate_graph(new SystemV(), g)));
+    let v = f.push(Node::Convert(Conversion::Promote, 0));
+    f.exit = Exit::Branch(0, new Edge(1, [v]), new Edge(1, [v]));
+    let bad = new Graph([f, end], Width::F64);
+    assert!(matches!(Err(Error::InvalidCondition(0)), generate_graph(new Aapcs(), bad)));
 }

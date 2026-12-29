@@ -1,0 +1,167 @@
+use armature::Code;
+use armature::Artifact;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::floating;
+use armature::ir::has_float;
+use armature::branches::GraphBody;
+use armature::branches::MoveSink;
+use armature::branches::roots;
+use armature::branches::emit_layout;
+use armature::branches::transfer;
+use armature::branches::copy_reg;
+use armature::fp::FloatTarget;
+use armature::fp::ScalarPlan;
+use armature::fp::scalar_plan;
+use armature::fp::scalar_entry;
+use armature::fp::scalar_nodes;
+use armature::fp::scalar_result;
+use armature::convention::Signature;
+use armature::machine::Machine;
+use armature::stack::FIRST_SLOT;
+use armature::stack::access;
+use armature::stack::reload;
+use armature::registers::MAX_ARGUMENTS;
+
+fn needs_float(Vec<Vec<Width>> types) -> bool {
+    for widths in types {
+        if has_float(widths) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Use one location namespace for a simultaneous transfer. Integer
+// registers and slots keep their normal IDs. Floating registers follow
+// the last slot of the shared frame. A slot can change register files
+// between blocks, so scheduling the two files separately is unsafe.
+class ScalarBody {
+    pub target: FloatTarget,
+    pub entry: Signature,
+    pub plans: Vec<ScalarPlan>,
+    pub first_float: int,
+}
+
+class EdgeMoves {
+    pub pairs: Vec<(int, int)>,
+}
+
+impl MoveSink for EdgeMoves {
+    pub fn move_value(EdgeMoves sink, Machine m, int dst, int src, int scratch) {
+        sink.pairs.push((dst, src));
+    }
+}
+
+// Transfer uses the reserved integer pointer register to break cycles.
+// A floating word in that register must make a bitwise round trip.
+fn move_word(Code code, Machine m, FloatTarget t, int base, int dst, int src) {
+    if dst >= base {
+        if src >= base {
+            t.copy(code, true, dst - base, src - base);
+        } else if src >= FIRST_SLOT {
+            t.memory(code, true, dst - base, t.sp, (src - FIRST_SLOT) * 8, false);
+        } else {
+            t.bits(code, true, dst - base, src);
+        }
+    } else if src >= base {
+        if dst >= FIRST_SLOT {
+            t.memory(code, true, src - base, t.sp, (dst - FIRST_SLOT) * 8, true);
+        } else {
+            t.to_bits(code, true, dst, src - base);
+        }
+    } else if dst >= FIRST_SLOT {
+        let reg = reload(code, m, src, m.abi.temporary);
+        access(code, m, reg, dst, true);
+    } else {
+        copy_reg(code, m, dst, src);
+    }
+}
+
+impl GraphBody for ScalarBody {
+    pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame) {
+        scalar_entry(code, m, body.target, body.entry, entry.params, body.plans[0], frame);
+    }
+    pub fn instructions(
+        ScalarBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+    ) -> Result<unit, Error> {
+        return scalar_nodes(code, m, body.target, block.nodes, widths, body.plans[index]);
+    }
+    pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
+        scalar_result(code, m, body.target, body.plans[index], id, w);
+    }
+    pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
+        let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));
+        transfer(sink, m, edge, regs, homes);
+        for pair in sink.pairs {
+            let (dst, src) = pair;
+            move_word(code, m, body.target, body.first_float, dst, src);
+        }
+    }
+}
+
+fn emit_scalar_graph(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+) -> Result<Artifact, Error> {
+    let n = g.blocks.len();
+    let sig = t.abi.classify(g.blocks[0].params, g.result)?;
+    let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
+    let frame = 0;
+    for block in g.blocks {
+        let index = plans.len();
+        if block.params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(block.params.len());
+        }
+        let output = match block.exit {
+            Exit::Return(id) => id,
+            default => -1,
+        };
+        let f = new Function(block.params, g.result, block.nodes, output);
+        let incoming = if index == 0 {
+            sig.args
+        } else {
+            Vec::new()
+        };
+        let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, false))?;
+        if plan.frame > frame {
+            frame = plan.frame;
+        }
+        plans.push(plan);
+    }
+    let base = FIRST_SLOT + frame / 8;
+    let homes: Vec<Vec<int>> = Vec::with_capacity(n);
+    for plan in plans {
+        let widths = types[homes.len()];
+        let row: Vec<int> = Vec::with_capacity(widths.len());
+        for w in widths {
+            let id = row.len();
+            if floating(w) {
+                let r = plan.regs[id];
+                row.push(
+                    if r >= 0 && r < FIRST_SLOT {
+                        base + r
+                    } else {
+                        r
+                    },
+                );
+            } else {
+                row.push(plan.gp[id]);
+            }
+        }
+        homes.push(row);
+    }
+    return emit_layout(new ScalarBody(t, sig, plans, base), m, g, types, homes, frame, 0);
+}

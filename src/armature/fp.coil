@@ -64,7 +64,9 @@ fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
 
 fn write(Code code, FloatTarget t, bool wide, int loc, int reg) {
     if loc >= FIRST_SLOT {
-        t.memory(code, wide, reg, t.sp, (loc - FIRST_SLOT) * 8, true);
+        // Preserve the full register, including the LP64D NaN box, so
+        // graph transfers can move slots as opaque 64-bit words.
+        t.memory(code, true, reg, t.sp, (loc - FIRST_SLOT) * 8, true);
     } else if loc >= 0 && loc != reg {
         t.copy(code, wide, loc, reg);
     }
@@ -135,9 +137,23 @@ fn base(Code code, Machine m, Vec<int> gp, int id) -> int {
     return reload(code, m, gp[id], m.abi.pointer);
 }
 
-fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-    let sig = t.abi.classify(f.params, f.result)?;
-    let last = live_with(m, f.params.len(), f.nodes, [f.output]);
+class ScalarPlan {
+    pub regs: Vec<int>,
+    pub gp: Vec<int>,
+    pub fp_live: Vec<int>,
+    pub gp_live: Vec<int>,
+    pub frame: int,
+}
+
+fn scalar_plan(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Vec<Location> args,
+    Vec<int> roots,
+) -> Result<ScalarPlan, Error> {
+    let last = live_with(m, f.params.len(), f.nodes, roots);
     let integer_last: Vec<int> = Vec::new();
     if needs_integer(widths) {
         integer_last = Vec::with_capacity(last.len());
@@ -157,17 +173,17 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             index = index + 1;
         }
     }
-    let (regs, fp_frame, fp_live) = bank(t, f, widths, sig.args, last, true)?;
+    let (regs, fp_frame, fp_live) = bank(t, f, widths, args, last, true)?;
     let gp: Vec<int> = Vec::new();
     let gp_live: Vec<int> = Vec::new();
     let frame = fp_frame;
     if integer_last.len() > 0 {
-        let (homes, bytes, masks) = bank(t, f, widths, sig.args, integer_last, false)?;
+        let (homes, bytes, masks) = bank(t, f, widths, args, integer_last, false)?;
         gp_live = masks;
         gp = homes;
         frame = frame + bytes;
         if frame > 4080 {
-            raise Error::FrameLimit(f.output);
+            raise Error::FrameLimit(widths.len() - 1);
         }
         if fp_frame > 0 && bytes > 0 {
             let i = 0;
@@ -179,7 +195,32 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             }
         }
     }
+    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame));
+}
+
+fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+    let sig = t.abi.classify(f.params, f.result)?;
+    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
     let code = Code::reserve(8 * f.nodes.len() + 16);
+    scalar_entry(code, m, t, sig, f.params, plan, plan.frame);
+    scalar_nodes(code, m, t, f.nodes, widths, plan)?;
+    scalar_result(code, m, t, plan, f.output, f.result);
+    adjust(code, m, plan.frame, false);
+    m.ret(code);
+    return Ok(code.artifact());
+}
+
+fn scalar_entry(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Signature sig,
+    Vec<Width> widths,
+    ScalarPlan plan,
+    int frame,
+) {
+    let regs = plan.regs;
+    let gp = plan.gp;
     adjust(code, m, frame, true);
     let id = 0;
     for arg in sig.args {
@@ -214,7 +255,6 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     }
     // Import floating arguments before any GPR can be reused for a
     // stacked integer argument. All incoming GPR homes are otherwise fixed.
-    let used = occupied(gp);
     if gp.len() > 0 {
         id = 0;
         for arg in sig.args {
@@ -235,10 +275,26 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             id = id + 1;
         }
     }
+}
+
+fn scalar_nodes(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    ScalarPlan plan,
+) -> Result<unit, Error> {
+    let regs = plan.regs;
+    let gp = plan.gp;
+    let gp_live = plan.gp_live;
+    let fp_live = plan.fp_live;
+    let used = occupied(gp);
+    let id = widths.len() - nodes.len();
     let saves: Vec<int> = Vec::new();
     let start = id;
     let call_index = 0;
-    for node in f.nodes {
+    for node in nodes {
         let cross = match node {
             Node::Call(_, _, _) => true,
             Node::Direct(_, _, _) => true,
@@ -251,7 +307,7 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             continue;
         }
         if start < id {
-            t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
+            t.integer(code, m, nodes, widths, gp, saves, start, id, used);
         }
         start = id + 1;
         if let Some(pair) = call_inputs(node) {
@@ -414,25 +470,28 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
         write(code, t, wide, loc, dst);
     }
     if start < id {
-        t.integer(code, m, f.nodes, widths, gp, saves, start, id, used);
+        t.integer(code, m, nodes, widths, gp, saves, start, id, used);
     }
-    if !floating(f.result) {
+    return Ok(());
+}
+
+fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int output, Width w) {
+    let regs = plan.regs;
+    let gp = plan.gp;
+    if !floating(w) {
         let dst = m.abi.result;
-        let src = reload(code, m, gp[f.output], dst);
+        let src = reload(code, m, gp[output], dst);
         if src != dst {
             m.copy(code, dst, src);
         }
     } else {
         let result = t.abi.float_result;
-        let wide = f.result == Width::F64;
-        let src = read(code, t, wide, regs[f.output], result);
+        let wide = w == Width::F64;
+        let src = read(code, t, wide, regs[output], result);
         if src != result {
             t.copy(code, wide, result, src);
         }
     }
-    adjust(code, m, frame, false);
-    m.ret(code);
-    return Ok(code.artifact());
 }
 
 fn needs_integer(Vec<Width> widths) -> bool {

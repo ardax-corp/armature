@@ -1,3 +1,5 @@
+use armature::scalar_graph::needs_float;
+use armature::scalar_graph::emit_scalar_graph;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
@@ -711,6 +713,9 @@ fn emit_range(
 impl GraphBackend for SystemV {
     pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         let target = machine();
+        if needs_float(types) {
+            return emit_scalar_graph(target, float_target(target), g, types);
+        }
         let alloc = new LocalAllocator(target);
         return lower(alloc, target, g, types, emit_nodes);
     }

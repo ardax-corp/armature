@@ -66,6 +66,40 @@ readelf -Ws swaps.o
    received or defined in a block are available there. To carry a value
    across several blocks, pass it through each intervening edge.
 
+## Floating-point branches
+
+Use F32 and F64 in parameters, nodes, calls and return values just as
+in [scalar functions](floating.md). Convert precision explicitly before
+an edge. Use `Node::CompareFloat` to produce the Bool for a branch.
+A floating value by itself is an invalid branch condition.
+
+This example returns the first argument when it is strictly less than
+the second. It returns the second argument on ties and whenever either
+input is NaN. That choice matters for signed zero and NaN payloads.
+
+```coil
+use armature::graph::{Block, Edge, Exit, Graph};
+use armature::ir::{FloatCmp, Node, Width};
+use armature::elf::graph_object;
+use armature::Target;
+
+fn main() {
+    let d = Width::F64;
+    let entry = Block::new([d, d]);
+    let less = entry.push(Node::CompareFloat(FloatCmp::Lt, 0, 1));
+    entry.exit = Exit::Branch(less, new Edge(1, [0]), new Edge(1, [1]));
+    let end = Block::new([d]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, end], d);
+    let object = graph_object(Target::SystemV64, "choose_double", g)?;
+}
+```
+
+See [the floating-point example](../examples/floating.coil) for a bounded
+loop with a named call and a rotation of two arrays. A jump to block zero
+replaces its parameter values without reloading the original C arguments.
+The same rules apply to [scheduled graphs](#function-wide-value-ids).
+
 ## Function-wide value IDs
 
 Use `armature::ssa` when a definition should be available later without
@@ -303,7 +337,9 @@ removes disconnected blocks and updates edge destinations.
 [`new Lp64d()`](riscv64.md) from `armature::rv64`. All three targets accept up to
 256 parameters per block. At function entry the first six (x86-64) or
 eight (AArch64 and RV64) integer arguments arrive in registers. The rest
-come from the caller's stack. Internal edges copy directly to the live
+come from the caller's stack. For mixed signatures, see the
+[register and stack conventions](floating.md#register-and-stack-conventions),
+including RV64 overflow into spare integer registers. Internal edges copy directly to the live
 registers and spill slots selected for their destination. You can pass
 the same argument several times or permute arguments in a cycle.
 
@@ -325,7 +361,7 @@ as the swap in the example.
 ## Comparison branches
 
 Use any [integer comparison](typed.md#integer-comparisons) and pass its result to
-`Exit::Branch`. When the branch is the comparison's only consumer, native
+`Exit::Branch`. In integer-only graphs, when the branch is the comparison's only consumer, native
 lowering keeps its operands live until the exit and tests them there.
 A comparison passed as a call argument, consumed by another instruction
 or forwarded on either edge still produces an I32 value. If extending

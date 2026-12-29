@@ -40,15 +40,15 @@ order of analysis, correctness checks and allocator changes.
   Add native C `_Bool` lowering and Coil adapter support.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
   square root, sign operations, bit-pattern constants, bitcasts, precision
-  changes, integer-to-float and
-  saturating float-to-integer conversions, memory, spills and mixed scalar calls
-  in straight-line functions. Comparisons return Bool and can feed integer
-  computation. Add block arguments and graph exits. Cover rounding modes and conversion limits.
+  changes, integer-to-float and saturating float-to-integer conversions,
+  memory, spills and mixed scalar calls in functions and graphs. Comparisons
+  return Bool and can drive [branches and loops](docs/blocks.md#floating-point-branches).
+  Add Coil MIR import and test nondefault rounding modes.
 
 ## Milestones
 
 The postfix API now supports word comparisons, structured branches and
-loops. The [typed API](docs/typed.md) supports straight-line Bool, I32 and I64
+loops. The [typed API](docs/typed.md) supports straight-line Bool, I32, I64, F32 and F64
 functions, reusable values, verification, optional optimization passes
 and independently implemented targets. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
@@ -64,9 +64,9 @@ registers and slots across block boundaries. Both support
 
 The native targets support [comparison branches](docs/blocks.md#comparison-branches)
 and fallthrough selection, including short branches on [RV64](docs/riscv64.md).
-All three native emitters support [named and indirect C calls](docs/calls.md) with integer
+All three native emitters support [named and indirect C calls](docs/calls.md) with scalar
 arguments in registers and on the stack. Functions and graph blocks accept
-up to 256 integer parameters, including stack arguments on loop backedges.
+up to 256 scalar parameters, including stack arguments on loop backedges.
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.
 

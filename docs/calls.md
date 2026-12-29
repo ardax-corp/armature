@@ -20,7 +20,7 @@ fn main() {
 }
 ```
 
-The same operation works in integer graph blocks. A name must be nonempty and
+The same operation works in graph blocks. A name must be nonempty and
 contain no NUL bytes. Supply argument IDs in declaration order. The caller
 is responsible for matching the callee's signature, including for functions
 defined in the [same module](modules.md). Use the exact linker symbol name.
@@ -54,9 +54,9 @@ fn main() {
 
 ## Mixed scalar calls
 
-Straight-line `Function` bodies can mix F32, F64, I32, I64 and Bool in
+Both `Function` and [graph](blocks.md) bodies can mix F32, F64, I32, I64 and Bool in
 both named and indirect calls. Match F32 with C `float` and F64 with
-`double`. Graph blocks currently accept only integer and Bool values.
+`double`.
 
 This wrapper takes a pointer to a C function declared as
 `double evaluate(float x, uint64_t scale)` and adds a bias to its result.

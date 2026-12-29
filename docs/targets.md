@@ -269,5 +269,17 @@ A target can reject these functions with `Error::Unsupported` or call
    The helper saves live registers from both files before placing arguments
    and captures the result before restoring those registers.
 
-The helper handles [straight-line functions with floats](floating.md).
-The shared integer graph emitter rejects floating-point values.
+For a verified graph, call `armature::scalar_graph::needs_float(types)`.
+When true, return `emit_scalar_graph(machine, target, graph, types)` from
+the same module, passing your `FloatTarget` as `target`. The built-in
+backends use this path for the entire graph, including integer blocks.
+`GraphCompiler` remains the integer-only helper.
+
+Both paths use `armature::branches::emit_layout` for jump placement,
+range retries and trap exits. A `GraphBody` supplies the prologue,
+instruction emission, result move and edge transfers. Mixed graphs
+schedule integer registers, spill slots and floating registers together
+because a slot can hold different types in successive blocks. Preserve
+all 64 bits for spill copies and cycle breaks, including F32 NaN boxing.
+The shared scalar path assumes little-endian eight-byte slots and two
+reserved integer scratch registers.

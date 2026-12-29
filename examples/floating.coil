@@ -1,6 +1,10 @@
 use armature::builtins::linux_elf;
 use armature::builtins::ElfTarget;
 use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::FloatCmp;
@@ -31,6 +35,63 @@ fn reduction(Width w, int stride) -> Function {
     }
     f.output = f.push(Node::Store(1, sum));
     return f;
+}
+
+// Rotate two arrays by one position per loop iteration. Each edge moves
+// values simultaneously, including cycles between registers and spill slots.
+fn rotation() -> Graph {
+    let p = Width::I64;
+    let s = Width::F32;
+    let start = Block::new([p, p, p]);
+    let params: Vec<Width> = [p, p, p];
+    let ids: Vec<int> = [0, 1, 2];
+    let i = 0;
+    while i < 32 {
+        params.push(p);
+        params.push(s);
+        ids.push(start.push(Node::LoadAt(p, 0, i * 8)));
+        ids.push(start.push(Node::LoadAt(s, 1, i * 4)));
+        i = i + 1;
+    }
+    start.exit = Exit::Jump(new Edge(1, ids));
+    let body = Block::new(params);
+    let zero = body.push(Node::Const(p, 0));
+    let done = body.push(Node::Apply(Binary::Eq, 2, zero));
+    let one = body.push(Node::Const(p, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 2, one));
+    let again: Vec<int> = [0, 1, left];
+    let finish = Block::new(params);
+    i = 0;
+    while i < 32 {
+        let src = 3 + 2 * ((i + 1) % 32);
+        again.push(src);
+        again.push(src + 1);
+        let _ = finish.push(Node::StoreAt(0, i * 8, 3 + i * 2));
+        let _ = finish.push(Node::StoreAt(1, i * 4, 4 + i * 2));
+        i = i + 1;
+    }
+    body.exit = Exit::Branch(done, new Edge(2, ids), new Edge(1, again));
+    finish.exit = Exit::Return(finish.push(Node::Convert(Conversion::Promote, 66)));
+    return new Graph([start, body, finish], Width::F64);
+}
+
+// Stop on unordered input or when the budget reaches zero. A backedge
+// to block zero must skip the incoming ABI setup.
+fn bounded_delta() -> Graph {
+    let d = Width::F64;
+    let start = Block::new([d, d, Width::I64]);
+    let more = start.push(Node::Convert(Conversion::ToBool, 2));
+    let ordered = start.push(Node::CompareFloat(FloatCmp::Gt, 0, 1));
+    let run = start.push(Node::Apply(Binary::And, more, ordered));
+    start.exit = Exit::Branch(run, new Edge(1, [0, 1, 2]), new Edge(2, [0]));
+    let body = Block::new([d, d, Width::I64]);
+    let next = body.push(Node::Direct("delta", [0, 1], d));
+    let one = body.push(Node::Const(Width::I64, 1));
+    let count = body.push(Node::Apply(Binary::Sub, 2, one));
+    body.exit = Exit::Jump(new Edge(0, [next, 1, count]));
+    let end = Block::new([d]);
+    end.exit = Exit::Return(0);
+    return new Graph([start, body, end], d);
 }
 
 fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
@@ -232,6 +293,8 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let b = stress.push(Node::Convert(Conversion::Promote, sum_real));
     stress.output = stress.push(Node::Float(FloatOp::Add, a, b));
     let _ = m.function("call_pressure", stress)?;
+    let _ = m.graph("bounded_delta", bounded_delta())?;
+    let _ = m.graph("rotate_arrays", rotation())?;
     return Ok(m.finish());
 }
 
