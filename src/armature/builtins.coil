@@ -1,0 +1,49 @@
+use armature::Target;
+use armature::machine::Machine;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::generate;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::x64::machine as x86_machine;
+use armature::a64::machine as arm_machine;
+
+fn machine(Target t) -> Machine {
+    return match t {
+        Target::SystemV64 => x86_machine(),
+        Target::Aapcs64 => arm_machine(),
+    };
+}
+
+class ElfTarget {
+    pub machine: int,
+    pub flags: int,
+    pub instruction_bytes: int,
+    pub function: fn(Function) -> Result<Vec<byte>, Error>,
+    pub graph: fn(Graph) -> Result<Vec<byte>, Error>,
+}
+
+fn x86_function(Function f) -> Result<Vec<byte>, Error> {
+    return generate(new SystemV(), f);
+}
+
+fn arm_function(Function f) -> Result<Vec<byte>, Error> {
+    return generate(new Aapcs(), f);
+}
+
+fn x86_graph(Graph g) -> Result<Vec<byte>, Error> {
+    return generate_graph(new SystemV(), g);
+}
+
+fn arm_graph(Graph g) -> Result<Vec<byte>, Error> {
+    return generate_graph(new Aapcs(), g);
+}
+
+fn elf_target(Target t) -> ElfTarget {
+    return match t {
+        Target::SystemV64 => new ElfTarget(62, 0, 1, x86_function, x86_graph),
+        Target::Aapcs64 => new ElfTarget(183, 0, 4, arm_function, arm_graph),
+    };
+}

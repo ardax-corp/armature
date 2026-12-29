@@ -1,3 +1,5 @@
+use armature::machine::Machine;
+use armature::builtins::machine;
 use armature::calls::arrange;
 use armature::immediates::select;
 
@@ -25,7 +27,7 @@ class Symbols {
 }
 
 impl MoveSink for Symbols {
-    pub fn move_value(Symbols sink, Target target, int dst, int src, int scratch) {
+    pub fn move_value(Symbols sink, Machine target, int dst, int src, int scratch) {
         if dst >= FIRST_SLOT && src >= FIRST_SLOT {
             sink.cells[scratch] = sink.cells[src];
             sink.cells[dst] = sink.cells[scratch];
@@ -53,7 +55,7 @@ fn check_edge(Target t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, in
     while state.cells.len() < first + e.args.len() - args.len() {
         state.cells.push(-1);
     }
-    transfer(state, t, e, regs, args, scratch, (first - FIRST_SLOT) * 8);
+    transfer(state, machine(t), e, regs, args, scratch, (first - FIRST_SLOT) * 8);
     let i = 0;
     for id in e.args {
         let dst = if i < args.len() {
@@ -91,7 +93,7 @@ fn check_arguments(
         before.push(cells[before.len() - words]);
     }
     let state = new Symbols(before);
-    arrange(state, t, regs, pointer, inputs, words);
+    arrange(state, machine(t), regs, pointer, inputs, words);
     if state.cells[scratch] != pointer {
         raise "lost function pointer";
     }
@@ -175,7 +177,7 @@ fn check_block(
         match node {
             Node::Const(_, _) => {},
             Node::Apply(op, a, rhs) => {
-                let (input, imm) = select(t, b.nodes, b.params.len(), op, a, rhs);
+                let (input, imm) = select(machine(t).fits, b.nodes, b.params.len(), op, a, rhs);
                 read(cells, regs, input)?;
                 if imm < 0 {
                     read(cells, regs, rhs)?;
@@ -252,7 +254,7 @@ fn check_case(Target t, Graph g) -> Result<bool, string> {
     if verify_graph(g).is_err() {
         raise "invalid input graph";
     }
-    let alloc = LocalAllocator::new(t);
+    let alloc = new LocalAllocator(machine(t));
     let index = 0;
     for b in g.blocks {
         let graph = g.blocks.len() > 1;

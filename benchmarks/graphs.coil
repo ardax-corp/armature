@@ -1,3 +1,5 @@
+use armature::branches::GraphCompiler;
+use armature::builtins::machine;
 use armature::Target;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -183,8 +185,8 @@ fn emit(
     Replay plan,
 ) -> Result<Vec<byte>, Error> {
     return match t {
-        Target::SystemV64 => lower(plan, t, g, types, alloc.args, alloc.scratch, x64_nodes),
-        Target::Aapcs64 => lower(plan, t, g, types, alloc.args, alloc.scratch, a64_nodes),
+        Target::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes),
+        Target::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes),
     };
 }
 
@@ -200,10 +202,17 @@ fn bench(Target t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
     for b in g.blocks {
         nodes = nodes + b.nodes.len() + 1;
     }
-    let alloc = LocalAllocator::new(t);
+    let alloc = new LocalAllocator(machine(t));
     let types = verify_graph(g)?;
     let plan = allocate(alloc, g)?;
     let bytes = compile(t, g)?;
+    let compiler = match t {
+        Target::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
+        Target::Aapcs64 => GraphCompiler::new(alloc.target, a64_nodes),
+    };
+    if generate_graph(compiler, g)? != bytes {
+        raise Error::Unsupported("inconsistent reused backend output");
+    }
     let replayed = emit(t, alloc, g, types, plan)?;
     if replayed != bytes {
         raise Error::Unsupported("inconsistent benchmark output");
@@ -239,12 +248,19 @@ fn bench(Target t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
         i = i + 1;
     }
     let done = mono_nanos();
-    if check != 2 * rounds * (g.blocks.len() + bytes.len()) {
+    i = 0;
+    while i < rounds {
+        let result = generate_graph(compiler, g)?;
+        check = check + result.len();
+        i = i + 1;
+    }
+    let reused = mono_nanos();
+    if check != rounds * (2 * g.blocks.len() + 3 * bytes.len()) {
         raise Error::Unsupported("inconsistent benchmark output");
     }
     let _ = println(
         nodes.show() + " " + (verified - start).show() + " " + (allocated - verified).show() + " " +
-        (emitted - allocated).show() + " " + (done - emitted).show(),
+        (emitted - allocated).show() + " " + (done - emitted).show() + " " + (reused - done).show(),
     );
     return Ok(bytes);
 }

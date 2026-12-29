@@ -1,5 +1,5 @@
 use armature::Code;
-use armature::Target;
+use armature::machine::Machine;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
 use armature::stack::access;
@@ -19,18 +19,18 @@ fn source(int loc, int words) -> int {
 // are spills the allocator has reserved both scratch registers.
 fn arrange<T: MoveSink>(
     T sink,
-    Target target,
+    Machine target,
     Vec<int> regs,
     int pointer,
     Vec<int> inputs,
     int words,
 ) {
-    let args: Vec<int> = [7, 6, 2, 1, 8, 9, 11];
-    let scratch = 10;
-    if target == Target::Aapcs64 {
-        args = [0, 1, 2, 3, 4, 5, 6, 7, 16];
-        scratch = 17;
+    let args: Vec<int> = Vec::with_capacity(target.abi.args.len() + 1);
+    for reg in target.abi.args {
+        args.push(reg);
     }
+    args.push(target.abi.pointer);
+    let scratch = target.abi.temporary;
     let fixed = args.len() - 1;
     let sources: Vec<int> = Vec::with_capacity(args.len());
     let i = 0;
@@ -52,43 +52,38 @@ fn arrange<T: MoveSink>(
 
 fn indirect(
     Code code,
-    Target target,
+    Machine target,
     Vec<int> regs,
     int pointer,
     Vec<int> inputs,
     int live,
     int dst,
 ) {
-    let (fixed, limit) = match target {
-        Target::SystemV64 => (6, 12),
-        Target::Aapcs64 => (8, 16),
-    };
+    let abi = target.abi;
+    let fixed = abi.args.len();
     let overflow = inputs.len() - fixed;
     if overflow < 0 {
         overflow = 0;
     }
     let words = overflow;
-    let r = 0;
-    while r < limit {
-        if (live & (1 << r)) != 0 {
-            words = words + 1;
-        }
-        r = r + 1;
+    let limit = 0;
+    let mask = live;
+    while mask != 0 {
+        words = words + (mask & 1);
+        mask = mask >> 1;
+        limit = limit + 1;
     }
-    // SysV enters with RSP mod 16 = 8. AAPCS64 enters aligned and must
-    // preserve its incoming link register across BLR.
     let link = FIRST_SLOT + words;
-    if target == Target::Aapcs64 {
-        words = (words + 2) & -2;
-    } else {
-        words = words | 1;
+    if abi.link >= 0 {
+        words = words + 1;
     }
+    words = (abi.aligned(words * 8 + abi.entry_bytes) - abi.entry_bytes) / 8;
     adjust(code, target, words * 8, true);
-    if target == Target::Aapcs64 {
-        access(code, target, 30, link, true);
+    if abi.link >= 0 {
+        access(code, target, abi.link, link, true);
     }
     let slot = FIRST_SLOT + overflow;
-    r = 0;
+    let r = 0;
     while r < limit {
         if (live & (1 << r)) != 0 {
             access(code, target, r, slot, true);
@@ -97,22 +92,12 @@ fn indirect(
         r = r + 1;
     }
     arrange(code, target, regs, pointer, inputs, words);
-    match target {
-        Target::SystemV64 => {
-            code.emit(0x41);
-            code.emit(0xff);
-            code.emit(0xd3); // call r11
-            if dst > 0 {
-                code.x86_rr(0x8b, dst, 0, true);
-            }
-        },
-        Target::Aapcs64 => {
-            code.word(0xd63f0200); // blr x16
-            if dst > 0 {
-                code.word(0xaa0003e0 | dst);
-            }
-            access(code, target, 30, link, false);
-        },
+    target.call(code, abi.pointer);
+    if dst >= 0 && dst != abi.result {
+        target.copy(code, dst, abi.result);
+    }
+    if abi.link >= 0 {
+        access(code, target, abi.link, link, false);
     }
     slot = FIRST_SLOT + overflow;
     r = 0;

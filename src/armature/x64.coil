@@ -8,7 +8,8 @@ use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::branches::lower;
 use armature::branches::LocalAllocator;
-use armature::Target;
+use armature::machine::Machine;
+use armature::machine::Abi;
 use armature::Code;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -16,8 +17,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::layout_with;
-use armature::immediates::NativeInputs;
+use armature::registers::layout_for;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -29,17 +29,7 @@ class SystemV {}
 
 // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
 fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout_with(
-        new NativeInputs(Target::SystemV64),
-        f.params.len(),
-        f.nodes,
-        [f.output],
-        [7, 6, 2, 1, 8, 9],
-        0xfc7,
-        (1 << 10) | (1 << 11),
-        f.output,
-        0,
-    );
+    return layout_for(machine(), f);
 }
 
 impl Backend for SystemV {
@@ -48,13 +38,14 @@ impl Backend for SystemV {
         Function f,
         Vec<Width> widths,
     ) -> Result<Vec<byte>, Error> {
-        let (regs, frame, saved) = function_layout(f)?;
+        let target = machine();
+        let (regs, frame, saved) = layout_for(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
-        adjust(code, Target::SystemV64, frame, true);
-        load_params(code, Target::SystemV64, f.params.len(), regs, frame, true);
-        emit_nodes(code, f.nodes, widths, regs, saved);
-        let src = reload(code, Target::SystemV64, regs[f.output], 0);
-        adjust(code, Target::SystemV64, frame, false);
+        adjust(code, target, frame, true);
+        load_params(code, target, f.params.len(), regs, frame, true);
+        emit_nodes(code, target, f.nodes, widths, regs, saved);
+        let src = reload(code, target, regs[f.output], 0);
+        adjust(code, target, frame, false);
         if src != 0 {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
         }
@@ -160,7 +151,14 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
     }
 }
 
-fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+fn emit_nodes(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+) {
     let call_index = 0;
     let params = widths.len() - nodes.len();
     let id = params;
@@ -176,11 +174,11 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
         }
         match node {
             Node::Call(pointer, inputs, _) => {
-                indirect(code, Target::SystemV64, regs, pointer, inputs, saved[call_index], dst);
+                indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
             },
             Node::Convert(kind, value) => {
-                let src = reload(code, Target::SystemV64, regs[value], 10);
+                let src = reload(code, target, regs[value], 10);
                 match kind {
                     Conversion::Truncate => {
                         if dst != src {
@@ -192,7 +190,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 }
             },
             Node::LoadNarrow(size, ext, w, address) => {
-                let base = reload(code, Target::SystemV64, regs[address], 10);
+                let base = reload(code, target, regs[address], 10);
                 let op = 0x0fb6;
                 if size == Narrow::Half {
                     op = op | 1;
@@ -203,8 +201,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 memory(code, op, w == Width::I64, base, dst);
             },
             Node::StoreNarrow(size, address, value) => {
-                let src = reload(code, Target::SystemV64, regs[value], 10);
-                let base = reload(code, Target::SystemV64, regs[address], 11);
+                let src = reload(code, target, regs[value], 10);
+                let base = reload(code, target, regs[address], 11);
                 let op = 0x88;
                 if size == Narrow::Half {
                     code.emit(0x66);
@@ -216,12 +214,12 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 }
             },
             Node::Load(w, address) => {
-                let base = reload(code, Target::SystemV64, regs[address], 10);
+                let base = reload(code, target, regs[address], 10);
                 memory(code, 0x8b, w == Width::I64, base, dst);
             },
             Node::Store(address, value) => {
-                let src = reload(code, Target::SystemV64, regs[value], 10);
-                let base = reload(code, Target::SystemV64, regs[address], 11);
+                let src = reload(code, target, regs[value], 10);
+                let base = reload(code, target, regs[address], 11);
                 memory(code, 0x89, widths[value] == Width::I64, base, src);
                 if dst != EFFECT_ONLY && dst != src {
                     code.x86_rr(0x8b, dst, src, widths[value] == Width::I64);
@@ -235,8 +233,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.x86_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
-                let (src, imm) = select(Target::SystemV64, nodes, params, op, a, b);
-                let lhs = reload(code, Target::SystemV64, regs[src], 10);
+                let (src, imm) = select(target.fits, nodes, params, op, a, b);
+                let lhs = reload(code, target, regs[src], 10);
                 let wide = widths[a] == Width::I64;
                 let opcode = match op {
                     Binary::Add => 0x03,
@@ -253,7 +251,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 if imm >= 0 {
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
-                    let rhs = reload(code, Target::SystemV64, regs[b], 11);
+                    let rhs = reload(code, target, regs[b], 11);
                     if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
@@ -272,14 +270,98 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
             },
         }
         if location >= FIRST_SLOT {
-            access(code, Target::SystemV64, dst, location, true);
+            access(code, target, dst, location, true);
         }
     }
 }
 
 impl GraphBackend for SystemV {
     pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
-        let alloc = LocalAllocator::new(Target::SystemV64);
-        return lower(alloc, Target::SystemV64, g, types, alloc.args, alloc.scratch, emit_nodes);
+        let target = machine();
+        let alloc = new LocalAllocator(target);
+        return lower(alloc, target, g, types, emit_nodes);
     }
+}
+
+fn machine() -> Machine {
+    let abi = new Abi([7, 6, 2, 1, 8, 9], 0, 0xfc7, 11, 10, 16, 8, -1);
+    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+}
+
+fn copy_reg(Code code, int dst, int src) {
+    code.x86_rr(0x8b, dst, src, true);
+}
+
+fn stack_word(Code code, int reg, int slot, bool store) {
+    // MOV r64, [RSP + displacement], or the reverse.
+    code.emit(0x48 | ((reg >> 3) << 2));
+    if store {
+        code.emit(0x89);
+    } else {
+        code.emit(0x8b);
+    }
+    let modrm = ((reg & 7) << 3) | 4;
+    if slot >= 16 {
+        modrm = modrm | 0x80;
+    } else if slot > 0 {
+        modrm = modrm | 0x40;
+    }
+    code.emit(modrm);
+    code.emit(0x24);
+    if slot >= 16 {
+        code.word(slot * 8);
+    } else if slot > 0 {
+        code.emit(slot * 8);
+    }
+}
+
+fn frame_change(Code code, int size, bool enter) {
+    code.emit(0x48);
+    if size < 128 {
+        code.emit(0x83);
+    } else {
+        code.emit(0x81);
+    }
+    if enter {
+        code.emit(0xec);
+    } else {
+        code.emit(0xc4);
+    }
+    if size < 128 {
+        code.emit(size);
+    } else {
+        code.word(size);
+    }
+}
+
+fn jump(Code code, int condition) -> int {
+    if condition < 0 {
+        code.emit(0xe9);
+    } else {
+        code.x86_rr(0x85, condition, condition, false);
+        code.emit(0x0f);
+        code.emit(0x84);
+    }
+
+    let site = code.offset();
+    code.word(0);
+    return site;
+}
+
+fn patch(Code code, int site, int dest) -> bool {
+    return code.patch_x86(site, dest);
+}
+
+fn ret(Code code) {
+    code.emit(0xc3);
+}
+
+fn call_reg(Code code, int reg) {
+    code.emit(0x40 | (reg >> 3));
+    code.emit(0xff);
+    code.emit(0xd0 | (reg & 7));
+}
+
+fn fits(Binary op, int n) -> bool {
+    return n >= -2147483648 && n <= 2147483647;
 }

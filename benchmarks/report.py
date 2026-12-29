@@ -41,7 +41,7 @@ def sample(arch, case, rounds, path):
     line, *status = result.stdout.splitlines()
     nodes, *elapsed = map(int, line.split())
     rss = int(status[0].split()[1]) if status else None
-    if len(elapsed) != 4 or nodes <= 0 or min(elapsed) <= 0:
+    if len(elapsed) != 5 or nodes <= 0 or min(elapsed) <= 0:
         raise ValueError(result.stdout)
     return nodes, [t / rounds for t in elapsed], rss, path.read_bytes()
 
@@ -62,7 +62,7 @@ def report(arch, case, samples, budget, path):
     rss = str(max(peaks)) if peaks else "n/a"
     stack = stack_accesses(arch, code)
     timings = " ".join(f"{t:9.0f}" for t in phases)
-    print(f"{arch:8} {case:9} {nodes:5} {rounds:6} {timings} {phases[-1]/nodes:8.1f}"
+    print(f"{arch:8} {case:9} {nodes:5} {rounds:6} {timings} {phases[3]/nodes:8.1f}"
           f" {len(code):6} {stack:5} {rss:7}    n/a", flush=True)
 
     return len(code), stack
@@ -114,7 +114,7 @@ def main():
     if args.samples < 1 or args.nodes < 1:
         parser.error("samples and nodes must be positive")
     print(f"Median of {args.samples} samples, phase times in ns/function, peak RSS in KiB")
-    print("target   case      nodes rounds    verify     alloc      emit     total  ns/node"
+    print("target   case      nodes rounds    verify     alloc      emit     total    reused  ns/node"
           "  bytes stack RSS_KiB allocs")
     rows = {}
     with tempfile.TemporaryDirectory(dir="target") as tmp:

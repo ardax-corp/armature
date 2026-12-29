@@ -227,3 +227,36 @@ Darwin and Coil integration independent of RV64 availability.
    arguments, align SP to 16 bytes and preserve ra and [live words](calls.md).
    Test callbacks that clobber all volatile registers. Named symbols depend
    on #16 and callee-saved allocation on #15.
+
+### Shared target measurements
+
+For [#23](https://github.com/ardax-corp/armature/issues/23), the shared
+allocator, graph, stack and call paths use [machine descriptors](targets.md).
+ELF selection is centralized in the built-in registry. Third-party targets
+can supply their own descriptor to a graph compiler and an ELF module.
+The postfix API keeps its original two targets.
+
+The 26 x86-64 and AArch64 objects from the cross suite, including the
+adapter fixtures, matched the pre-refactor objects byte for byte. All 18
+static size and stack limits also passed. The following numbers are median
+total ns/function on a shared x86-64 Linux host with Coil 6e55327, release,
+call folding off. We alternated six runs of each binary. The baseline uses
+the graph backend at 3185263, unchanged in 4f46563. The new benchmark measures setup
+and reuse of one GraphCompiler. Both paths verify each graph every time.
+
+| Target | Graph | Rounds per run | Before | New per function | Reused |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | add5 | 30000 | 3199 | 3806 | 3294 |
+| x86-64 | pressure | 2000 | 21307 | 26535 | 25560 |
+| x86-64 | diamonds | 100 | 443534 | 536923 | 495023 |
+| x86-64 | calls | 1000 | 35007 | 45857 | 39967 |
+| AArch64 | add5 | 30000 | 3047 | 3775 | 3120 |
+| AArch64 | pressure | 2000 | 21005 | 23091 | 22585 |
+| AArch64 | diamonds | 100 | 493877 | 495482 | 488976 |
+| AArch64 | calls | 1000 | 35924 | 41897 | 41351 |
+
+Reuse recovered most of the setup cost on add5. Several larger samples
+still compiled more slowly. Profile the callback dispatch and per-call
+argument lists before extending the interface. Recheck on an idle host
+since individual runs varied. The graph benchmark now reports both modes
+and compares their output to allocation replay.

@@ -1,5 +1,6 @@
+use armature::graph::GraphBackend;
 use armature::Code;
-use armature::Target;
+use armature::machine::Machine;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -8,7 +9,6 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::registers::layout_with;
-use armature::immediates::NativeInputs;
 use armature::registers::MAX_ARGUMENTS;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -37,7 +37,7 @@ fn roots(Exit exit) -> Vec<int> {
     return ids;
 }
 
-fn copy_reg(Code code, Target target, int dst, int src) {
+fn copy_reg(Code code, Machine target, int dst, int src) {
     if src >= FIRST_SLOT {
         access(code, target, dst, src, false);
         return;
@@ -45,19 +45,16 @@ fn copy_reg(Code code, Target target, int dst, int src) {
     if dst == src {
         return;
     }
-    match target {
-        Target::SystemV64 => code.x86_rr(0x8b, dst, src, true),
-        Target::Aapcs64 => code.word(0xaa0003e0 | (src << 16) | dst),
-    }
+    target.copy(code, dst, src);
 }
 
 // A test sink can interpret the exact same sequence of moves symbolically.
 trait MoveSink<T> {
-    fn move_value(T sink, Target target, int dst, int src, int scratch) -> unit {}
+    fn move_value(T sink, Machine target, int dst, int src, int scratch) -> unit {}
 }
 
 impl MoveSink for Code {
-    pub fn move_value(Code sink, Target target, int dst, int src, int scratch) {
+    pub fn move_value(Code sink, Machine target, int dst, int src, int scratch) {
         if dst >= FIRST_SLOT {
             let reg = reload(sink, target, src, scratch);
             access(sink, target, reg, dst, true);
@@ -71,7 +68,7 @@ impl MoveSink for Code {
 // pending move reads it. Save one old destination to break each cycle.
 fn transfer<T: MoveSink>(
     T sink,
-    Target target,
+    Machine target,
     Edge edge,
     Vec<int> regs,
     Vec<int> args,
@@ -99,7 +96,7 @@ fn transfer<T: MoveSink>(
 // Destinations are distinct registers, sources are registers or stack slots.
 // Scratch cannot be a destination. If it is a source it is consumed before
 // any cycle break, since a stalled schedule has only destination sources.
-fn parallel<T: MoveSink>(T sink, Target target, Vec<int> args, Vec<int> sources, int scratch) {
+fn parallel<T: MoveSink>(T sink, Machine target, Vec<int> args, Vec<int> sources, int scratch) {
     let pending = 0;
     let j = 0;
     while j < sources.len() {
@@ -146,30 +143,6 @@ fn parallel<T: MoveSink>(T sink, Target target, Vec<int> args, Vec<int> sources,
     }
 }
 
-// A negative condition emits an unconditional jump. Otherwise jump on
-// I32 zero, ignoring the unspecified high half of an ABI argument.
-fn branch(Code code, Target target, int condition) -> int {
-    match target {
-        Target::SystemV64 => {
-            if condition < 0 {
-                code.emit(0xe9);
-            } else {
-                code.x86_rr(0x85, condition, condition, false);
-                code.emit(0x0f);
-                code.emit(0x84);
-            }
-        },
-        Target::Aapcs64 => {
-            if condition >= 0 {
-                code.word(0x35000040 | condition);
-            }
-        },
-    }
-    let site = code.offset();
-    code.word(0);
-    return site;
-}
-
 // Native lowering consumes one block at a time. Alternative sources can
 // replay verified placements without retaining all of them on the hot path.
 trait Locations<T> {
@@ -177,47 +150,25 @@ trait Locations<T> {
 }
 
 class LocalAllocator {
-    target: Target,
-    pub args: Vec<int>,
-    available: int,
-    reserved: int,
-    pub scratch: int,
+    pub target: Machine,
 }
 
 impl LocalAllocator {
-    pub static fn new(Target target) -> LocalAllocator {
-        return match target {
-            Target::SystemV64 => new LocalAllocator(
-                target,
-                [7, 6, 2, 1, 8, 9],
-                0x7c7,
-                (1 << 10) | (1 << 11),
-                11,
-            ),
-            Target::Aapcs64 => new LocalAllocator(
-                target,
-                [0, 1, 2, 3, 4, 5, 6, 7],
-                0xffff,
-                (1 << 16) | (1 << 17),
-                16,
-            ),
-        };
-    }
-
     pub fn allocate(Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
         return layout_with(
-            new NativeInputs(self.target),
+            self.target,
             block.params.len(),
             block.nodes,
             roots(block.exit),
-            self.args,
-            self.available,
-            self.reserved,
+            self.target.abi.args,
+            self.target.abi.available & ~(1 << self.target.abi.pointer),
+            self.target.abi.reserved(),
             match block.exit {
                 Exit::Return(id) => id,
                 default => -1,
             },
-            0,
+            self.target.abi.result,
+            self.target.abi.alignment,
         );
     }
 }
@@ -234,13 +185,13 @@ impl Locations for LocalAllocator {
 
 fn lower<T: Locations>(
     T source,
-    Target target,
+    Machine target,
     Graph g,
     Vec<Vec<Width>> types,
-    Vec<int> args,
-    int scratch,
-    fn(Code, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Vec<byte>, Error> {
+    let args = target.abi.args;
+    let scratch = target.abi.pointer;
     // Reserve one shared area for wide edges, including loops to block zero.
     let max_params = args.len();
     let entry_count = g.blocks[0].params.len();
@@ -266,16 +217,13 @@ fn lower<T: Locations>(
     if reentry && entry_count > max_params {
         max_params = entry_count;
     }
-    let area = ((max_params - args.len()) * 8 + 15) & -16;
+    let area = target.abi.aligned((max_params - args.len()) * 8);
     let code = Code::reserve(g.blocks.len() * 16);
     adjust(code, target, area, true);
     if reentry {
         // Only the external entry uses the caller's stack. A loop must
         // never overwrite that stack or repeat this initialization.
-        let skip = match target {
-            Target::SystemV64 => 1,
-            Target::Aapcs64 => 0,
-        };
+        let skip = target.abi.entry_bytes / 8;
         let i = args.len();
         while i < entry_count {
             let slot = FIRST_SLOT + i - args.len();
@@ -296,49 +244,72 @@ fn lower<T: Locations>(
         } else {
             load_params(code, target, block.params.len(), regs, frame, false);
         }
-        emit_nodes(code, block.nodes, types[index], regs, saved);
+        emit_nodes(code, target, block.nodes, types[index], regs, saved);
         match block.exit {
             Exit::Unset => {
                 raise Error::MissingExit(index);
             },
             Exit::Return(id) => {
-                copy_reg(code, target, 0, regs[id]);
+                copy_reg(code, target, target.abi.result, regs[id]);
                 adjust(code, target, frame, false);
                 adjust(code, target, area, false);
-                match target {
-                    Target::SystemV64 => code.emit(0xc3),
-                    Target::Aapcs64 => code.word(0xd65f03c0),
-                }
+                target.ret(code);
             },
             Exit::Jump(edge) => {
                 transfer(code, target, edge, regs, args, scratch, frame);
                 adjust(code, target, frame, false);
                 if edge.target != index + 1 {
-                    fixes.push((branch(code, target, -1), edge.target));
+                    fixes.push((target.jump(code, -1), edge.target));
                 }
             },
             Exit::Branch(cond, yes, no) => {
                 let condition = reload(code, target, regs[cond], scratch);
-                let skip = branch(code, target, condition);
+                let skip = target.jump(code, condition);
                 transfer(code, target, yes, regs, args, scratch, frame);
                 adjust(code, target, frame, false);
-                fixes.push((branch(code, target, -1), yes.target));
-                if code.patch(target, skip, code.offset(), index).is_err() {
+                fixes.push((target.jump(code, -1), yes.target));
+                if !target.patch(code, skip, code.offset()) {
                     raise Error::JumpRange(index);
                 }
                 transfer(code, target, no, regs, args, scratch, frame);
                 adjust(code, target, frame, false);
                 if no.target != index + 1 {
-                    fixes.push((branch(code, target, -1), no.target));
+                    fixes.push((target.jump(code, -1), no.target));
                 }
             },
         }
     }
     for fix in fixes {
         let (site, dest) = fix;
-        if code.patch(target, site, labels[dest], dest).is_err() {
+        if !target.patch(code, site, labels[dest]) {
             raise Error::JumpRange(dest);
         }
     }
     return Ok(code.finish());
+}
+
+/// Reuse one target and its allocation policy across verified graphs.
+class GraphCompiler {
+    allocator: LocalAllocator,
+    emit: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+}
+
+impl GraphCompiler {
+    pub static fn new(
+        Machine target,
+        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit,
+    ) -> GraphCompiler {
+        return new GraphCompiler(new LocalAllocator(target), emit);
+    }
+}
+
+impl GraphBackend for GraphCompiler {
+    pub fn emit_graph(
+        GraphCompiler backend,
+        Graph g,
+        Vec<Vec<Width>> types,
+    ) -> Result<Vec<byte>, Error> {
+        let alloc = backend.allocator;
+        return lower(alloc, alloc.target, g, types, backend.emit);
+    }
 }

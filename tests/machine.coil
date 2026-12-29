@@ -1,0 +1,98 @@
+use tests::{assert, matches};
+use armature::Code;
+use armature::CompileError;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::machine::Machine;
+use armature::machine::Abi;
+use armature::a64::machine;
+use armature::branches::LocalAllocator;
+use armature::branches::lower;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::builtins::ElfTarget;
+use armature::elf::Module;
+use armature::calls::indirect;
+
+// Trace only the instructions this test needs. Register zero is unavailable.
+fn trace_copy(Code code, int dst, int src) {
+    code.emit(dst);
+    code.emit(src);
+}
+
+fn trace_return(Code code) {
+    code.emit(99);
+}
+
+fn trace_call(Code code, int reg) {
+    code.emit(reg);
+}
+
+fn trace_frame(Code code, int bytes, bool enter) {
+    code.emit(bytes);
+}
+
+fn trace_stack(Code code, int reg, int slot, bool store) {
+    code.emit(reg);
+    code.emit(slot);
+}
+
+fn trace_machine() -> Machine {
+    let m = machine();
+    m.abi = new Abi([11], 10, (1 << 10) | (1 << 11), 5, 6, 32, 0, 1);
+    m.copy = trace_copy;
+    m.ret = trace_return;
+    m.call = trace_call;
+    m.frame = trace_frame;
+    m.stack = trace_stack;
+    return m;
+}
+
+fn empty(Code code, Machine m, Vec<Node> nodes, Vec<Width> types, Vec<int> regs, Vec<int> saved) {
+    if nodes.len() != 0 {
+        code.emit(255);
+    }
+}
+
+fn trace_graph(Graph g) -> Result<Vec<byte>, Error> {
+    let m = trace_machine();
+    return lower(new LocalAllocator(m), m, g, verify_graph(g)?, empty);
+}
+
+fn unused(Function f) -> Result<Vec<byte>, Error> {
+    raise Error::BadBody;
+}
+
+test("a custom graph ABI selects argument, result and return independently") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], Width::I64);
+    let expected: Vec<byte> = [10, 11, 99];
+    assert!(trace_graph(g).unwrap_or(Vec::new()) == expected);
+    let format = new ElfTarget(243, 4, 3, unused, trace_graph);
+    assert!(matches!(Err(CompileError::BadAlignment), Module::with_target(format)));
+    format.instruction_bytes = 1;
+    match Module::with_target(format) {
+        Ok(m) => {
+            format.instruction_bytes = 0;
+            assert!(matches!(Ok(0), m.graph("trace", g)));
+            let bytes = m.finish();
+            assert!(bytes[18] == 243 as byte && bytes[48] == 4 as byte);
+            assert!(bytes[64] == 10 as byte && bytes[66] == 99 as byte);
+        },
+        Err(_) => {
+            raise "module creation failed";
+        },
+    }
+}
+
+test("an indirect call honors link, pointer, alignment and nonzero result") {
+    let code = Code::reserve(32);
+    indirect(code, trace_machine(), [11], 0, [], 0, 11);
+    let expected: Vec<byte> = [32, 1, 0, 5, 11, 5, 11, 10, 1, 0, 32];
+    assert!(code.finish() == expected);
+}

@@ -78,3 +78,19 @@ scripts/check-link.sh
 The test executable enters at `run_module` with registers and a return
 address supplied by the emulator. For a normal application, link the object
 with your program's usual startup files and runtime.
+
+## Custom targets
+
+Call `Module::with_target(format)` with an
+`armature::builtins::ElfTarget`. Construct it with the ELF machine number,
+unsigned 32-bit flags, instruction size in bytes, a function compiler and
+a graph compiler. Use 1 for variable-length instructions. The size must
+be positive and divide the 16-byte function alignment. Invalid descriptors
+return `BadMachine`, `BadFlags` or `BadAlignment` before accepting bodies.
+
+Each compiler receives a `Function` or `Graph` and returns
+`Result<Vec<byte>, armature::ir::Error>`. Have the callbacks verify their
+input through `generate` and `generate_graph` with your backend.
+The module snapshots the descriptor at construction. As with built-in
+targets, raw definitions must already match the ABI and be relocation-free.
+See [adding a native target](targets.md) for the shared lowering interface.

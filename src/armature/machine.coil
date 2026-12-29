@@ -1,0 +1,55 @@
+use armature::passes::Inputs;
+use armature::ir::Node;
+use armature::ir::operands;
+use armature::immediates::select;
+use armature::Code;
+use armature::ir::Binary;
+
+// Integer register convention. Masks use the encoder's register numbers.
+// The pointer register is reserved at block boundaries for parallel copies.
+class Abi {
+    pub args: Vec<int>,
+    pub result: int,
+    pub available: int,
+    pub pointer: int,
+    pub temporary: int,
+    pub alignment: int,
+    pub entry_bytes: int,
+    pub link: int,
+}
+
+impl Abi {
+    pub fn reserved() -> int {
+        return (1 << self.pointer) | (1 << self.temporary);
+    }
+
+    pub fn aligned(int bytes) -> int {
+        return (bytes + self.alignment - 1) & -self.alignment;
+    }
+}
+
+// One descriptor per compilation, shared by all blocks.
+class Machine {
+    pub abi: Abi,
+    pub copy: fn(Code, int, int) -> unit,
+    pub stack: fn(Code, int, int, bool) -> unit,
+    pub frame: fn(Code, int, bool) -> unit,
+    pub jump: fn(Code, int) -> int,
+    pub patch: fn(Code, int, int) -> bool,
+    pub ret: fn(Code) -> unit,
+    pub call: fn(Code, int) -> unit,
+    pub fits: fn(Binary, int) -> bool,
+}
+
+impl Inputs for Machine {
+    pub fn uses(Machine policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
+        if let Node::Apply(op, a, b) = node {
+            let (src, imm) = select(policy.fits, nodes, params, op, a, b);
+            if imm >= 0 {
+                return (src, -1);
+            }
+            return (a, b);
+        }
+        return operands(node);
+    }
+}

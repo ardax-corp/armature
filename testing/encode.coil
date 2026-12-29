@@ -1,3 +1,4 @@
+use armature::builtins::machine;
 use armature::ir::Function;
 use armature::ir::generate;
 use armature::x64::SystemV;
@@ -17,7 +18,6 @@ use armature::ir::Narrow;
 use armature::ir::Extension;
 use armature::x64::emit_nodes as x64;
 use armature::a64::emit_nodes as a64;
-use armature::branches::branch;
 use armature::stack::adjust;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
@@ -40,23 +40,24 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::LtU,
     ];
     let code = Code::reserve(32);
+    let target = machine(t);
     if op == 22 || op == 23 {
-        adjust(code, t, n, op == 22);
+        adjust(code, target, n, op == 22);
     } else if op == 24 || op == 25 {
-        access(code, t, a, FIRST_SLOT + n, op == 24);
+        access(code, target, a, FIRST_SLOT + n, op == 24);
     } else if op == 26 || op == 27 {
         let condition = if op == 26 {
             a
         } else {
             -1
         };
-        let site = branch(code, t, condition);
+        let site = target.jump(code, condition);
         let dest = if t == Target::SystemV64 {
             site + 4 + n
         } else {
             site + n
         };
-        if code.patch(t, site, dest, 0).is_err() {
+        if !target.patch(code, site, dest) {
             raise "patch failed";
         }
     } else if op == 31 {
@@ -133,8 +134,8 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         };
         let saved: Vec<int> = [0];
         match t {
-            Target::SystemV64 => x64(code, [node], [w, w, w], [a, b, dst], saved),
-            Target::Aapcs64 => a64(code, [node], [w, w, w], [a, b, dst], saved),
+            Target::SystemV64 => x64(code, target, [node], [w, w, w], [a, b, dst], saved),
+            Target::Aapcs64 => a64(code, target, [node], [w, w, w], [a, b, dst], saved),
         }
     }
     return Ok(code.finish());

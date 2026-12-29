@@ -1,9 +1,4 @@
-use armature::Target;
-use armature::ir::Node;
-use armature::ir::Binary;
-use armature::ir::Width;
-use armature::ir::operands;
-use armature::passes::Inputs;
+use armature::ir::{Node, Binary, Width};
 
 // Interpret the low word as signed for sign-extending immediate fields.
 fn literal(Node node) -> int {
@@ -16,53 +11,32 @@ fn literal(Node node) -> int {
     return 0;
 }
 
-fn fits(Target target, Binary op, Node node) -> bool {
+fn fits(fn(Binary, int) -> bool accepts, Binary op, Node node) -> bool {
     if let Node::Const(_, _) = node {
-        let n = literal(node);
-        if target == Target::SystemV64 {
-            return n >= -2147483648 && n <= 2147483647;
-        }
-        if op != Binary::Add &&
-           op != Binary::Sub &&
-           op != Binary::Eq &&
-           op != Binary::LtS &&
-           op != Binary::LtU {
-            return false;
-        }
-        return (n >= -4095 && n <= 4095) || ((n & 4095) == 0 && n >= -16773120 && n <= 16773120);
+        return accepts(op, literal(node));
     }
     return false;
 }
 
 // Return the register operand and the literal ID, or -1 for no immediate.
 // The same rule drives physical liveness, allocation and instruction emission.
-fn select(Target t, Vec<Node> nodes, int params, Binary op, int a, int b) -> (int, int) {
-    if b >= params && fits(t, op, nodes[b - params]) {
+fn select(
+    fn(Binary, int) -> bool accepts,
+    Vec<Node> nodes,
+    int params,
+    Binary op,
+    int a,
+    int b,
+) -> (int, int) {
+    if b >= params && fits(accepts, op, nodes[b - params]) {
         return (a, b);
     }
     if a >= params &&
        op != Binary::Sub &&
        op != Binary::LtS &&
        op != Binary::LtU &&
-       fits(t, op, nodes[a - params]) {
+       fits(accepts, op, nodes[a - params]) {
         return (b, a);
     }
     return (a, -1);
-}
-
-class NativeInputs {
-    pub target: Target,
-}
-
-impl Inputs for NativeInputs {
-    pub fn uses(NativeInputs policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
-        if let Node::Apply(op, a, b) = node {
-            let (src, imm) = select(policy.target, nodes, params, op, a, b);
-            if imm >= 0 {
-                return (src, -1);
-            }
-            return (a, b);
-        }
-        return operands(node);
-    }
 }

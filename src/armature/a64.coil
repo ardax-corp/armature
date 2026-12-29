@@ -8,7 +8,8 @@ use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::branches::lower;
 use armature::branches::LocalAllocator;
-use armature::Target;
+use armature::machine::Machine;
+use armature::machine::Abi;
 use armature::Code;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -16,8 +17,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::layout_with;
-use armature::immediates::NativeInputs;
+use armature::registers::layout_for;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::load_params;
@@ -28,28 +28,19 @@ use armature::stack::FIRST_SLOT;
 class Aapcs {}
 
 fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout_with(
-        new NativeInputs(Target::Aapcs64),
-        f.params.len(),
-        f.nodes,
-        [f.output],
-        [0, 1, 2, 3, 4, 5, 6, 7],
-        0xffff,
-        (1 << 16) | (1 << 17),
-        f.output,
-        0,
-    );
+    return layout_for(machine(), f);
 }
 
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
-        let (regs, frame, saved) = function_layout(f)?;
+        let target = machine();
+        let (regs, frame, saved) = layout_for(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
-        adjust(code, Target::Aapcs64, frame, true);
-        load_params(code, Target::Aapcs64, f.params.len(), regs, frame, true);
-        emit_nodes(code, f.nodes, widths, regs, saved);
-        let src = reload(code, Target::Aapcs64, regs[f.output], 0);
-        adjust(code, Target::Aapcs64, frame, false);
+        adjust(code, target, frame, true);
+        load_params(code, target, f.params.len(), regs, frame, true);
+        emit_nodes(code, target, f.nodes, widths, regs, saved);
+        let src = reload(code, target, regs[f.output], 0);
+        adjust(code, target, frame, false);
         if src != 0 {
             let mov = 0x2a0003e0;
             if f.result == Width::I64 {
@@ -87,7 +78,14 @@ fn immediate(Code code, Binary op, int size, int dst, int src, int n, bool compa
     code.word(word | (magnitude << 10));
 }
 
-fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+fn emit_nodes(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+) {
     let call_index = 0;
     let params = widths.len() - nodes.len();
     let id = params;
@@ -103,11 +101,11 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
         }
         match node {
             Node::Call(pointer, inputs, _) => {
-                indirect(code, Target::Aapcs64, regs, pointer, inputs, saved[call_index], dst);
+                indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
             },
             Node::Convert(kind, value) => {
-                let src = reload(code, Target::Aapcs64, regs[value], 16);
+                let src = reload(code, target, regs[value], 16);
                 match kind {
                     Conversion::Truncate => {
                         if dst != src {
@@ -119,7 +117,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 }
             },
             Node::LoadNarrow(size, ext, w, address) => {
-                let base = reload(code, Target::Aapcs64, regs[address], 16);
+                let base = reload(code, target, regs[address], 16);
                 let op = 0x39400000;
                 if ext == Extension::Signed {
                     op = 0x39800000;
@@ -133,8 +131,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.word(op | (base << 5) | dst);
             },
             Node::StoreNarrow(size, address, value) => {
-                let src = reload(code, Target::Aapcs64, regs[value], 16);
-                let base = reload(code, Target::Aapcs64, regs[address], 17);
+                let src = reload(code, target, regs[value], 16);
+                let base = reload(code, target, regs[address], 17);
                 let op = 0x39000000;
                 if size == Narrow::Half {
                     op = 0x79000000;
@@ -145,7 +143,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 }
             },
             Node::Load(w, address) => {
-                let base = reload(code, Target::Aapcs64, regs[address], 16);
+                let base = reload(code, target, regs[address], 16);
                 let op = 0xb9400000;
                 if w == Width::I64 {
                     op = 0xf9400000;
@@ -153,8 +151,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.word(op | (base << 5) | dst);
             },
             Node::Store(address, value) => {
-                let src = reload(code, Target::Aapcs64, regs[value], 16);
-                let base = reload(code, Target::Aapcs64, regs[address], 17);
+                let src = reload(code, target, regs[value], 16);
+                let base = reload(code, target, regs[address], 17);
                 let op = 0xb9000000;
                 if widths[value] == Width::I64 {
                     op = 0xf9000000;
@@ -172,8 +170,8 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 code.arm_constant(dst, value);
             },
             Node::Apply(op, a, b) => {
-                let (input, imm) = select(Target::Aapcs64, nodes, params, op, a, b);
-                let lhs = reload(code, Target::Aapcs64, regs[input], 16);
+                let (input, imm) = select(target.fits, nodes, params, op, a, b);
+                let lhs = reload(code, target, regs[input], 16);
                 let size = 0;
                 if widths[a] == Width::I64 {
                     size = 0x80000000;
@@ -193,7 +191,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
                 if imm >= 0 {
                     immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
-                    let rhs = reload(code, Target::Aapcs64, regs[b], 17);
+                    let rhs = reload(code, target, regs[b], 17);
                     let src = size | (rhs << 16) | (lhs << 5);
                     if opcode < 16 {
                         code.word(0x6b00001f | src);
@@ -207,14 +205,73 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
             },
         }
         if location >= FIRST_SLOT {
-            access(code, Target::Aapcs64, dst, location, true);
+            access(code, target, dst, location, true);
         }
     }
 }
 
 impl GraphBackend for Aapcs {
     pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
-        let alloc = LocalAllocator::new(Target::Aapcs64);
-        return lower(alloc, Target::Aapcs64, g, types, alloc.args, alloc.scratch, emit_nodes);
+        let target = machine();
+        let alloc = new LocalAllocator(target);
+        return lower(alloc, target, g, types, emit_nodes);
     }
+}
+
+fn machine() -> Machine {
+    let abi = new Abi([0, 1, 2, 3, 4, 5, 6, 7], 0, 0xffff, 16, 17, 16, 0, 30);
+    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+}
+
+fn copy_reg(Code code, int dst, int src) {
+    code.word(0xaa0003e0 | (src << 16) | dst);
+}
+
+fn stack_word(Code code, int reg, int slot, bool store) {
+    let op = 0xf94003e0;
+    if store {
+        op = 0xf90003e0;
+    }
+    code.word(op | (slot << 10) | reg);
+}
+
+fn frame_change(Code code, int size, bool enter) {
+    let op = 0x910003ff;
+    if enter {
+        op = 0xd10003ff;
+    }
+    code.word(op | (size << 10));
+}
+
+fn jump(Code code, int condition) -> int {
+    if condition >= 0 {
+        code.word(0x35000040 | condition);
+    }
+
+    let site = code.offset();
+    code.word(0);
+    return site;
+}
+
+fn patch(Code code, int site, int dest) -> bool {
+    return code.patch_arm(site, dest);
+}
+
+fn ret(Code code) {
+    code.word(0xd65f03c0);
+}
+
+fn call_reg(Code code, int reg) {
+    code.word(0xd63f0000 | (reg << 5));
+}
+
+fn fits(Binary op, int n) -> bool {
+    if op != Binary::Add &&
+       op != Binary::Sub &&
+       op != Binary::Eq &&
+       op != Binary::LtS &&
+       op != Binary::LtU {
+        return false;
+    }
+    return (n >= -4095 && n <= 4095) || ((n & 4095) == 0 && n >= -16773120 && n <= 16773120);
 }

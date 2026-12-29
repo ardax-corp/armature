@@ -29,6 +29,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
+- See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [C function pointers](docs/calls.md) for outgoing calls with integer
   arguments and results.
 - Use the postfix API below for structured branches and loops with two
@@ -182,13 +183,14 @@ once, using the requested node budget divided by its node count.
 | `alloc` | Compute and retain one register and spill assignment per block |
 | `emit` | Emit instructions, edge moves and branch fixups using saved assignments |
 | `total` | Independent end-to-end `generate_graph` timing with normal per-block allocation |
+| `reused` | End-to-end `generate_graph` with a [GraphCompiler](docs/targets.md) constructed once outside the timed loop |
 | `bytes` | Raw machine code size, excluding ELF metadata |
 | `stack` | Static instructions with an explicit RSP or SP memory operand, excluding address calculation and implicit call/return accesses |
 | `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
 | `allocs` | Unavailable on the current Coil build. Live heap bytes do not count allocations |
 
 Phase times are medians in ns/function. They need not sum to the total.
-Each sample runs in a fresh process, checks replay against normal output
+Each sample runs in a fresh process, checks replay and reused compilation against normal output
 byte for byte and includes a warmup. The report rejects changing output
 or incomplete disassembly.
 

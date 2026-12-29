@@ -1,3 +1,4 @@
+use armature::machine::Machine;
 use armature::ir::operands;
 use armature::ir::Error;
 use armature::passes::live_until;
@@ -32,7 +33,7 @@ fn assign(
         raise Error::TooManyParameters(params);
     }
     let last = live_until(params, nodes, roots);
-    let (regs, size, saved) = place(params, nodes, args, available, last, false, -1, -1)?;
+    let (regs, size, saved) = place(params, nodes, args, available, last, false, -1, -1, 16)?;
     return Ok(regs);
 }
 
@@ -59,7 +60,18 @@ fn layout(
     int available,
     int scratch,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
-    return layout_with(new PlainInputs(), params, nodes, roots, args, available, scratch, -1, -1);
+    return layout_with(
+        new PlainInputs(),
+        params,
+        nodes,
+        roots,
+        args,
+        available,
+        scratch,
+        -1,
+        -1,
+        16,
+    );
 }
 
 fn layout_with<T: Inputs>(
@@ -72,15 +84,36 @@ fn layout_with<T: Inputs>(
     int scratch,
     int return_id,
     int result_reg,
+    int alignment,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
     let last = live_with(policy, params, nodes, roots);
-    if let Ok(layout) = place(params, nodes, args, available, last, false, return_id, result_reg) {
+    if let Ok(layout) = place(
+        params,
+        nodes,
+        args,
+        available,
+        last,
+        false,
+        return_id,
+        result_reg,
+        alignment,
+    ) {
         return Ok(layout);
     }
-    return place(params, nodes, args, available & ~scratch, last, true, return_id, result_reg);
+    return place(
+        params,
+        nodes,
+        args,
+        available & ~scratch,
+        last,
+        true,
+        return_id,
+        result_reg,
+        alignment,
+    );
 }
 
 fn place(
@@ -92,6 +125,7 @@ fn place(
     bool spill,
     int return_id,
     int result_reg,
+    int alignment,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
@@ -224,5 +258,21 @@ fn place(
         regs.push(dst);
         free = free | release;
     }
-    return Ok((regs, (slots * 8 + 15) & -16, saved));
+    return Ok((regs, (slots * 8 + alignment - 1) & -alignment, saved));
+}
+
+fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
+    let abi = target.abi;
+    return layout_with(
+        target,
+        f.params.len(),
+        f.nodes,
+        [f.output],
+        abi.args,
+        abi.available,
+        abi.reserved(),
+        f.output,
+        abi.result,
+        abi.alignment,
+    );
 }

@@ -28,6 +28,7 @@ enum Op {
 enum CompileError {
     BadMachine,
     BadFlags,
+    BadAlignment,
     BadSymbol,
     BadControl(int),
     DepthMismatch(int),
@@ -250,27 +251,40 @@ impl Code {
     }
 
     pub fn patch(Target target, int site, int dest, int index) -> Result<int, CompileError> {
-        let delta = dest - site;
-        let bits = delta - 4;
-        match target {
-            Target::SystemV64 => {
-                if bits < -2147483648 || bits > 2147483647 {
-                    raise CompileError::BranchRange(index);
-                }
-            },
-            Target::Aapcs64 => {
-                if ((site | dest) & 3) != 0 || delta < -134217728 || delta >= 134217728 {
-                    raise CompileError::BranchRange(index);
-                }
-                bits = 0x14000000 | ((delta >> 2) & 0x03ffffff);
-            },
+        let valid = match target {
+            Target::SystemV64 => self.patch_x86(site, dest),
+            Target::Aapcs64 => self.patch_arm(site, dest),
+        };
+        if !valid {
+            raise CompileError::BranchRange(index);
         }
+        return Ok(0);
+    }
+
+    pub fn patch_x86(int site, int dest) -> bool {
+        let bits = dest - site - 4;
+        if bits < -2147483648 || bits > 2147483647 {
+            return false;
+        }
+        self.replace_word(site, bits);
+        return true;
+    }
+
+    pub fn patch_arm(int site, int dest) -> bool {
+        let delta = dest - site;
+        if ((site | dest) & 3) != 0 || delta < -134217728 || delta >= 134217728 {
+            return false;
+        }
+        self.replace_word(site, 0x14000000 | ((delta >> 2) & 0x03ffffff));
+        return true;
+    }
+
+    pub fn replace_word(int site, int bits) {
         let j = 0;
         while j < 4 {
             self.bytes[site + j] = ((bits >> (j * 8)) & 255) as byte;
             j = j + 1;
         }
-        return Ok(0);
     }
 
     pub static fn build(Target target, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {

@@ -1,16 +1,12 @@
+use armature::builtins::{ElfTarget, elf_target};
 use collections::set::HashSet;
 use armature::graph::Graph;
-use armature::graph::generate_graph;
 use armature::Target;
 use armature::Op;
 use armature::CompileError;
 use armature::compile;
 use string::to_bytes;
-use armature::ir::Function;
-use armature::ir::generate;
-use armature::ir::Error;
-use armature::x64::SystemV;
-use armature::a64::Aapcs;
+use armature::ir::{Function, Error};
 
 class Definition {
     pub name: Vec<byte>,
@@ -133,11 +129,8 @@ impl Writer {
 /// Emit one externally visible function in a relocatable ELF64 object.
 fn emit_object(Target target, string name, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
     let body = compile(target, ops)?;
-    let machine = match target {
-        Target::SystemV64 => 62,
-        Target::Aapcs64 => 183,
-    };
-    return wrap(machine, name, body);
+    let format = elf_target(target);
+    return wrap_with_flags(format.machine, format.flags, name, body);
 }
 
 /// Package relocation-free code from any compatible ELF64 LE target.
@@ -152,14 +145,19 @@ fn wrap_with_flags(
     string name,
     Vec<byte> body,
 ) -> Result<Vec<byte>, CompileError> {
+    check_header(machine, flags)?;
+    let symbol = symbol_bytes(name)?;
+    return Ok(Writer::object(machine, flags, body, symbol));
+}
+
+fn check_header(int machine, int flags) -> Result<bool, CompileError> {
     if machine <= 0 || machine > 65535 {
         raise CompileError::BadMachine;
     }
     if flags < 0 || flags > 0xffffffff {
         raise CompileError::BadFlags;
     }
-    let symbol = symbol_bytes(name)?;
-    return Ok(Writer::object(machine, flags, body, symbol));
+    return Ok(true);
 }
 
 fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
@@ -177,22 +175,18 @@ fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
 
 /// Select the matching ABI and ELF machine identifier together.
 fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Error> {
-    let (machine, body) = match target {
-        Target::SystemV64 => (62, generate(new SystemV(), f)?),
-        Target::Aapcs64 => (183, generate(new Aapcs(), f)?),
-    };
-    return match wrap(machine, name, body) {
+    let format = elf_target(target);
+    let body = format.function(f)?;
+    return match wrap_with_flags(format.machine, format.flags, name, body) {
         Ok(bytes) => Ok(bytes),
         Err(_) => Err(Error::BadSymbol),
     };
 }
 
 fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error> {
-    let (machine, body) = match target {
-        Target::SystemV64 => (62, generate_graph(new SystemV(), g)?),
-        Target::Aapcs64 => (183, generate_graph(new Aapcs(), g)?),
-    };
-    return match wrap(machine, name, body) {
+    let format = elf_target(target);
+    let body = format.graph(g)?;
+    return match wrap_with_flags(format.machine, format.flags, name, body) {
         Ok(bytes) => Ok(bytes),
         Err(_) => Err(Error::BadSymbol),
     };
@@ -201,14 +195,30 @@ fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error>
 /// One ELF translation unit. Retain emitted bodies in definition order,
 /// without holding onto the input IR or relying on hash iteration order.
 class Module {
-    target: Target,
+    target: ElfTarget,
     names: HashSet<string>,
     functions: Vec<Definition>,
 }
 
 impl Module {
     pub static fn new(Target target) -> Module {
-        return new Module(target, HashSet::new(), Vec::new());
+        return new Module(elf_target(target), HashSet::new(), Vec::new());
+    }
+
+    /// Use a custom ELF target without extending the built-in target enum.
+    pub static fn with_target(ElfTarget format) -> Result<Module, CompileError> {
+        check_header(format.machine, format.flags)?;
+        if format.instruction_bytes <= 0 || 16 % format.instruction_bytes != 0 {
+            raise CompileError::BadAlignment;
+        }
+        let snapshot = new ElfTarget(
+            format.machine,
+            format.flags,
+            format.instruction_bytes,
+            format.function,
+            format.graph,
+        );
+        return Ok(new Module(snapshot, HashSet::new(), Vec::new()));
     }
 
     /// Append a relocation-free body produced for this module's ABI.
@@ -219,7 +229,7 @@ impl Module {
                 raise Error::BadSymbol;
             },
         };
-        if body.len() == 0 || (self.target == Target::Aapcs64 && body.len() % 4 != 0) {
+        if body.len() == 0 || body.len() % self.target.instruction_bytes != 0 {
             raise Error::BadBody;
         }
         if !self.names.insert(name) {
@@ -231,26 +241,16 @@ impl Module {
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        let body = match self.target {
-            Target::SystemV64 => generate(new SystemV(), f)?,
-            Target::Aapcs64 => generate(new Aapcs(), f)?,
-        };
+        let body = self.target.function(f)?;
         return self.define(name, body);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        let body = match self.target {
-            Target::SystemV64 => generate_graph(new SystemV(), g)?,
-            Target::Aapcs64 => generate_graph(new Aapcs(), g)?,
-        };
+        let body = self.target.graph(g)?;
         return self.define(name, body);
     }
 
     pub fn finish() -> Vec<byte> {
-        let machine = match self.target {
-            Target::SystemV64 => 62,
-            Target::Aapcs64 => 183,
-        };
-        return Writer::bundle(machine, 0, self.functions);
+        return Writer::bundle(self.target.machine, self.target.flags, self.functions);
     }
 }
