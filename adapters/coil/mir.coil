@@ -1,3 +1,4 @@
+use coil::power::Powers;
 use coil::guards::checked;
 use armature::ssa::Procedure;
 use armature::ssa::localize;
@@ -171,9 +172,9 @@ fn float_expression(string op, int a, int b) -> Result<Node, string> {
     raise "unsupported MIR operation " + op;
 }
 
-// Both operands have already been evaluated. Each edge passes one
-// operand to the same continuation, without duplicating computations.
-class Selection {
+// Both select and ipow split a MIR block at a value-producing operation.
+class Split {
+    pub power: bool,
     pub dst: int,
     pub width: Width,
     pub yes: int,
@@ -181,7 +182,7 @@ class Selection {
 }
 
 class Source {
-    pub selection: Option<Selection>,
+    pub split: Option<Split>,
     pub params: Vec<Width>,
     pub label: int,
     pub inputs: Vec<int>,
@@ -332,7 +333,7 @@ impl Source {
                 self.operand = number(words[3].replace_first(",", ""), "v")?;
                 let yes = number(words[4].replace_first(",", ""), "v")?;
                 let no = number(words[5], "v")?;
-                self.selection = Some(new Selection(dst, width, yes, no));
+                self.split = Some(new Split(false, dst, width, yes, no));
                 self.ended = true;
                 return;
             }
@@ -394,6 +395,11 @@ impl Source {
                 }
                 let a = number(words[3].replace_first(",", ""), "v")?;
                 let b = number(words[4], "v")?;
+                if op == "ipow" {
+                    self.split = Some(new Split(true, dst, Width::I64, a, b));
+                    self.ended = true;
+                    return;
+                }
                 if op.starts_with("icmp.") {
                     let _ = flags.insert(dst, false);
                 }
@@ -456,7 +462,7 @@ fn lower(
                 raise "unknown destination bb" + label.show();
             }
         }
-        if let Some(choice) = block.selection {
+        if let Some(choice) = block.split {
             value_use(flags, choice.yes);
             value_use(flags, choice.no);
         } else if block.successors.len() == 0 {
@@ -504,6 +510,7 @@ fn lower(
             next = next + 1;
         }
     }
+    let powers = new Powers(Vec::new(), Vec::new(), next, blocks.len());
     let out: Vec<Block> = Vec::with_capacity(blocks.len());
     let base = 0;
     for src in blocks {
@@ -547,11 +554,20 @@ fn lower(
                 },
             }
         }
-        if let Some(choice) = src.selection {
+        if let Some(choice) = src.split {
             let next = out.len() + 1;
-            let yes = new Edge(next, [lookup(values, choice.yes)?]);
-            let no = new Edge(next, [lookup(values, choice.no)?]);
-            block.exit = Exit::Branch(lookup(values, src.operand)?, yes, no);
+            let a = lookup(values, choice.yes)?;
+            let b = lookup(values, choice.no)?;
+            if choice.power {
+                block.exit = Exit::Jump(new Edge(blocks.len() + powers.blocks.len(), [a, b]));
+                powers.expand(next, choice.dst, handler);
+            } else {
+                block.exit = Exit::Branch(
+                    lookup(values, src.operand)?,
+                    new Edge(next, [a]),
+                    new Edge(next, [b]),
+                );
+            }
         } else if src.successors.len() == 0 {
             block.exit = Exit::Return(lookup(values, src.operand)?);
         } else {
@@ -565,6 +581,9 @@ fn lower(
         }
         out.push(block);
         base = base + params.len() + src.nodes.len();
+    }
+    for block in powers.blocks {
+        out.push(block);
     }
     let g = match localize(new Procedure(out, result_type)) {
         Ok(graph) => graph,
@@ -581,12 +600,15 @@ fn lower(
             raise "MIR does not form a well-typed graph";
         },
     };
-    if g.blocks.len() != blocks.len() {
+    if g.blocks.len() != out.len() {
         raise "unreachable MIR block";
     }
     let sites: Vec<Vec<int>> = Vec::new();
     for src in blocks {
         sites.push(src.outputs);
+    }
+    for positions in powers.sites {
+        sites.push(positions);
     }
     let result = checked(g, widths, sites, handler);
     if verify_graph(result).is_err() {
@@ -684,7 +706,7 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
             }
             let last = blocks.len() - 1;
             blocks[last].instruction(line, flags)?;
-            if let Some(choice) = blocks[last].selection {
+            if let Some(choice) = blocks[last].split {
                 // Keep the MIR label for outgoing phi inputs. A negative
                 // label prevents MIR jumps into the middle of a block.
                 let continuation = Source::new(blocks[last].label);

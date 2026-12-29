@@ -117,7 +117,7 @@ by the installed compiler. This prototype accepts the following subset.
 | --- | --- |
 | Signature | I64, F64 and Bool parameters, one result of any of these types, entry block bb0 |
 | Booleans | `bconst true`, `bconst false`, `bnot`, `iand`, `ior`, `ixor`, `word.i64.bool` (0 or 1) |
-| Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `ineg`, `iand`, `ior`, `ixor` |
+| Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `ipow`, `ineg`, `iand`, `ior`, `ixor` |
 | Division | Signed `idiv` and `irem` with literal or dynamic divisors |
 | Shifts | `ishl` and arithmetic `ishr` with literal or dynamic counts |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
@@ -174,15 +174,23 @@ the following reason codes.
 
 | Reason | Coil panic | Trigger |
 | --- | --- | --- |
-| 1 | integer overflow | Signed addition, subtraction, multiplication or negation outside I64, or MIN divided by −1 |
+| 1 | integer overflow | Signed addition, subtraction, multiplication, exponentiation or negation outside I64, or MIN divided by −1 |
 | 2 | division by zero | Zero divisor in division or remainder |
+| 3 | negative exponent | Integer exponent below zero, including for bases 0 and ±1 |
 | 4 | shift count out of range | Count below zero or above 63 |
 
 The site is the numeric part of the destination MIR value. For example,
 `v17 = idiv v0, v1` supplies 17. Interpret it within the imported function
 and the exact MIR dump used for compilation. It can change across builds.
 The adapter does not yet provide source spans, a stack trace or Coil's
-panic runtime. Integer exponentiation remains unsupported.
+panic runtime.
+
+Integer exponentiation uses a loop that squares the base and multiplies
+the accumulator for each set bit of the exponent. The loop skips the
+last square so a valid result such as `MIN ** 1` cannot trigger an extra
+overflow. Both products report the site of the original `ipow`.
+Zero to the power zero returns one. The loop accepts the full nonnegative
+I64 exponent range and needs no external arithmetic helper.
 
 MIN remainder −1 returns zero. A valid left shift can discard high bits.
 Guards for shifts and division disappear when the local literal proves

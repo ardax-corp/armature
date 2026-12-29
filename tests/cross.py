@@ -90,6 +90,7 @@ def unpack(a, b):
 class Trap(Enum):
     OVERFLOW = 1
     ZERO = 2
+    NEGATIVE = 3
     COUNT = 4
 
 
@@ -149,6 +150,15 @@ def negate(a, b):
     return checked(-signed(a))
 
 
+def power(a, b):
+    x, n = signed(a), signed(b)
+    if n < 0:
+        return Trap.NEGATIVE
+    if abs(x) > 1 and n > 63:
+        return Trap.OVERFLOW
+    return checked(pow(x, n))
+
+
 def product(a, b):
     return checked(signed(a) * signed(b))
 
@@ -165,11 +175,13 @@ def coil_boundaries():
     # Compare the same boundary cases used by all three emulated targets
     # with a separately compiled Coil executable, including panic messages.
     messages = {Trap.OVERFLOW: "integer overflow", Trap.ZERO: "division by zero",
-                Trap.COUNT: "shift count out of range"}
+                Trap.NEGATIVE: "negative exponent", Trap.COUNT: "shift count out of range"}
     low, high = -(1 << 63), (1 << 63) - 1
     shifts = [(-3, y) for y in (-1, 0, 63, 64)]
     divisions = [(low, -1), (-1, 0), (low, 1)]
     for fn, pairs in [(left_shift, shifts), (right_shift, shifts), (divide, divisions),
+                      (power, [(0, 0), (0, -1), (-2, 63), (2, 63), (low, 1),
+                               (high, 0), (-1, high), (3, 40), (1, low)]),
                       (modulo, divisions), (product, [(low, -1), (-1, low), (low, 0)]),
                       (add, [(high, 1), (low, -1)]), (difference, [(low, 1), (high, -1)]),
                       (negate, [(low, 0), (high, 0)]), (series, [(low, 0), (low, 1)])]:
@@ -185,7 +197,7 @@ def coil_boundaries():
     print("Coil boundary values and panic reasons passed")
 
 
-CHECKED = (left_shift, right_shift, negate, product, divide, modulo, add, difference)
+CHECKED = (power, left_shift, right_shift, negate, product, divide, modulo, add, difference)
 
 
 def memory(words, index):
@@ -341,7 +353,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     edges = [0, 1, (1 << 63) - 1, 1 << 63, MASK]
     if oracle in CHECKED:
         mir = (Path(sys.argv[1]) / (suffix[1:] + ".mir")).read_text()
-        site = int(re.search(r"v(\d+) = i(?:add|sub|mul|div|rem|shl|shr|neg) ", mir)[1])
+        site = int(re.search(r"v(\d+) = i(?:add|sub|mul|div|rem|shl|shr|neg|pow) ", mir)[1])
         edges += [2, MASK - 1, MASK - 2, 63, 64, 65, 1 << 32, (1 << 32) - 1]
     if oracle is narrow:
         edges += [127, 128, 255, 32767, 32768, 65535, (1 << 31) - 1, 1 << 31]
@@ -417,7 +429,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         else:
             cpu.mem_write(entry, struct.pack("<Q", STOP))
         try:
-            cpu.emu_start(BASE, STOP, count=4096)
+            cpu.emu_start(BASE, STOP, count=16384 if oracle is power else 4096)
         except UcError as error:
             if not isinstance(expected, Trap):
                 raise AssertionError((arch, suffix, a, b)) from error
@@ -460,7 +472,7 @@ for suffix, oracle in [
     ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide),
     ("-negate", negate), ("-right_shift", right_shift),
     ("-divide", divide), ("-modulo", modulo), ("-left_shift", left_shift),
-    ("-product", product), ("-sum", add), ("-difference", difference),
+    ("-power", power), ("-product", product), ("-sum", add), ("-difference", difference),
     ("-choose", choose), ("-series", series), ("-unpack", unpack), ("-split_words", split_words),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),

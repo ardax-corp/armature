@@ -1,0 +1,84 @@
+// Expand ipow before localization. Only required multiplications execute,
+// so the ordinary overflow guards can check both products at the MIR site.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::passes::remap_node;
+use coil::guards::{finish, failure};
+
+class Powers {
+    pub blocks: Vec<Block>,
+    pub sites: Vec<Vec<int>>,
+    pub base: int,
+    pub first: int,
+}
+
+impl Powers {
+    // Convert local IDs to the dense numbering of the enclosing procedure.
+    fn append(Block b, int site) {
+        let ids: Vec<int> = Vec::new();
+        let positions: Vec<int> = Vec::new();
+        let block = Block::new(b.params);
+        while ids.len() < b.params.len() {
+            ids.push(self.base + ids.len());
+        }
+        for node in b.nodes {
+            let _ = block.push(remap_node(node, ids));
+            positions.push(site);
+            ids.push(self.base + ids.len());
+        }
+        block.exit = finish(b.exit, ids);
+        self.blocks.push(block);
+        self.sites.push(positions);
+        self.base = self.base + ids.len();
+    }
+
+    pub fn expand(int done, int site, string handler) {
+        let start = self.first + self.blocks.len();
+        let w = Width::I64;
+        let entry = Block::new([w, w]);
+        let zero = entry.push(Node::Const(w, 0));
+        let one = entry.push(Node::Const(w, 1));
+        let location = entry.push(Node::Const(w, site));
+        let negative = entry.push(Node::Apply(Binary::LtS, 1, zero));
+        entry.exit = Exit::Branch(
+            negative,
+            new Edge(start + 1, [location]),
+            new Edge(start + 2, [0, 1, one]),
+        );
+        self.append(entry, site);
+        self.append(failure(handler, 3), site);
+
+        // State is (factor, exponent, accumulated product).
+        let test = Block::new([w, w, w]);
+        let bit = test.push(Node::Const(w, 1));
+        let low = test.push(Node::Apply(Binary::And, 1, bit));
+        let odd = test.push(Node::Apply(Binary::Eq, low, bit));
+        test.exit = Exit::Branch(
+            odd,
+            new Edge(start + 3, [0, 1, 2]),
+            new Edge(start + 4, [0, 1, 2]),
+        );
+        self.append(test, site);
+
+        let multiply = Block::new([w, w, w]);
+        let product = multiply.push(Node::Apply(Binary::Mul, 2, 0));
+        multiply.exit = Exit::Jump(new Edge(start + 4, [0, 1, product]));
+        self.append(multiply, site);
+
+        let advance = Block::new([w, w, w]);
+        let shift = advance.push(Node::Const(w, 1));
+        let more = advance.push(Node::Apply(Binary::LtU, shift, 1));
+        let rest = advance.push(Node::Apply(Binary::ShrU, 1, shift));
+        advance.exit = Exit::Branch(more, new Edge(start + 5, [0, rest, 2]), new Edge(done, [2]));
+        self.append(advance, site);
+
+        let square = Block::new([w, w, w]);
+        let factor = square.push(Node::Apply(Binary::Mul, 0, 0));
+        square.exit = Exit::Jump(new Edge(start + 2, [factor, 1, 2]));
+        self.append(square, site);
+    }
+}

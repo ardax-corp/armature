@@ -9,6 +9,7 @@ extern int64_t divide(int64_t, int64_t);
 extern int64_t modulo(int64_t, int64_t);
 extern int64_t left_shift(int64_t, int64_t);
 extern int64_t product(int64_t, int64_t);
+extern int64_t power(int64_t, int64_t);
 extern int64_t sum(int64_t, int64_t);
 extern int64_t negate(int64_t);
 extern int64_t right_shift(int64_t, int64_t);
@@ -43,6 +44,7 @@ int main(void) {
             printf("%" PRId64 "\n", modulo(a, b + 3));
             printf("%" PRId64 "\n", left_shift(a, b + 2));
             printf("%" PRId64 "\n", product(a, b));
+            printf("%" PRId64 "\n", power(a, b + 2));
             printf("%" PRId64 "\n", sum(a, b));
             printf("%" PRId64 "\n", difference(a, b));
             printf("%" PRId64 "\n", negate(a));

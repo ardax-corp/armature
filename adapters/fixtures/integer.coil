@@ -71,6 +71,11 @@ fn right_shift(int x, int y) -> int {
     return x >> y;
 }
 
+#[inline(never)]
+fn power(int x, int n) -> int {
+    return x ** n;
+}
+
 fn main() {
     // The test runner invokes each panic in a separate process.
     let argv = args().unwrap_or(Vec::new());
@@ -81,6 +86,8 @@ fn main() {
             sum(x, y)
         } else if argv[1] == "difference" {
             difference(x, y)
+        } else if argv[1] == "power" {
+            power(x, y)
         } else if argv[1] == "product" {
             product(x, y)
         } else if argv[1] == "divide" {
@@ -111,6 +118,7 @@ fn main() {
             println(modulo(a, b + 3).show())?;
             println(left_shift(a, b + 2).show())?;
             println(product(a, b).show())?;
+            println(power(a, b + 2).show())?;
             println(sum(a, b).show())?;
             println(difference(a, b).show())?;
             println(negate(a).show())?;

@@ -238,3 +238,14 @@ test("select rejects mistyped conditions, arms, forward references and misplaced
         rejected("jump bb1\nbb1:\n" + start + "i64 v1, v0, v0\nv3 = phi.i64 [bb0: v0]\nreturn v2"),
     );
 }
+
+test("integer powers preserve live inputs and trap sites across multiple splits") {
+    let source = "func @f(v0: i64, v1: i64) -> i64 {\nbb0:\nv9 = ipow v0, v1\nv14 = ipow v1, v0\nv17 = iadd v9, v0\nreturn v17\n}";
+    let g = import_with_handler(source, "f", "report")?;
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), g)));
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+    assert!(rejected("v1 = bconst true\nv2 = ipow v0, v1\nreturn v2"));
+    assert!(rejected("v1 = ipow v1, v0\nreturn v1"));
+}
