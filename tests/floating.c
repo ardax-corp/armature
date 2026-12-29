@@ -11,6 +11,7 @@ extern double delta(double, double);
 extern float payload(float *);
 extern double promote(float);
 extern float demote(double);
+extern uint64_t clamp_doubles(const double *, uint64_t *, uint64_t *);
 extern float unsigned_singles(const uint64_t *, float *);
 extern double flip_signs(double *);
 extern double rounded_sum(const double *);
@@ -89,6 +90,18 @@ int run_floating(void) {
     CHECK(bits32(unsigned_singles(before, a)) == 0x5f000001);
     for (int i = 0; i < 32; ++i) {
         CHECK(bits32(a[i]) == 0x5f000000u + (i & 1));
+    }
+    const double values[] = {0x1.8p63, 0x1p64, -0x1p64, -3.75, 4.5,
+                             __builtin_inf(), -__builtin_inf(), __builtin_nan("")};
+    const uint64_t high = 1ULL << 63, max = high - 1;
+    const uint64_t natural[] = {3ULL << 62, ~0ULL, 0, 0, 4, ~0ULL, 0, 0};
+    const uint64_t signed_bits[] = {max, max, high, -3ULL, 4, max, high, 0};
+    uint64_t result[32];
+    for (int i = 0; i < 32; ++i) b[i] = values[i % 8];
+    CHECK(clamp_doubles(b, before, result) == 0);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(before[i] == natural[i % 8]);
+        CHECK(result[i] == signed_bits[i % 8]);
     }
     return 0;
 }

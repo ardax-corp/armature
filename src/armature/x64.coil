@@ -515,6 +515,8 @@ fn emit_range(
                     emit_constant,
                 );
                 match kind {
+                    Conversion::SaturateI32(_) => {},
+                    Conversion::SaturateI64(_) => {},
                     Conversion::ToF32(_) => {},
                     Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
@@ -1011,6 +1013,7 @@ fn float_target(Machine m) -> FloatTarget {
         fp_copy,
         fp_bits,
         fp_to_bits,
+        fp_saturate,
         fp_from_int,
         fp_const,
         fp_convert,
@@ -1038,6 +1041,97 @@ fn fp_bits(Code code, bool wide, int dst, int src) {
 fn fp_to_bits(Code code, bool wide, int dst, int src) {
     code.emit(0x66);
     code.x86_rr(0x0f7e, src, dst, wide);
+}
+
+fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    if ext == Extension::Signed {
+        // CVTT returns MIN on invalid input. All nonnegative results are
+        // final. Negative ordered inputs also have the desired result.
+        truncate_fp(code, wide, long, dst, src);
+        code.x86_rr(0x85, dst, dst, long);
+        let valid = skip(code, 0x79); // JNS
+        compare_zero(code, wide, src);
+        let nan = skip(code, 0x7a); // JP
+        let negative = skip(code, 0x72); // JB
+        code.x86_rr(0xff, 1, dst, long); // DEC MIN -> MAX
+        let done = skip(code, 0xeb);
+        code.patch_x86_short(nan);
+        code.x86_rr(0x33, dst, dst, false);
+        code.patch_x86_short(valid);
+        code.patch_x86_short(negative);
+        code.patch_x86_short(done);
+        return;
+    }
+    code.x86_rr(0x33, dst, dst, false);
+    compare_zero(code, wide, src);
+    let zero = skip(code, 0x76); // JBE also covers NaN
+    if !long {
+        fp_limit(code, wide, src, 32);
+        let overflow = skip(code, 0x73); // JAE
+        truncate_fp(code, wide, true, dst, src);
+        let end = skip(code, 0xeb);
+        code.patch_x86_short(overflow);
+        code.x86_rr(0x83, 1, dst, false);
+        code.emit(255); // OR -1
+        code.patch_x86_short(end);
+    } else {
+        fp_limit(code, wide, src, 63);
+        let high = skip(code, 0x73);
+        truncate_fp(code, wide, true, dst, src);
+        let end = skip(code, 0xeb);
+        code.patch_x86_short(high);
+        // Subtracting 2^63 is exact for every input in [2^63, 2^64).
+        // Restore bit 63 with BTS. An already set bit indicates the
+        // invalid conversion sentinel for inputs >= 2^64.
+        fp_binary(code, FloatOp::Sub, wide, 14, src, 15);
+        truncate_fp(code, wide, true, dst, 14);
+        code.x86_rr(0x0fba, 5, dst, true);
+        code.emit(63);
+        let valid = skip(code, 0x73); // JNC
+        code.x86_rr(0x83, 1, dst, true);
+        code.emit(255);
+        code.patch_x86_short(valid);
+        code.patch_x86_short(end);
+    }
+    code.patch_x86_short(zero);
+}
+
+// All local saturation paths are shorter than 128 bytes.
+fn skip(Code code, int op) -> int {
+    code.emit(op);
+    let site = code.offset();
+    code.emit(0);
+    return site;
+}
+
+fn truncate_fp(Code code, bool wide, bool long, int dst, int src) {
+    code.emit(if wide {
+        0xf2
+    } else {
+        0xf3
+    });
+    code.x86_rr(0x0f2c, dst, src, long);
+}
+
+fn compare_zero(Code code, bool wide, int src) {
+    code.x86_rr(0x0f57, 15, 15, false);
+    if wide {
+        code.emit(0x66);
+    }
+    code.x86_rr(0x0f2e, src, 15, false);
+}
+
+fn fp_limit(Code code, bool wide, int src, int power) {
+    let bits = if wide {
+        (1023 + power) << 52
+    } else {
+        (127 + power) << 23
+    };
+    fp_const(code, wide, 15, bits);
+    if wide {
+        code.emit(0x66);
+    }
+    code.x86_rr(0x0f2e, src, 15, false);
 }
 
 fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {

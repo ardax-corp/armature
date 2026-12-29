@@ -155,6 +155,28 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     }
     numeric.output = singles[31];
     let _ = m.function("unsigned_singles", numeric)?;
+
+    // Read each double once. Both interpretations must see the original
+    // input even when the unsigned conversion needs a temporary.
+    let clamp = Function::new([p, p, p], Width::I64);
+    let sources: Vec<int> = Vec::new();
+    while sources.len() < 32 {
+        sources.push(clamp.push(Node::LoadAt(d, 0, sources.len() * 8)));
+    }
+    let natural: Vec<int> = Vec::new();
+    let signed: Vec<int> = Vec::new();
+    for v in sources {
+        natural.push(clamp.push(Node::Convert(Conversion::SaturateI64(Extension::Unsigned), v)));
+        signed.push(clamp.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), v)));
+    }
+    index = 0;
+    while index < sources.len() {
+        let _ = clamp.push(Node::StoreAt(1, index * 8, natural[index]));
+        let _ = clamp.push(Node::StoreAt(2, index * 8, signed[index]));
+        index = index + 1;
+    }
+    clamp.output = signed[31];
+    let _ = m.function("clamp_doubles", clamp)?;
     return Ok(m.finish());
 }
 

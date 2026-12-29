@@ -33,6 +33,7 @@ class FloatTarget {
     pub copy: fn(Code, bool, int, int) -> unit,
     pub bits: fn(Code, bool, int, int) -> unit,
     pub to_bits: fn(Code, bool, int, int) -> unit,
+    pub saturate: fn(Code, bool, bool, Extension, int, int) -> unit,
     pub from_int: fn(Code, bool, bool, Extension, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
     pub convert: fn(Code, bool, int, int) -> unit,
@@ -231,7 +232,7 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     for node in f.nodes {
         let cross = match node {
             Node::CompareFloat(_, _, _) => true,
-            Node::Convert(Conversion::Bitcast, _) => true,
+            Node::Convert(_, v) => floating(widths[v]),
             default => false,
         };
         if !floating(widths[id]) && !cross {
@@ -286,7 +287,11 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
                     } else {
                         loc
                     };
-                    t.to_bits(code, wide, dst, src);
+                    match kind {
+                        Conversion::SaturateI32(ext) => t.saturate(code, wide, false, ext, dst, src),
+                        Conversion::SaturateI64(ext) => t.saturate(code, wide, true, ext, dst, src),
+                        default => t.to_bits(code, wide, dst, src),
+                    }
                     if loc >= FIRST_SLOT {
                         access(code, m, dst, loc, true);
                     }

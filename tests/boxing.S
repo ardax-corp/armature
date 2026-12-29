@@ -13,7 +13,7 @@ _start:
     call ratio
     fmv.x.d t0, fa0
     li t1, 0xffffffff3f000000
-    li a0, 101
+    li a0, 201
     bne t0, t1, .Lexit
 
     li t0, 0x3ff0000000000000
@@ -21,7 +21,7 @@ _start:
     call demote
     fmv.x.d t0, fa0
     li t1, 0xffffffff3f800000
-    li a0, 102
+    li a0, 202
     bne t0, t1, .Lexit
 
     addi sp, sp, -16
@@ -30,7 +30,7 @@ _start:
     addi sp, sp, 16
     fmv.x.d t0, fa0
     li t1, 0xffffffff7fc12345
-    li a0, 103
+    li a0, 203
     bne t0, t1, .Lexit
     li a0, 0
 .Lexit:

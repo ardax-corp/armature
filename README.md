@@ -30,7 +30,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   targets accept up to 256 scalar parameters per function.
 - Use [floating-point functions](docs/floating.md) for F32 and F64
   arithmetic, [comparisons](docs/floating.md#comparisons),
-  [integer conversions](docs/floating.md#converting-integers-to-floats), mixed C signatures and memory access.
+  [integer inputs](docs/floating.md#converting-integers-to-floats),
+  [saturating casts](docs/floating.md#converting-floats-to-integers), mixed C signatures and memory access.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.

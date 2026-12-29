@@ -26,7 +26,7 @@ fn main() {
 ```
 
 For a complete object writer, [examples/floating.coil](../examples/floating.coil)
-exports twelve functions. Compile it for the host and run the C checks with
+exports thirteen functions. Compile it for the host and run the C checks with
 
 ```sh
 arch=$(uname -m)
@@ -66,9 +66,8 @@ For other targets, use the cross-link and emulation checks described below.
 
 The verifier rejects implicit precision changes and integer operations on floats.
 Native compilation currently returns `Error::Unsupported` for floating-point
-graphs and outgoing calls in functions containing floats. Float-to-integer
-numeric conversions, vector operations and floating-point import from Coil
-MIR remain future work.
+graphs and outgoing calls in functions containing floats. Vector operations
+and floating-point import from Coil MIR remain future work.
 
 ## Converting integers to floats
 
@@ -92,6 +91,42 @@ Choose the final precision directly. With round-to-nearest, converting
 the last bit, producing an exact halfway case that rounds down to 2⁶³.
 The `unsigned_singles` example exercises both cases under register pressure.
 To convert a Bool, use `Conversion::BoolToI32` first.
+
+## Converting floats to integers
+
+Use `Conversion::SaturateI32` or `Conversion::SaturateI64` with either
+F32 or F64 input. Choose `Extension::Signed` for the two’s complement
+range or `Extension::Unsigned` for the nonnegative range. The result is
+an I32 or I64 bit pattern. Select signed or unsigned operations separately
+when comparing or dividing the result.
+
+The conversion truncates toward zero regardless of the rounding mode.
+It clamps overflow and infinities to the nearest endpoint and maps NaN
+to zero. As with arithmetic, keep hardware floating-point exceptions
+masked. Exception flags may vary across targets.
+
+| Input | Signed I32 | Unsigned I32 |
+|---|---:|---:|
+| −3.75 | −3 | 0 |
+| 4.5 | 4 | 4 |
+| +∞ | 2147483647 | 4294967295 |
+| −∞ | −2147483648 | 0 |
+| NaN | 0 | 0 |
+
+This function implements the numeric behavior of Coil’s `float as int`.
+
+```coil
+use armature::ir::{Conversion, Extension, Function, Node, Width, verify};
+
+fn main() {
+    let f = Function::new([Width::F64], Width::I64);
+    f.output = f.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), 0));
+    let _ = verify(f)?;
+}
+```
+
+See `clamp_doubles` in the [object writer](../examples/floating.coil) for
+both signed and unsigned conversions of the same inputs.
 
 ## Reading and writing raw bits
 
@@ -185,8 +220,8 @@ and exercises register pressure with 32 simultaneously live values.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 45,720 cases per target, including 19,200 comparisons, 4,800 bitcasts
-and 9,720 integer conversions. It tests both operand orders using signed
+executes 55,864 cases per target, including 19,200 comparisons, 4,800 bitcasts,
+9,720 integer-to-float and 10,144 float-to-integer conversions. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
 for NaNs produced by arithmetic or precision conversion, where any NaN is accepted.
@@ -204,7 +239,7 @@ emulator or hardware.
 With `qemu-riscv64` on PATH, `scripts/check-link.sh` additionally runs the
 linked C suite and [an assembly caller](../tests/boxing.S) under QEMU.
 The caller reads all 64 bits of fa0 after F32 division, F64 demotion and
-a NaN constant return. Exit statuses 101, 102 and 103 respectively identify
+a NaN constant return. Exit statuses 201, 202 and 203 respectively identify
 a bit mismatch. Lower positive statuses identify a failed C source line.
 To repeat this check on RV64 Linux hardware, copy the static executable
 `target/riscv64-boxing` from that run and execute it directly.

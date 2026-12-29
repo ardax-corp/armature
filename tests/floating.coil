@@ -201,3 +201,27 @@ test("numeric conversions take integers and infer the requested precision") {
         assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
     }
 }
+
+test("saturating conversions require floats and preserve integer result width") {
+    for w in [Width::F32, Width::F64] {
+        let f = Function::new([w], Width::I64);
+        let _ = f.push(Node::Const(w, 0));
+        let a = f.push(Node::Convert(Conversion::SaturateI32(Extension::Unsigned), 0));
+        let b = f.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), 0));
+        let c = f.push(Node::Convert(Conversion::ZeroExtend, a));
+        f.output = f.push(Node::Apply(Binary::Add, b, c));
+        let types = verify(f)?;
+        assert!(types[a] == Width::I32 && types[b] == Width::I64);
+        let g = transform(f, remove_unused)?;
+        assert!(generate(new SystemV(), g).is_ok());
+        assert!(generate(new Aapcs(), g).is_ok());
+        assert!(generate(new Lp64d(), g).is_ok());
+    }
+    for w in [Width::I32, Width::I64, Width::Bool] {
+        let f = Function::new([w], Width::I32);
+        f.output = f.push(Node::Convert(Conversion::SaturateI32(Extension::Signed), 0));
+        assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
+        f.nodes[0] = Node::Convert(Conversion::SaturateI64(Extension::Unsigned), 0);
+        assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
+    }
+}

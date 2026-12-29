@@ -235,8 +235,12 @@ A target can reject these functions with `Error::Unsupported` or call
    upper bits of F32 and I32 results. For numeric conversion, implement
    `from_int(code, wide, long, ext, dst, src)`. The second flag selects
    I64 instead of I32. Interpret the input according to `ext` and round
-   once to the destination precision. For `convert` it describes the destination
-   precision. The source always has the other precision. The memory callback receives a floating register, integer
+   once to the destination precision. Implement the reverse direction with
+   `saturate(code, wide, long, ext, dst, src)`. Here `wide` selects F64 input,
+   `long` selects I64 output and `ext` selects the signed or unsigned
+   [saturation range](floating.md#converting-floats-to-integers). Preserve
+   live inputs and map NaN to zero. For `convert`, `wide` describes the
+   destination precision. The source always has the other precision. The memory callback receives a floating register, integer
    base, signed byte displacement and store flag. Reserve any extra
    integer scratch registers outside the argument list. Arithmetic
    permits the result to overwrite the left input. A distinct right

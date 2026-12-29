@@ -88,6 +88,8 @@ enum Conversion {
     Promote,
     Demote,
     Bitcast,
+    SaturateI32(Extension),
+    SaturateI64(Extension),
     ToF32(Extension),
     ToF64(Extension),
 }
@@ -466,6 +468,18 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let result = match kind {
+                Conversion::SaturateI32(_) => {
+                    if !floating(widths[value]) {
+                        raise Error::InvalidConversion(id);
+                    }
+                    return Ok(Width::I32);
+                },
+                Conversion::SaturateI64(_) => {
+                    if !floating(widths[value]) {
+                        raise Error::InvalidConversion(id);
+                    }
+                    return Ok(Width::I64);
+                },
                 Conversion::ToF32(_) => {
                     return integer_source(widths[value], Width::F32, id);
                 },
