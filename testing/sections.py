@@ -558,6 +558,47 @@ def factories():
         obj = Path(f"target/{arch}-factory.o")
         obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
         assert not subprocess.check_output(["nm", "-u", obj])
+    consumers = ["combine", "rolling", "run_choice", "preset", "configured"]
+    providers = [n for n in names if n not in consumers]
+    def imported(name, types, capacity, dispatcher):
+        return ["--import-factory", str(label(name)), name, types, str(capacity),
+                dispatcher, "i64,i64,i64"]
+    imports = (imported("adder", "i64,i64,i64", 2, "invoke_add")
+               + imported("adjust", "i64,f64,bool,i64", 3, "invoke_add")
+               + imported("pick_op", "i64,bool,i64,i64,i64", 3, "invoke_pick")
+               + imported("joined", "i64,bool,i64,i64,i64", 3, "invoke_pick")
+               + imported("nested", "i64,i64,i64,i64,i64", 4, "invoke_pick") + opts[-6:])
+    def pack(group):
+        return header + struct.pack("<I", len(group)) + b"".join(bodies[n] for n in group)
+    for part, group, args in [("provider", providers, opts[:-6]), ("consumer", consumers, imports)]:
+        section = Path(f"target/factory-{part}.cnmir")
+        section.write_bytes(pack(group))
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            obj = Path(f"target/{arch}-factory-{part}.o")
+            obj.write_bytes(subprocess.check_output(
+                ["target/test-section", arch, ",".join(group), section, *args]))
+    # Imported callback indices must coexist with generated dispatchers.
+    mixed = ["combine", "adjust", next(n for n in bodies if n.startswith("adjust::"))]
+    section = Path("target/factory-mixed.cnmir")
+    section.write_bytes(pack(mixed))
+    remote = imported("adder", "i64,i64,i64", 1, "remote_add")
+    obj = Path("target/factory-mixed.o")
+    obj.write_bytes(subprocess.check_output(
+        ["target/test-section", "x86_64", ",".join(mixed), section, *remote, *opts[4:8]]))
+    assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"adder", b"U", b"remote_add"]
+    reject(pack(mixed), "invalid MIR factory import", ",".join(mixed), *imports[:7], *opts[4:8])
+    subset = pack(consumers)
+    for field, value, error in [
+        (4, "0", "invalid MIR factory import"),
+        (4, "18", "invalid MIR factory import"),
+        (3, "i64,i64,bool", "invalid MIR factory import"),
+        (3, "i64,f64,i64", "MIR call signature mismatch"),
+        (2, "invoke_add", "duplicate MIR factory import"),
+        (6, "i64,bool,i64", "leading i64 handle"),
+    ]:
+        bad = imports.copy()
+        bad[field] = value
+        reject(subset, error, ",".join(consumers), *bad)
     reject(data, "cyclic MIR factory wrappers", key, *opts[:-1], preset)
     reject(data, "unknown MIR wrapper destination", key, *opts[:-1], "4294967280")
     reject(data, "wrong MIR factory wrapper call", key, *opts[:-1], str(pick))

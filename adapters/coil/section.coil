@@ -153,6 +153,28 @@ class FactoryWrapper {
     pub callee: int,
 }
 
+/// A trusted external factory. Its signature includes the final I64
+/// output address. Capacity counts all eight-byte words, including tags.
+class FactoryImport {
+    pub binding: Binding,
+    pub capacity: int,
+    pub dispatcher: string,
+    pub signature: Prototype,
+}
+
+class FactoryBindings {
+    pub local: Vec<Factory>,
+    pub wrappers: Vec<FactoryWrapper>,
+    pub imports: Vec<FactoryImport>,
+}
+
+// Local, imported and forwarded results all use the same call lowering.
+class FactoryPlan {
+    pub label: int,
+    pub binding: int,
+    pub capacity: int,
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -194,12 +216,12 @@ class Reader {
     home_limit: int,
     // The largest result sets the caller's slot size. Each return arm
     // must still match its own declared layout and dispatcher.
-    factories: HashMap<int, Factory>,
+    factories: HashMap<int, FactoryPlan>,
     wrappers: HashMap<int, int>,
     forward_to: int,
     layouts: HashMap<int, int>,
     buffer: int,
-    factory: Option<Factory>,
+    factory: Option<FactoryPlan>,
     output: int,
 }
 
@@ -576,9 +598,12 @@ impl Reader {
         self.forwarding.incoming(self.active.get_or(dst, -1), origin);
     }
 
-    fn factory_call(Source block, Factory factory, int dst, Vec<int> args) {
-        let i = self.targets.get_or(factory.target, -1);
-        let binding = self.callbacks.len() - self.functions.len() + i;
+    fn has_closures() -> bool {
+        return self.functions.len() > 0 || self.factories.len() > 0;
+    }
+
+    fn factory_call(Source block, FactoryPlan factory, int dst, Vec<int> args) {
+        let binding = factory.binding;
         let origin = self.forwarding.parameter(0xffffffff, 0, binding);
         self.forwarding.incoming(self.active.get_or(dst, -1), origin);
         if self.forward_to >= 0 {
@@ -588,17 +613,12 @@ impl Reader {
             // The callee writes directly into the outer caller's slot.
             // Reuse the constructor return checks, including merged exits.
             self.output = dst;
-            self.forwarding.dispatch(self.active.get_or(dst, -1), self.functions[i].symbol)?;
+            self.forwarding.dispatch(self.active.get_or(dst, -1), self.callbacks[binding].symbol)?;
             args.push(self.buffer);
             return;
         }
-        let tag = if self.tagged.contains(factory.target) {
-            1
-        } else {
-            0
-        };
         self.has_capture = true;
-        block.nodes.push(Node::StackSlot(8 * (factory.words + tag)));
+        block.nodes.push(Node::StackSlot(8 * factory.capacity));
         block.outputs.push(dst);
         // Track the actual slot through merges, never an opaque call result.
         args.push(dst);
@@ -615,7 +635,7 @@ impl Reader {
                 raise "invalid MIR Boolean";
             }
             let dst = self.value(w)?;
-            if self.functions.len() > 0 && w == Width::I64 && bits == 0 {
+            if self.has_closures() && w == Width::I64 && bits == 0 {
                 let _ = self.zeros.insert(dst);
             }
             block.outputs.push(dst);
@@ -743,7 +763,7 @@ impl Reader {
                     );
             } else if op == 2 && w == Width::I64 {
                 let src = self.word()?;
-                if self.functions.len() > 0 && self.active.contains(src) {
+                if self.has_closures() && self.active.contains(src) {
                     // A private GC home alias has no scalar IR definition.
                     let _ = self.home_words.insert(dst);
                     return;
@@ -822,7 +842,7 @@ impl Reader {
             block.outputs.push(dst);
         } else if tag == 16 && self.functions.len() > 0 {
             self.function_value(block)?;
-        } else if tag == 34 && self.functions.len() > 0 {
+        } else if tag == 34 && self.has_closures() {
             // No HomeLoad, exception/defer homes or managed frames are
             // supported. Only a callback root or its zero clear can be stored.
             let dst = self.value(Width::Bool)?;
@@ -838,7 +858,7 @@ impl Reader {
             }
             block.nodes.push(Node::Const(Width::Bool, 0));
             block.outputs.push(dst);
-        } else if (tag == 52 || tag == 53) && self.functions.len() > 0 {
+        } else if (tag == 52 || tag == 53) && self.has_closures() {
             let dst = self.value(Width::Bool)?;
             if !self.active.contains(self.word()?) {
                 raise "unsupported MIR callback reference count";
@@ -1115,7 +1135,7 @@ impl Reader {
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
-        if self.functions.len() > 0 {
+        if self.has_closures() {
             self.home_words.clear();
             self.zeros.clear();
             self.homes.clear();
@@ -1230,10 +1250,12 @@ impl Reader {
                     if phi < 0 {
                         raise "missing MIR factory return";
                     }
-                    let target = self.targets.get_or(factory.target, -1);
                     self
                         .forwarding
-                        .dispatch(self.active.get_or(id, -1), self.functions[target].symbol)?;
+                        .dispatch(
+                            self.active.get_or(id, -1),
+                            self.callbacks[factory.binding].symbol,
+                        )?;
                     joins.push((blocks.len(), phi));
                     returned = true;
                     block.operand = id;
@@ -1394,10 +1416,11 @@ fn decode_group(
     Imports options,
     Vec<FunctionBinding> named,
     Vec<CaptureBinding> environments,
-    Vec<Factory> returns,
-    Vec<FactoryWrapper> wrappers,
+    FactoryBindings contracts,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
+    let returns = contracts.local;
+    let wrappers = contracts.wrappers;
     let handler = options.handler;
     let access = options.access;
     if names.len() == 0 {
@@ -1446,11 +1469,34 @@ fn decode_group(
     for env in environments {
         functions.push(new FunctionBinding(env.label, 0, env.symbol, env.signature));
     }
+    let factories: HashMap<int, FactoryPlan> = HashMap::new();
+    for external in contracts.imports {
+        let item = external.binding;
+        let params = item.signature.params;
+        if item.label < 0 ||
+           item.label >= 0xffffffff ||
+           external.capacity < 1 ||
+           external.capacity > 17 ||
+           item.signature.result != Width::I64 ||
+           params.len() == 0 ||
+           params[params.len() - 1] != Width::I64 ||
+           generated.contains(external.dispatcher) ||
+           generated.contains(item.symbol) ||
+           !factories
+            .insert(item.label, new FactoryPlan(item.label, callbacks.len(), external.capacity)) {
+            raise "invalid MIR factory import";
+        }
+        callbacks.push(new CallbackBinding("", 0, external.dispatcher, external.signature));
+    }
+    let first_function = callbacks.len();
     let targets: HashMap<int, int> = HashMap::new();
     let handles: HashSet<string> = HashSet::new();
     for i in 0..functions.len() {
         let item = functions[i];
-        if item.label < 0 || item.label >= 0xffffffff || !targets.insert(item.label, i) {
+        if item.label < 0 ||
+           item.label >= 0xffffffff ||
+           factories.contains(item.label) ||
+           !targets.insert(item.label, i) {
             raise "invalid or duplicate MIR function label";
         }
         if i < named.len() && !handles.insert(item.symbol + "#" + item.handle.show()) {
@@ -1458,7 +1504,6 @@ fn decode_group(
         }
         callbacks.push(new CallbackBinding("", 0, item.symbol, item.signature));
     }
-    let factories: HashMap<int, Factory> = HashMap::new();
     let layouts: HashMap<int, int> = HashMap::new();
     for f in returns {
         if f.label < 0 ||
@@ -1470,17 +1515,24 @@ fn decode_group(
            !layouts.insert((f.label << 32) | f.target, f.words) {
             raise "invalid MIR factory binding";
         }
+        let binding = first_function + targets.get_or(f.target, -1);
+        let capacity = f.words + if tagged.contains(f.target) {
+            1
+        } else {
+            0
+        };
         if let Some(previous) = factories.get(f.label) {
-            let a = targets.get_or(previous.target, -1);
-            let b = targets.get_or(f.target, -1);
-            if functions[a].symbol != functions[b].symbol {
+            if previous.binding < first_function {
+                raise "invalid MIR factory import";
+            }
+            if callbacks[previous.binding].symbol != callbacks[binding].symbol {
                 raise "conflicting MIR factory dispatchers";
             }
-            if previous.words >= f.words {
+            if previous.capacity >= capacity {
                 continue;
             }
         }
-        let _ = factories.insert(f.label, f);
+        let _ = factories.insert(f.label, new FactoryPlan(f.label, binding, capacity));
     }
     let destinations: HashMap<int, int> = HashMap::new();
     for w in wrappers {
@@ -1509,7 +1561,8 @@ fn decode_group(
         }
         if let Some(root) = factories.get(label) {
             for entry in path {
-                let _ = factories.insert(entry, new Factory(entry, root.target, root.words));
+                let _ = factories
+                    .insert(entry, new FactoryPlan(entry, root.binding, root.capacity));
             }
         }
         path.clear();
@@ -1586,6 +1639,15 @@ fn decode_group(
         }
         let _ = symbols.insert(handler + "%" + i.show(), cb.symbol);
         declare_import(cb.symbol, cb.signature, handler, signatures)?;
+    }
+    for external in contracts.imports {
+        let item = external.binding;
+        let sig = item.signature;
+        if !symbols.insert(handler + "#" + item.label.show(), item.symbol) ||
+           !signatures.declare(item.symbol, sig.params, sig.result).unwrap_or(false) {
+            raise "duplicate MIR factory import";
+        }
+        declare_import(item.symbol, sig, handler, signatures)?;
     }
     let graphs: Vec<Graph> = Vec::new();
     for name in names {
@@ -1689,8 +1751,7 @@ fn import_group(
         options,
         Vec::new(),
         Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
         Trace::new(false),
     );
 }
@@ -1796,17 +1857,20 @@ fn import_wrappers(
     Vec<Factory> returns,
     Vec<FactoryWrapper> wrappers,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let contracts = new FactoryBindings(returns, wrappers, Vec::new());
+    return import_factory_group(section, names, options, functions, captures, contracts);
+}
+
+fn import_factory_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    FactoryBindings contracts,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(
-        section,
-        names,
-        options,
-        functions,
-        captures,
-        returns,
-        wrappers,
-        trace,
-    )?;
+    let graphs = decode_group(section, names, options, functions, captures, contracts, trace)?;
     return Ok((graphs, trace.sites));
 }
 

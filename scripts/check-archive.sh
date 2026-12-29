@@ -56,13 +56,24 @@ for fixture in iteration carried factory; do
     coil compile --root "$stdlib" --fold-calls off --auto-par off \
         "adapters/fixtures/$fixture.coil" -o "$work/$fixture.ccoil"
 done
+factory_args=(
+    --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64
+    --factory pick_op invoke_pick i64,i64,i64 --factory joined invoke_pick i64,i64,i64
+    --factory nested invoke_pick i64,i64,i64
+)
+wrapper_args=(--forward-factory preset configured --forward-factory configured nested)
 for arch in x86_64 aarch64 riscv64; do
     "$driver" "$work/factory.ccoil" --closure combine,rolling,run_choice "$arch" "$work/factory.o" \
-        --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64 \
-        --factory pick_op invoke_pick i64,i64,i64 \
-        --factory joined invoke_pick i64,i64,i64 \
-        --factory nested invoke_pick i64,i64,i64 \
-        --forward-factory preset configured --forward-factory configured nested
+        "${factory_args[@]}" "${wrapper_args[@]}"
+    "$driver" "$work/factory.ccoil" --closure adder,adjust,pick_op,joined,nested "$arch" \
+        "$work/factories.o" "${factory_args[@]}"
+    "$driver" "$work/factory.ccoil" --closure combine,rolling,run_choice "$arch" \
+        "$work/uses.o" "${wrapper_args[@]}" \
+        --import-factory @adder adder i64,i64,i64 2 invoke_add i64,i64,i64 \
+        --import-factory @adjust adjust i64,f64,bool,i64 3 invoke_add i64,i64,i64 \
+        --import-factory @pick_op pick_op i64,bool,i64,i64,i64 3 invoke_pick i64,i64,i64 \
+        --import-factory @joined joined i64,bool,i64,i64,i64 3 invoke_pick i64,i64,i64 \
+        --import-factory @nested nested i64,i64,i64,i64,i64 4 invoke_pick i64,i64,i64
     "$driver" "$work/carried.ccoil" --closure run_carried,run_lag "$arch" "$work/carried.o" \
         --callback consume 0 invoke_old i64,i64,i64 \
         --capture-in carried invoke_old i64,i64,i64 --capture-in lag invoke_old i64,i64,i64 \
@@ -123,6 +134,9 @@ for arch in x86_64 aarch64 riscv64; do
     if [[ $arch == "$(uname -m)" ]]; then
         cc -DFACTORY_MAIN tests/factory.c "$work/factory.o" -o "$work/test-factory"
         "$work/test-factory" > "$work/factory.txt"
+        cc -DFACTORY_MAIN tests/factory.c "$work/uses.o" "$work/factories.o" -o "$work/test-split"
+        "$work/test-split" > "$work/split.txt"
+        cmp "$work/factory.txt" "$work/split.txt"
         cc -DCARRIED_MAIN tests/carried.c "$work/carried.o" -o "$work/test-carried"
         "$work/test-carried" > "$work/carried.txt"
         cc -DITERATION_MAIN tests/iteration.c "$work/iteration.o" -o "$work/test-iteration"

@@ -664,9 +664,10 @@ that same address. In the example, a C caller of `preset(n, out)` must
 supply the 32 bytes required by `nested`. Neither wrapper allocates a
 second closure buffer.
 
-Every return path must forward a fresh result from the same named local
-callee. Wrappers can compute arguments or supply defaults. Cycles,
-imported destinations and returning a borrowed parameter are unsupported.
+Every return path must forward a fresh result from the same named
+callee. Wrappers can compute arguments or supply defaults. Cycles and
+returning a borrowed parameter are unsupported. For an external destination,
+[declare a factory import](#import-a-closure-factory-from-another-object).
 The closure cannot outlive the caller's buffer. General managed returns
 remain unsupported.
 
@@ -684,6 +685,59 @@ entry labels. Library users can call `coil::section::import_wrappers`
 with the same arguments as `import_factories` followed by a vector of
 `new FactoryWrapper(label, callee)` bindings. A wrapper inherits its
 callee's capture layout and dispatcher.
+
+### Import a closure factory from another object
+
+Use `--import-factory @NAME SYMBOL FACTORY_TYPES WORDS DISPATCHER DISPATCH_TYPES`
+to stop archive dependency selection at a factory or forwarding wrapper.
+The provider exports the factory and the dispatcher that understands its
+layout. The consumer can call the factory directly or forward its own
+output buffer to it.
+
+- `FACTORY_TYPES` starts with the I64 result, then the ordinary scalar
+  arguments, then the I64 output address. The factory must write a fresh
+  closure at that address and return the same address.
+- `WORDS` counts **all** eight-byte words needed by the largest result,
+  including the tag when targets share a dispatcher. This differs from
+  the per-target capture counts in a local raw `--factory` declaration.
+  The current range is 1 through 17.
+- `DISPATCH_TYPES` starts with the result and the I64 environment address,
+  followed by the arguments to the returned function.
+
+**Trust boundary.** The adapter checks the declared signatures against
+calls in the consumer. ELF linking cannot verify the provider's memory
+writes. An undersized buffer can corrupt memory. Keep the declarations
+in sync when changing a provider or regrouping targets. Always use the
+dispatcher from the same provider build.
+
+To split the [previous example](#return-a-closure-to-its-caller), use
+the same `target/factory.ccoil` archive for both commands. The consumer
+contains the two wrappers and the callers, including the loop in `rolling`.
+
+```bash
+scripts/archive-object.sh target/factory.ccoil --closure adder,adjust,pick_op,joined,nested \
+    x86_64 target/factories.o \
+    --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64 \
+    --factory pick_op invoke_pick i64,i64,i64 --factory joined invoke_pick i64,i64,i64 \
+    --factory nested invoke_pick i64,i64,i64
+scripts/archive-object.sh target/factory.ccoil --closure combine,rolling,run_choice \
+    x86_64 target/uses.o \
+    --forward-factory preset configured --forward-factory configured nested \
+    --import-factory @adder adder i64,i64,i64 2 invoke_add i64,i64,i64 \
+    --import-factory @adjust adjust i64,f64,bool,i64 3 invoke_add i64,i64,i64 \
+    --import-factory @pick_op pick_op i64,bool,i64,i64,i64 3 invoke_pick i64,i64,i64 \
+    --import-factory @joined joined i64,bool,i64,i64,i64 3 invoke_pick i64,i64,i64 \
+    --import-factory @nested nested i64,i64,i64,i64,i64 4 invoke_pick i64,i64,i64
+cc -DFACTORY_MAIN tests/factory.c target/uses.o target/factories.o -o target/split-factory
+target/split-factory
+```
+
+Raw sections use the numeric entry label in place of `@NAME`. Library
+users pass `new FactoryBindings(local, wrappers, imports)` as the last
+argument of `coil::section::import_factory_group(section, names, options, functions, captures, contracts)`.
+Each import is a `new FactoryImport(binding, capacity, dispatcher, signature)`.
+Use a `Binding` with the complete factory signature and a `Prototype` for
+the dispatcher. Declare each imported factory only once.
 
 ### Create a closure inside a loop
 

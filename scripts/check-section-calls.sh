@@ -8,15 +8,16 @@ for arch in aarch64 riscv64; do
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
     for mode in group split; do
-        objects=("target/$arch-group.o" "target/$arch-dispatch.o")
+        objects=("target/$arch-group.o" "target/$arch-dispatch.o" "target/$arch-factory.o")
         if [[ $mode == split ]]; then
             objects=("target/$arch-caller.o" "target/$arch-provider.o"
-                     "target/$arch-dispatch-consumer.o" "target/$arch-dispatch-provider.o")
+                     "target/$arch-dispatch-consumer.o" "target/$arch-dispatch-provider.o"
+                     "target/$arch-factory-consumer.o" "target/$arch-factory-provider.o")
         fi
         clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
             -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
             -DCROSS_ENTRY -Wl,-e,_start tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c \
-            tests/factory.c "target/$arch-factory.o" \
+            tests/factory.c \
             tests/iteration.c tests/carried.c "target/$arch-carried.o" "target/$arch-iteration.o" "target/$arch-two.o" "target/$arch-captures.o" "target/$arch-branch_sum.o" \
             "${objects[@]}" "target/$arch-choices-$mode.o" "target/$arch-numeric.o" "target/$arch-clocks.o" "target/$arch-raw.o" -o "target/$arch-section-calls"
         "qemu-$arch" "target/$arch-section-calls"

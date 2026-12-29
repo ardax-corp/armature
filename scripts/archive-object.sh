@@ -49,6 +49,10 @@ for ((i=0; i < $#; i++)); do
                 requests+=("$kind:$value")
             fi
             if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
+        --import-factory)
+            positions+=("$((i+1))")
+            requests+=("import:${options[i+1]:-}")
+            ((i+=6)) ;;
         --forward-factory)
             for offset in 1 2; do
                 positions+=("$((i+offset))")
