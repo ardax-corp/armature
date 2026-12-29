@@ -394,8 +394,75 @@ def check(arch):
     print(arch, len(cases), "linked C executions passed")
 
 
+def check_limbs(arch):
+    import capstone as cs
+
+    cpu, x, y, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-limbs-linked")
+    entry = load(cpu, path, machine)
+    cpu.mem_map(TOP - 8192, 16384)
+    symbols = function_symbols(path)
+    z, count, isa, mode = {
+        "x86_64": (x86.UC_X86_REG_RDX, x86.UC_X86_REG_RCX, cs.CS_ARCH_X86, cs.CS_MODE_64),
+        "aarch64": (arm.UC_ARM64_REG_X2, arm.UC_ARM64_REG_X3, cs.CS_ARCH_ARM64, 0),
+        "riscv64": (rv.UC_RISCV_REG_A2, rv.UC_RISCV_REG_A3, cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64),
+    }[arch]
+    assert entry == symbols["mul_step"]
+    ops = []
+    for ins in cs.Cs(isa, mode).disasm(cpu.mem_read(entry, 128), entry):
+        ops.append(ins.mnemonic)
+        if ins.mnemonic == "ret":
+            break
+    assert ops[-1] == "ret", ops
+    if arch == "x86_64":
+        assert ops.count("mul") == 1 and ops.count("adc") == 2, ops
+        assert not {"cmp", "setb"}.intersection(ops), ops
+    elif arch == "aarch64":
+        assert ops.count("adcs") == 2, ops
+
+    def call(name, *args):
+        prepare(cpu, arch, sp)
+        for reg, value in zip((x, y, z, count), args):
+            cpu.reg_write(reg, value)
+        cpu.emu_start(symbols[name], STOP, count=200000)
+        assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP, (arch, name)
+        return cpu.reg_read(result)
+
+    def read(addr, size):
+        return int.from_bytes(cpu.mem_read(addr, size), "little")
+
+    dst, lhs, rhs = TOP + 128, TOP + 256, TOP + 384
+    for name in ("add_words", "sub_words", "mul_add_word", "div_word"):
+        assert call(name, 0, 0, 0, 0) == 0
+    rng = random.Random(129)
+    for n in range(1, 6):
+        size = 8 * n
+        mask = (1 << (64 * n)) - 1
+        cases = [(mask, mask), (mask, 1), (0, 1), (1, 0)]
+        cases.extend((rng.getrandbits(n * 64), rng.getrandbits(n * 64)) for _ in range(12))
+        for a, b in cases:
+            cpu.mem_write(lhs, a.to_bytes(size, "little"))
+            cpu.mem_write(rhs, b.to_bytes(size, "little"))
+            assert call("add_words", dst, lhs, rhs, n) == (a + b > mask)
+            assert read(dst, size) == (a + b) & mask
+            assert call("sub_words", dst, lhs, rhs, n) == (a < b)
+            assert read(dst, size) == (a - b) & mask
+            cpu.mem_write(dst, bytes(size * 2))
+            for i in range(n):
+                word = (b >> (64 * i)) & MASK
+                carry = call("mul_add_word", dst + 8 * i, lhs, word, n)
+                cpu.mem_write(dst + size + 8 * i, struct.pack("<Q", carry))
+            assert read(dst, size * 2) == a * b
+            divisor = (b & MASK) or 1
+            q, r = divmod(a, divisor)
+            assert call("div_word", lhs, lhs, divisor, n) == r
+            assert read(lhs, size) == q
+    print(arch, "limb arrays passed, multiply step uses", len(ops), "instructions")
+
+
 for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
+    check_limbs(target)
     check_traps(target)
     check_c_entry(target, "floating")
     check_c_entry(target, "records")

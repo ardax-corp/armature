@@ -303,7 +303,52 @@ can then keep the bit in flags between register operations, including
 across I64 loads and stores. Reading an intermediate bit elsewhere,
 switching operation or crossing blocks can require an explicit integer
 bit. See [measurements and limits](design.md#carry-chains) and the
-[remaining I128 work](https://github.com/ardax-corp/armature/issues/29).
+[original proposal](https://github.com/ardax-corp/armature/issues/29).
+
+## Arithmetic on limb arrays
+
+[examples/limbs.coil](../examples/limbs.coil) generates a linkable ELF
+object. Run this from the repository root, substituting `aarch64` or
+`riscv64` to cross-compile.
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/limbs.coil -- x86_64 > limbs.o
+```
+
+The functions operate on unsigned numbers stored least significant word
+first in caller-owned, naturally aligned arrays. Each array has at least
+`n` words. Use separate buffers or reuse an input exactly. Partial overlap
+can overwrite unread data. With zero words each function returns zero
+without accessing memory.
+
+```c
+#include <stdint.h>
+typedef uint64_t word;
+word add_words(word *dst, const word *a, const word *b, word n);
+word sub_words(word *dst, const word *a, const word *b, word n);
+word mul_add_word(word *dst, const word *a, word factor, word n);
+word div_word(word *dst, const word *a, word divisor, word n);
+```
+
+Addition and subtraction write the low `n` words and return the carry
+or borrow bit. Division requires a nonzero single-word divisor. It scans
+backwards, joining the running remainder and next word into an I128,
+writes the quotient and returns the remainder. For example, dividing
+`{0, 1}` by 3 gives `{0x5555555555555555, 0}` and remainder 1.
+
+Multiplication **reads** the original destination. It computes
+`dst + a * factor`, stores the low `n` words and returns the high word.
+Zero the destination for a plain product. To multiply two arrays, accumulate
+one row per word of the second input. Here `out` must hold `2*n` words
+and be disjoint from both inputs.
+
+```c
+void multiply(word *out, const word *a, const word *b, word n) {
+    for (word i = 0; i < 2*n; ++i) out[i] = 0;
+    for (word i = 0; i < n; ++i)
+        out[n+i] = mul_add_word(out+i, a, b[i], n);
+}
+```
 
 ## High-half multiplication
 

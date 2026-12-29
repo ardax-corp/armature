@@ -150,13 +150,16 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
             Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
         };
-    } else if op == 43 || op == 45 {
+    } else if op == 43 || op == 45 || op == 47 {
         let w = Width::I64;
         let wide = Width::I128;
         let f = Function::new([w], w);
         let x = f.push(Node::Load(wide, 0));
         let y = if op == 45 {
             f.push(Node::WideConst(d, -1))
+        } else if op == 47 {
+            let word = f.push(Node::LoadAt(w, 0, 16));
+            f.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), word))
         } else {
             f.push(Node::LoadAt(wide, 0, 16))
         };

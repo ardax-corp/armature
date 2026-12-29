@@ -645,3 +645,22 @@ on the two targets with condition flags.
 | x86-64 | 48 → 21 | 166 → 73 | 48 → 26 | 166 → 88 |
 | AArch64 | 34 → 19 | 136 → 76 | 34 → 19 | 136 → 76 |
 | RV64 | 37 → 37 | 148 → 148 | 37 → 37 | 148 → 148 |
+
+The [array example](typed.md#arithmetic-on-limb-arrays) uses a separate
+`mul_step(a, b, dst, carry)` for the inner product. Both additions widen
+one I64 operand to I128. When the high word of that operand is a literal
+zero the final carry can use an immediate zero on x86-64 or XZR on
+AArch64. This also applies to subtraction. The following counts include
+the return and exclude alignment padding. Both columns use the same
+example, first with the emitter at `53224d6`, then with this change.
+
+| Target | Instructions | Bytes |
+| --- | ---: | ---: |
+| x86-64 | 23 → 15 | 73 → 45 |
+| AArch64 | 15 → 9 | 60 → 36 |
+| RV64 | 17 → 17 | 68 → 68 |
+
+Run `scripts/check-link.sh` after `scripts/test.sh --cross` with Clang,
+LLD, Unicorn and Capstone installed. The linked tests report instruction
+counts, check that x86-64 uses one MUL and two ADCs without SETB or CMP,
+and compare whole array operations with Python integers.

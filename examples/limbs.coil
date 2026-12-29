@@ -1,0 +1,146 @@
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
+use armature::elf::Module;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::limbs::add_carry;
+use armature::limbs::sub_borrow;
+use armature::limbs::widening_mul;
+
+// Return the high word of a*b + *dst + carry and store the low word.
+fn multiply_step() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w], w);
+    let (lo, hi) = widening_mul(f, Extension::Unsigned, 0, 1);
+    let product = f.push(Node::Join(lo, hi));
+    let old = f.push(Node::Load(w, 2));
+    let extend = Conversion::Extend128(Extension::Unsigned);
+    let acc = f.push(Node::Convert(extend, old));
+    let carry = f.push(Node::Convert(extend, 3));
+    let partial = f.push(Node::Apply(Binary::Add, product, acc));
+    let sum = f.push(Node::Apply(Binary::Add, partial, carry));
+    let low = f.push(Node::Word(sum, 0));
+    let _ = f.push(Node::Store(2, low));
+    f.output = f.push(Node::Word(sum, 1));
+    return f;
+}
+
+enum Operation {
+    Add,
+    Sub,
+    Multiply,
+    Divide,
+}
+
+// dst, src, second source (or scalar), number of words.
+// The loop carries a bit for add/sub and a full word for mul/div.
+fn walk(Operation op) -> Graph {
+    let w = Width::I64;
+    let bit = op == Operation::Add || op == Operation::Sub;
+    let state = if bit {
+        Width::I32
+    } else {
+        w
+    };
+    let entry = Block::new([w, w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let initial = entry.push(Node::Const(state, 0));
+    let empty = entry.push(Node::Apply(Binary::Eq, 3, zero));
+    entry.exit = Exit::Branch(empty, new Edge(2, [initial]), new Edge(1, [0, 1, 2, 3, initial]));
+    let body = Block::new([w, w, w, w, state]);
+    let one = body.push(Node::Const(w, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 3, one));
+    let next = -1;
+    let dst = 0;
+    let src = 1;
+    let rhs = 2;
+    if op == Operation::Divide {
+        // Long division starts at the most significant word.
+        let three = body.push(Node::Const(w, 3));
+        let offset = body.push(Node::Apply(Binary::Shl, left, three));
+        let addr = body.push(Node::Apply(Binary::Add, 1, offset));
+        let out = body.push(Node::Apply(Binary::Add, 0, offset));
+        let word = body.push(Node::Load(w, addr));
+        let numerator = body.push(Node::Join(word, 4));
+        let divisor = body.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), 2));
+        let q = body.push(Node::Apply(Binary::DivU, numerator, divisor));
+        let r = body.push(Node::Apply(Binary::RemU, numerator, divisor));
+        let low = body.push(Node::Word(q, 0));
+        next = body.push(Node::Word(r, 0));
+        let _ = body.push(Node::Store(out, low));
+    } else {
+        let a = body.push(Node::Load(w, 1));
+        let stride = body.push(Node::Const(w, 8));
+        if bit {
+            let b = body.push(Node::Load(w, 2));
+            let (result, flag) = if op == Operation::Add {
+                add_carry(body, a, b, Some(4))
+            } else {
+                sub_borrow(body, a, b, Some(4))
+            };
+            let _ = body.push(Node::Store(0, result));
+            next = flag;
+            rhs = body.push(Node::Apply(Binary::Add, 2, stride));
+        } else {
+            next = body.push(Node::Direct("mul_step", [a, 2, 0, 4], w));
+        }
+        dst = body.push(Node::Apply(Binary::Add, 0, stride));
+        src = body.push(Node::Apply(Binary::Add, 1, stride));
+    }
+    let end = body.push(Node::Const(w, 0));
+    let last = body.push(Node::Apply(Binary::Eq, left, end));
+    body.exit = Exit::Branch(last, new Edge(2, [next]), new Edge(1, [dst, src, rhs, left, next]));
+    let done = Block::new([state]);
+    if bit {
+        let value = done.push(Node::Convert(Conversion::ZeroExtend, 0));
+        done.exit = Exit::Return(value);
+    } else {
+        done.exit = Exit::Return(0);
+    }
+    return new Graph([entry, body, done], w);
+}
+
+fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
+    let m = match Module::with_target(target) {
+        Ok(module) => module,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let _ = m.function("mul_step", multiply_step())?;
+    let _ = m.graph("add_words", walk(Operation::Add))?;
+    let _ = m.graph("sub_words", walk(Operation::Sub))?;
+    let _ = m.graph("mul_add_word", walk(Operation::Multiply))?;
+    let _ = m.graph("div_word", walk(Operation::Divide))?;
+    return Ok(m.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected architecture";
+    }
+    let target = linux_elf(argv[1])?;
+    match build(target) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "emission failed";
+        },
+    }
+}

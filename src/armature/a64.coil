@@ -28,6 +28,7 @@ use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
 use armature::flags::next_limb;
+use armature::flags::zero_word;
 use armature::flags::internal_step;
 use armature::passes::live_until;
 use armature::immediates::literal;
@@ -369,7 +370,12 @@ fn emit_body(
                 } else {
                     0xfa000000
                 };
-                code.word(opcode | (regs[b] << 16) | (regs[a] << 5) | result);
+                let rhs = if zero_word(nodes, params, b) {
+                    31
+                } else {
+                    regs[b]
+                };
+                code.word(opcode | (rhs << 16) | (regs[a] << 5) | result);
             }
             if final_word {
                 id = chain + 3;

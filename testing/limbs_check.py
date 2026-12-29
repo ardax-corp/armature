@@ -22,6 +22,7 @@ CASES += list(product((45,), range(16, 21), (2,), DISTANCES))
 
 
 CASES += [(46, op, 2, 0) for op in range(3)]
+CASES += [(47, op, 2, 0) for op in range(2)]
 
 
 def division(x, y, signed):
@@ -114,7 +115,7 @@ def check(arch):
                 assert ("adds", "subs")[op] in names
             if arch == "riscv64":
                 assert "sltu" in names
-        if kind == 43 and op < 2:
+        if kind in (43, 47) and op < 2:
             if arch == "x86_64":
                 assert ("adc", "sbb")[op] in names and "setb" not in names, names
             if arch == "aarch64":
@@ -159,6 +160,8 @@ def check(arch):
                 runs += 1
                 continue
             if kind >= 43:
+                if kind == 47:
+                    y &= (1 << 64) - 1
                 value = x + 7 * y if kind == 44 else wide_result(op, x, field if kind == 45 else y)
                 writes = op < 6 or 16 <= op < 29
                 stored = (value & mask) if writes else x

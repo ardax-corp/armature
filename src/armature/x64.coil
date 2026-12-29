@@ -28,6 +28,7 @@ use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
 use armature::flags::next_limb;
+use armature::flags::zero_word;
 use armature::flags::internal_step;
 use armature::passes::live_until;
 use armature::immediates::literal;
@@ -534,7 +535,8 @@ fn emit_body(
                 } else {
                     3
                 })];
-                let dest = if result == regs[b] && result != regs[a] {
+                let zero = zero_word(nodes, params, b);
+                let dest = if !zero && result == regs[b] && result != regs[a] {
                     10
                 } else {
                     result
@@ -547,7 +549,17 @@ fn emit_body(
                 } else {
                     0x1b
                 };
-                code.x86_rr(opcode, dest, regs[b], true);
+                if zero {
+                    let group = if carry_set {
+                        2
+                    } else {
+                        3
+                    };
+                    code.x86_rr(0x83, group, dest, true);
+                    code.emit(0);
+                } else {
+                    code.x86_rr(opcode, dest, regs[b], true);
+                }
                 if result != dest {
                     copy_reg(code, result, dest);
                 }

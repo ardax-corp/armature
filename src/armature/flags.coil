@@ -53,7 +53,7 @@ fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool a
     };
     let final_word = false;
     if let Node::Apply(kind, a, b) = nodes[i] {
-        if kind != op || !in_register(regs[a]) || !in_register(regs[b]) {
+        if kind != op || !in_register(regs[a]) {
             return (-1, false);
         }
         if let Node::Convert(Conversion::ZeroExtend, bit) = nodes[i + 1] {
@@ -72,7 +72,12 @@ fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool a
         if a >= params && is_literal(nodes[a - params]) {
             return (-1, false);
         }
-        if b >= params && is_literal(nodes[b - params]) {
+        // Zero-extended addends have no high word to read. The final
+        // carry instruction can encode zero even when it has no home.
+        if final_word && zero_word(nodes, params, b) {
+            return (k, true);
+        }
+        if !in_register(regs[b]) || (b >= params && is_literal(nodes[b - params])) {
             return (-1, false);
         }
     } else {
@@ -127,6 +132,15 @@ fn in_register(int location) -> bool {
 fn is_literal(Node node) -> bool {
     if let Node::Const(_, _) = node {
         return true;
+    }
+    return false;
+}
+
+fn zero_word(Vec<Node> nodes, int params, int id) -> bool {
+    if id >= params {
+        if let Node::Const(Width::I64, value) = nodes[id - params] {
+            return value == 0;
+        }
     }
     return false;
 }

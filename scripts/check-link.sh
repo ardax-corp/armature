@@ -26,6 +26,7 @@ for arch in x86_64 aarch64 riscv64; do
         -Wl,-e,run_floating tests/floating.c "target/$arch-floating.o" -o "target/$arch-floating-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_records tests/records.c "target/$arch-records.o" -o "target/$arch-records-linked"
+    "${compiler[@]}" -nostdlib -static -Wl,-e,mul_step "target/$arch-limbs.o" -o "target/$arch-limbs-linked"
     if [[ $arch == riscv64 ]] && command -v qemu-riscv64 >/dev/null; then
         "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
             -Wl,-e,_start tests/boxing.S tests/floating.c "target/$arch-floating.o" \
