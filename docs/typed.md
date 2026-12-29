@@ -54,6 +54,7 @@ that change definition order.
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
+| [Shifts and rotations](#shifts-and-rotations) | Same width as both operands |
 | [Integer comparisons](#integer-comparisons) | I32 zero or one |
 
 Pass the literal directly to `Node::Const`. All three targets choose compact
@@ -114,12 +115,52 @@ fn main() {
 }
 ```
 
+## Shifts and rotations
+
+Use `Node::Apply(op, value, count)` with two I32 or two I64 operands.
+The result keeps their width. The low five bits of an I32 count or low
+six bits of an I64 count determine the distance. For example, rotating
+an I32 by 32 leaves it unchanged and shifting it by −1 shifts it by 31.
+These operations never trap. A frontend requiring checked counts must
+validate them before using these operations.
+
+| Operation | Effect |
+| --- | --- |
+| `Binary::Shl` | Shift left, filling low bits with zeros |
+| `Binary::ShrU` | Shift right, filling high bits with zeros |
+| `Binary::ShrS` | Shift right, replicating the sign bit |
+| `Binary::RotL` | Rotate left, wrapping high bits into the low end |
+| `Binary::RotR` | Rotate right, wrapping low bits into the high end |
+
+This example extracts the most significant byte of a rotated 32-bit
+word. The generated C signature is `uint32_t rotated_byte(uint32_t x, uint32_t n)`.
+
+```coil
+use armature::Target;
+use armature::ir::{Binary, Function, Node, Width};
+use armature::elf::typed_object;
+
+fn main() {
+    let w = Width::I32;
+    let f = Function::new([w, w], w);
+    let rotated = f.push(Node::Apply(Binary::RotL, 0, 1));
+    let distance = f.push(Node::Const(w, 24));
+    f.output = f.push(Node::Apply(Binary::ShrU, rotated, distance));
+    let object = typed_object(Target::Aapcs64, "rotated_byte", f)?;
+}
+```
+
+All three targets fold constant counts. Variable counts on x86-64 use
+CL and preserve live register values. AArch64 rotates left by negating
+the count for a right rotation. RV64IM combines two shifts and an OR
+without requiring the optional Zbb extension.
+
 ## Immediate operands
 
 Use an ordinary `Node::Const` and `Node::Apply`. The built-in targets fold
 an encodable literal into the instruction automatically. They also recognize
 a literal on the left of a commutative operation such as add or equality.
-Subtraction and ordered comparisons preserve operand order.
+Shifts, rotations, subtraction and ordered comparisons preserve operand order.
 
 | Target | Operations | Literal range |
 | --- | --- | --- |

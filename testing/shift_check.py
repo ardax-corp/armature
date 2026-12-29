@@ -1,0 +1,121 @@
+"""Execute shifts and rotations with hostile counts, aliasing and spills."""
+from itertools import product
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+import unicorn as u
+from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
+
+CODE, STACK, STOP = 0x10000, 0x90000, 0x91000
+MASK = (1 << 64) - 1
+OPS = range(17, 22)
+COUNTS = (0, 1, 7, 31, 32, 33, 63, 64, 65, -1, -32, -(1 << 63), (1 << 63) - 1)
+VALUES = (0, 1, -1, 0x8000000080000000, 0x12345678abcdef81)
+
+
+def expected(op, width, x, count):
+    sign = 1 << (width - 1)
+    mask = 2 * sign - 1
+    x &= mask
+    n = count % width
+    signed = (x ^ sign) - sign
+    # Rotate via a doubled bit pattern, independent of the target sequences.
+    both = (x << width) | x
+    return (x << n, signed >> n, x >> n, both >> (width - n), both >> n)[op - 17] & mask
+
+
+def check(arch):
+    if arch == "x86_64":
+        cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
+        regs = {0: x86.UC_X86_REG_RAX, 1: x86.UC_X86_REG_RCX,
+                7: x86.UC_X86_REG_RDI, 9: x86.UC_X86_REG_R9}
+        arg, result, sp, link = 7, 0, x86.UC_X86_REG_RSP, None
+        pc = x86.UC_X86_REG_RIP
+    elif arch == "aarch64":
+        cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+        regs = {i: arm.UC_ARM64_REG_X0 + i for i in (0, 1, 9)}
+        arg, result, sp, link = 0, 0, arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_LR
+        pc = arm.UC_ARM64_REG_PC
+    else:
+        cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
+        regs = {i: rv.UC_RISCV_REG_X0 + i for i in (10, 11, 12)}
+        arg, result, sp, link = 10, 10, rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_RA
+        pc = rv.UC_RISCV_REG_PC
+
+    def word(x, w):
+        if arch == "riscv64" and w == 32:
+            x = ((x & 0xffffffff) ^ 0x80000000) - 0x80000000
+        return x & MASK
+
+    def read(loc):
+        if loc < 32:
+            return cpu.reg_read(regs[loc])
+        return int.from_bytes(cpu.mem_read(STACK + (loc - 32) * 8, 8), "little")
+
+    def write(loc, value):
+        if loc < 32:
+            cpu.reg_write(regs[loc], value)
+        else:
+            cpu.mem_write(STACK + (loc - 32) * 8, struct.pack("<Q", value))
+
+    # The current allocator cannot overwrite a distinct right operand.
+    locations = [(a, b, d) for a, b, d in product(regs, repeat=3) if d != b or a == b]
+    locations += [(32, 33, 34), (arg, 33, arg), (32, arg, 34), (32, 32, 32)]
+    cases = [(35, w, a, b, d, op) for w, op in product((32, 64), OPS)
+             for a, b, d in locations]
+    cases += [(31, w, op, swap, 0, n) for w, op, swap, n
+              in product((32, 64), OPS, (0, 1), COUNTS)]
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "shifts"
+        path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases))
+        data = subprocess.check_output(["target/test-encode", arch, path])
+
+    cpu.mem_map(CODE, 0x40000)
+    cpu.mem_map(STACK, 8192)
+    pos = runs = 0
+    for i, case in enumerate(cases):
+        kind, w, a, b, dst, n = case
+        length = data[pos]
+        code = data[pos + 1:pos + 1 + length]
+        pos += length + 1
+        assert 0 < length < 128, (arch, case)
+        start = CODE + i * 128
+        cpu.mem_write(start, code)
+        for j, count in enumerate(COUNTS):
+            cpu.reg_write(sp, STACK)
+            if kind == 35:
+                op = n
+                for loc in regs:
+                    write(loc, 0xfeed000000000000 + loc)
+                write(a, word(VALUES[j % len(VALUES)], w))
+                write(b, word(count, w))
+                x, y = read(a), read(b)
+                saved = {k: read(k) for k in regs if k != dst}
+                end = start + length
+            else:
+                op, dst = a, result
+                value = count if b else VALUES[j % len(VALUES)]
+                write(arg, word(value, w))
+                x, y = (n, value) if b else (value, n)
+                saved = {}
+                end = STOP
+                if link is None:
+                    cpu.mem_write(STACK, struct.pack("<Q", STOP))
+                else:
+                    cpu.reg_write(link, STOP)
+            cpu.emu_start(start, end, count=32)
+            want = word(expected(op, w, x, y), w)
+            mask = MASK if arch == "riscv64" else (1 << w) - 1
+            assert read(dst) & mask == want, (arch, case, x, y, read(dst), want, code.hex())
+            assert cpu.reg_read(pc) == end and cpu.reg_read(sp) == STACK + 8 * (
+                kind == 31 and link is None), (arch, case)
+            assert all(read(k) == v for k, v in saved.items()), (arch, case, saved, code.hex())
+            runs += 1
+    assert pos == len(data)
+    print(arch, runs, "shift and rotation executions passed")
+
+
+for target in ("x86_64", "aarch64", "riscv64"):
+    check(target)

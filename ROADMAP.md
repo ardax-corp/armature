@@ -24,9 +24,13 @@ order of analysis, correctness checks and allocator changes.
 
 - **Integers.** I32 and I64 currently cover wrapping add, subtract and
   multiply, bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons)
-  and explicit extension and truncation. Add shifts, rotations, signed and unsigned division and remainder, bit counts,
-  byte swaps and checked arithmetic. Specify exceptional cases such as
-  division by zero, signed overflow and large shift counts before lowering.
+  and [shifts and rotations](docs/typed.md#shifts-and-rotations), plus
+  explicit extension and truncation. Add signed and unsigned division and
+  remainder, bit counts, byte swaps and checked arithmetic.
+- **Runtime traps.** [Issue #28](https://github.com/ardax-corp/armature/issues/28)
+  tracks observable failures, including division by zero, signed overflow
+  and invalid dynamic shift counts in Coil. Preserve source-language
+  behavior across optimization passes and all target ABIs.
 - **Booleans.** Comparisons yield I32 zero or one. Branches require I32
   and test for nonzero. Add explicit boolean operations and verification,
   and distinguish logical values from byte storage and C ABI conventions.
@@ -58,7 +62,7 @@ up to 256 integer parameters, including stack arguments on loop backedges.
 execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports integer functions
-from optimized MIR text. The branch and loop fixtures run against both
+from optimized MIR text. The branch, loop and shift fixtures run against both
 Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a

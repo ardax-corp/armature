@@ -1,6 +1,7 @@
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
+use armature::ir::is_shift;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -185,6 +186,41 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     }
 }
 
+// The allocator permits dst == lhs, but cannot overwrite a distinct rhs.
+// CL is implicit. Exchange the full count register with RCX around the
+// operation so even live I64 values survive an I32 shift.
+fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool immediate) {
+    if dst != lhs {
+        code.x86_rr(0x8b, dst, lhs, wide);
+    }
+    if immediate {
+        let n = count & (if wide {
+            63
+        } else {
+            31
+        });
+        if n == 1 {
+            code.x86_rr(0xd1, group, dst, wide);
+        } else if n != 0 {
+            code.x86_rr(0xc1, group, dst, wide);
+            code.emit(n);
+        }
+    } else if count == 1 {
+        code.x86_rr(0xd3, group, dst, wide);
+    } else {
+        code.x86_rr(0x87, 1, count, true);
+        // Follow the destination through the exchange, including x << x.
+        let work = dst;
+        if dst == 1 {
+            work = count;
+        } else if dst == count {
+            work = 1;
+        }
+        code.x86_rr(0xd3, group, work, wide);
+        code.x86_rr(0x87, 1, count, true);
+    }
+}
+
 fn direct_call(Code code, Machine target, string symbol) {
     code.emit(0xe8);
     code.relocate(RelocKind::X86Call32, symbol, -4);
@@ -333,7 +369,14 @@ fn emit_nodes(
                 let wide = widths[a] == Width::I64;
                 let opcode = operation_code(op);
                 let compare = opcode >= 0x90 && opcode <= 0x9f;
-                if imm >= 0 {
+                if is_shift(op) {
+                    let count = if imm >= 0 {
+                        literal(nodes[imm - params])
+                    } else {
+                        reload(code, target, regs[b], 11)
+                    };
+                    shift(code, opcode, wide, dst, lhs, count, imm >= 0);
+                } else if imm >= 0 {
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
                     let rhs = reload(code, target, regs[b], 11);
@@ -461,6 +504,9 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
+    if is_shift(op) {
+        return true;
+    }
     return n >= -2147483648 && n <= 2147483647;
 }
 
@@ -483,6 +529,11 @@ fn operation_code(Binary op) -> int {
         Binary::GtU => 0x97,
         Binary::GeS => 0x9d,
         Binary::GeU => 0x93,
+        Binary::Shl => 4,
+        Binary::ShrS => 7,
+        Binary::ShrU => 5,
+        Binary::RotL => 0,
+        Binary::RotR => 1,
     };
 }
 

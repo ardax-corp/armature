@@ -55,6 +55,11 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::GtU,
         Binary::GeS,
         Binary::GeU,
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+        Binary::RotL,
+        Binary::RotR,
     ];
     let code = Code::reserve(32);
     let target = native_machine(t);
@@ -124,7 +129,7 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         } else {
             Width::I64
         };
-        let result = if a >= 7 {
+        let result = if a >= 7 && a <= 16 {
             Width::I32
         } else {
             w
@@ -144,7 +149,7 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
             Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
         };
-    } else if op >= 28 {
+    } else if op >= 28 && op != 35 {
         let ops = [Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Eq, Op::LtS, Op::LtU];
         let body: Vec<Op> = Vec::new();
         while body.len() <= a {
@@ -181,6 +186,7 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Width::I64
         };
         let node = match op {
+            35 => Node::Apply(binary[n - 1], 0, 1),
             0 => Node::Const(w, n),
             10 => Node::Convert(Conversion::Truncate, 0),
             11 => Node::Convert(Conversion::ZeroExtend, 0),

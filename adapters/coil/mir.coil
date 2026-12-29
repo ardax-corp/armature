@@ -48,6 +48,12 @@ fn binary(string op) -> Result<Binary, string> {
     if op == "ior" {
         return Ok(Binary::Or);
     }
+    if op == "ishl" {
+        return Ok(Binary::Shl);
+    }
+    if op == "ishr" {
+        return Ok(Binary::ShrS);
+    }
     if op == "ixor" {
         return Ok(Binary::Xor);
     }
@@ -302,7 +308,22 @@ fn lower(Vec<Source> blocks, Vec<int> labels, Vec<int> flags, int arity) -> Resu
                     if position(flags, a) >= 0 || position(flags, b) >= 0 {
                         raise "expected integer operand";
                     }
-                    let _ = block.push(Node::Apply(op, src.local(a)?, src.local(b)?));
+                    let rhs = src.local(b)?;
+                    // Coil requires a panic for out-of-range counts. Only
+                    // accept shifts where the count is provably in range.
+                    if op == Binary::Shl || op == Binary::ShrS {
+                        let index = rhs - block.params.len();
+                        let safe = false;
+                        if index >= 0 && index < block.nodes.len() {
+                            if let Node::Const(_, n) = block.nodes[index] {
+                                safe = n >= 0 && n < 64;
+                            }
+                        }
+                        if !safe {
+                            raise "shift requires a local constant count in 0..63";
+                        }
+                    }
+                    let _ = block.push(Node::Apply(op, src.local(a)?, rhs));
                 },
                 default => {
                     raise "unsupported MIR expression";

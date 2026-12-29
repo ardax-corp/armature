@@ -2,6 +2,7 @@ use armature::ir::is_comparison;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
+use armature::ir::is_shift;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -138,6 +139,38 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     code.word(word | src);
     if dst != EFFECT_ONLY && dst != src {
         code.word(0xaa0003e0 | (src << 16) | dst);
+    }
+}
+
+// UBFM/SBFM implement shifts. EXTR uses the same source twice for ROR.
+fn shift_literal(Code code, Binary op, int size, int dst, int lhs, int count) {
+    let mask = if size == 0 {
+        31
+    } else {
+        63
+    };
+    let n = count & mask;
+    let bits = size | (lhs << 5) | dst;
+    if size != 0 {
+        bits = bits | (1 << 22);
+    }
+    if op == Binary::RotL || op == Binary::RotR {
+        if op == Binary::RotL {
+            n = (-n) & mask;
+        }
+        code.word(0x13800000 | bits | (lhs << 16) | (n << 10));
+    } else {
+        let high = mask;
+        if op == Binary::Shl {
+            high = mask - n;
+            n = (-n) & mask;
+        }
+        let opcode = if op == Binary::ShrS {
+            0x13000000
+        } else {
+            0x53000000
+        };
+        code.word(opcode | bits | (n << 16) | (high << 10));
     }
 }
 
@@ -291,10 +324,17 @@ fn emit_nodes(
                 }
                 // Comparisons select the inverse condition for CSET.
                 let opcode = operation_code(op);
-                if imm >= 0 {
+                if imm >= 0 && is_shift(op) {
+                    shift_literal(code, op, size, dst, lhs, literal(nodes[imm - params]));
+                } else if imm >= 0 {
                     immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
                     let rhs = reload(code, target, regs[b], 17);
+                    if op == Binary::RotL {
+                        // Negate the count into the reserved RHS scratch for RORV.
+                        code.word(size | 0x4b0003f1 | (rhs << 16));
+                        rhs = 17;
+                    }
                     let src = size | (rhs << 16) | (lhs << 5);
                     if opcode < 16 {
                         code.word(0x6b00001f | src);
@@ -382,6 +422,9 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
+    if is_shift(op) {
+        return true;
+    }
     if op != Binary::Add && op != Binary::Sub && !is_comparison(op) {
         return false;
     }
@@ -407,6 +450,11 @@ fn operation_code(Binary op) -> int {
         Binary::GtU => 9,
         Binary::GeS => 11,
         Binary::GeU => 3,
+        Binary::Shl => 0x1ac02000,
+        Binary::ShrS => 0x1ac02800,
+        Binary::ShrU => 0x1ac02400,
+        Binary::RotL => 0x1ac02c00,
+        Binary::RotR => 0x1ac02c00,
     };
 }
 

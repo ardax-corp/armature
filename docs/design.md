@@ -26,6 +26,16 @@ particular frontend. The following rules guide new APIs.
   operation semantics, including NaNs and signed zeros. Reassociation and
   contraction require a defined rounding contract.
 
+## Runtime traps
+
+[Issue #28](https://github.com/ardax-corp/armature/issues/28) tracks checks
+whose failure must remain observable even when the result is unused.
+Keep checked operations distinct from wrapping arithmetic and masked
+shifts. A transform may remove a guard when it proves the condition safe.
+It must preserve failure order relative to calls and stores and avoid
+introducing a failure on an untaken path. Leave runtime symbol names
+and source-language diagnostics to the frontend.
+
 ## Value numbering and control flow
 
 Adopt dense function-wide IDs for the next graph representation

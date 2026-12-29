@@ -54,3 +54,14 @@ test("adapter accepts signed, unsigned and equality predicates in branches") {
         rejected("v1 = icmp.unknown v0, v0\nbrif v1, bb1, bb2\nbb1:\nreturn v0\nbb2:\nreturn v0"),
     );
 }
+
+test("Coil shifts require a proven local count") {
+    for name in ["ishl", "ishr"] {
+        let shift = "\nv2 = " + name + " v0, v1\nreturn v2";
+        assert!(!rejected("v1 = iconst.i64 0" + shift));
+        assert!(!rejected("v1 = iconst.i64 63" + shift));
+        assert!(rejected("v1 = iconst.i64 -1" + shift));
+        assert!(rejected("v1 = iconst.i64 64" + shift));
+        assert!(rejected("v1 = " + name + " v0, v0\nreturn v1"));
+    }
+}

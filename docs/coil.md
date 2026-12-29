@@ -64,6 +64,7 @@ by the installed compiler. This prototype accepts the following subset.
 | --- | --- |
 | Signature | I64 parameters, one I64 result, entry block bb0 |
 | Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `iand`, `ior`, `ixor` |
+| Shifts | `ishl` and arithmetic `ishr` with an earlier `iconst.i64` count from 0 to 63 in the same block |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Control flow | `phi.i64`, `jump`, `brif`, `return` |
 
@@ -73,6 +74,18 @@ block parameter. The adapter also passes values through intermediate
 blocks when later uses need them. These extra arguments count toward the
 native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
+
+## Integer traps
+
+Coil panics on invalid shift counts. Armature's [native shift operations](typed.md#shifts-and-rotations)
+mask the count. The adapter rejects dynamic counts and constants outside
+0–63 until it can preserve Coil's panic behavior. For a working example,
+compile `unpack` from the [fixture](../adapters/fixtures/integer.coil).
+
+The adapter currently emits wrapping addition, subtraction and multiplication.
+Only use inputs where those operations stay in the signed I64 range.
+[Issue #28](https://github.com/ardax-corp/armature/issues/28) tracks runtime
+traps and checked arithmetic.
 
 ## Integration and testing
 

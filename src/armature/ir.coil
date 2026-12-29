@@ -57,6 +57,23 @@ enum Binary {
     GtU,
     GeS,
     GeU,
+    Shl,
+    ShrS,
+    ShrU,
+    RotL,
+    RotR,
+}
+
+/// Shifts and rotations use the low five or six bits of the count.
+fn is_shift(Binary op) -> bool {
+    return match op {
+        Binary::Shl => true,
+        Binary::ShrS => true,
+        Binary::ShrU => true,
+        Binary::RotL => true,
+        Binary::RotR => true,
+        default => false,
+    };
 }
 
 fn is_comparison(Binary op) -> bool {

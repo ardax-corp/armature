@@ -9,11 +9,11 @@ for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$fixture" > "target/coil-$engine.txt"
 done
 for arch in x86_64 aarch64 riscv64; do
-    for name in choose series; do
+    for name in choose series unpack; do
         scripts/coil-object.sh "$fixture" "$name" "$arch" "target/$arch-$name.o"
     done
 done
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "target/$(uname -m)"-{choose,series}.o -o target/adapter
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "target/$(uname -m)"-{choose,series,unpack}.o -o target/adapter
 target/adapter > target/armature.txt
 diff -u target/coil-native.txt target/armature.txt
 diff -u target/coil-wasm.txt target/armature.txt

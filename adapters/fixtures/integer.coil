@@ -19,6 +19,11 @@ fn choose(int a, int b) -> int {
     return a * 2 + b;
 }
 
+#[inline(never)]
+fn unpack(int a, int b) -> int {
+    return (a << 13) ^ (b >> 7);
+}
+
 fn main() {
     let a = -5;
     while a <= 5 {
@@ -26,6 +31,7 @@ fn main() {
         while b <= 8 {
             println(choose(a, b).show())?;
             println(series(a, b).show())?;
+            println(unpack(a, b).show())?;
             b = b + 1;
         }
         a = a + 1;

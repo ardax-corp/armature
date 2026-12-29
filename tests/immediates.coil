@@ -88,3 +88,21 @@ test("return preference preserves a live ABI result register") {
         }
     }
 }
+
+test("shift count literals fold at any magnitude and the value never commutes") {
+    let w = Width::I64;
+    for op in [Binary::Shl, Binary::ShrS, Binary::ShrU, Binary::RotL, Binary::RotR] {
+        let f = Function::new([w], w);
+        let k = f.push(Node::Const(w, 9223372036854775807));
+        f.output = f.push(Node::Apply(op, 0, k));
+        for result in [x64(f), a64(f)] {
+            let (regs, frame, saved) = result?;
+            assert!(regs[k] == -1 && regs[0] >= 0);
+        }
+        f.nodes[1] = Node::Apply(op, k, 0);
+        for result in [x64(f), a64(f)] {
+            let (regs, frame, saved) = result?;
+            assert!(regs[k] >= 0 && regs[0] >= 0);
+        }
+    }
+}

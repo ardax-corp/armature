@@ -1,6 +1,7 @@
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
+use armature::ir::is_shift;
 use armature::machine::Condition;
 
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
@@ -168,6 +169,9 @@ fn reversed(Binary op) -> bool {
 }
 
 fn fits(Binary op, int n) -> bool {
+    if is_shift(op) {
+        return true;
+    }
     if reversed(op) {
         return n == 0;
     }
@@ -175,6 +179,55 @@ fn fits(Binary op, int n) -> bool {
         return n >= -2047 && n <= 2048;
     }
     return op != Binary::Mul && n >= -2048 && n <= 2047;
+}
+
+// Baseline RV64IM has no rotate. Compute the complementary half in
+// reserved t6 before writing dst, which may alias the input. Word shifts
+// sign-extend both halves, so their OR also has the required extension.
+fn shift(Code code, Binary op, bool word, int dst, int lhs, int count, bool immediate) {
+    let mask = if word {
+        31
+    } else {
+        63
+    };
+    let left = op == Binary::Shl || op == Binary::RotL;
+    let rotate = op == Binary::RotL || op == Binary::RotR;
+    let bits = if immediate {
+        0x13
+    } else {
+        0x33
+    };
+    if word {
+        bits = bits | 8;
+    }
+    if immediate {
+        count = count & mask;
+        if count == 0 {
+            copy_reg(code, dst, lhs);
+            return;
+        }
+    }
+    let kind = if left {
+        0x1000
+    } else {
+        0x5000
+    };
+    let src = bits | (lhs << 15);
+    if rotate {
+        let other = (-count) & mask;
+        if !immediate {
+            code.word(0x40000033 | (31 << 7) | (count << 20)); // neg t6, count
+            other = 31;
+        }
+        code.word(src | (kind ^ 0x4000) | (31 << 7) | (other << 20));
+    }
+    if op == Binary::ShrS {
+        kind = kind | (1 << 30);
+    }
+    code.word(src | kind | (dst << 7) | (count << 20));
+    if rotate {
+        code.word(0x6033 | (dst << 7) | (dst << 15) | (31 << 20));
+    }
 }
 
 fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool immediate) {
@@ -193,9 +246,18 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         Binary::GtU => 3,
         Binary::LeU => 3,
         Binary::GeU => 3,
+        Binary::Shl => -1,
+        Binary::ShrS => -1,
+        Binary::ShrU => -1,
+        Binary::RotL => -1,
+        Binary::RotR => -1,
         Binary::LtS => 2,
         Binary::LtU => 3,
     };
+    if kind < 0 {
+        shift(code, op, word, dst, lhs, rhs, immediate);
+        return;
+    }
     // A selected literal for a reversed operation is always zero (x0).
     if reversed(op) {
         let temp = lhs;

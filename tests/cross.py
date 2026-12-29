@@ -70,6 +70,11 @@ def spill_loop(a, b):
     return a ^ original
 
 
+def unpack(a, b):
+    signed = b if b < 1 << 63 else b - (1 << 64)
+    return ((a << 13) ^ (signed >> 7)) & MASK
+
+
 def choose(a, b):
     sign = 1 << 63
     return (a * 2 + b if (a ^ sign) < (b ^ sign) else a - b) & MASK
@@ -208,13 +213,14 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
 for suffix, oracle in [
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
     ("-memory", memory), ("-narrow", narrow),
-    ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide), ("-choose", choose), ("-series", series),
+    ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide),
+    ("-choose", choose), ("-series", series), ("-unpack", unpack),
 ]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),
           UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X0, suffix, oracle)
 
-    if oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide, choose, series):
+    if oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide, choose, series, unpack):
         check("riscv64", 243, Uc(UC_ARCH_RISCV, UC_MODE_RISCV64),
               rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1, rv.UC_RISCV_REG_A0, suffix, oracle)
