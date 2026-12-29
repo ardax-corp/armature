@@ -175,6 +175,29 @@ comparison with Cranelift has been established.
 
 See [the roadmap](ROADMAP.md) for the staged Coil migration.
 
+## Compare recursive Fibonacci AOT performance
+
+On Linux with a native Coil kit, Python 3.10+ and a C compiler, run
+`scripts/bench-fib.sh 20`. Both paths compile the [same Coil function](benchmarks/fib/fib.coil)
+in release mode with `--auto-par off --fold-calls off`. Coil packages a
+Cranelift static library. Armature compiles the function's optimized MIR
+to an ELF object with [recursive calls](docs/coil.md#recursive-calls).
+Both link to the same C timing harness. The C compiler builds only the driver.
+
+The script pins each pair to the same CPU, reverses order for the next pair,
+then rotates across available CPUs.
+Each sample checks inputs 0 through 16 and warms up with `fib(32)` before timing
+five more calls. It checks the sum against five times 2,178,309 and reports
+median wall and process CPU time per call, quartiles and the median of
+paired time ratios. A ratio below 1 means Armature took less time.
+Startup, runtime initialization, compilation and linking are outside the timer.
+
+This measures recursion, calls and checked arithmetic on the current AOT paths.
+Coil includes its export wrapper, runtime stack checks and panic handling.
+Armature calls directly and traps on arithmetic overflow. It lacks equivalent
+runtime stack checks. The benchmark cannot isolate instruction selection
+or predict overall application performance.
+
 ## Compare graph compilation
 
 Install the Python disassembler once with `python3 -m pip install capstone==5.0.6`.

@@ -1,3 +1,4 @@
+use coil::mir::import_recursive_i64;
 use armature::ir::{Node, Width};
 use coil::mir::import_mir;
 use armature::graph::Exit;
@@ -248,4 +249,18 @@ test("integer powers preserve live inputs and trap sites across multiple splits"
     }
     assert!(rejected("v1 = bconst true\nv2 = ipow v0, v1\nreturn v2"));
     assert!(rejected("v1 = ipow v1, v0\nreturn v1"));
+}
+
+test("recursive I64 imports require an explicit label and matching signature") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = isub v0, v0\nv2 = call.i64 42 v0\nreturn v2\n}";
+    assert!(import_mir(source, "f").is_err());
+    assert!(import_recursive_i64(source, "f", 41).is_err());
+    assert!(import_recursive_i64(source, "f", -1).is_err());
+    let g = import_recursive_i64(source, "f", 42)?;
+    assert!(g.blocks.len() == 3);
+    assert!(g.blocks[2].params.len() == 1);
+    let incorrect = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = icmp.eq v0, v0\nv2 = call.i64 42 v1\nreturn v2\n}";
+    assert!(import_recursive_i64(incorrect, "f", 42).is_err());
+    let bad = "func @f(v0: bool) -> i64 {\nbb0:\nv2 = call.i64 42 v0\nreturn v2\n}";
+    assert!(import_recursive_i64(bad, "f", 42).is_err());
 }

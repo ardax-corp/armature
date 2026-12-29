@@ -147,7 +147,7 @@ toward zero, clamps overflow to the signed 64-bit range and maps NaN to
 zero. See the [floating-point environment](floating.md#operations) for
 rounding and exception assumptions.
 
-Calls, runtime-managed values, memory operations, F32 signatures
+The default importer rejects calls. Runtime-managed values, memory operations, F32 signatures
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter maps sparse MIR IDs to dense
 [function-wide IDs](blocks.md#function-wide-value-ids) and verifies
@@ -155,6 +155,20 @@ dominance. Conversion for native targets adds arguments to intermediate
 blocks only for live values. These extra arguments count toward the
 native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
+
+## Recursive calls
+
+For a single self-recursive `(i64) -> i64` function, use
+`coil::mir::import_recursive_i64(dump, name, label)`. Supply the numeric
+MIR call target for the function itself. The symbol list in `coil dissect`
+can use a different number. The importer trusts this binding and rejects
+calls with another label, arity or argument type. Use the same name when
+emitting the graph with `graph_for` so the linker resolves the recursive calls.
+
+The [Fibonacci harness](../scripts/bench-fib.sh) knows both calls in its
+single-function fixture are recursive. Avoid inferring bindings this way for
+general programs. The adapter keeps integer overflow guards and uses the
+native stack without a Coil runtime stack limit check.
 
 ## Integer traps
 

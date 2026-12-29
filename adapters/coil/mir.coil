@@ -255,7 +255,7 @@ impl Source {
         raise "missing phi input from bb" + from.show();
     }
 
-    pub fn instruction(string line, HashMap<int, bool> flags) {
+    pub fn instruction(string line, HashMap<int, bool> flags, string name, int self_label) {
         if self.ended {
             raise "instruction after terminator";
         }
@@ -372,6 +372,11 @@ impl Source {
                 self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
             } else if op == "fconst.f64" && words.len() == 4 {
                 self.nodes.push(Node::Const(Width::F64, float_bits(words[3])?));
+            } else if op == "call.i64" && words.len() == 5 && self_label >= 0 {
+                if words[3] != self_label.show() {
+                    raise "unbound MIR call target";
+                }
+                self.nodes.push(Node::Direct(name, [number(words[4], "v")?], Width::I64));
             } else if op == "fneg" && words.len() == 4 {
                 self.nodes.push(Node::Unary(Unary::FloatNeg, number(words[3], "v")?));
             } else if op == "fcvt.f64.i64" && words.len() == 4 {
@@ -452,6 +457,7 @@ fn lower(
     Width result_type,
     HashMap<int, bool> flags,
     string handler,
+    bool recursive,
 ) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
@@ -469,6 +475,11 @@ fn lower(
             value_use(flags, block.operand);
         }
         for node in block.nodes {
+            if let Node::Direct(_, args, _) = node {
+                for arg in args {
+                    value_use(flags, arg);
+                }
+            }
             let (a, b) = operands(node);
             value_use(flags, a);
             value_use(flags, b);
@@ -527,6 +538,9 @@ fn lower(
                 Node::CompareFloat(op, a, b) => {
                     let _ = block
                         .push(Node::CompareFloat(op, lookup(values, a)?, lookup(values, b)?));
+                },
+                Node::Direct(name, args, w) => {
+                    let _ = block.push(Node::Direct(name, [lookup(values, args[0])?], w));
                 },
                 Node::Unary(op, v) => {
                     let _ = block.push(Node::Unary(op, lookup(values, v)?));
@@ -603,6 +617,19 @@ fn lower(
     if g.blocks.len() != out.len() {
         raise "unreachable MIR block";
     }
+    if recursive {
+        let i = 0;
+        for block in g.blocks {
+            for node in block.nodes {
+                if let Node::Direct(_, args, _) = node {
+                    if widths[i][args[0]] != Width::I64 {
+                        raise "expected an I64 call argument";
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
     let sites: Vec<Vec<int>> = Vec::new();
     for src in blocks {
         sites.push(src.outputs);
@@ -623,6 +650,19 @@ fn import_mir(string dump, string name) -> Result<Graph, string> {
 }
 
 fn import_with_handler(string dump, string name, string handler) -> Result<Graph, string> {
+    return parse_body(dump, name, handler, -1);
+}
+
+/// The caller must bind the body's MIR call label, which can differ
+/// from the number in dissect's symbol list.
+fn import_recursive_i64(string dump, string name, int label) -> Result<Graph, string> {
+    if label < 0 {
+        raise "expected a nonnegative MIR call label";
+    }
+    return parse_body(dump, name, "", label);
+}
+
+fn parse_body(string dump, string name, string handler, int self_label) -> Result<Graph, string> {
     if handler == name {
         raise "trap handler must be distinct from the imported function";
     }
@@ -681,6 +721,10 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
                 }
             }
             arity = defined.len();
+            if self_label >= 0 &&
+               (arity != 1 || signature[0] != Width::I64 || result_type != Width::I64) {
+                raise "recursive import requires (i64) -> i64";
+            }
         } else if line == "}" {
             closed = true;
         } else if line.starts_with("bb") && line.ends_with(":") {
@@ -705,7 +749,7 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
                 raise "missing block";
             }
             let last = blocks.len() - 1;
-            blocks[last].instruction(line, flags)?;
+            blocks[last].instruction(line, flags, name, self_label)?;
             if let Some(choice) = blocks[last].split {
                 // Keep the MIR label for outgoing phi inputs. A negative
                 // label prevents MIR jumps into the middle of a block.
@@ -720,5 +764,5 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, result_type, flags, handler);
+    return lower(blocks, labels, result_type, flags, handler, self_label >= 0);
 }

@@ -124,6 +124,11 @@ fn uses(Block b) -> Vec<int> {
     }
     let at = b.params.len();
     for node in b.nodes {
+        if let Node::Direct(_, args, _) = node {
+            for arg in args {
+                last[arg] = at;
+            }
+        }
         let (x, y) = operands(node);
         if x >= 0 {
             last[x] = at;
