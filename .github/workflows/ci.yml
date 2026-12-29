@@ -21,6 +21,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - run: scripts/differential.sh --seed 0 --count 48
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/compile.coil
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/typed.coil
       - run: scripts/bench-graphs.sh --samples 1 --nodes 5000

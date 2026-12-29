@@ -108,6 +108,19 @@ into C tests and compares imported functions with Coil native and wasm. Emulated
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
+### Differential tests
+
+[The seeded test harness](docs/differential.md) varies function and graph
+shapes, interprets them independently, and checks both targets in Unicorn.
+With the emulation dependencies above, add Capstone and run the CI batch.
+
+```sh
+python3 -m pip install capstone==5.0.6
+scripts/differential.sh --seed 0 --count 48
+```
+
+### Inspect an object
+
 To generate an AArch64 object independently, run
 
 ```sh

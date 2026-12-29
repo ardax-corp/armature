@@ -1,0 +1,150 @@
+// Test-only reader for the integer records produced by differential.py.
+// One block exercises the Function API. Multiple blocks exercise Graph.
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::generate;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::graph::generate_graph;
+use armature::a64::Aapcs;
+use armature::x64::SystemV;
+use conv::parse_int;
+use text::Searchable;
+use env::args;
+use io::file::read_text;
+use io::sync::write_all;
+use io::stdout;
+
+class Reader {
+    data: Vec<int>,
+    index: int,
+}
+
+impl Reader {
+    fn take() -> int {
+        let v = self.data[self.index];
+        self.index = self.index + 1;
+        return v;
+    }
+
+    fn ids() -> Vec<int> {
+        let count = self.take();
+        let ids: Vec<int> = Vec::with_capacity(count);
+        while ids.len() < count {
+            ids.push(self.take());
+        }
+        return ids;
+    }
+
+    fn edge() -> Edge {
+        let target = self.take();
+        return new Edge(target, self.ids());
+    }
+
+    fn node() -> Node {
+        let op = self.take();
+        let width = if self.take() == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let a = self.ids();
+        let binary = [
+            Binary::Add,
+            Binary::Sub,
+            Binary::Mul,
+            Binary::And,
+            Binary::Or,
+            Binary::Xor,
+            Binary::Eq,
+            Binary::LtS,
+            Binary::LtU,
+        ];
+        return match op {
+            0 => Node::Const(width, a[0]),
+            10 => Node::Convert(Conversion::Truncate, a[0]),
+            11 => Node::Convert(Conversion::ZeroExtend, a[0]),
+            12 => Node::Convert(Conversion::SignExtend, a[0]),
+            13 => Node::Load(width, 2),
+            14 => Node::Store(2, a[0]),
+            15 => Node::Call(3, a, width),
+            default => Node::Apply(binary[op - 1], a[0], a[1]),
+        };
+    }
+
+    pub fn graph() -> Graph {
+        let count = self.take();
+        let blocks: Vec<Block> = Vec::new();
+        while blocks.len() < count {
+            let arity = self.take();
+            let params: Vec<Width> = Vec::new();
+            while params.len() < arity {
+                params.push(Width::I64);
+            }
+            let b = Block::new(params);
+            let n = self.take();
+            while b.nodes.len() < n {
+                b.nodes.push(self.node());
+            }
+            let kind = self.take();
+            if kind == 0 {
+                b.exit = Exit::Return(self.take());
+            } else if kind == 1 {
+                b.exit = Exit::Jump(self.edge());
+            } else {
+                let cond = self.take();
+                let yes = self.edge();
+                b.exit = Exit::Branch(cond, yes, self.edge());
+            }
+            blocks.push(b);
+        }
+        return new Graph(blocks, Width::I64);
+    }
+}
+
+fn compile(Graph g, bool arm) -> Result<Vec<byte>, Error> {
+    if g.blocks.len() == 1 {
+        let b = g.blocks[0];
+        if let Exit::Return(id) = b.exit {
+            let f = new Function(b.params, Width::I64, b.nodes, id);
+            if arm {
+                return generate(new Aapcs(), f);
+            }
+            return generate(new SystemV(), f);
+        }
+    }
+    if arm {
+        return generate_graph(new Aapcs(), g);
+    }
+    return generate_graph(new SystemV(), g);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 {
+        raise "expected architecture and test case";
+    }
+    let raw = read_text(argv[2]).unwrap_or("");
+    let data: Vec<int> = Vec::new();
+    for token in raw.split(" ") {
+        data.push(parse_int(token)?);
+    }
+    let reader = new Reader(data, 0);
+    let g = reader.graph();
+    match compile(g, argv[1] == "aarch64") {
+        Ok(code) => {
+            if write_all(stdout(), code).is_err() {
+                raise "cannot write test code";
+            }
+        },
+        Err(_) => {
+            raise "case failed to compile";
+        },
+    }
+}

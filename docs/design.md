@@ -34,10 +34,9 @@ independent of whether an edge belongs to a natural loop.
    [repeatable graph benchmark](../README.md#compare-graph-compilation).
    Collect the same workload before and after each change. The current Coil
    build reports live heap bytes but has no public cumulative allocation count.
-2. [#2](https://github.com/ardax-corp/armature/issues/2) varies IR shapes
-   with reproducible seeds and compares an independent interpreter with
-   both targets. Include repeated operands, aliasing, bounded loops and
-   register pressure. Keep a reduced failing case with its seed.
+2. [#2](https://github.com/ardax-corp/armature/issues/2) has a
+   [seeded differential suite](differential.md). Keep a reduced failure and
+   its seed together. Rerun the same batch when changing either emitter.
 3. [#3](https://github.com/ardax-corp/armature/issues/3) checks locations
    symbolically at uses, clobbers and edges. Exercise incorrect assignments
    deliberately. Keep this analysis out of production compilation.

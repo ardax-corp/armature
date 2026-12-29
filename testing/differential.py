@@ -1,0 +1,202 @@
+"""Compare Armature's native output to the integer interpreter in cases.py."""
+import argparse
+import copy
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+import capstone as cs
+import unicorn as u
+from unicorn import arm64_const as arm, x86_const as x86
+
+from cases import Block, CALLBACK, DATA, combine, decode, encode, generate, inputs, interpret
+
+BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
+TARGETS = ("x86_64", "aarch64")
+
+
+def execute(arch, code, params, memory):
+    if arch == "x86_64":
+        cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
+        regs = [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RDX,
+                x86.UC_X86_REG_RCX, x86.UC_X86_REG_R8, x86.UC_X86_REG_R9]
+        result = x86.UC_X86_REG_RAX
+        clobbers = regs + [result, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
+        sp, pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
+        ret, pushed = b"\xc3", 8
+    else:
+        cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+        clobbers = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18)]
+        regs = clobbers[:8]
+        result = regs[0]
+        sp, pc = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
+        ret, pushed = struct.pack("<I", 0xd65f03c0), 0
+
+    cpu.mem_map(BASE, STOP - BASE + 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
+    cpu.mem_map(CALLBACK, 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
+    cpu.mem_map(DATA, 4096, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_map(TOP - 16384, 16384, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_write(BASE, code)
+    cpu.mem_write(CALLBACK, ret)
+    cpu.mem_write(DATA, struct.pack("<Q", memory))
+    for reg, value in zip(regs, params):
+        cpu.reg_write(reg, value)
+    cpu.reg_write(sp, TOP - pushed)
+    if pushed:
+        cpu.mem_write(TOP - pushed, struct.pack("<Q", STOP))
+    else:
+        cpu.reg_write(arm.UC_ARM64_REG_LR, STOP)
+    events = []
+
+    def store(uc, access, addr, size, value, data):
+        if addr != DATA or size not in (4, 8):
+            raise ValueError("out-of-bounds store")
+        events.append(("store", size * 8, value & ((1 << (size * 8)) - 1)))
+
+    cpu.hook_add(u.UC_HOOK_MEM_WRITE, store, begin=DATA, end=DATA + 4095)
+
+    def callback(uc, address, length, data):
+        stack = uc.reg_read(sp) + pushed
+        if stack % 16:
+            raise ValueError("misaligned call")
+        values = [uc.reg_read(reg) for reg in regs]
+        for i in range(10 - len(regs)):
+            values.append(int.from_bytes(uc.mem_read(stack + i * 8, 8), "little"))
+        events.append(("call", values))
+        for reg in clobbers:
+            uc.reg_write(reg, 0xdeadbeefdeadbeef)
+        uc.reg_write(result, combine(values))
+
+    cpu.hook_add(u.UC_HOOK_CODE, callback, begin=CALLBACK, end=CALLBACK)
+    cpu.emu_start(BASE, STOP, count=50000)
+    if cpu.reg_read(pc) != STOP or cpu.reg_read(sp) != TOP:
+        raise ValueError("return or stack pointer")
+    return cpu.reg_read(result), int.from_bytes(cpu.mem_read(DATA, 8), "little"), events
+
+
+def break_swap(arch, code):
+    # The swap probe starts by copying the second argument into scratch.
+    # Delete one register move, leaving all branch displacements intact.
+    if arch == "x86_64":
+        decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
+        nop = b"\x90"
+    else:
+        decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
+        nop = struct.pack("<I", 0xd503201f)
+    first = next(decoder.disasm(code, 0))
+    if first.mnemonic != "mov":
+        raise RuntimeError("update the edge mutation probe for this instruction sequence")
+    return nop * (first.size // len(nop)) + code[first.size:]
+
+
+def check(arch, blocks, args, path, mutate=False):
+    expected = interpret(blocks, *args)
+    path.write_text(encode(blocks))
+    try:
+        run = subprocess.run(["target/test-compile", arch, path], capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return "timeout", "compiler exceeded 10 seconds"
+    if run.returncode:
+        return "compile", run.stderr.decode(errors="replace")
+    try:
+        code = break_swap(arch, run.stdout) if mutate else run.stdout
+        actual = execute(arch, code, *args)
+    except (u.UcError, ValueError) as error:
+        return "execution", str(error)
+    for label, want, got in zip(("result", "memory", "effects"), expected, actual):
+        if want != got:
+            return label, f"expected {want}, got {got}"
+    return None
+
+
+def reductions(blocks):
+    # Intermediate stages have identical signatures. Redirect incoming
+    # edges to the next stage and renumber the remaining destinations.
+    for index in range(1, len(blocks) - 1):
+        if blocks[index].params != blocks[index + 1].params:
+            continue
+        smaller = copy.deepcopy(blocks)
+        del smaller[index]
+        for b in smaller:
+            b.edges = [(dest - (dest > index), args) for dest, args in b.edges]
+        yield smaller
+    for index, block in enumerate(blocks):
+        for i in reversed(range(len(block.nodes))):
+            old = block.params + i
+            replace = next((v for v in range(old) if block.width(v) == block.width(old)), None)
+            if replace is None:
+                continue
+
+            def remap(v):
+                return replace if v == old else v - (v > old)
+
+            b = copy.deepcopy(block)
+            del b.nodes[i]
+            b.nodes = [(op, w, args if op == "const" else tuple(map(remap, args)))
+                       for op, w, args in b.nodes]
+            b.value = remap(b.value)
+            b.edges = [(dest, list(map(remap, args))) for dest, args in b.edges]
+            yield blocks[:index] + [b] + blocks[index + 1:]
+
+
+def shrink(arch, blocks, args, path, label, mutate=False):
+    while True:
+        for smaller in reductions(blocks):
+            try:
+                failure = check(arch, smaller, args, path, mutate)
+            except ValueError:  # Reducing a loop can remove its termination condition.
+                continue
+            if failure and failure[0] == label:
+                blocks = smaller
+                break
+        else:
+            return blocks
+
+
+def probe(arch, path):
+    args = inputs(0)
+    good = [Block(5, [("const", 64, (17,))], edges=[(1, [1, 0])]),
+            Block(2, edges=[(2, [0, 1])]), Block(2, [("sub", 64, (0, 1))], 2)]
+    if check(arch, good, args, path):
+        raise RuntimeError(f"{arch} swap failed")
+    failure = check(arch, good, args, path, mutate=True)
+    if not failure or failure[0] != "result":
+        raise RuntimeError(f"{arch} failed to detect broken swap")
+    reduced = shrink(arch, good, args, path, "result", mutate=True)
+    if len(reduced) != 2 or reduced[0].nodes or decode(encode(reduced)) != reduced:
+        raise RuntimeError(f"{arch} failed to reduce and replay the broken swap")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--count", type=int, default=48)
+    parser.add_argument("--replay", type=Path, help="reduced case, use with its original --seed")
+    opts = parser.parse_args()
+    if opts.replay:
+        opts.count = 1
+    if opts.count < 1:
+        parser.error("count must be positive")
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "case.txt"
+        for arch in TARGETS:
+            probe(arch, path)
+        for seed in range(opts.seed, opts.seed + opts.count):
+            blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
+            args = inputs(seed)
+            for arch in TARGETS:
+                failure = check(arch, blocks, args, path)
+                if failure:
+                    label, reason = failure
+                    print(f"{arch} seed {seed} {label}: {reason}", flush=True)
+                    reduced = blocks if label == "timeout" else shrink(arch, blocks, args, path, label)
+                    out = Path(f"target/reduced-{arch}-{seed}.txt")
+                    out.write_text(encode(reduced))
+                    raise SystemExit(f"Replay with scripts/differential.sh --seed {seed} --replay {out}")
+    print(f"Seeds {opts.seed}..{opts.seed + opts.count - 1} passed on both targets."
+          " Both broken swaps detected.")
+
+
+if __name__ == "__main__":
+    main()

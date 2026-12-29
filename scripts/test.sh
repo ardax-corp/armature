@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
-coil fmt --check src tests examples benchmarks adapters
+coil fmt --check src tests testing examples benchmarks adapters
 scripts/check-docs.sh
 coil test --root adapters --root src --root "$stdlib" tests
 mkdir -p target
