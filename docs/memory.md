@@ -86,7 +86,8 @@ width match. In the example above, the returned value comes from the store.
 A store through any other ID replaces the tracked value, since that address
 could overlap the earlier one. At most one full-width location is tracked. Narrow loads always read
 memory when their result is live. A narrow store invalidates the tracked
-location even if the addresses have different IDs.
+location even if the addresses have different IDs. [Calls](calls.md)
+also invalidate all tracked memory values.
 
 When implementing a custom target or a pass, keep all reachable stores
 and their inputs. `last_uses` marks a store with no result users by setting

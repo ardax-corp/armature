@@ -6,7 +6,7 @@ use armature::ir::Width;
 use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
-use armature::registers::plan;
+use armature::registers::layout;
 use armature::stack::adjust;
 use armature::stack::reload;
 use armature::stack::access;
@@ -128,7 +128,7 @@ fn lower(
     Vec<int> args,
     int available,
     int scratch,
-    fn(Code, Vec<Node>, Vec<Width>, Vec<int>) -> unit emit_nodes,
+    fn(Code, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Vec<byte>, Error> {
     // Check forward destinations before indexing the ABI argument list.
     for block in g.blocks {
@@ -146,7 +146,7 @@ fn lower(
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
-        let (regs, frame) = plan(
+        let (regs, frame, saved) = layout(
             block.params.len(),
             block.nodes,
             roots(block.exit),
@@ -155,7 +155,7 @@ fn lower(
             reserved,
         )?;
         adjust(code, target, frame, true);
-        emit_nodes(code, block.nodes, types[index], regs);
+        emit_nodes(code, block.nodes, types[index], regs, saved);
         match block.exit {
             Exit::Unset => {
                 raise Error::MissingExit(index);

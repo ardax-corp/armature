@@ -1,0 +1,78 @@
+use tests::{assert, matches};
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::ir::verify;
+use armature::ir::transform;
+use armature::forward::forward_loads;
+use armature::passes::remove_unused;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::generate_graph;
+use armature::a64::Aapcs;
+use armature::x64::SystemV;
+
+test("call target and arguments must exist and pointer must be I64") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let id = f.push(Node::Call(1, [0], w));
+    f.output = id;
+    assert!(matches!(Err(Error::InvalidAddress(2)), verify(f)));
+    f.nodes[0] = Node::Call(0, [2], w);
+    assert!(matches!(Err(Error::InvalidOperand(2, 2)), verify(f)));
+    f.nodes[0] = Node::Call(0, [0, 1], Width::I32);
+    assert!(matches!(Err(Error::WrongResult), verify(f)));
+    f.result = Width::I32;
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+}
+
+test("unused calls survive cleanup and invalidate memory forwarding") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let _ = f.push(Node::Const(w, 123));
+    let before = f.push(Node::Load(w, 1));
+    let _ = f.push(Node::Call(0, [before, before], w));
+    let after = f.push(Node::Load(w, 1));
+    f.output = after;
+    let g = remove_unused(forward_loads(f));
+    assert!(verify(g).is_ok());
+    assert!(g.nodes.len() == 3 && g.output == 4);
+    match g.nodes[1] {
+        Node::Call(p, args, _) => {
+            assert!(p == 0 && args[0] == 2 && args[1] == 2);
+        },
+        default => {
+            raise "expected call";
+        },
+    }
+    assert!(matches!(Node::Load(Width::I64, 1), g.nodes[2]));
+}
+
+test("zero argument graph calls and the outgoing stack bound") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let args: Vec<int> = Vec::new();
+    let result = entry.push(Node::Call(0, args, w));
+    entry.exit = Exit::Return(result);
+    let g = new Graph([entry], w);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    while args.len() < 256 {
+        args.push(0);
+    }
+    entry.nodes[0] = Node::Call(0, args, w);
+    assert!(generate_graph(new SystemV(), new Graph([entry], w)).is_ok());
+    assert!(generate_graph(new Aapcs(), new Graph([entry], w)).is_ok());
+    args.push(0);
+    entry.nodes[0] = Node::Call(0, args, w);
+    assert!(
+        matches!(
+            Err(Error::TooManyArguments(257)),
+            generate_graph(new SystemV(), new Graph([entry], w)),
+        ),
+    );
+}

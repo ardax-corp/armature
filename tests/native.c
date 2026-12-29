@@ -2,6 +2,25 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef uint64_t word;
+typedef word (*callback)(word, word, word, word, word, word, word, word, word, word);
+extern word invoke(callback, word, word);
+
+static unsigned calls;
+static word combine(word a, word b, word c, word d, word e, word f, word g, word h, word i, word j) {
+    ++calls;
+    return a + 2*b + 3*c + 5*d + 7*e + 11*f + 13*g + 17*h + 19*i + 23*j;
+}
+
+static int check_callback(word a, word b) {
+    word sum = a + b;
+    word v = combine(a,b,sum,a,b,a,b,a,sum,b) ^ sum;
+    word expected = combine(v,a,b,sum,18,2,a,b,18,v) + v + 171;
+    calls = 0;
+    word actual = invoke(combine, a, b);
+    return calls == 3 && actual == expected;
+}
+
 extern uint64_t narrow(uint64_t *word, uint64_t value);
 
 static int check_narrow(uint64_t x, uint64_t y) {
@@ -68,6 +87,7 @@ int main(void) {
             uint64_t mask = a | ((uint64_t)-17 & (UINT32_MAX ^ b));
             uint64_t expected = ((a + b * (0x123456789abcdef0ULL - mask)) * a) ^ b;
             uint32_t x = a, y = b, z = (a >> 32) + 3, k = b >> 32;
+            if (!check_callback(a, b)) return 8;
             if (!check_narrow(a, b)) return 7;
             if (!check_memory(a, b)) return 6;
             if (reduction(a, b) != a * b - 36 * a - 666) return 4;

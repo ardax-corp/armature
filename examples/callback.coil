@@ -1,0 +1,68 @@
+use armature::Target;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::transform;
+use armature::passes::remove_unused;
+use armature::elf::typed_object;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+/// C ABI: uint64_t invoke(callback fn, uint64_t a, uint64_t b).
+/// The first call's result is ignored. All three calls must run.
+fn build() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let _ = f.push(Node::Const(w, 42));
+    let sum = f.push(Node::Apply(Binary::Add, 1, 2));
+    let _ = f.push(Node::Call(0, [2, 1, sum, 2, 1, 2, 1, 2, sum, 1], w));
+    let reply = f.push(Node::Call(0, [1, 2, sum, 1, 2, 1, 2, 1, sum, 2], w));
+    let value = f.push(Node::Apply(Binary::Xor, reply, sum));
+    // Force live spills across the last call, including a spilled pointer.
+    let live: Vec<int> = Vec::new();
+    while live.len() < 18 {
+        live.push(f.push(Node::Const(w, live.len() + 1)));
+    }
+    let zero = f.push(Node::Const(w, 0));
+    let ptr = f.push(Node::Apply(Binary::Add, 0, zero));
+    let last = f.push(
+        Node::Call(ptr, [value, 1, 2, sum, live[17], live[1], 1, 2, live[17], value], w),
+    );
+    let result = f.push(Node::Apply(Binary::Add, last, value));
+    for id in live {
+        result = f.push(Node::Apply(Binary::Add, result, id));
+    }
+    f.output = result;
+    return f;
+}
+
+fn compile_callback(Target target) -> Result<Vec<byte>, Error> {
+    let f = transform(build(), remove_unused)?;
+    return typed_object(target, "invoke", f);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64 or aarch64";
+    }
+    let target = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        target = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    match compile_callback(target) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "emission failed";
+        },
+    }
+}

@@ -1,3 +1,4 @@
+use armature::calls::indirect;
 use armature::ir::Conversion;
 use armature::ir::Narrow;
 use armature::ir::Extension;
@@ -12,7 +13,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
-use armature::registers::plan;
+use armature::registers::layout;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::adjust;
 use armature::stack::reload;
@@ -28,7 +29,7 @@ impl Backend for SystemV {
         Vec<Width> widths,
     ) -> Result<Vec<byte>, Error> {
         // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
-        let (regs, frame) = plan(
+        let (regs, frame, saved) = layout(
             f.params.len(),
             f.nodes,
             [f.output],
@@ -38,7 +39,7 @@ impl Backend for SystemV {
         )?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
         adjust(code, Target::SystemV64, frame, true);
-        emit_nodes(code, f.nodes, widths, regs);
+        emit_nodes(code, f.nodes, widths, regs, saved);
         let src = reload(code, Target::SystemV64, regs[f.output], 0);
         adjust(code, Target::SystemV64, frame, false);
         if src != 0 {
@@ -63,7 +64,8 @@ fn memory(Code code, int opcode, bool wide, int base, int reg) {
     code.emit(((reg & 7) << 3) | (base & 7));
 }
 
-fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
+fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+    let call_index = 0;
     let id = widths.len() - nodes.len();
     for node in nodes {
         let location = regs[id];
@@ -76,6 +78,10 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
             continue;
         }
         match node {
+            Node::Call(pointer, inputs, _) => {
+                indirect(code, Target::SystemV64, regs, pointer, inputs, saved[call_index], dst);
+                call_index = call_index + 1;
+            },
             Node::Convert(kind, value) => {
                 let src = reload(code, Target::SystemV64, regs[value], 10);
                 match kind {

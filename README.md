@@ -28,6 +28,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   values passed between blocks.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
+- Use [C function pointers](docs/calls.md) for outgoing calls with integer
+  arguments and results.
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.
 
@@ -100,10 +102,10 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates ten functions per target, links the host objects
+The script generates eleven functions per target, links the host objects
 into C tests and compares imported functions with Coil native and wasm. Emulated execution checks both targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
-stack writes, stack pointer restoration and overlapping buffers.
+stack writes, stack pointer restoration overlapping buffers and callback argument order.
 
 To generate an AArch64 object independently, run
 

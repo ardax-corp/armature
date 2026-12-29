@@ -1,0 +1,113 @@
+use armature::Code;
+use armature::Target;
+use armature::stack::FIRST_SLOT;
+use armature::stack::adjust;
+use armature::stack::access;
+
+// The first words hold stack arguments, followed by saved registers.
+// Sources can also be in the enclosing block's spill frame.
+fn source(int loc, Vec<int> slots, int words) -> int {
+    if loc >= FIRST_SLOT {
+        return loc + words;
+    }
+    return slots[loc];
+}
+
+fn indirect(
+    Code code,
+    Target target,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    int live,
+    int dst,
+) {
+    let args: Vec<int> = [7, 6, 2, 1, 8, 9];
+    let tmp = 11;
+    let limit = 12;
+    if target == Target::Aapcs64 {
+        args = [0, 1, 2, 3, 4, 5, 6, 7];
+        tmp = 16;
+        limit = 16;
+    }
+    // Stage register sources before writing any ABI destination. This
+    // handles repeated arguments and permutations including the pointer.
+    let stage = live;
+    if regs[pointer] < FIRST_SLOT {
+        stage = stage | (1 << regs[pointer]);
+    }
+    for id in inputs {
+        if regs[id] < FIRST_SLOT {
+            stage = stage | (1 << regs[id]);
+        }
+    }
+    let words = inputs.len() - args.len();
+    if words < 0 {
+        words = 0;
+    }
+    let slots: Vec<int> = Vec::with_capacity(limit);
+    while slots.len() < limit {
+        if (stage & (1 << slots.len())) != 0 {
+            slots.push(FIRST_SLOT + words);
+            words = words + 1;
+        } else {
+            slots.push(-1);
+        }
+    }
+    // SysV enters with RSP mod 16 = 8. AAPCS64 enters aligned and must
+    // preserve its incoming link register across BLR.
+    let link = FIRST_SLOT + words;
+    if target == Target::Aapcs64 {
+        words = (words + 2) & -2;
+    } else {
+        words = words | 1;
+    }
+    adjust(code, target, words * 8, true);
+    if target == Target::Aapcs64 {
+        access(code, target, 30, link, true);
+    }
+    let r = 0;
+    while r < limit {
+        if slots[r] >= 0 {
+            access(code, target, r, slots[r], true);
+        }
+        r = r + 1;
+    }
+    let i = 0;
+    for id in inputs {
+        let slot = source(regs[id], slots, words);
+        if i < args.len() {
+            access(code, target, args[i], slot, false);
+        } else {
+            access(code, target, tmp, slot, false);
+            access(code, target, tmp, FIRST_SLOT + i - args.len(), true);
+        }
+        i = i + 1;
+    }
+    access(code, target, tmp, source(regs[pointer], slots, words), false);
+    match target {
+        Target::SystemV64 => {
+            code.emit(0x41);
+            code.emit(0xff);
+            code.emit(0xd3); // call r11
+            if dst > 0 {
+                code.x86_rr(0x8b, dst, 0, true);
+            }
+        },
+        Target::Aapcs64 => {
+            code.word(0xd63f0200); // blr x16
+            if dst > 0 {
+                code.word(0xaa0003e0 | dst);
+            }
+            access(code, target, 30, link, false);
+        },
+    }
+    r = 0;
+    while r < limit {
+        if (live & (1 << r)) != 0 {
+            access(code, target, r, slots[r], false);
+        }
+        r = r + 1;
+    }
+    adjust(code, target, words * 8, false);
+}

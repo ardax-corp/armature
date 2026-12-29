@@ -2,7 +2,7 @@
 
 Use this API for straight-line functions, reusable intermediate values,
 multiple arguments and custom targets. Use [typed blocks](blocks.md) to add branches and loops. The [postfix API](../README.md#postfix-api)
-also supports structured control flow. These APIs produce leaf functions with a
+also supports structured control flow. These APIs produce functions with a
 single integer result.
 
 ## Build a function
@@ -47,6 +47,7 @@ that change definition order.
 | `Node::Store(address, value)` | Write and return the supplied value |
 | `Node::LoadNarrow(size, ext, w, address)` | Read and extend a [byte or halfword](memory.md#bytes-and-halfwords) |
 | `Node::StoreNarrow(size, address, value)` | Write the low byte or halfword and return the full input |
+| `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
@@ -74,7 +75,7 @@ It verifies the input and output and checks that the signature stayed
 the same. Call it once per pass in the desired order. A pass author must
 test semantic equivalence separately.
 
-`remove_unused` walks backward from the output and all stores, removes dead computations
+`remove_unused` walks backward from the output, stores and calls, removes dead computations
 and renumbers the surviving values. Use it when another pass or target
 needs a smaller function. Both native emitters already skip dead nodes
 during register allocation, so a separate cleanup pass is optional.
@@ -87,6 +88,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |
+| `TooManyArguments(count)` | A call exceeds the built-in limit of 256 outgoing arguments |
 | `TooManyParameters(count)` | This target would require stack arguments |
 | `RegisterPressure(id)` | A register-only allocator ran out of registers |
 | `FrameLimit(id)` | This value would require a 511th stack slot |
@@ -99,7 +101,7 @@ The built-in targets first try to keep every live temporary in a register.
 When pressure is too high, the allocator reserves two scratch registers
 and places excess values in eight-byte stack slots. Slots become available
 again after the last read. A frame rounds up to a multiple of 16 bytes.
-Small functions need no stack adjustment. No configuration is required.
+Register-only leaf functions need no stack adjustment. Calls use additional temporary space. No configuration is required.
 
 Each block may reserve up to 4,080 bytes (510 simultaneous slots). This
 keeps the adjustment within a single AArch64 immediate and below one
@@ -146,7 +148,7 @@ Call `generate` to enter the backend. Its `emit_function` hook receives
 a verified function and matching widths. It can select its own allocation
 strategy. `armature::passes::last_uses(f)` returns the final consumer ID
 for each live value, the total ID count for the result, and -1 for dead
-values. These helpers assume verified input.
+values. Stores and calls with unused results have their own ID as their last use. These helpers assume verified input.
 
 A custom backend that produces a single relocation-free function for
 little-endian ELF64 can call `armature::elf::wrap(machine, name, body)`.

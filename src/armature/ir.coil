@@ -42,6 +42,8 @@ enum Node {
     LoadNarrow(Narrow, Extension, Width, int),
     StoreNarrow(Narrow, int, int),
     Convert(Conversion, int),
+    // C ABI function pointer, argument IDs, result width.
+    Call(int, Vec<int>, Width),
 }
 
 // First operand can share its location with the result on its last use.
@@ -55,6 +57,8 @@ fn operands(Node node) -> (int, int) {
         Node::LoadNarrow(_, _, _, address) => (address, -1),
         Node::StoreNarrow(_, address, value) => (value, address),
         Node::Convert(_, value) => (value, -1),
+        // Variable-arity calls are handled separately by liveness and allocation.
+        Node::Call(_, _, _) => (-1, -1),
     };
 }
 
@@ -95,6 +99,7 @@ enum Error {
     WrongResult,
     ChangedSignature,
     TooManyParameters(int),
+    TooManyArguments(int),
     RegisterPressure(int),
     FrameLimit(int),
     Unsupported(string),
@@ -139,6 +144,15 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
         let id = widths.len();
         match node {
             Node::Const(w, _) => widths.push(w),
+            Node::Call(pointer, args, w) => {
+                check_address(widths, pointer)?;
+                for arg in args {
+                    if arg < 0 || arg >= id {
+                        raise Error::InvalidOperand(id, arg);
+                    }
+                }
+                widths.push(w);
+            },
             Node::Load(w, address) => {
                 check_address(widths, address)?;
                 widths.push(w);

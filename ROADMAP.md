@@ -29,6 +29,9 @@ block elimination. Both typed APIs spill excess values into reusable
 stack slots and restore the stack before each block transfer. Both support
 [8-, 16-, 32- and 64-bit memory operations](docs/memory.md).
 
+Both native emitters support [indirect C calls](docs/calls.md) with integer
+arguments in registers and on the stack.
+
 The [experimental Coil adapter](docs/coil.md) imports integer functions
 from optimized MIR text. The branch and loop fixtures run against both
 Coil engines and both Armature targets.
@@ -39,9 +42,8 @@ Coil engines and both Armature targets.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
-3. **Calls and FFI.** Extend register-based C entry points to
-   outgoing calls, stack arguments, callee saves, floating
-   point, aggregate passing, callbacks and external symbol relocations.
+3. **Calls and FFI.** Add incoming stack arguments, callee-saved register
+   allocation, floating point, aggregate passing and external symbol relocations.
    Test both directions against C and link multi-function objects.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin

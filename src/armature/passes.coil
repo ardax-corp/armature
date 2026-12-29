@@ -19,6 +19,20 @@ fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     while id > params {
         id = id - 1;
         let node = nodes[id - params];
+        if let Node::Call(pointer, args, _) = node {
+            if last[id] < 0 {
+                last[id] = id;
+            }
+            if last[pointer] < 0 {
+                last[pointer] = id;
+            }
+            for arg in args {
+                if last[arg] < 0 {
+                    last[arg] = id;
+                }
+            }
+            continue;
+        }
         if last[id] < 0 {
             match node {
                 Node::StoreNarrow(_, _, _) => {
@@ -43,6 +57,14 @@ fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     return last;
 }
 
+fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
+    let rewritten: Vec<int> = Vec::with_capacity(args.len());
+    for id in args {
+        rewritten.push(ids[id]);
+    }
+    return rewritten;
+}
+
 /// Use with transform. Reuse the liveness table for old-to-new IDs.
 fn remove_unused(Function f) -> Function {
     let ids = last_uses(f);
@@ -55,6 +77,7 @@ fn remove_unused(Function f) -> Function {
     for node in f.nodes {
         if ids[id] >= 0 {
             let rewritten = match node {
+                Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
                 Node::Convert(kind, v) => Node::Convert(kind, ids[v]),
                 Node::LoadNarrow(size, ext, w, p) => Node::LoadNarrow(size, ext, w, ids[p]),
                 Node::StoreNarrow(size, p, v) => Node::StoreNarrow(size, ids[p], ids[v]),

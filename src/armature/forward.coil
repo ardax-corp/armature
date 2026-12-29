@@ -1,4 +1,8 @@
-use armature::ir::{Node, Function, Width, verify};
+use armature::passes::remap_args;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::verify;
 
 /// Reuse the most recent memory access at an identical address ID and
 /// width. A store always replaces the tracked access, even if its address
@@ -20,6 +24,10 @@ fn forward_loads(Function f) -> Function {
     let width = Width::I64;
     for node in f.nodes {
         match node {
+            Node::Call(p, args, w) => {
+                address = -1;
+                ids.push(out.push(Node::Call(ids[p], remap_args(args, ids), w)));
+            },
             Node::Const(w, n) => ids.push(out.push(Node::Const(w, n))),
             Node::Apply(op, a, b) => ids.push(out.push(Node::Apply(op, ids[a], ids[b]))),
             Node::Convert(kind, v) => ids.push(out.push(Node::Convert(kind, ids[v]))),
