@@ -1,3 +1,5 @@
+use armature::registers::occupied;
+use armature::ir::Unary;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::calls::emit_call;
@@ -384,6 +386,7 @@ fn emit_nodes(
     let params = widths.len() - nodes.len();
     let id = params;
     let calls = 0;
+    let used = -1;
     for node in nodes {
         let loc = regs[id];
         id = id + 1;
@@ -415,6 +418,22 @@ fn emit_nodes(
                     read_input(code, target, nodes, params, b, regs[b], 6, emit_constant)
                 };
                 arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
+            },
+            Node::Unary(op, value) => {
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    5,
+                    emit_constant,
+                );
+                if used < 0 && (op == Unary::PopCount || op == Unary::ByteSwap) {
+                    used = occupied(regs);
+                }
+                unary(code, op, widths[value] == Width::I64, dst, src, used);
             },
             Node::Convert(kind, value) => {
                 let src = read_input(
@@ -592,4 +611,91 @@ fn resolve(Code code, int site, int dest) -> bool {
     let bits = ((d & 0x1000) << 19) | ((d & 0x7e0) << 20) | ((d & 0x1e) << 7) | ((d & 0x800) >> 4);
     code.replace_word(site, code.read_word(site) | bits);
     return true;
+}
+
+// RV64IM fallback without Zbb. t6 is reserved by the encoder. A second
+// temporary is needed only for byte reversal and clearing the lowest bit.
+fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
+    let tmp = if dst == 6 {
+        7
+    } else {
+        6
+    };
+    let extra = op == Unary::ByteSwap || op == Unary::PopCount;
+    let save = extra && (used & (1 << tmp)) != 0;
+    if save {
+        frame_change(code, 16, true);
+        store(code, 3, 2, tmp, 0);
+    }
+    let width = if wide {
+        64
+    } else {
+        32
+    };
+    if op == Unary::ByteSwap {
+        copy_reg(code, 31, src);
+        i_type(code, 0x7013, dst, 31, 255);
+        let shift = 8;
+        while shift < width {
+            i_type(code, 0x5013, tmp, 31, shift);
+            if shift != 56 {
+                i_type(code, 0x7013, tmp, tmp, 255);
+            }
+            i_type(code, 0x1013, dst, dst, 8);
+            arithmetic(code, Binary::Or, false, dst, dst, tmp, false);
+            shift = shift + 8;
+        }
+        if !wide {
+            i_type(code, 0x1b, dst, dst, 0);
+        }
+    } else {
+        if op == Unary::Ctz {
+            // (x-1) & ~x has exactly the trailing zeros of x set.
+            i_type(code, 0x4013, 31, src, -1);
+            i_type(code, 0x13, dst, src, -1);
+            arithmetic(code, Binary::And, false, 31, 31, dst, false);
+        } else {
+            copy_reg(code, 31, src);
+        }
+        if !wide {
+            i_type(code, 0x1013, 31, 31, 32);
+            i_type(code, 0x5013, 31, 31, 32);
+        }
+        let leading = op == Unary::Clz;
+        constant(
+            code,
+            dst,
+            if leading {
+                width
+            } else {
+                0
+            },
+        );
+        let finish = branch(code, new Condition(Binary::Eq, true, 31, 0, true), false, false);
+        let start = code.offset();
+        if op == Unary::PopCount {
+            i_type(code, 0x13, tmp, 31, -1);
+            arithmetic(code, Binary::And, false, 31, 31, tmp, false);
+        } else {
+            i_type(code, 0x5013, 31, 31, 1);
+        }
+        i_type(
+            code,
+            0x13,
+            dst,
+            dst,
+            if leading {
+                -1
+            } else {
+                1
+            },
+        );
+        let again = branch(code, new Condition(Binary::Ne, true, 31, 0, true), false, false);
+        let _ = resolve(code, again, start);
+        let _ = resolve(code, finish, code.offset());
+    }
+    if save {
+        i_type(code, 0x3003, tmp, 2, 0);
+        frame_change(code, 16, false);
+    }
 }

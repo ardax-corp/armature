@@ -1,3 +1,4 @@
+use armature::ir::Unary;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Edge;
@@ -171,7 +172,7 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
             Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
         };
-    } else if op >= 28 && op != 35 {
+    } else if op >= 28 && op != 35 && op != 37 {
         let ops = [Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Eq, Op::LtS, Op::LtU];
         let body: Vec<Op> = Vec::new();
         while body.len() <= a {
@@ -207,7 +208,9 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         } else {
             Width::I64
         };
+        let unary = [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount];
         let node = match op {
+            37 => Node::Unary(unary[n], 0),
             35 => Node::Apply(binary[n - 1], 0, 1),
             0 => Node::Const(w, n),
             10 => Node::Convert(Conversion::Truncate, 0),

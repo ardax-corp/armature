@@ -26,8 +26,8 @@ each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. The dr
 only reads fixtures created by this harness. Its integer records are
 private test data and have no compatibility guarantee.
 
-- Cases mix 32- and 64-bit arithmetic, comparisons, conversions, unused
-  nodes, repeated operands and values live across indirect calls.
+- Cases mix 32- and 64-bit arithmetic, comparisons, conversions,
+  byte swaps, bit counts, unused nodes, repeated operands and values live across indirect calls.
 - Each seed selects a signed displacement and adjusts the base so all
   loads and stores still reach the same word. This checks address
   generation under register pressure without changing the memory oracle.

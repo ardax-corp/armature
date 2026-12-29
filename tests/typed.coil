@@ -1,3 +1,5 @@
+use armature::ir::Unary;
+use armature::rv64::Lp64d;
 use armature::x64::function_layout;
 use armature::stack::FIRST_SLOT;
 use armature::registers::plan;
@@ -239,4 +241,26 @@ test("reused slots trade places with the latest single-read inputs") {
     let (small, bytes, live) = function_layout(batches(2, 3))
         .unwrap_or((Vec::new(), -1, Vec::new()));
     assert!(bytes == 0 && small[5] == 9);
+}
+
+test("unary bit operations preserve width and remap their sole operand") {
+    for w in [Width::I32, Width::I64] {
+        let f = Function::new([w], w);
+        let _ = f.push(Node::Const(w, 42));
+        let current = 0;
+        for op in [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount] {
+            current = f.push(Node::Unary(op, current));
+        }
+        f.output = current;
+        let g = transform(f, remove_unused)?;
+        assert!(g.nodes.len() == 4 && g.output == 4);
+        assert!(matches!(Node::Unary(Unary::PopCount, 3), g.nodes[3]));
+        assert!(generate(new SystemV(), g).is_ok());
+        assert!(generate(new Aapcs(), g).is_ok());
+        assert!(generate(new Lp64d(), g).is_ok());
+        g.nodes[0] = Node::Unary(Unary::Clz, 1);
+        assert!(matches!(Err(Error::InvalidOperand(1, 1)), verify(g)));
+        g.nodes[0] = Node::Unary(Unary::Ctz, -1);
+        assert!(matches!(Err(Error::InvalidOperand(1, -1)), verify(g)));
+    }
 }

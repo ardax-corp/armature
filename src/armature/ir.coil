@@ -40,6 +40,14 @@ enum Conversion {
     ZeroExtend,
 }
 
+/// Bit operations preserve width. Clz and Ctz of zero return the bit width.
+enum Unary {
+    ByteSwap,
+    Clz,
+    Ctz,
+    PopCount,
+}
+
 enum Binary {
     Add,
     Sub,
@@ -123,6 +131,7 @@ enum Node {
     LoadNarrowAt(Narrow, Extension, Width, int, int),
     StoreNarrowAt(Narrow, int, int, int),
     Convert(Conversion, int),
+    Unary(Unary, int),
     // C ABI function pointer, argument IDs, result width.
     Call(int, Vec<int>, Width),
     Direct(string, Vec<int>, Width),
@@ -147,6 +156,7 @@ fn operands(Node node) -> (int, int) {
         Node::Store(address, value) => (value, address),
         Node::LoadNarrow(_, _, _, address) => (address, -1),
         Node::StoreNarrow(_, address, value) => (value, address),
+        Node::Unary(_, value) => (value, -1),
         Node::Convert(_, value) => (value, -1),
         Node::LoadAt(_, address, _) => (address, -1),
         Node::StoreAt(address, _, value) => (value, address),
@@ -335,6 +345,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             return Ok(store_width(widths, id, address, value)?);
+        },
+        Node::Unary(_, value) => {
+            if value < 0 || value >= widths.len() {
+                raise Error::InvalidOperand(id, value);
+            }
+            return Ok(widths[value]);
         },
         Node::Convert(kind, value) => {
             if value < 0 || value >= widths.len() {

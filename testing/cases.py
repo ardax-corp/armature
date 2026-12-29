@@ -2,11 +2,12 @@
 from dataclasses import dataclass, field
 import random
 
-OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call ne les leu gts gtu ges geu shl shrs shru rotl rotr divs divu rems remu mulhs mulhu".split()
+OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call ne les leu gts gtu ges geu shl shrs shru rotl rotr divs divu rems remu mulhs mulhu swap clz ctz popcount".split()
 COMPARISONS = OPS[7:10] + OPS[16:23]
 SHIFTS = OPS[23:28]
 DIVISIONS = OPS[28:32]
 HIGH_PRODUCTS = OPS[32:34]
+UNARY = OPS[34:38]
 MASK = (1 << 64) - 1
 DATA, CALLBACK = 0x30000, 0x40000
 
@@ -54,12 +55,12 @@ def expression(rng, b, pressure):
         w = rng.choice([32, 64])
         x = rng.choice(ids[w])
         y = rng.choice(ids[w]) if rng.randrange(3) else x
-        op = rng.choice(OPS[1:7] + COMPARISONS + SHIFTS + DIVISIONS + HIGH_PRODUCTS + ["convert", "store", "load", "const"])
+        op = rng.choice(OPS[1:7] + COMPARISONS + SHIFTS + DIVISIONS + HIGH_PRODUCTS + UNARY + ["convert", "store", "load", "const"])
         if op == "convert":
             op = "trunc" if w == 64 else rng.choice(["sext", "zext"])
             w = 96 - w
             v = b.push(op, w, x)
-        elif op == "store":
+        elif op == "store" or op in UNARY:
             v = b.push(op, w, x)
         elif op == "load":
             v = b.push(op, w)
@@ -171,6 +172,12 @@ def interpret(blocks, args, memory):
                 args = [values[i] for i in operands]
                 events.append(("call", args))
                 v = combine(args)
+            elif op in UNARY:
+                x = values[operands[0]]
+                bits = f"{x:0{w}b}"
+                v = {"swap": int.from_bytes(x.to_bytes(w // 8, "big"), "little"),
+                     "clz": w - len(bits.lstrip("0")), "ctz": w - len(bits.rstrip("0")),
+                     "popcount": bits.count("1")}[op]
             elif op in DIVISIONS:
                 x, y = (values[i] for i in operands)
                 if op.endswith("s"):

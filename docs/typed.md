@@ -42,6 +42,7 @@ that change definition order.
 | Expression | Result |
 | --- | --- |
 | `Node::Const(w, n)` | Low 32 or 64 bits of the Coil integer, according to `w` |
+| `Node::Unary(op, value)` | [Reverse bytes or count bits](#byte-swaps-and-bit-counts) |
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
 | `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
 | `Node::Store(address, value)` | Write and return the supplied value |
@@ -81,6 +82,45 @@ widths in the calling language.
 All three targets accept up to 256 parameters. Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
+
+## Byte swaps and bit counts
+
+Use `Node::Unary(op, value)` in a function, block or procedure. The result
+has the input width, including for counts. An I32 input ignores the upper
+32 bits of the physical register.
+
+| Operation | Meaning | I32 input `0x00120000` | Zero input |
+| --- | --- | ---: | --- |
+| `Unary::ByteSwap` | Reverse the order of bytes within the integer | `0x00001200` | 0 |
+| `Unary::Clz` | Count leading zero bits | 11 | 32 or 64 |
+| `Unary::Ctz` | Count trailing zero bits | 17 | 32 or 64 |
+| `Unary::PopCount` | Count set bits | 2 | 0 |
+
+For example, the number of bits needed to represent an unsigned I64
+value is 64 minus its leading zero count. This returns 0 for zero.
+
+```coil
+use armature::ir::{Binary, Function, Node, Unary, Width, generate};
+use armature::rv64::Lp64d;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let zeros = f.push(Node::Unary(Unary::Clz, 0));
+    let bits = f.push(Node::Const(w, 64));
+    f.output = f.push(Node::Apply(Binary::Sub, bits, zeros));
+    let code = generate(new Lp64d(), f)?;
+}
+```
+
+The x86-64 backend uses BSWAP, bit scans with explicit handling of zero,
+and a scalar population count. It requires no POPCNT, LZCNT or BMI1
+extension. AArch64 uses REV, CLZ and RBIT. Its population count requires
+Advanced SIMD and uses caller-saved V16. RV64IM uses shifts and masks
+for byte swaps and bounded loops for counts, with no Zbb requirement.
+The loops can run up to the input width in iterations. Execution time
+can depend on the input. Temporary saves can use up to 16 extra stack
+bytes on x86-64 and RV64, restored before writing a spilled result.
 
 ## Integer comparisons
 

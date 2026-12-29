@@ -273,6 +273,7 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
             if at > id && at < last.len() {
                 eligible = match nodes[at - params] {
                     Node::Apply(_, a, b) => a != b,
+                    Node::Unary(_, _) => true,
                     Node::Convert(_, _) => true,
                     default => false,
                 };
@@ -502,4 +503,15 @@ fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), E
         abi.result,
         abi.alignment,
     );
+}
+
+// Scan once per block when an instruction needs extra scratch registers.
+fn occupied(Vec<int> regs) -> int {
+    let mask = 0;
+    for r in regs {
+        if r >= 0 && r < FIRST_SLOT {
+            mask = mask | (1 << r);
+        }
+    }
+    return mask;
 }

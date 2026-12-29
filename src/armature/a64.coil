@@ -1,3 +1,4 @@
+use armature::ir::Unary;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::ir::is_comparison;
@@ -275,6 +276,19 @@ fn emit_nodes(
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
+            },
+            Node::Unary(op, value) => {
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    16,
+                    emit_constant,
+                );
+                unary(code, op, widths[value] == Width::I64, dst, src);
             },
             Node::Convert(kind, value) => {
                 let src = read_input(
@@ -621,4 +635,39 @@ fn resolve(Code code, int site, int dest) -> bool {
     }
     code.replace_word(site, code.read_word(site) | (((d >> 2) & 0x7ffff) << 5));
     return true;
+}
+
+fn unary(Code code, Unary op, bool wide, int dst, int src) {
+    let size = if wide {
+        0x80000000
+    } else {
+        0
+    };
+    if op == Unary::ByteSwap {
+        let rev = if wide {
+            0xdac00c00
+        } else {
+            0x5ac00800
+        };
+        code.word(rev | (src << 5) | dst);
+    } else if op == Unary::PopCount {
+        // V16 is caller-saved. FMOV clears all lanes above the input.
+        code.word(
+            (if wide {
+                0x9e670010
+            } else {
+                0x1e270010
+            }) | (src << 5),
+        );
+        code.word(0x0e205a10); // CNT v16.8b, v16.8b
+        code.word(0x0e31ba10); // ADDV b16, v16.8b
+        code.word(0x0e013e00 | dst); // UMOV wd, v16.b[0]
+    } else {
+        let input = src;
+        if op == Unary::Ctz {
+            code.word(size | 0x5ac00000 | (src << 5) | dst); // RBIT
+            input = dst;
+        }
+        code.word(size | 0x5ac01000 | (input << 5) | dst); // CLZ
+    }
 }

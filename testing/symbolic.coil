@@ -296,6 +296,11 @@ fn check_with(
                     raise "two-address operation overwrites right operand";
                 }
             },
+            Node::Unary(_, x) => {
+                if regs[x] != REMATERIALIZE {
+                    read(cells, regs, x)?;
+                }
+            },
             Node::Convert(_, x) => {
                 if regs[x] != REMATERIALIZE {
                     read(cells, regs, x)?;

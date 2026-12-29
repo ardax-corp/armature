@@ -27,8 +27,8 @@ order of analysis, correctness checks and allocator changes.
   bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons),
   [shifts and rotations](docs/typed.md#shifts-and-rotations),
   [division and remainder](docs/typed.md#division-and-remainder),
-  and explicit extension and truncation. Add bit counts, byte swaps and
-  checked arithmetic.
+  [byte swaps and bit counts](docs/typed.md#byte-swaps-and-bit-counts),
+  and explicit extension and truncation. Add checked arithmetic.
 - **Runtime traps.** [Issue #28](https://github.com/ardax-corp/armature/issues/28)
   tracks Coil checks using [graph trap exits](docs/blocks.md#runtime-traps).
   The three CPU targets support explicit traps and optional calls to a

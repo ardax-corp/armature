@@ -1,4 +1,4 @@
-"""Execute shifts, rotations, high products and division with aliased registers and spills."""
+"""Execute bit operations, shifts, rotations, high products and division with aliased registers and spills."""
 from itertools import product
 from pathlib import Path
 import struct
@@ -13,6 +13,7 @@ MASK = (1 << 64) - 1
 SHIFTS = range(17, 22)
 DIVISIONS = range(22, 26)
 HIGH = range(26, 28)
+UNARY = range(4)
 COUNTS = (0, 1, 7, 31, 32, 33, 63, 64, 65, -1, -32, -(1 << 63), (1 << 63) - 1)
 VALUES = (0, 1, -1, 0x8000000080000000, 0x12345678abcdef81)
 
@@ -21,6 +22,10 @@ def expected(op, width, x, count):
     sign = 1 << (width - 1)
     mask = 2 * sign - 1
     x &= mask
+    if op in UNARY:
+        return (int.from_bytes(x.to_bytes(width // 8, "little"), "big"),
+                width - x.bit_length(), (x & -x).bit_length() - 1 if x else width,
+                x.bit_count())[op]
     if op in HIGH:
         y = count & mask
         if op == 26:
@@ -96,6 +101,19 @@ def check(arch, ops):
         cases += [(36, w, a, b, d, op + busy)
                   for w, op, busy in product((32, 64), HIGH, (0, 100))
                   for a, b, d in ((7, 6, 7), (7, 6, 2), (7, 2, 7), (2, 6, 1), (7, 7, 7))]
+    if ops == UNARY:
+        busy = 1
+        if arch == "x86_64":
+            regs.update({10: x86.UC_X86_REG_R10, 11: x86.UC_X86_REG_R11})
+            busy = 10
+        elif arch == "riscv64":
+            regs.update({6: rv.UC_RISCV_REG_X6, 7: rv.UC_RISCV_REG_X7})
+            busy = 6
+        # Include a live temporary, in-place updates and actual spill slots.
+        locs = [(arg, arg), (arg, busy), (busy, arg), (busy, busy),
+                (32, 32), (32, 33), (32, arg), (arg, 32)]
+        cases = [(37, w, a, 11 if busy == 10 and max(a, d) >= 32 else busy, d, op)
+                 for w, op in product((32, 64), ops) for a, d in locs]
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "shifts"
         path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases))
@@ -103,6 +121,7 @@ def check(arch, ops):
 
     cpu.mem_map(CODE, 0x70000)
     cpu.mem_map(STACK - 4096, 12288)
+    stride = 256 if ops == UNARY else 128
     pos = runs = 0
     for i, case in enumerate(cases):
         kind, w, a, b, dst, n = case
@@ -111,17 +130,27 @@ def check(arch, ops):
         length = data[pos]
         code = data[pos + 1:pos + 1 + length]
         pos += length + 1
-        assert 0 < length < 128, (arch, case)
-        start = CODE + i * 128
+        assert 0 < length < stride, (arch, case)
+        start = CODE + i * stride
         cpu.mem_write(start, code)
         inputs = [(VALUES[j % len(VALUES)], c) for j, c in enumerate(COUNTS)]
         if implicit_pair:
             minimum = -(1 << (w - 1))
             inputs += [(minimum, -1), (minimum, 0), (minimum, 1), (minimum, 3),
                        (minimum, minimum), (-7, 3), (7, -3), (-7, -3), (0, 0), (-1, 0)]
+        if ops == UNARY:
+            inputs = [(x, 0) for x in (*VALUES, *COUNTS, *(1 << j for j in range(w)))]
         for value, count in inputs:
             cpu.reg_write(sp, STACK)
-            if kind in (35, 36):
+            if kind == 37:
+                op = n
+                for loc in regs:
+                    write(loc, 0xfeed000000000000 + loc)
+                write(a, word(value, w))
+                x, y = read(a), 0
+                saved = {k: read(k) for k in (a, b) if k != dst}
+                end = start + length
+            elif kind in (35, 36):
                 op = n % 100
                 for loc in regs:
                     write(loc, 0xfeed000000000000 + loc)
@@ -145,7 +174,7 @@ def check(arch, ops):
                     cpu.mem_write(STACK, struct.pack("<Q", STOP))
                 else:
                     cpu.reg_write(link, STOP)
-            cpu.emu_start(start, end, count=32)
+            cpu.emu_start(start, end, count=320 if kind == 37 else 32)
             want = word(expected(op, w, x, y), w)
             mask = MASK if arch == "riscv64" else (1 << w) - 1
             if kind == 36:
@@ -156,11 +185,12 @@ def check(arch, ops):
             assert all(read(k) == v for k, v in saved.items()), (arch, case, saved, code.hex())
             runs += 1
     assert pos == len(data)
-    name = {DIVISIONS: "division", HIGH: "high product", SHIFTS: "shift and rotation"}
+    name = {UNARY: "unary", DIVISIONS: "division", HIGH: "high product", SHIFTS: "shift and rotation"}
     print(arch, runs, name[ops], "executions passed")
 
 
 for target in ("x86_64", "aarch64", "riscv64"):
+    check(target, UNARY)
     check(target, SHIFTS)
     check(target, DIVISIONS)
     check(target, HIGH)

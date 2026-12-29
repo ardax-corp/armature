@@ -1,3 +1,5 @@
+use armature::registers::occupied;
+use armature::ir::Unary;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
 use armature::calls::emit_call;
@@ -225,19 +227,6 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
     }
 }
 
-// Full products and division clobber RAX and RDX. Scan once per block.
-// Unassigned registers need no save. Both operands have already been
-// reloaded before any pushes and RSP is restored before the result spills.
-fn occupied(Vec<int> regs) -> int {
-    let mask = 0;
-    for r in regs {
-        if r >= 0 && r < FIRST_SLOT {
-            mask = mask | (1 << r);
-        }
-    }
-    return mask;
-}
-
 // A full multiply also writes the low half to RAX. When allocation
 // already put that result there, emit the pair once. Avoid a stack
 // save when R11 is free for the entire block. A spill, folded operand
@@ -457,6 +446,22 @@ fn emit_nodes(
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
+            },
+            Node::Unary(op, value) => {
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    10,
+                    emit_constant,
+                );
+                if used < 0 && (op == Unary::PopCount) {
+                    used = occupied(regs);
+                }
+                unary(code, op, widths[value] == Width::I64, dst, src, used);
             },
             Node::Convert(kind, value) => {
                 let src = read_input(
@@ -815,4 +820,115 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
     let site = code.offset();
     code.word(0);
     return site;
+}
+
+// Baseline x86-64 does not guarantee POPCNT, LZCNT or TZCNT.
+fn unary(Code code, Unary op, bool wide, int dst, int src, int used) {
+    if op == Unary::Clz || op == Unary::Ctz {
+        let leading = op == Unary::Clz;
+        let width = if wide {
+            64
+        } else {
+            32
+        };
+        code.x86_rr(
+            if leading {
+                0x0fbd
+            } else {
+                0x0fbc
+            },
+            dst,
+            src,
+            wide,
+        );
+        // BSF/BSR leave dst undefined on zero. Repair before the index
+        // conversion so XOR also maps 2*width-1 to width.
+        code.emit(0x75);
+        let site = code.offset();
+        code.emit(0);
+        code.x86_constant(
+            dst,
+            if leading {
+                2 * width - 1
+            } else {
+                width
+            },
+        );
+        let _ = code.patch_x86_short(site);
+        if leading {
+            code.x86_rr(0x83, 6, dst, false);
+            code.emit(width - 1);
+        }
+        return;
+    }
+    if dst != src {
+        code.x86_rr(0x8b, dst, src, wide);
+    }
+    if op == Unary::ByteSwap {
+        if wide || dst >= 8 {
+            code.emit(
+                (if wide {
+                    0x48
+                } else {
+                    0x40
+                }) | (dst >> 3),
+            );
+        }
+        code.emit(0x0f);
+        code.emit(0xc8 | (dst & 7));
+        return;
+    }
+    // Count in pairs, nibbles and bytes, then sum bytes by multiplication.
+    // The source is already in dst, so even a live source may be saved here.
+    let tmp = if dst == 11 {
+        9
+    } else {
+        11
+    };
+    let mask = if dst == 10 {
+        8
+    } else {
+        10
+    };
+    if (used & (1 << tmp)) != 0 {
+        code.emit(0x41);
+        code.emit(0x50 + (tmp & 7));
+    }
+    if (used & (1 << mask)) != 0 {
+        code.emit(0x41);
+        code.emit(0x50 + (mask & 7));
+    }
+    let factor = if wide {
+        0x0101010101010101
+    } else {
+        0x01010101
+    };
+    code.x86_constant(mask, factor * 0x55);
+    shift(code, 5, wide, tmp, dst, 1, true);
+    code.x86_rr(0x23, tmp, mask, wide);
+    code.x86_rr(0x2b, dst, tmp, wide);
+    code.x86_constant(mask, factor * 0x33);
+    shift(code, 5, wide, tmp, dst, 2, true);
+    code.x86_rr(0x23, tmp, mask, wide);
+    code.x86_rr(0x23, dst, mask, wide);
+    code.x86_rr(0x03, dst, tmp, wide);
+    shift(code, 5, wide, tmp, dst, 4, true);
+    code.x86_rr(0x03, dst, tmp, wide);
+    code.x86_constant(mask, factor * 15);
+    code.x86_rr(0x23, dst, mask, wide);
+    code.x86_constant(mask, factor);
+    code.x86_rr(0x0faf, dst, mask, wide);
+    shift(code, 5, wide, dst, dst, if wide {
+        56
+    } else {
+        24
+    }, true);
+    if (used & (1 << mask)) != 0 {
+        code.emit(0x41);
+        code.emit(0x58 + (mask & 7));
+    }
+    if (used & (1 << tmp)) != 0 {
+        code.emit(0x41);
+        code.emit(0x58 + (tmp & 7));
+    }
 }
