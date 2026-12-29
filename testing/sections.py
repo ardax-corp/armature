@@ -526,19 +526,55 @@ def iteration():
     print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
-def owned_reads():
+def owned_section(fixture, function):
     # The owning variant follows main. Bound this fixture by the end of
-    # its four-home cleanup pad and the two absent paired-body labels.
-    archive = Path("target/owned_bounds.ccoil").read_bytes()
+    # its cleanup pad and the two absent paired-body labels.
+    archive = Path(f"target/{fixture}.ccoil").read_bytes()
     data = archive[archive.index(b"CNMIR"):]
     offset = 10
     for _ in range(struct.unpack_from("<I", data, 6)[0]):
         offset += 4 + struct.unpack_from("<I", data, offset)[0] + 17
-    name = "pick$own"
+    name = function + "$own"
     start = data.index(struct.pack("<I", len(name)) + name.encode(), offset)
-    pad = data.index(b"pick$pad", start)
+    pad = data.index((function + "$pad").encode(), start)
     end = data.index(b"\xff" * 8, pad) + 8
     section = data[:offset] + struct.pack("<I", 1) + data[start:end]
+    return name, section
+
+
+def owned_arithmetic():
+    name, data = owned_section("owned_arithmetic", "ratio")
+    path = Path("target/owned-arithmetic.cnmir")
+    path.write_bytes(data)
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    source = Path("testing/owned_arithmetic.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, name, path, *opts],
+                             capture_output=True, check=True)
+        obj = Path(f"target/{arch}-owned-arithmetic.o")
+        obj.write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [source[r[4]:r[5]].strip() for r in rows] == [b"flags[0]", b"x / y", b"x / y + x"]
+        assert b"!owners" not in subprocess.check_output(["nm", "-u", obj])
+    reject(data, "unsupported owning MIR instruction", name, *opts[:2])
+    div = struct.pack("<BBBIII", 3, 3, 0, 9, 1, 2)
+    assert data.count(div) == 1
+    power = struct.pack("<BBBIII", 3, 10, 0, 9, 1, 2)
+    reject(data.replace(div, power), "unsupported owning MIR power", name, *opts)
+    # Exercise the remaining checked operations and a binary operation
+    # that cannot trap. Only the latter should lose its site.
+    unary = struct.pack("<BBII", 5, 0, 9, 1)
+    variants = [struct.pack("<BBBIII", 3, op, 0, 9, 1, 2) for op in (1, 2, 4, 8, 9)]
+    for replacement in [unary, *variants, struct.pack("<BBBIII", 3, 5, 0, 9, 1, 2)]:
+        path.write_bytes(data.replace(div, replacement))
+        run = subprocess.run(["target/test-section", "x86_64", name, path, *opts],
+                             capture_output=True, check=True)
+        assert len(run.stderr.splitlines()) == (2 if replacement[1] == 5 else 3)
+    path.write_bytes(data)
+
+
+def owned_reads():
+    name, section = owned_section("owned_bounds", "pick")
     path = Path("target/owned-read.cnmir")
     path.write_bytes(section)
     opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
@@ -963,6 +999,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    owned_arithmetic()
     owned_reads()
     indexed()
     arrays()

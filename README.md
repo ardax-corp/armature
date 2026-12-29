@@ -32,7 +32,7 @@ runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return
 and [checked vector reads](docs/coil.md#read-a-vector-element)
 inside an x86-64 Linux Coil program. It checks allocations and ownership
 transfers against Coil's native runtime. The [panic test](docs/coil.md#propagate-a-panic-to-coil)
-compares the full bounds error and caller trace with Coil native and Wasm.
+compares bounds and division errors, including caller traces, with Coil native and Wasm.
 It also checks that [deferred releases](docs/coil.md#defer-releases-after-an-owning-read-fails)
 run once for the references still owned at failure.
 

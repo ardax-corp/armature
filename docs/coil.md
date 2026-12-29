@@ -604,8 +604,9 @@ A scalar return must release all incoming owners before returning.
 The verifier rejects length reads after release.
 
 Owning functions support length reads, scalar constants, comparisons and
-branches. Calls to other functions, conditional releases, fresh managed
-allocations and trapping arithmetic remain unsupported.
+branches. [Checked arithmetic](#defer-releases-after-an-arithmetic-failure)
+requires cleanup support. Calls to other functions, conditional releases
+and fresh managed allocations remain unsupported.
 The adapter leaves the choice between the two variants to the driver.
 
 ### Defer releases after an owning read fails
@@ -653,8 +654,30 @@ share the function's stack frame budget.
 This mode accepts the compiler's contiguous parameter homes in argument
 order, clears paired with unconditional decrements and a validated pad
 that releases those homes and resumes unwinding. Arbitrary user `defer`
-bodies, managed temporaries and trapping arithmetic in owning functions
+bodies, managed temporaries and exponentiation in owning functions
 remain unsupported. The importer rejects unrecognized cleanup code.
+
+### Defer releases after an arithmetic failure
+
+An owning function with the same verified cleanup pad can combine scalar
+reads with checked I64 addition, subtraction, multiplication, division,
+remainder, negation and shifts. Use the same two hooks and keep the
+[site table](#report-source-locations-for-traps) with the generated object.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    testing/owned_arithmetic.coil -o target/owned_arithmetic.ccoil
+scripts/archive-object.sh target/owned_arithmetic.ccoil 'ratio$own' x86_64 \
+    target/ratio.o --coil-unwind report_panic --defer queue_cleanup 2>target/ratio.sites
+```
+
+In [this example](../testing/owned_arithmetic.coil), the function reads
+`flags[0]` and releases the vector before evaluating `x / y + x`. If the
+flag is false, it skips the arithmetic and returns the second string.
+A failed division or addition queues `[0, a, b]`. A failed vector read
+queues `[flags, a, b]`. The two arithmetic operations have separate sites.
+Division by zero reports reason 2. Signed overflow reports reason 1 at
+the division or addition that failed.
 
 ### Link a second object or C helper
 

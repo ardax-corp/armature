@@ -1,6 +1,11 @@
 use coil::sites::Trace;
 use collections::set::HashSet;
 
+// A private synthetic output marks an ownership snapshot. During SSA
+// localization its arguments are ordinary uses. Only the failure edge
+// consumes them, and the marker itself never enters machine code.
+const OWNER_SNAPSHOT = -3;
+
 // Only integer arithmetic needs guards. Track every operand across splits,
 // including floating expressions and mixed numeric conversions.
 use armature::ir::operands;
@@ -207,6 +212,11 @@ fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping) -> int {
     let i = 0;
     let prior = -1;
     for node in b.nodes {
+        if sites[i] == OWNER_SNAPSHOT {
+            // Process even a block whose operations prove safe. Use the
+            // uniform (reason, site, owners...) failure signature.
+            return 0;
+        }
         if let Node::Apply(op, _, rhs) = node {
             prior = combine(prior, site_reason(b, op, rhs, sites[i], wrapping));
             if prior == 0 {
@@ -255,8 +265,17 @@ fn checked(
         }
         let current = index;
         let b = Block::new(src.params);
+        let owners: Vec<int> = Vec::new();
         for node in src.nodes {
             let at = ids.len();
+            let location = sites[index][at - src.params.len()];
+            if location == OWNER_SNAPSHOT {
+                if let Node::Direct(_, args, _) = node {
+                    owners = remap_args(args, ids);
+                }
+                ids.push(-1);
+                continue;
+            }
             let rewritten = remap_node(node, ids);
             let result = b.push(rewritten);
             ids.push(result);
@@ -264,14 +283,17 @@ fn checked(
                 active.push(at);
             }
             if let Node::Apply(op, a, c) = node {
-                let location = sites[index][at - src.params.len()];
                 let kind = site_reason(src, op, c, location, wrapping);
                 if kind < 0 {
                     continue;
                 }
                 if fail < 0 {
                     fail = out.len();
-                    out.push(failure(handler, common));
+                    let exit = failure(handler, common);
+                    for i in 0..owners.len() {
+                        exit.params.push(Width::I64);
+                    }
+                    out.push(exit);
                 }
                 let (bad, zero) = guard(b, op, ids[a], ids[c], result);
                 let metadata: Vec<int> = Vec::new();
@@ -284,6 +306,9 @@ fn checked(
                 }
                 let site = b.push(Node::Const(Width::I64, trace.record(location)));
                 metadata.push(site);
+                for word in owners {
+                    metadata.push(word);
+                }
                 let params: Vec<Width> = Vec::new();
                 let args: Vec<int> = Vec::new();
                 let live: Vec<int> = Vec::new();

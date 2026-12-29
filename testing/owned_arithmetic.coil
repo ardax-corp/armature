@@ -1,0 +1,18 @@
+use io::sync::println;
+
+#[inline(never)]
+fn ratio(Vec<bool> flags, int x, int y, string a, string b) -> string {
+    if flags[0] {
+        if x / y + x < 0 {
+            return a;
+        }
+    }
+    return b;
+}
+
+fn main() {
+    let flags: Vec<bool> = [true, false];
+    let a = flags.len().show();
+    let b = (flags.len() + 1).show();
+    println(ratio(flags, 12, 0, a, b))?;
+}

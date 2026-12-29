@@ -1,6 +1,8 @@
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::guards::failure;
+use coil::guards::OWNER_SNAPSHOT;
+use coil::guards::reason_for;
 use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
@@ -665,12 +667,20 @@ impl Reader {
         args.push(dst);
     }
 
+    // Only potentially trapping operations need live owners. The verifier
+    // fills this marker and guard lowering consumes it after localization.
+    fn snapshot(Source block) {
+        block.nodes.push(Node::Direct("!owners", Vec::new(), Width::I64));
+        block.outputs.push(OWNER_SNAPSHOT);
+    }
+
     fn instruction(
         int tag,
         Source block,
         HashMap<int, bool> flags,
         string handler,
         HashSet<int> wrapping,
+        bool cleanup,
     ) {
         if tag <= 2 {
             let w = scalar(tag)?;
@@ -698,6 +708,9 @@ impl Reader {
             let a = self.value(w)?;
             let b = self.value(w)?;
             if tag == 3 && w == Width::I64 && op == 10 {
+                if cleanup {
+                    raise "unsupported owning MIR power";
+                }
                 block.split = Some(new Split(true, dst, w, a, b));
                 block.ended = true;
                 return;
@@ -766,6 +779,9 @@ impl Reader {
                         raise "unsupported MIR operator " + op.show();
                     },
                 };
+                if cleanup && reason_for(kind, None) >= 0 {
+                    self.snapshot(block);
+                }
                 block.nodes.push(Node::Apply(kind, a, b));
             }
             block.outputs.push(dst);
@@ -778,6 +794,9 @@ impl Reader {
                 if position(block.outputs, -1) < 0 {
                     block.nodes.push(Node::Const(w, 0));
                     block.outputs.push(-1);
+                }
+                if cleanup {
+                    self.snapshot(block);
                 }
                 block.nodes.push(Node::Apply(Binary::Sub, -1, src));
             } else if op == 0 && w == Width::F64 {
@@ -1485,8 +1504,7 @@ impl Reader {
                     self.runtime_count(block, handler, context, source, 1);
                     continue;
                 }
-                // Only indexed reads carry ownership snapshots so far.
-                if owned && tag > 2 && tag != 4 {
+                if owned && tag > 2 && tag != 4 && !(zero >= 0 && (tag == 3 || tag == 5)) {
                     raise "unsupported owning MIR instruction";
                 }
                 if managed && !scalar_return && tag == 52 {
@@ -1507,7 +1525,7 @@ impl Reader {
                 if managed && tag > 6 {
                     raise "unsupported managed MIR instruction";
                 }
-                self.instruction(tag, block, flags, handler, wrapping)?;
+                self.instruction(tag, block, flags, handler, wrapping, zero >= 0)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());

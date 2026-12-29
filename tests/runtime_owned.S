@@ -1,4 +1,4 @@
-// Test-only bridge for pick$own(left, right, i, a, b).
+// Test-only bridge for five-word owning functions.
 .text
 .globl PICK
 PICK:
@@ -8,5 +8,9 @@ PICK:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
+#ifdef ARITHMETIC
+    jmp "ratio$own"
+#else
     jmp "pick$own"
+#endif
 .section .note.GNU-stack,"",@progbits

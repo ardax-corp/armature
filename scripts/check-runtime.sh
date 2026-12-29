@@ -52,7 +52,8 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds owned_bounds; do
+for fixture in bounds owned_bounds owned_arithmetic; do
+    reason=5
     name=samples::read_int
     site=0
     bridge=tests/runtime_bridge.S
@@ -60,14 +61,19 @@ for fixture in bounds owned_bounds; do
     options=()
     extra=()
     defines=(-DONLY_PANIC)
-    if [[ $fixture == owned_bounds ]]; then
+    if [[ $fixture != bounds ]]; then
         name='pick$own'
         site=1
         bridge=tests/runtime_owned.S
         macro=PICK
         options=(--defer queue_cleanup)
         extra=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_defer)
-        defines=(-DOWNED)
+        defines=(-DOWNED=4)
+        if [[ $fixture == owned_arithmetic ]]; then
+            name='ratio$own'
+            reason=2
+            defines=(-DOWNED=3 -DARITHMETIC)
+        fi
     fi
     args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
           --fold-calls off --auto-par off "testing/$fixture.coil")
@@ -75,17 +81,21 @@ for fixture in bounds owned_bounds; do
     coil package --release --emit obj "${args[@]}" -o "$work/bounds.o"
     scripts/archive-object.sh "$work/bounds.ccoil" "$name" x86_64 \
         "$work/read.o" --coil-unwind report_panic "${options[@]}" 2>"$work/sites" || { cat "$work/sites" >&2; exit 1; }
-    frame=$(python3 - "$work/sites" "$site" <<'PY'
+    frame=$(python3 - "$work/sites" "$site" "$fixture" <<'PY'
 from pathlib import Path
 import sys
 index = int(sys.argv[2])
 rows = Path(sys.argv[1]).read_text().splitlines()
 site, body, value, file_id, start, end, scope = map(int, rows[index].split())
-path = Path("testing/owned_bounds.coil" if index else "adapters/fixtures/samples.coil")
-name = "pick" if index else "samples::read_int"
+path = Path(f"testing/{sys.argv[3]}.coil" if index else "adapters/fixtures/samples.coil")
+name, expression = {
+    "bounds": ("samples::read_int", b"xs[i]"),
+    "owned_bounds": ("pick", b"right[i]"),
+    "owned_arithmetic": ("ratio", b"x / y"),
+}[sys.argv[3]]
 source = path.read_bytes()
 assert site == index and body == scope == 0
-assert source[start:end].strip() == (b"right[i]" if index else b"xs[i]")
+assert source[start:end].strip() == expression
 line = source[:start].count(b"\n") + 1
 column = start - source.rfind(b"\n", 0, start) - 1
 print(f"  in {name} at {path}:{line}:{column}")
@@ -96,7 +106,7 @@ PY
         --globalize-symbol=coil_native_index --globalize-symbol=coil_native_unwind \
         --globalize-symbol=coil_rt_report_texts "${extra[@]}" "$work/bounds.o" "$work/exposed.o"
     objcopy --weaken-symbol="$id" "$work/exposed.o" "$work/runtime.o"
-    cc "-D$macro=$id" "-DEXPECTED_FRAME=\"$frame\"" "-DEXPECTED_SITE=$site" "${defines[@]}" \
+    cc "-D$macro=$id" "-DEXPECTED_FRAME=\"$frame\"" "-DEXPECTED_SITE=$site" "-DEXPECTED_REASON=$reason" "${defines[@]}" \
         "$bridge" tests/runtime_unwind.c "$work/runtime.o" "$work/read.o" \
         -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/panic"
     check_panic mixed "$work/panic"
