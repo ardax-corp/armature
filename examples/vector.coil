@@ -71,6 +71,35 @@ fn array_add() -> Graph {
     return new Graph([entry, body, tail, single, done], w);
 }
 
+// Dot product over count pairs of doubles. Round each product and
+// accumulate in source order. The scalar accumulator crosses each region.
+fn dot_pairs(Kernel multiply) -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let initial = entry.push(Node::Const(d, 0));
+    let empty = entry.push(Node::Apply(Binary::Eq, 2, zero));
+    entry.exit = Exit::Branch(empty, new Edge(2, [initial]), new Edge(1, [0, 1, 2, initial]));
+    let body = Block::new([w, w, w, d]);
+    let temp = body.push(Node::AlignedSlot(16, 16));
+    let pair = body.push(Node::Vector(multiply, [temp, 0, 1]));
+    let low = body.push(Node::Load(d, pair));
+    let high = body.push(Node::LoadAt(d, pair, 8));
+    let partial = body.push(Node::Float(FloatOp::Add, 3, low));
+    let sum = body.push(Node::Float(FloatOp::Add, partial, high));
+    let stride = body.push(Node::Const(w, 16));
+    let x = body.push(Node::Apply(Binary::Add, 0, stride));
+    let y = body.push(Node::Apply(Binary::Add, 1, stride));
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Apply(Binary::Sub, 2, one));
+    let more = body.push(Node::Apply(Binary::LtU, one, 2));
+    body.exit = Exit::Branch(more, new Edge(1, [x, y, next, sum]), new Edge(2, [sum]));
+    let done = Block::new([d]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, body, done], d);
+}
+
 fn inline_examples(Module m) -> Result<unit, Error> {
     let _ = m.graph("array_add", array_add())?;
     let w = Width::I64;
@@ -79,6 +108,7 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     let f = Function::new([w, w, w], w);
     f.output = f.push(Node::Vector(k, [0, 1, 2]));
     let _ = m.function("double_product", f)?;
+    let _ = m.graph("dot_pairs", dot_pairs(k))?;
     // A scalar value loaded before an in-place write must survive it.
     let g = Function::new([w, w], Width::F64);
     let old = g.push(Node::Load(Width::F64, 0));

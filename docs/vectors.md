@@ -155,12 +155,20 @@ between iterations can overwrite data needed by the next iteration.
 
 Inline operations use automatic lowering. Their pointers can come from
 registers or stack slots, so the standalone packed input limits above
-do not apply. Packed intermediates stay within a single node. If the
-enclosing function or graph uses the mixed scalar emitter (including
-ordinary floating-point values, local stack objects and indirect struct
-results), Armature expands all its vector operations to scalar IR. This
-keeps live scalar values safe in the shared register file. The same
-fallback applies on RV64 or if any kernel cannot be packed.
+do not apply. Packed intermediates stay within a single node.
+When the enclosing body also uses scalar floating-point values, local
+stack objects or indirect struct results, each vector operation has two
+scratch registers available. This keeps live scalar values safe. If any
+kernel exceeds the available registers or needs unsupported operations,
+Armature expands the whole body's vector nodes to scalar IR. RV64 always
+uses this portable path.
+
+The same example exports `double dot_pairs(const double *x, const double *y,
+uint64_t pairs)`. It multiplies two doubles per iteration, writes them
+to a reusable 16-byte local and adds the products in order to a scalar
+accumulator. Each input must contain `2 * pairs` doubles. Passing zero
+pairs returns positive zero without reading either input. The packed
+multiply preserves the separate rounding of each product and addition.
 
 ## Optimization and new targets
 

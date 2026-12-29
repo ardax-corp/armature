@@ -1,3 +1,9 @@
+use armature::a64::float_target as arm_fp;
+use armature::x64::float_target as x86_fp;
+use armature::builtins::native_machine;
+use armature::vector_packed::schedule;
+use armature::vector_packed::Packing;
+use armature::vector_lower::needs_expansion;
 use armature::ir::Node;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -187,5 +193,33 @@ test("SSA localization carries vector source addresses and retains loop effects"
     let _ = verify_graph(scalar)?;
     for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         assert!(check_case(target, graph).is_ok());
+    }
+}
+
+test("mixed vector scratch locations never alias allocated FP values") {
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    let last = verify(k)?;
+    for x86 in [true, false] {
+        let t = if x86 {
+            x86_fp(native_machine(Native::SystemV64))
+        } else {
+            arm_fp(native_machine(Native::Aapcs64))
+        };
+        let regs = schedule(x86, k, last, true) ?? Vec::new();
+        assert!(regs.len() == 3 && regs[0] != regs[1]);
+        for r in regs {
+            assert!((t.available & (1 << r)) == 0);
+        }
+        if !x86 {
+            assert!((t.available & (1 << 31)) == 0);
+        }
+    }
+    let sum = k.push(Step::Float(FloatOp::Add, 0, 1));
+    k.output = k.push(Step::Float(FloatOp::Sub, k.output, sum));
+    let nodes: Vec<Node> = [Node::Vector(k, [0, 1, 2])];
+    for packing in [Packing::Neon, Packing::Sse2] {
+        assert!(needs_expansion(nodes, packing, true));
+        assert!(!needs_expansion(nodes, packing, false));
     }
 }

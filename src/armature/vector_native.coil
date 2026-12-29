@@ -54,7 +54,7 @@ fn packed(Native target, Kernel k, Vec<int> last) -> Option<Vec<byte>> {
         return None;
     }
     let code = Code::reserve(32 + k.steps.len() * 5);
-    if let Some(regs) = schedule(x86, k, last) {
+    if let Some(regs) = schedule(x86, k, last, false) {
         let m = native_machine(target);
         emit(code, m, x86, k, regs, m.abi.args, m.abi.result);
         m.ret(code);

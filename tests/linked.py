@@ -617,10 +617,11 @@ def check_vectors(arch):
         return cpu.reg_read(result)
 
     if arch != "riscv64":
-        for name, xop, aop in (("array_add", "paddd", "add"), ("double_product", "mulpd", "fmul")):
+        for name, xop, aop in (("array_add", "paddd", "add"), ("double_product", "mulpd", "fmul"),
+                               ("product_delta", "mulpd", "fmul"), ("dot_pairs", "mulpd", "fmul")):
             ops = []
             for ins in decoder.disasm(cpu.mem_read(symbols[name], 256), symbols[name]):
-                if arch == "x86_64" or "v0." in ins.op_str:
+                if arch == "x86_64" or ".4s" in ins.op_str or ".2d" in ins.op_str:
                     ops.append(ins.mnemonic)
                 assert ins.mnemonic not in ("call", "bl", "blr")
                 if ins.mnemonic == "ret":
@@ -661,6 +662,19 @@ def check_vectors(arch):
         assert invoke("sum_nine", *addrs) == addrs[-1]
         expected = [sum(column) & 0xffffffff for column in zip(*values)]
         assert cpu.mem_read(addrs[-1], 16) == struct.pack("<4I", *expected)
+        count += 1
+    for pairs in range(33):
+        a = [rng.uniform(-1e8, 1e8) for _ in range(pairs * 2)]
+        b = [rng.uniform(-1e8, 1e8) for _ in range(pairs * 2)]
+        expected = 0.0
+        for x, y in zip(a, b):
+            expected += x * y
+        p, q = TOP + 256, TOP + 1024
+        if pairs:
+            cpu.mem_write(p, struct.pack(f"<{2*pairs}d", *a))
+            cpu.mem_write(q, struct.pack(f"<{2*pairs}d", *b))
+        invoke("dot_pairs", p if pairs else 0, q if pairs else 0, pairs)
+        assert cpu.reg_read(fp_result) & MASK == fp.bits(expected, 64), (arch, pairs, expected)
         count += 1
     print(arch, count, "vector executions passed")
 

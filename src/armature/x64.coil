@@ -120,6 +120,7 @@ impl Backend for SystemV {
             widths.len(),
             -1,
             f.output,
+            false,
         );
         let src = reload(code, target, regs[f.output], 0);
         if src != 0 {
@@ -477,7 +478,7 @@ fn emit_nodes(
     Vec<int> regs,
     Vec<int> saved,
 ) {
-    emit_range(
+    emit_body(
         code,
         target,
         nodes,
@@ -487,6 +488,8 @@ fn emit_nodes(
         widths.len() - nodes.len(),
         widths.len(),
         -1,
+        -1,
+        false,
     );
 }
 
@@ -501,7 +504,7 @@ fn emit_range(
     int end,
     int occupied_mask,
 ) {
-    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1);
+    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1, true);
 }
 
 fn emit_body(
@@ -515,6 +518,7 @@ fn emit_body(
     int end,
     int occupied_mask,
     int output,
+    bool shared_fp,
 ) {
     let call_index = 0;
     let used = occupied_mask;
@@ -607,7 +611,16 @@ fn emit_body(
             continue;
         }
         match node {
-            Node::Vector(k, inputs) => emit_inline(code, target, true, k, inputs, regs, dst),
+            Node::Vector(k, inputs) => emit_inline(
+                code,
+                target,
+                true,
+                k,
+                inputs,
+                regs,
+                dst,
+                shared_fp,
+            ),
             Node::Direct(name, inputs, _) => {
                 emit_call(
                     code,

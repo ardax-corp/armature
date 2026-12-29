@@ -11,7 +11,7 @@ use armature::stack::reload;
 use armature::flow::filled;
 
 // Packed lowering is shared between leaf kernels and inline regions.
-// The caller ensures the scalar FP register file is not live here.
+// Shared banks use only registers outside scalar allocation.
 enum Packing {
     Scalar,
     Sse2,
@@ -20,13 +20,24 @@ enum Packing {
 
 // Use only volatile registers. SSE2 overwrites its left operand, so keep
 // a distinct right operand reserved until the instruction is complete.
-fn schedule(bool x86, Kernel k, Vec<int> last) -> Option<Vec<int>> {
+fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
     let regs = filled(last.len(), -1);
     let free = if x86 {
         0xffff
     } else {
         0x7fff00ff
     };
+    if shared_fp {
+        // XMM14/15 are the scalar scratch pair. On Arm use V16
+        // (also scratch for integer popcount) and V30. V31 stays
+        // available for aliased permutations. No scalar instructions can
+        // intervene between a kernel’s first load and final store.
+        free = if x86 {
+            0xc000
+        } else {
+            0x40010000
+        };
+    }
     let id = 0;
     while id < last.len() {
         if last[id] < 0 {
@@ -292,9 +303,18 @@ fn neon_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
 
 // Called only after needs_expansion has checked the whole body. Vector
 // registers are local to this operation, so no scalar call frame is needed.
-fn emit_inline(Code code, Machine m, bool x86, Kernel k, Vec<int> args, Vec<int> homes, int dst) {
+fn emit_inline(
+    Code code,
+    Machine m,
+    bool x86,
+    Kernel k,
+    Vec<int> args,
+    Vec<int> homes,
+    int dst,
+    bool shared_fp,
+) {
     let last = verify(k).unwrap_or(Vec::new());
-    let regs = schedule(x86, k, last) ?? Vec::new();
+    let regs = schedule(x86, k, last, shared_fp) ?? Vec::new();
     let addresses: Vec<int> = Vec::with_capacity(args.len());
     for id in args {
         addresses.push(homes[id]);
