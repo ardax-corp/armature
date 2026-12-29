@@ -20,7 +20,21 @@ fn octets(byte a, byte b) -> Vec<byte> {
     return [b, a];
 }
 
+#[inline(never)]
+fn size(Vec<int> xs) -> int {
+    return xs.len();
+}
+
+#[inline(never)]
+fn fits(Vec<byte> xs, int n) -> bool {
+    return n <= xs.len();
+}
+
 fn main() {
+    let xs = numbers(1, 2);
+    println(size(xs).show())?;
+    println(fits(octets(0 as byte, 1 as byte), 2).show())?;
+    println(xs[0].show())?;
     println(numbers(-4, 5)[0].show())?;
     println(doubles(0.5, -3.25)[0].show())?;
     println(flags(false, true)[1].show())?;

@@ -436,7 +436,7 @@ scripts/check-runtime.sh
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also builds and reads four kinds of scalar vectors. Link-time wrappers
-forward 68 allocations, 102 retains and 34 releases from Armature code to
+forward 68 allocations, 34 length reads, 102 retains and 34 releases to
 the real runtime. These counts exclude calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
 
@@ -475,6 +475,27 @@ retain and return of that same result. Reference elements, intermediate
 managed values, constructor calls and allocations in owning variants
 remain unsupported.
 
+### Read a vector length
+
+Use the same `--coil-rc` mode and [sample archive](#return-a-scalar-vector-literal)
+to compile functions returning a scalar from a borrowed vector.
+
+```bash
+scripts/archive-object.sh target/samples.ccoil size,fits \
+    x86_64 target/length.o --coil-rc
+```
+
+- `size(context, xs)` returns the I64 length of a `Vec<int>`.
+- `fits(context, xs, n)` returns a Bool indicating whether the signed
+  I64 argument `n` is at most the length of a `Vec<byte>`.
+
+Pass the vector handle as an I64 and keep it live throughout the call.
+Both functions leave ownership with the caller. The adapter lowers MIR
+`arraylen` on a managed parameter to `coil_native_len(handle)`. The helper
+needs only the handle, so the same function works for word and packed
+byte storage. Indexed reads remain unsupported because bounds failures
+also require propagating the runtime's trap state.
+
 ### Transfer owned parameters
 
 When a caller finishes using its arguments at a call, Coil may emit a
@@ -507,9 +528,11 @@ Armature checks the original function name inside the archive against
 the variant name. It follows the compiler's unconditional `rc.dec`
 operations in order, emitting `coil_native_rc(context, word, 1)` at each
 release. All incoming paths to a block must agree on the owners still
-live. Every return must transfer exactly one remaining argument.
+live. A managed return must transfer exactly one remaining argument.
+A scalar return must release all incoming owners before returning.
+The verifier rejects length reads after release.
 
-This mode supports selectors using scalar constants, comparisons and
+Owning functions support length reads, scalar constants, comparisons and
 branches. Calls to other functions, conditional releases, fresh managed
 allocations, trapping arithmetic and unwind cleanup remain unsupported.
 The adapter leaves the choice between the two variants to the driver.

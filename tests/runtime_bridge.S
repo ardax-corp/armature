@@ -35,6 +35,12 @@ OWN:
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets
+array_body FITS, fits
+.globl SIZE
+SIZE:
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "samples::size"
 
 // Both floating arguments remain in XMM0 and XMM1.
 .globl DOUBLES

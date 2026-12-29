@@ -1243,8 +1243,8 @@ impl Reader {
             self.next = self.next + 1;
         }
         let arity = self.word()?;
-        // Managed parameters are opaque and only eligible for retention
-        // on return. Callback imports instead need dispatcher evidence.
+        // Managed parameters stay opaque except for explicit runtime
+        // operations. Callback imports instead need dispatcher evidence.
         // width() stays strict in both cases.
         if self.active.len() > 0 {
             self.active.clear();
@@ -1266,7 +1266,10 @@ impl Reader {
             entry.inputs.push(id);
         }
         let kind = self.octet()?;
-        let result = if managed {
+        let scalar_return = retention == Retention::CoilRc && kind != 3;
+        let result = if scalar_return {
+            scalar(kind)?
+        } else if managed {
             if kind != 3 {
                 raise "expected managed MIR result";
             }
@@ -1323,7 +1326,19 @@ impl Reader {
             let array = -1;
             for i in 0..count {
                 let tag = self.octet()?;
-                if tag == 16 && retention == Retention::CoilRc && !owned {
+                if tag == 10 && retention == Retention::CoilRc && array < 0 {
+                    let dst = self.value(Width::I64)?;
+                    let source = self.word()?;
+                    if source >= self.count ||
+                       self.data[self.types + source] as int != 3 ||
+                       position(entry.inputs, source) < 0 {
+                        raise "expected MIR length parameter";
+                    }
+                    block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
+                    block.outputs.push(dst);
+                    continue;
+                }
+                if tag == 16 && retention == Retention::CoilRc && !owned && !scalar_return {
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
@@ -1344,7 +1359,7 @@ impl Reader {
                 if owned && tag > 2 && tag != 4 {
                     raise "unsupported owning MIR instruction";
                 }
-                if managed && tag == 52 {
+                if managed && !scalar_return && tag == 52 {
                     // Only a final unconditional rc.inc can transfer one
                     // owned reference. Its unit token has no later use.
                     let _ = self.value(Width::Bool)?;
@@ -1372,7 +1387,7 @@ impl Reader {
                 }
             }
             let term = self.octet()?;
-            if managed && !owned && ((term == 2) != (retained >= 0)) {
+            if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
             if term == 0 {
@@ -1389,7 +1404,10 @@ impl Reader {
                 block.successors.push(self.word()?);
             } else if term == 2 {
                 self.expect(1)?;
-                if owned {
+                if scalar_return {
+                    block.operand = self.value(result)?;
+                    returned = true;
+                } else if owned {
                     block.operand = self.word()?;
                     returned = true;
                 } else if managed {
@@ -1452,7 +1470,7 @@ impl Reader {
             blocks.push(block);
         }
         if owned {
-            verify_owned(blocks, starts, owners)?;
+            verify_owned(blocks, starts, owners, !scalar_return, handler)?;
         }
         if managed && !returned {
             raise "missing managed MIR return";
@@ -1781,6 +1799,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc {
+        let _ = symbols.insert(handler + "!len", "coil_native_len");
+        declare_import(
+            "coil_native_len",
+            new Prototype([Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!alloc", "coil_native_alloc");
         declare_import(
             "coil_native_alloc",

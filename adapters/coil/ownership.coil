@@ -1,10 +1,10 @@
-// Check owning selectors before SSA localization. Each HeapRef argument
+// Check owning functions before SSA localization. Each HeapRef argument
 // transfers a separate owner, even when two arguments hold the same word.
 use armature::ir::Node;
 use coil::mir::{Source, position};
 use collections::map::HashMap;
 
-fn consume(Vec<int> live, Vec<int> params, int value) {
+fn access_owner(Vec<int> live, Vec<int> params, int value, bool release) {
     let index = position(params, value);
     if index < 0 {
         raise "expected owned MIR parameter";
@@ -14,12 +14,22 @@ fn consume(Vec<int> live, Vec<int> params, int value) {
     if live[word] & bit == 0 {
         raise "MIR parameter already consumed";
     }
-    live[word] = live[word] ^ bit;
+    if release {
+        live[word] = live[word] ^ bit;
+    }
 }
 
 // Every predecessor must supply the same set of owners. A block therefore
 // needs only one visit, including when a back edge reaches it later.
-fn verify_owned(Vec<Source> blocks, HashMap<int, int> starts, Vec<int> params) {
+fn verify_owned(
+    Vec<Source> blocks,
+    HashMap<int, int> starts,
+    Vec<int> params,
+    bool transfer,
+    string handler,
+) {
+    let length = handler + "!len";
+    let count = handler + "!count";
     if blocks.len() != starts.len() {
         raise "unsupported split in owned MIR body";
     }
@@ -46,17 +56,23 @@ fn verify_owned(Vec<Source> blocks, HashMap<int, int> starts, Vec<int> params) {
         for word in incoming[index] {
             live.push(word);
         }
-        // The only calls allowed here are unconditional runtime releases.
+        // The reader admits only length reads (one argument) and
+        // unconditional releases (context, word, action) in owning bodies.
         for node in block.nodes {
-            if let Node::Direct(_, args, _) = node {
-                if args.len() != 3 {
-                    raise "invalid MIR release call";
+            if let Node::Direct(target, args, _) = node {
+                if target == length && args.len() == 1 {
+                    access_owner(live, params, args[0], false)?;
+                } else if target == count && args.len() == 3 {
+                    access_owner(live, params, args[1], true)?;
+                } else {
+                    raise "unsupported owning MIR call";
                 }
-                consume(live, params, args[1])?;
             }
         }
         if block.successors.len() == 0 {
-            consume(live, params, block.operand)?;
+            if transfer {
+                access_owner(live, params, block.operand, true)?;
+            }
             for word in live {
                 if word != 0 {
                     raise "unreleased MIR parameter";

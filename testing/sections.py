@@ -527,8 +527,28 @@ def iteration():
 
 def arrays():
     header, bodies = fixture_bodies("samples")
-    names = "numbers,doubles,flags,octets"
-    data = header + struct.pack("<I", 4) + b"".join(bodies[n] for n in names.split(","))
+    # Add a Bool token to the type table for the synthetic release.
+    name = "size$own"
+    body = bodies["size"]
+    types = struct.pack("<II2B", 0, 2, 3, 0)
+    assert body.count(types) == 1
+    owned = struct.pack("<I", len(name)) + name.encode() + body[8:12] + bytes([255]) * 4 + body[16:]
+    owned = owned.replace(types, struct.pack("<II3B", 0, 3, 3, 0, 2))
+    read = struct.pack("<BII", 10, 1, 0)
+    drop = struct.pack("<BIIB", 53, 2, 0, 0)
+    single = struct.pack("<I", 1) + read
+    assert owned.count(single) == 1
+    prefix = header + struct.pack("<I", 1)
+    reject(prefix + owned, "unreleased MIR parameter", name, "--coil-rc")
+    reject(prefix + owned.replace(single, struct.pack("<I", 2) + drop + read),
+           "MIR parameter already consumed", name, "--coil-rc")
+    reject(prefix + body.replace(read, struct.pack("<BII", 10, 1, 1)),
+           "expected MIR length parameter", "size", "--coil-rc")
+    reject(prefix + body, "expected managed MIR result", "size", "--retain-return", "retain_text")
+    owned = owned.replace(single, struct.pack("<I", 2) + read + drop)
+    names = "numbers,doubles,flags,octets,size,fits"
+    data = header + struct.pack("<I", 7) + b"".join(bodies[n] for n in names.split(",")) + owned
+    names += "," + name
     section = Path("target/samples.cnmir")
     section.write_bytes(data)
     for arch in ("x86_64", "aarch64", "riscv64"):
@@ -536,7 +556,7 @@ def arrays():
         obj.write_bytes(subprocess.check_output(
             ["target/test-section", arch, names, section, "--coil-rc"]))
         assert subprocess.check_output(["nm", "-u", obj]).split() == [
-            b"U", b"coil_native_alloc", b"U", b"coil_native_rc"]
+            b"U", b"coil_native_alloc", b"U", b"coil_native_len", b"U", b"coil_native_rc"]
     reject(data, "unsupported managed MIR instruction", names, "--retain-return", "retain_text")
     alloc = struct.pack("<BIB5I", 16, 2, 0, 3, 0, 1, 0, 1)
     inc = struct.pack("<BIIB", 52, 4, 2, 0)

@@ -1,5 +1,5 @@
 use io::sync::println;
-use samples::{numbers, doubles, flags, octets};
+use samples::{numbers, doubles, flags, octets, size, fits};
 use retained::{choose_text, sign_text};
 
 fn main() {
@@ -22,6 +22,8 @@ fn main() {
         let floats = doubles(n as float, 0.25);
         let bits = flags(n < 0, n == 0);
         let bytes = octets((n + 8) as byte, 255 as byte);
+        println(size(ints).show())?;
+        println(fits(bytes, n).show())?;
         println(ints[2].show())?;
         println(floats[1].show())?;
         println(bits[0].show())?;
