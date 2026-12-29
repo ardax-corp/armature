@@ -1,6 +1,6 @@
 use env::args;
 use io::sync::println;
-use mem::raw::{load8, load16, load32, load64, store8, store16, store32, store64};
+use mem::raw::{copy, load8, load16, load32, load64, store8, store16, store32, store64};
 
 #[inline(never)]
 fn exchange8(int p, int value) -> int {
@@ -36,11 +36,26 @@ fn read_after_write(int p, int q, int value) -> int {
     return load32(q);
 }
 
+#[inline(never)]
+fn move_range(int dst, int src, int count) -> int {
+    copy(dst, src, count);
+    return count;
+}
+
+#[inline(never)]
+fn move_twice(int dst, int src, int count) -> int {
+    let before = load8(src);
+    copy(dst, src, count);
+    copy(src, dst, count);
+    return before + load8(dst);
+}
+
 fn main() {
     // Retain the C entry points in the archive without touching any memory.
 
     let p = args().unwrap_or(Vec::new()).len();
     if p < 0 {
+        println(move_range(p, p, move_twice(p, p, 1)).show())?;
         println(
             exchange8(p, exchange16(p, exchange32(p, exchange64(p, read_after_write(p, p, 0)))))
                 .show(),

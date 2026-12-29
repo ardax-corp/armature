@@ -1,0 +1,111 @@
+// A target-independent, overlap-safe byte move. Build ordinary IR so the
+// caller can emit it once or inline it before scheduling and allocation.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::chunks::load_chunk;
+use armature::chunks::store_chunk;
+
+enum Access {
+    AlignedWords,
+    UnalignedWords,
+}
+
+// Blocks carry destination, source and remaining length. In reverse they
+// point just beyond the unread portion. Negative offsets read the last
+// chunk. Update both cursors after the store to free their registers.
+fn transfer(bool reverse, int size, int loop_id, int after) -> Block {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let step = b.push(Node::Const(w, size));
+    let op = if reverse {
+        Binary::Sub
+    } else {
+        Binary::Add
+    };
+    let offset = if reverse {
+        -size
+    } else {
+        0
+    };
+    let bits = load_chunk(b, 1, offset, size);
+    store_chunk(b, 0, offset, size, bits);
+    let dst = b.push(Node::Apply(op, 0, step));
+    let src = b.push(Node::Apply(op, 1, step));
+    let left = b.push(Node::Apply(Binary::Sub, 2, step));
+    let more = b.push(Node::Apply(Binary::GeU, left, step));
+    let again = new Edge(loop_id, [dst, src, left]);
+    let tail = if size == 1 {
+        new Edge(after, [])
+    } else {
+        new Edge(after, [dst, src, left])
+    };
+    b.exit = Exit::Branch(more, again, tail);
+    return b;
+}
+
+fn direction(Vec<Block> blocks, bool reverse, Access access, int done) {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let dst = 0;
+    let src = 1;
+    if reverse {
+        dst = b.push(Node::Apply(Binary::Add, 0, 2));
+        src = b.push(Node::Apply(Binary::Add, 1, 2));
+    }
+    let eight = b.push(Node::Const(w, 8));
+    let wide = b.push(Node::Apply(Binary::GeU, 2, eight));
+    if access == Access::AlignedWords {
+        let either = b.push(Node::Apply(Binary::Or, dst, src));
+        let mask = b.push(Node::Const(w, 7));
+        let low = b.push(Node::Apply(Binary::And, either, mask));
+        let zero = b.push(Node::Const(w, 0));
+        let aligned = b.push(Node::Apply(Binary::Eq, low, zero));
+        wide = b.push(Node::Apply(Binary::And, wide, aligned));
+    }
+    let words = blocks.len() + 1;
+    let bytes = words + 2;
+    b.exit = Exit::Branch(wide, new Edge(words, [dst, src, 2]), new Edge(bytes, [dst, src, 2]));
+    blocks.push(b);
+    blocks.push(transfer(reverse, 8, words, words + 1));
+    let tail = Block::new([w, w, w]);
+    let zero = tail.push(Node::Const(w, 0));
+    let more = tail.push(Node::Apply(Binary::Ne, 2, zero));
+    tail.exit = Exit::Branch(more, new Edge(bytes, [0, 1, 2]), new Edge(done, []));
+    blocks.push(tail);
+    blocks.push(transfer(reverse, 1, bytes, done));
+}
+
+/// I64 (destination, source, signed byte count) -> I64 zero.
+/// Nonpositive lengths and identical pointers perform no accesses.
+fn move_bytes(Access access) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let positive = entry.push(Node::Apply(Binary::LtS, zero, 2));
+    let distinct = entry.push(Node::Apply(Binary::Ne, 0, 1));
+    let needed = entry.push(Node::Apply(Binary::And, positive, distinct));
+    let done = Block::new(Vec::new());
+    let result = done.push(Node::Const(w, 0));
+    done.exit = Exit::Return(result);
+    entry.exit = Exit::Branch(needed, new Edge(1, [0, 1, 2]), new Edge(2, []));
+    let choose = Block::new([w, w, w]);
+    // Unsigned distance avoids computing source + length for this test.
+    let gap = choose.push(Node::Apply(Binary::Sub, 0, 1));
+    let overlap = choose.push(Node::Apply(Binary::LtU, gap, 2));
+    let blocks: Vec<Block> = [entry, choose, done];
+    let forward = blocks.len();
+    direction(blocks, false, access, 2);
+    let backward = blocks.len();
+    direction(blocks, true, access, 2);
+    blocks[1].exit = Exit::Branch(
+        overlap,
+        new Edge(backward, [0, 1, 2]),
+        new Edge(forward, [0, 1, 2]),
+    );
+    return new Graph(blocks, w);
+}

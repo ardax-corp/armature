@@ -359,6 +359,49 @@ The hook receives verified widths indexed by block and local ID. Read
 all edge sources before overwriting registers, including cycles such
 as the swap in the example.
 
+## Inlining direct calls
+
+Use `armature::inlining::inline_calls(caller, name, body)?` when you control
+the definition of `name` and it cannot be replaced at link or load time.
+This optional pass returns a verified graph. It expands all matching
+`Node::Direct` calls in the original caller once. Calls inside the supplied
+body keep their symbols, including recursive calls. Run this pass before
+loop layout and register allocation.
+
+For example, the following caller returns the byte count after performing
+an [overlap-safe move](memory.md#overlap-safe-copies). Inlining removes
+the need to link a definition of `move`.
+
+```coil
+use armature::copy::{Access, move_bytes};
+use armature::graph::{Block, Exit, Graph, generate_graph};
+use armature::inlining::inline_calls;
+use armature::ir::{Node, Width};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let block = Block::new([w, w, w]);
+    let _ = block.push(Node::Direct("move", [0, 1, 2], w));
+    block.exit = Exit::Return(2);
+    let caller = new Graph([block], w);
+    let body = move_bytes(Access::AlignedWords);
+    let expanded = inline_calls(caller, "move", body)?;
+    let bytes = generate_graph(new SystemV(), expanded)?;
+}
+```
+
+The pass checks the argument and result widths at each matching call.
+A mismatch returns `Error::SignatureMismatch(name)`. The callee can have
+loops, multiple returns and traps. It needs a reachable return, a scalar
+result and no local stack slots. Inlining a local slot would change its
+lifetime. Values live across the call become extra block parameters where
+needed. The usual target limits on block parameters still apply.
+
+Each site duplicates the body. Prefer a shared definition for large or
+frequently repeated routines when code size matters. Keep the original
+caller available if you want to fall back to a normal call.
+
 ## Comparison branches
 
 Use any [integer comparison](typed.md#integer-comparisons) and pass its result to

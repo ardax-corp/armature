@@ -1,3 +1,6 @@
+use armature::copy::Access;
+use armature::copy::move_bytes;
+use armature::inlining::inline_calls;
 use armature::records::Sink;
 use text::{Searchable, Text};
 use coil::sites::{Trace, TrapSite};
@@ -52,6 +55,7 @@ class Reader {
     scopes: int,
     access: MemoryAccess,
     next: int,
+    has_copy: bool,
 }
 
 impl Reader {
@@ -185,6 +189,10 @@ impl Reader {
         if self.access != MemoryAccess::Disabled && raw_memory(host) {
             self.memory_call(block, dst, host, count, w)?;
             return;
+        }
+        if host == 280 && self.access != MemoryAccess::Disabled {
+            // Resolve this private key before any user symbol is substituted.
+            self.has_copy = true;
         }
         if !intrinsic(host) {
             let args = self.arguments(count)?;
@@ -551,6 +559,7 @@ impl Reader {
         self.count = self.word()?;
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
+        self.has_copy = false;
         self.types = self.take(self.count)?;
         let entry = Source::new(0);
         let arity = self.word()?;
@@ -619,6 +628,19 @@ impl Reader {
         let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         self.metadata(trace, trace.sites.len() > start)?;
+        if self.has_copy && !symbols.contains(handler + "@280") {
+            let mode = if self.access == MemoryAccess::Native {
+                Access::UnalignedWords
+            } else {
+                Access::AlignedWords
+            };
+            return match inline_calls(graph, handler + "@280", move_bytes(mode)) {
+                Ok(expanded) => Ok(expanded),
+                Err(_) => {
+                    raise "invalid MIR memory copy";
+                },
+            };
+        }
         return Ok(graph);
     }
 }
@@ -687,7 +709,7 @@ fn decode_group(
     if names.len() == 0 {
         raise "empty MIR group";
     }
-    let reader = new Reader(section, 0, 0, 0, 0, access, 0);
+    let reader = new Reader(section, 0, 0, 0, 0, access, 0, false);
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();

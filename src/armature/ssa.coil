@@ -337,7 +337,11 @@ fn rewrite(Block b, Vec<Width> params, Vec<int> ids, Vec<Vec<int>> extras) -> Bl
     for node in b.nodes {
         nodes.push(remap_node(node, ids));
     }
-    let exit = match b.exit {
+    return new Block(params, nodes, rewrite_exit(b.exit, ids, extras));
+}
+
+fn rewrite_exit(Exit exit, Vec<int> ids, Vec<Vec<int>> extras) -> Exit {
+    return match exit {
         Exit::Return(v) => Exit::Return(ids[v]),
         Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
         Exit::Jump(e) => Exit::Jump(rewrite_edge(e, ids, extras)),
@@ -348,7 +352,6 @@ fn rewrite(Block b, Vec<Width> params, Vec<int> ids, Vec<Vec<int>> extras) -> Bl
         ),
         Exit::Unset => Exit::Unset,
     };
-    return new Block(params, nodes, exit);
 }
 
 /// Convert verified block-local input without changing block indices.

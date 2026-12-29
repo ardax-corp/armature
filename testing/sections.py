@@ -256,6 +256,13 @@ def memory():
     path = Path("target/raw.cnmir")
     path.write_bytes(data)
     reject(data, "unsupported MIR host 270", names)
+    single = header + struct.pack("<I", 1) + bodies["move_range"]
+    reject(single, "unsupported MIR host 280", "move_range")
+    # Change a valid two-argument host to copy without adding the third input.
+    wrong = struct.pack("<BIBIBII", 28, 3, 0, 274, 0, 2, 0)
+    assert data.count(wrong) == 1
+    copy = struct.pack("<BIBIBII", 28, 3, 0, 280, 0, 2, 0)
+    reject(data.replace(wrong, copy), "invalid MIR memory copy", names, "--allow-memory")
     load = struct.pack("<BIBIBII", 28, 2, 0, 270, 0, 1, 0)
     assert data.count(load) == 1
     bad = struct.pack("<BIBIBII", 28, 2, 0, 274, 0, 1, 0)
@@ -265,7 +272,15 @@ def memory():
         obj = Path(f"target/{arch}-raw.o")
         obj.write_bytes(subprocess.check_output(command))
         assert not subprocess.check_output(["nm", "-u", obj])
+        # A supplied binding keeps a shared copy implementation even while
+        # nearby raw loads and stores lower directly.
+        external = Path(f"target/{arch}-raw-external.o")
+        external.write_bytes(subprocess.check_output(
+            command + ["--host", "280", "shared_copy", "i64,i64,i64,i64"]))
+        relocs = subprocess.check_output(["readelf", "-rW", external], text=True)
+        assert relocs.count("shared_copy") == 3, relocs
     for extra, error in [(["--host", "270", "load", "i64,i64"], b"invalid MIR host binding"),
+                         (["--host", "280", "copy", "i64,i64"], b"signature mismatch"),
                          (["--allow-memory"], b"invalid option")]:
         result = subprocess.run(command + extra, capture_output=True)
         assert result.returncode and not result.stdout and error in result.stderr, result

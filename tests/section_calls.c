@@ -80,7 +80,38 @@ static int check_memory(void) {
     return read_after_write(p, p + 1, value) != 0x456789abUL;
 }
 
+extern long move_range(long dst, long src, long count);
+extern long move_twice(long dst, long src, long count);
+
+static int check_copy(void) {
+    // Invalid pointers are safe only because these lengths do no work.
+    const long min = -0x7fffffffffffffffL - 1;
+    if (move_range(0, 1, 0) || move_range(1, 0, min) != min) return 1;
+    _Alignas(8) unsigned char storage[96];
+    for (int src = 8; src < 24; src++) {
+        for (int dst = 8; dst < 24; dst++) {
+            for (int n = -1; n <= 64; n++) {
+                for (int i = 0; i < 96; i++) storage[i] = i + 128;
+                long from = (long)(storage + src), to = (long)(storage + dst);
+                if (move_range(to, from, n) != n) return 2;
+                for (int i = 0; i < 96; i++) {
+                    int original = i >= dst && i < dst + n ? src + i - dst : i;
+                    if (storage[i] != original + 128) return 3;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 96; i++) storage[i] = i + 128;
+    long p = (long)storage;
+    if (move_twice(p + 7, p, 65) != 263) return 4;
+    for (int i = 0; i < 65; i++)
+        if (storage[i] != i + 128) return 5;
+    return 0;
+}
+
 int main(void) {
+    int copy_error = check_copy();
+    if (copy_error) return 10 + copy_error;
     if (check_memory()) return 10;
     if (read_elapsed(7) != 12 || ticks != 3) return 10;
     if (read_elapsed(-2) != 9 || ticks != 6) return 11;

@@ -52,6 +52,25 @@ different address IDs point to the same storage. A load with an unused
 result may be eliminated. Do not rely on a read to trigger an external
 side effect.
 
+## Overlap-safe copies
+
+`armature::copy::move_bytes(access)` returns a graph with three I64 inputs
+(destination address, source address, signed byte count) and an I64 zero
+result. Emit it once with `module.graph("shared_copy", graph)?` or
+[inline it](blocks.md#inlining-direct-calls). It has no libc dependency.
+
+The graph copies as if the source were saved first. It uses a backward
+loop when the destination begins inside the source at a higher address.
+All other distinct ranges use a forward loop. The working space is
+constant. A nonpositive count or identical addresses cause no accesses.
+Otherwise the caller must supply valid readable and writable ranges.
+
+Choose `Access::AlignedWords` for portable code. It uses eight-byte
+transfers when both cursors start aligned and falls back to bytes for
+other alignments. `Access::UnalignedWords` also uses eight-byte transfers
+on unaligned addresses. Only use it on targets and memory that permit
+such accesses. Both modes copy the last partial chunk byte by byte.
+
 ## Atomic word operations
 
 Use `armature::atomics::atomic_object(arch, cas_name, add_name)` to

@@ -1,0 +1,141 @@
+// Expand selected named calls once. SSA localization carries the caller's
+// live values through branches and loops without copying dead arguments.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::local_slot;
+use armature::ir::record_width;
+use armature::passes::remap_node;
+use armature::passes::remap_args;
+use armature::reachability::mapped;
+use armature::reachability::remove_unreachable;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+use armature::ssa::rewrite_exit;
+
+fn redirect(Exit exit, Vec<int> targets) -> Exit {
+    return match exit {
+        Exit::Jump(e) => Exit::Jump(mapped(e, targets)),
+        Exit::Branch(c, y, n) => Exit::Branch(c, mapped(y, targets), mapped(n, targets)),
+        default => exit,
+    };
+}
+
+fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
+    let resume = start + body.blocks.len();
+    let targets: Vec<int> = Vec::with_capacity(body.blocks.len());
+    for i in start..resume {
+        targets.push(i);
+    }
+    out.end(Exit::Jump(new Edge(start, args)));
+    for b in body.blocks {
+        let first = out.begin(b.params);
+        let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
+        while ids.len() < b.params.len() {
+            ids.push(first + ids.len());
+        }
+        for node in b.nodes {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+        let exit = rewrite_exit(b.exit, ids, Vec::new());
+        if let Exit::Return(v) = exit {
+            out.end(Exit::Jump(new Edge(resume, [v])));
+        } else {
+            out.end(redirect(exit, targets));
+        }
+    }
+    return out.begin([body.result]);
+}
+
+/// Replace every direct call to name in the original caller. The driver
+/// guarantees the named definition is fixed and cannot be interposed.
+fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
+    let types = verify_graph(caller)?;
+    let _ = verify_graph(body)?;
+    if body.result == Width::IndirectResult || record_width(body.result) {
+        raise Error::Unsupported("inline scalar results only");
+    }
+    let params = body.blocks[0].params;
+    let targets: Vec<int> = Vec::with_capacity(caller.blocks.len());
+    let next = 0;
+    for block in caller.blocks {
+        let widths = types[targets.len()];
+        targets.push(next);
+        next = next + 1;
+        for node in block.nodes {
+            if let Node::Direct(symbol, args, w) = node {
+                if symbol == name {
+                    if args.len() != params.len() || w != body.result {
+                        raise Error::SignatureMismatch(name);
+                    }
+                    for i in 0..args.len() {
+                        if widths[args[i]] != params[i] {
+                            raise Error::SignatureMismatch(name);
+                        }
+                    }
+                    next = next + body.blocks.len() + 1;
+                }
+            }
+        }
+    }
+    if next == caller.blocks.len() {
+        return Ok(caller);
+    }
+    // A callee slot would acquire the lifetime of the enclosing invocation.
+    for block in body.blocks {
+        for node in block.nodes {
+            if let Some(_) = local_slot(node) {
+                raise Error::Unsupported("inline body has local stack storage");
+            }
+        }
+    }
+    let live = remove_unreachable(caller);
+    let callee = remove_unreachable(body);
+    if live.blocks.len() != caller.blocks.len() || callee.blocks.len() != body.blocks.len() {
+        return inline_calls(live, name, callee);
+    }
+    let returns = false;
+    for block in body.blocks {
+        if let Exit::Return(_) = block.exit {
+            returns = true;
+        }
+    }
+    if !returns {
+        raise Error::Unsupported("inline body has no reachable return");
+    }
+    let out = Builder::new(caller.blocks[0].params);
+    let index = 0;
+    for b in caller.blocks {
+        let first = if index == 0 {
+            0
+        } else {
+            out.begin(b.params)
+        };
+        let ids: Vec<int> = Vec::with_capacity(types[index].len());
+        while ids.len() < b.params.len() {
+            ids.push(first + ids.len());
+        }
+        let start = targets[index] + 1;
+        for node in b.nodes {
+            if let Node::Direct(symbol, args, _) = node {
+                if symbol == name {
+                    let result = append_body(out, body, start, remap_args(args, ids));
+                    ids.push(result);
+                    start = start + body.blocks.len() + 1;
+                    continue;
+                }
+            }
+            ids.push(out.push(remap_node(node, ids)));
+        }
+        out.end(redirect(rewrite_exit(b.exit, ids, Vec::new()), targets));
+        index = index + 1;
+    }
+    let result = localize(out.finish(caller.result))?;
+    let _ = verify_graph(result)?;
+    return Ok(result);
+}

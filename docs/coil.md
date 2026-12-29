@@ -465,6 +465,20 @@ Explicit host bindings for IDs 270–277 remain available in disabled mode
 and conflict with direct lowering. Atomics and heap management operations
 remain separate.
 
+With `--allow-memory`, the adapter also inlines
+[`mem::raw::copy(dst, src, count)`](memory.md#overlap-safe-copies)
+(host 280). This operation accepts overlapping ranges, does nothing for
+nonpositive counts and returns the zero unit word. The CLI chooses
+`AlignedWords` for RV64 and `UnalignedWords` for Linux x86-64 and AArch64.
+The embedding API uses `AlignedWords` in `MemoryAccess::Bytewise` mode,
+so any unaligned copy still works without unaligned hardware support.
+
+To share a single implementation across callers, supply
+`--host 280 shared_copy i64,i64,i64,i64`. This binding takes precedence
+over inlining while other raw loads and stores still lower directly.
+The provider must follow Coil's signed length and zero result conventions.
+A C `memmove` needs a wrapper to implement these conventions.
+
 ### Link atomic word operations
 
 The [atomic helpers](memory.md#atomic-word-operations) implement

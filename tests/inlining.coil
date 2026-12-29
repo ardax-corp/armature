@@ -1,0 +1,72 @@
+use tests::{assert, matches};
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::graph::generate_graph;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::inlining::inline_calls;
+use armature::x64::SystemV;
+use armature::rv64::Lp64d;
+use armature::a64::Aapcs;
+
+// A diamond with two returns, one argument used only by the caller,
+// and an original back edge to the block containing the call.
+test("inlining maps every return and preserves the caller header") {
+    let w = Width::I64;
+    let cond = Width::Bool;
+    let entry = Block::new([cond, w, w]);
+    entry.exit = Exit::Branch(0, new Edge(1, [1]), new Edge(2, [2]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w]);
+    no.exit = Exit::Return(0);
+    let body = new Graph([entry, yes, no], w);
+    let header = Block::new([cond, w, w, w]);
+    let call = header.push(Node::Direct("choose", [0, 1, 2], w));
+    let next = header.push(Node::Apply(Binary::Sub, 3, call));
+    let zero = header.push(Node::Const(w, 0));
+    let more = header.push(Node::Apply(Binary::LtS, zero, next));
+    header.exit = Exit::Branch(more, new Edge(0, [0, 1, 2, next]), new Edge(1, [next]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let caller = new Graph([header, done], w);
+    let g = inline_calls(caller, "choose", body)?;
+    assert!(g.blocks.len() == 6 && g.blocks[0].params == header.params);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), caller)));
+}
+
+test("inlining checks types and preserves stack slot lifetime") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let call = b.push(Node::Direct("identity", [0], w));
+    b.exit = Exit::Return(call);
+    let caller = new Graph([b], w);
+    let wrong = Block::new([Width::F64]);
+    let k = wrong.push(Node::Const(w, 1));
+    wrong.exit = Exit::Return(k);
+    let other = new Graph([wrong], w);
+    assert!(matches!(Err(Error::SignatureMismatch(_)), inline_calls(caller, "identity", other)));
+    let unchanged = inline_calls(caller, "different", other)?;
+    assert!(unchanged.blocks.len() == 1);
+    let stack = Block::new([w]);
+    let _ = stack.push(Node::StackSlot(8));
+    stack.exit = Exit::Return(0);
+    assert!(
+        matches!(
+            Err(Error::Unsupported(_)),
+            inline_calls(caller, "identity", new Graph([stack], w)),
+        ),
+    );
+    // One level only, even when the body itself calls the same name.
+    let once = inline_calls(caller, "identity", caller)?;
+    assert!(once.blocks.len() == 3 && verify_graph(once).is_ok());
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), once)));
+}
