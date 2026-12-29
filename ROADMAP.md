@@ -23,10 +23,11 @@ The postfix API now supports word comparisons, structured branches and
 loops. The [typed API](docs/typed.md) supports straight-line I32 and I64
 functions, reusable values, verification, optional optimization passes
 and independently implemented targets. Both native backends use last-use
-information to allocate registers for typed functions.
+information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
+add block parameters, jumps, loops, local definition checks and unreachable
+block elimination.
 
-1. **Typed functions and the first Coil adapter.** Add typed blocks, block arguments, jumps
-   and returns. Verify types and dominance before emission. Lower a small
+1. **Typed functions and the first Coil adapter.** Lower a small
    subset of Coil MIR after optimization into this API. Test a branch and
    a loop against both Cranelift and Coil's wasm interpreter. Report
    unsupported MIR explicitly. Keep the postfix API as a convenience builder.

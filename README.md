@@ -15,6 +15,8 @@ a cross-assembler, target SDK or linker.
 - Use [typed functions](docs/typed.md) for I32 and I64 parameters, reusable
   values, optimization passes and third-party backends. The built-in
   targets accept up to six x86-64 or eight AArch64 integer parameters.
+- Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
+  values passed between blocks.
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.
 
@@ -86,8 +88,8 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates arithmetic, control-flow and typed objects for each target,
-then links the host objects into a C test. The cross check executes all three
+The script generates arithmetic, control-flow, typed and block examples for each target,
+then links the host objects into a C test. The cross check executes all four
 functions on each emulated CPU against Python references, including signed
 boundaries, nested branches and repeated loop iterations.
 

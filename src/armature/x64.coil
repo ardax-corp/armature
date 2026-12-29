@@ -1,3 +1,7 @@
+use armature::graph::GraphBackend;
+use armature::graph::Graph;
+use armature::branches::lower;
+use armature::Target;
 use armature::Code;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -18,52 +22,62 @@ impl Backend for SystemV {
         // RDI, RSI, RDX, RCX, R8, R9. Exclude RBX, RSP and RBP.
         let regs = allocate(f, [7, 6, 2, 1, 8, 9], 0xfc7)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
-        let id = f.params.len();
-        for node in f.nodes {
-            let dst = regs[id];
-            id = id + 1;
-            if dst < 0 {
-                continue;
-            }
-            match node {
-                Node::Const(w, n) => {
-                    let value = n;
-                    if w == Width::I32 {
-                        value = n & 0xffffffff;
-                    }
-                    code.x86_constant(dst, value);
-                },
-                Node::Apply(op, a, b) => {
-                    let wide = widths[a] == Width::I64;
-                    let opcode = match op {
-                        Binary::Add => 0x03,
-                        Binary::Sub => 0x2b,
-                        Binary::Mul => 0x0faf,
-                        Binary::And => 0x23,
-                        Binary::Or => 0x0b,
-                        Binary::Xor => 0x33,
-                        Binary::Eq => 0x94,
-                        Binary::LtS => 0x9c,
-                        Binary::LtU => 0x92,
-                    };
-                    if opcode >= 0x90 && opcode <= 0x9f {
-                        code.x86_rr(0x3b, regs[a], regs[b], wide);
-                        code.x86_rr(0x0f00 | opcode, 0, dst, false);
-                        code.x86_rr(0x0fb6, dst, dst, false);
-                    } else {
-                        if dst != regs[a] {
-                            code.x86_rr(0x8b, dst, regs[a], wide);
-                        }
-                        code.x86_rr(opcode, dst, regs[b], wide);
-                    }
-                },
-            }
-        }
+        emit_nodes(code, f.nodes, widths, regs);
         let src = regs[f.output];
         if src != 0 {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
         }
         code.emit(0xc3);
         return Ok(code.finish());
+    }
+}
+
+fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
+    let id = widths.len() - nodes.len();
+    for node in nodes {
+        let dst = regs[id];
+        id = id + 1;
+        if dst < 0 {
+            continue;
+        }
+        match node {
+            Node::Const(w, n) => {
+                let value = n;
+                if w == Width::I32 {
+                    value = n & 0xffffffff;
+                }
+                code.x86_constant(dst, value);
+            },
+            Node::Apply(op, a, b) => {
+                let wide = widths[a] == Width::I64;
+                let opcode = match op {
+                    Binary::Add => 0x03,
+                    Binary::Sub => 0x2b,
+                    Binary::Mul => 0x0faf,
+                    Binary::And => 0x23,
+                    Binary::Or => 0x0b,
+                    Binary::Xor => 0x33,
+                    Binary::Eq => 0x94,
+                    Binary::LtS => 0x9c,
+                    Binary::LtU => 0x92,
+                };
+                if opcode >= 0x90 && opcode <= 0x9f {
+                    code.x86_rr(0x3b, regs[a], regs[b], wide);
+                    code.x86_rr(0x0f00 | opcode, 0, dst, false);
+                    code.x86_rr(0x0fb6, dst, dst, false);
+                } else {
+                    if dst != regs[a] {
+                        code.x86_rr(0x8b, dst, regs[a], wide);
+                    }
+                    code.x86_rr(opcode, dst, regs[b], wide);
+                }
+            },
+        }
+    }
+}
+
+impl GraphBackend for SystemV {
+    pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
+        return lower(Target::SystemV64, g, types, [7, 6, 2, 1, 8, 9], 0x7c7, 11, emit_nodes);
     }
 }

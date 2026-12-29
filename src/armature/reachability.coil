@@ -1,0 +1,55 @@
+use armature::graph::{Graph, Block, Exit, Edge};
+
+fn mapped(Edge edge, Vec<int> ids) -> Edge {
+    return new Edge(ids[edge.target], edge.args);
+}
+
+/// Use with transform_graph. Keep the original layout of surviving blocks.
+fn remove_unreachable(Graph g) -> Graph {
+    let ids: Vec<int> = Vec::with_capacity(g.blocks.len());
+    while ids.len() < g.blocks.len() {
+        ids.push(-1);
+    }
+    let pending: Vec<int> = [0];
+    while pending.len() > 0 {
+        let id = pending.pop() ?? 0;
+        if ids[id] >= 0 {
+            continue;
+        }
+        ids[id] = 0;
+        match g.blocks[id].exit {
+            Exit::Jump(edge) => pending.push(edge.target),
+            Exit::Branch(_, yes, no) => {
+                pending.push(yes.target);
+                pending.push(no.target);
+            },
+            default => {},
+        }
+    }
+    let count = 0;
+    let i = 0;
+    while i < ids.len() {
+        if ids[i] >= 0 {
+            ids[i] = count;
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    if count == ids.len() {
+        return g;
+    }
+    let live: Vec<Block> = Vec::with_capacity(count);
+    i = 0;
+    for block in g.blocks {
+        if ids[i] >= 0 {
+            let exit = match block.exit {
+                Exit::Jump(e) => Exit::Jump(mapped(e, ids)),
+                Exit::Branch(c, yes, no) => Exit::Branch(c, mapped(yes, ids), mapped(no, ids)),
+                default => block.exit,
+            };
+            live.push(new Block(block.params, block.nodes, exit));
+        }
+        i = i + 1;
+    }
+    return new Graph(live, g.result);
+}

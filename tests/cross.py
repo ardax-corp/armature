@@ -43,6 +43,13 @@ def mix(a, b, x, y, z, k):
     return ((product - 19) ^ (low - sign)) & mask
 
 
+def swaps(a, b):
+    original = a
+    for _ in range(a & 7):
+        a, b = b, a
+    return (a - b + original) & MASK
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     obj = (Path(sys.argv[1]) / (arch + suffix + ".o")).read_bytes()
     assert obj[:6] == b"\x7fELF\x02\x01"
@@ -73,7 +80,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         else:
             cpu.reg_write(UC_X86_REG_RSP, STOP + 8)
             cpu.mem_write(STOP + 8, struct.pack("<Q", STOP))
-        cpu.emu_start(BASE, STOP, count=128)
+        cpu.emu_start(BASE, STOP, count=256)
         pc = UC_ARM64_REG_PC if arch == "aarch64" else UC_X86_REG_RIP
         assert cpu.reg_read(pc) == STOP, (arch, suffix, "failed to return")
         mask = 0xffffffff if oracle is mix else MASK
@@ -81,7 +88,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     print(arch + suffix, len(cases), "cross executions passed")
 
 
-for suffix, oracle in [("", reference), ("-flow", flow), ("-typed", mix)]:
+for suffix, oracle in [("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps)]:
     check("x86_64", 62, Uc(UC_ARCH_X86, UC_MODE_64),
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),

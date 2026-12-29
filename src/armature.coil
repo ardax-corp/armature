@@ -72,6 +72,10 @@ impl Code {
         return new Code(Vec::with_capacity(capacity));
     }
 
+    pub fn offset() -> int {
+        return self.bytes.len();
+    }
+
     pub fn finish() -> Vec<byte> {
         return self.bytes;
     }
@@ -188,7 +192,7 @@ impl Code {
         return site;
     }
 
-    fn patch(Target target, int site, int dest, int index) -> Result<int, CompileError> {
+    pub fn patch(Target target, int site, int dest, int index) -> Result<int, CompileError> {
         let delta = dest - site;
         let bits = delta - 4;
         match target {

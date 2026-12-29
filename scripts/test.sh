@@ -11,9 +11,12 @@ for arch in x86_64 aarch64; do
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
     coil --fold-calls off --root src --root "$stdlib" examples/typed.coil -- "$arch" > "target/$arch-typed.o"
+    coil --fold-calls off --root src --root "$stdlib" examples/blocks.coil -- "$arch" > "target/$arch-blocks.o"
     readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
 done
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c "target/$(uname -m).o" "target/$(uname -m)-flow.o" "target/$(uname -m)-typed.o" -o target/native
+host=$(uname -m)
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c \
+    "target/$host"{,-flow,-typed,-blocks}.o -o target/native
 target/native
 if [[ ${1:-} == --cross ]]; then
     python3 tests/cross.py target

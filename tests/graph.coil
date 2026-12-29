@@ -1,0 +1,88 @@
+use tests::{assert, matches};
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::graph::verify_graph;
+use armature::graph::generate_graph;
+use armature::graph::transform_graph;
+use armature::reachability::remove_unreachable;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+
+test("no implicit entry, fallthrough or cross-block ID") {
+    let w = Width::I64;
+    let empty: Vec<Block> = Vec::new();
+    assert!(matches!(Err(Error::EmptyGraph), verify_graph(new Graph(empty, w))));
+    let a = Block::new([w]);
+    assert!(matches!(Err(Error::MissingExit(0)), verify_graph(new Graph([a], w))));
+    let n = a.push(Node::Const(w, 10));
+    a.exit = Exit::Jump(new Edge(1, [n]));
+    let b = Block::new([w]);
+    b.exit = Exit::Return(n);
+    assert!(matches!(Err(Error::InvalidLocal(1, 1)), verify_graph(new Graph([a, b], w))));
+    b.exit = Exit::Return(0);
+    assert!(matches!(Err(Error::WrongResult), verify_graph(new Graph([a, b], Width::I32))));
+    assert!(verify_graph(new Graph([a, b], w)).is_ok());
+}
+
+test("validate both branch edges and the condition") {
+    let w = Width::I64;
+    let a = Block::new([w, Width::I32]);
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    let ok = new Edge(1, [0]);
+    a.exit = Exit::Branch(0, ok, ok);
+    assert!(matches!(Err(Error::InvalidCondition(0)), verify_graph(new Graph([a, b], w))));
+    a.exit = Exit::Branch(1, ok, new Edge(2, [0]));
+    assert!(matches!(Err(Error::InvalidTarget(0, 2)), verify_graph(new Graph([a, b], w))));
+    a.exit = Exit::Branch(1, new Edge(1, [0, 0]), ok);
+    assert!(matches!(Err(Error::EdgeArity(0, 1)), verify_graph(new Graph([a, b], w))));
+    a.exit = Exit::Branch(1, ok, new Edge(1, [1]));
+    assert!(matches!(Err(Error::EdgeWidth(0, 1, 0)), verify_graph(new Graph([a, b], w))));
+    a.exit = Exit::Jump(new Edge(1, [-1]));
+    assert!(matches!(Err(Error::InvalidLocal(0, -1)), verify_graph(new Graph([a, b], w))));
+}
+
+test("a forward edge to a wide block fails cleanly on a smaller ABI") {
+    let w = Width::I64;
+    let a = Block::new([w]);
+    a.exit = Exit::Jump(new Edge(1, [0, 0, 0, 0, 0, 0, 0]));
+    let b = Block::new([w, w, w, w, w, w, w]);
+    b.exit = Exit::Return(6);
+    let g = new Graph([a, b], w);
+    assert!(matches!(Err(Error::TooManyParameters(7)), generate_graph(new SystemV(), g)));
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+}
+
+test("unreachable blocks removed without breaking loops or forward branches") {
+    let w = Width::I32;
+    let a = Block::new([w]);
+    a.exit = Exit::Jump(new Edge(2, [0]));
+    let dead = Block::new([w]);
+    dead.exit = Exit::Jump(new Edge(1, [0]));
+    let body = Block::new([w]);
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Apply(Binary::Sub, 0, one));
+    body.exit = Exit::Branch(0, new Edge(2, [next]), new Edge(3, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([a, dead, body, end], w);
+    let compact = transform_graph(g, remove_unreachable).unwrap_or(g);
+    assert!(compact.blocks.len() == 3);
+    assert!(g.blocks.len() == 4);
+    match compact.blocks[1].exit {
+        Exit::Branch(_, yes, no) => {
+            assert!(yes.target == 1 && no.target == 2);
+        },
+        default => {
+            raise "expected a branch";
+        },
+    }
+    assert!(generate_graph(new SystemV(), compact).is_ok());
+    assert!(generate_graph(new Aapcs(), compact).is_ok());
+}

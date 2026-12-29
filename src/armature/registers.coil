@@ -1,19 +1,29 @@
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Error;
-use armature::passes::last_uses;
+use armature::passes::live_until;
 
 /// Assign physical registers to verified pure values. The mask contains
 /// caller-saved registers only. A binary operation may overwrite its left
 /// input, but must preserve a distinct right input until after the operation.
 fn allocate(Function f, Vec<int> args, int available) -> Result<Vec<int>, Error> {
-    if f.params.len() > args.len() {
-        raise Error::TooManyParameters(f.params.len());
+    return assign(f.params.len(), f.nodes, [f.output], args, available);
+}
+
+fn assign(
+    int params,
+    Vec<Node> nodes,
+    Vec<int> roots,
+    Vec<int> args,
+    int available,
+) -> Result<Vec<int>, Error> {
+    if params > args.len() {
+        raise Error::TooManyParameters(params);
     }
-    let last = last_uses(f);
+    let last = live_until(params, nodes, roots);
     let regs: Vec<int> = Vec::with_capacity(last.len());
     let free = available;
-    while regs.len() < f.params.len() {
+    while regs.len() < params {
         let id = regs.len();
         if last[id] < 0 {
             regs.push(-1);
@@ -22,7 +32,7 @@ fn allocate(Function f, Vec<int> args, int available) -> Result<Vec<int>, Error>
             free = free & ~(1 << args[id]);
         }
     }
-    for node in f.nodes {
+    for node in nodes {
         let id = regs.len();
         if last[id] < 0 {
             regs.push(-1);

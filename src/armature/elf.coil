@@ -1,4 +1,9 @@
-use armature::{Target, Op, CompileError, compile};
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::Target;
+use armature::Op;
+use armature::CompileError;
+use armature::compile;
 use string::to_bytes;
 use armature::ir::Function;
 use armature::ir::generate;
@@ -125,6 +130,17 @@ fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Err
     let (machine, body) = match target {
         Target::SystemV64 => (62, generate(new SystemV(), f)?),
         Target::Aapcs64 => (183, generate(new Aapcs(), f)?),
+    };
+    return match wrap(machine, name, body) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => Err(Error::BadSymbol),
+    };
+}
+
+fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error> {
+    let (machine, body) = match target {
+        Target::SystemV64 => (62, generate_graph(new SystemV(), g)?),
+        Target::Aapcs64 => (183, generate_graph(new Aapcs(), g)?),
     };
     return match wrap(machine, name, body) {
         Ok(bytes) => Ok(bytes),

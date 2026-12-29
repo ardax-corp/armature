@@ -1,8 +1,8 @@
 # Typed integer functions
 
 Use this API for straight-line functions, reusable intermediate values,
-multiple arguments and custom targets. The [postfix API](../README.md#postfix-api)
-also supports structured control flow. Both produce leaf functions with a
+multiple arguments and custom targets. Use [typed blocks](blocks.md) to add branches and loops. The [postfix API](../README.md#postfix-api)
+also supports structured control flow. These APIs produce leaf functions with a
 single integer result.
 
 ## Build a function

@@ -1,0 +1,118 @@
+use armature::ir::{Node, Width, Error, infer};
+
+/// Argument IDs belong to the source block. Assignment is simultaneous.
+class Edge {
+    pub target: int,
+    pub args: Vec<int>,
+}
+
+enum Exit {
+    Unset,
+    Return(int),
+    Jump(Edge),
+    Branch(int, Edge, Edge),
+}
+
+class Block {
+    pub params: Vec<Width>,
+    pub nodes: Vec<Node>,
+    pub exit: Exit,
+}
+
+impl Block {
+    pub static fn new(Vec<Width> params) -> Block {
+        return new Block(params, Vec::new(), Exit::Unset);
+    }
+
+    pub fn push(Node node) -> int {
+        let id = self.params.len() + self.nodes.len();
+        self.nodes.push(node);
+        return id;
+    }
+}
+
+/// Block zero defines the entry signature. Every return has the same width.
+class Graph {
+    pub blocks: Vec<Block>,
+    pub result: Width,
+}
+
+fn edge_valid(Graph g, int index, Vec<Width> widths, Edge edge) -> Result<bool, Error> {
+    if edge.target < 0 || edge.target >= g.blocks.len() {
+        raise Error::InvalidTarget(index, edge.target);
+    }
+    let params = g.blocks[edge.target].params;
+    if params.len() != edge.args.len() {
+        raise Error::EdgeArity(index, edge.target);
+    }
+    let i = 0;
+    for id in edge.args {
+        if id < 0 || id >= widths.len() {
+            raise Error::InvalidLocal(index, id);
+        }
+        if widths[id] != params[i] {
+            raise Error::EdgeWidth(index, edge.target, i);
+        }
+        i = i + 1;
+    }
+    return Ok(true);
+}
+
+/// Block-local IDs make dominance a local definition-order check.
+fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
+    if g.blocks.len() == 0 {
+        raise Error::EmptyGraph;
+    }
+    let types: Vec<Vec<Width>> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        let index = types.len();
+        let widths = infer(block.params, block.nodes)?;
+        match block.exit {
+            Exit::Unset => {
+                raise Error::MissingExit(index);
+            },
+            Exit::Return(id) => {
+                if id < 0 || id >= widths.len() {
+                    raise Error::InvalidLocal(index, id);
+                }
+                if widths[id] != g.result {
+                    raise Error::WrongResult;
+                }
+            },
+            Exit::Jump(edge) => {
+                let _ = edge_valid(g, index, widths, edge)?;
+            },
+            Exit::Branch(cond, yes, no) => {
+                if cond < 0 || cond >= widths.len() {
+                    raise Error::InvalidLocal(index, cond);
+                }
+                if widths[cond] != Width::I32 {
+                    raise Error::InvalidCondition(index);
+                }
+                let _ = edge_valid(g, index, widths, yes)?;
+                let _ = edge_valid(g, index, widths, no)?;
+            },
+        }
+        types.push(widths);
+    }
+    return Ok(types);
+}
+
+trait GraphBackend<T> {
+    fn emit_graph(T backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {}
+}
+
+fn generate_graph<T: GraphBackend>(T backend, Graph g) -> Result<Vec<byte>, Error> {
+    let types = verify_graph(g)?;
+    return backend.emit_graph(g, types);
+}
+
+fn transform_graph(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
+    let _ = verify_graph(g)?;
+    let next = pass(g);
+    let _ = verify_graph(next)?;
+    if next.result != g.result || next.blocks[0].params != g.blocks[0].params {
+        raise Error::ChangedSignature;
+    }
+    return Ok(next);
+}

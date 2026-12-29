@@ -1,3 +1,7 @@
+use armature::graph::GraphBackend;
+use armature::graph::Graph;
+use armature::branches::lower;
+use armature::Target;
 use armature::Code;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -13,48 +17,7 @@ impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
         let regs = allocate(f, [0, 1, 2, 3, 4, 5, 6, 7], 0xffff)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
-        let id = f.params.len();
-        for node in f.nodes {
-            let dst = regs[id];
-            id = id + 1;
-            if dst < 0 {
-                continue;
-            }
-            match node {
-                Node::Const(w, n) => {
-                    let value = n;
-                    if w == Width::I32 {
-                        value = n & 0xffffffff;
-                    }
-                    code.arm_constant(dst, value);
-                },
-                Node::Apply(op, a, b) => {
-                    let size = 0;
-                    if widths[a] == Width::I64 {
-                        size = 0x80000000;
-                    }
-                    let src = size | (regs[b] << 16) | (regs[a] << 5);
-                    // Comparisons select the inverse condition for CSET.
-                    let opcode = match op {
-                        Binary::Add => 0x0b000000,
-                        Binary::Sub => 0x4b000000,
-                        Binary::Mul => 0x1b007c00,
-                        Binary::And => 0x0a000000,
-                        Binary::Or => 0x2a000000,
-                        Binary::Xor => 0x4a000000,
-                        Binary::Eq => 1,
-                        Binary::LtS => 10,
-                        Binary::LtU => 2,
-                    };
-                    if opcode < 16 {
-                        code.word(0x6b00001f | src);
-                        code.word(0x1a9f07e0 | (opcode << 12) | dst);
-                    } else {
-                        code.word(opcode | src | dst);
-                    }
-                },
-            }
-        }
+        emit_nodes(code, f.nodes, widths, regs);
         let src = regs[f.output];
         if src != 0 {
             let mov = 0x2a0003e0;
@@ -65,5 +28,56 @@ impl Backend for Aapcs {
         }
         code.word(0xd65f03c0);
         return Ok(code.finish());
+    }
+}
+
+fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs) {
+    let id = widths.len() - nodes.len();
+    for node in nodes {
+        let dst = regs[id];
+        id = id + 1;
+        if dst < 0 {
+            continue;
+        }
+        match node {
+            Node::Const(w, n) => {
+                let value = n;
+                if w == Width::I32 {
+                    value = n & 0xffffffff;
+                }
+                code.arm_constant(dst, value);
+            },
+            Node::Apply(op, a, b) => {
+                let size = 0;
+                if widths[a] == Width::I64 {
+                    size = 0x80000000;
+                }
+                let src = size | (regs[b] << 16) | (regs[a] << 5);
+                // Comparisons select the inverse condition for CSET.
+                let opcode = match op {
+                    Binary::Add => 0x0b000000,
+                    Binary::Sub => 0x4b000000,
+                    Binary::Mul => 0x1b007c00,
+                    Binary::And => 0x0a000000,
+                    Binary::Or => 0x2a000000,
+                    Binary::Xor => 0x4a000000,
+                    Binary::Eq => 1,
+                    Binary::LtS => 10,
+                    Binary::LtU => 2,
+                };
+                if opcode < 16 {
+                    code.word(0x6b00001f | src);
+                    code.word(0x1a9f07e0 | (opcode << 12) | dst);
+                } else {
+                    code.word(opcode | src | dst);
+                }
+            },
+        }
+    }
+}
+
+impl GraphBackend for Aapcs {
+    pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
+        return lower(Target::Aapcs64, g, types, [0, 1, 2, 3, 4, 5, 6, 7], 0xffff, 16, emit_nodes);
     }
 }
