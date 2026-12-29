@@ -1,3 +1,4 @@
+use armature::ir::call_inputs;
 use armature::machine::Machine;
 use armature::ir::operands;
 use armature::ir::Error;
@@ -162,13 +163,18 @@ fn place(
         }
         let dst = -1;
         let release = 0;
-        if let Node::Call(pointer, inputs, _) = node {
+        if let Some(pair) = call_inputs(node) {
+            let (pointer, inputs) = pair;
             if inputs.len() > MAX_ARGUMENTS {
                 raise Error::TooManyArguments(inputs.len());
             }
             // Release dying arguments before selecting the result register.
             // Repeated argument IDs must only recycle a spill slot once.
-            let i = -1;
+            let i = if pointer < 0 {
+                0
+            } else {
+                -1
+            };
             while i < inputs.len() {
                 let v = pointer;
                 if i >= 0 {

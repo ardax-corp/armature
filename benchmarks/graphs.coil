@@ -187,11 +187,12 @@ fn emit(
     Vec<Vec<Width>> types,
     Replay plan,
 ) -> Result<Vec<byte>, Error> {
-    return match t {
-        Native::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes),
-        Native::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes),
-        Native::Lp64d => lower(plan, alloc.target, g, types, rv_nodes),
+    let output = match t {
+        Native::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes)?,
+        Native::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes)?,
+        Native::Lp64d => lower(plan, alloc.target, g, types, rv_nodes)?,
     };
+    return Ok(output.bytes);
 }
 
 fn compile(Native t, Graph g) -> Result<Vec<byte>, Error> {

@@ -1,3 +1,12 @@
+use armature::ir::Node;
+use armature::ir::generate;
+use armature::ir::generate_artifact;
+use armature::ir::verify;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::RelocKind;
+use armature::forward::forward_loads;
+use armature::passes::remove_unused;
 use tests::{assert, matches};
 use armature::Target;
 use armature::elf::Module;
@@ -19,4 +28,57 @@ test("definitions validate before reserving names and IDs") {
     let a = m.finish();
     let b = m.finish();
     assert!(a == b);
+}
+
+test("named calls validate symbols and arguments and require relocation-aware output") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("", [], w));
+    assert!(matches!(Err(Error::BadSymbol), verify(f)));
+    f.nodes[0] = Node::Direct("a\0b", [], w);
+    assert!(matches!(Err(Error::BadSymbol), verify(f)));
+    f.nodes[0] = Node::Direct("foo", [1], w);
+    assert!(matches!(Err(Error::InvalidOperand(1, 1)), verify(f)));
+    f.nodes[0] = Node::Direct("foo", [0], w);
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate(new SystemV(), f)));
+    let m = Module::new(Target::Aapcs64);
+    match generate_artifact(new Aapcs(), f) {
+        Ok(code) => {
+            assert!(code.relocations.len() == 1);
+            let r = code.relocations[0];
+            assert!(r.symbol == "foo" && r.addend == 0 && r.kind == RelocKind::ArmCall26);
+            let site = r.offset;
+            code.relocations[0].offset = site + 1;
+            assert!(matches!(Err(Error::BadRelocation), m.define_artifact("test", code)));
+            code.relocations[0].offset = code.bytes.len();
+            assert!(matches!(Err(Error::BadRelocation), m.define_artifact("test", code)));
+            code.relocations[0].offset = site;
+            code.relocations[0].kind = RelocKind::X86Call32;
+            assert!(matches!(Err(Error::BadRelocation), m.define_artifact("test", code)));
+            code.relocations[0].kind = RelocKind::ArmCall26;
+            assert!(matches!(Ok(0), m.define_artifact("test", code)));
+            let first = m.finish();
+            code.relocations[0].offset = -1;
+            assert!(m.finish() == first);
+        },
+        Err(_) => {
+            raise "artifact failed";
+        },
+    }
+}
+
+test("named calls keep effects, remap repeated arguments and invalidate memory") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::Const(w, 99));
+    let before = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::Direct("touch", [before, before], w));
+    f.output = f.push(Node::Load(w, 0));
+    let g = remove_unused(forward_loads(f));
+    assert!(g.nodes.len() == 3 && verify(g).is_ok());
+    if let Node::Direct(name, ids, _) = g.nodes[1] {
+        assert!(name == "touch" && ids.len() == 2 && ids[0] == 1 && ids[1] == 1);
+    } else {
+        assert!(false);
+    }
 }

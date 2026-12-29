@@ -95,7 +95,7 @@ fn check_arguments(
     }
     let state = new Symbols(before);
     arrange(state, machine(t), regs, pointer, inputs, words);
-    if state.cells[scratch] != pointer {
+    if pointer >= 0 && state.cells[scratch] != pointer {
         raise "lost function pointer";
     }
     let i = 0;
@@ -110,6 +110,40 @@ fn check_arguments(
         }
         i = i + 1;
     }
+}
+
+fn check_call(
+    Native t,
+    Vec<int> regs,
+    Vec<int> cells,
+    int p,
+    Vec<int> inputs,
+    Vec<int> args,
+    int scratch,
+    int call,
+    Vec<int> saved,
+    int allowed,
+    int dst,
+) -> Result<bool, string> {
+    for x in inputs {
+        read(cells, regs, x)?;
+    }
+    if call >= saved.len() || (saved[call] & ~allowed) != 0 {
+        raise "invalid call mask";
+    }
+    check_arguments(t, regs, cells, p, inputs, args, scratch)?;
+    let mask = saved[call];
+    if dst >= 0 && dst < FIRST_SLOT && (mask & (1 << dst)) != 0 {
+        raise "restore overwrites call result";
+    }
+    let r = 0;
+    while r < FIRST_SLOT {
+        if (mask & (1 << r)) == 0 {
+            cells[r] = -1;
+        }
+        r = r + 1;
+    }
+    return Ok(true);
 }
 
 fn check_block(
@@ -172,6 +206,7 @@ fn check_block(
         let dst = regs[id];
         let effect = match node {
             Node::Call(_, _, _) => true,
+            Node::Direct(_, _, _) => true,
             Node::StoreAt(_, _, _) => true,
             Node::StoreNarrowAt(_, _, _, _) => true,
             Node::Store(_, _) => true,
@@ -234,24 +269,11 @@ fn check_block(
             },
             Node::Call(p, inputs, _) => {
                 read(cells, regs, p)?;
-                for x in inputs {
-                    read(cells, regs, x)?;
-                }
-                if call >= saved.len() || (saved[call] & ~allowed) != 0 {
-                    raise "invalid call mask";
-                }
-                check_arguments(t, regs, cells, p, inputs, args, scratch)?;
-                let mask = saved[call];
-                if dst >= 0 && dst < FIRST_SLOT && (mask & (1 << dst)) != 0 {
-                    raise "restore overwrites call result";
-                }
-                let r = 0;
-                while r < FIRST_SLOT {
-                    if (mask & (1 << r)) == 0 {
-                        cells[r] = -1;
-                    }
-                    r = r + 1;
-                }
+                check_call(t, regs, cells, p, inputs, args, scratch, call, saved, allowed, dst)?;
+                call = call + 1;
+            },
+            Node::Direct(_, inputs, _) => {
+                check_call(t, regs, cells, -1, inputs, args, scratch, call, saved, allowed, dst)?;
                 call = call + 1;
             },
         }

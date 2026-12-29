@@ -1,3 +1,6 @@
+use armature::calls::emit_call;
+use armature::RelocKind;
+use armature::Artifact;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -39,7 +42,7 @@ impl Backend for SystemV {
         SystemV backend,
         Function f,
         Vec<Width> widths,
-    ) -> Result<Vec<byte>, Error> {
+    ) -> Result<Artifact, Error> {
         let target = machine();
         let (regs, frame, saved) = layout_for(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 4);
@@ -52,7 +55,7 @@ impl Backend for SystemV {
             code.x86_rr(0x8b, 0, src, f.result == Width::I64);
         }
         code.emit(0xc3);
-        return Ok(code.finish());
+        return Ok(code.artifact());
     }
 }
 
@@ -182,6 +185,12 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     }
 }
 
+fn direct_call(Code code, Machine target, string symbol) {
+    code.emit(0xe8);
+    code.relocate(RelocKind::X86Call32, symbol, -4);
+    code.word(0);
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -204,6 +213,20 @@ fn emit_nodes(
             continue;
         }
         match node {
+            Node::Direct(name, inputs, _) => {
+                emit_call(
+                    code,
+                    target,
+                    regs,
+                    -1,
+                    inputs,
+                    saved[call_index],
+                    dst,
+                    name,
+                    direct_call,
+                );
+                call_index = call_index + 1;
+            },
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
@@ -348,7 +371,7 @@ fn emit_nodes(
 }
 
 impl GraphBackend for SystemV {
-    pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
+    pub fn emit_graph(SystemV backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         let target = machine();
         let alloc = new LocalAllocator(target);
         return lower(alloc, target, g, types, emit_nodes);

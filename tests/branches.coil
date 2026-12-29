@@ -58,6 +58,8 @@ test("branch inputs survive intervening calls and shared comparisons keep their 
         b.nodes[1] = Node::Call(2, [cond], w);
         let (used, size, masks) = alloc.allocate(b).unwrap_or((Vec::new(), 0, Vec::new()));
         assert!(used[cond] >= 0);
+        b.nodes[1] = Node::Direct("consumer", [cond], w);
+        assert!(check_case(t, g).is_ok());
         b.nodes[1] = Node::Call(2, [], w);
         b.exit = Exit::Branch(cond, new Edge(1, [value]), new Edge(2, [cond]));
         let alt = Block::new([Width::I32]);

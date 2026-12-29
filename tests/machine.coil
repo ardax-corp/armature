@@ -1,5 +1,6 @@
 use tests::{assert, matches};
 use armature::Code;
+use armature::Artifact;
 use armature::CompileError;
 use armature::ir::Node;
 use armature::ir::Function;
@@ -58,12 +59,12 @@ fn empty(Code code, Machine m, Vec<Node> nodes, Vec<Width> types, Vec<int> regs,
     }
 }
 
-fn trace_graph(Graph g) -> Result<Vec<byte>, Error> {
+fn trace_graph(Graph g) -> Result<Artifact, Error> {
     let m = trace_machine();
     return lower(new LocalAllocator(m), m, g, verify_graph(g)?, empty);
 }
 
-fn unused(Function f) -> Result<Vec<byte>, Error> {
+fn unused(Function f) -> Result<Artifact, Error> {
     raise Error::BadBody;
 }
 
@@ -72,7 +73,7 @@ test("a custom graph ABI selects argument, result and return independently") {
     b.exit = Exit::Return(0);
     let g = new Graph([b], Width::I64);
     let expected: Vec<byte> = [10, 11, 99];
-    assert!(trace_graph(g).unwrap_or(Vec::new()) == expected);
+    assert!(trace_graph(g).unwrap_or(new Artifact([], [])).bytes == expected);
     let format = new ElfTarget(243, 4, 3, unused, trace_graph);
     assert!(matches!(Err(CompileError::BadAlignment), Module::with_target(format)));
     format.instruction_bytes = 1;

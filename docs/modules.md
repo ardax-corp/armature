@@ -32,6 +32,9 @@ and `uint64_t identity(uint64_t)`. Match each parameter and result to the
 
 - `m.function(name, f)` verifies and emits a [typed function](typed.md).
 - `m.graph(name, g)` verifies and emits a [graph](blocks.md).
+- `m.define_artifact(name, output)` accepts code and relocation records from
+  `generate_artifact` or `generate_graph_artifact`. Treat the code bytes as
+  immutable after insertion. The module copies the relocation records.
 - `m.define(name, body)` accepts a relocation-free `Vec<byte>` from a
   compatible code generator. Supply instructions for the chosen ABI.
   The writer checks length only. It cannot verify instruction semantics.
@@ -46,22 +49,45 @@ neither its name nor an index. As well as IR errors, handle these cases.
 | --- | --- |
 | `BadSymbol` | Empty name or embedded NUL |
 | `DuplicateSymbol` | A previous definition has this name |
+| `BadRelocation` | Wrong architecture, misaligned, overlapping, unordered or out-of-bounds patch |
 | `BadBody` | Empty code or AArch64 or RV64 code whose size is not a multiple of four |
 
 `m.finish()` returns the object bytes. It exports global function symbols
 in definition order and aligns each start to 16 bytes. Padding is excluded
 from symbol sizes. Calling finish again without changes produces identical
-bytes. Exports can be called from other objects. For calls from generated
-code, pass [function pointers](calls.md) until named relocations are available.
+bytes. [Named calls](calls.md) can refer to definitions in either order.
+The writer resolves names when finishing the module and emits one undefined
+symbol per remaining name in first-use order. The linker resolves those
+imports. Objects with no fixups omit `.rela.text`.
+
+## Code and relocation records
+
+`armature::Artifact` holds `bytes` and a vector of `armature::Relocation`
+records in increasing patch order. Each record has a function-relative byte
+`offset`, a `RelocKind`, a `symbol` string and a signed `addend`. The ELF
+writer adjusts offsets for each function's position and alignment in `.text`.
+Other consumers can process the same records independently.
+
+| Kind | Patch site | ELF relocation | Addend emitted |
+| --- | --- | --- | --- |
+| `X86Call32` | Four bytes after the call opcode | `R_X86_64_PLT32` | −4 |
+| `ArmCall26` | BL instruction | `R_AARCH64_CALL26` | 0 |
+| `RvCallPair` | AUIPC followed by JALR | `R_RISCV_CALL_PLT` | 0 |
+
+Only execute the code after all patches have been resolved. The byte-only
+`generate` and `generate_graph` helpers return `Error::UnresolvedRelocations`
+when the output needs patching.
 
 ## Build and link the example
 
-[examples/module.coil](../examples/module.coil) combines all three APIs.
+[examples/module.coil](../examples/module.coil) exports two mutually recursive
+functions, `walk` and `step`, alongside three arithmetic functions. Link
+with [tests/module.c](../tests/module.c) to supply `external_mix`.
 To build the object for AArch64 and inspect the exports, run
 
 ```sh
 coil --root src --root ../coil-stdlib/src examples/module.coil -- aarch64 > words.o
-readelf -Ws words.o
+readelf -Wrs words.o
 ```
 
 Use a linker for the selected target. The following commands build the
@@ -89,8 +115,8 @@ be positive and divide the 16-byte function alignment. Invalid descriptors
 return `BadMachine`, `BadFlags` or `BadAlignment` before accepting bodies.
 
 Each compiler receives a `Function` or `Graph` and returns
-`Result<Vec<byte>, armature::ir::Error>`. Have the callbacks verify their
-input through `generate` and `generate_graph` with your backend.
+`Result<armature::Artifact, armature::ir::Error>`. Have the callbacks verify their
+input through `generate_artifact` and `generate_graph_artifact` with your backend.
 The module snapshots the descriptor at construction. As with built-in
 targets, raw definitions must already match the ABI and be relocation-free.
 See [adding a native target](targets.md) for the shared lowering interface.

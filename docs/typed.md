@@ -49,6 +49,7 @@ that change definition order.
 | `Node::StoreNarrow(size, address, value)` | Write the low byte or halfword and return the full input |
 | `Node::LoadAt(w, p, off)`, `Node::StoreAt(p, off, v)` | Access a [fixed byte offset](memory.md#constant-byte-offsets) from p |
 | `Node::LoadNarrowAt(size, ext, w, p, off)`, `Node::StoreNarrowAt(size, p, off, v)` | Access a byte or halfword at a fixed offset |
+| `Node::Direct(name, args, result)` | Call a [linker symbol](calls.md#calling-by-name) with integer arguments |
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
@@ -161,16 +162,18 @@ width. The output is metadata for illustration, not executable code.
 ```coil
 use armature::ir::{Backend, Function, Width, Error, generate};
 
+use armature::Artifact;
+
 class WidthTable {}
 
 impl Backend for WidthTable {
-    pub fn emit_function(WidthTable target, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+    pub fn emit_function(WidthTable target, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let data: Vec<byte> = Vec::new();
         for w in widths {
             if w == Width::I32 { data.push(32); }
             else { data.push(64); }
         }
-        return Ok(data);
+        return Ok(new Artifact(data,Vec::new()));
     }
 }
 
@@ -181,7 +184,9 @@ fn main() {
 }
 ```
 
-Call `generate` to enter the backend. Its `emit_function` hook receives
+For code that needs linker patches, return an [artifact](modules.md#code-and-relocation-records)
+with relocation records and call `generate_artifact` to retain them.
+For self-contained bytes, call `generate` to enter the backend. Its `emit_function` hook receives
 a verified function and matching widths. It can select its own allocation
 strategy. `armature::passes::last_uses(f)` returns the final consumer ID
 for each live value, the total ID count for the result, and -1 for dead

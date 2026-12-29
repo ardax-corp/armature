@@ -31,7 +31,7 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
-- Use [C function pointers](docs/calls.md) for outgoing calls with integer
+- Use [named symbols or C function pointers](docs/calls.md) for outgoing calls with integer
   arguments and results.
 - Use the postfix API below for structured branches and loops with two
   64-bit arguments.

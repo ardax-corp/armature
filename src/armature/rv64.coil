@@ -1,3 +1,6 @@
+use armature::calls::emit_call;
+use armature::RelocKind;
+use armature::Artifact;
 use armature::machine::Condition;
 
 // RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
@@ -230,6 +233,12 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     }
 }
 
+fn direct_call(Code code, Machine target, string symbol) {
+    code.relocate(RelocKind::RvCallPair, symbol, 0);
+    code.word(0x97); // auipc ra, 0
+    code.word(0x80e7); // jalr ra, ra, 0
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -352,6 +361,10 @@ fn emit_nodes(
                 widths[v],
                 narrow_bytes(size),
             ),
+            Node::Direct(name, inputs, _) => {
+                emit_call(code, target, regs, -1, inputs, saved[calls], dst, name, direct_call);
+                calls = calls + 1;
+            },
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[calls], dst);
                 calls = calls + 1;
@@ -364,7 +377,7 @@ fn emit_nodes(
 }
 
 impl Backend for Lp64d {
-    pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+    pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
         let (regs, frame, saved) = layout_for(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
@@ -374,12 +387,12 @@ impl Backend for Lp64d {
         copy_reg(code, 10, reload(code, target, regs[f.output], 10));
         adjust(code, target, frame, false);
         ret(code);
-        return Ok(code.finish());
+        return Ok(code.artifact());
     }
 }
 
 impl GraphBackend for Lp64d {
-    pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Vec<byte>, Error> {
+    pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
         let target = machine();
         return lower(new LocalAllocator(target), target, g, widths, emit_nodes);
     }

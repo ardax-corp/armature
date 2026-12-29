@@ -99,7 +99,8 @@ Use `armature::elf::graph_for(format, name, g)` with a descriptor from
 `armature::builtins::linux_elf` for an ELF64 object.
 
 For another target, implement `GraphBackend` with
-`emit_graph(T backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error>`.
+`emit_graph(T backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error>`.
+Use `generate_graph_artifact` to keep [relocations](modules.md#code-and-relocation-records).
 The hook receives verified widths indexed by block and local ID. Read
 all edge sources before overwriting registers, including cycles such
 as the swap in the example.

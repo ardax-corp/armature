@@ -4,6 +4,28 @@ This record connects the [open research issues](https://github.com/ardax-corp/ar
 to specific decisions. Measurements in the issues describe an earlier
 revision. Repeat them on the same host and compiler before comparing changes.
 
+## Extending scalar types
+
+The current `Width` and `Abi` describe the integer subset. Keep the
+[planned scalar work](../ROADMAP.md#scalar-coverage) independent of any
+particular frontend. The following rules guide new APIs.
+
+- Preserve a value's logical type through verification, transforms,
+  block parameters and calls. Storage size alone cannot distinguish
+  I32 from F32. Keep boolean values canonical across optimizations and
+  make conversion from an arbitrary integer condition explicit.
+- Let a target classify a typed signature into argument and result
+  locations. Track register class alongside register number so integer
+  and floating-point register zero can be live together. Include mixed
+  signatures, stack overflow arguments and caller saves in ABI tests.
+- Keep symbol references independent of the call signature. Direct and
+  indirect calls with the same signature use the same ABI classification.
+  Relocations only describe how to patch the encoded instruction.
+- Require explicit target features and reject unsupported operations
+  before emission. Test optimizations against the language-independent
+  operation semantics, including NaNs and signed zeros. Reassociation and
+  contraction require a defined rounding contract.
+
 ## Value numbering and control flow
 
 Adopt dense function-wide IDs for the next graph representation
@@ -107,11 +129,10 @@ when changing call lowering.
   hard-coded save ranges and verify register restoration. Preserve frameless leaf functions.
 - [#16](https://github.com/ardax-corp/armature/issues/16) has
   [multi-function objects](modules.md) and cross-linked C callers.
-  Next, return code and fixups together from both target interfaces.
-  Describe each fixup by section-relative offset, operation, symbol and
-  addend. Map operations to relocation numbers in the object writer.
-  Raw-byte APIs must reject unresolved fixups. Test mutually calling
-  functions and an external C callee on both architectures.
+  Both target interfaces return code with function-relative fixups.
+  The ELF writer translates them to section offsets and relocation numbers.
+  Byte-only generation rejects unresolved fixups. All three native targets
+  run mutually recursive generated functions with an external C callee.
 
 ## Code quality experiments
 
@@ -231,8 +252,8 @@ Darwin and Coil integration independent of RV64 availability.
 5. [#27](https://github.com/ardax-corp/armature/issues/27) adds indirect
    calls. Schedule the pointer with a0–a7, sign-extend I32 stack and register
    arguments, align SP to 16 bytes and preserve ra and [live words](calls.md).
-   Test callbacks that clobber all volatile registers. Named symbols depend
-   on #16 and callee-saved allocation on #15.
+   Test callbacks that clobber all volatile registers. Named calls use CALL_PLT
+   under #16. Callee-saved allocation depends on #15.
 
 ### Shared target measurements
 

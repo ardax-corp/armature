@@ -1,3 +1,6 @@
+use armature::Artifact;
+use string::to_bytes;
+
 /// Integer bit widths. Signedness is a property of the operation.
 enum Width {
     I32,
@@ -65,6 +68,16 @@ enum Node {
     Convert(Conversion, int),
     // C ABI function pointer, argument IDs, result width.
     Call(int, Vec<int>, Width),
+    Direct(string, Vec<int>, Width),
+}
+
+// A named call has no pointer operand to allocate.
+fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
+    return match node {
+        Node::Call(p, args, _) => Some((p, args)),
+        Node::Direct(_, args, _) => Some((-1, args)),
+        default => None,
+    };
 }
 
 // First operand can share its location with the result on its last use.
@@ -90,6 +103,7 @@ fn operands(Node node) -> (int, int) {
         Node::StoreNarrowAt(_, address, _, value) => (value, address),
         // Variable-arity calls are handled separately by liveness and allocation.
         Node::Call(_, _, _) => (-1, -1),
+        Node::Direct(_, _, _) => (-1, -1),
     };
 }
 
@@ -114,6 +128,8 @@ impl Function {
 
 enum Error {
     BadSymbol,
+    UnresolvedRelocations,
+    BadRelocation,
     DuplicateSymbol,
     BadBody,
     EmptyGraph,
@@ -185,6 +201,22 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
         let id = widths.len();
         match node {
             Node::Const(w, _) => widths.push(w),
+            Node::Direct(name, args, w) => {
+                if name == "" {
+                    raise Error::BadSymbol;
+                }
+                for byte_value in to_bytes(name) {
+                    if byte_value == 0 {
+                        raise Error::BadSymbol;
+                    }
+                }
+                for arg in args {
+                    if arg < 0 || arg >= id {
+                        raise Error::InvalidOperand(id, arg);
+                    }
+                }
+                widths.push(w);
+            },
             Node::Call(pointer, args, w) => {
                 check_address(widths, pointer)?;
                 for arg in args {
@@ -273,10 +305,18 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
 
 /// Implement in a consumer module. The pipeline verifies before dispatch.
 trait Backend<T> {
-    fn emit_function(T backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {}
+    fn emit_function(T backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {}
 }
 
 fn generate<T: Backend>(T backend, Function f) -> Result<Vec<byte>, Error> {
+    let output = generate_artifact(backend, f)?;
+    if output.relocations.len() != 0 {
+        raise Error::UnresolvedRelocations;
+    }
+    return Ok(output.bytes);
+}
+
+fn generate_artifact<T: Backend>(T backend, Function f) -> Result<Artifact, Error> {
     let widths = verify(f)?;
     return backend.emit_function(f, widths);
 }

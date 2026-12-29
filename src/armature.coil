@@ -54,7 +54,27 @@ enum Frame {
     Head(int, int),
 }
 
+/// Instruction field to patch. Object writers supply format-specific numbers.
+enum RelocKind {
+    X86Call32,
+    ArmCall26,
+    RvCallPair,
+}
+
+class Relocation {
+    pub offset: int,
+    pub kind: RelocKind,
+    pub symbol: string,
+    pub addend: int,
+}
+
+class Artifact {
+    pub bytes: Vec<byte>,
+    pub relocations: Vec<Relocation>,
+}
+
 class Code {
+    relocations: Vec<Relocation>,
     bytes: Vec<byte>,
 }
 
@@ -71,7 +91,15 @@ impl Code {
     }
 
     pub static fn reserve(int capacity) -> Code {
-        return new Code(Vec::with_capacity(capacity));
+        return new Code(Vec::new(), Vec::with_capacity(capacity));
+    }
+
+    pub fn relocate(RelocKind kind, string symbol, int addend) {
+        self.relocations.push(new Relocation(self.offset(), kind, symbol, addend));
+    }
+
+    pub fn artifact() -> Artifact {
+        return new Artifact(self.bytes, self.relocations);
     }
 
     pub fn offset() -> int {
@@ -298,7 +326,7 @@ impl Code {
     }
 
     pub static fn build(Target target, Vec<Op> ops) -> Result<Vec<byte>, CompileError> {
-        let code = new Code(Vec::with_capacity(ops.len() * 4 + 8));
+        let code = Code::reserve(ops.len() * 4 + 8);
         let depth = 0;
         let frames: Vec<Frame> = Vec::new();
         let cursor = 0;

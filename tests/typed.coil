@@ -1,5 +1,6 @@
 use armature::registers::plan;
 use tests::{assert, matches};
+use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -19,9 +20,9 @@ use armature::elf::wrap_with_flags;
 class Count {}
 
 impl Backend for Count {
-    pub fn emit_function(Count c, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+    pub fn emit_function(Count c, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let v: Vec<byte> = [widths.len() as byte, f.output as byte];
-        return Ok(v);
+        return Ok(new Artifact(v, Vec::new()));
     }
 }
 

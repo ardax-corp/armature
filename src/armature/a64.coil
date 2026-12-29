@@ -1,3 +1,6 @@
+use armature::calls::emit_call;
+use armature::RelocKind;
+use armature::Artifact;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::immediates::literal;
@@ -34,7 +37,7 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
 }
 
 impl Backend for Aapcs {
-    pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+    pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
         let target = machine();
         let (regs, frame, saved) = layout_for(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
@@ -51,7 +54,7 @@ impl Backend for Aapcs {
             code.word(mov | (src << 16));
         }
         code.word(0xd65f03c0);
-        return Ok(code.finish());
+        return Ok(code.artifact());
     }
 }
 
@@ -137,6 +140,11 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     }
 }
 
+fn direct_call(Code code, Machine target, string symbol) {
+    code.relocate(RelocKind::ArmCall26, symbol, 0);
+    code.word(0x94000000);
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -159,6 +167,20 @@ fn emit_nodes(
             continue;
         }
         match node {
+            Node::Direct(name, inputs, _) => {
+                emit_call(
+                    code,
+                    target,
+                    regs,
+                    -1,
+                    inputs,
+                    saved[call_index],
+                    dst,
+                    name,
+                    direct_call,
+                );
+                call_index = call_index + 1;
+            },
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
                 call_index = call_index + 1;
@@ -301,7 +323,7 @@ fn emit_nodes(
 }
 
 impl GraphBackend for Aapcs {
-    pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
+    pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         let target = machine();
         let alloc = new LocalAllocator(target);
         return lower(alloc, target, g, types, emit_nodes);

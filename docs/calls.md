@@ -1,4 +1,31 @@
-# Calling C through a function pointer
+# Calling C
+
+## Calling by name
+
+Use `Node::Direct(name, arguments, result)` when the linker knows the
+callee. This example emits a wrapper for a C function declared as
+`uint64_t transform_word(uint64_t)`. Link the resulting object with
+the object or library providing that function.
+
+```coil
+use armature::ir::{Node, Function, Width};
+use armature::Target;
+use armature::elf::typed_object;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("transform_word", [0], w));
+    let object = typed_object(Target::SystemV64, "wrapper", f)?;
+}
+```
+
+The same operation works in graph blocks. A name must be nonempty and
+contain no NUL bytes. Supply argument IDs in declaration order. The caller
+is responsible for matching the callee's signature, including for functions
+defined in the [same module](modules.md). Use the exact linker symbol name.
+
+## Calling through a function pointer
 
 Use `Node::Call(pointer, arguments, result)` in a typed function or
 block. The first operand is the local ID holding a function pointer.
@@ -85,14 +112,13 @@ objdump -d callback.o
 ## Pass and target authors
 
 A call may read or write memory even if its result is dead. Preserve it,
-its pointer and every argument in source order. The built-in load forwarding
+its pointer if present and every argument in source order. The built-in load forwarding
 pass forgets all known memory values at a call. Like a store, an unused
 call result has its own node ID as its last use. The variable-length
 arguments and pointer must be visited explicitly when walking dependencies.
 An unsupported backend can return `Error::Unsupported`.
 
-These calls use runtime pointers. Calling an external symbol by name
-requires relocation support. The experimental Coil MIR adapter still
+The experimental Coil MIR adapter still
 rejects calls.
 
 ## Finding live values during a call

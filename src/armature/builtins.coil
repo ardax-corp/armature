@@ -1,12 +1,13 @@
+use armature::Artifact;
 use armature::rv64::machine as rv_machine;
 use armature::rv64::Lp64d;
 use armature::Target;
 use armature::machine::Machine;
 use armature::graph::Graph;
-use armature::graph::generate_graph;
+use armature::graph::generate_graph_artifact;
 use armature::ir::Function;
 use armature::ir::Error;
-use armature::ir::generate;
+use armature::ir::generate_artifact;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
 use armature::x64::machine as x86_machine;
@@ -23,24 +24,24 @@ class ElfTarget {
     pub machine: int,
     pub flags: int,
     pub instruction_bytes: int,
-    pub function: fn(Function) -> Result<Vec<byte>, Error>,
-    pub graph: fn(Graph) -> Result<Vec<byte>, Error>,
+    pub function: fn(Function) -> Result<Artifact, Error>,
+    pub graph: fn(Graph) -> Result<Artifact, Error>,
 }
 
-fn x86_function(Function f) -> Result<Vec<byte>, Error> {
-    return generate(new SystemV(), f);
+fn x86_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new SystemV(), f);
 }
 
-fn arm_function(Function f) -> Result<Vec<byte>, Error> {
-    return generate(new Aapcs(), f);
+fn arm_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Aapcs(), f);
 }
 
-fn x86_graph(Graph g) -> Result<Vec<byte>, Error> {
-    return generate_graph(new SystemV(), g);
+fn x86_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new SystemV(), g);
 }
 
-fn arm_graph(Graph g) -> Result<Vec<byte>, Error> {
-    return generate_graph(new Aapcs(), g);
+fn arm_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Aapcs(), g);
 }
 
 fn elf_target(Target t) -> ElfTarget {
@@ -50,12 +51,12 @@ fn elf_target(Target t) -> ElfTarget {
     };
 }
 
-fn rv_function(Function f) -> Result<Vec<byte>, Error> {
-    return generate(new Lp64d(), f);
+fn rv_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Lp64d(), f);
 }
 
-fn rv_graph(Graph g) -> Result<Vec<byte>, Error> {
-    return generate_graph(new Lp64d(), g);
+fn rv_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Lp64d(), g);
 }
 
 enum Native {

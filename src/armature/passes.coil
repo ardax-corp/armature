@@ -1,4 +1,4 @@
-use armature::ir::{Function, Node, operands};
+use armature::ir::{call_inputs, Function, Node, operands};
 
 /// For a verified function, -1 means dead. An unused store result ends at its own ID.
 fn last_uses(Function f) -> Vec<int> {
@@ -37,11 +37,12 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
     while id > params {
         id = id - 1;
         let node = nodes[id - params];
-        if let Node::Call(pointer, args, _) = node {
+        if let Some(pair) = call_inputs(node) {
+            let (pointer, args) = pair;
             if last[id] < 0 {
                 last[id] = id;
             }
-            if last[pointer] < 0 {
+            if pointer >= 0 && last[pointer] < 0 {
                 last[pointer] = id;
             }
             for arg in args {
@@ -92,6 +93,7 @@ fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
 /// Rebuild one node using an old-to-new value map. Offsets are literals.
 fn remap_node(Node node, Vec<int> ids) -> Node {
     return match node {
+        Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
         Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
         Node::Convert(kind, v) => Node::Convert(kind, ids[v]),
         Node::LoadNarrow(size, ext, w, p) => Node::LoadNarrow(size, ext, w, ids[p]),

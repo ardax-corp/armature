@@ -46,8 +46,16 @@ fn arrange<T: MoveSink>(
     while sources.len() < fixed {
         sources.push(-1);
     }
-    sources.push(source(regs[pointer], words));
+    if pointer >= 0 {
+        sources.push(source(regs[pointer], words));
+    } else {
+        sources.push(-1);
+    }
     parallel(sink, target, args, sources, scratch);
+}
+
+fn pointer_call(Code code, Machine target, string symbol) {
+    target.call(code, target.abi.pointer);
 }
 
 fn indirect(
@@ -58,6 +66,20 @@ fn indirect(
     Vec<int> inputs,
     int live,
     int dst,
+) {
+    emit_call(code, target, regs, pointer, inputs, live, dst, "", pointer_call);
+}
+
+fn emit_call(
+    Code code,
+    Machine target,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    int live,
+    int dst,
+    string symbol,
+    fn(Code, Machine, string) -> unit emit,
 ) {
     let abi = target.abi;
     let fixed = abi.args.len();
@@ -92,7 +114,7 @@ fn indirect(
         r = r + 1;
     }
     arrange(code, target, regs, pointer, inputs, words);
-    target.call(code, abi.pointer);
+    emit(code, target, symbol);
     if dst >= 0 && dst != abi.result {
         target.copy(code, dst, abi.result);
     }

@@ -1,5 +1,10 @@
-use armature::builtins::{ElfTarget, elf_target};
+use armature::Artifact;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::builtins::ElfTarget;
+use armature::builtins::elf_target;
 use collections::set::HashSet;
+use collections::map::HashMap;
 use armature::graph::Graph;
 use armature::Target;
 use armature::Op;
@@ -8,7 +13,18 @@ use armature::compile;
 use string::to_bytes;
 use armature::ir::{Function, Error};
 
+// (ELF machine, relocation number, bytes patched)
+fn encoding(RelocKind kind) -> (int, int, int) {
+    return match kind {
+        RelocKind::X86Call32 => (62, 4, 4),
+        RelocKind::ArmCall26 => (183, 283, 4),
+        RelocKind::RvCallPair => (243, 19, 8),
+    };
+}
+
 class Definition {
+    pub symbol: string,
+    pub relocations: Vec<Relocation>,
     pub name: Vec<byte>,
     pub body: Vec<byte>,
 }
@@ -56,23 +72,55 @@ impl Writer {
     }
 
     pub static fn object(int machine, int flags, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
-        return Writer::bundle(machine, flags, [new Definition(symbol, body)]);
+        return Writer::bundle(machine, flags, [new Definition("", Vec::new(), symbol, body)]);
     }
 
     pub static fn bundle(int machine, int flags, Vec<Definition> functions) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
+        let count = 0;
+        for f in functions {
+            count = count + f.relocations.len();
+        }
+        let indices: HashMap<string, int> = HashMap::new();
+        let imports: Vec<Vec<byte>> = Vec::new();
+        if count > 0 {
+            for b in to_bytes(".rela.text\0") {
+                names.push(b);
+            }
+            // Index all definitions first, including forward references.
+            for f in functions {
+                indices.insert(f.symbol, indices.len() + 1);
+            }
+            for f in functions {
+                for r in f.relocations {
+                    if !indices.contains(r.symbol) {
+                        indices.insert(r.symbol, indices.len() + 1);
+                        imports.push(to_bytes(r.symbol));
+                    }
+                }
+            }
+        }
         let text_size = 0;
         let size = names.len();
         for f in functions {
             text_size = ((text_size + 15) & -16) + f.body.len();
             size = size + f.name.len() + 1;
         }
+        for name in imports {
+            size = size + name.len() + 1;
+        }
         let strings = 64 + text_size;
         let symbols = (strings + size + 7) & -8;
-        let sym_size = 24 * (1 + functions.len());
-        let sections = symbols + sym_size;
-        let out = new Writer(Vec::with_capacity(sections + 5 * 64));
+        let sym_size = 24 * (1 + functions.len() + imports.len());
+        let rela = symbols + sym_size;
+        let sections = rela + count * 24;
+        let num_sections = if count > 0 {
+            6
+        } else {
+            5
+        };
+        let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
         out.put(1, 2); // ET_REL
@@ -85,7 +133,7 @@ impl Writer {
         out.put(64, 2);
         out.put(0, 4);
         out.put(64, 2);
-        out.put(5, 2);
+        out.put(num_sections, 2);
         out.put(3, 2);
 
         for f in functions {
@@ -97,6 +145,10 @@ impl Writer {
         out.append(names);
         for f in functions {
             out.append(f.name);
+            out.data.push(0);
+        }
+        for name in imports {
+            out.append(name);
             out.data.push(0);
         }
         // Padding followed by the mandatory null symbol.
@@ -117,11 +169,37 @@ impl Writer {
             offset = offset + f.body.len();
         }
 
+        for imported in imports {
+            out.put(name, 4);
+            out.put(0x12, 1);
+            out.put(0, 3); // SHN_UNDEF
+            out.put(0, 8);
+            out.put(0, 8);
+            name = name + imported.len() + 1;
+        }
+        if count > 0 {
+            offset = 0;
+            for f in functions {
+                offset = (offset + 15) & -16;
+                for r in f.relocations {
+                    let (arch, number, width) = encoding(r.kind);
+                    out.put(offset + r.offset, 8);
+                    out.put(number, 4);
+                    out.put(indices.get_or(r.symbol, 0), 4);
+                    out.put(r.addend, 8);
+                }
+                offset = offset + f.body.len();
+            }
+        }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
         out.section(7, 2, 0, symbols, sym_size, 3, 1, 8, 24);
         out.section(15, 3, 0, strings, size, 0, 0, 1, 0);
         out.section(23, 1, 0, strings, 0, 0, 0, 1, 0);
+        if count > 0 {
+            // SHT_RELA, SHF_INFO_LINK, sh_link=.symtab, sh_info=.text
+            out.section(names.len() - 11, 4, 64, rela, count * 24, 2, 1, 8, 24);
+        }
         return out.data;
     }
 }
@@ -180,10 +258,7 @@ fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Err
 
 fn typed_for(ElfTarget format, string name, Function f) -> Result<Vec<byte>, Error> {
     let body = format.function(f)?;
-    return match wrap_with_flags(format.machine, format.flags, name, body) {
-        Ok(bytes) => Ok(bytes),
-        Err(_) => Err(Error::BadSymbol),
-    };
+    return package_body(format, name, body);
 }
 
 fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error> {
@@ -192,10 +267,18 @@ fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error>
 
 fn graph_for(ElfTarget format, string name, Graph g) -> Result<Vec<byte>, Error> {
     let body = format.graph(g)?;
-    return match wrap_with_flags(format.machine, format.flags, name, body) {
-        Ok(bytes) => Ok(bytes),
-        Err(_) => Err(Error::BadSymbol),
+    return package_body(format, name, body);
+}
+
+fn package_body(ElfTarget format, string name, Artifact body) -> Result<Vec<byte>, Error> {
+    let m = match Module::with_target(format) {
+        Ok(module) => module,
+        Err(_) => {
+            raise Error::BadBody;
+        },
     };
+    m.define_artifact(name, body)?;
+    return Ok(m.finish());
 }
 
 /// One ELF translation unit. Retain emitted bodies in definition order,
@@ -229,6 +312,11 @@ impl Module {
 
     /// Append a relocation-free body produced for this module's ABI.
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        return self.define_artifact(name, new Artifact(body, Vec::new()));
+    }
+
+    pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
+        let body = output.bytes;
         let symbol = match symbol_bytes(name) {
             Ok(bytes) => bytes,
             Err(_) => {
@@ -238,22 +326,38 @@ impl Module {
         if body.len() == 0 || body.len() % self.target.instruction_bytes != 0 {
             raise Error::BadBody;
         }
+        let records: Vec<Relocation> = Vec::with_capacity(output.relocations.len());
+        let end = 0;
+        for r in output.relocations {
+            let (arch, number, width) = encoding(r.kind);
+            if arch != self.target.machine ||
+               r.offset < end ||
+               r.offset > body.len() - width ||
+               r.offset % self.target.instruction_bytes != 0 {
+                raise Error::BadRelocation;
+            }
+            if symbol_bytes(r.symbol).is_err() {
+                raise Error::BadSymbol;
+            }
+            records.push(new Relocation(r.offset, r.kind, r.symbol, r.addend));
+            end = r.offset + width;
+        }
         if !self.names.insert(name) {
             raise Error::DuplicateSymbol;
         }
         let id = self.functions.len();
-        self.functions.push(new Definition(symbol, body));
+        self.functions.push(new Definition(name, records, symbol, body));
         return Ok(id);
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
         let body = self.target.function(f)?;
-        return self.define(name, body);
+        return self.define_artifact(name, body);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let body = self.target.graph(g)?;
-        return self.define(name, body);
+        return self.define_artifact(name, body);
     }
 
     pub fn finish() -> Vec<byte> {

@@ -37,7 +37,26 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let bitwise = Function::new([w, w], w);
     bitwise.output = bitwise.push(Node::Apply(Binary::Xor, 0, 1));
     let xor = target.function(bitwise)?;
-    let _ = m.define("word_xor", xor)?;
+    let _ = m.define_artifact("word_xor", xor)?;
+    // walk(a, b, depth) recurses through step and ends at a C function.
+    let start = Block::new([w, w, w]);
+    let zero = start.push(Node::Const(w, 0));
+    let stop = start.push(Node::Apply(Binary::Eq, 2, zero));
+    start.exit = Exit::Branch(stop, new Edge(1, [0, 1]), new Edge(2, [0, 1, 2]));
+    let base = Block::new([w, w]);
+    let reply = base.push(Node::Direct("external_mix", [1, 0, 1, 0, 1, 0, 1, 0, 1, 0], w));
+    base.exit = Exit::Return(reply);
+    let more = Block::new([w, w, w]);
+    let one = more.push(Node::Const(w, 1));
+    let next = more.push(Node::Apply(Binary::Sub, 2, one));
+    let value = more.push(Node::Direct("step", [0, 1, next], w));
+    more.exit = Exit::Return(value);
+    let _ = m.graph("walk", new Graph([start, base, more], w))?;
+
+    let step = Function::new([w, w, w], w);
+    let child = step.push(Node::Direct("walk", [0, 1, 2], w));
+    step.output = step.push(Node::Apply(Binary::Add, child, 0));
+    let _ = m.function("step", step)?;
     return Ok(m.finish());
 }
 

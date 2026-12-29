@@ -1,4 +1,8 @@
-use armature::ir::{Node, Width, Error, infer};
+use armature::Artifact;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::infer;
 
 /// Argument IDs belong to the source block. Assignment is simultaneous.
 class Edge {
@@ -99,10 +103,18 @@ fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
 }
 
 trait GraphBackend<T> {
-    fn emit_graph(T backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {}
+    fn emit_graph(T backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {}
 }
 
 fn generate_graph<T: GraphBackend>(T backend, Graph g) -> Result<Vec<byte>, Error> {
+    let output = generate_graph_artifact(backend, g)?;
+    if output.relocations.len() != 0 {
+        raise Error::UnresolvedRelocations;
+    }
+    return Ok(output.bytes);
+}
+
+fn generate_graph_artifact<T: GraphBackend>(T backend, Graph g) -> Result<Artifact, Error> {
     let types = verify_graph(g)?;
     return backend.emit_graph(g, types);
 }

@@ -1,3 +1,5 @@
+use armature::ir::call_inputs;
+use armature::Artifact;
 use armature::machine::Condition;
 use armature::ir::Binary;
 use armature::ir::operands;
@@ -52,7 +54,8 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
         if x == id || y == id {
             return false;
         }
-        if let Node::Call(pointer, inputs, _) = node {
+        if let Some(pair) = call_inputs(node) {
+            let (pointer, inputs) = pair;
             if pointer == id {
                 return false;
             }
@@ -316,7 +319,7 @@ fn lower<T: Locations>(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
-) -> Result<Vec<byte>, Error> {
+) -> Result<Artifact, Error> {
     // A rare range miss replays the same placements with long branches.
     // The usual path needs no size estimates, code shifting or extra pass.
     let first = emit_graph_body(source, target, g, types, emit_nodes, false);
@@ -333,7 +336,7 @@ fn emit_graph_body<T: Locations>(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
     bool far,
-) -> Result<Vec<byte>, Error> {
+) -> Result<Artifact, Error> {
     let args = target.abi.args;
     let scratch = target.abi.pointer;
     // Reserve one shared area for wide edges, including loops to block zero.
@@ -464,7 +467,7 @@ fn emit_graph_body<T: Locations>(
             raise Error::JumpRange(dest);
         }
     }
-    return Ok(code.finish());
+    return Ok(code.artifact());
 }
 
 /// Reuse one target and its allocation policy across verified graphs.
@@ -487,7 +490,7 @@ impl GraphBackend for GraphCompiler {
         GraphCompiler backend,
         Graph g,
         Vec<Vec<Width>> types,
-    ) -> Result<Vec<byte>, Error> {
+    ) -> Result<Artifact, Error> {
         let alloc = backend.allocator;
         return lower(alloc, alloc.target, g, types, backend.emit);
     }

@@ -106,7 +106,11 @@ nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
 A location of -1 has no code to emit. A location of -2 still requires
 the effect. Locations 32 and above are stack slots starting at 32.
 Use `stack::reload` and `stack::access` for those locations. Pass each
-call's corresponding live mask from `saved` to `calls::indirect`.
+indirect call's corresponding live mask from `saved` to `calls::indirect`.
+For `Node::Direct`, use `calls::emit_call` with pointer ID −1, the name
+and a target callback. Call `code.relocate(kind, symbol, addend)` at
+the start of the field to patch. Return `code.artifact()` from the backend
+to preserve [relocations](modules.md#code-and-relocation-records).
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.

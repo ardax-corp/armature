@@ -20,6 +20,24 @@ Its internal representations and optimizer passes are outside the contract.
 See the [design decisions and research issues](docs/design.md) for the
 order of analysis, correctness checks and allocator changes.
 
+## Scalar coverage
+
+- **Integers.** I32 and I64 currently cover wrapping add, subtract and
+  multiply, bitwise operations, equality, signed and unsigned less-than,
+  and explicit extension and truncation. Complete the comparison family,
+  shifts, rotations, signed and unsigned division and remainder, bit counts,
+  byte swaps and checked arithmetic. Specify exceptional cases such as
+  division by zero, signed overflow and large shift counts before lowering.
+- **Booleans.** Comparisons yield I32 zero or one. Branches require I32
+  and test for nonzero. Add explicit boolean operations and verification,
+  and distinguish logical values from byte storage and C ABI conventions.
+- **Floating point.** F32 and F64 need typed constants, arithmetic,
+  ordered and unordered comparisons, conversions, bit reinterpretation,
+  loads, stores, register classes, spills, block arguments and calls. Test
+  signed zeros, infinities, subnormals, NaNs, rounding and conversion limits.
+  Select target features explicitly, including RISC-V F and D. The current
+  LP64D ELF flag alone does not provide floating-point instructions.
+
 ## Milestones
 
 The postfix API now supports word comparisons, structured branches and
@@ -34,7 +52,7 @@ stack slots and restore the stack before each block transfer. Both support
 
 The native targets support [comparison branches](docs/blocks.md#comparison-branches)
 and fallthrough selection, including short branches on [RV64](docs/riscv64.md).
-All three native emitters support [indirect C calls](docs/calls.md) with integer
+All three native emitters support [named and indirect C calls](docs/calls.md) with integer
 arguments in registers and on the stack. Functions and graph blocks accept
 up to 256 integer parameters, including stack arguments on loop backedges.
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
@@ -51,8 +69,7 @@ Coil engines and all three Armature targets.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** Add callee-saved register
-   allocation, floating point, aggregate passing and external symbol relocations.
-   Test direct calls between generated functions and external C symbols.
+   allocation, floating point, aggregate passing and signature checking.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

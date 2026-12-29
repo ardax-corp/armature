@@ -59,7 +59,7 @@ postfix interface remains specific to x86-64 and AArch64.
 
 - Arguments 1–8 arrive in a0–a7. Additional arguments occupy consecutive
   eight-byte slots beginning at the incoming SP. The result is in a0.
-  Keep SP 16-byte aligned. Indirect calls save ra, preserve live values
+  Keep SP 16-byte aligned. Named and indirect calls save ra, preserve live values
   and follow the [live-word contract](calls.md#finding-live-values-during-a-call).
 - **Sign-extend all I32 arguments and results to 64 bits**, including
   unsigned values. The encoder maintains this invariant through loads,
@@ -75,8 +75,9 @@ postfix interface remains specific to x86-64 and AArch64.
   inverted condition skips a JAL. Its displacement is measured from
   the JAL instruction. `JumpRange` reports a displacement outside
   −1,048,576 through +1,048,572 bytes.
-- No named external calls, floating-point instructions or vector code
-  are emitted. To call a C function, provide its address as an I64.
+- [Named calls](calls.md#calling-by-name) use AUIPC and JALR with
+  `R_RISCV_CALL_PLT`. You can also pass an I64 function pointer.
+  Floating-point and vector instructions are pending.
 
 ## Verification
 
