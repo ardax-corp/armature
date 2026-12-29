@@ -338,6 +338,35 @@ def check_mixed_clobbers(arch):
     print(arch, "64 mixed callback clobber checks passed")
 
 
+def check_sites(arch):
+    cpu, x, y, result, sp, pc, machine = registers(arch)
+    path = Path(sys.argv[1]) / (arch + "-traps-linked")
+    load(cpu, path, machine)
+    symbols = function_symbols(path)
+    cpu.mem_map(TOP - 4096, 12288)
+    observed = []
+
+    def observe(cpu, address, size, data):
+        observed.append((cpu.reg_read(x), cpu.reg_read(y)))
+        cpu.emu_stop()
+
+    addr = symbols["observe"]
+    cpu.hook_add(u.UC_HOOK_CODE, observe, begin=addr, end=addr)
+    maximum = (1 << 63) - 1
+    for name, a, b, reason, site in [
+            ("sum", maximum, 1, 1, 0), ("divide", 1, 0, 2, 1),
+            ("divide", 1 << 63, MASK, 1, 1), ("power", 2, MASK, 3, 2),
+            ("power", maximum, 2, 1, 2), ("power", 3, 40, 1, 2),
+            ("series", maximum, 1, 1, 3), ("left_shift", 2, 64, 4, 6)]:
+        observed.clear()
+        prepare(cpu, arch, sp)
+        cpu.reg_write(x, a)
+        cpu.reg_write(y, b)
+        cpu.emu_start(symbols[name], STOP, count=4096)
+        assert observed == [(reason, site)], (arch, name, observed)
+    print(arch, "located trap handlers received the expected reason and source site")
+
+
 def check_traps(arch):
     cpu, x, y, result, sp, pc, machine = registers(arch)
     entry = load(cpu, Path(sys.argv[1]) / (arch + "-traps-linked"), machine)
@@ -684,6 +713,7 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check_limbs(target)
     check_vectors(target)
     check_traps(target)
+    check_sites(target)
     check_c_entry(target, "floating")
     check_c_entry(target, "records")
     check_records(target)

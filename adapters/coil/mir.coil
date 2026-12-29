@@ -1,3 +1,4 @@
+use coil::sites::Trace;
 use collections::set::HashSet;
 use coil::power::Powers;
 use coil::guards::checked;
@@ -460,6 +461,7 @@ fn lower(
     string handler,
     bool recursive,
     HashSet<int> wrapping,
+    Trace trace,
 ) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
@@ -580,7 +582,7 @@ fn lower(
             let b = lookup(values, choice.no)?;
             if choice.power {
                 block.exit = Exit::Jump(new Edge(blocks.len() + powers.blocks.len(), [a, b]));
-                powers.expand(next, choice.dst, handler);
+                powers.expand(next, choice.dst, handler, trace.record(choice.dst));
             } else {
                 block.exit = Exit::Branch(
                     lookup(values, src.operand)?,
@@ -643,7 +645,7 @@ fn lower(
     for positions in powers.sites {
         sites.push(positions);
     }
-    let result = checked(g, widths, sites, handler, wrapping);
+    let result = checked(g, widths, sites, handler, wrapping, trace);
     if verify_graph(result).is_err() {
         raise "invalid checked MIR graph";
     }
@@ -770,5 +772,14 @@ fn parse_body(string dump, string name, string handler, int self_label) -> Resul
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, result_type, flags, handler, self_label >= 0, HashSet::new());
+    return lower(
+        blocks,
+        labels,
+        result_type,
+        flags,
+        handler,
+        self_label >= 0,
+        HashSet::new(),
+        Trace::new(false),
+    );
 }

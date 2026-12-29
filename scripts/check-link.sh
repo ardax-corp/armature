@@ -21,7 +21,7 @@ for arch in x86_64 aarch64 riscv64; do
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_module tests/module.c target/layout-check.c "target/$arch-module.o" -o "target/$arch-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -Wl,-e,checked_shift tests/traps.c "target/$arch-traps.o" -o "target/$arch-traps-linked"
+        -Wl,-e,checked_shift tests/traps.c "target/$arch-traps.o" "target/$arch-sites.o" -o "target/$arch-traps-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_floating tests/floating.c "target/$arch-floating.o" -o "target/$arch-floating-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \

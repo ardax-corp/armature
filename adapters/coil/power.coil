@@ -36,13 +36,13 @@ impl Powers {
         self.base = self.base + ids.len();
     }
 
-    pub fn expand(int done, int site, string handler) {
+    pub fn expand(int done, int site, string handler, int trap_site) {
         let start = self.first + self.blocks.len();
         let w = Width::I64;
         let entry = Block::new([w, w]);
         let zero = entry.push(Node::Const(w, 0));
         let one = entry.push(Node::Const(w, 1));
-        let location = entry.push(Node::Const(w, site));
+        let location = entry.push(Node::Const(w, trap_site));
         let negative = entry.push(Node::Apply(Binary::LtS, 1, zero));
         entry.exit = Exit::Branch(
             negative,

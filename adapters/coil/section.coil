@@ -1,3 +1,4 @@
+use coil::sites::{Trace, TrapSite};
 use collections::set::HashSet;
 
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
@@ -34,6 +35,7 @@ class Reader {
     at: int,
     types: int,
     count: int,
+    scopes: int,
 }
 
 impl Reader {
@@ -362,11 +364,46 @@ impl Reader {
         }
     }
 
-    fn metadata() {
-        for i in 0..3 {
-            self.table(16)?;
-            self.table(8)?;
+    // Coil's op_loc prefers the operation span and falls back to the
+    // value span. A more precise span replaces the inline scope too.
+    fn locations(Trace trace) {
+        let count = self.word()?;
+        for i in 0..count {
+            let id = self.word()?;
+            let file = self.word()?;
+            let start = self.word()?;
+            let end = self.word()?;
+            let index = trace.find(id);
+            if index >= 0 {
+                trace.sites[index] = new TrapSite(trace.body, id, file, start, end, 0);
+            }
         }
+        let scoped = self.word()?;
+        for i in 0..scoped {
+            let id = self.word()?;
+            let scope = self.word()?;
+            if scope > self.scopes {
+                raise "invalid MIR inline scope";
+            }
+            let index = trace.find(id);
+            if index >= 0 {
+                trace.sites[index].scope = scope;
+            }
+        }
+    }
+
+    fn metadata(Trace trace, bool has_sites) {
+        if has_sites {
+            self.locations(trace)?;
+            self.locations(trace)?;
+        } else {
+            for i in 0..2 {
+                self.table(16)?;
+                self.table(8)?;
+            }
+        }
+        self.table(16)?;
+        self.table(8)?;
         self.table(8)?;
         self.table(4)?;
         self.table(4)?;
@@ -400,8 +437,8 @@ impl Reader {
         if self.octet()? != 35 {
             raise "expected CNMIR format 35";
         }
-        let scopes = self.word()?;
-        for i in 0..scopes {
+        self.scopes = self.word()?;
+        for i in 0..self.scopes {
             self.table(1)?;
             let _ = self.take(17)?;
         }
@@ -414,6 +451,7 @@ impl Reader {
         string name,
         string handler,
         HashMap<string, string> symbols,
+        Trace trace,
     ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
         for b in bytes {
@@ -498,22 +536,25 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
-        self.metadata()?;
-        return lower(blocks, labels, result, flags, handler, false, wrapping);
+        let start = trace.sites.len();
+        let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
+        self.metadata(trace, trace.sites.len() > start)?;
+        return Ok(graph);
     }
 }
 
 /// Import in section order. Bind only the supplied bodies and the optional
 /// trap handler. No partial group escapes if a signature disagrees.
-fn import_group(
+fn decode_group(
     Vec<byte> section,
     Vec<string> names,
     string handler,
+    Trace trace,
 ) -> Result<Vec<Graph>, string> {
     if names.len() == 0 {
         raise "empty MIR group";
     }
-    let reader = new Reader(section, 0, 0, 0);
+    let reader = new Reader(section, 0, 0, 0, 0);
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
@@ -522,7 +563,8 @@ fn import_group(
         if name == "" || handler == name {
             raise "invalid MIR function or trap handler";
         }
-        let g = reader.body(name, handler, symbols)?;
+        trace.body = graphs.len();
+        let g = reader.body(name, handler, symbols, trace)?;
         if !signatures.declare(name, g.blocks[0].params, g.result).unwrap_or(false) {
             raise "duplicate MIR function";
         }
@@ -563,6 +605,25 @@ fn import_group(
         i = i + 1;
     }
     return Ok(graphs);
+}
+
+fn import_group(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+) -> Result<Vec<Graph>, string> {
+    return decode_group(section, names, handler, Trace::new(false));
+}
+
+/// Use the handler's second argument as an index into the returned site table.
+fn import_located(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let trace = Trace::new(true);
+    let graphs = decode_group(section, names, handler, trace)?;
+    return Ok((graphs, trace.sites));
 }
 
 fn import_section(Vec<byte> section, string name, string handler) -> Result<Graph, string> {

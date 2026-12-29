@@ -248,7 +248,7 @@ and inner names, entry block zero, scalar arguments and one scalar result.
 It supports the integer, floating-point, Boolean, phi and select operations
 described above. Indirect calls, heap operations, cleanup pads and
 multiword results are unsupported.
-Source locations are skipped. Trap sites still use MIR value IDs.
+For source-level diagnostics, opt into [trap locations](#report-source-locations-for-traps).
 
 The binary reader also recognizes six scalar `prelude::num` operations.
 All lower to ordinary Armature IR without linking a runtime helper.
@@ -292,6 +292,45 @@ The test helper extracts known adjacent bodies from controlled fixtures
 only. For arbitrary source files, keep using `scripts/coil-object.sh`
 until Coil's driver exposes this boundary. Use trusted compiler output,
 since the adapter does not replace Coil's archive verifier.
+
+### Report source locations for traps
+
+Call `coil::section::import_located(section, names, handler)` to
+distinguish failures across functions in one section. It returns
+`Result<(Vec<Graph>, Vec<TrapSite>), string>`. Use
+`coil::sites::TrapSite` for the table entry type. The handler keeps the
+same [two-word calling convention](#integer-traps). Its second argument
+now indexes the returned table, starting at zero. Keep the table with the
+corresponding object. IDs are local to this import. If several objects
+share a runtime, use separate handler wrappers to identify the table.
+
+The file driver accepts `--sites` after the handler. For example, after
+running the fixture scripts above, generate an object and its table.
+
+```sh
+target/test-section x86_64 sum,divide,power,series,left_shift target/sites.cnmir report --sites \
+    > target/checked.o 2> target/checked.sites
+```
+
+On success each line of standard error contains seven space-separated
+integers in this order.
+
+| Field | Meaning |
+| --- | --- |
+| Site | Index passed to the handler |
+| `body` | Zero-based index in `names` |
+| `value` | Original MIR destination number within that body |
+| `file` | Index in Coil's source file table, or 4294967295 when unknown |
+| `start_byte`, `end_byte` | Start and exclusive end in the original file |
+| `scope` | Zero for the function itself, otherwise one plus the inline scope table index |
+
+Check `site.known()` before using the byte range. When debug information
+is absent, use the body and value for diagnostics. Keep Coil's file and
+inline scope tables to resolve the indices. The adapter prefers the
+operation's location and falls back to the value's location. It keeps
+one entry per guarded expression, including a single entry for all
+checks generated from one exponentiation. The default imports skip
+the location tables and continue to pass the MIR value number.
 
 ## Integration and testing
 

@@ -1,3 +1,4 @@
+use coil::sites::Trace;
 use collections::set::HashSet;
 
 // Only integer arithmetic needs guards. Track every operand across splits,
@@ -225,6 +226,7 @@ fn checked(
     Vec<Vec<int>> sites,
     string handler,
     HashSet<int> wrapping,
+    Trace trace,
 ) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
@@ -280,7 +282,7 @@ fn checked(
                 } else if common == 0 {
                     metadata.push(b.push(Node::Const(Width::I64, kind)));
                 }
-                let site = b.push(Node::Const(Width::I64, location));
+                let site = b.push(Node::Const(Width::I64, trace.record(location)));
                 metadata.push(site);
                 let params: Vec<Width> = Vec::new();
                 let args: Vec<int> = Vec::new();

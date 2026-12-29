@@ -126,6 +126,53 @@ def numeric():
     print("Numeric host signatures and checked arithmetic relocations passed")
 
 
+def locations():
+    header, bodies = fixture_bodies("integer")
+    names = ["sum", "divide", "power", "series", "left_shift"]
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    path = Path("target/sites.cnmir")
+    path.write_bytes(data)
+    source = Path("adapters/fixtures/integer.coil").read_bytes()
+    expected = [(0, b"x + y"), (1, b"x / y"), (2, b"x ** n"), (3, b"acc * 3"),
+                (3, b"acc * 3 + i"), (3, b"i + 1"), (4, b"x << y")]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                              "observe", "--sites"], capture_output=True, check=True)
+        Path(f"target/{arch}-sites.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert len(rows) == len(expected), rows
+        for index, (site, body, value, file_id, start, end, scope) in enumerate(rows):
+            assert site == index and scope == 0 and file_id != 0xffffffff
+            assert (body, source[start:end]) == expected[index], rows
+        assert [row[2] for row in rows[:3]] == [2, 2, 2]
+    # Replace the two location tables of a simple sum. Both the source
+    # value and its operation have records, but only the latter is inlined.
+    single = header + struct.pack("<I", 1) + bodies["sum"]
+    ret = struct.pack("<BBIBI", 2, 1, 2, 0, 0)
+    offset = single.index(ret, len(header)) + len(ret)
+    end = offset
+    for stride in (16, 8, 16, 8):
+        end += 4 + stride * struct.unpack_from("<I", single, end)[0]
+    value = struct.pack("<6I", 1, 2, 5, 6, 9, 0)
+    op = struct.pack("<8I", 1, 2, 8, 10, 12, 1, 2, 1)
+    for tables, expected_row in [(value + op, [8, 10, 12, 1]),
+                                 (bytes(16), [0xffffffff, 0, 0, 0])]:
+        test = Path("target/debug.cnmir")
+        test.write_bytes(single[:offset] + tables + single[end:])
+        run = subprocess.run(["target/test-section", "x86_64", "sum", test,
+                              "observe", "--sites"], capture_output=True, check=True)
+        assert list(map(int, run.stderr.split())) == [0, 0, 2] + expected_row
+    # Wrapping operations have no failure sites, even though their raw IR
+    # also represents ordinary checked arithmetic.
+    run = subprocess.run(["target/test-section", "x86_64",
+                          "wrap_mix,fits_product,guarded_wrap,square_root",
+                          "target/numeric.cnmir", "observe", "--sites"],
+                         capture_output=True, check=True)
+    row, = run.stderr.splitlines()
+    assert list(map(int, row.split()[:3])) == [0, 2, 3]
+    print("Trap sites match Coil expression spans across bodies and inline scopes")
+
+
 def check():
     count = 0
     for fixture in ("integer", "floating", "boolean", "select"):
@@ -145,6 +192,7 @@ if __name__ == "__main__":
     recursion()
     group()
     numeric()
+    locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])
     assert handled == Path("target/divide-handler.o").read_bytes()

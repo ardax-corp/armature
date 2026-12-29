@@ -34,7 +34,8 @@ order of analysis, correctness checks and allocator changes.
   The three CPU targets support explicit traps and optional calls to a
   runtime handler. The [Coil adapter](docs/coil.md#integer-traps) checks
   division by zero, signed overflow, dynamic shift counts and exponentiation.
-  Add source spans and integration with Coil's panic runtime.
+  The binary adapter can report [source spans](docs/coil.md#report-source-locations-for-traps).
+  Connect the handler to Coil's panic runtime.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
   byte storage, branches and native C `_Bool` arguments and results across
   all three targets, including stacked arguments and callbacks.
