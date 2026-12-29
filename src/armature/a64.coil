@@ -19,6 +19,7 @@ use armature::Artifact;
 use armature::ir::is_shift;
 use armature::machine::Condition;
 use armature::immediates::select;
+use armature::flags::tests_wrap;
 use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
@@ -286,6 +287,8 @@ fn emit_range(
     let call_index = 0;
     let params = widths.len() - nodes.len();
     let id = start;
+    let flag_id = -1;
+    let carry_set = false;
     while id < end {
         let node = nodes[id - params];
         let location = regs[id];
@@ -295,6 +298,19 @@ fn emit_range(
         }
         id = id + 1;
         if dst == -1 || dst == REMATERIALIZE {
+            continue;
+        }
+        if id - 1 == flag_id {
+            // CSET CS after addition, CC after subtraction (borrow).
+            let inverse = if carry_set {
+                3
+            } else {
+                2
+            };
+            code.word(0x1a9f07e0 | (inverse << 12) | dst);
+            if location >= FIRST_SLOT {
+                access(code, target, dst, location, true);
+            }
             continue;
         }
         match node {
@@ -494,7 +510,14 @@ fn emit_range(
                         rhs = 17;
                     }
                     let src = size | (rhs << 16) | (lhs << 5);
-                    if is_division(op) {
+                    if (op == Binary::Add || op == Binary::Sub) &&
+                       id < end &&
+                       regs[id] >= 0 &&
+                       tests_wrap(nodes[id - params], op, a, b, id - 1) {
+                        flag_id = id;
+                        carry_set = op == Binary::Add;
+                        code.word(0x20000000 | opcode | src | dst);
+                    } else if is_division(op) {
                         divide(
                             code,
                             target,

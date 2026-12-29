@@ -1,0 +1,46 @@
+use tests::assert;
+use armature::flags::tests_wrap;
+use armature::limbs::add_carry;
+use armature::limbs::sub_borrow;
+use armature::limbs::widening_mul;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::ssa::Builder;
+use armature::ssa::scheduled_graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+
+test("only the exact unsigned wrap predicates can reuse arithmetic flags") {
+    let carry = Node::Apply(Binary::LtU, 2, 0);
+    let borrow = Node::Apply(Binary::LtU, 0, 1);
+    assert!(tests_wrap(carry, Binary::Add, 0, 1, 2));
+    assert!(tests_wrap(carry, Binary::Add, 1, 0, 2));
+    assert!(!tests_wrap(carry, Binary::Add, 3, 1, 2));
+    assert!(!tests_wrap(carry, Binary::Sub, 0, 1, 2));
+    assert!(!tests_wrap(borrow, Binary::Add, 0, 1, 2));
+    assert!(!tests_wrap(borrow, Binary::Sub, 1, 0, 2));
+    assert!(tests_wrap(borrow, Binary::Sub, 0, 1, 2));
+    assert!(!tests_wrap(Node::Apply(Binary::LtS, 0, 1), Binary::Sub, 0, 1, 2));
+}
+
+test("limb IDs can cross SSA blocks and an incoming bit must be I32") {
+    let w = Width::I64;
+    let s = Builder::new([w, w, w]);
+    let (lo, hi) = widening_mul(s, Extension::Unsigned, 0, 1);
+    let (_, carry) = add_carry(s, lo, 2, None);
+    s.end(Exit::Jump(new Edge(1, [carry])));
+    let bit = s.begin([Width::I32]);
+    let (value, _) = sub_borrow(s, hi, 2, Some(bit));
+    s.end(Exit::Return(value));
+    assert!(verify_graph(scheduled_graph(s.finish(w))?).is_ok());
+
+    let f = Function::new([w, w], w);
+    let (bad, _) = add_carry(f, 0, 1, Some(0));
+    f.output = bad;
+    assert!(verify(f).is_err());
+}

@@ -19,6 +19,7 @@ use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::machine::Condition;
 use armature::immediates::select;
+use armature::flags::tests_wrap;
 use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
@@ -452,6 +453,7 @@ fn emit_range(
     let paired = false;
     let params = widths.len() - nodes.len();
     let id = start;
+    let flag_id = -1;
     while id < end {
         let node = nodes[id - params];
         let location = regs[id];
@@ -465,6 +467,14 @@ fn emit_range(
             continue;
         }
         if dst == -1 || dst == REMATERIALIZE {
+            continue;
+        }
+        if id - 1 == flag_id {
+            code.x86_rr(0x0f92, 0, dst, false);
+            code.x86_rr(0x0fb6, dst, dst, false);
+            if location >= FIRST_SLOT {
+                access(code, target, dst, location, true);
+            }
             continue;
         }
         match node {
@@ -684,7 +694,16 @@ fn emit_range(
                         11,
                         emit_constant,
                     );
-                    if is_division(op) || is_high_product(op) {
+                    if (op == Binary::Add || op == Binary::Sub) &&
+                       id < end &&
+                       regs[id] >= 0 &&
+                       tests_wrap(nodes[id - params], op, a, b, id - 1) {
+                        flag_id = id;
+                        if dst != lhs {
+                            code.x86_rr(0x8b, dst, lhs, wide);
+                        }
+                        code.x86_rr(opcode, dst, rhs, wide);
+                    } else if is_division(op) || is_high_product(op) {
                         if used < 0 {
                             used = occupied(regs);
                         }

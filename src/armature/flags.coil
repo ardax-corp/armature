@@ -1,0 +1,13 @@
+use armature::ir::{Node, Binary};
+
+// An adjacent unsigned comparison can read the arithmetic flags directly.
+// Require the exact SSA operands even when allocation reuses a register.
+fn tests_wrap(Node next, Binary op, int a, int b, int result) -> bool {
+    if let Node::Apply(Binary::LtU, x, y) = next {
+        if op == Binary::Add {
+            return x == result && (y == a || y == b);
+        }
+        return op == Binary::Sub && x == a && y == b;
+    }
+    return false;
+}

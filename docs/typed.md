@@ -205,6 +205,54 @@ fn main() {
 }
 ```
 
+## Limb arithmetic
+
+Use `armature::limbs` to build multiword arithmetic from I64 limbs.
+All three helpers append ordinary instructions to a `Function`, `Block`
+or SSA `Builder` and return a pair of value IDs.
+
+| Helper | First ID | Second ID |
+| --- | --- | --- |
+| `add_carry(sink, a, b, incoming)` | Low I64 of a + b + input | I32 carry, one if the sum exceeds 2⁶⁴−1 |
+| `sub_borrow(sink, a, b, incoming)` | Low I64 of a − b − input | I32 borrow, one if the difference is negative |
+| `widening_mul(sink, sign, a, b)` | Low I64 of a × b | High I64 of the exact product |
+
+For addition and subtraction, treat the limbs as unsigned. Use `None`
+for zero input or `Some(id)` for the preceding carry or borrow. The ID
+must name an I32 value of zero or one. The verifier checks the type.
+If the input comes from an arbitrary integer, normalize it first with
+a comparison against zero. For multiplication, choose `Extension::Signed`
+or `Extension::Unsigned` to interpret both inputs.
+
+This example adds two two-limb numbers, writes the low and high words
+to a caller-provided 16-byte buffer and returns the carry beyond bit 127.
+The parameters are the output address, left low and high words, then
+right low and high words.
+
+```coil
+use armature::ir::{Function, Node, Width, generate};
+use armature::limbs::add_carry;
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w, w], Width::I32);
+    let (low, bit) = add_carry(f, 1, 3, None);
+    let (high, out) = add_carry(f, 2, 4, Some(bit));
+    let _ = f.push(Node::Store(0, low));
+    let _ = f.push(Node::StoreAt(0, 8, high));
+    f.output = out;
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+Carry IDs can cross block edges like other I32 values. For adjacent
+arithmetic and wrap checks on register operands, x86-64 and AArch64
+can read the arithmetic flags directly. RV64 uses unsigned comparisons.
+The current lowering still materializes intermediate bits between
+limbs. Native carry chains and the C by-value ABI for `__int128`
+are tracked in [#29](https://github.com/ardax-corp/armature/issues/29).
+
 ## High-half multiplication
 
 Use `Binary::MulHighS` for signed operands and `Binary::MulHighU` for

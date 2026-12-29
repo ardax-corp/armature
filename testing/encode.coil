@@ -1,3 +1,6 @@
+use armature::limbs::add_carry;
+use armature::limbs::sub_borrow;
+use armature::limbs::widening_mul;
 use armature::ir::Unary;
 use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
@@ -109,6 +112,74 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 41 {
+        let w = Width::I64;
+        let entry = Block::new([w, Width::I32]);
+        let x = entry.push(Node::Load(w, 0));
+        let y = entry.push(Node::LoadAt(w, 0, 16));
+        let (lo, bit) = if a == 0 {
+            add_carry(entry, x, y, Some(1))
+        } else {
+            sub_borrow(entry, x, y, Some(1))
+        };
+        entry.exit = Exit::Jump(new Edge(1, [0, bit, lo]));
+        let finish = Block::new([w, Width::I32, w]);
+        let _ = finish.push(Node::Store(0, 2));
+        let u = finish.push(Node::LoadAt(w, 0, 8));
+        let v = finish.push(Node::LoadAt(w, 0, 24));
+        let (hi, out) = if a == 0 {
+            add_carry(finish, u, v, Some(1))
+        } else {
+            sub_borrow(finish, u, v, Some(1))
+        };
+        let _ = finish.push(Node::StoreAt(0, 8, hi));
+        finish.exit = Exit::Return(out);
+        let g = new Graph([entry, finish], Width::I32);
+        return match t {
+            Native::SystemV64 => Ok(generate_graph(new SystemV(), g).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
+        };
+    } else if op == 40 {
+        // Input arrays and result share a buffer. Each step overwrites
+        // the corresponding left limb, then returns the final flag.
+        let w = Width::I64;
+        let f = Function::new([w, Width::I32], Width::I32);
+        let incoming: Option<int> = None;
+        if d != 0 {
+            incoming = Some(1);
+        }
+        let i = 0;
+        while i < b {
+            let lhs = f.push(Node::LoadAt(w, 0, i * 8));
+            let rhs = f.push(Node::LoadAt(w, 0, (i + b) * 8));
+            if a >= 2 {
+                let sign = if a == 2 {
+                    Extension::Unsigned
+                } else {
+                    Extension::Signed
+                };
+                let (lo, hi) = widening_mul(f, sign, lhs, rhs);
+                let _ = f.push(Node::Store(0, lo));
+                f.output = hi;
+                f.result = w;
+            } else {
+                let (value, bit) = if a == 0 {
+                    add_carry(f, lhs, rhs, incoming)
+                } else {
+                    sub_borrow(f, lhs, rhs, incoming)
+                };
+                let _ = f.push(Node::StoreAt(0, i * 8, value));
+                incoming = Some(bit);
+                f.output = bit;
+            }
+            i = i + 1;
+        }
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
     } else if op == 39 {
         let w = if bits == 32 {
             Width::F32
