@@ -49,6 +49,12 @@ for ((i=0; i < $#; i++)); do
                 requests+=("$kind:$value")
             fi
             if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
+        --forward-factory)
+            for offset in 1 2; do
+                positions+=("$((i+offset))")
+                requests+=("forward:@${options[i+offset]:-}")
+            done
+            ((i+=2)) ;;
         --host) ((i+=3)) ;;
         --callback) ((i+=4)) ;;
     esac

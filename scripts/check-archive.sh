@@ -61,7 +61,8 @@ for arch in x86_64 aarch64 riscv64; do
         --factory adder invoke_add i64,i64,i64 --factory adjust invoke_add i64,i64,i64 \
         --factory pick_op invoke_pick i64,i64,i64 \
         --factory joined invoke_pick i64,i64,i64 \
-        --factory nested invoke_pick i64,i64,i64
+        --factory nested invoke_pick i64,i64,i64 \
+        --forward-factory preset configured --forward-factory configured nested
     "$driver" "$work/carried.ccoil" --closure run_carried,run_lag "$arch" "$work/carried.o" \
         --callback consume 0 invoke_old i64,i64,i64 \
         --capture-in carried invoke_old i64,i64,i64 --capture-in lag invoke_old i64,i64,i64 \
@@ -178,6 +179,8 @@ reject "$captures" 'no captured target' --closure captured x86_64 "$work/existin
     --capture-in apply_twice invoke_capture i64,i64,i64
 reject "$input" 'missing function' --closure weighted_total x86_64 "$work/existing.o" \
     --import @typo other i64
+reject "$work/factory.ccoil" 'cyclic MIR factory wrappers' --closure preset x86_64 "$work/existing.o" \
+    --forward-factory preset configured --forward-factory configured preset
 reject "$two" 'expected MIR factory heap result' --closure two x86_64 "$work/existing.o" \
     --factory two invoke_two i64,i64,i64
 reject "$captures" 'expected MIR factory heap result' --closure captured x86_64 "$work/existing.o" \

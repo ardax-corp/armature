@@ -545,6 +545,9 @@ def factories():
             "--factory", f"{pick},{small},1,{large},2", "invoke_pick", "i64,i64,i64",
             "--factory", f"{label('joined')},{left},1,{right},2", "invoke_pick", "i64,i64,i64",
             "--factory", f"{label('nested')},{one},1,{two},2,{three},3", "invoke_pick", "i64,i64,i64"]
+    preset, configured = str(label("preset")), str(label("configured"))
+    opts += ["--forward-factory", preset, configured,
+             "--forward-factory", configured, str(label("nested"))]
     # Callers can precede both the factory and its lambda.
     names = ["combine", "rolling"] + [n for n in bodies if n not in ("combine", "rolling")]
     key = ",".join(names)
@@ -555,6 +558,13 @@ def factories():
         obj = Path(f"target/{arch}-factory.o")
         obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
         assert not subprocess.check_output(["nm", "-u", obj])
+    reject(data, "cyclic MIR factory wrappers", key, *opts[:-1], preset)
+    reject(data, "unknown MIR wrapper destination", key, *opts[:-1], "4294967280")
+    reject(data, "wrong MIR factory wrapper call", key, *opts[:-1], str(pick))
+    reject(data, "invalid MIR factory wrapper", key, *opts, *opts[-3:])
+    reject(data, "missing MIR wrapper definition", key, *opts,
+           "--forward-factory", "4294967280", configured)
+    reject(data, "unsupported MIR type 3", key, *opts[:-6])
     # Both constructors have the same dispatcher. Substituting one
     # branch's result for the other still violates the storage contract.
     joined = bodies["joined"]
@@ -596,7 +606,7 @@ def factories():
     reject(data, "unused MIR factory target", key, *opts[:9],
            opts[9] + ",4294967280,1", *opts[10:])
     reject(data, "conflicting MIR factory dispatchers", key, *opts[:9],
-           f"{pick},{small},1", *opts[10:], "--factory", f"{pick},{large},2", "other", opts[-1])
+           f"{pick},{small},1", *opts[10:], "--factory", f"{pick},{large},2", "other", opts[11])
     reject(data, "unbound MIR closure factory", key, *opts[4:])
     reject(data, "invalid MIR factory constructor", key, "--factory", binding("adder", 2), *opts[2:])
     reject(data, "invalid MIR factory binding", key, "--factory", binding("adder", 0), *opts[2:])

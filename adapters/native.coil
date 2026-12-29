@@ -1,6 +1,6 @@
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, import_factories};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, import_wrappers};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -49,7 +49,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE]";
     }
     let at = 4;
     let handler = "";
@@ -62,6 +62,7 @@ fn main() {
     let callbacks: Vec<CallbackBinding> = Vec::new();
     let functions: Vec<FunctionBinding> = Vec::new();
     let captures: Vec<CaptureBinding> = Vec::new();
+    let wrappers: Vec<FactoryWrapper> = Vec::new();
     let factories: Vec<Factory> = Vec::new();
     let locations = false;
     let access = MemoryAccess::Disabled;
@@ -76,6 +77,9 @@ fn main() {
                 MemoryAccess::Bytewise
             };
             at = at + 1;
+        } else if argv[at] == "--forward-factory" && at + 2 < argv.len() {
+            wrappers.push(new FactoryWrapper(parse_int(argv[at + 1])?, parse_int(argv[at + 2])?));
+            at = at + 3;
         } else if argv[at] == "--factory" && at + 3 < argv.len() {
             let fields = argv[at + 1].split(",");
             if fields.len() < 3 || fields.len() % 2 == 0 {
@@ -133,7 +137,15 @@ fn main() {
     };
     let names = argv[2].split(",");
     let options = new Imports(handler, bindings, hosts, callbacks, locations, access);
-    let (graphs, sites) = import_factories(data, names, options, functions, captures, factories)?;
+    let (graphs, sites) = import_wrappers(
+        data,
+        names,
+        options,
+        functions,
+        captures,
+        factories,
+        wrappers,
+    )?;
     let dispatchers: HashSet<string> = HashSet::new();
     for env in captures {
         if dispatchers.insert(env.symbol) {

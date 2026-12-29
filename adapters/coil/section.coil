@@ -146,6 +146,13 @@ class Factory {
     pub words: int,
 }
 
+/// Forward the final storage argument to one local factory or wrapper.
+/// The destination determines the layout and dispatcher for this label.
+class FactoryWrapper {
+    pub label: int,
+    pub callee: int,
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -188,6 +195,8 @@ class Reader {
     // The largest result sets the caller's slot size. Each return arm
     // must still match its own declared layout and dispatcher.
     factories: HashMap<int, Factory>,
+    wrappers: HashMap<int, int>,
+    forward_to: int,
     layouts: HashMap<int, int>,
     buffer: int,
     factory: Option<Factory>,
@@ -572,6 +581,17 @@ impl Reader {
         let binding = self.callbacks.len() - self.functions.len() + i;
         let origin = self.forwarding.parameter(0xffffffff, 0, binding);
         self.forwarding.incoming(self.active.get_or(dst, -1), origin);
+        if self.forward_to >= 0 {
+            if self.forward_to != factory.label || self.output >= 0 {
+                raise "wrong MIR factory wrapper call";
+            }
+            // The callee writes directly into the outer caller's slot.
+            // Reuse the constructor return checks, including merged exits.
+            self.output = dst;
+            self.forwarding.dispatch(self.active.get_or(dst, -1), self.functions[i].symbol)?;
+            args.push(self.buffer);
+            return;
+        }
         let tag = if self.tagged.contains(factory.target) {
             1
         } else {
@@ -785,9 +805,14 @@ impl Reader {
                 if !self.active.contains(dst) {
                     let _ = self.active.insert(dst, self.forwarding.merged());
                 }
-                self.factory_call(block, factory, dst, args);
-                dst = self.next;
-                self.next = self.next + 1;
+                self.factory_call(block, factory, dst, args)?;
+                // Ordinary callers track the local slot. A wrapper can
+                // return the verified callee result directly, avoiding
+                // a second live copy of the buffer across the call.
+                if self.forward_to < 0 {
+                    dst = self.next;
+                    self.next = self.next + 1;
+                }
             } else if heap {
                 raise "unbound MIR closure factory";
             }
@@ -1086,6 +1111,7 @@ impl Reader {
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
         self.factory = self.factories.get(label_id);
+        self.forward_to = self.wrappers.get_or(label_id, -1);
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
@@ -1193,7 +1219,11 @@ impl Reader {
                         raise "wrong MIR factory return";
                     }
                     returned = true;
-                    block.operand = self.buffer;
+                    block.operand = if self.forward_to >= 0 {
+                        self.output
+                    } else {
+                        self.buffer
+                    };
                 } else if let Some(factory) = self.factory {
                     let id = self.word()?;
                     let phi = self.factory_phi(block, id);
@@ -1249,7 +1279,9 @@ impl Reader {
                         raise "wrong MIR factory phi input";
                     }
                     let _ = arms.remove(pred);
-                    pairs[i] = (pred, self.buffer);
+                    if self.forward_to < 0 {
+                        pairs[i] = (pred, self.buffer);
+                    }
                 } else {
                     let source = blocks[start];
                     let incoming = self.factory_phi(source, id);
@@ -1363,6 +1395,7 @@ fn decode_group(
     Vec<FunctionBinding> named,
     Vec<CaptureBinding> environments,
     Vec<Factory> returns,
+    Vec<FactoryWrapper> wrappers,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let handler = options.handler;
@@ -1449,6 +1482,38 @@ fn decode_group(
         }
         let _ = factories.insert(f.label, f);
     }
+    let destinations: HashMap<int, int> = HashMap::new();
+    for w in wrappers {
+        if w.label < 0 ||
+           w.label >= 0xffffffff ||
+           targets.contains(w.label) ||
+           factories.contains(w.label) ||
+           !destinations.insert(w.label, w.callee) {
+            raise "invalid MIR factory wrapper";
+        }
+    }
+    // Cache the maximum layout once per wrapper, independent of binding
+    // or definition order. An acyclic path cannot exceed the wrapper count.
+    let path: Vec<int> = Vec::new();
+    for w in wrappers {
+        let label = w.label;
+        while !factories.contains(label) {
+            if !destinations.contains(label) {
+                raise "unknown MIR wrapper destination";
+            }
+            if path.len() >= wrappers.len() {
+                raise "cyclic MIR factory wrappers";
+            }
+            path.push(label);
+            label = destinations.get_or(label, -1);
+        }
+        if let Some(root) = factories.get(label) {
+            for entry in path {
+                let _ = factories.insert(entry, new Factory(entry, root.target, root.words));
+            }
+        }
+        path.clear();
+    }
     let reader = new Reader(
         section,
         0,
@@ -1473,6 +1538,8 @@ fn decode_group(
         HashSet::new(),
         0,
         factories,
+        destinations,
+        -1,
         layouts,
         -1,
         None,
@@ -1531,6 +1598,11 @@ fn decode_group(
             raise "duplicate MIR function";
         }
         graphs.push(g);
+    }
+    for w in wrappers {
+        if !symbols.contains(handler + "#" + w.label.show()) {
+            raise "missing MIR wrapper definition";
+        }
     }
     for f in returns {
         if !symbols.contains(handler + "#" + f.label.show()) {
@@ -1615,6 +1687,7 @@ fn import_group(
         section,
         names,
         options,
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -1711,8 +1784,29 @@ fn import_factories(
     Vec<CaptureBinding> captures,
     Vec<Factory> returns,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_wrappers(section, names, options, functions, captures, returns, Vec::new());
+}
+
+fn import_wrappers(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    Vec<Factory> returns,
+    Vec<FactoryWrapper> wrappers,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, functions, captures, returns, trace)?;
+    let graphs = decode_group(
+        section,
+        names,
+        options,
+        functions,
+        captures,
+        returns,
+        wrappers,
+        trace,
+    )?;
     return Ok((graphs, trace.sites));
 }
 

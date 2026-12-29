@@ -68,10 +68,25 @@ fn nested(int a, int b, int c) -> fn(int x) -> int {
 }
 
 #[inline(never)]
+fn configured(int n, int bias) -> fn(int x) -> int {
+    let op = if n > 0 {
+        nested(n, bias, 3)
+    } else {
+        nested(n, bias, 2)
+    };
+    return op;
+}
+
+#[inline(never)]
+fn preset(int n) -> fn(int x) -> int {
+    return configured(n, 7);
+}
+
+#[inline(never)]
 fn run_choice(int n) -> int {
     let f = pick_op(n > 0, n, 4);
     let g = joined(n > 0, n, 4);
-    let h = nested(n, 7, 2);
+    let h = preset(n);
     return f(3) + g(5) + h(2);
 }
 

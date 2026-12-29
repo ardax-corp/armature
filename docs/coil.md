@@ -608,7 +608,9 @@ function capturing two. Both branches use the same dispatcher and can
 write directly into the same buffer. `joined` assigns an `if` expression
 to a local variable and returns that variable. Its two branches meet at
 one return. `nested` chooses between three closures using nested `if`
-expressions. `run_choice` keeps all three factory results live and
+expressions. The wrapper `preset` supplies a default bias to `configured`,
+which calls `nested` with a different offset for positive inputs and merges
+the results. `run_choice` keeps all three factory results live and
 calls each once.
 
 Run on x86-64 Linux after building the archive driver.
@@ -622,14 +624,15 @@ scripts/archive-object.sh target/factory.ccoil --closure combine,rolling,run_cho
     --factory adjust invoke_add i64,i64,i64 \
     --factory pick_op invoke_pick i64,i64,i64 \
     --factory joined invoke_pick i64,i64,i64 \
-    --factory nested invoke_pick i64,i64,i64
+    --factory nested invoke_pick i64,i64,i64 \
+    --forward-factory preset configured --forward-factory configured nested
 cc -DFACTORY_MAIN tests/factory.c target/factory.o -o target/factory
 target/factory
 ```
 
 The [C test](../tests/factory.c) checks buffer boundaries, prints the
 three results for each input from −10 to 20 and checks 10,000 iterations.
-For input 2 the results are 9, 7 and 17.
+For input 2 the results are 9, 7 and 16.
 
 **Calling convention.** The generated factory takes its ordinary scalar
 arguments followed by an eight-byte-aligned writable address in an I64
@@ -652,9 +655,20 @@ jump directly to the next join. The adapter traces each input back to
 its constructor and rejects cycles. All targets must agree on the
 dispatcher and its signature.
 
+**Forwarding through wrappers.** Use `--forward-factory WRAPPER CALLEE`
+once per wrapper in the archive command. Give the final constructor its
+usual `--factory` binding. The order of these options is arbitrary.
+Each wrapper takes scalar arguments and forwards the caller's writable
+address as the last argument to its declared callee. The wrapper returns
+that same address. In the example, a C caller of `preset(n, out)` must
+supply the 32 bytes required by `nested`. Neither wrapper allocates a
+second closure buffer.
+
+Every return path must forward a fresh result from the same named local
+callee. Wrappers can compute arguments or supply defaults. Cycles,
+imported destinations and returning a borrowed parameter are unsupported.
 The closure cannot outlive the caller's buffer. General managed returns
-and forwarding a returned closure out of another Coil function remain
-unsupported.
+remain unsupported.
 
 For raw sections, use `--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES`.
 After the factory entry label, give one pair per distinct target. Each
@@ -664,6 +678,12 @@ Library users can call
 For each target, pass `new Factory(label, target, words)` in the last vector and the
 lambda's `CaptureBinding` in `captures`. The reader checks the binding
 against the constructor and the returned value.
+
+For raw sections, `--forward-factory LABEL CALLEE` takes two numeric
+entry labels. Library users can call `coil::section::import_wrappers`
+with the same arguments as `import_factories` followed by a vector of
+`new FactoryWrapper(label, callee)` bindings. A wrapper inherits its
+callee's capture layout and dispatcher.
 
 ### Create a closure inside a loop
 
