@@ -1,3 +1,4 @@
+use armature::ir::is_comparison;
 use armature::ir::call_inputs;
 use armature::Artifact;
 use armature::machine::Condition;
@@ -31,7 +32,7 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
         return false;
     }
     if let Node::Apply(op, _, _) = b.nodes[i] {
-        if op != Binary::Eq && op != Binary::LtS && op != Binary::LtU {
+        if !is_comparison(op) {
             return false;
         }
     } else {

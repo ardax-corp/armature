@@ -1,3 +1,4 @@
+use armature::ir::is_comparison;
 use armature::registers::layout_for;
 use armature::machine::Machine;
 use armature::builtins::native_machine as machine;
@@ -234,9 +235,7 @@ fn check_block(
                    dst < FIRST_SLOT &&
                    dst == regs[rhs] &&
                    a != rhs &&
-                   op != Binary::Eq &&
-                   op != Binary::LtS &&
-                   op != Binary::LtU {
+                   !is_comparison(op) {
                     raise "two-address operation overwrites right operand";
                 }
             },
@@ -292,7 +291,7 @@ fn check_block(
             if regs[cond] == -1 && cond >= b.params.len() {
                 match b.nodes[cond - b.params.len()] {
                     Node::Apply(op, a, rhs) => {
-                        if op != Binary::Eq && op != Binary::LtS && op != Binary::LtU {
+                        if !is_comparison(op) {
                             raise "invalid deferred operation";
                         }
                         let (src, imm) = select(

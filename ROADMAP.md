@@ -23,9 +23,8 @@ order of analysis, correctness checks and allocator changes.
 ## Scalar coverage
 
 - **Integers.** I32 and I64 currently cover wrapping add, subtract and
-  multiply, bitwise operations, equality, signed and unsigned less-than,
-  and explicit extension and truncation. Complete the comparison family,
-  shifts, rotations, signed and unsigned division and remainder, bit counts,
+  multiply, bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons)
+  and explicit extension and truncation. Add shifts, rotations, signed and unsigned division and remainder, bit counts,
   byte swaps and checked arithmetic. Specify exceptional cases such as
   division by zero, signed overflow and large shift counts before lowering.
 - **Booleans.** Comparisons yield I32 zero or one. Branches require I32

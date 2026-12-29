@@ -64,7 +64,7 @@ by the installed compiler. This prototype accepts the following subset.
 | --- | --- |
 | Signature | I64 parameters, one I64 result, entry block bb0 |
 | Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `iand`, `ior`, `ixor` |
-| Conditions | `icmp.eq`, `icmp.slt`, `icmp.ult` on integers |
+| Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Control flow | `phi.i64`, `jump`, `brif`, `return` |
 
 Calls, runtime-managed values, memory operations, floating point, division

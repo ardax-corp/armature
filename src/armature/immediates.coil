@@ -18,6 +18,20 @@ fn fits(fn(Binary, int) -> bool accepts, Binary op, Node node) -> bool {
     return false;
 }
 
+// Only move a literal across an operation with symmetric operands.
+fn commutes(Binary op) -> bool {
+    return match op {
+        Binary::Add => true,
+        Binary::Mul => true,
+        Binary::And => true,
+        Binary::Or => true,
+        Binary::Xor => true,
+        Binary::Eq => true,
+        Binary::Ne => true,
+        default => false,
+    };
+}
+
 // Return the register operand and the literal ID, or -1 for no immediate.
 // The same rule drives physical liveness, allocation and instruction emission.
 fn select(
@@ -31,11 +45,7 @@ fn select(
     if b >= params && fits(accepts, op, nodes[b - params]) {
         return (a, b);
     }
-    if a >= params &&
-       op != Binary::Sub &&
-       op != Binary::LtS &&
-       op != Binary::LtU &&
-       fits(accepts, op, nodes[a - params]) {
+    if a >= params && commutes(op) && fits(accepts, op, nodes[a - params]) {
         return (b, a);
     }
     return (a, -1);

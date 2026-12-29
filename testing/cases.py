@@ -2,7 +2,8 @@
 from dataclasses import dataclass, field
 import random
 
-OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call".split()
+OPS = "const add sub mul and or xor eq lts ltu trunc zext sext load store call ne les leu gts gtu ges geu".split()
+COMPARISONS = OPS[7:10] + OPS[16:]
 MASK = (1 << 64) - 1
 DATA, CALLBACK = 0x30000, 0x40000
 
@@ -50,7 +51,7 @@ def expression(rng, b, pressure):
         w = rng.choice([32, 64])
         x = rng.choice(ids[w])
         y = rng.choice(ids[w]) if rng.randrange(3) else x
-        op = rng.choice(OPS[1:10] + ["convert", "store", "load", "const"])
+        op = rng.choice(OPS[1:7] + COMPARISONS + ["convert", "store", "load", "const"])
         if op == "convert":
             op = "trunc" if w == 64 else rng.choice(["sext", "zext"])
             w = 96 - w
@@ -62,7 +63,7 @@ def expression(rng, b, pressure):
         elif op == "const":
             v = b.push(op, w, rng.choice([-2147483648, -1, 0, 1, 65535, 2147483647]))
         else:
-            if op in ("eq", "lts", "ltu"):
+            if op in COMPARISONS:
                 w = 32
             v = b.push(op, w, x, y)
         ids[w].append(v)
@@ -110,7 +111,7 @@ def generate(seed):
             back = (1, [v, 0, 2, 3, n, *reversed(order)])
             b.edges = [back, forward]
         else:
-            b.value = b.push(rng.choice(["lts", "ltu"]), 32, v, 1)
+            b.value = b.push(rng.choice(COMPARISONS), 32, v, 1)
             dest = rng.randint(i + 2, stages + 1)
             b.edges = [forward, (dest, [v, v, 2, 3, 4, *range(5, width)])]
     last = Block(width)
@@ -168,9 +169,11 @@ def interpret(blocks, args, memory):
             else:
                 x, y = (values[i] for i in operands)
                 bits = b.width(operands[0])
+                sx, sy = signed(x, bits), signed(y, bits)
                 v = {"add": x + y, "sub": x - y, "mul": x * y, "and": x & y,
                      "or": x | y, "xor": x ^ y, "eq": x == y, "ltu": x < y,
-                     "lts": signed(x, bits) < signed(y, bits)}[op]
+                     "ne": x != y, "leu": x <= y, "gtu": x > y, "geu": x >= y,
+                     "lts": sx < sy, "les": sx <= sy, "gts": sx > sy, "ges": sx >= sy}[op]
             values.append(v & ((1 << w) - 1))
         if not b.edges:
             return values[b.value], memory, events

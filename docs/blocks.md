@@ -107,7 +107,7 @@ as the swap in the example.
 
 ## Comparison branches
 
-Use `Node::Apply` with `Binary::Eq`, `LtS` or `LtU` and pass its result to
+Use any [integer comparison](typed.md#integer-comparisons) and pass its result to
 `Exit::Branch`. When the branch is the comparison's only consumer, native
 lowering keeps its operands live until the exit and tests them there.
 A comparison passed as a call argument, consumed by another instruction

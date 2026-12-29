@@ -1,3 +1,4 @@
+use armature::ir::is_comparison;
 use armature::calls::emit_call;
 use armature::RelocKind;
 use armature::Artifact;
@@ -289,17 +290,7 @@ fn emit_nodes(
                     size = 0x80000000;
                 }
                 // Comparisons select the inverse condition for CSET.
-                let opcode = match op {
-                    Binary::Add => 0x0b000000,
-                    Binary::Sub => 0x4b000000,
-                    Binary::Mul => 0x1b007c00,
-                    Binary::And => 0x0a000000,
-                    Binary::Or => 0x2a000000,
-                    Binary::Xor => 0x4a000000,
-                    Binary::Eq => 1,
-                    Binary::LtS => 10,
-                    Binary::LtU => 2,
-                };
+                let opcode = operation_code(op);
                 if imm >= 0 {
                     immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
@@ -391,14 +382,32 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
-    if op != Binary::Add &&
-       op != Binary::Sub &&
-       op != Binary::Eq &&
-       op != Binary::LtS &&
-       op != Binary::LtU {
+    if op != Binary::Add && op != Binary::Sub && !is_comparison(op) {
         return false;
     }
     return (n >= -4095 && n <= 4095) || ((n & 4095) == 0 && n >= -16773120 && n <= 16773120);
+}
+
+// CSET encodes the inverse of the B.cond condition in its low four bits.
+fn operation_code(Binary op) -> int {
+    return match op {
+        Binary::Add => 0x0b000000,
+        Binary::Sub => 0x4b000000,
+        Binary::Mul => 0x1b007c00,
+        Binary::And => 0x0a000000,
+        Binary::Or => 0x2a000000,
+        Binary::Xor => 0x4a000000,
+        Binary::Eq => 1,
+        Binary::LtS => 10,
+        Binary::LtU => 2,
+        Binary::Ne => 0,
+        Binary::LeS => 12,
+        Binary::LeU => 8,
+        Binary::GtS => 13,
+        Binary::GtU => 9,
+        Binary::GeS => 11,
+        Binary::GeU => 3,
+    };
 }
 
 fn branch(Code code, Condition c, bool invert, bool far) -> int {
@@ -408,9 +417,9 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
         0
     };
     let bits = 0;
-    if c.literal && c.rhs == 0 && c.op == Binary::Eq {
+    if c.literal && c.rhs == 0 && (c.op == Binary::Eq || c.op == Binary::Ne) {
         bits = size | 0x34000000 | c.lhs;
-        if invert != far {
+        if (invert != far) != (c.op == Binary::Ne) {
             bits = bits | (1 << 24);
         }
     } else {
@@ -419,11 +428,7 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
         } else {
             code.word(size | 0x6b00001f | (c.lhs << 5) | (c.rhs << 16));
         }
-        let cc = match c.op {
-            Binary::Eq => 0,
-            Binary::LtS => 11,
-            default => 3,
-        };
+        let cc = operation_code(c.op) ^ 1;
         if invert != far {
             cc = cc ^ 1;
         }

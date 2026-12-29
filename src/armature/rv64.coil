@@ -162,7 +162,15 @@ fn call_reg(Code code, int reg) {
     i_type(code, 0x67, 1, reg, 0);
 }
 
+// RV64 expresses greater-than and less-or-equal with reversed sources.
+fn reversed(Binary op) -> bool {
+    return op == Binary::GtS || op == Binary::GtU || op == Binary::LeS || op == Binary::LeU;
+}
+
 fn fits(Binary op, int n) -> bool {
+    if reversed(op) {
+        return n == 0;
+    }
     if op == Binary::Sub {
         return n >= -2047 && n <= 2048;
     }
@@ -178,9 +186,23 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
         Binary::Or => 6,
         Binary::Xor => 4,
         Binary::Eq => 4,
+        Binary::Ne => 4,
+        Binary::GtS => 2,
+        Binary::LeS => 2,
+        Binary::GeS => 2,
+        Binary::GtU => 3,
+        Binary::LeU => 3,
+        Binary::GeU => 3,
         Binary::LtS => 2,
         Binary::LtU => 3,
     };
+    // A selected literal for a reversed operation is always zero (x0).
+    if reversed(op) {
+        let temp = lhs;
+        lhs = rhs;
+        rhs = temp;
+        immediate = false;
+    }
     let bits = kind << 12;
     if word && kind == 0 {
         bits = bits | 8;
@@ -200,6 +222,10 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
     }
     if op == Binary::Eq {
         i_type(code, 0x3013, dst, dst, 1); // SLTIU after XOR
+    } else if op == Binary::Ne {
+        code.word(0x3033 | (dst << 7) | (dst << 20)); // SLTU dst, zero, dst
+    } else if op == Binary::GeS || op == Binary::GeU || op == Binary::LeS || op == Binary::LeU {
+        i_type(code, 0x4013, dst, dst, 1); // invert SLT with XORI
     }
 }
 
@@ -406,14 +432,25 @@ fn branch_fits(Binary op, int n) -> bool {
 fn branch(Code code, Condition c, bool invert, bool far) -> int {
     let kind = match c.op {
         Binary::Eq => 0,
+        Binary::Ne => 1,
         Binary::LtS => 4,
-        default => 6,
+        Binary::GtS => 4,
+        Binary::GeS => 5,
+        Binary::LeS => 5,
+        Binary::LtU => 6,
+        Binary::GtU => 6,
+        default => 7,
     };
     if invert != far {
-        kind = kind | 1;
+        kind = kind ^ 1;
     }
     let site = code.offset();
-    let bits = 0x63 | (kind << 12) | (c.lhs << 15) | (c.rhs << 20);
+    let (a, b) = if reversed(c.op) {
+        (c.rhs, c.lhs)
+    } else {
+        (c.lhs, c.rhs)
+    };
+    let bits = 0x63 | (kind << 12) | (a << 15) | (b << 20);
     if far {
         code.word(bits | (4 << 8)); // inverse branch skips JAL
         return jump(code, -1);

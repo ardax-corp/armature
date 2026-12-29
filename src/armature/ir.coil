@@ -50,6 +50,29 @@ enum Binary {
     Eq,
     LtS,
     LtU,
+    Ne,
+    LeS,
+    LeU,
+    GtS,
+    GtU,
+    GeS,
+    GeU,
+}
+
+fn is_comparison(Binary op) -> bool {
+    return match op {
+        Binary::Eq => true,
+        Binary::LtS => true,
+        Binary::LtU => true,
+        Binary::Ne => true,
+        Binary::LeS => true,
+        Binary::LeU => true,
+        Binary::GtS => true,
+        Binary::GtU => true,
+        Binary::GeS => true,
+        Binary::GeU => true,
+        default => false,
+    };
 }
 
 /// Parameters occupy the first IDs, followed by nodes in definition order.
@@ -290,11 +313,10 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
                 if widths[a] != widths[b] {
                     raise Error::MixedWidths(id);
                 }
-                let width = match op {
-                    Binary::Eq => Width::I32,
-                    Binary::LtS => Width::I32,
-                    Binary::LtU => Width::I32,
-                    default => widths[a],
+                let width = if is_comparison(op) {
+                    Width::I32
+                } else {
+                    widths[a]
                 };
                 widths.push(width);
             },

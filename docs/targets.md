@@ -85,11 +85,14 @@ These last three callbacks extend the experimental constructor. A custom
 target using the previous constructor must supply them. For a target with
 one branch range, use the same patch function for `resolve` and `patch`.
 
-`armature::machine::Condition` supplies `op` (Eq, LtS or LtU), `wide` (I64),
+`armature::machine::Condition` supplies `op` (any [integer comparison](typed.md#integer-comparisons)), `wide` (I64),
 `lhs` (a register), `rhs` and `literal`. If `literal` is true the right input
 is a signed immediate. Otherwise it is a register. Support an I32 equality
 test against literal zero even when other immediates are disabled. The
-`invert` flag requests a jump when the comparison is false.
+`invert` flag requests a jump when the comparison is false. Use
+`armature::ir::is_comparison(op)` to classify operations in passes and
+encoders. Custom targets that only implement a subset must reject
+unsupported predicates before graph lowering.
 
 With `far` false, return a site for `resolve`. A range miss causes one
 retry of the whole graph with `far` true. Emit a sequence such as an

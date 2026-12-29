@@ -142,6 +142,12 @@ and immediate. For postfix tests the first two source fields select stack
 depth and operation. When adding an instruction, extend both the driver and
 the expectations. Keep the independent execution tests for semantics.
 
+The [comparison checks](../testing/conditional_check.py) cover every
+integer predicate at both widths. They execute register comparisons,
+literals on either side, both graph successor orders and near and far
+branch encodings. For I32 they vary the upper bits where the ABI allows
+and enforce sign extension on RV64.
+
 The [offset checks](../testing/offset_check.py) disassemble and execute
 all memory widths at signed displacement boundaries. They also force
 spilled addresses and store inputs, and check the surrounding bytes after

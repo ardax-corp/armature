@@ -151,3 +151,39 @@ test("comparison fusion cannot push an otherwise valid block past the frame limi
     let (regs, frame, saved) = alloc.allocate(entry).unwrap_or((Vec::new(), 0, Vec::new()));
     assert!(frame == 4080 && regs[cmp] >= 0);
 }
+
+test("every comparison can be fused or retained for an edge") {
+    let ops = [
+        Binary::Eq,
+        Binary::Ne,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+    ];
+    for t in targets() {
+        let alloc = new LocalAllocator(native_machine(t));
+        for w in [Width::I32, Width::I64] {
+            for op in ops {
+                let b = Block::new([w, w]);
+                let flag = b.push(Node::Apply(op, 0, 1));
+                let yes = Block::new([w]);
+                yes.exit = Exit::Return(0);
+                b.exit = Exit::Branch(flag, new Edge(1, [0]), new Edge(1, [1]));
+                let g = new Graph([b, yes], w);
+                let (regs, frame, saved) = alloc.allocate(b)?;
+                assert!(regs[flag] == -1 && check_case(t, g).is_ok());
+                let done = Block::new([Width::I32]);
+                done.exit = Exit::Return(0);
+                b.exit = Exit::Branch(flag, new Edge(1, [flag]), new Edge(1, [flag]));
+                let shared = new Graph([b, done], Width::I32);
+                let (used, size, masks) = alloc.allocate(b)?;
+                assert!(used[flag] >= 0 && check_case(t, shared).is_ok());
+            }
+        }
+    }
+}

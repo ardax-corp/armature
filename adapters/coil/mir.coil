@@ -60,6 +60,27 @@ fn binary(string op) -> Result<Binary, string> {
     if op == "icmp.ult" {
         return Ok(Binary::LtU);
     }
+    if op == "icmp.ne" {
+        return Ok(Binary::Ne);
+    }
+    if op == "icmp.sle" {
+        return Ok(Binary::LeS);
+    }
+    if op == "icmp.ule" {
+        return Ok(Binary::LeU);
+    }
+    if op == "icmp.sgt" {
+        return Ok(Binary::GtS);
+    }
+    if op == "icmp.ugt" {
+        return Ok(Binary::GtU);
+    }
+    if op == "icmp.sge" {
+        return Ok(Binary::GeS);
+    }
+    if op == "icmp.uge" {
+        return Ok(Binary::GeU);
+    }
     raise "unsupported MIR operation " + op;
 }
 

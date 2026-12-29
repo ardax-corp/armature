@@ -1,3 +1,8 @@
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
 use armature::machine::Condition;
 use armature::rv64::Lp64d;
 use armature::rv64::emit_nodes as rv;
@@ -43,6 +48,13 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::Eq,
         Binary::LtS,
         Binary::LtU,
+        Binary::Ne,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
     ];
     let code = Code::reserve(32);
     let target = native_machine(t);
@@ -83,7 +95,29 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
-    } else if op == 31 {
+    } else if op == 34 {
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let entry = Block::new([w]);
+        let _ = entry.push(Node::Const(w, n));
+        let flag = entry.push(Node::Apply(binary[a - 1], b, 1 - b));
+        entry.exit = Exit::Branch(flag, new Edge(1 + d, []), new Edge(2 - d, []));
+        let yes = Block::new(Vec::new());
+        let y = yes.push(Node::Const(Width::I32, 1));
+        yes.exit = Exit::Return(y);
+        let no = Block::new(Vec::new());
+        let z = no.push(Node::Const(Width::I32, 0));
+        no.exit = Exit::Return(z);
+        let g = new Graph([entry, yes, no], Width::I32);
+        return match t {
+            Native::SystemV64 => Ok(generate_graph(new SystemV(), g).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate_graph(new Aapcs(), g).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
+        };
+    } else if op == 31 || op == 33 {
         // Full path through verification, physical liveness and allocation.
         let w = if bits == 32 {
             Width::I32
@@ -95,9 +129,15 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         } else {
             w
         };
-        let f = Function::new([w], result);
-        let k = f.push(Node::Const(w, n));
-        let out = f.push(Node::Apply(binary[a - 1], b, k - b));
+        let params: Vec<Width> = [w];
+        if op == 33 {
+            params.push(w);
+        }
+        let f = Function::new(params, result);
+        if op == 31 {
+            let _ = f.push(Node::Const(w, n));
+        }
+        let out = f.push(Node::Apply(binary[a - 1], b, 1 - b));
         f.output = out;
         return match t {
             Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),

@@ -331,17 +331,7 @@ fn emit_nodes(
                 let (src, imm) = select(target.fits, nodes, params, op, a, b);
                 let lhs = reload(code, target, regs[src], 10);
                 let wide = widths[a] == Width::I64;
-                let opcode = match op {
-                    Binary::Add => 0x03,
-                    Binary::Sub => 0x2b,
-                    Binary::Mul => 0x0faf,
-                    Binary::And => 0x23,
-                    Binary::Or => 0x0b,
-                    Binary::Xor => 0x33,
-                    Binary::Eq => 0x94,
-                    Binary::LtS => 0x9c,
-                    Binary::LtU => 0x92,
-                };
+                let opcode = operation_code(op);
                 let compare = opcode >= 0x90 && opcode <= 0x9f;
                 if imm >= 0 {
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
@@ -474,19 +464,37 @@ fn fits(Binary op, int n) -> bool {
     return n >= -2147483648 && n <= 2147483647;
 }
 
+// SETcc and near Jcc share a low nibble. Their high nibbles are 9 and 8.
+fn operation_code(Binary op) -> int {
+    return match op {
+        Binary::Add => 0x03,
+        Binary::Sub => 0x2b,
+        Binary::Mul => 0x0faf,
+        Binary::And => 0x23,
+        Binary::Or => 0x0b,
+        Binary::Xor => 0x33,
+        Binary::Eq => 0x94,
+        Binary::LtS => 0x9c,
+        Binary::LtU => 0x92,
+        Binary::Ne => 0x95,
+        Binary::LeS => 0x9e,
+        Binary::LeU => 0x96,
+        Binary::GtS => 0x9f,
+        Binary::GtU => 0x97,
+        Binary::GeS => 0x9d,
+        Binary::GeU => 0x93,
+    };
+}
+
 fn branch(Code code, Condition c, bool invert, bool far) -> int {
-    if c.literal && c.rhs == 0 && c.op == Binary::Eq {
+    if c.literal && c.rhs == 0 && (c.op == Binary::Eq || c.op == Binary::Ne) {
         code.x86_rr(0x85, c.lhs, c.lhs, c.wide);
     } else if c.literal {
         immediate(code, c.op, c.wide, c.lhs, c.lhs, c.rhs);
     } else {
         code.x86_rr(0x3b, c.lhs, c.rhs, c.wide);
     }
-    let cc = match c.op {
-        Binary::Eq => 0x84,
-        Binary::LtS => 0x8c,
-        default => 0x82,
-    };
+    let cc = operation_code(c.op) - 0x10;
     if invert {
         cc = cc ^ 1;
     }

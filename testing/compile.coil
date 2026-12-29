@@ -88,6 +88,13 @@ impl Reader {
                 Node::StoreAt(2, self.offset, a[0])
             },
             15 => Node::Call(3, a, width),
+            16 => Node::Apply(Binary::Ne, a[0], a[1]),
+            17 => Node::Apply(Binary::LeS, a[0], a[1]),
+            18 => Node::Apply(Binary::LeU, a[0], a[1]),
+            19 => Node::Apply(Binary::GtS, a[0], a[1]),
+            20 => Node::Apply(Binary::GtU, a[0], a[1]),
+            21 => Node::Apply(Binary::GeS, a[0], a[1]),
+            22 => Node::Apply(Binary::GeU, a[0], a[1]),
             default => Node::Apply(binary[op - 1], a[0], a[1]),
         };
     }

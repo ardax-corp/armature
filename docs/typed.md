@@ -54,7 +54,7 @@ that change definition order.
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
-| `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
+| [Integer comparisons](#integer-comparisons) | I32 zero or one |
 
 Pass the literal directly to `Node::Const`. All three targets choose compact
 encodings automatically. For example, `Node::Const(Width::I64, -1)` sets
@@ -79,6 +79,41 @@ All three targets accept up to 256 parameters. Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
 
+## Integer comparisons
+
+Use `Node::Apply(op, left, right)` with two I32 or two I64 operands.
+The predicate selects the signed interpretation. Equality compares the
+bit patterns. Every comparison returns I32, including comparisons of I64
+values. A true result is 1 and a false result is 0.
+
+| Relation | Signed | Unsigned |
+| --- | --- | --- |
+| Equal | `Binary::Eq` | `Binary::Eq` |
+| Unequal | `Binary::Ne` | `Binary::Ne` |
+| Less than | `Binary::LtS` | `Binary::LtU` |
+| Less than or equal | `Binary::LeS` | `Binary::LeU` |
+| Greater than | `Binary::GtS` | `Binary::GtU` |
+| Greater than or equal | `Binary::GeS` | `Binary::GeU` |
+
+This example compiles `uint32_t in_range(int64_t x, int64_t lo, int64_t hi)`.
+It tests the inclusive interval using two canonical I32 flags. Both
+comparisons execute. Use [branches](blocks.md#comparison-branches) when
+the second expression must only execute if the first succeeds.
+
+```coil
+use armature::ir::{Function, Width, Node, Binary, generate};
+use armature::rv64::Lp64d;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], Width::I32);
+    let lower = f.push(Node::Apply(Binary::GeS, 0, 1));
+    let upper = f.push(Node::Apply(Binary::LeS, 0, 2));
+    f.output = f.push(Node::Apply(Binary::And, lower, upper));
+    let bytes = generate(new Lp64d(), f)?;
+}
+```
+
 ## Immediate operands
 
 Use an ordinary `Node::Const` and `Node::Apply`. The built-in targets fold
@@ -90,7 +125,8 @@ Subtraction and ordered comparisons preserve operand order.
 | --- | --- | --- |
 | System V x86-64 | Add, subtract, multiply, bitwise operations and comparisons | Signed 8 or 32 bits |
 | AAPCS64 | Add, subtract and comparisons | Magnitude 0–4095 or that magnitude shifted left 12 bits |
-| RV64 | Add, bitwise operations and comparisons | −2048 to 2047 |
+| RV64 | Add, bitwise operations, Eq, Ne, LtS, LtU, GeS, GeU | −2048 to 2047 |
+| RV64 | GtS, GtU, LeS, LeU via reversed registers | Zero via x0 |
 | RV64 | Subtract via negation | −2047 to 2048 |
 
 I32 literals are interpreted after truncation. For example, I32

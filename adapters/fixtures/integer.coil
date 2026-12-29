@@ -13,10 +13,10 @@ fn series(int x, int n) -> int {
 
 #[inline(never)]
 fn choose(int a, int b) -> int {
-    if a < b {
-        return a * 2 + b;
+    if a >= b {
+        return a - b;
     }
-    return a - b;
+    return a * 2 + b;
 }
 
 fn main() {
