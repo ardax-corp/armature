@@ -290,6 +290,15 @@ def check_imported_floats(arch):
     print(arch, runs, "imported floating-point executions passed")
 
 
+FLAGS = {
+    "-flag_check": lambda enabled, a, b: enabled and signed(a) < signed(b),
+    "-flag_loop": lambda x, n: x ^ (n & 1),
+    "-flag_flip": lambda x, y: not x or x == y,
+    "-flag_test": lambda x, y: x != y,
+    "-flag_cmp": lambda a, b: signed(a) >= signed(b),
+}
+
+
 def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     cpu.mem_map(BASE, 12288)
     sp = UC_ARM64_REG_SP if arch == "aarch64" else UC_X86_REG_RSP
@@ -351,7 +360,25 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
                 cpu.mem_write(top, b"".join(struct.pack("<Q", x) for x in extra[len(regs):]))
             for reg, value in zip(regs, extra):
                 cpu.reg_write(reg, value)
-        if oracle is narrow:
+        if suffix in FLAGS:
+            # Only the low word carries a Bool except on LP64D.
+            high = 0 if arch == "riscv64" else 0xdeadbeef00000000
+            if suffix == "-flag_check":
+                reg = {"aarch64": UC_ARM64_REG_X2, "x86_64": UC_X86_REG_RDX,
+                       "riscv64": rv.UC_RISCV_REG_A2}[arch]
+                cpu.reg_write(reg, b)
+                expected = oracle(case & 1, a, b)
+                a, b = high | (case & 1), a
+            elif suffix == "-flag_cmp":
+                expected = oracle(a, b)
+            else:
+                a &= 1
+                b %= 16 if suffix == "-flag_loop" else 2
+                expected = oracle(a, b)
+                a |= high
+                if suffix != "-flag_loop":
+                    b |= high
+        elif oracle is narrow:
             stores.clear()
             expected, updated = narrow(a, b)
             cpu.mem_write(data_base, struct.pack("<Q", a))
@@ -396,7 +423,7 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
         if arch != "x86_64" or oracle not in (series, choose, product, divide, modulo, left_shift, right_shift):
             assert bool(writes) == (oracle in (reduction, spill_loop, wide)), (arch, suffix)
-        mask = 0xffffffff if oracle is mix else MASK
+        mask = 0xffffffff if oracle is mix or (suffix in FLAGS and arch != "riscv64") else MASK
         assert cpu.reg_read(result) & mask == expected, (arch, suffix, a, b)
         if oracle is narrow:
             assert cpu.mem_read(data_base, 8) == struct.pack("<Q", updated)
@@ -412,6 +439,7 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check_imported_floats(target)
 
 for suffix, oracle in [
+    *FLAGS.items(),
     ("", reference), ("-flow", flow), ("-typed", mix), ("-blocks", swaps),
     ("-memory", memory), ("-narrow", narrow),
     ("-reduction", reduction), ("-loop", spill_loop), ("-wide", wide),
@@ -425,7 +453,7 @@ for suffix, oracle in [
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),
           UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X0, suffix, oracle)
 
-    if oracle in CHECKED or oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide,
+    if suffix in FLAGS or oracle in CHECKED or oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide,
                                        choose, series, unpack, split_words):
         check("riscv64", 243, Uc(UC_ARCH_RISCV, UC_MODE_RISCV64),
               rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1, rv.UC_RISCV_REG_A0, suffix, oracle)

@@ -37,7 +37,7 @@ order of analysis, correctness checks and allocator changes.
   exponentiation, source spans and integration with Coil's panic runtime.
 - **[Booleans](docs/typed.md#booleans).** Bool supports logical operations,
   byte storage, branches and calls with canonical I32 arguments and results.
-  Add native C `_Bool` lowering and Coil adapter support.
+  Add native C `_Bool` lowering.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
   square root, sign operations, bit-pattern constants, bitcasts, precision
   changes, integer-to-float and saturating float-to-integer conversions,
@@ -70,8 +70,8 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.
 
-The [experimental Coil adapter](docs/coil.md) imports I64 and F64 functions
-from optimized MIR text. The integer and floating-point fixtures run against both
+The [experimental Coil adapter](docs/coil.md) imports I64, Bool and F64 functions
+from optimized MIR text. The integer, Boolean and floating-point fixtures run against both
 Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a

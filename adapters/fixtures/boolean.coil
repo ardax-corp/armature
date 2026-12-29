@@ -1,0 +1,49 @@
+use io::sync::println;
+
+#[inline(never)]
+fn flag_check(bool enabled, int a, int b) -> bool {
+    return enabled && a < b;
+}
+
+#[inline(never)]
+fn flag_flip(bool x, bool y) -> bool {
+    return !x || x == y;
+}
+
+#[inline(never)]
+fn flag_loop(bool x, int n) -> bool {
+    let i = 0;
+    while i < n {
+        x = !x;
+        i = i + 1;
+    }
+    return x;
+}
+
+#[inline(never)]
+fn flag_test(bool x, bool y) -> bool {
+    return x != y;
+}
+
+#[inline(never)]
+fn flag_cmp(int x, int y) -> bool {
+    return x >= y;
+}
+
+fn main() {
+    let i = -8;
+    while i <= 8 {
+        let a = (i & 1) != 0;
+        let b = i < 0;
+        let n = 0;
+        while n < 6 {
+            println(flag_check(a, i, n).show())?;
+            println(flag_flip(a, b).show())?;
+            println(flag_loop(a, n).show())?;
+            println(flag_test(a, b).show())?;
+            println(flag_cmp(i, n).show())?;
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+}

@@ -184,3 +184,23 @@ test("F64 predicates use ordered comparisons except for unordered inequality") {
     assert!(rejected("v1 = icmp.eq v0, v0\nv2 = fcvt.f64.i64 v1\nreturn v0"));
     assert!(rejected("jump bb1\nbb1:\nv1 = phi.f64 [bb0: v0]\nreturn v0"));
 }
+
+test("Boolean values can merge with comparisons and widen explicitly") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = icmp.slt v0, v0\nbrif v1, bb1, bb2\nbb1:\nv2 = bconst true\njump bb2\nbb2:\nv3 = phi.bool [bb0: v1, bb1: v2]\nv4 = word.i64.bool v3\nreturn v4\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks[0].nodes.len() == 2);
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+    assert!(rejected("v1 = bconst 1\nv2 = word.i64.bool v1\nreturn v2"));
+    assert!(rejected("v1 = bnot v0\nreturn v0"));
+    assert!(rejected("v1 = word.i64.bool v0\nreturn v1"));
+    assert!(rejected("v1 = word.i64.bool v-2\nreturn v1"));
+    assert!(rejected("jump bb1\nbb1:\nv1 = phi.bool [bb0: v0]\nreturn v0"));
+}
+
+test("a predicate used only by brif remains a direct comparison") {
+    let source = "func @f(v0: i64) -> bool {\nbb0:\nv1 = icmp.eq v0, v0\nbrif v1, bb1, bb2\nbb1:\nv2 = bconst true\nreturn v2\nbb2:\nv3 = bconst false\nreturn v3\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks[0].nodes.len() == 1);
+}

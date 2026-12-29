@@ -12,6 +12,7 @@ use string::to_bytes;
 use text::{Searchable, Text};
 use conv::parse_int;
 use armature::ir::Node;
+use armature::ir::operands;
 use armature::ir::Binary;
 use armature::ir::Width;
 use armature::graph::Block;
@@ -197,6 +198,37 @@ impl Source {
         );
     }
 
+    // Integer predicates already produce branchable I32 values. Only
+    // materialize a Bool if a value consumer needs it. Keep the synthetic
+    // operation and its site together so checked arithmetic keeps MIR IDs.
+    pub fn materialize(HashMap<int, bool> flags) {
+        let needed = false;
+        for id in self.outputs {
+            if flags.get_or(id, false) {
+                needed = true;
+                break;
+            }
+        }
+        if !needed {
+            return;
+        }
+        let nodes: Vec<Node> = Vec::new();
+        let outputs: Vec<int> = Vec::new();
+        let i = 0;
+        for node in self.nodes {
+            let id = self.outputs[i];
+            nodes.push(node);
+            if flags.get_or(id, false) {
+                outputs.push(-2);
+                nodes.push(Node::Convert(Conversion::ToBool, -2));
+            }
+            outputs.push(id);
+            i = i + 1;
+        }
+        self.nodes = nodes;
+        self.outputs = outputs;
+    }
+
     // A phi demands the incoming value for this specific predecessor.
     pub fn incoming(int i, int from) -> Result<int, string> {
         if i >= self.phis.len() {
@@ -237,7 +269,7 @@ impl Source {
             }
             let dst = number(words[0], "v")?;
             let op = words[2];
-            if op == "phi.i64" || op == "phi.f64" {
+            if op == "phi.i64" || op == "phi.f64" || op == "phi.bool" {
                 if self.nodes.len() != 0 || self.label == 0 {
                     raise "invalid phi placement";
                 }
@@ -265,6 +297,8 @@ impl Source {
                     .push(
                         if op == "phi.f64" {
                             Width::F64
+                        } else if op == "phi.bool" {
+                            Width::Bool
                         } else {
                             Width::I64
                         },
@@ -282,6 +316,28 @@ impl Source {
                 }
                 let arg = number(words[3], "v")?;
                 self.nodes.push(Node::Apply(Binary::Sub, -1, arg));
+            } else if op == "bconst" && words.len() == 4 {
+                if words[3] != "true" && words[3] != "false" {
+                    raise "invalid Boolean literal";
+                }
+                self
+                    .nodes
+                    .push(
+                        Node::Const(
+                            Width::Bool,
+                            if words[3] == "true" {
+                                1
+                            } else {
+                                0
+                            },
+                        ),
+                    );
+            } else if op == "bnot" && words.len() == 4 {
+                self.nodes.push(Node::Unary(Unary::Not, number(words[3], "v")?));
+            } else if op == "word.i64.bool" && words.len() == 4 {
+                self.nodes.push(Node::Convert(Conversion::BoolToI32, number(words[3], "v")?));
+                self.outputs.push(-2);
+                self.nodes.push(Node::Convert(Conversion::ZeroExtend, -2));
             } else if op == "iconst.i64" && words.len() == 4 {
                 self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
             } else if op == "fconst.f64" && words.len() == 4 {
@@ -310,7 +366,7 @@ impl Source {
                 let a = number(words[3].replace_first(",", ""), "v")?;
                 let b = number(words[4], "v")?;
                 if op.starts_with("icmp.") {
-                    let _ = flags.insert(dst, true);
+                    let _ = flags.insert(dst, false);
                 }
                 if op.starts_with("f") {
                     self.nodes.push(float_expression(op, a, b)?);
@@ -348,6 +404,12 @@ fn edge(
     return Ok(new Edge(index, ids));
 }
 
+fn value_use(HashMap<int, bool> flags, int id) {
+    if id >= 0 && flags.contains(id) {
+        let _ = flags.insert(id, true);
+    }
+}
+
 // Number definitions once. Only phis and entry arguments are parameters.
 fn lower(
     Vec<Source> blocks,
@@ -365,15 +427,29 @@ fn lower(
                 raise "unknown destination bb" + label.show();
             }
         }
+        if block.successors.len() == 0 {
+            value_use(flags, block.operand);
+        }
+        for node in block.nodes {
+            let (a, b) = operands(node);
+            value_use(flags, a);
+            value_use(flags, b);
+        }
         for phi in block.phis {
             for pair in phi {
                 let (pred, value) = pair;
+                value_use(flags, value);
                 let index = position(labels, pred);
                 if index < 0 || position(blocks[index].successors, block.label) < 0 {
                     raise "invalid phi predecessor";
                 }
             }
         }
+    }
+    let block_index = 0;
+    while block_index < blocks.len() {
+        blocks[block_index].materialize(flags);
+        block_index = block_index + 1;
     }
     let values: HashMap<int, int> = HashMap::new();
     let next = 0;
@@ -412,15 +488,16 @@ fn lower(
                     let _ = block.push(Node::Unary(op, lookup(values, v)?));
                 },
                 Node::Convert(op, v) => {
-                    if flags.contains(v) {
-                        raise "cannot cast an integer predicate";
-                    }
-                    let _ = block.push(Node::Convert(op, lookup(values, v)?));
+                    // -2 refers only to the immediately preceding synthetic
+                    // instruction. Parsed MIR IDs must be nonnegative.
+                    let input = if v == -2 {
+                        base + params.len() + block.nodes.len() - 1
+                    } else {
+                        lookup(values, v)?
+                    };
+                    let _ = block.push(Node::Convert(op, input));
                 },
                 Node::Apply(op, a, b) => {
-                    if flags.contains(a) || flags.contains(b) {
-                        raise "expected integer operand";
-                    }
                     let lhs = if a == -1 {
                         base + params.len() + position(src.outputs, -1)
                     } else {
@@ -510,9 +587,12 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
             if line.ends_with(") -> f64 {") {
                 suffix = ") -> f64 {";
                 result_type = Width::F64;
+            } else if line.ends_with(") -> bool {") {
+                suffix = ") -> bool {";
+                result_type = Width::Bool;
             }
             if !line.starts_with(prefix) || !line.ends_with(suffix) {
-                raise "expected @" + name + " returning i64 or f64";
+                raise "expected @" + name + " returning i64, f64 or bool";
             }
             let params = line.replace_first(prefix, "").replace_first(suffix, "");
             if params != "" {
@@ -521,10 +601,13 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
                     if param.ends_with(": f64") {
                         signature.push(Width::F64);
                         kind = ": f64";
+                    } else if param.ends_with(": bool") {
+                        signature.push(Width::Bool);
+                        kind = ": bool";
                     } else if param.ends_with(": i64") {
                         signature.push(Width::I64);
                     } else {
-                        raise "only i64 and f64 parameters are supported";
+                        raise "only i64, f64 and bool parameters are supported";
                     }
                     let id = number(param.replace_first(kind, ""), "v")?;
                     if position(defined, id) >= 0 {

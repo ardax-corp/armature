@@ -18,6 +18,16 @@ extern double blend_steps(double, double, int64_t);
 extern int64_t guarded_scale(double, int64_t);
 extern double ratio_or(double, double);
 
+extern uint32_t flag_check(uint32_t, int64_t, int64_t);
+extern uint32_t flag_flip(uint32_t, uint32_t);
+extern uint32_t flag_loop(uint32_t, int64_t);
+extern uint32_t flag_test(uint32_t, uint32_t);
+extern uint32_t flag_cmp(int64_t, int64_t);
+
+static void print_flag(uint32_t value) {
+    puts(value > 1 ? "invalid" : value ? "true" : "false");
+}
+
 int main(void) {
     for (int64_t a = -5; a <= 5; ++a) {
         for (int64_t b = -2; b <= 8; ++b) {
@@ -42,6 +52,16 @@ int main(void) {
             printf("%" PRId64 "\n", (int64_t)(blend_steps(a, b, n) * 4096.0));
             printf("%" PRId64 "\n", guarded_scale(a, n));
             printf("%" PRId64 "\n", (int64_t)(ratio_or(a, b) * 4096.0));
+        }
+    }
+    for (int i = -8; i <= 8; ++i) {
+        uint32_t a = (unsigned)i & 1, b = i < 0;
+        for (int n = 0; n < 6; ++n) {
+            print_flag(flag_check(a, i, n));
+            print_flag(flag_flip(a, b));
+            print_flag(flag_loop(a, n));
+            print_flag(flag_test(a, b));
+            print_flag(flag_cmp(i, n));
         }
     }
     return 0;

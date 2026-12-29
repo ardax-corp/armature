@@ -66,13 +66,36 @@ with the destination architecture and use its C toolchain for the link.
 On RV64 select the [LP64D calling convention](riscv64.md) with F and D
 instructions enabled.
 
+## Pass Booleans from C
+
+Use `uint32_t` for every Coil `bool` argument and result. Pass exactly 0 or 1.
+C `_Bool` uses a different ABI on some platforms. The
+[Boolean fixture](../adapters/fixtures/boolean.coil) includes a loop that
+flips a flag once per iteration.
+
+```sh
+mkdir -p target
+scripts/coil-object.sh adapters/fixtures/boolean.coil flag_loop "$(uname -m)" target/flags.o
+cat > target/flags.c <<'EOF'
+#include <stdint.h>
+extern uint32_t flag_loop(uint32_t initial, int64_t iterations);
+int main(void) {
+    return flag_loop(1, 3) != 0 || flag_loop(1, 4) != 1;
+}
+EOF
+cc target/flags.c target/flags.o -o target/flags
+target/flags
+```
+
+The example exits with status zero when both results match.
+
 ## Bring your own function
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
 Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
 The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
-after adding guards. The output exports that name. Match each `int` with C `int64_t`
-and each `float` with C `double`, including the result. The script replaces the output on success.
+after adding guards. The output exports that name. Match `int` with C `int64_t`,
+`bool` with `uint32_t` and `float` with `double`, including the result. The script replaces the output on success.
 It expects an existing output directory. Set `COIL_STDLIB` to an absolute
 stdlib source path if it isn't in a sibling checkout.
 
@@ -91,7 +114,8 @@ by the installed compiler. This prototype accepts the following subset.
 
 | Construct | Accepted form |
 | --- | --- |
-| Signature | I64 and F64 parameters, one I64 or F64 result, entry block bb0 |
+| Signature | I64, F64 and Bool parameters, one result of any of these types, entry block bb0 |
+| Booleans | `bconst true`, `bconst false`, `bnot`, `iand`, `ior`, `ixor`, `word.i64.bool` (0 or 1) |
 | Integer expressions | `iconst.i64`, `iadd`, `isub`, `imul`, `ineg`, `iand`, `ior`, `ixor` |
 | Division | Signed `idiv` and `irem` with literal or dynamic divisors |
 | Shifts | `ishl` and arithmetic `ishr` with literal or dynamic counts |
@@ -99,7 +123,11 @@ by the installed compiler. This prototype accepts the following subset.
 | Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
 | Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64` |
-| Control flow | `phi.i64`, `phi.f64`, `jump`, `brif`, `return` |
+| Control flow | `phi.i64`, `phi.f64`, `phi.bool`, `jump`, `brif`, `return` |
+
+Comparisons can produce Boolean results, feed logical operations or flow
+through a merge. An integer comparison used only by `brif` stays available
+for direct branch lowering. Use `word.i64.bool` to widen a Boolean to I64.
 
 Floating constants use unsigned decimal encodings from the dump, preserving
 negative zero and NaN payloads. Of the listed predicates, only `fcmp.une`

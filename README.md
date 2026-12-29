@@ -16,7 +16,7 @@ a cross-assembler, target SDK or linker.
 ## Compile a Coil function
 
 The [experimental Coil adapter](docs/coil.md) can compile individual
-functions using `int` and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
+functions using `int`, [`bool`](docs/coil.md#pass-booleans-from-c) and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
 to C-callable objects.
 
 ```sh
