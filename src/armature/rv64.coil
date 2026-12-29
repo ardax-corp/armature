@@ -86,6 +86,10 @@ impl Rv64 {
         } else {
             "rv64i2p1_m2p0_f2p2_d2p2_zicsr2p0_zmmul1p0"
         };
+        return Rv64::isa_attributes(arch);
+    }
+
+    pub static fn isa_attributes(string arch) -> Vec<byte> {
         let isa = to_bytes(arch);
         // File tag and length, stack alignment, architecture tag and C string.
         let file_size = 5 + 2 + 1 + isa.len() + 1;

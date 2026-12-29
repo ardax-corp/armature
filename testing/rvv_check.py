@@ -1,24 +1,7 @@
 """Compare complete RVV leaf functions with Clang's integrated assembler."""
 from pathlib import Path
-import struct
+from elf_functions import functions
 import subprocess
-
-
-def functions(path):
-    data = path.read_bytes()
-    assert data[:6] == b"\x7fELF\x02\x01"
-    assert struct.unpack_from("<HH", data, 16) == (1, 243)
-    headers, flags = struct.unpack_from("<QI", data, 40)
-    assert flags & 6 == 4  # ELF double-float ABI
-    stride = struct.unpack_from("<H", data, 58)[0]
-    table = subprocess.check_output(["readelf", "-Ws", path], text=True)
-    symbols = {}
-    for fields in map(str.split, table.splitlines()):
-        if len(fields) == 8 and fields[3] == "FUNC":
-            section = headers + int(fields[6]) * stride
-            start = struct.unpack_from("<Q", data, section + 24)[0] + int(fields[1], 16)
-            symbols[fields[-1]] = data[start:start + int(fields[2])]
-    return symbols
 
 
 def reference():

@@ -1,0 +1,27 @@
+use env::args;
+use io::sync::println;
+use mem::raw::{cas64, fetch_add64};
+
+#[inline(never)]
+fn compare_word(int p, int expected, int desired) -> int {
+    return cas64(p, expected, desired);
+}
+
+#[inline(never)]
+fn increment_word(int p, int delta) -> int {
+    return fetch_add64(p, delta);
+}
+
+#[inline(never)]
+fn publish_word(int p, int value) -> int {
+    let _ = fetch_add64(p, 1);
+    return cas64(p, 1, value);
+}
+
+fn main() {
+    // Retain these C entry points without dereferencing any addresses.
+    let p = args().unwrap_or(Vec::new()).len();
+    if p < 0 {
+        println(compare_word(p, increment_word(p, 1), publish_word(p, 3)).show())?;
+    }
+}

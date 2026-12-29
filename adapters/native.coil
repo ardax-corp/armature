@@ -1,3 +1,4 @@
+use armature::atomics::atomic_object;
 use coil::section::{Binding, HostBinding, MemoryAccess, import_with_memory};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
@@ -39,6 +40,13 @@ fn signature(string types) -> Result<Prototype, string> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 3 && argv[2] == "--atomic-runtime" {
+        let object = atomic_object(argv[1], "armature_cas64", "armature_fetch_add64")?;
+        if write_all(stdout(), object).is_err() {
+            raise "write failed";
+        }
+        return;
+    }
     if argv.len() < 4 {
         raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES]";
     }

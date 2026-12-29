@@ -28,6 +28,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends qemu-user
           fi
       - run: scripts/check-section-calls.sh
+      - run: scripts/check-atomics.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-rvv.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

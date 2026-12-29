@@ -52,6 +52,7 @@ selects optimized bodies from a trusted `.ccoil` file by name.
   contiguous and reports which values survive a back edge.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
+  Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.

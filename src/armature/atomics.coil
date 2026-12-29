@@ -1,0 +1,108 @@
+// Sequentially consistent read-modify-write helpers for ordinary shared
+// memory. Both return the previous word. The caller guarantees 8-byte
+// alignment and uses atomic operations for all concurrent accesses.
+use armature::Code;
+use armature::elf::Module;
+use armature::builtins::linux_elf;
+use armature::rv64::Rv64;
+
+enum Operation {
+    CompareExchange,
+    FetchAdd,
+}
+
+fn system_v(Operation op) -> Vec<byte> {
+    let code = Code::reserve(9);
+    // Expected value or delta in RSI. Both instructions leave the old
+    // value in RAX, including on a failed compare.
+    code.emit(0x48);
+    code.emit(0x89);
+    code.emit(0xf0); // mov rax,rsi
+    code.emit(0xf0); // lock
+    code.emit(0x48);
+    code.emit(0x0f);
+    if op == Operation::CompareExchange {
+        code.emit(0xb1);
+        code.emit(0x17); // cmpxchg [rdi],rdx
+    } else {
+        code.emit(0xc1);
+        code.emit(0x07); // xadd [rdi],rax
+    }
+    code.emit(0xc3);
+    return code.finish();
+}
+
+fn aapcs(Operation op) -> Vec<byte> {
+    // Baseline Armv8.0. Retry exclusive store failures, but return the
+    // acquired value immediately on a comparison mismatch.
+    let code = Code::reserve(40);
+    if op == Operation::CompareExchange {
+        code.word(0xc85ffc03); // ldaxr x3,[x0]
+        code.word(0xeb01007f); // cmp x3,x1
+        code.word(0x540000a1); // b.ne mismatch
+        code.word(0xc804fc02); // stlxr w4,x2,[x0]
+        code.word(0x35ffff84); // cbnz w4,retry
+        code.word(0xaa0303e0); // mov x0,x3
+        code.word(0xd65f03c0); // ret
+        code.word(0xd5033f5f); // mismatch: clrex
+        code.word(0xaa0303e0); // mov x0,x3
+    } else {
+        code.word(0xc85ffc02); // ldaxr x2,[x0]
+        code.word(0x8b010043); // add x3,x2,x1
+        code.word(0xc804fc03); // stlxr w4,x3,[x0]
+        code.word(0x35ffffa4); // cbnz w4,retry
+        code.word(0xaa0203e0); // mov x0,x2
+    }
+    code.word(0xd65f03c0); // ret
+    return code.finish();
+}
+
+fn lp64d_a(Operation op) -> Vec<byte> {
+    let code = Code::reserve(24);
+    if op == Operation::CompareExchange {
+        // Keep the LR/SC loop constrained for the ISA progress guarantee.
+        code.word(0x160532af); // lr.d.aqrl t0,(a0)
+        code.word(0x00b29663); // bne t0,a1,done
+        code.word(0x1ac5332f); // sc.d.rl t1,a2,(a0)
+        code.word(0xfe031ae3); // bnez t1,retry
+        code.word(0x00028513); // done: mv a0,t0
+    } else {
+        code.word(0x06b5352f); // amoadd.d.aqrl a0,a1,(a0)
+    }
+    code.word(0x00008067); // ret
+    return code.finish();
+}
+
+/// Link one copy of this object per program. The symbol names are supplied
+/// by the embedding driver. Keep the RV64 A requirement off baseline objects.
+fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, string> {
+    let target = linux_elf(
+        if arch == "riscv64+a" {
+            "riscv64"
+        } else {
+            arch
+        },
+    )?;
+    let emit = if arch == "x86_64" {
+        system_v
+    } else if arch == "aarch64" {
+        aapcs
+    } else if arch == "riscv64+a" {
+        let isa = "rv64i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0";
+        target.attributes = Some((".riscv.attributes", 0x70000003, Rv64::isa_attributes(isa)));
+        lp64d_a
+    } else {
+        raise "atomic operations require riscv64+a";
+    };
+    let module = match Module::with_target(target) {
+        Ok(m) => m,
+        Err(_) => {
+            raise "invalid atomic target";
+        },
+    };
+    if module.define(cas, emit(Operation::CompareExchange)).is_err() ||
+       module.define(add, emit(Operation::FetchAdd)).is_err() {
+        raise "invalid or duplicate atomic symbol";
+    }
+    return Ok(module.finish());
+}

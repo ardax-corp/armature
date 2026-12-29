@@ -52,6 +52,49 @@ different address IDs point to the same storage. A load with an unused
 result may be eliminated. Do not rely on a read to trigger an external
 side effect.
 
+## Atomic word operations
+
+Use `armature::atomics::atomic_object(arch, cas_name, add_name)` to
+generate one Linux ELF object containing two C-callable functions. The
+result is a `Result<Vec<byte>, string>`. Give the functions distinct
+nonempty symbol names and link the object once per program. The helpers
+need no external library. They are separate calls, so callers pay the
+ordinary [call cost](calls.md). The optimizer treats them as observable
+calls even when the previous value is unused.
+
+| Function | I64 arguments in order | Effect |
+|---|---|---|
+| Compare-exchange | address, expected, desired | Replace the word only if it equals expected. Retry a lost reservation. |
+| Fetch-add | address, delta | Add modulo 2⁶⁴. |
+
+Both return the **previous word** and are sequentially consistent. For
+compare-exchange, equality between the return value and expected indicates
+success. Use an eight-byte aligned, live, writable word in normal shared
+memory. All concurrent accesses to the same word must be atomic. Never mix
+ordinary IR loads or stores with concurrent atomic updates.
+
+```coil
+use armature::atomics::atomic_object;
+
+fn main() {
+    let object = atomic_object("aarch64", "compare_word", "add_word")?;
+}
+```
+
+Call the symbols using `Node::Direct` with I64 inputs and result, or use
+the [Coil host bindings](coil.md#link-atomic-word-operations). The target
+is independent of the build machine.
+
+| Target | Implementation |
+|---|---|
+| `x86_64` | Locked CMPXCHG and XADD |
+| `aarch64` | LDAXR and STLXR loops without an LSE requirement |
+| `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD.D.AQRL |
+
+The RISC-V helper requires the A extension. The ordinary `riscv64`
+profile is rejected for helper generation. The linker merges the helper's
+architecture attributes into the final executable.
+
 ## Local stack storage
 
 `Node::StackSlot(bytes)` produces an I64 address of uninitialized

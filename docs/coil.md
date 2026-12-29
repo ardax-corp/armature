@@ -465,6 +465,36 @@ Explicit host bindings for IDs 270–277 remain available in disabled mode
 and conflict with direct lowering. Atomics and heap management operations
 remain separate.
 
+### Link atomic word operations
+
+The [atomic helpers](memory.md#atomic-word-operations) implement
+`mem::raw::cas64` (host 278) and `mem::raw::fetch_add64` (host 279).
+They use the existing typed binding interface. The source module requires
+Coil's memory permission. The adapter's `--allow-memory` option for
+ordinary loads and stores alone does not bind atomic calls.
+
+After [building the archive driver](#compile-selected-functions-from-a-coil-archive),
+run this example on Linux x86-64. It builds the helpers, compiles three
+Coil callers and runs a threaded C test.
+
+```sh
+coil compile --allow-memory --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/atomic.coil -o target/atomic.ccoil
+target/armature-emit x86_64 --atomic-runtime > target/atomic-runtime.o
+scripts/archive-object.sh target/atomic.ccoil compare_word,increment_word,publish_word \
+    x86_64 target/atomic-caller.o \
+    --host 278 armature_cas64 i64,i64,i64,i64 \
+    --host 279 armature_fetch_add64 i64,i64,i64
+cc -O2 -pthread tests/atomics.c target/atomic-caller.o target/atomic-runtime.o -o target/atomic-example
+target/atomic-example
+```
+
+Use `aarch64` for both objects on Linux AArch64. For RV64 with the A
+extension use `riscv64+a` for the runtime and `riscv64` for the caller.
+Link with the target toolchain. Run `scripts/check-atomics.sh` after
+`scripts/check-sections.sh` to compare helper bytes with Clang and run the
+cross-target tests under QEMU. The concurrency tests run on the host.
+
 ### Report source locations for traps
 
 Call `coil::section::import_located(section, names, handler)` to
