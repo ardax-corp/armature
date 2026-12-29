@@ -25,7 +25,14 @@ choose=$(label choose_amount)
 contract=(--callback relay_word 1 apply_word i64,i64,i64
           --callback choose_amount 1 test_word bool,i64,i64
           --callback choose_amount 2 apply_amount f64,i64,f64,i64)
+choices=$work/choices.ccoil
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/choices.coil -o "$choices"
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$choices" bump,decrease,pick_word,pick_loop "$arch" "$work/choices.o" \
+        --callback pick_word 1 invoke_choice i64,i64,i64 \
+        --callback pick_word 2 invoke_choice i64,i64,i64 \
+        --callback pick_loop 1 invoke_choice i64,i64,i64 \
+        --callback pick_loop 2 invoke_choice i64,i64,i64
     "$driver" "$callbacks" --closure bump,scale,positive,chain_word,relay_amount "$arch" "$work/callbacks.o" \
         --callback compose_word 0 apply_word i64,i64,i64 "${contract[@]}"
     "$driver" "$callbacks" --closure chain_word,relay_amount "$arch" "$work/consumer.o" \
@@ -52,6 +59,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DCHOICES_MAIN tests/choices.c "$work/choices.o" -o "$work/choices"
+        "$work/choices" > "$work/choices.txt"
         cc -DDISPATCH_MAIN tests/dispatch.c "$work/callbacks.o" -o "$work/dispatch"
         "$work/dispatch" > "$work/dispatch.txt"
         cc -DDISPATCH_MAIN tests/dispatch.c "$work/consumer.o" "$work/dispatch-provider.o" -o "$work/split-dispatch"

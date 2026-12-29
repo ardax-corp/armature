@@ -343,6 +343,45 @@ def callbacks():
     print("Callback dispatch and checked forwarding across definitions and imports passed")
 
 
+def choices():
+    header, bodies = fixture_bodies("choices")
+    names = ["decrease", "pick_word", "pick_loop"]
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[k] for k in names)
+    opts = []
+    for name in names[1:]:
+        for index in ("1", "2"):
+            opts.extend(["--callback", name, index, "invoke_choice", "i64,i64,i64"])
+    # The toolkit currently emits a diamond and phi. Exercise the equivalent
+    # format-35 select in its merge block with the same dominating condition.
+    phi = struct.pack("<BB6I", 7, 3, 6, 2, 1, 1, 2, 2)
+    select = struct.pack("<BB4I", 70, 3, 6, 0, 1, 2)
+    assert data.count(phi) == 1
+    key = ",".join(names)
+    for mode, payload in [("group", data), ("split", data.replace(phi, select))]:
+        path = Path(f"target/choices-{mode}.cnmir")
+        path.write_bytes(payload)
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            obj = Path(f"target/{arch}-choices-{mode}.o")
+            obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
+            relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
+            assert relocs.count("invoke_choice") == 2, relocs
+    reject(data, "unbound MIR heap parameter", key, *opts[5:])
+    reject(data, "unbound MIR heap parameter", key, *opts[:-5])
+    wrong = opts.copy()
+    wrong[-2] = "different_choice"
+    reject(data, "conflicting MIR callback dispatchers", key, *wrong)
+    wrong = ["i64,i64,f64" if s == "i64,i64,i64" else s for s in opts]
+    reject(data, "signature mismatch", key, *wrong)
+    clear = struct.pack("<BII", 20, 18, 27)
+    assert data.count(clear) == 1
+    reject(data.replace(clear, struct.pack("<BII", 20, 18, 0)),
+           "unsupported MIR clearword", key, *opts)
+    for operation in (phi, select):
+        bad = operation[:-4] + struct.pack("<I", 3)
+        reject(data.replace(phi, bad), "expected MIR callback handle", key, *opts)
+    print("Callback phi, select, loop back edges and incompatible origins checked")
+
+
 def memory():
     header, bodies = fixture_bodies("raw")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
@@ -404,6 +443,7 @@ if __name__ == "__main__":
     numeric()
     memory()
     callbacks()
+    choices()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

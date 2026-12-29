@@ -1,4 +1,4 @@
-use coil::forwarding::Forwarding;
+use coil::forwarding::{Forwarding, MERGED};
 use armature::copy::Access;
 use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
@@ -86,6 +86,7 @@ class Reader {
     positions: HashMap<string, int>,
     active: HashMap<int, int>,
     forwarding: Forwarding,
+    choices: Vec<int>,
 }
 
 impl Reader {
@@ -302,6 +303,31 @@ impl Reader {
         let _ = wrapping.insert(dst);
     }
 
+    // Only the entry table and these merge operands admit a HeapRef.
+    // Scalar instructions continue to reject handles, including I64 casts.
+    fn choice_value(int tag, Width w) -> Result<int, string> {
+        if tag != 3 {
+            return self.value(w);
+        }
+        let id = self.word()?;
+        if id >= self.count || self.data[self.types + id] as int != 3 {
+            raise "expected MIR callback handle";
+        }
+        if !self.active.contains(id) {
+            let slot = self.forwarding.merged();
+            let _ = self.active.insert(id, slot);
+        }
+        return Ok(id);
+    }
+
+    fn choice_input(int tag, Width w, int dst) -> Result<int, string> {
+        let src = self.choice_value(tag, w)?;
+        if tag == 3 {
+            self.forwarding.incoming(self.active.get_or(dst, -1), self.active.get_or(src, -1));
+        }
+        return Ok(src);
+    }
+
     fn callback_call(Source block, string handler) {
         let dst = self.word()?;
         let result = self.width(dst)?;
@@ -311,24 +337,39 @@ impl Reader {
             raise "unbound MIR callback";
         }
         let index = self.forwarding.binding(slot);
-        if index < 0 {
-            raise "unbound MIR heap parameter at indirect call";
-        }
         let count = self.word()?;
-        let sig = self.callbacks[index].signature;
-        if sig.result != result || sig.params.len() != count + 1 {
-            raise "MIR callback signature mismatch";
+        if count > (self.data.len() - self.at) / 4 {
+            raise "truncated MIR arguments";
         }
         let args: Vec<int> = Vec::with_capacity(count + 1);
         args.push(callee);
-        for i in 0..count {
-            args.push(self.value(sig.params[i + 1])?);
-        }
+        let key = if index == MERGED {
+            // Validate the final signature with the other named calls.
+            self.choices.push(slot);
+            for i in 0..count {
+                let id = self.word()?;
+                let _ = self.width(id)?;
+                args.push(id);
+            }
+            handler + "$" + slot.show()
+        } else {
+            if index < 0 {
+                raise "unbound MIR heap parameter at indirect call";
+            }
+            let sig = self.callbacks[index].signature;
+            if sig.result != result || sig.params.len() != count + 1 {
+                raise "MIR callback signature mismatch";
+            }
+            for i in 0..count {
+                args.push(self.value(sig.params[i + 1])?);
+            }
+            self.forwarding.dispatch(slot, self.callbacks[index].symbol)?;
+            handler + "%" + index.show()
+        };
         if self.word()? != 0 {
             raise "MIR callback dictionaries unsupported";
         }
-        self.forwarding.dispatch(slot, self.callbacks[index].symbol)?;
-        block.nodes.push(Node::Direct(handler + "%" + index.show(), args, result));
+        block.nodes.push(Node::Direct(key, args, result));
         block.outputs.push(dst);
     }
 
@@ -477,9 +518,15 @@ impl Reader {
             if block.label == 0 || block.nodes.len() != 0 || block.inputs.len() != block.phis.len() {
                 raise "invalid MIR phi placement";
             }
-            let w = scalar(self.octet()?)?;
+            let kind = self.octet()?;
+            let w = if kind == 3 {
+                Width::I64
+            } else {
+                scalar(kind)?
+            };
+            let dst = self.choice_value(kind, w)?;
             block.params.push(w);
-            block.inputs.push(self.value(w)?);
+            block.inputs.push(dst);
             let pairs: Vec<(int, int)> = Vec::new();
             let seen: HashMap<int, bool> = HashMap::new();
             let n = self.word()?;
@@ -488,7 +535,7 @@ impl Reader {
                 if !seen.insert(pred, true) {
                     raise "duplicate MIR phi predecessor";
                 }
-                pairs.push((pred, self.value(w)?));
+                pairs.push((pred, self.choice_input(kind, w, dst)?));
             }
             block.phis.push(pairs);
         } else if tag == 8 {
@@ -505,16 +552,30 @@ impl Reader {
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
             block.outputs.push(dst);
+        } else if tag == 20 {
+            // ClearWord drops a scanned frame root. Borrowed handles never
+            // create such roots here. Only the false unit token remains.
+            let dst = self.value(Width::Bool)?;
+            if !self.active.contains(self.word()?) {
+                raise "unsupported MIR clearword";
+            }
+            block.nodes.push(Node::Const(Width::Bool, 0));
+            block.outputs.push(dst);
         } else if tag == 28 {
             self.host_call(block, flags, wrapping, handler)?;
         } else if tag == 30 {
             self.callback_call(block, handler)?;
         } else if tag == 70 {
-            let w = scalar(self.octet()?)?;
-            let dst = self.value(w)?;
+            let kind = self.octet()?;
+            let w = if kind == 3 {
+                Width::I64
+            } else {
+                scalar(kind)?
+            };
+            let dst = self.choice_value(kind, w)?;
             block.operand = self.value(Width::Bool)?;
-            let yes = self.value(w)?;
-            let no = self.value(w)?;
+            let yes = self.choice_input(kind, w, dst)?;
+            let no = self.choice_input(kind, w, dst)?;
             block.split = Some(new Split(false, dst, w, yes, no));
             block.ended = true;
         } else {
@@ -744,6 +805,13 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
+        while self.choices.len() > 0 {
+            let slot = self.choices.pop() ?? 0;
+            let index = self.forwarding.resolve(slot)?;
+            let symbol = self.callbacks[index].symbol;
+            self.forwarding.dispatch(slot, symbol)?;
+            let _ = symbols.insert(handler + "$" + slot.show(), symbol);
+        }
         let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         self.metadata(trace, trace.sites.len() > start)?;
@@ -847,6 +915,7 @@ fn decode_group(
         positions,
         HashMap::new(),
         Forwarding::new(),
+        Vec::new(),
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();

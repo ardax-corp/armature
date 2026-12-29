@@ -452,8 +452,7 @@ function pointers use the [typed callback API](calls.md#calling-through-a-functi
 A `HeapRef` parameter may be invoked by a bound one-result `CallIndirect`
 or forwarded to a callback parameter of a definition or declared import.
 Each handle must reach a bound call or imported callback parameter.
-All uses must agree
-on one dispatcher symbol and signature. Recursive groups are allowed
+All uses must agree on one dispatcher symbol and signature. Recursive groups are allowed
 when the forwarding chain reaches such a call. The reader rejects
 conflicting, missing, duplicate or unused bindings, and keeps ordinary
 integers distinct from handles even though both occupy I64 registers.
@@ -462,6 +461,40 @@ Returning handles, reading object fields, dictionary calls and multiword
 results remain unsupported. The archive driver cannot infer targets
 chosen by the dispatcher. Select any Coil definitions the dispatcher
 uses explicitly, or link them separately.
+
+### Choose a callback at runtime
+
+A function can choose between borrowed callbacks in a branch or carry
+the choice into the next loop iteration. The reader accepts both MIR
+`phi` and `select` for these handles. When the function invokes the
+chosen callback, bind **every possible source parameter** to the same
+dispatcher and signature. A function that only forwards the choice can
+still rely on the destination's binding.
+
+In [this example](../adapters/fixtures/choices.coil), `pick_word` invokes
+one of two functions and `pick_loop` changes the function between calls.
+Both take callbacks at zero-based positions 1 and 2. The
+[C dispatcher](../tests/choices.c) maps handle 11 to `bump` and 22 to
+`decrease`. Run on x86-64 Linux after building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/choices.coil -o target/choices.ccoil
+scripts/archive-object.sh target/choices.ccoil bump,decrease,pick_word,pick_loop \
+    x86_64 target/choices.o \
+    --callback pick_word 1 invoke_choice i64,i64,i64 \
+    --callback pick_word 2 invoke_choice i64,i64,i64 \
+    --callback pick_loop 1 invoke_choice i64,i64,i64 \
+    --callback pick_loop 2 invoke_choice i64,i64,i64
+cc -DCHOICES_MAIN tests/choices.c target/choices.o -o target/choices
+target/choices
+```
+
+The program prints the branch and loop results for each input from −2
+through 16 and checks how often the dispatcher ran. The caller must keep
+both handles valid throughout the call. A MIR `ClearWord` on a borrowed
+handle has no managed frame root to release and yields the false unit
+token. The adapter does not allocate closures or manage captures.
 
 ### Forward callbacks across objects
 

@@ -110,6 +110,7 @@ static int check_copy(void) {
 }
 
 extern int check_dispatch(void);
+extern int check_choices(void);
 
 int main(void) {
     int copy_error = check_copy();
@@ -130,6 +131,7 @@ int main(void) {
 #endif
     }
     if (check_dispatch()) return 16;
+    if (check_choices()) return 17;
     if (branch_sum(0) != 0 || branch_sum(1) != 1 || branch_sum(10) != 55) return 2;
     const long max = 0x7fffffffffffffffL, min = -max - 1;
     const long values[] = {min, min + 1, -3037000500L, -2, -1, 0, 1, 2,

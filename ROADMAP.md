@@ -83,7 +83,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    let the driver supply runtime functions. [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
-   support scalar indirect calls through explicit runtime dispatchers
+   support scalar indirect calls through explicit runtime dispatchers,
+   [runtime selection in branches and loops](docs/coil.md#choose-a-callback-at-runtime)
    and [forwarding across objects](docs/coil.md#forward-callbacks-across-objects)
    through typed imports.
    Add managed values, closure construction and dictionary calls. Keep unsupported

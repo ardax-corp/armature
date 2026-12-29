@@ -3,6 +3,12 @@
 use collections::map::HashMap;
 use collections::set::HashSet;
 
+// Nonnegative bindings index driver declarations. An unbound parameter
+// (-1) may only forward its handle. Merges are resolved after decoding.
+const MERGED = -2;
+
+const VISITING = -3;
+
 class Parameter {
     pub binding: int,
     pub dispatcher: string,
@@ -39,6 +45,53 @@ impl Forwarding {
             let _ = self.expected.insert(label, count + 1);
         }
         return index;
+    }
+
+    // A phi or select has no entry position. Its inputs may refer to a
+    // loop back edge whose definition appears later in the section.
+    pub fn merged() -> int {
+        let index = self.params.len();
+        self.params.push(new Parameter(MERGED, "", Vec::new()));
+        return index;
+    }
+
+    pub fn incoming(int target, int source) {
+        self.params[target].sources.push(source);
+    }
+
+    // Before inter-function edges are connected, walk just the local
+    // choices. Every entry origin of an invoked handle needs a binding.
+    // Cache one representative for each visited merge. verify() propagates
+    // its symbol to all origins and checks agreement with their bindings.
+    pub fn resolve(int root) -> Result<int, string> {
+        let binding = self.params[root].binding;
+        if binding >= 0 {
+            return Ok(binding);
+        }
+        let work: Vec<int> = [root];
+        let visited: Vec<int> = Vec::new();
+        while work.len() > 0 {
+            let at = work.pop() ?? 0;
+            let index = self.params[at].binding;
+            if index >= 0 {
+                binding = index;
+            } else if index == -1 {
+                raise "unbound MIR heap parameter at indirect call";
+            } else if index == MERGED {
+                self.params[at].binding = VISITING;
+                visited.push(at);
+                for source in self.params[at].sources {
+                    work.push(source);
+                }
+            }
+        }
+        if binding < 0 {
+            raise "MIR callback choice has no entry origin";
+        }
+        for at in visited {
+            self.params[at].binding = binding;
+        }
+        return Ok(binding);
     }
 
     pub fn binding(int index) -> int {

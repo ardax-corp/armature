@@ -1,0 +1,47 @@
+use io::sync::println;
+
+#[inline(never)]
+fn bump(int x) -> int {
+    return x + 3;
+}
+
+#[inline(never)]
+fn decrease(int x) -> int {
+    return x - 1;
+}
+
+#[inline(never)]
+fn pick_word(bool which, fn(int x) -> int a, fn(int x) -> int b, int n) -> int {
+    let f = if which {
+        a
+    } else {
+        b
+    };
+    return f(n);
+}
+
+#[inline(never)]
+fn pick_loop(int n, fn(int x) -> int a, fn(int x) -> int b) -> int {
+    let f = a;
+    let i = 0;
+    let total = 0;
+    while i < n {
+        total = f(total);
+        f = if i < 3 {
+            b
+        } else {
+            a
+        };
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main() {
+    let n = -2;
+    while n <= 16 {
+        println(pick_word(n > 0, bump, decrease, n).show())?;
+        println(pick_loop(n, bump, decrease).show())?;
+        n = n + 1;
+    }
+}
