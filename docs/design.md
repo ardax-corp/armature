@@ -129,8 +129,11 @@ when changing call lowering.
   [fallthrough selection](https://github.com/ardax-corp/armature/issues/13)
   with edge moves, frame changes and out-of-range AArch64 branches.
 - [Memory displacements](https://github.com/ardax-corp/armature/issues/17)
-  affect aliasing. Include offsets and access widths in forwarding checks
-  and invalidate potentially overlapping reads after stores.
+  are [signed byte offsets](memory.md#constant-byte-offsets) in the IR.
+  Forwarding compares base, offset and width. A full store replaces the
+  remembered access and any partial store invalidates it. AArch64 forms
+  large addresses before reloading a spilled store value. RV64 forms
+  them after both reloads, since stack accesses can themselves use t6.
 
 ## Code quality checks and register preferences
 

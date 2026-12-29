@@ -15,6 +15,22 @@ enum Extension {
     Unsigned,
 }
 
+fn width_bytes(Width w) -> int {
+    return if w == Width::I64 {
+        8
+    } else {
+        4
+    };
+}
+
+fn narrow_bytes(Narrow size) -> int {
+    return if size == Narrow::Byte {
+        1
+    } else {
+        2
+    };
+}
+
 enum Conversion {
     Truncate,
     SignExtend,
@@ -41,6 +57,11 @@ enum Node {
     Store(int, int),
     LoadNarrow(Narrow, Extension, Width, int),
     StoreNarrow(Narrow, int, int),
+    // At forms carry a signed 32-bit byte displacement after the base ID.
+    LoadAt(Width, int, int),
+    StoreAt(int, int, int),
+    LoadNarrowAt(Narrow, Extension, Width, int, int),
+    StoreNarrowAt(Narrow, int, int, int),
     Convert(Conversion, int),
     // C ABI function pointer, argument IDs, result width.
     Call(int, Vec<int>, Width),
@@ -57,6 +78,16 @@ fn operands(Node node) -> (int, int) {
         Node::LoadNarrow(_, _, _, address) => (address, -1),
         Node::StoreNarrow(_, address, value) => (value, address),
         Node::Convert(_, value) => (value, -1),
+        Node::LoadAt(_, address, _) => (address, -1),
+        Node::StoreAt(address, _, value) => (value, address),
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            address,
+            _,
+        ) => (address, -1),
+        Node::StoreNarrowAt(_, address, _, value) => (value, address),
         // Variable-arity calls are handled separately by liveness and allocation.
         Node::Call(_, _, _) => (-1, -1),
     };
@@ -96,6 +127,7 @@ enum Error {
     InvalidOperand(int, int),
     MixedWidths(int),
     InvalidAddress(int),
+    InvalidOffset(int, int),
     InvalidConversion(int),
     InvalidOutput(int),
     WrongResult,
@@ -126,6 +158,13 @@ fn check_address(Vec<Width> widths, int address) {
     if widths[address] != Width::I64 {
         raise Error::InvalidAddress(widths.len());
     }
+}
+
+fn check_offset(int id, int offset) -> Result<bool, Error> {
+    if offset < -2147483648 || offset > 2147483647 {
+        raise Error::InvalidOffset(id, offset);
+    }
+    return Ok(true);
 }
 
 fn store_width(Vec<Width> widths, int address, int value) -> Result<Width, Error> {
@@ -170,6 +209,30 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
             Node::StoreNarrow(_, address, value) => {
                 let w = store_width(widths, address, value)?;
                 widths.push(w);
+            },
+            Node::LoadAt(w, address, offset) => {
+                check_address(widths, address)?;
+                check_offset(id, offset)?;
+                widths.push(w);
+            },
+            Node::LoadNarrowAt(
+                _,
+                _,
+                w,
+                address,
+                offset,
+            ) => {
+                check_address(widths, address)?;
+                check_offset(id, offset)?;
+                widths.push(w);
+            },
+            Node::StoreAt(address, offset, value) => {
+                check_offset(id, offset)?;
+                widths.push(store_width(widths, address, value)?);
+            },
+            Node::StoreNarrowAt(_, address, offset, value) => {
+                check_offset(id, offset)?;
+                widths.push(store_width(widths, address, value)?);
             },
             Node::Convert(kind, value) => {
                 if value < 0 || value >= id {

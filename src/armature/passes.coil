@@ -53,6 +53,12 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
         }
         if last[id] < 0 {
             match node {
+                Node::StoreAt(_, _, _) => {
+                    last[id] = id;
+                },
+                Node::StoreNarrowAt(_, _, _, _) => {
+                    last[id] = id;
+                },
                 Node::StoreNarrow(_, _, _) => {
                     last[id] = id;
                 },
@@ -83,6 +89,30 @@ fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
     return rewritten;
 }
 
+/// Rebuild one node using an old-to-new value map. Offsets are literals.
+fn remap_node(Node node, Vec<int> ids) -> Node {
+    return match node {
+        Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
+        Node::Convert(kind, v) => Node::Convert(kind, ids[v]),
+        Node::LoadNarrow(size, ext, w, p) => Node::LoadNarrow(size, ext, w, ids[p]),
+        Node::StoreNarrow(size, p, v) => Node::StoreNarrow(size, ids[p], ids[v]),
+        Node::Load(w, address) => Node::Load(w, ids[address]),
+        Node::Store(address, value) => Node::Store(ids[address], ids[value]),
+        Node::LoadAt(w, p, off) => Node::LoadAt(w, ids[p], off),
+        Node::StoreAt(p, off, v) => Node::StoreAt(ids[p], off, ids[v]),
+        Node::LoadNarrowAt(
+            size,
+            ext,
+            w,
+            p,
+            off,
+        ) => Node::LoadNarrowAt(size, ext, w, ids[p], off),
+        Node::StoreNarrowAt(size, p, off, v) => Node::StoreNarrowAt(size, ids[p], off, ids[v]),
+        Node::Const(w, n) => Node::Const(w, n),
+        Node::Apply(op, a, b) => Node::Apply(op, ids[a], ids[b]),
+    };
+}
+
 /// Use with transform. Reuse the liveness table for old-to-new IDs.
 fn remove_unused(Function f) -> Function {
     let ids = last_uses(f);
@@ -94,16 +124,7 @@ fn remove_unused(Function f) -> Function {
     }
     for node in f.nodes {
         if ids[id] >= 0 {
-            let rewritten = match node {
-                Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
-                Node::Convert(kind, v) => Node::Convert(kind, ids[v]),
-                Node::LoadNarrow(size, ext, w, p) => Node::LoadNarrow(size, ext, w, ids[p]),
-                Node::StoreNarrow(size, p, v) => Node::StoreNarrow(size, ids[p], ids[v]),
-                Node::Load(w, address) => Node::Load(w, ids[address]),
-                Node::Store(address, value) => Node::Store(ids[address], ids[value]),
-                Node::Const(w, n) => Node::Const(w, n),
-                Node::Apply(op, a, b) => Node::Apply(op, ids[a], ids[b]),
-            };
+            let rewritten = remap_node(node, ids);
             ids[id] = out.push(rewritten);
         }
         id = id + 1;

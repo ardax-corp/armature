@@ -3,7 +3,8 @@ use armature::immediates::select;
 use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
-use armature::ir::Narrow;
+use armature::ir::width_bytes;
+use armature::ir::narrow_bytes;
 use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
@@ -96,10 +97,6 @@ fn address(Code code, int opcode, bool wide, int base, int reg, int index, int d
     }
 }
 
-fn memory(Code code, int opcode, bool wide, int base, int reg) {
-    address(code, opcode, wide, base, reg, -1, 0);
-}
-
 // Group 1 immediate instructions use a ModRM opcode extension.
 // IMUL instead encodes a separate destination and source register.
 fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
@@ -152,6 +149,39 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
     }
 }
 
+fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
+    let base = reload(code, t, loc, 10);
+    let opcode = 0x8b;
+    if bytes < 4 {
+        opcode = if signed {
+            0x0fbe
+        } else {
+            0x0fb6
+        };
+        if bytes == 2 {
+            opcode = opcode | 1;
+        }
+    }
+    address(code, opcode, w == Width::I64, base, dst, -1, off);
+}
+
+fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
+    let src = reload(code, t, value, 10);
+    let base = reload(code, t, loc, 11);
+    if bytes == 2 {
+        code.emit(0x66);
+    }
+    let opcode = if bytes == 1 {
+        0x88
+    } else {
+        0x89
+    };
+    address(code, opcode, bytes == 8, base, src, -1, off);
+    if dst != EFFECT_ONLY && dst != src {
+        code.x86_rr(0x8b, dst, src, w == Width::I64);
+    }
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -190,42 +220,83 @@ fn emit_nodes(
                     Conversion::SignExtend => code.x86_rr(0x63, dst, src, true),
                 }
             },
-            Node::LoadNarrow(size, ext, w, address) => {
-                let base = reload(code, target, regs[address], 10);
-                let op = 0x0fb6;
-                if size == Narrow::Half {
-                    op = op | 1;
-                }
-                if ext == Extension::Signed {
-                    op = op | 8;
-                }
-                memory(code, op, w == Width::I64, base, dst);
-            },
-            Node::StoreNarrow(size, address, value) => {
-                let src = reload(code, target, regs[value], 10);
-                let base = reload(code, target, regs[address], 11);
-                let op = 0x88;
-                if size == Narrow::Half {
-                    code.emit(0x66);
-                    op = 0x89;
-                }
-                memory(code, op, false, base, src);
-                if dst != EFFECT_ONLY && dst != src {
-                    code.x86_rr(0x8b, dst, src, widths[value] == Width::I64);
-                }
-            },
-            Node::Load(w, address) => {
-                let base = reload(code, target, regs[address], 10);
-                memory(code, 0x8b, w == Width::I64, base, dst);
-            },
-            Node::Store(address, value) => {
-                let src = reload(code, target, regs[value], 10);
-                let base = reload(code, target, regs[address], 11);
-                memory(code, 0x89, widths[value] == Width::I64, base, src);
-                if dst != EFFECT_ONLY && dst != src {
-                    code.x86_rr(0x8b, dst, src, widths[value] == Width::I64);
-                }
-            },
+            Node::Load(w, p) => read_value(code, target, dst, regs[p], 0, w, width_bytes(w), false),
+            Node::LoadAt(w, p, off) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                width_bytes(w),
+                false,
+            ),
+            Node::LoadNarrow(size, ext, w, p) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::LoadNarrowAt(
+                size,
+                ext,
+                w,
+                p,
+                off,
+            ) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::Store(p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreAt(p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreNarrow(size, p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
+            Node::StoreNarrowAt(size, p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
             Node::Const(w, n) => {
                 let value = n;
                 if w == Width::I32 {

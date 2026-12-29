@@ -47,6 +47,8 @@ that change definition order.
 | `Node::Store(address, value)` | Write and return the supplied value |
 | `Node::LoadNarrow(size, ext, w, address)` | Read and extend a [byte or halfword](memory.md#bytes-and-halfwords) |
 | `Node::StoreNarrow(size, address, value)` | Write the low byte or halfword and return the full input |
+| `Node::LoadAt(w, p, off)`, `Node::StoreAt(p, off, v)` | Access a [fixed byte offset](memory.md#constant-byte-offsets) from p |
+| `Node::LoadNarrowAt(size, ext, w, p, off)`, `Node::StoreNarrowAt(size, p, off, v)` | Access a byte or halfword at a fixed offset |
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
 | `Node::Convert(kind, value)` | Change register width explicitly |
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
@@ -108,7 +110,7 @@ test semantic equivalence separately.
 
 `remove_unused` walks backward from the output, stores and calls, removes dead computations
 and renumbers the surviving values. Use it when another pass or target
-needs a smaller function. Both native emitters already skip dead nodes
+needs a smaller function. All three native emitters already skip dead nodes
 during register allocation, so a separate cleanup pass is optional.
 
 | `armature::ir::Error` | Interpretation |
@@ -116,6 +118,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `InvalidOperand(id, operand)` | An operand is negative, missing or defined too late |
 | `InvalidConversion(id)` | Truncation requires I64 and widening requires I32 |
 | `InvalidAddress(id)` | A load or store needs an I64 address |
+| `InvalidOffset(id, offset)` | Byte displacement must fit a signed 32-bit integer |
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |

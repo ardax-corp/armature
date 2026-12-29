@@ -29,6 +29,7 @@ use io::stdout;
 class Reader {
     data: Vec<int>,
     index: int,
+    offset: int,
 }
 
 impl Reader {
@@ -76,8 +77,16 @@ impl Reader {
             10 => Node::Convert(Conversion::Truncate, a[0]),
             11 => Node::Convert(Conversion::ZeroExtend, a[0]),
             12 => Node::Convert(Conversion::SignExtend, a[0]),
-            13 => Node::Load(width, 2),
-            14 => Node::Store(2, a[0]),
+            13 => if self.offset == 0 {
+                Node::Load(width, 2)
+            } else {
+                Node::LoadAt(width, 2, self.offset)
+            },
+            14 => if self.offset == 0 {
+                Node::Store(2, a[0])
+            } else {
+                Node::StoreAt(2, self.offset, a[0])
+            },
             15 => Node::Call(3, a, width),
             default => Node::Apply(binary[op - 1], a[0], a[1]),
         };
@@ -138,15 +147,15 @@ fn compile(Graph g, Native target) -> Result<Vec<byte>, Error> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 3 {
-        raise "expected architecture and test case";
+    if argv.len() != 4 {
+        raise "expected architecture, test case and memory offset";
     }
     let raw = read_text(argv[2]).unwrap_or("");
     let data: Vec<int> = Vec::new();
     for token in raw.split(" ") {
         data.push(parse_int(token)?);
     }
-    let reader = new Reader(data, 0);
+    let reader = new Reader(data, 0, parse_int(argv[3])?);
     let g = reader.graph();
     let target = linux_target(argv[1])?;
     if let Err(message) = check_case(target, g) {

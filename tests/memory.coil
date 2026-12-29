@@ -1,3 +1,5 @@
+use armature::offsets::fold_offsets;
+use armature::offsets::fold_graph_offsets;
 use armature::ir::Narrow;
 use armature::ir::Extension;
 use armature::ir::Conversion;
@@ -133,4 +135,109 @@ test("a narrow write returns the original value width") {
     f.output = output;
     assert!(generate(new SystemV(), f).is_ok());
     assert!(generate(new Aapcs(), f).is_ok());
+}
+
+test("offsets are signed bytes and are verified even for unused nodes") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    f.output = 0;
+    let _ = f.push(Node::LoadAt(w, 0, -2147483648));
+    let _ = f.push(Node::StoreAt(0, 2147483647, 1));
+    assert!(verify(f).is_ok());
+    f.nodes[0] = Node::LoadAt(w, 1, 0);
+    assert!(matches!(Err(Error::InvalidAddress(2)), verify(f)));
+    f.nodes[0] = Node::LoadAt(w, 0, 2147483648);
+    assert!(matches!(Err(Error::InvalidOffset(2, 2147483648)), verify(f)));
+    f.nodes[0] = Node::StoreAt(0, -2147483649, 1);
+    assert!(matches!(Err(Error::InvalidOffset(2, _)), verify(f)));
+    f.nodes[0] = Node::StoreNarrowAt(Narrow::Half, 0, 2147483648, 1);
+    assert!(matches!(Err(Error::InvalidOffset(2, _)), verify(f)));
+    f.nodes[0] = Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, 0, -2147483649);
+    assert!(matches!(Err(Error::InvalidOffset(2, _)), verify(f)));
+}
+
+test("forwarding requires identical offsets, bases and widths") {
+    let w = Width::I64;
+    let f = Function::new([w, w, Width::I32], w);
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::LoadAt(w, 0, 0));
+    let _ = f.push(Node::LoadAt(w, 0, -8));
+    let same = f.push(Node::LoadAt(w, 0, -8));
+    let _ = f.push(Node::StoreAt(1, -8, same));
+    let _ = f.push(Node::LoadAt(w, 1, -8));
+    let _ = f.push(Node::LoadAt(w, 0, -8));
+    let _ = f.push(Node::StoreAt(0, -4, 2));
+    let _ = f.push(Node::LoadAt(w, 0, -8));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, 1, 3, 2));
+    f.output = f.push(Node::LoadAt(w, 0, -8));
+    let g = forward_loads(f);
+    assert!(verify(g).is_ok() && g.nodes.len() == 8);
+    assert!(matches!(Node::StoreAt(1, _, 4), g.nodes[2]));
+    assert!(matches!(Node::LoadAt(_, 0, _), g.nodes[3]));
+    assert!(matches!(Node::LoadAt(_, 0, _), g.nodes[5]));
+    assert!(matches!(Node::LoadAt(_, 0, _), g.nodes[7]));
+}
+
+test("cleanup renumbers pointer and stored value without changing a displacement") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::Const(w, 99));
+    let base = f.push(Node::LoadAt(w, 0, 24));
+    let v = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, base, 2));
+    let _ = f.push(Node::StoreAt(base, 8, v));
+    f.output = f.push(Node::StoreNarrowAt(Narrow::Byte, base, 3, v));
+    let g = remove_unused(f);
+    assert!(verify(g).is_ok() && g.nodes.len() == 4);
+    assert!(matches!(Node::LoadNarrowAt(_, _, _, 1, 2), g.nodes[1]));
+    assert!(matches!(Node::StoreAt(1, 8, 2), g.nodes[2]));
+    assert!(matches!(Node::StoreNarrowAt(_, 1, 3, 2), g.nodes[3]));
+}
+
+test("folded addresses keep shared users and enable forwarding") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, 16));
+    let p = f.push(Node::Apply(Binary::Add, k, 0));
+    let _ = f.push(Node::Store(p, p));
+    f.output = f.push(Node::LoadAt(w, 0, 16));
+    let g = fold_offsets(f);
+    assert!(matches!(Node::Store(2, 2), f.nodes[2]));
+    assert!(matches!(Node::StoreAt(0, 16, 2), g.nodes[2]));
+    let h = remove_unused(forward_loads(g));
+    assert!(verify(h).is_ok() && h.nodes.len() == 3);
+}
+
+test("address folding checks combined displacement and subtraction order") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, 2147483648));
+    let p = f.push(Node::Apply(Binary::Add, 0, k));
+    let _ = f.push(Node::LoadAt(w, p, -1));
+    let _ = f.push(Node::Load(w, p));
+    let q = f.push(Node::Apply(Binary::Sub, k, 0));
+    let _ = f.push(Node::Store(q, 0));
+    let r = f.push(Node::Apply(Binary::Sub, 0, k));
+    f.output = f.push(Node::StoreNarrow(Narrow::Byte, r, 0));
+    let g = fold_offsets(f);
+    assert!(verify(g).is_ok());
+    assert!(matches!(Node::LoadAt(_, 0, 2147483647), g.nodes[2]));
+    assert!(matches!(Node::Load(_, 2), g.nodes[3]));
+    assert!(matches!(Node::Store(5, 0), g.nodes[5]));
+    if let Node::StoreNarrowAt(_, base, off, _) = g.nodes[7] {
+        assert!(base == 0 && off == -2147483648);
+    } else {
+        assert!(false);
+    }
+}
+
+test("block folding keeps exit IDs and combines signed narrow addresses") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let k = b.push(Node::Const(w, 8));
+    let p = b.push(Node::Apply(Binary::Sub, 0, k));
+    let v = b.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, p, 12));
+    b.exit = Exit::Return(v);
+    let g = fold_graph_offsets(new Graph([b], w));
+    assert!(matches!(Node::LoadNarrowAt(_, _, _, 0, 4), g.blocks[0].nodes[2]));
+    assert!(generate_graph(new SystemV(), g).is_ok());
 }

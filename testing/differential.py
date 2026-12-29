@@ -104,7 +104,9 @@ def check(arch, blocks, args, path, mutate=False):
     expected = interpret(blocks, *args)
     path.write_text(encode(blocks))
     try:
-        run = subprocess.run(["target/test-compile", arch, path], capture_output=True, timeout=10)
+        offset = DATA - args[0][2]
+        run = subprocess.run(["target/test-compile", arch, path, str(offset)],
+                             capture_output=True, timeout=10)
     except subprocess.TimeoutExpired:
         return "timeout", "compiler exceeded 10 seconds"
     if run.returncode:

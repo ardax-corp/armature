@@ -38,9 +38,7 @@ fn build() -> Function {
     let input = f.push(Node::Convert(Conversion::Truncate, 1));
     let saved = f.push(Node::StoreNarrow(Narrow::Half, 0, input));
     let signed = f.push(Node::Convert(Conversion::SignExtend, saved));
-    let one = f.push(Node::Const(w, 1));
-    let second = f.push(Node::Apply(Binary::Add, 0, one));
-    let _ = f.push(Node::StoreNarrow(Narrow::Byte, second, acc));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, 0, 1, acc));
     let updated = f.push(Node::Load(w, 0));
     let result = f.push(Node::Apply(Binary::Xor, updated, signed));
     let output = f.push(Node::Apply(Binary::Add, result, acc));

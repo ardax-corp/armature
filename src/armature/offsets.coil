@@ -1,0 +1,93 @@
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::immediates::select;
+use armature::immediates::literal;
+
+// A larger delta cannot connect two signed 32-bit displacements.
+// Bound it before subtraction to avoid negating the minimum I64.
+fn address_delta(Binary op, int n) -> bool {
+    return (op == Binary::Add || op == Binary::Sub) && n >= -4294967295 && n <= 4294967295;
+}
+
+fn fold_access(int params, Vec<Node> nodes, Node node) -> Node {
+    let (ptr, offset) = match node {
+        Node::Load(_, p) => (p, 0),
+        Node::Store(p, _) => (p, 0),
+        Node::LoadNarrow(_, _, _, p) => (p, 0),
+        Node::StoreNarrow(_, p, _) => (p, 0),
+        Node::LoadAt(_, p, d) => (p, d),
+        Node::StoreAt(p, d, _) => (p, d),
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            d,
+        ) => (p, d),
+        Node::StoreNarrowAt(_, p, d, _) => (p, d),
+        default => {
+            return node;
+        },
+    };
+    if ptr < params {
+        return node;
+    }
+    if let Node::Apply(op, a, b) = nodes[ptr - params] {
+        let (base, id) = select(address_delta, nodes, params, op, a, b);
+        if id < 0 {
+            return node;
+        }
+        let delta = literal(nodes[id - params]);
+        let off = if op == Binary::Sub {
+            offset - delta
+        } else {
+            offset + delta
+        };
+        if off < -2147483648 || off > 2147483647 {
+            return node;
+        }
+        return match node {
+            Node::Load(w, _) => Node::LoadAt(w, base, off),
+            Node::Store(_, v) => Node::StoreAt(base, off, v),
+            Node::LoadNarrow(s, e, w, _) => Node::LoadNarrowAt(s, e, w, base, off),
+            Node::StoreNarrow(s, _, v) => Node::StoreNarrowAt(s, base, off, v),
+            Node::LoadAt(w, _, _) => Node::LoadAt(w, base, off),
+            Node::StoreAt(_, _, v) => Node::StoreAt(base, off, v),
+            Node::LoadNarrowAt(
+                s,
+                e,
+                w,
+                _,
+                _,
+            ) => Node::LoadNarrowAt(s, e, w, base, off),
+            Node::StoreNarrowAt(s, _, _, v) => Node::StoreNarrowAt(s, base, off, v),
+            default => node,
+        };
+    }
+    return node;
+}
+
+fn fold_nodes(int params, Vec<Node> nodes) -> Vec<Node> {
+    let out: Vec<Node> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        out.push(fold_access(params, nodes, node));
+    }
+    return out;
+}
+
+/// Fold one address operation per access, preserving all value IDs.
+fn fold_offsets(Function f) -> Function {
+    return new Function(f.params, f.result, fold_nodes(f.params.len(), f.nodes), f.output);
+}
+
+/// Only inspect definitions within the current block. Edge IDs stay valid.
+fn fold_graph_offsets(Graph g) -> Graph {
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        blocks.push(new Block(b.params, fold_nodes(b.params.len(), b.nodes), b.exit));
+    }
+    return new Graph(blocks, g.result);
+}

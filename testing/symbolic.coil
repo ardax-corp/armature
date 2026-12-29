@@ -172,6 +172,8 @@ fn check_block(
         let dst = regs[id];
         let effect = match node {
             Node::Call(_, _, _) => true,
+            Node::StoreAt(_, _, _) => true,
+            Node::StoreNarrowAt(_, _, _, _) => true,
             Node::Store(_, _) => true,
             Node::StoreNarrow(_, _, _) => true,
             default => false,
@@ -206,6 +208,22 @@ fn check_block(
             Node::Convert(_, x) => read(cells, regs, x)?,
             Node::Load(_, x) => read(cells, regs, x)?,
             Node::LoadNarrow(_, _, _, x) => read(cells, regs, x)?,
+            Node::LoadAt(_, x, _) => read(cells, regs, x)?,
+            Node::LoadNarrowAt(
+                _,
+                _,
+                _,
+                x,
+                _,
+            ) => read(cells, regs, x)?,
+            Node::StoreAt(p, _, x) => {
+                read(cells, regs, p)?;
+                read(cells, regs, x)?;
+            },
+            Node::StoreNarrowAt(_, p, _, x) => {
+                read(cells, regs, p)?;
+                read(cells, regs, x)?;
+            },
             Node::Store(p, x) => {
                 read(cells, regs, p)?;
                 read(cells, regs, x)?;

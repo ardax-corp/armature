@@ -25,14 +25,11 @@ fn build() -> Function {
     let _ = f.push(Node::Load(w, 1));
     let repeated = f.push(Node::Load(w, 1));
     let value = f.push(Node::Apply(Binary::Xor, x, repeated));
-    let stride = f.push(Node::Const(w, 8));
-    let second = f.push(Node::Apply(Binary::Add, 1, stride));
-    let result = f.push(Node::Store(second, value));
-    let third = f.push(Node::Apply(Binary::Add, second, stride));
+    let result = f.push(Node::StoreAt(1, 8, value));
     let low = f.push(Node::Load(Width::I32, 0));
     let mask = f.push(Node::Const(Width::I32, 0xa5a5a5a5));
     let mixed = f.push(Node::Apply(Binary::Xor, low, mask));
-    let _ = f.push(Node::Store(third, mixed));
+    let _ = f.push(Node::StoreAt(1, 16, mixed));
     f.output = result;
     return f;
 }

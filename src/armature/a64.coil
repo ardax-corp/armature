@@ -3,7 +3,8 @@ use armature::immediates::select;
 use armature::immediates::literal;
 use armature::calls::indirect;
 use armature::ir::Conversion;
-use armature::ir::Narrow;
+use armature::ir::width_bytes;
+use armature::ir::narrow_bytes;
 use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
@@ -79,6 +80,63 @@ fn immediate(Code code, Binary op, int size, int dst, int src, int n, bool compa
     code.word(word | (magnitude << 10));
 }
 
+// Build the instruction before loading any spilled store value. Large
+// offsets may need both reserved registers while computing the address.
+fn memory_word(Code code, int op, int base, int off, int bytes) -> int {
+    if off >= 0 && off <= 4095 * bytes && (off & (bytes - 1)) == 0 {
+        return op | ((off / bytes) << 10) | (base << 5);
+    }
+    if off >= -256 && off <= 255 {
+        return (op & ~0x01000000) | ((off & 511) << 12) | (base << 5);
+    }
+    if fits(Binary::Add, off) {
+        immediate(code, Binary::Add, 0x80000000, 17, base, off, false);
+    } else {
+        let temp = if base == 17 {
+            16
+        } else {
+            17
+        };
+        code.arm_constant(temp, off);
+        code.word(0x8b000000 | (temp << 16) | (base << 5) | 17);
+    }
+    return op | (17 << 5);
+}
+
+fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
+    let base = reload(code, t, loc, 16);
+    let op = match bytes {
+        8 => 0xf9400000,
+        4 => 0xb9400000,
+        2 => 0x79400000,
+        default => 0x39400000,
+    };
+    if signed {
+        op = op + (if w == Width::I32 {
+            0x800000
+        } else {
+            0x400000
+        });
+    }
+    code.word(memory_word(code, op, base, off, bytes) | dst);
+}
+
+fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
+    let base = reload(code, t, loc, 17);
+    let op = match bytes {
+        8 => 0xf9000000,
+        4 => 0xb9000000,
+        2 => 0x79000000,
+        default => 0x39000000,
+    };
+    let word = memory_word(code, op, base, off, bytes);
+    let src = reload(code, t, value, 16);
+    code.word(word | src);
+    if dst != EFFECT_ONLY && dst != src {
+        code.word(0xaa0003e0 | (src << 16) | dst);
+    }
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -117,52 +175,83 @@ fn emit_nodes(
                     Conversion::SignExtend => code.word(0x93407c00 | (src << 5) | dst),
                 }
             },
-            Node::LoadNarrow(size, ext, w, address) => {
-                let base = reload(code, target, regs[address], 16);
-                let op = 0x39400000;
-                if ext == Extension::Signed {
-                    op = 0x39800000;
-                    if w == Width::I32 {
-                        op = 0x39c00000;
-                    }
-                }
-                if size == Narrow::Half {
-                    op = op | 0x40000000;
-                }
-                code.word(op | (base << 5) | dst);
-            },
-            Node::StoreNarrow(size, address, value) => {
-                let src = reload(code, target, regs[value], 16);
-                let base = reload(code, target, regs[address], 17);
-                let op = 0x39000000;
-                if size == Narrow::Half {
-                    op = 0x79000000;
-                }
-                code.word(op | (base << 5) | src);
-                if dst != EFFECT_ONLY && dst != src {
-                    code.word(0xaa0003e0 | (src << 16) | dst);
-                }
-            },
-            Node::Load(w, address) => {
-                let base = reload(code, target, regs[address], 16);
-                let op = 0xb9400000;
-                if w == Width::I64 {
-                    op = 0xf9400000;
-                }
-                code.word(op | (base << 5) | dst);
-            },
-            Node::Store(address, value) => {
-                let src = reload(code, target, regs[value], 16);
-                let base = reload(code, target, regs[address], 17);
-                let op = 0xb9000000;
-                if widths[value] == Width::I64 {
-                    op = 0xf9000000;
-                }
-                code.word(op | (base << 5) | src);
-                if dst != EFFECT_ONLY && dst != src {
-                    code.word(0xaa0003e0 | (src << 16) | dst);
-                }
-            },
+            Node::Load(w, p) => read_value(code, target, dst, regs[p], 0, w, width_bytes(w), false),
+            Node::LoadAt(w, p, off) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                width_bytes(w),
+                false,
+            ),
+            Node::LoadNarrow(size, ext, w, p) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::LoadNarrowAt(
+                size,
+                ext,
+                w,
+                p,
+                off,
+            ) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::Store(p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreAt(p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreNarrow(size, p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
+            Node::StoreNarrowAt(size, p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
             Node::Const(w, n) => {
                 let value = n;
                 if w == Width::I32 {

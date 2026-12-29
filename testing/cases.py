@@ -125,7 +125,12 @@ def generate(seed):
 
 def inputs(seed):
     rng = random.Random(seed ^ 0xC011)
-    return ([rng.getrandbits(64), rng.getrandbits(64), DATA, CALLBACK, 1 + seed % 4],
+    # All memory nodes target the same word. Vary the pointer and signed
+    # displacement together to stress addressing with live registers.
+    offsets = (0, -128, 128, -256, 256, -257, -2048, 2048, 32760, 32768,
+               -65537, 65537, -2147483648, 2147483647)
+    base = DATA - offsets[seed % len(offsets)]
+    return ([rng.getrandbits(64), rng.getrandbits(64), base, CALLBACK, 1 + seed % 4],
             rng.getrandbits(64))
 
 

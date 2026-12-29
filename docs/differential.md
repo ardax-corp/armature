@@ -28,6 +28,9 @@ private test data and have no compatibility guarantee.
 
 - Cases mix 32- and 64-bit arithmetic, comparisons, conversions, unused
   nodes, repeated operands and values live across indirect calls.
+- Each seed selects a signed displacement and adjusts the base so all
+  loads and stores still reach the same word. This checks address
+  generation under register pressure without changing the memory oracle.
 - Graphs vary the number of blocks and edge widths. They include
   permutations, repeated arguments, forward branches and bounded loops.
   Each loop executes at most four times.
@@ -36,7 +39,7 @@ private test data and have no compatibility guarantee.
   The callback checks stack alignment and overwrites volatile registers.
   The runner also checks that the function returns with the stack restored.
 - Before running the seeds, the harness replaces a register move in a
-  swap with a no-op on each architecture. Both corrupted programs must
+  swap with a no-op on each architecture. All three corrupted programs must
   disagree with the interpreter. This probe exercises the reducer too.
   If instruction selection changes the swap sequence, update the probe
   to remove a move in the new sequence.
@@ -138,3 +141,8 @@ operation number, operand width, first source, second source, destination
 and immediate. For postfix tests the first two source fields select stack
 depth and operation. When adding an instruction, extend both the driver and
 the expectations. Keep the independent execution tests for semantics.
+
+The [offset checks](../testing/offset_check.py) disassemble and execute
+all memory widths at signed displacement boundaries. They also force
+spilled addresses and store inputs, and check the surrounding bytes after
+partial writes. Run them with `scripts/check-encodings.sh`.

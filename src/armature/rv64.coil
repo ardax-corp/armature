@@ -11,7 +11,8 @@ use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Binary;
-use armature::ir::Narrow;
+use armature::ir::width_bytes;
+use armature::ir::narrow_bytes;
 use armature::ir::Extension;
 use armature::ir::Conversion;
 use armature::graph::Graph;
@@ -93,16 +94,20 @@ fn constant(Code code, int dst, int n) {
     }
 }
 
-fn stack_word(Code code, int reg, int slot, bool write) {
-    let displacement = slot * 8;
-    let base = 2;
-    if displacement > 2047 {
-        let low = ((displacement & 4095) ^ 2048) - 2048;
-        constant(code, 31, displacement - low);
-        code.word(0x33 | (31 << 7) | (2 << 15) | (31 << 20));
-        base = 31;
-        displacement = low;
+// Fold the signed low 12 bits into the memory instruction. t6 is
+// reserved for the adjusted base, independent of both spill temporaries.
+fn address_parts(Code code, int base, int off) -> (int, int) {
+    if off >= -2048 && off <= 2047 {
+        return (base, off);
     }
+    let low = ((off & 4095) ^ 2048) - 2048;
+    constant(code, 31, off - low);
+    code.word(0x33 | (31 << 7) | (base << 15) | (31 << 20));
+    return (31, low);
+}
+
+fn stack_word(Code code, int reg, int slot, bool write) {
+    let (base, displacement) = address_parts(code, 2, slot * 8);
     if write {
         store(code, 3, base, reg, displacement);
     } else {
@@ -195,6 +200,36 @@ fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool i
     }
 }
 
+fn memory_kind(int bytes) -> int {
+    return match bytes {
+        8 => 3,
+        4 => 2,
+        2 => 1,
+        default => 0,
+    };
+}
+
+fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
+    let reg = reload(code, t, loc, 5);
+    let (base, low) = address_parts(code, reg, off);
+    let op = 3 | (memory_kind(bytes) << 12);
+    if bytes < 4 && !signed {
+        op = op | 0x4000;
+    }
+    i_type(code, op, dst, base, low);
+}
+
+fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
+    let src = reload(code, t, value, 5);
+    let reg = reload(code, t, loc, 6);
+    // Either reload may itself need t6 for a large frame displacement.
+    let (base, low) = address_parts(code, reg, off);
+    store(code, memory_kind(bytes), base, src, low);
+    if dst != EFFECT_ONLY {
+        copy_reg(code, dst, src);
+    }
+}
+
 fn emit_nodes(
     Code code,
     Machine target,
@@ -240,43 +275,83 @@ fn emit_nodes(
                     },
                 }
             },
-            Node::Load(w, address) => {
-                let base = reload(code, target, regs[address], 5);
-                let op = if w == Width::I32 {
-                    0x2003
-                } else {
-                    0x3003
-                };
-                i_type(code, op, dst, base, 0);
-            },
-            Node::LoadNarrow(size, ext, _, address) => {
-                let base = reload(code, target, regs[address], 5);
-                let op = if size == Narrow::Byte {
-                    3
-                } else {
-                    0x1003
-                };
-                if ext == Extension::Unsigned {
-                    op = op | 0x4000;
-                }
-                i_type(code, op, dst, base, 0);
-            },
-            Node::Store(address, value) => {
-                let kind = if widths[value] == Width::I32 {
-                    2
-                } else {
-                    3
-                };
-                write_value(code, target, dst, regs[address], regs[value], kind);
-            },
-            Node::StoreNarrow(size, address, value) => {
-                let kind = if size == Narrow::Byte {
-                    0
-                } else {
-                    1
-                };
-                write_value(code, target, dst, regs[address], regs[value], kind);
-            },
+            Node::Load(w, p) => read_value(code, target, dst, regs[p], 0, w, width_bytes(w), false),
+            Node::LoadAt(w, p, off) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                width_bytes(w),
+                false,
+            ),
+            Node::LoadNarrow(size, ext, w, p) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::LoadNarrowAt(
+                size,
+                ext,
+                w,
+                p,
+                off,
+            ) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::Store(p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreAt(p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreNarrow(size, p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
+            Node::StoreNarrowAt(size, p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
             Node::Call(pointer, inputs, _) => {
                 indirect(code, target, regs, pointer, inputs, saved[calls], dst);
                 calls = calls + 1;
@@ -285,15 +360,6 @@ fn emit_nodes(
         if loc >= FIRST_SLOT {
             access(code, target, dst, loc, true);
         }
-    }
-}
-
-fn write_value(Code code, Machine target, int dst, int address, int value, int kind) {
-    let src = reload(code, target, value, 5);
-    let base = reload(code, target, address, 6);
-    store(code, kind, base, src, 0);
-    if dst != EFFECT_ONLY {
-        copy_reg(code, dst, src);
     }
 }
 

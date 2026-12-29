@@ -1,10 +1,10 @@
-use armature::passes::remap_args;
+use armature::passes::remap_node;
 use armature::ir::Node;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::verify;
 
-/// Reuse the most recent memory access at an identical address ID and
+/// Reuse the most recent memory access at an identical base ID, byte offset and
 /// width. A store always replaces the tracked access, even if its address
 /// looks unrelated. Two different IDs may contain the same pointer.
 fn forward_loads(Function f) -> Function {
@@ -20,40 +20,66 @@ fn forward_loads(Function f) -> Function {
     }
     let out = Function::new(f.params, f.result);
     let address = -1;
+    let offset = 0;
     let value = -1;
     let width = Width::I64;
     for node in f.nodes {
+        let next = ids.len();
         match node {
-            Node::Call(p, args, w) => {
+            Node::Call(_, _, _) => {
                 address = -1;
-                ids.push(out.push(Node::Call(ids[p], remap_args(args, ids), w)));
             },
-            Node::Const(w, n) => ids.push(out.push(Node::Const(w, n))),
-            Node::Apply(op, a, b) => ids.push(out.push(Node::Apply(op, ids[a], ids[b]))),
-            Node::Convert(kind, v) => ids.push(out.push(Node::Convert(kind, ids[v]))),
-            Node::LoadNarrow(size, ext, w, p) => ids.push(
-                out.push(Node::LoadNarrow(size, ext, w, ids[p])),
-            ),
-            Node::StoreNarrow(size, p, v) => {
-                // Partial writes invalidate every previous full-width access.
+            Node::StoreNarrow(_, _, _) => {
                 address = -1;
-                ids.push(out.push(Node::StoreNarrow(size, ids[p], ids[v])));
             },
-            Node::Store(p, v) => {
+            Node::StoreNarrowAt(_, _, _, _) => {
+                address = -1;
+            },
+            Node::Store(p, _) => {
                 address = ids[p];
-                width = widths[v];
-                value = out.push(Node::Store(address, ids[v]));
-                ids.push(value);
+                offset = 0;
+                width = widths[next];
+                value = out.params.len() + out.nodes.len();
+            },
+            Node::StoreAt(p, off, _) => {
+                address = ids[p];
+                offset = off;
+                width = widths[next];
+                value = out.params.len() + out.nodes.len();
+            },
+            Node::LoadAt(w, p, off) => {
+                if address == ids[p] && offset == off && width == w {
+                    ids.push(value);
+                    continue;
+                }
+                address = ids[p];
+                offset = off;
+                width = w;
+                value = out.params.len() + out.nodes.len();
             },
             Node::Load(w, p) => {
-                if address != ids[p] || width != w {
-                    address = ids[p];
-                    width = w;
-                    value = out.push(Node::Load(w, address));
+                if address == ids[p] && offset == 0 && width == w {
+                    ids.push(value);
+                    continue;
                 }
-                ids.push(value);
+                address = ids[p];
+                offset = 0;
+                width = w;
+                value = out.params.len() + out.nodes.len();
             },
+            Node::LoadNarrow(_, _, _, _) => {},
+            Node::LoadNarrowAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
+            Node::Const(_, _) => {},
+            Node::Apply(_, _, _) => {},
+            Node::Convert(_, _) => {},
         }
+        ids.push(out.push(remap_node(node, ids)));
     }
     out.output = ids[f.output];
     return out;
