@@ -539,8 +539,9 @@ application and escaping handles remain unsupported with `--function`.
 Use `--capture LABEL DISPATCHER RESULT,i64[,PARAM...]` when a lambda
 captures scalar values and all calls finish before the creating function
 returns. Armature saves a snapshot of the captures on the stack and
-generates the dispatcher in the same object. Give each lambda a distinct
-dispatcher name. Use it in the matching `--callback` declarations.
+generates the dispatcher in the same object. Use the dispatcher name
+in the matching `--callback` declarations. Lambdas with the same call
+signature can [share a dispatcher](#share-one-dispatcher-across-lambdas).
 
 The [fixture](../adapters/fixtures/captures.coil) passes a lambda to
 `apply_twice`. It captures an integer, a double and a Boolean, then takes
@@ -576,8 +577,9 @@ For library use, call
 `coil::section::import_captures(section, names, options, functions, captures)`.
 The last argument is a vector of
 `new CaptureBinding(label, symbol, signature)`. The returned graphs start
-with the selected definitions, followed by one dispatcher per binding
-in vector order. Export each appended graph under the binding's symbol.
+with the selected definitions, followed by one dispatcher per distinct
+symbol in order of first appearance. Export each appended graph under
+that symbol.
 Trap site body indices still refer to the selected definitions.
 
 **Lifetime and ABI.** The current reader accepts 1–16 scalar words
@@ -587,6 +589,38 @@ the same environment. Any external provider must use the matching
 dispatcher and must never retain the address. An arbitrary integer handle
 is invalid for these dispatchers. Returning closures, capturing managed
 references, partial application and user cleanup remain unsupported.
+
+### Share one dispatcher across lambdas
+
+Use `--capture-all-in FUNCTION DISPATCHER TYPES` when all captured
+lambdas constructed by a function use the same callback signature. The
+archive driver visits the function's MIR instructions in order and binds
+each distinct captured target once. It rejects an empty set. Use repeated
+`--capture` bindings for a subset or for different signatures. Both
+drivers accept comma-separated numeric labels in `--capture`.
+
+In [this example](../adapters/fixtures/two_captures.coil), `two` calls
+`apply` twice. The first lambda captures an integer. The second captures
+a double and a Boolean. Both take one integer and return one integer.
+Build and run on x86-64 Linux after building the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/two_captures.coil -o target/two_captures.ccoil
+scripts/archive-object.sh target/two_captures.ccoil --closure two \
+    x86_64 target/two.o \
+    --callback apply 0 invoke_two i64,i64,i64 \
+    --capture-all-in two invoke_two i64,i64,i64
+cc -DTWO_MAIN tests/two_captures.c target/two.o -o target/two
+target/two
+```
+
+A shared dispatcher adds one eight-byte tag to each environment. It
+checks the tag in binding order before reading any fields. Unknown tags
+trap. A single-target dispatcher still uses just the capture slots.
+Treat the environment pointer as opaque and pass it only to the matching
+dispatcher. Tags are local to the compilation. Keep the constructors and
+their generated dispatcher together when linking multiple objects.
 
 ### Forward callbacks across objects
 

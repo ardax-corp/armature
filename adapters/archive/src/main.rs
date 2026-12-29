@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 // Only index names that the driver asks about. A capture is identified by
 // its constructor in MIR, independent of generated names and source offsets.
-fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<u32>, HashSet<u32>), String> {
+fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, HashSet<u32>), String> {
     let mut wanted = HashMap::new();
     let mut specs = Vec::with_capacity(requests.len());
     for request in requests {
@@ -32,18 +32,26 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<u32>, Hash
     for (kind, value) in specs {
         let label = if let Some(name) = value.strip_prefix('@') {
             let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
-            if kind == "capture-in" {
-                let mut found = None;
+            if matches!(kind, "capture-in" | "capture-all-in") {
+                let mut seen = HashSet::new();
+                let mut found = Vec::new();
                 for inst in body.mir.blocks.iter().flat_map(|block| &block.insts) {
                     if let MirInst::Alloc {
                         kind: MirAllocKind::Fn { target, mask: 0, .. }, elems, ..
                     } = inst && !elems.is_empty() {
-                        if found.replace(target.0).is_some_and(|prior| prior != target.0) {
-                            return Err(format!("multiple captured targets in {name:?}; use --capture LABEL"));
+                        if seen.insert(target.0) {
+                            found.push(target.0.to_string());
                         }
                     }
                 }
-                found.ok_or_else(|| format!("no captured target in {name:?}"))?
+                if found.is_empty() {
+                    return Err(format!("no captured target in {name:?}"));
+                }
+                if kind == "capture-in" && found.len() > 1 {
+                    return Err(format!("multiple captured targets in {name:?}; use --capture LABEL or --capture-all-in"));
+                }
+                labels.push(found.join(","));
+                continue;
             } else {
                 body.entry.ok_or_else(|| format!("no entry label for {name:?}"))?.0
             }
@@ -53,7 +61,7 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<u32>, Hash
         if kind == "import" {
             imports.insert(label);
         }
-        labels.push(label);
+        labels.push(label.to_string());
     }
     Ok((labels, imports))
 }

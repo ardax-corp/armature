@@ -45,7 +45,18 @@ receivers=(--callback pick_word 1 invoke_choice i64,i64,i64
              --callback pick_loop 2 invoke_choice i64,i64,i64)
 choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
              --function "$decrease" 22 invoke_choice i64,i64,i64 "${receivers[@]}")
+"$driver" "$two" --list > "$work/entries"
+mapfile -t targets < <(awk '$2 ~ /^two::<lambda@/ {print $1}' "$work/entries")
+[[ ${#targets[@]} == 2 ]]
 for arch in x86_64 aarch64 riscv64; do
+    "$driver" "$two" --closure two "$arch" "$work/two.o" \
+        --callback apply 0 invoke_two i64,i64,i64 \
+        --capture-all-in two invoke_two i64,i64,i64
+    "$driver" "$two" --closure two "$arch" "$work/manual.o" \
+        --callback apply 0 invoke_two i64,i64,i64 \
+        --capture "${targets[0]}" invoke_two i64,i64,i64 \
+        --capture "${targets[1]}" invoke_two i64,i64,i64
+    cmp "$work/manual.o" "$work/two.o"
     "$driver" "$captures" --closure captured "$arch" "$work/captures.o" \
         --capture-in captured "${dispatch[@]}"
     "$driver" "$captures" "captured,$lambda,apply_twice" "$arch" "$work/manual.o" "${capture_args[@]}"
@@ -90,6 +101,8 @@ for arch in x86_64 aarch64 riscv64; do
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
+        cc -DTWO_MAIN tests/two_captures.c "$work/two.o" -o "$work/test-two"
+        "$work/test-two" > "$work/two.txt"
         cc -DCAPTURES_MAIN tests/captures.c "$work/captures.o" -o "$work/captures"
         "$work/captures" > "$work/captures.txt"
         cc -DCHOICES_MAIN tests/choices.c "$work/choices.o" -o "$work/choices"

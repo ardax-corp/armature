@@ -6,10 +6,23 @@ fn apply(fn(int x) -> int f, int x) -> int {
 }
 
 #[inline(never)]
-fn two(int n) -> int {
-    return apply(fn (int x) use (n) => x + n, 3) + apply(fn (int x) use (n) => x * n, 4);
+fn two(int n, float scale, bool add) -> int {
+    let first = apply(fn (int x) use (n) => x + n, 3);
+    let second = apply(
+        fn (int x) use (scale, add) => if add {
+            x + (scale as int)
+        } else {
+            x * (scale as int)
+        },
+        4,
+    );
+    return first + second;
 }
 
 fn main() {
-    println(two(3).show())?;
+    let n = -10;
+    while n <= 10 {
+        println(two(n, (n as float) + 0.5, n > 0).show())?;
+        n = n + 1;
+    }
 }

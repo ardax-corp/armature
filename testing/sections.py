@@ -25,6 +25,10 @@ def fixture_bodies(fixture):
         # Lambda names contain a byte offset that changes with source formatting.
         name, = set(re.findall(rb"captured::<lambda@[0-9]+>", data))
         names.insert(-1, name.decode())
+    if fixture == "two_captures":
+        targets = dict.fromkeys(re.findall(rb"two::<lambda@[0-9]+>", data))
+        assert len(targets) == 2
+        names[-1:-1] = [name.decode() for name in targets]
     assert names[-1] == "main"
     starts = []
     for name in names:
@@ -436,7 +440,7 @@ def captures():
         relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
         assert relocs.count("invoke_capture") == 2 and target in relocs, relocs
     reject(data, "unbound MIR heap parameter", key, *opts[5:])
-    reject(data, "duplicate MIR capture dispatcher", key, *opts, *opts[5:])
+    reject(data, "duplicate MIR capture binding", key, *opts, *opts[5:])
     reject(data, "mixes handles and captures", key, *opts,
            "--function", "100", "3", "invoke_capture", "i64,i64,i64")
     reject(data, "aliases import", key, *opts,
@@ -465,6 +469,27 @@ def captures():
         changed = bodies["captured"].replace(ret, term)
         reject(data.replace(bodies["captured"], changed), error, key, *opts)
     print("Stack captures, generated dispatcher and invalid closure layouts checked")
+
+
+def shared_dispatch():
+    header, bodies = fixture_bodies("two_captures")
+    key = ",".join(bodies)
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    path = Path("target/two.cnmir")
+    path.write_bytes(data)
+    opts = ["--callback", "apply", "0", "invoke_two", "i64,i64,i64"]
+    for name in list(bodies)[2:]:
+        label, = struct.unpack_from("<I", bodies[name], 8 + len(name))
+        opts.extend(["--capture", str(label), "invoke_two", "i64,i64,i64"])
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        obj = Path(f"target/{arch}-two.o")
+        obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
+        assert not subprocess.check_output(["nm", "-u", obj])
+        symbols = subprocess.check_output(["readelf", "-Ws", obj], text=True)
+        assert symbols.count("invoke_two") == 1
+    reject(data, "conflicting MIR import signatures", key, *opts[:-1], "i64,i64,bool")
+    reject(data, "unbound MIR function", key, *opts[:-4])
+    print("Shared dispatcher with distinct closure layouts checked")
 
 
 def memory():
@@ -530,6 +555,7 @@ if __name__ == "__main__":
     callbacks()
     choices()
     captures()
+    shared_dispatch()
     locations()
     handled = subprocess.check_output(["target/test-section", "x86_64", "divide",
                                        "target/divide.cnmir", "report"])

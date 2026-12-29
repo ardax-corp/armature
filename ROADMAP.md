@@ -85,6 +85,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers,
    [borrowed closures with scalar captures](docs/coil.md#borrow-a-closure-with-scalar-captures),
+   [shared dispatchers for different capture layouts](docs/coil.md#share-one-dispatcher-across-lambdas),
    [capture-free named functions](docs/coil.md#pass-named-functions-from-coil),
    [runtime selection in branches and loops](docs/coil.md#choose-a-callback-at-runtime)
    and [forwarding across objects](docs/coil.md#forward-callbacks-across-objects)

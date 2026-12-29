@@ -12,6 +12,7 @@ use collections::set::HashSet;
 use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Exit;
+use armature::graph::Edge;
 use armature::signatures::Signatures;
 use armature::ir::Node;
 use armature::chunks::load_chunk;
@@ -76,18 +77,62 @@ class CaptureBinding {
     pub signature: Prototype,
 }
 
-fn capture_dispatch(string target, Prototype sig, Vec<Width> fields) -> Graph {
+// Keep the single-target representation tag-free. For shared dispatchers
+// test the entry label before loading any layout-dependent field.
+fn capture_arm(string target, Prototype sig, Vec<Width> fields, int offset) -> Block {
     let entry = Block::new(sig.params);
     let args: Vec<int> = Vec::new();
     for i in 0..fields.len() {
-        args.push(entry.push(Node::LoadAt(fields[i], 0, i * 8)));
+        args.push(entry.push(Node::LoadAt(fields[i], 0, offset + i * 8)));
     }
     for i in 1..sig.params.len() {
         args.push(i);
     }
     let result = entry.push(Node::Direct(target, args, sig.result));
     entry.exit = Exit::Return(result);
-    return new Graph([entry], sig.result);
+    return entry;
+}
+
+fn capture_dispatch(
+    Vec<CaptureBinding> group,
+    HashMap<string, string> symbols,
+    string handler,
+    Reader reader,
+) -> Graph {
+    let sig = group[0].signature;
+    let blocks: Vec<Block> = Vec::new();
+    let shared = group.len() > 1;
+    let inputs: Vec<int> = Vec::new();
+    if shared {
+        for i in 0..sig.params.len() {
+            inputs.push(i);
+        }
+    }
+    for env in group {
+        let target = symbols.get_or(handler + "#" + env.label.show(), "");
+        if shared {
+            let check = Block::new(sig.params);
+            let tag = check.push(Node::LoadAt(Width::I64, 0, 0));
+            let label = check.push(Node::Const(Width::I64, env.label));
+            let same = check.push(Node::Apply(Binary::Eq, tag, label));
+            let next = blocks.len() + 1;
+            check.exit = Exit::Branch(same, new Edge(next, inputs), new Edge(next + 1, inputs));
+            blocks.push(check);
+        }
+        let offset = if shared {
+            8
+        } else {
+            0
+        };
+        blocks.push(capture_arm(target, sig, reader.fields(env.label), offset));
+    }
+    if shared {
+        let invalid = Block::new(sig.params);
+        let tag = invalid.push(Node::LoadAt(Width::I64, 0, 0));
+        invalid.exit = Exit::Trap(tag, tag);
+        blocks.push(invalid);
+    }
+    return new Graph(blocks, sig.result);
 }
 
 /// Per-import options. Existing entry points use the same defaults.
@@ -124,6 +169,7 @@ class Reader {
     functions: Vec<FunctionBinding>,
     targets: HashMap<int, int>,
     captures: HashMap<int, Vec<Width>>,
+    tagged: HashSet<int>,
     home_words: HashSet<int>,
     zeros: HashSet<int>,
     homes: HashSet<int>,
@@ -426,13 +472,25 @@ impl Reader {
         self.has_capture = true;
         let fields: Vec<Width> = Vec::new();
         let kinds = 0;
-        block.nodes.push(Node::StackSlot(8 * count));
+        let offset = if self.tagged.contains(label) {
+            8
+        } else {
+            0
+        };
+        block.nodes.push(Node::StackSlot(offset + 8 * count));
         block.outputs.push(dst);
+        if offset != 0 {
+            block.nodes.push(Node::Const(Width::I64, label));
+            block.outputs.push(self.next);
+            block.nodes.push(Node::StoreAt(dst, 0, self.next));
+            block.outputs.push(self.next + 1);
+            self.next = self.next + 2;
+        }
         for i in 0..count {
             let id = self.word()?;
             fields.push(self.width(id)?);
             kinds = (kinds << 2) | 1;
-            block.nodes.push(Node::StoreAt(dst, 8 * i, id));
+            block.nodes.push(Node::StoreAt(dst, offset + 8 * i, id));
             block.outputs.push(self.next);
             self.next = self.next + 1;
         }
@@ -1148,13 +1206,27 @@ fn decode_group(
         callbacks.push(cb);
     }
     let functions: Vec<FunctionBinding> = Vec::new();
-    let generated: HashSet<string> = HashSet::new();
+    let generated: HashMap<string, int> = HashMap::new();
+    let groups: Vec<Vec<CaptureBinding>> = Vec::new();
+    let tagged: HashSet<int> = HashSet::new();
     let captures: HashMap<int, Vec<Width>> = HashMap::new();
     for env in environments {
-        if !generated.insert(env.symbol) {
-            raise "duplicate MIR capture dispatcher";
+        if !captures.insert(env.label, Vec::new()) {
+            raise "duplicate MIR capture binding";
         }
-        let _ = captures.insert(env.label, Vec::new());
+        let index = generated.get_or(env.symbol, groups.len());
+        if index == groups.len() {
+            let _ = generated.insert(env.symbol, index);
+            groups.push(Vec::new());
+        }
+        groups[index].push(env);
+    }
+    for group in groups {
+        if group.len() > 1 {
+            for env in group {
+                let _ = tagged.insert(env.label);
+            }
+        }
     }
     for item in named {
         if generated.contains(item.symbol) {
@@ -1172,7 +1244,7 @@ fn decode_group(
         if item.label < 0 || item.label >= 0xffffffff || !targets.insert(item.label, i) {
             raise "invalid or duplicate MIR function label";
         }
-        if !handles.insert(item.symbol + "#" + item.handle.show()) {
+        if i < named.len() && !handles.insert(item.symbol + "#" + item.handle.show()) {
             raise "duplicate MIR function handle";
         }
         callbacks.push(new CallbackBinding("", 0, item.symbol, item.signature));
@@ -1195,6 +1267,7 @@ fn decode_group(
         functions,
         targets,
         captures,
+        tagged,
         HashSet::new(),
         HashSet::new(),
         HashSet::new(),
@@ -1309,9 +1382,8 @@ fn decode_group(
         }
         i = i + 1;
     }
-    for env in environments {
-        let target = symbols.get_or(handler + "#" + env.label.show(), "");
-        graphs.push(capture_dispatch(target, env.signature, reader.fields(env.label)));
+    for group in groups {
+        graphs.push(capture_dispatch(group, symbols, handler, reader));
     }
     return Ok(graphs);
 }
@@ -1396,7 +1468,7 @@ fn import_functions(
     return import_captures(section, names, options, functions, Vec::new());
 }
 
-/// Generated dispatcher graphs follow the requested definitions in binding order.
+/// One graph per distinct dispatcher follows the definitions in first occurrence order.
 fn import_captures(
     Vec<byte> section,
     Vec<string> names,
