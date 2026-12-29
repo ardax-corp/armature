@@ -30,10 +30,10 @@ independent of whether an edge belongs to a natural loop.
 
 ## Measurement and correctness before allocator changes
 
-1. [#1](https://github.com/ardax-corp/armature/issues/1) establishes the
-   baseline. Include diamonds, nested loops, live-through values, calls and
-   imported MIR. Record verification, allocation and emission time, code
-   bytes, stack accesses, peak RSS and allocation counts where available.
+1. [#1](https://github.com/ardax-corp/armature/issues/1) has a
+   [repeatable graph benchmark](../README.md#compare-graph-compilation).
+   Collect the same workload before and after each change. The current Coil
+   build reports live heap bytes but has no public cumulative allocation count.
 2. [#2](https://github.com/ardax-corp/armature/issues/2) varies IR shapes
    with reproducible seeds and compares an independent interpreter with
    both targets. Include repeated operands, aliasing, bounded loops and
@@ -44,6 +44,26 @@ independent of whether an edge belongs to a natural loop.
 4. [#4](https://github.com/ardax-corp/armature/issues/4) checks encodings
    against an independent disassembler. Cover byte registers, displacement
    boundaries, frame adjustments and all new base registers.
+
+### Initial code generation baseline
+
+These are static counts from the first graph benchmark, built with Coil
+`0.1.0-6e5532785205b7c66b36b10ad0bfba01`. A stack access is an instruction
+with an explicit stack memory operand. These numbers measure generated
+code, not the number of times a loop executes.
+
+| Case | x86-64 bytes | x86-64 stack accesses | AArch64 bytes | AArch64 stack accesses |
+| --- | ---: | ---: | ---: | ---: |
+| 64 diamonds | 3204 | 0 | 3076 | 0 |
+| Nested loops | 96 | 0 | 84 | 0 |
+| 32 carried values | 2852 | 326 | 1536 | 253 |
+| 20 calls | 1560 | 224 | 2048 | 390 |
+| Imported series | 115 | 0 | 124 | 0 |
+
+Use the carried case to evaluate block transfers and the calls case to
+evaluate argument moves and preservation. Check the three zero-access
+cases for accidental spills. Rerun timings and peak RSS locally because
+both depend on the host.
 
 ## Frames, calls and object formats
 

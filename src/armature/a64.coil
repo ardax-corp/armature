@@ -5,6 +5,7 @@ use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::branches::lower;
+use armature::branches::LocalAllocator;
 use armature::Target;
 use armature::Code;
 use armature::ir::Backend;
@@ -170,6 +171,7 @@ fn emit_nodes(Code code, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<
 
 impl GraphBackend for Aapcs {
     pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Vec<byte>, Error> {
-        return lower(Target::Aapcs64, g, types, [0, 1, 2, 3, 4, 5, 6, 7], 0xffff, 16, emit_nodes);
+        let alloc = LocalAllocator::new(Target::Aapcs64);
+        return lower(alloc, Target::Aapcs64, g, types, alloc.args, alloc.scratch, emit_nodes);
     }
 }

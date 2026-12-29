@@ -131,3 +131,44 @@ on the same machine and record the Coil build ID. No memory or throughput
 comparison with Cranelift has been established.
 
 See [the roadmap](ROADMAP.md) for the staged Coil migration.
+
+## Compare graph compilation
+
+Install the Python disassembler once with `python3 -m pip install capstone==5.0.6`.
+Run the following on each revision, keeping the same host, Coil build,
+stdlib and sample settings. Save the first run outside the checkout and
+use a different filename for the second.
+
+```sh
+scripts/bench-graphs.sh --samples 5 --nodes 100000 | tee /tmp/armature-before.txt
+```
+
+Compare matching case and target rows side by side. Start with `total`
+(ns/function), `bytes` and `stack`. Use `ns/node` for graphs of different
+sizes. Repeat on an idle host before drawing conclusions from timing or
+RSS changes. For example, after saving the second run, use
+`diff -u /tmp/armature-before.txt /tmp/armature-after.txt`.
+
+The command builds a release executable and runs five cases for each
+target. They cover 64 chained diamonds, nested loops, a loop carrying
+32 values plus a counter, 20 indirect calls with live values and the
+`series` loop imported from optimized Coil MIR. Input construction and
+MIR import happen before timing. A node is an IR instruction or block
+exit. Parameters are excluded. Each sample compiles the graph at least
+once, using the requested node budget divided by its node count.
+
+| Column | Measurement |
+| --- | --- |
+| `verify` | Validate the graph and infer types |
+| `alloc` | Compute and retain one register and spill assignment per block |
+| `emit` | Emit instructions, edge moves and branch fixups using saved assignments |
+| `total` | Independent end-to-end `generate_graph` timing with normal per-block allocation |
+| `bytes` | Raw machine code size, excluding ELF metadata |
+| `stack` | Static instructions with an explicit RSP or SP memory operand, excluding address calculation and implicit call/return accesses |
+| `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
+| `allocs` | Unavailable on the current Coil build. Live heap bytes do not count allocations |
+
+Phase times are medians in ns/function. They need not sum to the total.
+Each sample runs in a fresh process, checks replay against normal output
+byte for byte and includes a warmup. The report rejects changing output
+or incomplete disassembly. CI uses a short run for correctness only.

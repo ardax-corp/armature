@@ -16,10 +16,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python3 -m pip install unicorn==2.1.4
+      - run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
       - run: scripts/test.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/compile.coil
       - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/typed.coil
+      - run: scripts/bench-graphs.sh --samples 1 --nodes 5000
+        env:
+          COIL_STDLIB: .tools/stdlib/src

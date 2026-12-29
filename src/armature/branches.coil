@@ -4,6 +4,7 @@ use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::graph::Graph;
+use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::registers::layout;
@@ -142,12 +143,65 @@ fn branch(Code code, Target target, int condition) -> int {
     return site;
 }
 
-fn lower(
+// Native lowering consumes one block at a time. Alternative sources can
+// replay verified placements without retaining all of them on the hot path.
+trait Locations<T> {
+    fn at(T source, int index, Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {}
+}
+
+class LocalAllocator {
+    pub args: Vec<int>,
+    available: int,
+    reserved: int,
+    pub scratch: int,
+}
+
+impl LocalAllocator {
+    pub static fn new(Target target) -> LocalAllocator {
+        return match target {
+            Target::SystemV64 => new LocalAllocator(
+                [7, 6, 2, 1, 8, 9],
+                0x7c7,
+                (1 << 10) | (1 << 11),
+                11,
+            ),
+            Target::Aapcs64 => new LocalAllocator(
+                [0, 1, 2, 3, 4, 5, 6, 7],
+                0xffff,
+                (1 << 16) | (1 << 17),
+                16,
+            ),
+        };
+    }
+
+    pub fn allocate(Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        return layout(
+            block.params.len(),
+            block.nodes,
+            roots(block.exit),
+            self.args,
+            self.available,
+            self.reserved,
+        );
+    }
+}
+
+impl Locations for LocalAllocator {
+    pub fn at(
+        LocalAllocator source,
+        int index,
+        Block block,
+    ) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        return source.allocate(block);
+    }
+}
+
+fn lower<T: Locations>(
+    T source,
     Target target,
     Graph g,
     Vec<Vec<Width>> types,
     Vec<int> args,
-    int available,
     int scratch,
     fn(Code, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Vec<byte>, Error> {
@@ -177,10 +231,6 @@ fn lower(
         max_params = entry_count;
     }
     let area = ((max_params - args.len()) * 8 + 15) & -16;
-    let reserved = match target {
-        Target::SystemV64 => (1 << 10) | (1 << 11),
-        Target::Aapcs64 => (1 << 16) | (1 << 17),
-    };
     let code = Code::reserve(g.blocks.len() * 16);
     adjust(code, target, area, true);
     if reentry {
@@ -203,14 +253,7 @@ fn lower(
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
-        let (regs, frame, saved) = layout(
-            block.params.len(),
-            block.nodes,
-            roots(block.exit),
-            args,
-            available,
-            reserved,
-        )?;
+        let (regs, frame, saved) = source.at(index, block)?;
         adjust(code, target, frame, true);
         if index == 0 && !reentry {
             load_params(code, target, block.params.len(), regs, frame + area, true);

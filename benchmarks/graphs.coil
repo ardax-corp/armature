@@ -1,0 +1,253 @@
+use armature::Target;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::graph::generate_graph;
+use armature::branches::LocalAllocator;
+use armature::branches::Locations;
+use armature::branches::lower;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::x64::emit_nodes as x64_nodes;
+use armature::a64::emit_nodes as a64_nodes;
+use coil::mir::import_mir;
+use conv::parse_int;
+use clock::mono_nanos;
+use env::args;
+use io::file::read_text;
+use io::file::write_bytes;
+use io::sync::println;
+use text::{Searchable, Text};
+
+fn diamonds() -> Graph {
+    let w = Width::I64;
+    let blocks: Vec<Block> = Vec::new();
+    while blocks.len() < 3 * 64 {
+        let i = blocks.len();
+        let head = Block::new([w, w]);
+        let cond = head.push(Node::Apply(Binary::LtU, 0, 1));
+        head.exit = Exit::Branch(cond, new Edge(i + 1, [0, 1]), new Edge(i + 2, [1, 0]));
+        blocks.push(head);
+        for op in [Binary::Add, Binary::Xor] {
+            let arm = Block::new([w, w]);
+            let next = arm.push(Node::Apply(op, 0, 1));
+            arm.exit = Exit::Jump(new Edge(i + 3, [next, 1]));
+            blocks.push(arm);
+        }
+    }
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(0);
+    blocks.push(done);
+    return new Graph(blocks, w);
+}
+
+fn nested() -> Graph {
+    let w = Width::I64;
+    let outer = Block::new([w, w]);
+    let one = outer.push(Node::Const(w, 1));
+    let count = outer.push(Node::Const(w, 8));
+    let exit = outer.push(Node::Apply(Binary::LtU, 1, one));
+    outer.exit = Exit::Branch(exit, new Edge(3, [0]), new Edge(1, [0, 1, count]));
+    let inner = Block::new([w, w, w]);
+    let step = inner.push(Node::Const(w, 1));
+    let sum = inner.push(Node::Apply(Binary::Add, 0, 2));
+    let next = inner.push(Node::Apply(Binary::Sub, 2, step));
+    let end = inner.push(Node::Apply(Binary::LtU, next, step));
+    inner.exit = Exit::Branch(end, new Edge(2, [sum, 1]), new Edge(1, [sum, 1, next]));
+    let latch = Block::new([w, w]);
+    let delta = latch.push(Node::Const(w, 1));
+    let n = latch.push(Node::Apply(Binary::Sub, 1, delta));
+    latch.exit = Exit::Jump(new Edge(0, [0, n]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([outer, inner, latch, done], w);
+}
+
+// One external parameter. Carry a counter and 32 words around the loop.
+fn carried() -> Graph {
+    let w = Width::I64;
+    let start = Block::new([w]);
+    let widths: Vec<Width> = [w];
+    let ids: Vec<int> = [0];
+    while ids.len() <= 32 {
+        let k = start.push(Node::Const(w, ids.len()));
+        ids.push(start.push(Node::Apply(Binary::Add, 0, k)));
+        widths.push(w);
+    }
+    start.exit = Exit::Jump(new Edge(1, ids));
+    let body = Block::new(widths);
+    let one = body.push(Node::Const(w, 1));
+    let end = body.push(Node::Apply(Binary::LtU, 0, one));
+    let back: Vec<int> = [body.push(Node::Apply(Binary::Sub, 0, one))];
+    let finish = Block::new(widths);
+    let sum = 0;
+    let out: Vec<int> = [0];
+    while out.len() <= 32 {
+        let i = out.len();
+        out.push(i);
+        // Exchange pairs, including pairs in the overflow area.
+        back.push(1 + ((i - 1) ^ 1));
+        sum = finish.push(Node::Apply(Binary::Add, sum, i));
+    }
+    body.exit = Exit::Branch(end, new Edge(2, out), new Edge(1, back));
+    finish.exit = Exit::Return(sum);
+    return new Graph([start, body, finish], w);
+}
+
+fn calls() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let live: Vec<int> = Vec::new();
+    while live.len() < 20 {
+        let k = b.push(Node::Const(w, live.len()));
+        live.push(b.push(Node::Apply(Binary::Add, 1, k)));
+    }
+    let acc = 2;
+    for id in live {
+        acc = b.push(Node::Call(0, [acc, id, 1, id], w));
+    }
+    b.exit = Exit::Return(acc);
+    return new Graph([b], w);
+}
+
+class Replay {
+    pub blocks: Vec<(Vec<int>, int, Vec<int>)>,
+}
+
+impl Locations for Replay {
+    pub fn at(Replay source, int index, Block block) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        return Ok(source.blocks[index]);
+    }
+}
+
+fn allocate(LocalAllocator alloc, Graph g) -> Result<Replay, Error> {
+    let plan = new Replay(Vec::with_capacity(g.blocks.len()));
+    for block in g.blocks {
+        plan.blocks.push(alloc.allocate(block)?);
+    }
+    return Ok(plan);
+}
+
+fn emit(
+    Target t,
+    LocalAllocator alloc,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Replay plan,
+) -> Result<Vec<byte>, Error> {
+    return match t {
+        Target::SystemV64 => lower(plan, t, g, types, alloc.args, alloc.scratch, x64_nodes),
+        Target::Aapcs64 => lower(plan, t, g, types, alloc.args, alloc.scratch, a64_nodes),
+    };
+}
+
+fn compile(Target t, Graph g) -> Result<Vec<byte>, Error> {
+    return match t {
+        Target::SystemV64 => generate_graph(new SystemV(), g),
+        Target::Aapcs64 => generate_graph(new Aapcs(), g),
+    };
+}
+
+fn bench(Target t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
+    let nodes = 0;
+    for b in g.blocks {
+        nodes = nodes + b.nodes.len() + 1;
+    }
+    let alloc = LocalAllocator::new(t);
+    let types = verify_graph(g)?;
+    let plan = allocate(alloc, g)?;
+    let bytes = compile(t, g)?;
+    let replayed = emit(t, alloc, g, types, plan)?;
+    if replayed != bytes {
+        raise Error::Unsupported("inconsistent benchmark output");
+    }
+
+    let check = 0;
+    let i = 0;
+    let start = mono_nanos();
+    while i < rounds {
+        let result = verify_graph(g)?;
+        check = check + result.len();
+        i = i + 1;
+    }
+    let verified = mono_nanos();
+    i = 0;
+    while i < rounds {
+        let result = allocate(alloc, g)?;
+        check = check + result.blocks.len();
+        i = i + 1;
+    }
+    let allocated = mono_nanos();
+    i = 0;
+    while i < rounds {
+        let result = emit(t, alloc, g, types, plan)?;
+        check = check + result.len();
+        i = i + 1;
+    }
+    let emitted = mono_nanos();
+    i = 0;
+    while i < rounds {
+        let result = compile(t, g)?;
+        check = check + result.len();
+        i = i + 1;
+    }
+    let done = mono_nanos();
+    if check != 2 * rounds * (g.blocks.len() + bytes.len()) {
+        raise Error::Unsupported("inconsistent benchmark output");
+    }
+    let _ = println(
+        nodes.show() + " " + (verified - start).show() + " " + (allocated - verified).show() + " " +
+        (emitted - allocated).show() + " " + (done - emitted).show(),
+    );
+    return Ok(bytes);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 6 {
+        raise "expected ARCH CASE ROUNDS MIR_FILE OUTPUT";
+    }
+    let t = Target::SystemV64;
+    if argv[1] == "aarch64" {
+        t = Target::Aapcs64;
+    } else if argv[1] != "x86_64" {
+        raise "unknown architecture";
+    }
+    let rounds = parse_int(argv[3])?;
+    if rounds <= 0 {
+        raise "expected positive rounds";
+    }
+    let g = if argv[2] == "diamonds" {
+        diamonds()
+    } else if argv[2] == "nested" {
+        nested()
+    } else if argv[2] == "carried" {
+        carried()
+    } else if argv[2] == "calls" {
+        calls()
+    } else if argv[2] == "series" {
+        import_mir(read_text(argv[4]).unwrap_or(""), "series")?
+    } else {
+        raise "unknown case";
+    };
+    let bytes = match bench(t, g, rounds) {
+        Ok(body) => body,
+        Err(_) => {
+            raise "benchmark compilation or replay failed";
+        },
+    };
+    for line in read_text("/proc/self/status").unwrap_or("").split("\n") {
+        if line.starts_with("VmHWM:") {
+            let _ = println(line);
+        }
+    }
+    if write_bytes(argv[5], bytes).is_err() {
+        raise "cannot save machine code";
+    }
+}
