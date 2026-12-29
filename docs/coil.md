@@ -244,15 +244,31 @@ COIL_LANG=.tools/coil-lang-edge scripts/build-archive.sh
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/group.coil -o target/group.ccoil
 scripts/archive-object.sh target/group.ccoil --list | grep weighted
-scripts/archive-object.sh target/group.ccoil weighted_pick,weighted_total,bump_base \
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
     x86_64 target/weighted.o
 readelf -Ws target/weighted.o
 ```
 
 The list has the entry label (or `-` when absent), a tab and the exact
 body name. Supply names in the desired output order, separated by commas.
-Only functions retained by the compiler can be selected. Include every
-direct callee or provide its [binding](#link-a-second-object-or-c-helper).
+Only functions retained by the compiler can be selected.
+
+With `--closure`, give one or more root names. The driver follows direct
+MIR calls by entry label. It emits the roots in the requested order, then
+their callees in breadth-first order, breaking ties by first call in MIR
+block and instruction order. Shared helpers and recursive functions appear
+once. For this example the equivalent explicit selection is
+`weighted_total,bump_base,weighted_pick`. All selected functions are
+exported, so group roots that share helpers in one invocation to avoid
+duplicate symbols at link time.
+
+An explicit [binding](#link-a-second-object-or-c-helper) with `--import`
+stops traversal at that label. A root cannot also be imported. Host calls
+still need their usual lowering or `--host` binding. The driver does not
+infer indirect call targets. Unsupported instructions in any selected body
+fail the whole build. Omit `--closure` to require an exact list of bodies
+and catch every missing binding.
+
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
 path you may pass the handler and the same `--sites`, `--host` and
 `--import` options as the file driver. An error leaves any existing

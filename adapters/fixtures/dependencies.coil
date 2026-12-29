@@ -1,0 +1,28 @@
+use io::sync::println;
+
+#[inline(never)]
+fn shared_leaf(int n) -> int {
+    if n <= 0 {
+        return 2;
+    }
+    return shared_leaf(n - 1) + 1;
+}
+
+#[inline(never)]
+fn left_branch(int n) -> int {
+    return shared_leaf(n) * 2;
+}
+
+#[inline(never)]
+fn right_branch(int n) -> int {
+    return shared_leaf(n) + 3;
+}
+
+#[inline(never)]
+fn combined(int n) -> int {
+    return left_branch(n) + right_branch(n);
+}
+
+fn main() {
+    println(combined(4).show())?;
+}

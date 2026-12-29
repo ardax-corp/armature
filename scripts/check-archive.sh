@@ -15,40 +15,61 @@ label() {
 }
 base=$(label bump_base)
 pick=$(label weighted_pick)
+deps=$work/deps.ccoil
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/dependencies.coil -o "$deps"
 for arch in x86_64 aarch64 riscv64; do
     "$driver" "$input" weighted_pick,weighted_total,bump_base "$arch" "$work/group.o"
     "$driver" "$input" weighted_total "$arch" "$work/caller.o" \
         --import "$base" bump_base i64 --import "$pick" weighted_pick f64,bool,f64,i64
     "$driver" "$input" bump_base,weighted_pick "$arch" "$work/provider.o"
+    "$driver" "$input" --closure weighted_total "$arch" "$work/partial.o" \
+        --import "$pick" weighted_pick f64,bool,f64,i64
+    "$driver" "$input" weighted_total,bump_base "$arch" "$work/manual.o" \
+        --import "$pick" weighted_pick f64,bool,f64,i64
+    cmp "$work/manual.o" "$work/partial.o"
+    # Both branches share a recursive leaf. Include it once, after its callers.
+    "$driver" "$deps" --closure combined "$arch" "$work/closure.o"
+    "$driver" "$deps" combined,left_branch,right_branch,shared_leaf "$arch" "$work/manual.o"
+    cmp "$work/manual.o" "$work/closure.o"
+    "$driver" "$deps" --closure combined,left_branch "$arch" "$work/multiple.o"
+    cmp "$work/manual.o" "$work/multiple.o"
     readelf -rW "$work/caller.o" > "$work/relocs"
     grep -q ' weighted_pick ' "$work/relocs"
     grep -q ' bump_base ' "$work/relocs"
     if [[ $arch == "$(uname -m)" ]]; then
         cat > "$work/check.c" <<'C'
+extern long combined(long);
 extern double weighted_total(long, double);
 int main(void) {
+    if (combined(4) != 21 || combined(-1) != 9) return 1;
     return weighted_total(2, 1.5) != 20.5 || weighted_total(-2, 3.5) != 3.5;
 }
 C
-        cc "$work/check.c" "$work/group.o" -o "$work/group"
+        cc "$work/check.c" "$work/closure.o" "$work/group.o" -o "$work/group"
         "$work/group"
-        cc "$work/check.c" "$work/caller.o" "$work/provider.o" -o "$work/split"
+        cc "$work/check.c" "$work/closure.o" "$work/caller.o" "$work/provider.o" -o "$work/split"
         "$work/split"
     fi
 done
 # Failure paths must not publish partial output.
 cp "$work/group.o" "$work/existing.o"
 reject() {
-    if "$driver" "$1" "$2" x86_64 "$work/existing.o" 2> "$work/error"; then
-        echo "unexpected success for $2" >&2
+    local archive=$1 pattern=$2
+    shift 2
+    if "$driver" "$archive" "$@" 2> "$work/error"; then
+        echo "unexpected success for $*" >&2
         exit 1
     fi
-    grep -q "$3" "$work/error" || { cat "$work/error" >&2; exit 1; }
+    grep -q "$pattern" "$work/error" || { cat "$work/error" >&2; exit 1; }
     cmp "$work/group.o" "$work/existing.o"
 }
-reject "$input" weighted 'missing function'
-reject "$input" bump_base,bump_base 'repeated function'
-reject "$input" weighted_total 'unbound MIR call target'
+reject "$input" 'missing function' weighted x86_64 "$work/existing.o"
+reject "$input" 'repeated function' bump_base,bump_base x86_64 "$work/existing.o"
+reject "$input" 'unbound MIR call target' weighted_total x86_64 "$work/existing.o"
+reject "$input" 'duplicate MIR entry label' --closure bump_base x86_64 "$work/existing.o" \
+    --import "$base" other_base i64
+reject "$input" 'signature mismatch' --closure weighted_total x86_64 "$work/existing.o" \
+    --import "$pick" weighted_pick i64
 head -c 64 "$input" > "$work/broken.ccoil"
-reject "$work/broken.ccoil" weighted_total 'cannot read Coil archive'
+reject "$work/broken.ccoil" 'cannot read Coil archive' weighted_total x86_64 "$work/existing.o"
 echo "Archive selection, linked execution, and failure handling passed"
