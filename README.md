@@ -2,13 +2,14 @@
 
 Armature is a native compiler backend written in Coil. Its first working subset
 compiles integer functions with structured control flow to raw machine code or a linkable ELF64 object
-with one or more C-callable functions. A Linux x86-64 host can produce both targets without
+with one or more C-callable functions. A Linux x86-64 host can produce all three targets without
 a cross-assembler, target SDK or linker.
 
-| Target | Postfix arguments | Result | Object |
+| Target | First two integer arguments | Result | Object |
 | --- | --- | --- | --- |
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
+| [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
 
 ## Compile a Coil function
 
@@ -104,15 +105,15 @@ python3 -m pip install unicorn==2.1.4
 scripts/test.sh --cross
 ```
 
-The script generates fifteen functions per target, links the host objects
-into C tests and compares imported functions with Coil native and wasm. Emulated execution checks both targets against
+The script generates typed functions for three targets, links the host objects
+into C tests and compares imported functions with Coil native and wasm. Emulated execution checks all three targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
 ### Differential tests
 
 [The seeded test harness](docs/differential.md) varies function and graph
-shapes, interprets them independently, and checks both targets in Unicorn.
+shapes, interprets them independently, and checks all three targets in Unicorn.
 With the emulation dependencies above, add Capstone and run the CI batch.
 
 ```sh
@@ -122,7 +123,7 @@ scripts/check-encodings.sh
 ```
 
 The [encoding checks](docs/differential.md#instruction-encodings) disassemble
-the emitted instructions for both targets, including register combinations
+the emitted instructions for all three targets, including register combinations
 and displacement boundaries.
 
 ### Inspect an object
@@ -203,7 +204,7 @@ scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 ```
 
 CI fails when code bytes or explicit stack accesses exceed the
-[checked-in limits](benchmarks/code-size.txt) for either target. Timing and
+[checked-in limits](benchmarks/code-size.txt) for any target. Timing and
 RSS are informational. The add, diamonds, nested loops and imported series
 must stay stack-free. The checker also disassembles a deliberate stack
 store on each architecture and verifies that the zero-access limit rejects it.

@@ -16,6 +16,9 @@ def stack_accesses(arch, code):
     if arch == "x86_64":
         decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
         stack = cs.x86.X86_REG_RSP
+    elif arch == "riscv64":
+        decoder = cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64)
+        stack = cs.riscv.RISCV_REG_SP
     else:
         decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
         stack = cs.arm64.ARM64_REG_SP
@@ -93,14 +96,14 @@ def check_limits(rows):
         failures.extend(regressions(f"{arch} {case}", actual, limit))
     # Exercise the detector with a real stack store. Give it enough byte
     # budget to ensure that stack traffic alone is sufficient to fail.
-    for arch, store in (("x86_64", "48890424"), ("aarch64", "e00300f9")):
+    for arch, store in (("x86_64", "48890424"), ("aarch64", "e00300f9"), ("riscv64", "2330a100")):
         code = bytes.fromhex(store)
         actual = len(code), stack_accesses(arch, code)
         if not list(regressions(arch, actual, (len(code), 0))):
             failures.append(f"{arch} failed to detect a deliberate spill")
     if failures:
         raise SystemExit("\n".join(failures))
-    print(f"{len(rows)} code size and stack limits passed. Both deliberate spills detected.")
+    print(f"{len(rows)} code size and stack limits passed. All deliberate spills detected.")
 
 
 def main():
@@ -119,7 +122,7 @@ def main():
     rows = {}
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         for case in CASES:
-            for arch in ("x86_64", "aarch64"):
+            for arch in ("x86_64", "aarch64", "riscv64"):
                 rows[arch, case] = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
     if args.record:
         lines = ["# target case bytes stack_accesses"]

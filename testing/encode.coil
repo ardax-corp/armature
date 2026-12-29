@@ -1,4 +1,8 @@
-use armature::builtins::machine;
+use armature::rv64::Lp64d;
+use armature::rv64::emit_nodes as rv;
+use armature::builtins::Native;
+use armature::builtins::linux_target;
+use armature::builtins::native_machine;
 use armature::ir::Function;
 use armature::ir::generate;
 use armature::x64::SystemV;
@@ -27,7 +31,7 @@ use io::sync::write_all;
 use io::stdout;
 use env::args;
 
-fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<byte>, string> {
+fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<byte>, string> {
     let binary = [
         Binary::Add,
         Binary::Sub,
@@ -40,7 +44,7 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         Binary::LtU,
     ];
     let code = Code::reserve(32);
-    let target = machine(t);
+    let target = native_machine(t);
     if op == 22 || op == 23 {
         adjust(code, target, n, op == 22);
     } else if op == 24 || op == 25 {
@@ -52,7 +56,7 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             -1
         };
         let site = target.jump(code, condition);
-        let dest = if t == Target::SystemV64 {
+        let dest = if t == Native::SystemV64 {
             site + 4 + n
         } else {
             site + n
@@ -77,8 +81,9 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         let out = f.push(Node::Apply(binary[a - 1], b, k - b));
         f.output = out;
         return match t {
-            Target::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
-            Target::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
         };
     } else if op >= 28 {
         let ops = [Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Eq, Op::LtS, Op::LtU];
@@ -104,7 +109,12 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             body.push(Op::Add);
             i = i + 1;
         }
-        return Ok(compile(t, body).unwrap_or(Vec::new()));
+        let legacy = if t == Native::Aapcs64 {
+            Target::Aapcs64
+        } else {
+            Target::SystemV64
+        };
+        return Ok(compile(legacy, body).unwrap_or(Vec::new()));
     } else {
         let w = if bits == 32 {
             Width::I32
@@ -134,8 +144,9 @@ fn encode(Target t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         };
         let saved: Vec<int> = [0];
         match t {
-            Target::SystemV64 => x64(code, target, [node], [w, w, w], [a, b, dst], saved),
-            Target::Aapcs64 => a64(code, target, [node], [w, w, w], [a, b, dst], saved),
+            Native::SystemV64 => x64(code, target, [node], [w, w, w], [a, b, dst], saved),
+            Native::Aapcs64 => a64(code, target, [node], [w, w, w], [a, b, dst], saved),
+            Native::Lp64d => rv(code, target, [node], [w, w, w], [a, b, dst], saved),
         }
     }
     return Ok(code.finish());
@@ -150,11 +161,7 @@ fn main() {
     if raw.len() == 0 || raw.len() % 13 != 0 {
         raise "invalid test data";
     }
-    let t = if argv[1] == "aarch64" {
-        Target::Aapcs64
-    } else {
-        Target::SystemV64
-    };
+    let t = linux_target(argv[1])?;
     let out = Code::reserve(raw.len());
     let i = 0;
     while i < raw.len() {

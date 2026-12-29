@@ -1,0 +1,34 @@
+use armature::Code;
+use armature::rv64::machine;
+use armature::rv64::Lp64d;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::generate;
+use armature::builtins::linux_elf;
+use tests::assert;
+
+test("RV64 jumps reject unaligned and out of reach addresses") {
+    let target = machine();
+    let code = Code::reserve(4);
+    let site = target.jump(code, -1);
+    assert!(target.patch(code, site, 1048572));
+    assert!(!target.patch(code, site, 1048576));
+    assert!(!target.patch(code, site, 2));
+    assert!(!target.patch(code, site, -1048580));
+}
+
+test("RV64 folds negative subtract only if its negation fits") {
+    let m = machine();
+    assert!(m.fits(Binary::Sub, 2048));
+    assert!(!m.fits(Binary::Sub, -2048));
+    assert!(m.fits(Binary::Add, -2048));
+    assert!(!m.fits(Binary::Add, 2048));
+    assert!(linux_elf("unknown").is_err());
+    let f = Function::new([Width::I64], Width::I64);
+    let k = f.push(Node::Const(Width::I64, 2048));
+    f.output = f.push(Node::Apply(Binary::Sub, 0, k));
+    let bytes = generate(new Lp64d(), f).unwrap_or(Vec::new());
+    assert!(bytes.len() == 8);
+}

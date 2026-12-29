@@ -34,17 +34,19 @@ fn main() {
   `uint64_t`, `int64_t` or native pointers. For no arguments use
   `Vec::new()`. Use explicit [integer conversions](typed.md) when needed.
 - The built-in targets support up to 256 integer arguments in either direction.
-  System V x86-64 uses six argument registers and AAPCS64 uses eight.
+  System V x86-64 uses six argument registers and AAPCS64 and RV64 use eight.
   Further arguments occupy successive eight-byte stack slots in declaration
   order. At function entry the first such slot is at RSP + 8 on x86-64
-  and SP on AArch64. Only the low 32 bits of an I32 slot carry the value.
+  and SP on AArch64 and RV64. On [RV64](riscv64.md), sign-extend I32
+  values through all 64 bits in registers and slots, including unsigned
+  arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one integer or pointer result. Variadic
   functions, void results, floating-point arguments, aggregates and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.
 - Each call temporarily reserves space for stack arguments, saved
   registers and alignment. The backend preserves values used after the
-  call and restores the stack pointer. The AArch64 emitter also saves the
+  call and restores the stack pointer. AArch64 and RV64 also save the
   caller's link register. This storage is separate from the block spill
   frame.
 
@@ -71,7 +73,7 @@ scripts/test.sh
 ```
 
 With Unicorn installed, `scripts/test.sh --cross` also runs the generated
-callers on both emulated architectures. The test double checks the argument
+callers on all three emulated architectures. The test double checks the argument
 registers, stack arguments and alignment, then overwrites volatile registers
 before returning. To inspect just the generated object, run
 
@@ -122,4 +124,4 @@ must cover explicit root lifetimes, tagged words and collector safepoints.
 and inspects the suspended frame and preserved registers before returning.
 It checks runtime values held across three calls, including 18 words that
 never appear in the argument list. Run `scripts/test.sh --cross` to exercise
-both targets.
+all three targets.

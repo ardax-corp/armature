@@ -5,7 +5,7 @@ import struct
 import sys
 
 import unicorn as u
-from unicorn import arm64_const as arm, x86_const as x86
+from unicorn import riscv_const as rv, arm64_const as arm, x86_const as x86
 
 TOP = 0x70000000
 STOP = TOP + 4096
@@ -38,6 +38,11 @@ def check(arch):
         x, y = x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI
         result, sp, pc = x86.UC_X86_REG_RAX, x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
         machine = 62
+    elif arch == "riscv64":
+        cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
+        x, y = rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1
+        result, sp, pc = x, rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC
+        machine = 243
     else:
         cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
         x, y = arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1
@@ -56,7 +61,7 @@ def check(arch):
             cpu.mem_write(TOP - 8, struct.pack("<Q", STOP))
         else:
             cpu.reg_write(sp, TOP)
-            cpu.reg_write(arm.UC_ARM64_REG_LR, STOP)
+            cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
         cpu.emu_start(entry, STOP, count=256)
         assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == TOP
         assert cpu.reg_read(result) == (((a + b) & MASK) ^ max(a, b)), (arch, a, b)
@@ -65,3 +70,4 @@ def check(arch):
 
 check("x86_64")
 check("aarch64")
+check("riscv64")

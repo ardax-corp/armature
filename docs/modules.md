@@ -46,7 +46,7 @@ neither its name nor an index. As well as IR errors, handle these cases.
 | --- | --- |
 | `BadSymbol` | Empty name or embedded NUL |
 | `DuplicateSymbol` | A previous definition has this name |
-| `BadBody` | Empty code or AArch64 code whose size is not a multiple of four |
+| `BadBody` | Empty code or AArch64 or RV64 code whose size is not a multiple of four |
 
 `m.finish()` returns the object bytes. It exports global function symbols
 in definition order and aligns each start to 16 bytes. Padding is excluded
@@ -65,7 +65,7 @@ readelf -Ws words.o
 ```
 
 Use a linker for the selected target. The following commands build the
-test objects, link the [freestanding C caller](../tests/module.c) for both
+test objects, link the [freestanding C caller](../tests/module.c) for all three
 targets and run the resulting executables under Unicorn. The second script
 uses Clang and LLD by default. To use Zig instead, set `ZIG` to the path
 of its executable.

@@ -1,9 +1,10 @@
-"""Execute the same ELF function for both architectures, independent of host."""
+"""Execute the same ELF function for all supported architectures, independent of host."""
 from pathlib import Path
 import random
 import struct
 import sys
 
+from unicorn import riscv_const as rv, UC_ARCH_RISCV, UC_MODE_RISCV64
 from unicorn import Uc, UC_ARCH_ARM64, UC_ARCH_X86, UC_MODE_ARM, UC_MODE_64, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP
 from unicorn.x86_const import UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, UC_X86_REG_RSP, UC_X86_REG_RIP
@@ -111,8 +112,11 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
     assert 0 < size < 4096
     cpu.mem_map(BASE, 12288)
     sp = UC_ARM64_REG_SP if arch == "aarch64" else UC_X86_REG_RSP
+    if arch == "riscv64":
+        sp = rv.UC_RISCV_REG_SP
+        assert struct.unpack_from("<I", obj, 48)[0] == 4
     top = STOP + 4096
-    entry = top if arch == "aarch64" else top - 8
+    entry = top - 8 if arch == "x86_64" else top
     writes = []
     data_base = top + 256
     stores = []
@@ -144,7 +148,13 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
                     [UC_X86_REG_RDX, UC_X86_REG_RCX, UC_X86_REG_R8, UC_X86_REG_R9])
             # Deliberately leave nonzero upper bits on narrow ABI inputs.
             extra = [rng.getrandbits(64) for _ in regs]
+            if arch == "riscv64":
+                regs = [rv.UC_RISCV_REG_A0 + i for i in range(2, 6)]
+                if oracle is mix:
+                    extra = [((v & 0x7fffffff) - (v & 0x80000000)) & MASK for v in extra]
             if oracle is wide:
+                if arch == "riscv64":
+                    regs.extend([rv.UC_RISCV_REG_A6, rv.UC_RISCV_REG_A7])
                 if arch == "aarch64":
                     regs.extend([UC_ARM64_REG_X6, UC_ARM64_REG_X7])
                 extra = [rng.getrandbits(64) for _ in range(17)] + [case % 5]
@@ -169,12 +179,18 @@ def check(arch, machine, cpu, arg0, arg1, result, suffix, oracle):
         cpu.reg_write(arg1, b)
         writes.clear()
         cpu.reg_write(sp, entry)
-        if arch == "aarch64":
+        if arch == "riscv64":
+            cpu.reg_write(rv.UC_RISCV_REG_RA, STOP)
+        elif arch == "aarch64":
             cpu.reg_write(UC_ARM64_REG_LR, STOP)
         else:
             cpu.mem_write(entry, struct.pack("<Q", STOP))
         cpu.emu_start(BASE, STOP, count=2048)
         pc = UC_ARM64_REG_PC if arch == "aarch64" else UC_X86_REG_RIP
+        if arch == "riscv64":
+            pc = rv.UC_RISCV_REG_PC
+            if oracle is mix:
+                assert cpu.reg_read(result) == ((expected ^ 0x80000000) - 0x80000000) & MASK
         assert cpu.reg_read(pc) == STOP, (arch, suffix, "failed to return")
         assert cpu.reg_read(sp) == top, (arch, suffix, "stack not restored")
         assert bool(writes) == (oracle in (reduction, spill_loop, wide)), (arch, suffix)
@@ -198,3 +214,7 @@ for suffix, oracle in [
           UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RAX, suffix, oracle)
     check("aarch64", 183, Uc(UC_ARCH_ARM64, UC_MODE_ARM),
           UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X0, suffix, oracle)
+
+    if oracle in (mix, swaps, memory, narrow, reduction, spill_loop, wide, choose, series):
+        check("riscv64", 243, Uc(UC_ARCH_RISCV, UC_MODE_RISCV64),
+              rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1, rv.UC_RISCV_REG_A0, suffix, oracle)

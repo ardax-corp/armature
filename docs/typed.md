@@ -53,7 +53,7 @@ that change definition order.
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
 | `Binary::Eq`, `LtS`, `LtU` | I32 zero or one for equality, signed less-than or unsigned less-than |
 
-Pass the literal directly to `Node::Const`. Both targets choose compact
+Pass the literal directly to `Node::Const`. All three targets choose compact
 encodings automatically. For example, `Node::Const(Width::I64, -1)` sets
 all 64 bits, while `Node::Const(Width::I64, 0xffffffff)` sets only the
 low 32 bits. Both literals produce the same I32 value.
@@ -62,16 +62,17 @@ Both operands of a binary operation must have the same width.
 `Conversion::Truncate` keeps the low 32 bits of I64.
 `Conversion::SignExtend` and `Conversion::ZeroExtend` widen I32 to I64
 using the sign bit or zeros. Import `Conversion` from `armature::ir`.
-An I32 result defines only the
-low 32 bits of the ABI result register. Match the parameter and result
+The IR defines the low 32 bits of an I32 result. RV64 additionally requires
+sign extension through bit 63 at the ABI boundary. Match the parameter and result
 widths in the calling language.
 
 | Backend for `generate` | Object target | Register arguments |
 | --- | --- | --- |
 | `armature::x64::SystemV` | `Target::SystemV64` | First 6, RDI RSI RDX RCX R8 R9 |
 | `armature::a64::Aapcs` | `Target::Aapcs64` | First 8, X0 through X7 |
+| [`armature::rv64::Lp64d`](riscv64.md) | `linux_elf("riscv64")?` with `typed_for` | First 8, a0 through a7 |
 
-Both targets accept up to 256 parameters. Declare the full signature in
+All three targets accept up to 256 parameters. Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
 
@@ -86,6 +87,8 @@ Subtraction and ordered comparisons preserve operand order.
 | --- | --- | --- |
 | System V x86-64 | Add, subtract, multiply, bitwise operations and comparisons | Signed 8 or 32 bits |
 | AAPCS64 | Add, subtract and comparisons | Magnitude 0–4095 or that magnitude shifted left 12 bits |
+| RV64 | Add, bitwise operations and comparisons | −2048 to 2047 |
+| RV64 | Subtract via negation | −2047 to 2048 |
 
 I32 literals are interpreted after truncation. For example, I32
 `0xffffffff` can use a signed byte immediate of -1 on x86-64. I64

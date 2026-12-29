@@ -46,7 +46,7 @@ side effect.
 ## Bytes and halfwords
 
 Use `Node::LoadNarrow(size, extension, width, address)` to read a
-`Narrow::Byte` (8 bits) or `Narrow::Half` (16 bits). Both native targets
+`Narrow::Byte` (8 bits) or `Narrow::Half` (16 bits). All three native targets
 are little endian. Choose `Width::I32` or `Width::I64` for the result.
 `Extension::Signed` copies the sign bit into the high bits.
 `Extension::Unsigned` fills them with zeros. For example, reading byte

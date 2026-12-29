@@ -1,5 +1,7 @@
+use armature::builtins::linux_target;
+use armature::rv64::Lp64d;
 use symbolic::check_case;
-use armature::Target;
+use armature::builtins::Native;
 
 // Test-only reader for the integer records produced by differential.py.
 // One block exercises the Function API. Multiple blocks exercise Graph.
@@ -111,18 +113,24 @@ impl Reader {
     }
 }
 
-fn compile(Graph g, bool arm) -> Result<Vec<byte>, Error> {
+fn compile(Graph g, Native target) -> Result<Vec<byte>, Error> {
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
             let f = new Function(b.params, Width::I64, b.nodes, id);
-            if arm {
+            if target == Native::Lp64d {
+                return generate(new Lp64d(), f);
+            }
+            if target == Native::Aapcs64 {
                 return generate(new Aapcs(), f);
             }
             return generate(new SystemV(), f);
         }
     }
-    if arm {
+    if target == Native::Lp64d {
+        return generate_graph(new Lp64d(), g);
+    }
+    if target == Native::Aapcs64 {
         return generate_graph(new Aapcs(), g);
     }
     return generate_graph(new SystemV(), g);
@@ -140,15 +148,11 @@ fn main() {
     }
     let reader = new Reader(data, 0);
     let g = reader.graph();
-    let target = if argv[1] == "aarch64" {
-        Target::Aapcs64
-    } else {
-        Target::SystemV64
-    };
+    let target = linux_target(argv[1])?;
     if let Err(message) = check_case(target, g) {
         raise "symbolic check failed: " + message;
     }
-    match compile(g, argv[1] == "aarch64") {
+    match compile(g, target) {
         Ok(code) => {
             if write_all(stdout(), code).is_err() {
                 raise "cannot write test code";

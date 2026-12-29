@@ -8,7 +8,7 @@ mkdir -p target
 for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$fixture" > "target/coil-$engine.txt"
 done
-for arch in x86_64 aarch64; do
+for arch in x86_64 aarch64 riscv64; do
     for name in choose series; do
         scripts/coil-object.sh "$fixture" "$name" "$arch" "target/$arch-$name.o"
     done

@@ -22,7 +22,7 @@ scripts/differential.sh --seed 48 --count 2000
 The [generator and interpreter](../testing/cases.py) use Python integers
 with explicit wrapping and signed comparisons. The [Coil test driver](../testing/compile.coil)
 constructs the same IR and calls `generate` or `generate_graph`. It compiles
-each case separately for x86-64 System V and AArch64 AAPCS64. The driver
+each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. The driver
 only reads fixtures created by this harness. Its integer records are
 private test data and have no compatibility guarantee.
 
@@ -90,7 +90,7 @@ when possible, with no guarantee of minimality. A compiler timeout saves
 the original case directly.
 
 For example, if seed 52 failed on AArch64, use the first command for the
-original and the second for the saved case. Both commands check both
+original and the second for the saved case. Both commands check all three
 targets. Keep the original seed because it supplies the arguments and
 initial memory even during replay.
 

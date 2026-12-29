@@ -8,12 +8,12 @@ import tempfile
 
 import capstone as cs
 import unicorn as u
-from unicorn import arm64_const as arm, x86_const as x86
+from unicorn import riscv_const as rv, arm64_const as arm, x86_const as x86
 
 from cases import Block, CALLBACK, DATA, combine, decode, encode, generate, inputs, interpret
 
 BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
-TARGETS = ("x86_64", "aarch64")
+TARGETS = ("x86_64", "aarch64", "riscv64")
 
 
 def execute(arch, code, params, memory):
@@ -25,6 +25,13 @@ def execute(arch, code, params, memory):
         clobbers = regs + [result, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
         sp, pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
         ret, pushed = b"\xc3", 8
+    elif arch == "riscv64":
+        cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
+        regs = [rv.UC_RISCV_REG_A0 + i for i in range(8)]
+        clobbers = regs + [getattr(rv, f"UC_RISCV_REG_T{i}") for i in range(7)]
+        result = regs[0]
+        sp, pc = rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC
+        ret, pushed = struct.pack("<I", 0x8067), 0
     else:
         cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
         clobbers = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18)]
@@ -46,7 +53,7 @@ def execute(arch, code, params, memory):
     if pushed:
         cpu.mem_write(TOP - pushed, struct.pack("<Q", STOP))
     else:
-        cpu.reg_write(arm.UC_ARM64_REG_LR, STOP)
+        cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
     events = []
 
     def store(uc, access, addr, size, value, data):
@@ -81,11 +88,14 @@ def break_swap(arch, code):
     if arch == "x86_64":
         decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
         nop = b"\x90"
+    elif arch == "riscv64":
+        decoder = cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64)
+        nop = struct.pack("<I", 0x13)
     else:
         decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
         nop = struct.pack("<I", 0xd503201f)
     first = next(decoder.disasm(code, 0))
-    if first.mnemonic != "mov":
+    if first.mnemonic not in ("mov", "mv"):
         raise RuntimeError("update the edge mutation probe for this instruction sequence")
     return nop * (first.size // len(nop)) + code[first.size:]
 
@@ -196,8 +206,8 @@ def main():
                     out = Path(f"target/reduced-{arch}-{seed}.txt")
                     out.write_text(encode(reduced))
                     raise SystemExit(f"Replay with scripts/differential.sh --seed {seed} --replay {out}")
-    print(f"Seeds {opts.seed}..{opts.seed + opts.count - 1} passed on both targets."
-          " Both broken swaps detected.")
+    print(f"Seeds {opts.seed}..{opts.seed + opts.count - 1} passed on all targets."
+          " All broken swaps detected.")
 
 
 if __name__ == "__main__":

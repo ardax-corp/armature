@@ -1,4 +1,5 @@
-use armature::Target;
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Function;
@@ -6,7 +7,7 @@ use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::transform;
 use armature::passes::remove_unused;
-use armature::elf::typed_object;
+use armature::elf::typed_for;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
@@ -48,22 +49,17 @@ fn build() -> Function {
     return f;
 }
 
-fn compile_callback(Target target) -> Result<Vec<byte>, Error> {
+fn compile_callback(ElfTarget target) -> Result<Vec<byte>, Error> {
     let f = transform(build(), remove_unused)?;
-    return typed_object(target, "invoke", f);
+    return typed_for(target, "invoke", f);
 }
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
-        raise "expected x86_64 or aarch64";
+        raise "expected x86_64, aarch64 or riscv64";
     }
-    let target = Target::SystemV64;
-    if argv[1] == "aarch64" {
-        target = Target::Aapcs64;
-    } else if argv[1] != "x86_64" {
-        raise "unknown architecture";
-    }
+    let target = linux_elf(argv[1])?;
     match compile_callback(target) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

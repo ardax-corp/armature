@@ -198,7 +198,10 @@ dedicated host before drawing speed conclusions.
 
 ## RISC-V and shared target support
 
-The five RISC-V issues define a sequence for Linux RV64. Keep Windows,
+The [Linux RV64 target](riscv64.md) now supports typed functions, graphs,
+spills and indirect calls. The five RISC-V issues below record the design
+and tests. Direct comparison branches under #26 remain open. The encoder
+currently materializes the condition, then uses BNE over JAL. Keep Windows,
 Darwin and Coil integration independent of RV64 availability.
 
 1. [#23](https://github.com/ardax-corp/armature/issues/23) separates ABI

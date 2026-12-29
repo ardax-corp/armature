@@ -1,11 +1,12 @@
-use armature::Target;
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Function;
 use armature::ir::transform;
 use armature::passes::remove_unused;
-use armature::elf::typed_object;
+use armature::elf::typed_for;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
@@ -32,21 +33,16 @@ fn build() -> Function {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
-        raise "expected x86_64 or aarch64";
+        raise "expected x86_64, aarch64 or riscv64";
     }
-    let target = Target::SystemV64;
-    if argv[1] == "aarch64" {
-        target = Target::Aapcs64;
-    } else if argv[1] != "x86_64" {
-        raise "unknown architecture";
-    }
+    let target = linux_elf(argv[1])?;
     let f = match transform(build(), remove_unused) {
         Ok(g) => g,
         Err(_) => {
             raise "invalid function";
         },
     };
-    let bytes = match typed_object(target, "mix", f) {
+    let bytes = match typed_for(target, "mix", f) {
         Ok(data) => data,
         Err(_) => {
             raise "code generation failed";

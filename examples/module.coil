@@ -1,6 +1,5 @@
-use armature::Target;
-use armature::Op;
-use armature::compile;
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
 use armature::elf::Module;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -15,8 +14,13 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn build(Target target) -> Result<Vec<byte>, Error> {
-    let m = Module::new(target);
+fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
+    let m = match Module::with_target(target) {
+        Ok(module) => module,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
     let w = Width::I64;
     let add = Function::new([w, w], w);
     let sum = add.push(Node::Apply(Binary::Add, 0, 1));
@@ -30,7 +34,9 @@ fn build(Target target) -> Result<Vec<byte>, Error> {
     done.exit = Exit::Return(0);
     let _ = m.graph("word_max", new Graph([entry, done], w))?;
 
-    let xor = compile(target, [Op::Arg(0), Op::Arg(1), Op::Xor]).unwrap_or(Vec::new());
+    let bitwise = Function::new([w, w], w);
+    bitwise.output = bitwise.push(Node::Apply(Binary::Xor, 0, 1));
+    let xor = target.function(bitwise)?;
     let _ = m.define("word_xor", xor)?;
     return Ok(m.finish());
 }
@@ -40,12 +46,7 @@ fn main() {
     if argv.len() != 2 {
         raise "expected architecture";
     }
-    let target = Target::SystemV64;
-    if argv[1] == "aarch64" {
-        target = Target::Aapcs64;
-    } else if argv[1] != "x86_64" {
-        raise "unknown architecture";
-    }
+    let target = linux_elf(argv[1])?;
     match build(target) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

@@ -1,3 +1,5 @@
+use armature::rv64::machine as rv_machine;
+use armature::rv64::Lp64d;
 use armature::Target;
 use armature::machine::Machine;
 use armature::graph::Graph;
@@ -45,5 +47,48 @@ fn elf_target(Target t) -> ElfTarget {
     return match t {
         Target::SystemV64 => new ElfTarget(62, 0, 1, x86_function, x86_graph),
         Target::Aapcs64 => new ElfTarget(183, 0, 4, arm_function, arm_graph),
+    };
+}
+
+fn rv_function(Function f) -> Result<Vec<byte>, Error> {
+    return generate(new Lp64d(), f);
+}
+
+fn rv_graph(Graph g) -> Result<Vec<byte>, Error> {
+    return generate_graph(new Lp64d(), g);
+}
+
+enum Native {
+    SystemV64,
+    Aapcs64,
+    Lp64d,
+}
+
+fn native_machine(Native t) -> Machine {
+    return match t {
+        Native::SystemV64 => x86_machine(),
+        Native::Aapcs64 => arm_machine(),
+        Native::Lp64d => rv_machine(),
+    };
+}
+
+fn linux_target(string arch) -> Result<Native, string> {
+    if arch == "x86_64" {
+        return Ok(Native::SystemV64);
+    }
+    if arch == "aarch64" {
+        return Ok(Native::Aapcs64);
+    }
+    if arch == "riscv64" {
+        return Ok(Native::Lp64d);
+    }
+    raise "unknown architecture";
+}
+
+fn linux_elf(string arch) -> Result<ElfTarget, string> {
+    return match linux_target(arch)? {
+        Native::SystemV64 => Ok(elf_target(Target::SystemV64)),
+        Native::Aapcs64 => Ok(elf_target(Target::Aapcs64)),
+        Native::Lp64d => Ok(new ElfTarget(243, 4, 4, rv_function, rv_graph)),
     };
 }

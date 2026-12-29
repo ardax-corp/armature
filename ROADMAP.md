@@ -25,22 +25,22 @@ order of analysis, correctness checks and allocator changes.
 The postfix API now supports word comparisons, structured branches and
 loops. The [typed API](docs/typed.md) supports straight-line I32 and I64
 functions, reusable values, verification, optional optimization passes
-and independently implemented targets. Both native backends use last-use
+and independently implemented targets. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
 add block parameters, jumps, loops, local definition checks and unreachable
 block elimination. Both typed APIs spill excess values into reusable
 stack slots and restore the stack before each block transfer. Both support
 [8-, 16-, 32- and 64-bit memory operations](docs/memory.md).
 
-Both native emitters support [indirect C calls](docs/calls.md) with integer
+All three native emitters support [indirect C calls](docs/calls.md) with integer
 arguments in registers and on the stack. Functions and graph blocks accept
 up to 256 integer parameters, including stack arguments on loop backedges.
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
-execute C callers against the resulting objects on both targets.
+execute C callers against the resulting objects on all three targets.
 
 The [experimental Coil adapter](docs/coil.md) imports integer functions
 from optimized MIR text. The branch and loop fixtures run against both
-Coil engines and both Armature targets.
+Coil engines and all three Armature targets.
 
 1. **Compiler interface.** Replace the diagnostic text boundary with a
    versioned interface for optimized MIR. Keep unsupported operations
@@ -54,7 +54,7 @@ Coil engines and both Armature targets.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.
-   Follow the [RV64 plan](docs/design.md#risc-v-and-shared-target-support) for Linux lp64d.
+   Optimize [RV64](docs/riscv64.md) comparison branches and short jumps.
    Add typed vector lanes, loads, shuffles, SSE2 and NEON lowering, scalar
    fallback and explicit opt-in feature sets. Compare lanes with scalar
    references on native and emulated targets.

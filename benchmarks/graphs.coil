@@ -1,6 +1,9 @@
+use armature::builtins::linux_target;
+use armature::rv64::Lp64d;
+use armature::rv64::emit_nodes as rv_nodes;
 use armature::branches::GraphCompiler;
-use armature::builtins::machine;
-use armature::Target;
+use armature::builtins::native_machine as machine;
+use armature::builtins::Native;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -178,26 +181,28 @@ fn allocate(LocalAllocator alloc, Graph g) -> Result<Replay, Error> {
 }
 
 fn emit(
-    Target t,
+    Native t,
     LocalAllocator alloc,
     Graph g,
     Vec<Vec<Width>> types,
     Replay plan,
 ) -> Result<Vec<byte>, Error> {
     return match t {
-        Target::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes),
-        Target::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes),
+        Native::SystemV64 => lower(plan, alloc.target, g, types, x64_nodes),
+        Native::Aapcs64 => lower(plan, alloc.target, g, types, a64_nodes),
+        Native::Lp64d => lower(plan, alloc.target, g, types, rv_nodes),
     };
 }
 
-fn compile(Target t, Graph g) -> Result<Vec<byte>, Error> {
+fn compile(Native t, Graph g) -> Result<Vec<byte>, Error> {
     return match t {
-        Target::SystemV64 => generate_graph(new SystemV(), g),
-        Target::Aapcs64 => generate_graph(new Aapcs(), g),
+        Native::SystemV64 => generate_graph(new SystemV(), g),
+        Native::Aapcs64 => generate_graph(new Aapcs(), g),
+        Native::Lp64d => generate_graph(new Lp64d(), g),
     };
 }
 
-fn bench(Target t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
+fn bench(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
     let nodes = 0;
     for b in g.blocks {
         nodes = nodes + b.nodes.len() + 1;
@@ -207,8 +212,9 @@ fn bench(Target t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
     let plan = allocate(alloc, g)?;
     let bytes = compile(t, g)?;
     let compiler = match t {
-        Target::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
-        Target::Aapcs64 => GraphCompiler::new(alloc.target, a64_nodes),
+        Native::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
+        Native::Aapcs64 => GraphCompiler::new(alloc.target, a64_nodes),
+        Native::Lp64d => GraphCompiler::new(alloc.target, rv_nodes),
     };
     if generate_graph(compiler, g)? != bytes {
         raise Error::Unsupported("inconsistent reused backend output");
@@ -270,12 +276,7 @@ fn main() {
     if argv.len() != 6 {
         raise "expected ARCH CASE ROUNDS MIR_FILE OUTPUT";
     }
-    let t = Target::SystemV64;
-    if argv[1] == "aarch64" {
-        t = Target::Aapcs64;
-    } else if argv[1] != "x86_64" {
-        raise "unknown architecture";
-    }
+    let t = linux_target(argv[1])?;
     let rounds = parse_int(argv[3])?;
     if rounds <= 0 {
         raise "expected positive rounds";

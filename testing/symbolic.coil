@@ -1,11 +1,12 @@
+use armature::registers::layout_for;
 use armature::machine::Machine;
-use armature::builtins::machine;
+use armature::builtins::native_machine as machine;
 use armature::calls::arrange;
 use armature::immediates::select;
 
 // Test-only checker for verified IR. Track value identities independently
 // of last-use analysis, including paths the emulator may never take.
-use armature::Target;
+use armature::builtins::Native;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -44,7 +45,7 @@ fn read(Vec<int> cells, Vec<int> regs, int id) {
     }
 }
 
-fn check_edge(Target t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, int scratch) {
+fn check_edge(Native t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, int scratch) {
     // Each successor starts with the same snapshot. The overflow area
     // follows the spill frame and is disjoint from all local homes.
     let first = cells.len();
@@ -73,7 +74,7 @@ fn check_edge(Target t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, in
 // Model a temporary call frame below the current slots. Its padding
 // is arbitrary here. The execution tests check the actual ABI alignment.
 fn check_arguments(
-    Target t,
+    Native t,
     Vec<int> regs,
     Vec<int> cells,
     int pointer,
@@ -112,7 +113,7 @@ fn check_arguments(
 }
 
 fn check_block(
-    Target t,
+    Native t,
     Block b,
     bool graph,
     Vec<int> regs,
@@ -126,10 +127,19 @@ fn check_block(
     let args: Vec<int> = [7, 6, 2, 1, 8, 9];
     let scratch = 11;
     let allowed = 0xfc7;
-    if t == Target::Aapcs64 {
+    if t == Native::Aapcs64 {
         args = [0, 1, 2, 3, 4, 5, 6, 7];
         scratch = 16;
         allowed = 0xffff;
+    } else if t == Native::Lp64d {
+        args = [10, 11, 12, 13, 14, 15, 16, 17];
+        scratch = 5;
+        allowed = 0x7003fce0;
+        if frame > 0 {
+            allowed = allowed & ~96;
+        } else if graph {
+            allowed = allowed & ~32;
+        }
     } else if frame > 0 {
         allowed = allowed & ~((1 << 10) | (1 << 11));
     } else if graph {
@@ -183,7 +193,7 @@ fn check_block(
                     read(cells, regs, rhs)?;
                 }
                 if imm < 0 &&
-                   t == Target::SystemV64 &&
+                   t == Native::SystemV64 &&
                    dst < FIRST_SLOT &&
                    dst == regs[rhs] &&
                    a != rhs &&
@@ -250,7 +260,7 @@ fn check_block(
     return Ok(true);
 }
 
-fn check_case(Target t, Graph g) -> Result<bool, string> {
+fn check_case(Native t, Graph g) -> Result<bool, string> {
     if verify_graph(g).is_err() {
         raise "invalid input graph";
     }
@@ -267,8 +277,9 @@ fn check_case(Target t, Graph g) -> Result<bool, string> {
             };
             let f = new Function(b.params, g.result, b.nodes, result);
             match t {
-                Target::SystemV64 => x64_layout(f),
-                Target::Aapcs64 => a64_layout(f),
+                Native::SystemV64 => x64_layout(f),
+                Native::Aapcs64 => a64_layout(f),
+                Native::Lp64d => layout_for(alloc.target, f),
             }
         } else {
             alloc.allocate(b)

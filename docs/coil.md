@@ -41,7 +41,7 @@ readelf -hWs target/choose-arm.o
 ## Bring your own function
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
-Coil entry file, a plain function name and either `x86_64` or `aarch64`.
+Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
 The output exports that name. Use `int64_t` in the C declaration for
 each parameter and the result. The script replaces the output on success.
 It expects an existing output directory. Set `COIL_STDLIB` to an absolute
@@ -71,7 +71,7 @@ Calls, runtime-managed values, memory operations, floating point, division
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter also passes values through intermediate
 blocks when later uses need them. These extra arguments count toward the
-native limit of 256 parameters per block on both targets. Unreachable
+native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
 
 ## Integration and testing
@@ -86,4 +86,4 @@ and measurements that exclude text formatting and command startup.
 
 Run `scripts/check-adapter.sh` to compare the native Armature objects with
 Coil's native and WebAssembly engines. `scripts/test.sh --cross` also
-executes both architectures against independent Python references.
+executes all three architectures against independent Python references.

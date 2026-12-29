@@ -11,16 +11,18 @@ coil --fold-calls off --root src --root "$stdlib" examples/custom-elf.coil > tar
 header=$(LC_ALL=C readelf -h target/custom-elf.o)
 grep -E 'Machine: +RISC-V' <<< "$header"
 grep -E 'Flags: +0x4, double-float ABI' <<< "$header"
-for arch in x86_64 aarch64; do
-    coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
-    coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
+for arch in x86_64 aarch64 riscv64; do
+    if [[ $arch != riscv64 ]]; then
+        coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
+        coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
+        readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
+    fi
     for example in typed blocks memory narrow callback module; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do
         coil --fold-calls off --root src --root "$stdlib" examples/pressure.coil -- "$arch" "$case" > "target/$arch-$case.o"
     done
-    readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
 done
 host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
@@ -28,6 +30,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
 target/native
 scripts/check-adapter.sh
 if [[ ${1:-} == --cross ]]; then
+    coil --fold-calls off --root src --root "$stdlib" testing/rv64_stress.coil > target/rv64-stress.bin
     python3 tests/cross.py target
     python3 tests/callback.py target
 fi

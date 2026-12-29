@@ -2,7 +2,7 @@
 # Run after scripts/test.sh. No target libc, headers or startup files needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for arch in x86_64 aarch64; do
+for arch in x86_64 aarch64 riscv64; do
     if [[ -n ${ZIG:-} ]]; then
         compiler=("$ZIG" cc -target "$arch-linux-gnu")
     else

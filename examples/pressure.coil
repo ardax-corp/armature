@@ -1,4 +1,5 @@
-use armature::Target;
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
 use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Width;
@@ -7,8 +8,8 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
-use armature::elf::typed_object;
-use armature::elf::graph_object;
+use armature::elf::typed_for;
+use armature::elf::graph_for;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
@@ -103,19 +104,14 @@ fn main() {
     if argv.len() != 3 {
         raise "expected architecture and reduction, loop or wide";
     }
-    let target = Target::SystemV64;
-    if argv[1] == "aarch64" {
-        target = Target::Aapcs64;
-    } else if argv[1] != "x86_64" {
-        raise "unknown architecture";
-    }
+    let target = linux_elf(argv[1])?;
     if argv[2] == "loop" || argv[2] == "wide" {
         let (name, graph) = if argv[2] == "wide" {
             ("wide", wide_graph())
         } else {
             ("spill_loop", loop_graph())
         };
-        match graph_object(target, name, graph) {
+        match graph_for(target, name, graph) {
             Ok(bytes) => {
                 if write_all(stdout(), bytes).is_err() {
                     raise "write failed";
@@ -126,7 +122,7 @@ fn main() {
             },
         }
     } else if argv[2] == "reduction" {
-        match typed_object(target, "reduction", reduction()) {
+        match typed_for(target, "reduction", reduction()) {
             Ok(bytes) => {
                 if write_all(stdout(), bytes).is_err() {
                     raise "write failed";

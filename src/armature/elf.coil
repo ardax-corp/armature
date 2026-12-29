@@ -175,7 +175,10 @@ fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
 
 /// Select the matching ABI and ELF machine identifier together.
 fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Error> {
-    let format = elf_target(target);
+    return typed_for(elf_target(target), name, f);
+}
+
+fn typed_for(ElfTarget format, string name, Function f) -> Result<Vec<byte>, Error> {
     let body = format.function(f)?;
     return match wrap_with_flags(format.machine, format.flags, name, body) {
         Ok(bytes) => Ok(bytes),
@@ -184,7 +187,10 @@ fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Err
 }
 
 fn graph_object(Target target, string name, Graph g) -> Result<Vec<byte>, Error> {
-    let format = elf_target(target);
+    return graph_for(elf_target(target), name, g);
+}
+
+fn graph_for(ElfTarget format, string name, Graph g) -> Result<Vec<byte>, Error> {
     let body = format.graph(g)?;
     return match wrap_with_flags(format.machine, format.flags, name, body) {
         Ok(bytes) => Ok(bytes),

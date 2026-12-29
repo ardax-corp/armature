@@ -1,0 +1,33 @@
+// Keep hundreds of I32 values live through a ten-argument call. Reading
+// spilled arguments also exercises copies between distant stack slots.
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::generate;
+use armature::rv64::Lp64d;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let w = Width::I32;
+    let f = Function::new([Width::I64, w], w);
+    let values: Vec<int> = Vec::new();
+    while values.len() < 514 {
+        let k = f.push(Node::Const(w, values.len()));
+        values.push(f.push(Node::Apply(Binary::Sub, 1, k)));
+    }
+    let inputs: Vec<int> = Vec::new();
+    while inputs.len() < 10 {
+        inputs.push(values[504 + inputs.len()]);
+    }
+    let sum = f.push(Node::Call(0, inputs, w));
+    for v in values {
+        sum = f.push(Node::Apply(Binary::Add, sum, v));
+    }
+    f.output = sum;
+    let body = generate(new Lp64d(), f).unwrap_or(Vec::new());
+    if body.len() == 0 || write_all(stdout(), body).is_err() {
+        raise "stress emission failed";
+    }
+}

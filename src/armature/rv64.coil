@@ -1,0 +1,305 @@
+// RV64IM integer code, Linux lp64d. Keep every I32 sign-extended, including
+// unsigned arguments and results. Signed and unsigned ordering both survive.
+use armature::Code;
+use armature::machine::Abi;
+use armature::machine::Machine;
+use armature::ir::Backend;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::Conversion;
+use armature::graph::Graph;
+use armature::graph::GraphBackend;
+use armature::branches::LocalAllocator;
+use armature::branches::lower;
+use armature::registers::layout_for;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use armature::stack::access;
+use armature::stack::adjust;
+use armature::stack::reload;
+use armature::stack::load_params;
+use armature::immediates::select;
+use armature::immediates::literal;
+use armature::calls::indirect;
+
+class Lp64d {}
+
+fn machine() -> Machine {
+    // a0-a7, t0-t5. Reserve t6 for large addresses, including stack copies.
+    let abi = new Abi([10, 11, 12, 13, 14, 15, 16, 17], 10, 0x7003fce0, 5, 6, 16, 0, 1);
+    return new Machine(abi, copy_reg, stack_word, frame_change, jump, patch, ret, call_reg, fits);
+}
+
+fn i_type(Code code, int op, int dst, int src, int n) {
+    code.word(op | (dst << 7) | (src << 15) | ((n & 4095) << 20));
+}
+
+fn store(Code code, int kind, int base, int src, int n) {
+    code.word(
+        0x23 | (kind << 12) | (base << 15) | (src << 20) | ((n & 31) << 7) | ((n & 0xfe0) << 20),
+    );
+}
+
+fn copy_reg(Code code, int dst, int src) {
+    if dst != src {
+        i_type(code, 0x13, dst, src, 0);
+    }
+}
+
+fn constant(Code code, int dst, int n) {
+    if n >= -2048 && n <= 2047 {
+        i_type(code, 0x13, dst, 0, n);
+        return;
+    }
+    // Round the high part without adding 2048 to a potentially maximal int.
+    let low = ((n & 4095) ^ 2048) - 2048;
+    let high = (n >> 12) + ((n >> 11) & 1);
+    if n >= -2147483648 && n <= 2147483647 {
+        code.word(0x37 | (dst << 7) | ((high & 0xfffff) << 12));
+        if low != 0 {
+            i_type(code, 0x1b, dst, dst, low); // ADDIW repairs bit 31 after rounding
+        }
+        return;
+    }
+    let shift = 12;
+    while (high & 1) == 0 {
+        high = high >> 1;
+        shift = shift + 1;
+    }
+    constant(code, dst, high);
+    i_type(code, 0x1013, dst, dst, shift);
+    if low != 0 {
+        i_type(code, 0x13, dst, dst, low);
+    }
+}
+
+fn stack_word(Code code, int reg, int slot, bool write) {
+    let displacement = slot * 8;
+    let base = 2;
+    if displacement > 2047 {
+        let low = ((displacement & 4095) ^ 2048) - 2048;
+        constant(code, 31, displacement - low);
+        code.word(0x33 | (31 << 7) | (2 << 15) | (31 << 20));
+        base = 31;
+        displacement = low;
+    }
+    if write {
+        store(code, 3, base, reg, displacement);
+    } else {
+        i_type(code, 0x3003, reg, base, displacement);
+    }
+}
+
+fn frame_change(Code code, int size, bool enter) {
+    let delta = if enter {
+        -size
+    } else {
+        size
+    };
+    if delta >= -2048 && delta <= 2047 {
+        i_type(code, 0x13, 2, 2, delta);
+    } else {
+        constant(code, 31, delta);
+        code.word(0x33 | (2 << 7) | (2 << 15) | (31 << 20));
+    }
+}
+
+fn jump(Code code, int condition) -> int {
+    if condition >= 0 {
+        // BNE condition, zero, +8 skips the full-range JAL on true.
+        code.word(0x1463 | (condition << 15));
+    }
+    let site = code.offset();
+    code.word(0);
+    return site;
+}
+
+fn patch(Code code, int site, int dest) -> bool {
+    let d = dest - site;
+    if ((site | dest) & 3) != 0 || d < -1048576 || d >= 1048576 {
+        return false;
+    }
+    code.replace_word(
+        site,
+        0x6f | ((d & 0x100000) << 11) | ((d & 0x7fe) << 20) | ((d & 2048) << 9) | (d & 0xff000),
+    );
+    return true;
+}
+
+fn ret(Code code) {
+    code.word(0x8067);
+}
+
+fn call_reg(Code code, int reg) {
+    i_type(code, 0x67, 1, reg, 0);
+}
+
+fn fits(Binary op, int n) -> bool {
+    if op == Binary::Sub {
+        return n >= -2047 && n <= 2048;
+    }
+    return op != Binary::Mul && n >= -2048 && n <= 2047;
+}
+
+fn arithmetic(Code code, Binary op, bool word, int dst, int lhs, int rhs, bool immediate) {
+    let kind = match op {
+        Binary::Add => 0,
+        Binary::Sub => 0,
+        Binary::Mul => 0,
+        Binary::And => 7,
+        Binary::Or => 6,
+        Binary::Xor => 4,
+        Binary::Eq => 4,
+        Binary::LtS => 2,
+        Binary::LtU => 3,
+    };
+    let bits = kind << 12;
+    if word && kind == 0 {
+        bits = bits | 8;
+    }
+    if immediate {
+        if op == Binary::Sub {
+            rhs = -rhs;
+        }
+        i_type(code, bits | 0x13, dst, lhs, rhs);
+    } else {
+        if op == Binary::Mul {
+            bits = bits | (1 << 25);
+        } else if op == Binary::Sub {
+            bits = bits | (1 << 30);
+        }
+        code.word(bits | 0x33 | (dst << 7) | (lhs << 15) | (rhs << 20));
+    }
+    if op == Binary::Eq {
+        i_type(code, 0x3013, dst, dst, 1); // SLTIU after XOR
+    }
+}
+
+fn emit_nodes(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+) {
+    let params = widths.len() - nodes.len();
+    let id = params;
+    let calls = 0;
+    for node in nodes {
+        let loc = regs[id];
+        id = id + 1;
+        if loc == -1 {
+            continue;
+        }
+        let dst = if loc >= FIRST_SLOT {
+            5
+        } else {
+            loc
+        };
+        match node {
+            Node::Const(_, _) => constant(code, dst, literal(node)),
+            Node::Apply(op, a, b) => {
+                let (input, imm) = select(target.fits, nodes, params, op, a, b);
+                let lhs = reload(code, target, regs[input], 5);
+                let rhs = if imm >= 0 {
+                    literal(nodes[imm - params])
+                } else {
+                    reload(code, target, regs[b], 6)
+                };
+                arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs, imm >= 0);
+            },
+            Node::Convert(kind, value) => {
+                let src = reload(code, target, regs[value], 5);
+                match kind {
+                    Conversion::SignExtend => copy_reg(code, dst, src),
+                    Conversion::Truncate => i_type(code, 0x1b, dst, src, 0),
+                    Conversion::ZeroExtend => {
+                        i_type(code, 0x1013, dst, src, 32);
+                        i_type(code, 0x5013, dst, dst, 32);
+                    },
+                }
+            },
+            Node::Load(w, address) => {
+                let base = reload(code, target, regs[address], 5);
+                let op = if w == Width::I32 {
+                    0x2003
+                } else {
+                    0x3003
+                };
+                i_type(code, op, dst, base, 0);
+            },
+            Node::LoadNarrow(size, ext, _, address) => {
+                let base = reload(code, target, regs[address], 5);
+                let op = if size == Narrow::Byte {
+                    3
+                } else {
+                    0x1003
+                };
+                if ext == Extension::Unsigned {
+                    op = op | 0x4000;
+                }
+                i_type(code, op, dst, base, 0);
+            },
+            Node::Store(address, value) => {
+                let kind = if widths[value] == Width::I32 {
+                    2
+                } else {
+                    3
+                };
+                write_value(code, target, dst, regs[address], regs[value], kind);
+            },
+            Node::StoreNarrow(size, address, value) => {
+                let kind = if size == Narrow::Byte {
+                    0
+                } else {
+                    1
+                };
+                write_value(code, target, dst, regs[address], regs[value], kind);
+            },
+            Node::Call(pointer, inputs, _) => {
+                indirect(code, target, regs, pointer, inputs, saved[calls], dst);
+                calls = calls + 1;
+            },
+        }
+        if loc >= FIRST_SLOT {
+            access(code, target, dst, loc, true);
+        }
+    }
+}
+
+fn write_value(Code code, Machine target, int dst, int address, int value, int kind) {
+    let src = reload(code, target, value, 5);
+    let base = reload(code, target, address, 6);
+    store(code, kind, base, src, 0);
+    if dst != EFFECT_ONLY {
+        copy_reg(code, dst, src);
+    }
+}
+
+impl Backend for Lp64d {
+    pub fn emit_function(Lp64d backend, Function f, Vec<Width> widths) -> Result<Vec<byte>, Error> {
+        let target = machine();
+        let (regs, frame, saved) = layout_for(target, f)?;
+        let code = Code::reserve(4 * f.nodes.len() + 8);
+        adjust(code, target, frame, true);
+        load_params(code, target, f.params.len(), regs, frame, true);
+        emit_nodes(code, target, f.nodes, widths, regs, saved);
+        copy_reg(code, 10, reload(code, target, regs[f.output], 10));
+        adjust(code, target, frame, false);
+        ret(code);
+        return Ok(code.finish());
+    }
+}
+
+impl GraphBackend for Lp64d {
+    pub fn emit_graph(Lp64d backend, Graph g, Vec<Vec<Width>> widths) -> Result<Vec<byte>, Error> {
+        let target = machine();
+        return lower(new LocalAllocator(target), target, g, widths, emit_nodes);
+    }
+}
