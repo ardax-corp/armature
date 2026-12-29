@@ -27,6 +27,7 @@ enum Op {
 
 enum CompileError {
     BadMachine,
+    BadFlags,
     BadSymbol,
     BadControl(int),
     DepthMismatch(int),

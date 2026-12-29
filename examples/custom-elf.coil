@@ -1,0 +1,18 @@
+use armature::elf::wrap_with_flags;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    // Hand-encoded RV64 ret (jalr zero, 0(ra)), Linux lp64d.
+    let body: Vec<byte> = [0x67 as byte, 0x80 as byte, 0 as byte, 0 as byte];
+    match wrap_with_flags(243, 4, "noop", body) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "invalid object";
+        },
+    }
+}

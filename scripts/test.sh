@@ -7,6 +7,10 @@ coil fmt --check src tests testing examples benchmarks adapters
 scripts/check-docs.sh
 coil test --root testing --root adapters --root src --root "$stdlib" tests
 mkdir -p target
+coil --fold-calls off --root src --root "$stdlib" examples/custom-elf.coil > target/custom-elf.o
+header=$(LC_ALL=C readelf -h target/custom-elf.o)
+grep -E 'Machine: +RISC-V' <<< "$header"
+grep -E 'Flags: +0x4, double-float ABI' <<< "$header"
 for arch in x86_64 aarch64; do
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
     coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"

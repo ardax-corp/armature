@@ -186,4 +186,19 @@ little-endian ELF64 can call `armature::elf::wrap(machine, name, body)`.
 Supply the target's ELF machine number (1–65535). This helper returns
 `Result<Vec<byte>, CompileError>` and checks the machine field and symbol
 name. The backend owns ABI correctness and the choice of machine number.
-The writer uses zero ELF flags and aligns code to 16 bytes.
+This helper uses zero ELF flags and aligns code to 16 bytes.
+
+### Custom ELF flags
+
+Use `armature::elf::wrap_with_flags(machine, flags, name, body)` for a
+target that requires processor-specific ELF flags. It returns the same
+result type as `wrap`. Values outside 0 through 0xffffffff produce
+`CompileError::BadFlags`. The caller must select flags consistent with
+the code and the linker's ABI. See [custom-elf.coil](../examples/custom-elf.coil)
+for a hand-encoded RV64 return packaged with machine 243 and flags 4
+(double-float ABI). Inspect it from the repository root with
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/custom-elf.coil > noop.o
+readelf -h noop.o
+```

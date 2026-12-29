@@ -195,3 +195,35 @@ host, alternating the 420e59b and updated binaries for ten samples each
 Timings varied across runs, including an increase on x86-64 add5. Treat
 the byte reductions as reproducible and retest compilation cost on a
 dedicated host before drawing speed conclusions.
+
+## RISC-V and shared target support
+
+The five RISC-V issues define a sequence for Linux RV64. Keep Windows,
+Darwin and Coil integration independent of RV64 availability.
+
+1. [#23](https://github.com/ardax-corp/armature/issues/23) separates ABI
+   data from instruction encoding. Pass argument, result, scratch and
+   allocatable registers, stack alignment and entry return-address size
+   explicitly. Share allocation, move scheduling and graph traversal.
+   Compare emitted bytes and compile times before and after refactoring.
+   Leave the postfix API unchanged.
+2. [#24](https://github.com/ardax-corp/armature/issues/24) adds
+   [ELF flags](typed.md#custom-elf-flags). Linux lp64d requires machine
+   243 and flags 4 even for integer-only bodies. The header test uses a
+   hand-encoded return. A matching ELF header alone cannot validate an ABI.
+3. [#25](https://github.com/ardax-corp/armature/issues/25) starts RV64IM
+   integer code generation without compressed instructions. Exclude x0
+   from allocation. Maintain sign-extended I32 values, including unsigned
+   ABI parameters and returns. Test 12-bit immediates, constant construction,
+   explicit zero extension, comparisons and memory accesses in register-only
+   functions against disassembly, emulation, differential and linked C tests.
+4. [#26](https://github.com/ardax-corp/armature/issues/26) adds graphs and
+   spills. Keep comparison inputs live through branches. Test the ±4 KiB
+   conditional range, inverted branches over JAL and JumpRange errors.
+   Reserve separate address and data scratch registers for stack copies
+   beyond 2047 bytes. Include wide edges, symbolic checks and size budgets.
+5. [#27](https://github.com/ardax-corp/armature/issues/27) adds indirect
+   calls. Schedule the pointer with a0–a7, sign-extend I32 stack and register
+   arguments, align SP to 16 bytes and preserve ra and [live words](calls.md).
+   Test callbacks that clobber all volatile registers. Named symbols depend
+   on #16 and callee-saved allocation on #15.

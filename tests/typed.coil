@@ -13,6 +13,7 @@ use armature::passes::remove_unused;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
 use armature::elf::wrap;
+use armature::elf::wrap_with_flags;
 
 // This target lives entirely outside the library.
 class Count {}
@@ -171,4 +172,24 @@ test("native backends accept 256 parameters and reject 257") {
     f.params.push(w);
     assert!(matches!(Err(Error::TooManyParameters(257)), generate(new SystemV(), f)));
     assert!(matches!(Err(Error::TooManyParameters(257)), generate(new Aapcs(), f)));
+}
+
+test("custom ELF flags occupy exactly one unsigned word") {
+    let code: Vec<byte> = [0xc3 as byte];
+    assert!(wrap_with_flags(243, -1, "bad", code).is_err());
+    assert!(wrap_with_flags(243, 0x100000000, "bad", code).is_err());
+    for machine in [62, 183] {
+        let plain = wrap(machine, "f", code).unwrap_or(Vec::new());
+        let custom = wrap_with_flags(machine, 0xffffffff, "f", code).unwrap_or(Vec::new());
+        assert!(plain.len() > 64 && plain.len() == custom.len());
+        let i = 0;
+        while i < plain.len() {
+            if i >= 48 && i < 52 {
+                assert!(plain[i] == 0 as byte && custom[i] == 255 as byte);
+            } else {
+                assert!(plain[i] == custom[i]);
+            }
+            i = i + 1;
+        }
+    }
 }

@@ -59,11 +59,11 @@ impl Writer {
         self.put(stride, 8);
     }
 
-    pub static fn object(int machine, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
-        return Writer::bundle(machine, [new Definition(symbol, body)]);
+    pub static fn object(int machine, int flags, Vec<byte> body, Vec<byte> symbol) -> Vec<byte> {
+        return Writer::bundle(machine, flags, [new Definition(symbol, body)]);
     }
 
-    pub static fn bundle(int machine, Vec<Definition> functions) -> Vec<byte> {
+    pub static fn bundle(int machine, int flags, Vec<Definition> functions) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let text_size = 0;
@@ -85,7 +85,7 @@ impl Writer {
         out.put(0, 8);
         out.put(0, 8);
         out.put(sections, 8);
-        out.put(0, 4);
+        out.put(flags, 4); // e_flags
         out.put(64, 2);
         out.put(0, 4);
         out.put(64, 2);
@@ -142,11 +142,24 @@ fn emit_object(Target target, string name, Vec<Op> ops) -> Result<Vec<byte>, Com
 
 /// Package relocation-free code from any compatible ELF64 LE target.
 fn wrap(int machine, string name, Vec<byte> body) -> Result<Vec<byte>, CompileError> {
+    return wrap_with_flags(machine, 0, name, body);
+}
+
+/// Set the processor-specific ELF e_flags field for the selected ABI.
+fn wrap_with_flags(
+    int machine,
+    int flags,
+    string name,
+    Vec<byte> body,
+) -> Result<Vec<byte>, CompileError> {
     if machine <= 0 || machine > 65535 {
         raise CompileError::BadMachine;
     }
+    if flags < 0 || flags > 0xffffffff {
+        raise CompileError::BadFlags;
+    }
     let symbol = symbol_bytes(name)?;
-    return Ok(Writer::object(machine, body, symbol));
+    return Ok(Writer::object(machine, flags, body, symbol));
 }
 
 fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
@@ -238,6 +251,6 @@ impl Module {
             Target::SystemV64 => 62,
             Target::Aapcs64 => 183,
         };
-        return Writer::bundle(machine, self.functions);
+        return Writer::bundle(machine, 0, self.functions);
     }
 }

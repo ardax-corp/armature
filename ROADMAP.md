@@ -54,6 +54,7 @@ Coil engines and both Armature targets.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.
+   Follow the [RV64 plan](docs/design.md#risc-v-and-shared-target-support) for Linux lp64d.
    Add typed vector lanes, loads, shuffles, SSE2 and NEON lowering, scalar
    fallback and explicit opt-in feature sets. Compare lanes with scalar
    references on native and emulated targets.
