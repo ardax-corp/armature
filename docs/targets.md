@@ -243,12 +243,18 @@ A target can reject these functions with `Error::Unsupported` or call
    eight-byte slots and tracks the integer register file independently.
 3. Supply the scalar copy, bidirectional register bit transfer, bit-pattern
    constant, precision conversion, arithmetic and memory callbacks. The
-   width flag is true for F64 and packed F32 pairs. Supply
-   `pair_result(code, incoming)` between `direct` and `integer`. When
-   `incoming` is true, join the ABI return registers into `float_result`
-   immediately after a call. Otherwise split that register before returning.
-   Keep the first field in the low 32 bits and preserve both bit patterns.
-   A target returning both fields packed in that register can use a no-op. Use `bits(code, wide, dst, src)` to move
+   width flag is true for F64 and packed two-field results. Supply
+   `record_result(code, width, incoming)` between `direct` and `integer`.
+   This replaces the earlier `pair_result(code, incoming)` callback.
+   Handle `F32Pair`, `I32F32` and `F32I32` in declaration order. The
+   convention reports the internal packed location `Float(float_result)`
+   for all three. When `incoming` is true, transfer the physical ABI
+   result into that register immediately after a call, before restoring
+   live registers. Otherwise transfer it to the ABI registers before
+   returning. Keep the first field in the low 32 bits and preserve both
+   bit patterns. See [mixed returns](calls.md#mixed-struct-results).
+
+   Use `bits(code, wide, dst, src)` to move
    from integer to floating registers and `to_bits(code, wide, dst, src)`
    for the reverse. Preserve NaN payloads and follow the target ABI for
    upper bits of F32 and I32 results. For numeric conversion, implement

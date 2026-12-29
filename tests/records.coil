@@ -3,6 +3,9 @@ use armature::records::MixedOrder;
 use armature::records::mixed_slots;
 use armature::records::unpack_mixed;
 use armature::records::pack_mixed;
+use armature::records::mixed_result;
+use armature::records::mixed_fields;
+use armature::records::mixed_width;
 use armature::ir::Conversion;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
@@ -214,5 +217,42 @@ test("mixed arguments need room in both LP64D banks and one word elsewhere") {
                 }
             }
         }
+    }
+}
+
+test("mixed result order survives optimization and mismatched extraction fails") {
+    for order in [MixedOrder::IntegerFirst, MixedOrder::FloatFirst] {
+        let w = mixed_width(order);
+        let layout = Layout::scalar(w);
+        assert!(layout.size() == 8 && layout.alignment() == 4);
+        assert!(layout.offset([0])? == 0 && layout.offset([1])? == 4);
+        assert!(WordRecord::new(layout).is_err());
+        let f = Function::new([Width::I64], w);
+        let id = f.push(Node::Call(0, [], w));
+        let (tag, value) = mixed_fields(f, order, id);
+        f.output = mixed_result(f, order, tag, value);
+        let clean = transform(f, remove_unused)?;
+        assert!(generate(new SystemV(), clean).is_ok());
+        assert!(generate(new Aapcs(), clean).is_ok());
+        assert!(generate(new Lp64d(), clean).is_ok());
+        let other = if w == Width::I32F32 {
+            Width::F32I32
+        } else {
+            Width::I32F32
+        };
+        f.result = other;
+        assert!(verify(f).is_err());
+        f.result = w;
+        let _ = f.push(Node::Convert(Conversion::MixedBits(other), id));
+        assert!(verify(f).is_err());
+        let last = f.nodes.len() - 1;
+        f.nodes[last] = Node::Convert(Conversion::PairBits, id);
+        assert!(verify(f).is_err());
+        f.nodes[last] = Node::Convert(Conversion::MixedBits(Width::I64), id);
+        assert!(verify(f).is_err());
+        f.nodes[last] = Node::Float(FloatOp::Add, id, id);
+        assert!(verify(f).is_err());
+        f.nodes[last] = Node::Direct("bad", [id], w);
+        assert!(verify(f).is_err());
     }
 }

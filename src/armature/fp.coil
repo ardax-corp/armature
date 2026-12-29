@@ -3,6 +3,7 @@ use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::ir::record_width;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
 use armature::ir::Error;
@@ -52,7 +53,7 @@ class FloatTarget {
     pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
     pub direct: fn(Code, Machine, string) -> unit,
     // Join an incoming ABI result into float_result, or split it on return.
-    pub pair_result: fn(Code, bool) -> unit,
+    pub record_result: fn(Code, Width, bool) -> unit,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
@@ -439,6 +440,9 @@ fn scalar_nodes(
             loc
         };
         match node {
+            Node::Convert(Conversion::MixedBits(_), v) => {
+                dst = read(code, t, true, regs[v], t.left);
+            },
             Node::Convert(Conversion::PairBits, v) => {
                 dst = read(code, t, true, regs[v], t.left);
             },
@@ -502,8 +506,8 @@ fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int outpu
         if src != result {
             t.copy(code, wide, result, src);
         }
-        if w == Width::F32Pair {
-            t.pair_result(code, false);
+        if record_width(w) {
+            t.record_result(code, w, false);
         }
     }
 }
@@ -660,8 +664,8 @@ fn mixed_call(
     // Capture the result before restoring any live ABI result register.
     match sig.result {
         Location::Float(r) => {
-            if widths[id] == Width::F32Pair && regs[id] >= 0 {
-                t.pair_result(code, true);
+            if record_width(widths[id]) && regs[id] >= 0 {
+                t.record_result(code, widths[id], true);
             }
             write(code, t, widths[id] != Width::F32, source(regs[id], words), r);
         },

@@ -47,10 +47,30 @@ _start:
     li t1, 0xffffffff7fc12345
     li a0, 205
     bne t0, t1, .Lexit
+    // A mixed callback may leave garbage in a0's high half. Its low
+    // word must never leak into the neighboring float or vice versa.
+    li a0, 1
+    li t0, 0x7fc12345
+    fmv.w.x fa0, t0
+    la a1, .Lmixed_callback
+    call integer_result
+    fmv.x.d t0, fa0
+    addiw t2, a0, 0
+    li t1, 0xffffffff80000001
+    li a0, 206
+    bne t2, t1, .Lexit
+    li t1, 0xffffffff7fc12345
+    li a0, 207
+    bne t0, t1, .Lexit
     li a0, 0
 .Lexit:
     li a7, 93
     ecall
+
+.Lmixed_callback:
+    li a0, 0x1234567880000001
+    fmv.w.x fa0, zero
+    ret
 
 .bss
 .balign 8

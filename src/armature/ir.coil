@@ -10,11 +10,21 @@ enum Width {
     F64,
     // Opaque pair result, stored in the floating register file.
     F32Pair,
+    I32F32,
+    F32I32,
+}
+
+fn mixed_record(Width w) -> bool {
+    return w == Width::I32F32 || w == Width::F32I32;
+}
+
+fn record_width(Width w) -> bool {
+    return w == Width::F32Pair || mixed_record(w);
 }
 
 /// Whether a value uses the floating-point register bank.
 fn floating(Width w) -> bool {
-    return w == Width::F32 || w == Width::F64 || w == Width::F32Pair;
+    return w == Width::F32 || w == Width::F64 || record_width(w);
 }
 
 fn has_float(Vec<Width> widths) -> bool {
@@ -67,7 +77,7 @@ fn width_bytes(Width w) -> int {
     if w == Width::Bool {
         return 1;
     }
-    return if w == Width::I64 || w == Width::F64 || w == Width::F32Pair {
+    return if w == Width::I64 || w == Width::F64 || record_width(w) {
         8
     } else {
         4
@@ -92,6 +102,7 @@ enum Conversion {
     Demote,
     Bitcast,
     PairBits,
+    MixedBits(Width),
     SaturateI32(Extension),
     SaturateI64(Extension),
     ToF32(Extension),
@@ -309,8 +320,8 @@ enum Error {
 // Only ABI results and internal values use the opaque pair type.
 fn check_params(Vec<Width> params) -> Result<unit, Error> {
     for w in params {
-        if w == Width::F32Pair {
-            raise Error::Unsupported("lower pair arguments with pair_slots");
+        if record_width(w) {
+            raise Error::Unsupported("lower struct arguments to ABI slots");
         }
     }
     return Ok(());
@@ -333,8 +344,8 @@ fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
     if arg < 0 || arg >= widths.len() {
         raise Error::InvalidOperand(id, arg);
     }
-    if widths[arg] == Width::F32Pair {
-        raise Error::Unsupported("lower pair arguments with pack_pair");
+    if record_width(widths[arg]) {
+        raise Error::Unsupported("pack struct arguments into ABI slots");
     }
     return Ok(());
 }
@@ -386,7 +397,7 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
     if widths[a] != widths[b] {
         raise Error::MixedWidths(id);
     }
-    if widths[a] == Width::F32Pair || floating(widths[a]) != fp {
+    if record_width(widths[a]) || floating(widths[a]) != fp {
         raise Error::InvalidFloat(id);
     }
     return Ok(widths[a]);
@@ -509,7 +520,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let fp = op == Unary::FloatNeg || op == Unary::FloatAbs || op == Unary::Sqrt;
-            if widths[value] == Width::F32Pair || fp != floating(widths[value]) {
+            if record_width(widths[value]) || fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
@@ -521,15 +532,32 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if value < 0 || value >= widths.len() {
                 raise Error::InvalidOperand(id, value);
             }
-            if widths[value] == Width::F32Pair {
-                if let Conversion::PairBits = kind {
-                    return Ok(Width::F64);
+            let source = widths[value];
+            if record_width(source) {
+                match kind {
+                    Conversion::PairBits => {
+                        if source == Width::F32Pair {
+                            return Ok(Width::F64);
+                        }
+                    },
+                    Conversion::MixedBits(w) => {
+                        if mixed_record(w) && source == w {
+                            return Ok(Width::F64);
+                        }
+                    },
+                    default => {},
                 }
                 raise Error::InvalidConversion(id);
             }
             let result = match kind {
+                Conversion::MixedBits(w) => {
+                    if source != Width::F64 || !mixed_record(w) {
+                        raise Error::InvalidConversion(id);
+                    }
+                    return Ok(w);
+                },
                 Conversion::PairBits => {
-                    if widths[value] != Width::F64 {
+                    if source != Width::F64 {
                         raise Error::InvalidConversion(id);
                     }
                     return Ok(Width::F32Pair);
@@ -559,6 +587,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::F32 => Ok(Width::I32),
                         Width::F64 => Ok(Width::I64),
                         Width::Bool => Err(Error::InvalidConversion(id)),
+                        Width::I32F32 => Err(Error::InvalidConversion(id)),
+                        Width::F32I32 => Err(Error::InvalidConversion(id)),
                         Width::F32Pair => Err(Error::InvalidConversion(id)),
                     };
                 },

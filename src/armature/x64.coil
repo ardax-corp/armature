@@ -528,6 +528,7 @@ fn emit_range(
                     Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
                     Conversion::PairBits => {},
+                    Conversion::MixedBits(_) => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -1041,13 +1042,21 @@ fn float_target(Machine m) -> FloatTarget {
         fp_memory,
         fp_compare,
         direct_call,
-        pair_result,
+        record_result,
         emit_range,
     );
 }
 
-// Both fields already occupy the low 64 bits of XMM0.
-fn pair_result(Code code, bool incoming) {}
+// F32 pairs already occupy XMM0. Mixed records cross the ABI in RAX.
+fn record_result(Code code, Width w, bool incoming) {
+    if w != Width::F32Pair {
+        if incoming {
+            fp_bits(code, true, 0, 0);
+        } else {
+            fp_to_bits(code, true, 0, 0);
+        }
+    }
+}
 
 fn fp_copy(Code code, bool wide, int dst, int src) {
     code.emit(if wide {

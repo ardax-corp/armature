@@ -255,3 +255,25 @@ fn unpack_mixed<T: Sink>(T sink, Mixed32 plan, int first) -> (int, int) {
         },
     }
 }
+
+fn mixed_width(MixedOrder order) -> Width {
+    return if order == MixedOrder::IntegerFirst {
+        Width::I32F32
+    } else {
+        Width::F32I32
+    };
+}
+
+/// Build an opaque result in declaration order, using the same bit layout as memory.
+fn mixed_result<T: Sink>(T sink, MixedOrder order, int integer, int value) -> int {
+    let ids = pack_mixed(sink, Mixed32::Packed(order), integer, value);
+    let bits = sink.append_node(Node::Convert(Conversion::Bitcast, ids[0]));
+    return sink.append_node(Node::Convert(Conversion::MixedBits(mixed_width(order)), bits));
+}
+
+/// Return the I32 and F32 IDs, rejecting mismatched result order during verification.
+fn mixed_fields<T: Sink>(T sink, MixedOrder order, int id) -> (int, int) {
+    let bits = sink.append_node(Node::Convert(Conversion::MixedBits(mixed_width(order)), id));
+    let word = sink.append_node(Node::Convert(Conversion::Bitcast, bits));
+    return unpack_mixed(sink, Mixed32::Packed(order), word);
+}

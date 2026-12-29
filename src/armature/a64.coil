@@ -355,6 +355,7 @@ fn emit_range(
                     Conversion::ToF64(_) => {},
                     Conversion::Bitcast => {},
                     Conversion::PairBits => {},
+                    Conversion::MixedBits(_) => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
                     Conversion::ToBool => normalize_bool(
@@ -780,12 +781,21 @@ fn float_target(Machine m) -> FloatTarget {
         fp_memory,
         fp_compare,
         direct_call,
-        pair_result,
+        record_result,
         emit_range,
     );
 }
 
-fn pair_result(Code code, bool incoming) {
+fn record_result(Code code, Width w, bool incoming) {
+    if w != Width::F32Pair {
+        if incoming {
+            fp_bits(code, true, 0, 0);
+        } else {
+            fp_to_bits(code, true, 0, 0);
+        }
+        return;
+    }
+
     if incoming {
         code.word(0x6e0c0420); // INS V0.S[1], V1.S[0]
     } else {

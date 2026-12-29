@@ -285,8 +285,43 @@ use an I64 slot for the register containing the integer and discard its
 unspecified upper bits on entry. If either bank is full, LP64D uses one
 packed integer word in a register or on the stack.
 
-Use a pointer for mixed struct results, other mixed field combinations
-and larger floating-point structs. See the
+### Mixed struct results
+
+Use `Width::I32F32` for `struct { unsigned tag; float weight; }` and
+`Width::F32I32` for the reverse order. A signed 32-bit integer uses the
+same representation. The result width is independent of the preceding
+arguments. Use it consistently for declarations, callback prototypes,
+call nodes and function results.
+
+This wrapper calls an integer-first factory and returns a float-first
+struct. Emit it in a [module](modules.md) and link with the C definition
+of `make_item`.
+
+```coil
+use armature::ir::{Function, Node, Width};
+use armature::records::{MixedOrder, mixed_fields, mixed_result, mixed_width};
+
+fn main() {
+    let source = MixedOrder::IntegerFirst;
+    let dest = MixedOrder::FloatFirst;
+    let f = Function::new([Width::I32, Width::F32], mixed_width(dest));
+    let item = f.push(Node::Direct("make_item", [0, 1], mixed_width(source)));
+    let (tag, weight) = mixed_fields(f, source, item);
+    f.output = mixed_result(f, dest, tag, weight);
+}
+```
+
+`mixed_width(order)` selects the corresponding result width.
+`mixed_fields` always returns the integer ID followed by the float ID.
+`mixed_result` takes those IDs in the same order. The verifier rejects
+extraction with the wrong order. Forward an opaque result unchanged
+through block parameters or a return, or extract the fields before
+arithmetic and [argument packing](#mixed-struct-arguments).
+
+System V returns the packed word in RAX and AAPCS64 in X0. LP64D
+returns the integer in A0 and the float in FA0 for either order.
+Use a pointer for other mixed field combinations and larger floating-point
+structs. See the
 [complete example](../examples/records.coil) and [linked C tests](../tests/records.c)
 for register and stack cases.
 

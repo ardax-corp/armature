@@ -1,3 +1,6 @@
+use armature::records::mixed_result;
+use armature::records::mixed_fields;
+use armature::records::mixed_width;
 use armature::ir::Conversion;
 use armature::builtins::mixed_argument;
 use armature::records::MixedOrder;
@@ -167,6 +170,26 @@ fn reorder_mixed(Native target, int count, Width prefix, string name) -> Functio
     return f;
 }
 
+// Combine a named result and a callback result across a graph edge.
+fn combine_mixed(MixedOrder order) -> Graph {
+    let i = Width::I32;
+    let f = Width::F32;
+    let entry = Block::new([i, f, Width::I64]);
+    let first = entry.push(Node::Direct("make_integer_first", [0, 1], Width::I32F32));
+    let second = entry.push(Node::Indirect(2, [0, 1], new Prototype([i, f], Width::F32I32)));
+    entry.exit = Exit::Jump(new Edge(1, [second, first]));
+    let finish = Block::new([Width::F32I32, Width::I32F32]);
+    let (a, x) = mixed_fields(finish, MixedOrder::FloatFirst, 0);
+    let (b, y) = mixed_fields(finish, MixedOrder::IntegerFirst, 1);
+    let result = if order == MixedOrder::IntegerFirst {
+        mixed_result(finish, order, a, y)
+    } else {
+        mixed_result(finish, order, b, x)
+    };
+    finish.exit = Exit::Return(result);
+    return new Graph([entry, finish], mixed_width(order));
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
@@ -229,6 +252,10 @@ fn main() {
     scalar.output = scalar.push(Node::Unary(Unary::FloatNeg, 0));
     if m.function("negate_wrapper", scalar).is_err() {
         raise "wrapper emission failed";
+    }
+    if m.graph("integer_result", combine_mixed(MixedOrder::IntegerFirst)).is_err() ||
+       m.graph("float_result", combine_mixed(MixedOrder::FloatFirst)).is_err() {
+        raise "mixed result emission failed";
     }
     if m.graph("combine_pairs", combine_pairs()).is_err() {
         raise "pair return emission failed";

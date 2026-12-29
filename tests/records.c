@@ -75,6 +75,20 @@ word check_pair_full(double a, double b, double c, double d, double e, double f,
 struct float_first { float value; unsigned tag; };
 struct integer_first { unsigned tag; float value; };
 
+struct integer_first make_integer_first(unsigned tag, float value) {
+    return (struct integer_first){tag ^ 0xabcdef01u, value};
+}
+
+static struct float_first make_float_first(unsigned tag, float value) {
+    union { float f; unsigned bits; } x = {value};
+    x.bits ^= 0x80000000u;
+    return (struct float_first){x.f, tag};
+}
+
+typedef struct float_first (*factory)(unsigned, float);
+extern struct integer_first integer_result(unsigned, float, factory);
+extern struct float_first float_result(unsigned, float, factory);
+
 static word mixed_payload(struct integer_first p, float tail, word end) {
     union { float f; unsigned bits; } x = {p.value};
     return tail == 6.25f && end == 42 ? (word)p.tag << 32 | x.bits : 0;
@@ -131,6 +145,12 @@ int run_records(void) {
         union { unsigned bits; float f; } x = {samples[k][0]}, y = {samples[k][1]};
         struct pair p = {x.f, y.f};
         word expected = (word)y.bits << 32 | x.bits;
+        struct integer_first ir = integer_result(y.bits, x.f, make_float_first);
+        if (mixed_payload(ir, 6.25f, 42) != expected) return __LINE__;
+        struct float_first fr = float_result(y.bits, x.f, make_float_first);
+        union { float f; unsigned bits; } field = {fr.value};
+        if (fr.tag != (y.bits ^ 0xabcdef01u) || field.bits != (x.bits ^ 0x80000000u))
+            return __LINE__;
         struct float_first mixed = {x.f, y.bits};
         if (mixed_fp0(mixed,6.25f,42) != expected) return __LINE__;
         if (mixed_fp7(1,2,3,4,5,6,7,mixed,6.25f,42) != expected) return __LINE__;
