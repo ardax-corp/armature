@@ -1,3 +1,15 @@
+use armature::wide_args::Policy;
+use armature::wide_args::PairRule;
+use armature::wide_args::plan;
+use armature::x64::float_target as x86;
+use armature::a64::float_target as arm64;
+use armature::rv64::float_target as rv64;
+use armature::builtins::native_machine;
+use armature::builtins::Native;
+use armature::builtins::mixed_argument;
+use armature::records::MixedOrder;
+use armature::records::Mixed32;
+use armature::ir::Prototype;
 use tests::{assert, matches};
 use armature::ir::Binary;
 use armature::ir::Conversion;
@@ -82,4 +94,49 @@ test("wide extension rejects nonintegers and shifts require matching counts") {
     assert!(generate(new SystemV(), f).is_ok());
     assert!(generate(new Aapcs(), f).is_ok());
     assert!(generate(new Lp64d(), f).is_ok());
+}
+
+test("wide argument plans use target register holes, split words and stack alignment") {
+    let w = Width::I64;
+    let q = Width::I128;
+    let d = Width::F64;
+    let x = new Policy(x86(native_machine(Native::SystemV64)).abi, PairRule::Consecutive);
+    let arm = new Policy(arm64(native_machine(Native::Aapcs64)).abi, PairRule::Even);
+    let rv = new Policy(rv64(native_machine(Native::Lp64d)).abi, PairRule::Split);
+    let reuse: Vec<int> = [0, 1, 2, 3, 4, 6, 7, 5];
+    let aligned: Vec<int> = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
+    let split: Vec<int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let direct: Vec<int> = [0, 1, 2];
+    let skip: Vec<int> = [0, 2, 3];
+    let boundary: Vec<Width> = [w, w, w, w, w, q, Width::I32];
+    let sysv = plan(x, boundary, false);
+    assert!(sysv.positions == reuse);
+    assert!(sysv.widths[5] == Width::I32);
+    let seven: Vec<Width> = [w, w, w, w, w, w, w, q, w];
+    assert!(plan(arm, seven, false).positions == aligned);
+    assert!(plan(rv, seven, false).positions == split);
+    assert!(plan(x, seven, false).positions == aligned);
+    assert!(plan(arm, [w, q], true).positions == direct);
+    assert!(plan(arm, [w, q], false).positions == skip);
+    // Nine floats consume one extra GPR on LP64D.
+    let prefix: Vec<Width> = [d, d, d, d, d, d, d, d, d, w, w, w, w, w, w, q, q];
+    let mixed = plan(rv, prefix, false);
+    assert!(mixed.positions[15] == 15 && mixed.positions[16] == 16);
+    assert!(mixed.positions[17] == 18 && mixed.positions[18] == 19);
+    let pair = mixed_argument(Native::Lp64d, [q, q, q, q], MixedOrder::IntegerFirst);
+    assert!(matches!(Mixed32::Packed(_), pair));
+}
+
+test("wide API keeps logical types until target selection") {
+    let w = Width::I64;
+    let q = Width::I128;
+    let f = Function::new([q, w], q);
+    f.output = f.push(Node::Call(1, [0], q));
+    let types = verify(f)?;
+    assert!(matches!(Err(Error::Unsupported(_)), expand_function(f, types)));
+    assert!(generate(new SystemV(), f).is_ok());
+    assert!(generate(new Aapcs(), f).is_ok());
+    assert!(generate(new Lp64d(), f).is_ok());
+    f.nodes[0] = Node::Indirect(1, [0], new Prototype([Width::I64Pair], q));
+    assert!(matches!(Err(Error::CallWidth(2, 0, _, _)), verify(f)));
 }

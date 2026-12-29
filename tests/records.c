@@ -230,6 +230,54 @@ PACKET(4, unsigned, 5)
 PACKET(8, word, 3)
 
 typedef unsigned __int128 wide;
+#define WORDS1 word a
+#define WORDS5 WORDS1, word b, word c, word d, word e
+#define WORDS7 WORDS5, word f, word g
+#define WORDS9 WORDS7, word h, word i
+#define VALUES1 1
+#define VALUES5 VALUES1, 2, 3, 4, 5
+#define VALUES7 VALUES5, 6, 7
+#define VALUES9 VALUES7, 8, 9
+#define SUM1 a
+#define SUM5 SUM1 + b + c + d + e
+#define SUM7 SUM5 + f + g
+#define SUM9 SUM7 + h + i
+#define WIDE_ARGUMENT(N) \
+wide consume_wide_##N(WORDS##N, wide x, word tail) { \
+    return x + ((wide)(SUM##N) << 64) + tail; \
+} \
+extern wide wide_argument_##N(WORDS##N, wide, word, wide (*)(WORDS##N, wide, word)); \
+static int check_argument_##N(void) { \
+    wide x = ((wide)0xabcde7654321ULL << 64) | (word)-2; \
+    wide first = consume_wide_##N(VALUES##N, x + ((wide)5 << 64) + 3, 23); \
+    return wide_argument_##N(VALUES##N, x, 23, consume_wide_##N) == \
+           consume_wide_##N(VALUES##N, first, 23); \
+}
+WIDE_ARGUMENT(1)
+WIDE_ARGUMENT(5)
+WIDE_ARGUMENT(7)
+WIDE_ARGUMENT(9)
+
+extern word wide_loop(word, wide, word (*)(wide));
+static word combine_wide(wide x) {
+    return (word)x + 7 * (word)(x >> 64);
+}
+
+#define MIXED_WIDE WORDS5, double f0, double f1, double f2, double f3, double f4, \
+    double f5, double f6, double f7, double f8, wide value, word tail
+extern wide wide_mixed(MIXED_WIDE);
+wide consume_mixed_wide(MIXED_WIDE) {
+    if (SUM5 != 15 || f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 != 45.0 || tail != 92)
+        return 0;
+    return value;
+}
+
+static int check_mixed_wide(void) {
+    wide x = ((wide)1234567 << 64) | (word)-3;
+    if (wide_loop(5, x, combine_wide) != combine_wide(x + ((wide)25 << 64) + 15)) return 0;
+    return wide_mixed(VALUES5, 1, 2, 3, 4, 5, 6, 7, 8, 9, x, 92) == x + ((wide)11 << 64) + 7;
+}
+
 extern wide wide_pressure(const wide *);
 static int check_wide_pressure(word seed) {
     wide values[12], total = -1;
@@ -268,6 +316,11 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!check_mixed_wide()) return __LINE__;
+    if (!check_argument_1()) return __LINE__;
+    if (!check_argument_5()) return __LINE__;
+    if (!check_argument_7()) return __LINE__;
+    if (!check_argument_9()) return __LINE__;
     if (!check_wide_pressure(23)) return __LINE__;
     if (!check_wide(-1, 1) || !check_wide(0x8123abcd9876ULL, -7)) return __LINE__;
     if (aligned_locals(42) != 43) return __LINE__;

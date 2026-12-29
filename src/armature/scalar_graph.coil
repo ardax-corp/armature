@@ -3,7 +3,9 @@ use armature::Artifact;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::wide::has_wide;
-use armature::wide::expand_graph;
+use armature::wide::expand_graph_for;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -46,9 +48,24 @@ fn lower_native(
     fn(Machine) -> FloatTarget make_float,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
+    return lower_native_for(target, g, types, make_float, emit_nodes, None);
+}
+
+fn lower_native_for(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Machine) -> FloatTarget make_float,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    Option<PairRule> pairs,
+) -> Result<Artifact, Error> {
     for row in types {
         if has_wide(row) {
-            g = expand_graph(g, types)?;
+            let policy: Option<Policy> = None;
+            if let Some(rule) = pairs {
+                policy = Some(new Policy(make_float(target).abi, rule));
+            }
+            g = expand_graph_for(g, types, policy)?;
             types = verify_graph(g)?;
             break;
         }

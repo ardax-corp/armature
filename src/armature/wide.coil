@@ -1,5 +1,10 @@
 // Legalize wide integers before physical liveness. Internal edges pass two
 // independent words. Only the ABI boundary needs the paired return registers.
+use armature::ir::call_inputs;
+use armature::ir::indirect_call;
+use armature::wide_args::Policy;
+use armature::wide_args::Slots;
+use armature::wide_args::plan;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Function;
@@ -208,27 +213,40 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
         },
         default => {},
     }
-    let pair = Width::I64Pair;
-    match remap_node(node, lo) {
-        Node::Call(p, args, _) => {
-            let value = unpack(out, Node::Call(p, args, pair));
-            return value;
-        },
-        Node::Direct(name, args, _) => {
-            let value = unpack(out, Node::Direct(name, args, pair));
-            return value;
-        },
-        Node::Indirect(p, args, proto) => {
-            let value = unpack(out, Node::Indirect(p, args, new Prototype(proto.params, pair)));
-            return value;
-        },
-        default => {
-            return (-1, -1);
-        },
-    }
+    return (-1, -1);
 }
 
-fn edge(Edge e, Vec<int> lo, Vec<int> hi) -> Edge {
+fn slots_for(Option<Policy> policy, Vec<Width> params, bool indirect) -> Result<Slots, Error> {
+    if let Some(target) = policy {
+        return Ok(plan(target, params, indirect));
+    }
+    if has_wide(params) {
+        raise Error::Unsupported("I128 arguments need a target pair rule");
+    }
+    let indices: Vec<int> = Vec::with_capacity(params.len());
+    while indices.len() < params.len() {
+        indices.push(indices.len());
+    }
+    return Ok(new Slots(params, indices));
+}
+
+fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Node {
+    return match node {
+        Node::Direct(name, _, w) => Node::Direct(name, args, result_type(w)),
+        Node::Call(_, _, w) => Node::Call(pointer, args, result_type(w)),
+        Node::Indirect(_, _, proto) => Node::Indirect(
+            pointer,
+            args,
+            new Prototype(params, result_type(proto.result)),
+        ),
+        default => node,
+    };
+}
+
+fn edge(Block out, Edge e, Vec<int> lo, Vec<int> hi, Slots entry) -> Edge {
+    if e.target == 0 {
+        return new Edge(0, entry.arguments(out, e.args, lo, hi));
+    }
     let args: Vec<int> = Vec::new();
     for id in e.args {
         args.push(lo[id]);
@@ -239,23 +257,68 @@ fn edge(Edge e, Vec<int> lo, Vec<int> hi) -> Edge {
     return new Edge(e.target, args);
 }
 
-fn expand_block(Block source, Vec<Width> widths) -> Result<Block, Error> {
+fn expand_block(
+    Block source,
+    Vec<Width> widths,
+    Option<Policy> policy,
+    Slots entry,
+    bool first,
+) -> Result<Block, Error> {
     let lo: Vec<int> = Vec::with_capacity(widths.len());
     let hi: Vec<int> = Vec::with_capacity(widths.len());
     let params: Vec<Width> = Vec::new();
-    for w in source.params {
-        lo.push(params.len());
-        if w == Width::I128 {
-            params.push(Width::I64);
-            hi.push(params.len());
-            params.push(Width::I64);
-        } else {
-            hi.push(-1);
-            params.push(w);
+    if first {
+        params = entry.widths;
+        let pos = 0;
+        for w in source.params {
+            lo.push(entry.positions[pos]);
+            pos = pos + 1;
+            if w == Width::I128 {
+                hi.push(entry.positions[pos]);
+                pos = pos + 1;
+            } else {
+                hi.push(-1);
+            }
+        }
+    } else {
+        for w in source.params {
+            lo.push(params.len());
+            if w == Width::I128 {
+                params.push(Width::I64);
+                hi.push(params.len());
+                params.push(Width::I64);
+            } else {
+                hi.push(-1);
+                params.push(w);
+            }
         }
     }
     let out = Block::new(params);
     for node in source.nodes {
+        if let Some(call) = call_inputs(node) {
+            let (pointer, inputs) = call;
+            let source_types: Vec<Width> = Vec::with_capacity(inputs.len());
+            for id in inputs {
+                source_types.push(widths[id]);
+            }
+            let slots = slots_for(policy, source_types, indirect_call(node))?;
+            let args = slots.arguments(out, inputs, lo, hi);
+            let ptr = if pointer < 0 {
+                -1
+            } else {
+                lo[pointer]
+            };
+            let next = lowered_call(node, ptr, args, slots.widths);
+            if widths[lo.len()] == Width::I128 {
+                let (low, high) = unpack(out, next);
+                lo.push(low);
+                hi.push(high);
+            } else {
+                lo.push(out.push(next));
+                hi.push(-1);
+            }
+            continue;
+        }
         let (a, b) = expand_node(out, node, widths, lo, hi);
         if a < 0 {
             raise Error::Unsupported("I128 operation");
@@ -271,8 +334,12 @@ fn expand_block(Block source, Vec<Width> widths) -> Result<Block, Error> {
             }
             Exit::Return(value)
         },
-        Exit::Jump(e) => Exit::Jump(edge(e, lo, hi)),
-        Exit::Branch(cond, yes, no) => Exit::Branch(lo[cond], edge(yes, lo, hi), edge(no, lo, hi)),
+        Exit::Jump(e) => Exit::Jump(edge(out, e, lo, hi, entry)),
+        Exit::Branch(cond, yes, no) => Exit::Branch(
+            lo[cond],
+            edge(out, yes, lo, hi, entry),
+            edge(out, no, lo, hi, entry),
+        ),
         Exit::Trap(reason, site) => Exit::Trap(lo[reason], lo[site]),
         Exit::Unset => Exit::Unset,
     };
@@ -281,11 +348,16 @@ fn expand_block(Block source, Vec<Width> widths) -> Result<Block, Error> {
 }
 
 fn expand_graph(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
+    return expand_graph_for(g, types, None);
+}
+
+fn expand_graph_for(Graph g, Vec<Vec<Width>> types, Option<Policy> policy) -> Result<Graph, Error> {
+    let entry = slots_for(policy, g.blocks[0].params, g.result == Width::IndirectResult)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let widths = types[blocks.len()];
         if has_wide(widths) {
-            blocks.push(expand_block(block, widths)?);
+            blocks.push(expand_block(block, widths, policy, entry, blocks.len() == 0)?);
         } else {
             blocks.push(block);
         }
@@ -294,7 +366,22 @@ fn expand_graph(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
 }
 
 fn expand_function(Function f, Vec<Width> widths) -> Result<Function, Error> {
-    let block = expand_block(new Block(f.params, f.nodes, Exit::Return(f.output)), widths)?;
+    return expand_function_for(f, widths, None);
+}
+
+fn expand_function_for(
+    Function f,
+    Vec<Width> widths,
+    Option<Policy> policy,
+) -> Result<Function, Error> {
+    let entry = slots_for(policy, f.params, f.result == Width::IndirectResult)?;
+    let block = expand_block(
+        new Block(f.params, f.nodes, Exit::Return(f.output)),
+        widths,
+        policy,
+        entry,
+        true,
+    )?;
     if let Exit::Return(v) = block.exit {
         return Ok(new Function(block.params, result_type(f.result), block.nodes, v));
     }

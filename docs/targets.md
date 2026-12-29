@@ -47,6 +47,17 @@ optimizations and before allocation. Use `verify` or `verify_graph`
 on the result to rebuild the width tables. Skip this work on ordinary
 functions by checking `has_wide(widths)` first.
 
+The two helpers above reject I128 arguments at the C boundary until
+you provide the target's register placement rule. For by-value support
+use `expand_function_for(f, widths, Some(policy))?` and
+`expand_graph_for(g, types, Some(policy))?`. Construct `policy` with
+`new Policy(convention, rule)` from `armature::wide_args`. Supply the
+same `Convention` as the scalar emitter. Choose `PairRule::Consecutive`
+for System V, `PairRule::Even` for AAPCS64 or `PairRule::Split` for
+LP64D. See [register and stack placement](calls.md#128-bit-integer-arguments).
+The planner creates ordinary scalar slots for the physical signature.
+Only pass those slots to `Convention.classify`.
+
 The expansion assigns two independent I64 IDs to each internal I128,
 including block parameters and edge arguments. It maps I128 results
 to the existing `I64Pair` calling convention at the ABI boundary.
@@ -366,6 +377,9 @@ A target can reject these functions with `Error::Unsupported` or call
 
 For a verified graph, use
 `scalar_graph::lower_native(machine, graph, types, float_target, emit_nodes)`.
+For by-value I128 arguments use `scalar_graph::lower_native_for` with
+the same arguments followed by `Some(rule)`. This builds the policy
+from the floating target's convention when wide values occur.
 The dispatcher builds a `FloatTarget` lazily for graphs containing floating
 values, indirect results or local storage. For custom allocation, check
 `needs_scalar_graph(graph, types)` and use

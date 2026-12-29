@@ -350,9 +350,6 @@ fn check_params(Vec<Width> params) -> Result<unit, Error> {
         if w == Width::IndirectResult {
             raise Error::Unsupported("indirect result is a signature result only");
         }
-        if w == Width::I128 {
-            raise Error::Unsupported("I128 arguments");
-        }
         if record_width(w) {
             raise Error::Unsupported("lower struct arguments to ABI slots");
         }
@@ -421,9 +418,6 @@ fn verify(Function f) -> Result<Vec<Width>, Error> {
 fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
     if arg < 0 || arg >= widths.len() {
         raise Error::InvalidOperand(id, arg);
-    }
-    if widths[arg] == Width::I128 {
-        raise Error::Unsupported("I128 arguments");
     }
     if record_width(widths[arg]) {
         raise Error::Unsupported("pack struct arguments into ABI slots");

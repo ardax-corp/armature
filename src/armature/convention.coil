@@ -77,6 +77,9 @@ impl Convention {
             }
         }
         for w in params {
+            if w == Width::I128 {
+                raise Error::Unsupported("expand wide arguments before scalar classification");
+            }
             if separate >= 0 && args.len() == 0 {
                 args.push(Location::Integer(separate));
             } else if floating(w) && fp < self.floats.len() {

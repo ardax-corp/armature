@@ -84,7 +84,7 @@ widths in the calling language.
 | `armature::a64::Aapcs` | `Target::Aapcs64` | First 8, X0 through X7 |
 | [`armature::rv64::Lp64d`](riscv64.md) | `linux_elf("riscv64")?` with `typed_for` | First 8, a0 through a7 |
 
-All three targets accept up to 256 parameters. Declare the full signature in
+All three targets accept up to 256 [scalar slots](calls.md#abi-contract). Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
 
@@ -247,11 +247,9 @@ fn main() {
 }
 ```
 
-Use I128 for internal block parameters, function returns and results
-of named or indirect calls. For now pass inputs through an I64 pointer
-or define a signature with two explicit I64 words and join them.
-The verifier rejects I128 by-value arguments. Two separate arguments
-can have different register placement from a C `__int128`. Division,
+Use I128 for internal block parameters and [C arguments and results](calls.md#128-bit-integer-arguments).
+Two I64 parameters can have different register placement from one
+C `__int128`. Division,
 remainder, high products and floating-point conversions on I128 are
 still pending.
 
@@ -304,9 +302,8 @@ bit to the next step of the same kind. The x86-64 and AArch64 emitters
 can then keep the bit in flags between register operations, including
 across I64 loads and stores. Reading an intermediate bit elsewhere,
 switching operation or crossing blocks can require an explicit integer
-bit. See [measurements and limits](design.md#carry-chains). The C
-argument ABI for `__int128` remains open in
-[#29](https://github.com/ardax-corp/armature/issues/29).
+bit. See [measurements and limits](design.md#carry-chains) and the
+[remaining I128 work](https://github.com/ardax-corp/armature/issues/29).
 
 ## High-half multiplication
 
@@ -474,7 +471,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `MixedWidths(id)` | The two inputs differ in width |
 | `InvalidOutput(id)`, `WrongResult` | Select an existing value of the declared return width |
 | `ChangedSignature` | A pass changed the parameters or result type |
-| `TooManyArguments(count)` | A call exceeds the built-in limit of 256 outgoing arguments |
+| `TooManyArguments(count)` | A call exceeds the built-in limit of 256 outgoing scalar slots |
 | `TooManyParameters(count)` | The signature exceeds the target limit (256 for built-in backends) |
 | `RegisterPressure(id)` | A register-only allocator ran out of registers |
 | `InvalidSlot(id, bytes)` | A [local object](memory.md#local-stack-storage) needs a positive byte count |

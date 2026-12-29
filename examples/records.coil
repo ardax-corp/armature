@@ -451,6 +451,75 @@ fn wide_pressure() -> Function {
     return f;
 }
 
+// Move a wide value through a named call and a typed callback. Vary the
+// number of leading words to reach the register and stack boundaries.
+fn wide_argument(int count) -> Function {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let params: Vec<Width> = Vec::new();
+    let ids: Vec<int> = Vec::new();
+    while params.len() < count {
+        ids.push(params.len());
+        params.push(w);
+    }
+    params.push(wide);
+    params.push(w);
+    params.push(w);
+    let f = Function::new(params, wide);
+    let step = f.push(Node::WideConst(3, 5));
+    let x = f.push(Node::Apply(Binary::Add, count, step));
+    ids.push(x);
+    ids.push(count + 1);
+    let first = f.push(Node::Direct("consume_wide_" + count.show(), ids, wide));
+    let args: Vec<int> = Vec::new();
+    let types: Vec<Width> = Vec::new();
+    for id in ids {
+        types.push(params[types.len()]);
+        args.push(if id == x {
+            first
+        } else {
+            id
+        });
+    }
+    f.output = f.push(Node::Indirect(count + 2, args, new Prototype(types, wide)));
+    return f;
+}
+
+// Exercise an entry back edge with ABI padding. The callback has a
+// different signature and returns a single word.
+fn wide_loop() -> Graph {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let entry = Block::new([w, wide, w]);
+    let delta = entry.push(Node::WideConst(3, 5));
+    let sum = entry.push(Node::Apply(Binary::Add, 1, delta));
+    let one = entry.push(Node::Const(w, 1));
+    let next = entry.push(Node::Apply(Binary::Sub, 0, one));
+    let more = entry.push(Node::Apply(Binary::LtU, one, 0));
+    entry.exit = Exit::Branch(more, new Edge(0, [next, sum, 2]), new Edge(1, [sum, 2]));
+    let finish = Block::new([wide, w]);
+    finish.exit = Exit::Return(finish.push(Node::Call(1, [0], w)));
+    return new Graph([entry, finish], w);
+}
+
+// The ninth double uses a stack slot on SysV and AAPCS64, but a GPR on LP64D.
+fn wide_mixed() -> Function {
+    let w = Width::I64;
+    let d = Width::F64;
+    let wide = Width::I128;
+    let f = Function::new([w, w, w, w, w, d, d, d, d, d, d, d, d, d, wide, w], wide);
+    let delta = f.push(Node::WideConst(7, 11));
+    let x = f.push(Node::Apply(Binary::Add, 14, delta));
+    f.output = f.push(
+        Node::Direct(
+            "consume_mixed_wide",
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, x, 15],
+            wide,
+        ),
+    );
+    return f;
+}
+
 fn wide_result() -> Function {
     let w = Width::I64;
     let wide = Width::I128;
@@ -526,7 +595,14 @@ fn main() {
             }
         }
     }
-    if m.function("wide_pressure", wide_pressure()).is_err() ||
+    for count in [1, 5, 7, 9] {
+        if m.function("wide_argument_" + count.show(), wide_argument(count)).is_err() {
+            raise "wide argument emission failed";
+        }
+    }
+    if m.function("wide_mixed", wide_mixed()).is_err() ||
+       m.graph("wide_loop", wide_loop()).is_err() ||
+       m.function("wide_pressure", wide_pressure()).is_err() ||
        m.function("wide_result", wide_result()).is_err() ||
        m.graph("aligned_locals", aligned_locals()).is_err() ||
        m.graph("local_triple", local_triple()).is_err() ||

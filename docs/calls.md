@@ -71,7 +71,7 @@ the runtime pointer actually refers to a compatible function.
 
 ## Mixed scalar calls
 
-Both `Function` and [graph](blocks.md) bodies can mix F32, F64, I32, I64 and Bool in
+Both `Function` and [graph](blocks.md) bodies can mix F32, F64, I32, I64, I128 and Bool in
 both named and indirect calls. Match F32 with C `float` and F64 with
 `double`.
 
@@ -109,6 +109,51 @@ and [build instructions](floating.md#generate-a-function).
 
 For a C struct pointer, pass an I64 address and use the
 [layout API](memory.md#c-structs-and-arrays) to read or update fields.
+
+## 128-bit integer arguments
+
+Use one [`Width::I128`](typed.md#128-bit-integers) per C `__int128`
+or `unsigned __int128` parameter or result. Use the same width in
+function definitions, block parameters, named calls and callback
+prototypes. Pass one value ID for each argument in declaration order.
+Armature inserts any padding and assigns both halves automatically.
+
+This example builds the C function
+`unsigned __int128 relay(unsigned __int128 (*fn)(unsigned __int128), unsigned __int128 x)`.
+It calls the supplied function with `x + 1` and returns its result.
+
+```coil
+use armature::ir::{Binary, Function, Node, Prototype, Width, generate};
+use armature::a64::Aapcs;
+
+fn main() {
+    let q = Width::I128;
+    let f = Function::new([Width::I64, q], q);
+    let one = f.push(Node::Const(q, 1));
+    let next = f.push(Node::Apply(Binary::Add, 1, one));
+    f.output = f.push(Node::Indirect(0, [next], new Prototype([q], q)));
+    let code = generate(new Aapcs(), f)?;
+}
+```
+
+| Target | Argument registers | Only one register left | Result, low then high |
+| --- | --- | --- | --- |
+| x86-64 System V | Two consecutive integer registers | Both halves on the stack. A later scalar may use R9. | RAX, RDX |
+| AArch64 AAPCS64 | Even-numbered register followed by the next register | Skip X7 and put both halves on the stack. | X0, X1 |
+| RV64 LP64D | Two consecutive integer registers | Low half in a7, high half in the next stack slot. | a0, a1 |
+
+A value entirely on the stack starts at a 16-byte boundary. The low
+word comes first. On RV64, floats beyond the eighth can consume integer
+registers before the wide argument. On AArch64 a dedicated indirect
+result pointer in X8 leaves X0 available.
+
+The System V rule for R9 matches GCC 14 and Clang 22 in our tests.
+Older Clang versions can place the following scalar on the stack too.
+When linking across compiler versions, check this signature or pass the
+wide integer by pointer. A struct containing two I64 fields follows
+[separate placement rules](#two-word-integer-arguments). The manual
+`WordPlan` aggregate API does not accept I128 slots. See the [linked
+examples](../examples/records.coil) and [C tests](../tests/records.c).
 
 ## Small structs by value
 
@@ -626,7 +671,7 @@ for register assignments and stack placement.
   for the selected target. The verifier checks the IDs and pointer width.
   It cannot check the C declaration behind an address.
 - Match I32 arguments and results with `uint32_t` or `int32_t`, I64 with
-  `uint64_t`, `int64_t` or native pointers. For no arguments use
+  `uint64_t`, `int64_t` or native pointers and I128 with [`__int128`](#128-bit-integer-arguments). For no arguments use
   `Vec::new()`. Use explicit [integer conversions](typed.md) when needed.
 - Use C `_Bool` for [Bool](typed.md#booleans) arguments and results on
   the three built-in Linux targets. Existing `uint32_t` declarations
@@ -636,7 +681,8 @@ for register assignments and stack placement.
   x86-64 and AAPCS64. LP64D already requires widened values. Armature
   sends a canonical 0 or 1 in the integer argument or return location.
   Use `Conversion::ToBool` on an integer for general nonzero testing.
-- The built-in targets support up to 256 total arguments in either direction.
+- The built-in targets support up to 256 scalar slots in either direction.
+  I128 uses two slots plus any alignment padding or skipped registers.
   System V x86-64 uses six integer argument registers and AAPCS64 and RV64 use eight.
   Floating arguments use a separate sequence of eight registers. On RV64
   excess floats use any remaining integer registers before the stack.
