@@ -254,9 +254,10 @@ body name. Supply names in the desired output order, separated by commas.
 Only functions retained by the compiler can be selected.
 
 With `--closure`, give one or more root names. The driver follows direct
-MIR calls by entry label. It emits the roots in the requested order, then
-their callees in breadth-first order, breaking ties by first call in MIR
-block and instruction order. Shared helpers and recursive functions appear
+MIR calls and function values created by `alloc.fn`, including lambdas.
+It resolves each entry label and emits roots in the requested order,
+then dependencies in breadth-first order. The first reference in MIR
+block and instruction order breaks ties. Shared helpers and recursive functions appear
 once. For this example the equivalent explicit selection is
 `weighted_total,bump_base,weighted_pick`. All selected functions are
 exported, so group roots that share helpers in one invocation to avoid
@@ -459,8 +460,9 @@ integers distinct from handles even though both occupy I64 registers.
 
 Returning handles, reading object fields, dictionary calls and multiword
 results remain unsupported. The archive driver cannot infer targets
-chosen by the dispatcher. Select any Coil definitions the dispatcher
-uses explicitly, or link them separately.
+chosen solely by an external dispatcher. Include those definitions as
+roots or link them separately. With `--closure`, the driver automatically
+includes targets of function values constructed by the selected Coil code.
 
 ### Choose a callback at runtime
 
@@ -485,7 +487,7 @@ coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
 scripts/archive-object.sh target/choices.ccoil --list > target/choices.tsv
 bump=$(awk '$2 == "bump" {print $1}' target/choices.tsv)
 decrease=$(awk '$2 == "decrease" {print $1}' target/choices.tsv)
-scripts/archive-object.sh target/choices.ccoil --closure bump,decrease,named_choice,pick_loop \
+scripts/archive-object.sh target/choices.ccoil --closure named_choice,pick_loop \
     x86_64 target/choices.o \
     --function "$bump" 11 invoke_choice i64,i64,i64 \
     --function "$decrease" 22 invoke_choice i64,i64,i64 \
@@ -509,8 +511,9 @@ Use `--function LABEL HANDLE DISPATCHER RESULT,i64[,PARAM...]` for each
 capture-free function value created by the selected bodies. Look up the
 entry label in the same archive with `--list`, as shown above. Choose a
 stable integer handle unique within the dispatcher and teach the dispatcher
-to call the corresponding target. Include the target explicitly among
-the selected names or supply a matching `--import`. The target takes
+to call the corresponding target. Here `--closure` finds `bump` and
+`decrease` when `named_choice` constructs the two callbacks. To link a
+target separately, supply a matching `--import`. The target takes
 only the scalar arguments after the handle. For example, the dispatcher
 `invoke_choice` takes two integers and calls `bump` with just the second.
 The adapter verifies both signatures. The dispatcher owns the mapping
@@ -543,17 +546,17 @@ lambda with the captures first. No C dispatcher or heap allocator is
 required.
 
 Run on x86-64 Linux after building the archive driver. The lambda name
-includes a source offset, so read both its name and label from the
-current archive. Include the lambda explicitly among the roots.
-`--closure` follows direct calls to find `apply_twice`.
+includes a source offset, so read its label from the current archive.
+Use `captured` as the only root. The driver finds both the lambda and
+`apply_twice`. The label still tells `--capture` which lambda to bind
+to the generated dispatcher.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/captures.coil -o target/captures.ccoil
 scripts/archive-object.sh target/captures.ccoil --list > target/captures.tsv
-lambda=$(awk '$2 ~ /^captured::<lambda@/ {print $2}' target/captures.tsv)
 label=$(awk '$2 ~ /^captured::<lambda@/ {print $1}' target/captures.tsv)
-scripts/archive-object.sh target/captures.ccoil --closure "captured,$lambda" \
+scripts/archive-object.sh target/captures.ccoil --closure captured \
     x86_64 target/captures.o \
     --capture "$label" invoke_capture i64,i64,i64 \
     --callback apply_twice 0 invoke_capture i64,i64,i64

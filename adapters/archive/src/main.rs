@@ -1,6 +1,6 @@
 //! Optional host tooling for trusted .ccoil files. Coil owns archive validation
 //! and serialization. Armature's Coil adapter owns all instruction lowering.
-use compiler::native_mir::{MirInst, NativeBody, archive};
+use compiler::native_mir::{MirAllocKind, MirInst, NativeBody, archive};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{self, Write};
@@ -45,12 +45,18 @@ fn select(
         while next < selected.len() {
             let body = &selected[next];
             for inst in body.mir.blocks.iter().flat_map(|block| &block.insts) {
-                let MirInst::Call { target, .. } = inst else { continue };
+                // A function value names its body at construction. Calls
+                // through a parameter alone carry no static target label.
+                let target = match inst {
+                    MirInst::Call { target, .. }
+                    | MirInst::Alloc { kind: MirAllocKind::Fn { target, .. }, .. } => target,
+                    _ => continue,
+                };
                 if imports.contains(&target.0) {
                     continue;
                 }
                 let index = labels.get(&target.0).ok_or_else(|| {
-                    format!("missing MIR call target {} in {:?}", target.0, body.name)
+                    format!("missing MIR dependency {} in {:?}", target.0, body.name)
                 })?;
                 if let Some(callee) = bodies[*index].take() {
                     if callee.name.is_empty() || callee.name.contains([',', '\0', '\n', '\r']) {
