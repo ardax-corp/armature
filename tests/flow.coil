@@ -1,0 +1,114 @@
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use tests::{assert, matches};
+
+fn block(int yes, int no) -> Block {
+    let b = Block::new(Vec::new());
+    b.exit = if yes < 0 {
+        Exit::Return(0)
+    } else if no < 0 {
+        Exit::Jump(new Edge(yes, []))
+    } else {
+        Exit::Branch(0, new Edge(yes, []), new Edge(no, []))
+    };
+    return b;
+}
+
+test("topology validation includes unreachable exits and both branch arms") {
+    assert!(matches!(Err(Error::EmptyGraph), analyze_flow([])));
+    let dead = Block::new(Vec::new());
+    assert!(matches!(Err(Error::MissingExit(1)), analyze_flow([block(0, 0), dead])));
+    dead.exit = Exit::Branch(0, new Edge(0, []), new Edge(-1, []));
+    assert!(matches!(Err(Error::InvalidTarget(1, -1)), analyze_flow([block(0, 0), dead])));
+    assert!(matches!(Err(Error::InvalidTarget(0, 2)), analyze_flow([block(2, 0)])));
+}
+
+test("unreachable predecessors do not affect dominance and parallel edges survive") {
+    let f = analyze_flow([block(2, 2), block(3, -1), block(3, -1), block(0, -1)])?;
+    assert!(same(f.order, [0, 2, 3]));
+    assert!(same(f.rank, [0, -1, 1, 2]));
+    assert!(same(f.parent, [0, -1, 0, 2]));
+    assert!(same(f.starts, [0, 1, 1, 3, 4]));
+    assert!(same(f.predecessors, [3, 0, 0, 2]));
+    assert!(f.dominates(2, 3));
+    assert!(!f.dominates(1, 1));
+    assert!(!f.dominates(-1, 2));
+    assert!(!f.dominates(1, 9));
+}
+
+test("nested loops, self loops, multiple exits and irreducible entries") {
+    let nested = analyze_flow(
+        [block(1, -1), block(2, 5), block(3, 4), block(2, 5), block(1, -1), block(5, -1)],
+    )?;
+    assert!(same(nested.parent, [0, 0, 1, 2, 2, 1]));
+    let two = analyze_flow([block(1, 2), block(2, 3), block(1, 3), block(4, -1), block(4, -1)])?;
+    assert!(same(two.parent, [0, 0, 0, 0, 3]));
+    assert!(!two.dominates(1, 2));
+    assert!(two.dominates(3, 4));
+}
+
+// Independent oracle. Removing a dominator disconnects the use from entry.
+fn reachable(Vec<Block> blocks, int omit) -> Vec<int> {
+    let seen = filled(blocks.len(), 0);
+    let work: Vec<int> = [0];
+    while work.len() > 0 {
+        let i = work.pop() ?? 0;
+        if i == omit || seen[i] == 1 {
+            continue;
+        }
+        seen[i] = 1;
+        if let Exit::Branch(_, a, b) = blocks[i].exit {
+            work.push(a.target);
+            work.push(b.target);
+        }
+    }
+    return seen;
+}
+
+test("compare all dominance queries against path deletion on generated graphs") {
+    let seed = 19;
+    let trial = 0;
+    while trial < 96 {
+        let nodes: Vec<Block> = Vec::new();
+        let size = 2 + trial % 15;
+        while nodes.len() < size {
+            seed = (seed * 48271) % 2147483647;
+            let a = seed % size;
+            seed = (seed * 48271) % 2147483647;
+            nodes.push(block(a, seed % size));
+        }
+        let f = analyze_flow(nodes)?;
+        let all = reachable(nodes, -1);
+        let x = 0;
+        while x < size {
+            let paths = reachable(nodes, x);
+            let y = 0;
+            while y < size {
+                assert!(f.dominates(x, y) == (all[y] == 1 && paths[y] == 0));
+                y = y + 1;
+            }
+            x = x + 1;
+        }
+        trial = trial + 1;
+    }
+}
+
+test("a long chain needs no recursive traversal") {
+    let blocks: Vec<Block> = Vec::new();
+    while blocks.len() < 10000 {
+        blocks.push(block(blocks.len() + 1, -1));
+    }
+    blocks.push(block(-1, -1));
+    let f = analyze_flow(blocks)?;
+    assert!(f.order.len() == 10001);
+    assert!(f.parent[10000] == 9999);
+    assert!(f.dominates(100, 9999));
+}
+
+fn same(Vec<int> a, Vec<int> b) -> bool {
+    return a == b;
+}

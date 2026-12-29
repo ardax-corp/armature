@@ -1,0 +1,174 @@
+use tests::{assert, matches};
+use armature::ssa::Builder;
+use armature::ssa::Procedure;
+use armature::ssa::analyze;
+use armature::ssa::localize;
+use armature::ssa::number_graph;
+use armature::ssa::transform;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::graph::generate_graph;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+
+test("definitions need dominance, not layout order") {
+    let w = Width::I64;
+    let b = Builder::new([w]);
+    b.end(Exit::Jump(new Edge(2, [])));
+    let _ = b.begin(Vec::new());
+    let sum = b.push(Node::Apply(Binary::Add, 0, 2));
+    b.end(Exit::Return(sum));
+    let _ = b.begin(Vec::new());
+    let k = b.push(Node::Const(w, 42));
+    assert!(k == 2 && sum == 1);
+    b.end(Exit::Jump(new Edge(1, [])));
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    assert!(facts.base[3] == 3 && facts.owner[2] == 2);
+    assert!(facts.uses[0] == 1 && facts.uses[1] == 1 && facts.uses[2] == 1);
+    let g = localize(p)?;
+    assert!(g.blocks[1].params.len() == 2 && g.blocks[2].params.len() == 1);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+    assert!(generate_graph(new Aapcs(), g).is_ok());
+    assert!(generate_graph(new Lp64d(), g).is_ok());
+}
+
+test("a sibling definition cannot appear on a merge, edge, trap or call") {
+    let w = Width::I64;
+    let b = Builder::new([Width::I32]);
+    b.end(Exit::Branch(0, new Edge(1, []), new Edge(2, [])));
+    let _ = b.begin(Vec::new());
+    let value = b.push(Node::Const(w, 9));
+    b.end(Exit::Jump(new Edge(2, [])));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(value));
+    assert!(matches!(Err(Error::NotDominating(2, 1)), analyze(b.finish(w))));
+    b.end(Exit::Trap(value, value));
+    assert!(matches!(Err(Error::NotDominating(2, 1)), analyze(b.finish(w))));
+    b.end(Exit::Jump(new Edge(2, [value])));
+    assert!(matches!(Err(Error::NotDominating(2, 1)), analyze(b.finish(w))));
+    let call = b.push(Node::Direct("report", [value], w));
+    b.end(Exit::Return(call));
+    assert!(matches!(Err(Error::NotDominating(2, 1)), analyze(b.finish(w))));
+}
+
+test("unknown IDs, forward reads, invalid widths and negative IDs fail before emission") {
+    let w = Width::I64;
+    let b = Builder::new([w]);
+    b.end(Exit::Return(1));
+    assert!(matches!(Err(Error::InvalidValue(0, 1)), analyze(b.finish(w))));
+    let _ = b.push(Node::Apply(Binary::Add, 0, 1));
+    assert!(matches!(Err(Error::InvalidOperand(1, 1)), analyze(b.finish(w))));
+    let c = Builder::new([w]);
+    c.end(Exit::Jump(new Edge(1, [])));
+    let _ = c.begin(Vec::new());
+    let v = c.push(Node::Const(Width::I32, 1));
+    let _ = c.push(Node::Apply(Binary::Add, 0, v));
+    c.end(Exit::Return(0));
+    assert!(matches!(Err(Error::MixedWidths(2)), analyze(c.finish(w))));
+    let d = Builder::new([w]);
+    let _ = d.push(Node::Call(-1, [0], w));
+    d.end(Exit::Return(0));
+    assert!(matches!(Err(Error::InvalidOperand(1, -1)), localize(d.finish(w))));
+}
+
+test("loop-carried values and live-through arguments use separate parameters") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    b.end(Exit::Jump(new Edge(1, [1])));
+    let count = b.begin([w]);
+    let one = b.push(Node::Const(w, 1));
+    let positive = b.push(Node::Apply(Binary::GeS, count, one));
+    b.end(Exit::Branch(positive, new Edge(2, []), new Edge(3, [])));
+    let _ = b.begin(Vec::new());
+    let next = b.push(Node::Apply(Binary::Sub, count, one));
+    b.end(Exit::Jump(new Edge(1, [next])));
+    let _ = b.begin(Vec::new());
+    let value = b.push(Node::Apply(Binary::Add, 0, count));
+    b.end(Exit::Return(value));
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    assert!(facts.uses[count] == 3);
+    let g = localize(p)?;
+    assert!(g.blocks[1].params.len() == 2);
+    assert!(g.blocks[2].params.len() == 3);
+    assert!(g.blocks[3].params.len() == 2);
+    assert!(verify_graph(g).is_ok());
+}
+
+test("call operands, stores, offsets and repeated trap arguments round trip") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    b.end(Exit::Jump(new Edge(1, [])));
+    let _ = b.begin(Vec::new());
+    let value = b.push(Node::LoadAt(w, 0, 16));
+    let sum = b.push(Node::Call(1, [0, value, value], w));
+    let _ = b.push(Node::StoreAt(0, 8, sum));
+    b.end(Exit::Trap(sum, sum));
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    assert!(facts.uses[0] == 3 && facts.uses[1] == 1);
+    assert!(facts.uses[value] == 2 && facts.uses[sum] == 3);
+    let g = localize(p)?;
+    let again = localize(number_graph(g)?)?;
+    assert!(generate_graph(new SystemV(), g)? == generate_graph(new SystemV(), again)?);
+    assert!(generate_graph(new Aapcs(), g)? == generate_graph(new Aapcs(), again)?);
+    assert!(generate_graph(new Lp64d(), g)? == generate_graph(new Lp64d(), again)?);
+}
+
+fn changed(Procedure p) -> Procedure {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    return new Procedure([b], Width::I64);
+}
+
+test("dead blocks are checked and dropped, passes preserve signatures") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    b.end(Exit::Return(1));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(0));
+    assert!(matches!(Err(Error::NotDominating(1, 0)), analyze(b.finish(w))));
+    let v = b.push(Node::Const(w, 2));
+    b.end(Exit::Return(v));
+    let p = b.finish(w);
+    let g = localize(p)?;
+    assert!(g.blocks.len() == 1);
+    assert!(matches!(Err(Error::ChangedSignature), transform(p, changed)));
+}
+
+test("live inputs propagate across both entries to an irreducible loop") {
+    let b = Builder::new([Width::I32, Width::I64]);
+    b.end(Exit::Branch(0, new Edge(1, []), new Edge(2, [])));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Branch(0, new Edge(2, []), new Edge(3, [])));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Branch(0, new Edge(1, []), new Edge(3, [])));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(1));
+    let p = b.finish(Width::I64);
+    let facts = analyze(p)?;
+    let inputs = facts.live_inputs();
+    assert!(inputs[0].len() == 0);
+    assert!(inputs[1].len() == 2 && inputs[2].len() == 2);
+    assert!(inputs[3].len() == 1 && inputs[3][0] == 1);
+    let g = localize(p)?;
+    assert!(verify_graph(g).is_ok());
+}
+
+test("a definition from the destination cannot be read on an incoming edge") {
+    let w = Width::I64;
+    let b = Builder::new([w]);
+    b.end(Exit::Jump(new Edge(1, [1])));
+    let param = b.begin([w]);
+    b.end(Exit::Return(param));
+    assert!(matches!(Err(Error::NotDominating(0, 1)), analyze(b.finish(w))));
+}

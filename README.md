@@ -30,6 +30,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.
+- Use [function-wide IDs](docs/blocks.md#function-wide-value-ids) for
+  direct references to dominating definitions, use counts and live inputs.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
 - Use [ELF modules](docs/modules.md) to export several functions in one object.
@@ -189,13 +191,15 @@ once, using the requested node budget divided by its node count.
 | `emit` | Emit instructions, edge moves and branch fixups using saved assignments |
 | `total` | Independent end-to-end `generate_graph` timing with normal per-block allocation |
 | `reused` | End-to-end `generate_graph` with a [GraphCompiler](docs/targets.md) constructed once outside the timed loop |
+| `ssa` | Verify a pre-numbered procedure and compute dominance, widths and use counts |
+| `bridge` | Convert a pre-numbered procedure to a local graph and compile it, including both verification steps |
 | `bytes` | Raw machine code size, excluding ELF metadata |
 | `stack` | Static instructions with an RSP or SP memory operand plus x86-64 PUSH and POP. Excludes address calculations and implicit call/return accesses |
 | `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
 | `allocs` | Unavailable on the current Coil build. Live heap bytes do not count allocations |
 
 Phase times are medians in ns/function. They need not sum to the total.
-Each sample runs in a fresh process, checks replay and reused compilation against normal output
+Each sample runs in a fresh process, checks replay, reused compilation and the function-wide round trip against normal output
 byte for byte and includes a warmup. The report rejects changing output
 or incomplete disassembly.
 

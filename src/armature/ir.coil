@@ -195,6 +195,8 @@ enum Error {
     EdgeArity(int, int),
     EdgeWidth(int, int, int),
     InvalidLocal(int, int),
+    InvalidValue(int, int),
+    NotDominating(int, int),
     InvalidTrapOperand(int, int),
     InvalidCondition(int),
     JumpRange(int),
@@ -225,12 +227,12 @@ fn verify(Function f) -> Result<Vec<Width>, Error> {
     return Ok(widths);
 }
 
-fn check_address(Vec<Width> widths, int address) {
+fn check_address(Vec<Width> widths, int id, int address) {
     if address < 0 || address >= widths.len() {
-        raise Error::InvalidOperand(widths.len(), address);
+        raise Error::InvalidOperand(id, address);
     }
     if widths[address] != Width::I64 {
-        raise Error::InvalidAddress(widths.len());
+        raise Error::InvalidAddress(id);
     }
 }
 
@@ -241,10 +243,10 @@ fn check_offset(int id, int offset) -> Result<bool, Error> {
     return Ok(true);
 }
 
-fn store_width(Vec<Width> widths, int address, int value) -> Result<Width, Error> {
-    check_address(widths, address)?;
+fn store_width(Vec<Width> widths, int id, int address, int value) -> Result<Width, Error> {
+    check_address(widths, id, address)?;
     if value < 0 || value >= widths.len() {
-        raise Error::InvalidOperand(widths.len(), value);
+        raise Error::InvalidOperand(id, value);
     }
     return Ok(widths[value]);
 }
@@ -256,108 +258,116 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
         widths.push(w);
     }
     for node in nodes {
-        let id = widths.len();
-        match node {
-            Node::Const(w, _) => widths.push(w),
-            Node::Direct(name, args, w) => {
-                if name == "" {
-                    raise Error::BadSymbol;
-                }
-                for byte_value in to_bytes(name) {
-                    if byte_value == 0 {
-                        raise Error::BadSymbol;
-                    }
-                }
-                for arg in args {
-                    if arg < 0 || arg >= id {
-                        raise Error::InvalidOperand(id, arg);
-                    }
-                }
-                widths.push(w);
-            },
-            Node::Call(pointer, args, w) => {
-                check_address(widths, pointer)?;
-                for arg in args {
-                    if arg < 0 || arg >= id {
-                        raise Error::InvalidOperand(id, arg);
-                    }
-                }
-                widths.push(w);
-            },
-            Node::Load(w, address) => {
-                check_address(widths, address)?;
-                widths.push(w);
-            },
-            Node::LoadNarrow(_, _, w, address) => {
-                check_address(widths, address)?;
-                widths.push(w);
-            },
-            Node::Store(address, value) => {
-                let w = store_width(widths, address, value)?;
-                widths.push(w);
-            },
-            Node::StoreNarrow(_, address, value) => {
-                let w = store_width(widths, address, value)?;
-                widths.push(w);
-            },
-            Node::LoadAt(w, address, offset) => {
-                check_address(widths, address)?;
-                check_offset(id, offset)?;
-                widths.push(w);
-            },
-            Node::LoadNarrowAt(
-                _,
-                _,
-                w,
-                address,
-                offset,
-            ) => {
-                check_address(widths, address)?;
-                check_offset(id, offset)?;
-                widths.push(w);
-            },
-            Node::StoreAt(address, offset, value) => {
-                check_offset(id, offset)?;
-                widths.push(store_width(widths, address, value)?);
-            },
-            Node::StoreNarrowAt(_, address, offset, value) => {
-                check_offset(id, offset)?;
-                widths.push(store_width(widths, address, value)?);
-            },
-            Node::Convert(kind, value) => {
-                if value < 0 || value >= id {
-                    raise Error::InvalidOperand(id, value);
-                }
-                let result = match kind {
-                    Conversion::Truncate => Width::I32,
-                    Conversion::SignExtend => Width::I64,
-                    Conversion::ZeroExtend => Width::I64,
-                };
-                if widths[value] == result {
-                    raise Error::InvalidConversion(id);
-                }
-                widths.push(result);
-            },
-            Node::Apply(op, a, b) => {
-                if a < 0 || a >= id {
-                    raise Error::InvalidOperand(id, a);
-                }
-                if b < 0 || b >= id {
-                    raise Error::InvalidOperand(id, b);
-                }
-                if widths[a] != widths[b] {
-                    raise Error::MixedWidths(id);
-                }
-                let width = if is_comparison(op) {
-                    Width::I32
-                } else {
-                    widths[a]
-                };
-                widths.push(width);
-            },
-        }
+        let width = node_width(widths, widths.len(), node)?;
+        widths.push(width);
     }
     return Ok(widths);
+}
+
+/// Check one instruction against a table of available widths. For global
+/// IDs the caller verifies dominance and definition order separately.
+fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
+    match node {
+        Node::Const(w, _) => {
+            return Ok(w);
+        },
+        Node::Direct(name, args, w) => {
+            if name == "" {
+                raise Error::BadSymbol;
+            }
+            for byte_value in to_bytes(name) {
+                if byte_value == 0 {
+                    raise Error::BadSymbol;
+                }
+            }
+            for arg in args {
+                if arg < 0 || arg >= widths.len() {
+                    raise Error::InvalidOperand(id, arg);
+                }
+            }
+            return Ok(w);
+        },
+        Node::Call(pointer, args, w) => {
+            check_address(widths, id, pointer)?;
+            for arg in args {
+                if arg < 0 || arg >= widths.len() {
+                    raise Error::InvalidOperand(id, arg);
+                }
+            }
+            return Ok(w);
+        },
+        Node::Load(w, address) => {
+            check_address(widths, id, address)?;
+            return Ok(w);
+        },
+        Node::LoadNarrow(_, _, w, address) => {
+            check_address(widths, id, address)?;
+            return Ok(w);
+        },
+        Node::Store(address, value) => {
+            let w = store_width(widths, id, address, value)?;
+            return Ok(w);
+        },
+        Node::StoreNarrow(_, address, value) => {
+            let w = store_width(widths, id, address, value)?;
+            return Ok(w);
+        },
+        Node::LoadAt(w, address, offset) => {
+            check_address(widths, id, address)?;
+            check_offset(id, offset)?;
+            return Ok(w);
+        },
+        Node::LoadNarrowAt(
+            _,
+            _,
+            w,
+            address,
+            offset,
+        ) => {
+            check_address(widths, id, address)?;
+            check_offset(id, offset)?;
+            return Ok(w);
+        },
+        Node::StoreAt(address, offset, value) => {
+            check_offset(id, offset)?;
+            return Ok(store_width(widths, id, address, value)?);
+        },
+        Node::StoreNarrowAt(_, address, offset, value) => {
+            check_offset(id, offset)?;
+            return Ok(store_width(widths, id, address, value)?);
+        },
+        Node::Convert(kind, value) => {
+            if value < 0 || value >= widths.len() {
+                raise Error::InvalidOperand(id, value);
+            }
+            let result = match kind {
+                Conversion::Truncate => Width::I32,
+                Conversion::SignExtend => Width::I64,
+                Conversion::ZeroExtend => Width::I64,
+            };
+            if widths[value] == result {
+                raise Error::InvalidConversion(id);
+            }
+            return Ok(result);
+        },
+        Node::Apply(op, a, b) => {
+            if a < 0 || a >= widths.len() {
+                raise Error::InvalidOperand(id, a);
+            }
+            if b < 0 || b >= widths.len() {
+                raise Error::InvalidOperand(id, b);
+            }
+            if widths[a] != widths[b] {
+                raise Error::MixedWidths(id);
+            }
+            let width = if is_comparison(op) {
+                Width::I32
+            } else {
+                widths[a]
+            };
+            return Ok(width);
+        },
+    }
 }
 
 /// Implement in a consumer module. The pipeline verifies before dispatch.

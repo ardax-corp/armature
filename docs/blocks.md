@@ -3,7 +3,8 @@
 Use `armature::graph` when a function has several possible paths or a loop.
 Each block contains [typed nodes](typed.md), then one exit. The first
 block receives the C arguments. Other blocks receive values from jumps.
-There is no implicit fallthrough.
+There is no implicit fallthrough. For direct references across blocks,
+see [function-wide value IDs](#function-wide-value-ids).
 
 ## Example
 
@@ -63,6 +64,99 @@ readelf -Ws swaps.o
    and the common return width form the public signature. Only values
    received or defined in a block are available there. To carry a value
    across several blocks, pass it through each intervening edge.
+
+## Function-wide value IDs
+
+Use `armature::ssa` when a definition should be available later without
+a parameter on every intervening block. A value is available if its
+definition **dominates** the use. Every path from entry to the use must
+pass through the definition. Within a block the definition must come
+first. Keep explicit parameters for values that change across paths,
+such as a loop counter.
+
+This example emits an object for `uint64_t add_if_set(uint64_t x, uint64_t y)`.
+Both successors can read the original inputs. Neither edge passes arguments.
+
+```coil
+use armature::ssa::{Builder, analyze, localize};
+use armature::graph::{Exit, Edge};
+use armature::ir::{Node, Binary, Width};
+use armature::elf::graph_object;
+use armature::Target;
+
+fn main() {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    let zero = b.push(Node::Const(w, 0));
+    let set = b.push(Node::Apply(Binary::Ne, 0, zero));
+    b.end(Exit::Branch(set, new Edge(1, []), new Edge(2, [])));
+
+    let _ = b.begin(Vec::new());
+    let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+    b.end(Exit::Return(sum));
+
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(1));
+
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    let g = localize(p)?;
+    let object = graph_object(Target::SystemV64, "add_if_set", g)?;
+}
+```
+
+`Builder::new(params)` starts block zero. Call `end(exit)` to terminate
+the current block, then `begin(params)` to start the next one. Its return
+value is the first parameter ID, or the next available ID for an empty
+parameter list. Each `push` returns the new function-wide value ID.
+Edge targets always refer to **block indices** in insertion order. Check
+edge arguments at the source exit. A parameter of the destination cannot
+supply its own initial value.
+
+For a frontend that knows all blocks in advance, construct
+`new Procedure(blocks, result)` directly. Number definitions densely from
+zero in block order, parameters first, followed by nodes. A dominating
+block can appear later in layout than its uses. `Block.push` returns a
+local ID, so use `Builder.push` or add the block's base when assigning
+function-wide numbers.
+
+### Analysis and conversion
+
+| API in `armature::ssa` | Result |
+| --- | --- |
+| `analyze(p)?` | Verified widths, definition blocks, uses and control flow |
+| `number_graph(g)?` | A verified block-local graph converted to a procedure, preserving explicit parameters and block order |
+| `transform(p, pass)?` | A verified `Procedure -> Procedure` rewrite with an unchanged entry signature and result |
+| `localize(p)?` | A validated block-local graph for `generate_graph`, `graph_for` or any `GraphBackend` |
+
+Call `localize` directly for emission. It runs its own checks. Use
+`analyze` separately when a pass needs the information. Recompute facts
+after editing a procedure. Inserting a definition shifts subsequent IDs.
+
+- `facts.base[b]` through `facts.base[b + 1] - 1` belong to block b.
+  `owner[v]`, `widths[v]` and `uses[v]` give the defining block, type
+  and syntactic read count. Repeated call or edge arguments count separately.
+- `facts.live_inputs()` lists additional values needed on entry to each
+  block, including those passed through to later uses. Each list is in
+  ascending ID order and excludes explicit block parameters.
+- `facts.flow.order` lists reachable blocks in reverse postorder.
+  `rank[b]` gives a block's position, or −1 for an unreachable block.
+  `parent[b]` gives its immediate dominator, with zero for entry and −1
+  for unreachable blocks. `dominates(a, b)` includes a reachable block
+  dominating itself. It returns false for invalid or unreachable indices.
+- Predecessors of b occupy `flow.predecessors` from `starts[b]` up to
+  `starts[b + 1]` exclusive. Parallel edges repeat the source block.
+  Use `armature::flow::analyze_flow(blocks)?` to check only topology
+  and compute this information without validating instructions.
+
+`analyze` reports `InvalidValue(block, id)` for unknown values,
+`NotDominating(block, id)` for unavailable cross-block definitions and
+`InvalidOperand(instruction, id)` for invalid instruction operands.
+Unreachable blocks must still be well typed and use only values defined
+within that block. `localize` drops them and renumbers surviving targets.
+It preserves the relative layout of live blocks. It appends live inputs
+after explicit parameters, so the current native limit of 256 parameters
+per block still applies at emission.
 
 ## Runtime traps
 

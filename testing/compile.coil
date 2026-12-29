@@ -1,3 +1,5 @@
+use armature::ssa::number_graph;
+use armature::ssa::localize;
 use armature::builtins::linux_target;
 use armature::rv64::Lp64d;
 use symbolic::check_case;
@@ -181,6 +183,21 @@ fn main() {
     }
     match compile(g, target) {
         Ok(code) => {
+            let numbered = match number_graph(g) {
+                Ok(p) => p,
+                Err(_) => {
+                    raise "could not number generated graph";
+                },
+            };
+            let restored = match localize(numbered) {
+                Ok(graph) => graph,
+                Err(_) => {
+                    raise "could not restore generated graph";
+                },
+            };
+            if compile(restored, target).unwrap_or(Vec::new()) != code {
+                raise "function-wide round trip changed machine code";
+            }
             if write_all(stdout(), code).is_err() {
                 raise "cannot write test code";
             }

@@ -71,8 +71,10 @@ by the installed compiler. This prototype accepts the following subset.
 
 Calls, runtime-managed values, memory operations, floating point
 and other unlisted instructions are unsupported. Each MIR phi becomes a
-block parameter. The adapter also passes values through intermediate
-blocks when later uses need them. These extra arguments count toward the
+block parameter. The adapter maps sparse MIR IDs to dense
+[function-wide IDs](blocks.md#function-wide-value-ids) and verifies
+dominance. Conversion for native targets adds arguments to intermediate
+blocks only for live values. These extra arguments count toward the
 native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
 

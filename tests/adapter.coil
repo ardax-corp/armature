@@ -142,3 +142,14 @@ test("different constant reasons share the two-argument failure path") {
         assert!(check_case(t, g).is_ok());
     }
 }
+
+test("MIR sparse labels and values support a dominator later in layout") {
+    let source = "func @f(v4: i64) -> i64 {\nbb0:\njump bb99\nbb1:\nv2 = ixor v4, v900000000\nreturn v2\nbb99:\nv900000000 = iconst.i64 3\njump bb1\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks.len() == 3 && g.blocks[1].params.len() == 2);
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(t, g).is_ok());
+    }
+    assert!(rejected("v1 = ixor v2, v0\nv2 = iconst.i64 0\nreturn v1"));
+    assert!(rejected("v1 = iconst.i64 9\njump bb1\nbb1:\nv1 = iconst.i64 1\nreturn v1"));
+}

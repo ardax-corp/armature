@@ -1,8 +1,11 @@
 use coil::guards::checked;
-use armature::reachability::remove_unreachable;
+use armature::ssa::Procedure;
+use armature::ssa::localize;
+use armature::ir::Error;
+use collections::map::HashMap;
 
 // Experimental reader for the integer subset printed by coil dissect.
-// Source IDs stay here. Only block-local IDs cross the Armature boundary.
+// Map sparse source IDs to dense function-wide IDs before checking dominance.
 use text::{Searchable, Text};
 use conv::parse_int;
 use armature::ir::Node;
@@ -122,26 +125,6 @@ impl Source {
         );
     }
 
-    pub fn need(int id) -> bool {
-        if position(self.outputs, id) >= 0 || position(self.inputs, id) >= 0 {
-            return false;
-        }
-        self.inputs.push(id);
-        return true;
-    }
-
-    pub fn local(int id) -> Result<int, string> {
-        let input = position(self.inputs, id);
-        if input >= 0 {
-            return Ok(input);
-        }
-        let node = position(self.outputs, id);
-        if node < 0 {
-            raise "missing MIR value v" + id.show();
-        }
-        return Ok(self.inputs.len() + node);
-    }
-
     // A phi demands the incoming value for this specific predecessor.
     pub fn incoming(int i, int from) -> Result<int, string> {
         if i >= self.phis.len() {
@@ -156,7 +139,7 @@ impl Source {
         raise "missing phi input from bb" + from.show();
     }
 
-    pub fn instruction(string line, Vec<int> defined, Vec<int> flags) {
+    pub fn instruction(string line, HashMap<int, bool> flags) {
         if self.ended {
             raise "instruction after terminator";
         }
@@ -181,10 +164,6 @@ impl Source {
                 raise "unsupported MIR: " + line;
             }
             let dst = number(words[0], "v")?;
-            if position(defined, dst) >= 0 {
-                raise "duplicate definition " + words[0];
-            }
-            defined.push(dst);
             let op = words[2];
             if op == "phi.i64" {
                 if self.nodes.len() != 0 || self.label == 0 {
@@ -221,7 +200,6 @@ impl Source {
                     self.outputs.push(-1);
                 }
                 let arg = number(words[3], "v")?;
-                let _ = self.need(arg);
                 self.nodes.push(Node::Apply(Binary::Sub, -1, arg));
             } else if op == "iconst.i64" && words.len() == 4 {
                 self.nodes.push(Node::Const(Width::I64, parse_int(words[3])?));
@@ -232,42 +210,46 @@ impl Source {
                 }
                 let a = number(words[3].replace_first(",", ""), "v")?;
                 let b = number(words[4], "v")?;
-                let _ = self.need(a);
-                let _ = self.need(b);
                 if op.starts_with("icmp.") {
-                    flags.push(dst);
+                    let _ = flags.insert(dst, true);
                 }
                 self.nodes.push(Node::Apply(kind, a, b));
             }
-            if position(self.inputs, dst) >= 0 {
-                raise "used before definition " + words[0];
-            }
             self.outputs.push(dst);
-        }
-        if self.operand >= 0 {
-            let _ = self.need(self.operand);
         }
     }
 }
 
-fn edge(Source src, Vec<Source> blocks, Vec<int> labels, int label) -> Result<Edge, string> {
+fn lookup(HashMap<int, int> ids, int key) -> Result<int, string> {
+    let value = ids.get_or(key, -1);
+    if value < 0 {
+        raise "missing MIR value v" + key.show();
+    }
+    return Ok(value);
+}
+
+fn edge(
+    Source src,
+    Vec<Source> blocks,
+    Vec<int> labels,
+    int label,
+    HashMap<int, int> values,
+) -> Result<Edge, string> {
     let index = position(labels, label);
     let dst = blocks[index];
     let ids: Vec<int> = Vec::new();
     while ids.len() < dst.inputs.len() {
         let id = dst.incoming(ids.len(), src.label)?;
-        ids.push(src.local(id)?);
+        ids.push(lookup(values, id)?);
     }
     return Ok(new Edge(index, ids));
 }
 
-// The low-level operations are total. Only import them when Coil
-// cannot panic, even if a later optimization discards the result.
+// Number definitions once. Only phis and entry arguments are parameters.
 fn lower(
     Vec<Source> blocks,
     Vec<int> labels,
-    Vec<int> flags,
-    int arity,
+    HashMap<int, bool> flags,
     string handler,
 ) -> Result<Graph, string> {
     for block in blocks {
@@ -289,39 +271,28 @@ fn lower(
             }
         }
     }
-    // Propagate external uses backward until every edge can provide its
-    // arguments. Keep phis first and append live-through values only once.
-    let changed = true;
-    while changed {
-        changed = false;
-        let i = blocks.len();
-        while i > 0 {
-            i = i - 1;
-            for label in blocks[i].successors {
-                let dst = blocks[position(labels, label)];
-                let k = 0;
-                while k < dst.inputs.len() {
-                    let id = dst.incoming(k, blocks[i].label)?;
-                    if blocks[i].need(id) {
-                        changed = true;
-                    }
-                    k = k + 1;
-                }
+    let values: HashMap<int, int> = HashMap::new();
+    let next = 0;
+    for src in blocks {
+        for id in src.inputs {
+            if !values.insert(id, next) {
+                raise "duplicate definition v" + id.show();
             }
+            next = next + 1;
+        }
+        for id in src.outputs {
+            if id >= 0 && !values.insert(id, next) {
+                raise "duplicate definition v" + id.show();
+            }
+            next = next + 1;
         }
     }
-    if blocks[0].inputs.len() != arity {
-        raise "value does not dominate its use";
-    }
-    let out: Vec<Block> = Vec::new();
+    let out: Vec<Block> = Vec::with_capacity(blocks.len());
+    let base = 0;
     for src in blocks {
-        let params: Vec<Width> = Vec::new();
-        for id in src.inputs {
-            if position(flags, id) >= 0 {
-                params.push(Width::I32);
-            } else {
-                params.push(Width::I64);
-            }
+        let params: Vec<Width> = Vec::with_capacity(src.inputs.len());
+        while params.len() < src.inputs.len() {
+            params.push(Width::I64);
         }
         let block = Block::new(params);
         for node in src.nodes {
@@ -330,11 +301,15 @@ fn lower(
                     let _ = block.push(Node::Const(w, n));
                 },
                 Node::Apply(op, a, b) => {
-                    if position(flags, a) >= 0 || position(flags, b) >= 0 {
+                    if flags.contains(a) || flags.contains(b) {
                         raise "expected integer operand";
                     }
-                    let rhs = src.local(b)?;
-                    let _ = block.push(Node::Apply(op, src.local(a)?, rhs));
+                    let lhs = if a == -1 {
+                        base + params.len() + position(src.outputs, -1)
+                    } else {
+                        lookup(values, a)?
+                    };
+                    let _ = block.push(Node::Apply(op, lhs, lookup(values, b)?));
                 },
                 default => {
                     raise "unsupported MIR expression";
@@ -342,26 +317,35 @@ fn lower(
             }
         }
         if src.successors.len() == 0 {
-            block.exit = Exit::Return(src.local(src.operand)?);
+            block.exit = Exit::Return(lookup(values, src.operand)?);
         } else {
-            let yes = edge(src, blocks, labels, src.successors[0])?;
+            let yes = edge(src, blocks, labels, src.successors[0], values)?;
             if src.successors.len() == 1 {
                 block.exit = Exit::Jump(yes);
             } else {
-                let no = edge(src, blocks, labels, src.successors[1])?;
-                block.exit = Exit::Branch(src.local(src.operand)?, yes, no);
+                let no = edge(src, blocks, labels, src.successors[1], values)?;
+                block.exit = Exit::Branch(lookup(values, src.operand)?, yes, no);
             }
         }
         out.push(block);
+        base = base + params.len() + src.nodes.len();
     }
-    let g = new Graph(out, Width::I64);
+    let g = match localize(new Procedure(out, Width::I64)) {
+        Ok(graph) => graph,
+        Err(Error::NotDominating(_, _)) => {
+            raise "value does not dominate its use";
+        },
+        Err(_) => {
+            raise "MIR does not form a well-typed graph";
+        },
+    };
     let widths = match verify_graph(g) {
         Ok(types) => types,
         Err(_) => {
             raise "MIR does not form a well-typed graph";
         },
     };
-    if remove_unreachable(g).blocks.len() != blocks.len() {
+    if g.blocks.len() != blocks.len() {
         raise "unreachable MIR block";
     }
     let sites: Vec<Vec<int>> = Vec::new();
@@ -387,7 +371,7 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
     let labels: Vec<int> = Vec::new();
     let blocks: Vec<Source> = Vec::new();
     let defined: Vec<int> = Vec::new();
-    let flags: Vec<int> = Vec::new();
+    let flags: HashMap<int, bool> = HashMap::new();
     let arity = -1;
     let closed = false;
     for raw in dump.split("\n") {
@@ -443,11 +427,11 @@ fn import_with_handler(string dump, string name, string handler) -> Result<Graph
             if blocks.len() == 0 {
                 raise "missing block";
             }
-            blocks[blocks.len() - 1].instruction(line, defined, flags)?;
+            blocks[blocks.len() - 1].instruction(line, flags)?;
         }
     }
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(blocks, labels, flags, arity, handler);
+    return lower(blocks, labels, flags, handler);
 }

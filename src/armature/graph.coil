@@ -63,6 +63,45 @@ fn edge_valid(Graph g, int index, Vec<Width> widths, Edge edge) -> Result<bool, 
     return Ok(true);
 }
 
+fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
+    match exit {
+        Exit::Unset => {
+            raise Error::MissingExit(index);
+        },
+        Exit::Return(id) => {
+            if id < 0 || id >= widths.len() {
+                raise Error::InvalidLocal(index, id);
+            }
+            if widths[id] != g.result {
+                raise Error::WrongResult;
+            }
+        },
+        Exit::Trap(reason, site) => {
+            for id in [reason, site] {
+                if id < 0 || id >= widths.len() {
+                    raise Error::InvalidLocal(index, id);
+                }
+                if widths[id] != Width::I64 {
+                    raise Error::InvalidTrapOperand(index, id);
+                }
+            }
+        },
+        Exit::Jump(edge) => {
+            let _ = edge_valid(g, index, widths, edge)?;
+        },
+        Exit::Branch(cond, yes, no) => {
+            if cond < 0 || cond >= widths.len() {
+                raise Error::InvalidLocal(index, cond);
+            }
+            if widths[cond] != Width::I32 {
+                raise Error::InvalidCondition(index);
+            }
+            let _ = edge_valid(g, index, widths, yes)?;
+            let _ = edge_valid(g, index, widths, no)?;
+        },
+    }
+}
+
 /// Block-local IDs make dominance a local definition-order check.
 fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
     if g.blocks.len() == 0 {
@@ -72,42 +111,7 @@ fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
     for block in g.blocks {
         let index = types.len();
         let widths = infer(block.params, block.nodes)?;
-        match block.exit {
-            Exit::Unset => {
-                raise Error::MissingExit(index);
-            },
-            Exit::Return(id) => {
-                if id < 0 || id >= widths.len() {
-                    raise Error::InvalidLocal(index, id);
-                }
-                if widths[id] != g.result {
-                    raise Error::WrongResult;
-                }
-            },
-            Exit::Trap(reason, site) => {
-                for id in [reason, site] {
-                    if id < 0 || id >= widths.len() {
-                        raise Error::InvalidLocal(index, id);
-                    }
-                    if widths[id] != Width::I64 {
-                        raise Error::InvalidTrapOperand(index, id);
-                    }
-                }
-            },
-            Exit::Jump(edge) => {
-                let _ = edge_valid(g, index, widths, edge)?;
-            },
-            Exit::Branch(cond, yes, no) => {
-                if cond < 0 || cond >= widths.len() {
-                    raise Error::InvalidLocal(index, cond);
-                }
-                if widths[cond] != Width::I32 {
-                    raise Error::InvalidCondition(index);
-                }
-                let _ = edge_valid(g, index, widths, yes)?;
-                let _ = edge_valid(g, index, widths, no)?;
-            },
-        }
+        verify_exit(g, index, widths, block.exit)?;
         types.push(widths);
     }
     return Ok(types);

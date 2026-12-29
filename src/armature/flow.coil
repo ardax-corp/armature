@@ -1,0 +1,210 @@
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::ir::Error;
+
+/// Block indices are stable. Only order and the packed predecessor list
+/// omit unreachable blocks. Duplicate edges remain distinct.
+class Flow {
+    pub order: Vec<int>,
+    pub rank: Vec<int>,
+    pub starts: Vec<int>,
+    pub predecessors: Vec<int>,
+    pub parent: Vec<int>,
+    pub first: Vec<int>,
+    pub limit: Vec<int>,
+}
+
+impl Flow {
+    pub fn dominates(int definition, int use_block) -> bool {
+        if definition < 0 ||
+           definition >= self.rank.len() ||
+           use_block < 0 ||
+           use_block >= self.rank.len() {
+            return false;
+        }
+        let start = self.first[definition];
+        let point = self.first[use_block];
+        return start >= 0 && start <= point && point < self.limit[definition];
+    }
+}
+
+fn filled(int size, int value) -> Vec<int> {
+    let v: Vec<int> = Vec::with_capacity(size);
+    while v.len() < size {
+        v.push(value);
+    }
+    return v;
+}
+
+fn successors(Exit exit) -> (int, int) {
+    return match exit {
+        Exit::Jump(e) => (e.target, -1),
+        Exit::Branch(_, yes, no) => (yes.target, no.target),
+        default => (-1, -1),
+    };
+}
+
+// Iterative depth-first traversal. A negative item finishes the block
+// after its successors. Visit the false arm first to prefer true in RPO.
+fn traversal(Vec<Block> blocks, Vec<int> rank, Vec<int> starts) -> Vec<int> {
+    let pending: Vec<int> = [0];
+    let post: Vec<int> = Vec::with_capacity(blocks.len());
+    while pending.len() > 0 {
+        let i = pending.pop() ?? 0;
+        if i < 0 {
+            post.push(-1 - i);
+            continue;
+        }
+        if rank[i] >= 0 {
+            continue;
+        }
+        rank[i] = 0;
+        pending.push(-1 - i);
+        let (yes, no) = successors(blocks[i].exit);
+        if yes >= 0 {
+            starts[yes] = starts[yes] + 1;
+            pending.push(yes);
+        }
+        if no >= 0 {
+            starts[no] = starts[no] + 1;
+            pending.push(no);
+        }
+    }
+    let i = 0;
+    while i < post.len() / 2 {
+        let j = post.len() - 1 - i;
+        let temp = post[i];
+        post[i] = post[j];
+        post[j] = temp;
+        i = i + 1;
+    }
+    i = 0;
+    for block in post {
+        rank[block] = i;
+        i = i + 1;
+    }
+    return post;
+}
+
+// Turn counts into exclusive ends, then fill backwards to obtain starts.
+fn pack(Vec<Block> blocks, Vec<int> order, Vec<int> starts) -> Vec<int> {
+    let total = 0;
+    let i = 0;
+    while i < starts.len() {
+        total = total + starts[i];
+        starts[i] = total;
+        i = i + 1;
+    }
+    let preds = filled(total, 0);
+    for id in order {
+        let (yes, no) = successors(blocks[id].exit);
+        if yes >= 0 {
+            starts[yes] = starts[yes] - 1;
+            preds[starts[yes]] = id;
+        }
+        if no >= 0 {
+            starts[no] = starts[no] - 1;
+            preds[starts[no]] = id;
+        }
+    }
+    return preds;
+}
+
+// Cooper, Harvey and Kennedy. A known parent always precedes its
+// child in reverse postorder. Iterate to handle irreducible regions.
+fn dominators(Vec<int> order, Vec<int> rank, Vec<int> starts, Vec<int> preds) -> Vec<int> {
+    let parent = filled(rank.len(), -1);
+    parent[0] = 0;
+    let changed = true;
+    while changed {
+        changed = false;
+        for block in order {
+            if block == 0 {
+                continue;
+            }
+            let candidate = -1;
+            let j = starts[block];
+            while j < starts[block + 1] {
+                let p = preds[j];
+                j = j + 1;
+                if parent[p] < 0 {
+                    continue;
+                }
+                if candidate < 0 {
+                    candidate = p;
+                }
+                while candidate != p {
+                    if rank[candidate] > rank[p] {
+                        candidate = parent[candidate];
+                    } else {
+                        p = parent[p];
+                    }
+                }
+            }
+            if parent[block] != candidate {
+                parent[block] = candidate;
+                changed = true;
+            }
+        }
+    }
+    return parent;
+}
+
+/// Analyze topology only. Validate targets even in unreachable blocks.
+fn analyze_flow(Vec<Block> blocks) -> Result<Flow, Error> {
+    let n = blocks.len();
+    if n == 0 {
+        raise Error::EmptyGraph;
+    }
+    let i = 0;
+    for b in blocks {
+        match b.exit {
+            Exit::Unset => {
+                raise Error::MissingExit(i);
+            },
+            Exit::Jump(e) => {
+                if e.target < 0 || e.target >= n {
+                    raise Error::InvalidTarget(i, e.target);
+                }
+            },
+            Exit::Branch(_, yes, no) => {
+                if yes.target < 0 || yes.target >= n {
+                    raise Error::InvalidTarget(i, yes.target);
+                }
+                if no.target < 0 || no.target >= n {
+                    raise Error::InvalidTarget(i, no.target);
+                }
+            },
+            default => {},
+        }
+        i = i + 1;
+    }
+    let rank = filled(n, -1);
+    let starts = filled(n + 1, 0);
+    let order = traversal(blocks, rank, starts);
+    let preds = pack(blocks, order, starts);
+    let parent = dominators(order, rank, starts, preds);
+    // Compute subtree sizes bottom up. Assign consecutive child intervals
+    // top down, using limit as a cursor until the last child is placed.
+    let first = filled(n, -1);
+    let limit = filled(n, 1);
+    i = order.len();
+    while i > 1 {
+        i = i - 1;
+        let child = order[i];
+        let p = parent[child];
+        limit[p] = limit[p] + limit[child];
+    }
+    first[0] = 0;
+    limit[0] = 1;
+    for child in order {
+        if child == 0 {
+            continue;
+        }
+        let p = parent[child];
+        first[child] = limit[p];
+        limit[p] = limit[p] + limit[child];
+        limit[child] = first[child] + 1;
+    }
+    return Ok(new Flow(order, rank, starts, preds, parent, first, limit));
+}

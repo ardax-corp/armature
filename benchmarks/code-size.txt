@@ -26,6 +26,6 @@ riscv64 apply 48 4
 x86_64 series 99 0
 aarch64 series 112 0
 riscv64 series 112 0
-x86_64 checked 259 0
-aarch64 checked 264 0
-riscv64 checked 248 0
+x86_64 checked 247 0
+aarch64 checked 248 0
+riscv64 checked 232 0

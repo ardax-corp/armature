@@ -46,7 +46,7 @@ def sample(arch, case, rounds, path):
     line, *status = result.stdout.splitlines()
     nodes, *elapsed = map(int, line.split())
     rss = int(status[0].split()[1]) if status else None
-    if len(elapsed) != 5 or nodes <= 0 or min(elapsed) <= 0:
+    if len(elapsed) != 7 or nodes <= 0 or min(elapsed) <= 0:
         raise ValueError(result.stdout)
     return nodes, [t / rounds for t in elapsed], rss, path.read_bytes()
 
@@ -121,7 +121,7 @@ def main():
     if args.samples < 1 or args.nodes < 1:
         parser.error("samples and nodes must be positive")
     print(f"Median of {args.samples} samples, phase times in ns/function, peak RSS in KiB")
-    print("target   case      nodes rounds    verify     alloc      emit     total    reused  ns/node"
+    print("target   case      nodes rounds    verify     alloc      emit     total    reused       ssa    bridge  ns/node"
           "  bytes stack RSS_KiB allocs")
     rows = {}
     with tempfile.TemporaryDirectory(dir="target") as tmp:

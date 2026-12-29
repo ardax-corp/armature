@@ -59,27 +59,52 @@ explicit stack operands.
 
 ## Value numbering and control flow
 
-Adopt dense function-wide IDs for the next graph representation
-([#5](https://github.com/ardax-corp/armature/issues/5)). Preserve the
-[existing block-local API](blocks.md) as a builder input. Renumber its
-definitions once, mapping each local ID to its block's base plus the ID.
-Keep parameters for merges and loop-carried values. A direct reference to
-a definition in another block requires dominance. Within a block the
-definition must precede the use. Check edge operands at the source exit.
+The [function-wide API](blocks.md#function-wide-value-ids) implements
+[#5](https://github.com/ardax-corp/armature/issues/5) alongside the
+block-local builder. IDs follow definition order in the original layout.
+Parameters remain explicit for merges and loops. A use in another block
+requires dominance. Edge operands are read at the source terminator.
 
-This removes the need for the Coil adapter to thread an unchanged value
-through every intervening block. It also makes use counts and liveness
-available to optional optimization passes and third-party targets. Keep
-the current enum instructions until allocation measurements justify a
-different representation. The new representation is a design decision,
-not yet a public API.
+The analysis computes reverse postorder with an iterative DFS. Packed
+predecessor lists omit unreachable blocks. The immediate dominator
+algorithm follows Cooper, Harvey and Kennedy, *A Simple, Fast Dominance
+Algorithm*. It intersects known predecessor chains until stable, including
+on multiple-entry loops. A bottom-up pass computes dominator subtree
+sizes and a forward pass assigns intervals for constant-time dominance
+queries. No traversal uses the host call stack for recursion.
 
-Before switching lowering, compare the representations on the graph cases
-below. Test dominance failures, unreachable blocks, self-loops, nested
-loops, multiple exits and irreducible control flow. Share the reachable
-block order, loop information and value uses across passes
-([#6](https://github.com/ardax-corp/armature/issues/6)). Keep correctness
-independent of whether an edge belongs to a natural loop.
+The MIR reader maps sparse definitions to dense IDs once. The shared
+verifier handles dominance, operand types, call arguments and exits.
+Only cross-block reads need reader lists. To adapt a procedure to an
+existing target, walk backwards from those reads until the definition,
+visiting each live block at most once per value. This replaces the
+adapter's whole-function propagation loop. The current native backends
+still take explicit arguments for live inputs, so direct function-wide
+allocation and loop-aware layout remain work for
+[#6](https://github.com/ardax-corp/armature/issues/6) and
+[#7](https://github.com/ardax-corp/armature/issues/7).
+
+### Function-wide analysis cost
+
+The graph benchmark compares the same graph with and without a round trip
+through function-wide IDs. It checks byte equality for all ten cases on
+all three targets. Values below are medians in ns/function on a shared
+Linux x86-64 host with Coil 6e55327, release, call folding off, three
+samples and 6,000 nodes per sample. Numbering is outside the timed loops.
+
+| x86-64 case | Local verification | SSA analysis | Direct compilation | Conversion and compilation |
+| --- | ---: | ---: | ---: | ---: |
+| 64 diamonds | 111053 | 201794 | 835106 | 1673993 |
+| Nested loops | 2574 | 7556 | 18279 | 42296 |
+| Checked series | 7378 | 16623 | 40540 | 82563 |
+
+The compatibility path pays for a second graph and local verification,
+roughly doubling total time on these samples. Use the local API for
+graphs that already have local IDs. Keep this conversion out of direct
+compilation. The imported checked loop now passes its live inputs in ID
+order. It shrank from 259 to 247 bytes on x86-64, 264 to 248 on AArch64
+and 248 to 232 on RV64 with no stack accesses. The other size limits
+are unchanged.
 
 ## Measurement and correctness before allocator changes
 

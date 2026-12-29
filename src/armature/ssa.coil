@@ -1,0 +1,354 @@
+// Values are numbered in input order. Parameters precede instructions
+// within each block. Edges consume values at the source terminator.
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::graph::verify_exit;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::operands;
+use armature::ir::call_inputs;
+use armature::ir::node_width;
+use armature::passes::remap_node;
+use armature::passes::remap_args;
+use armature::reachability::remove_unreachable;
+
+class Procedure {
+    pub blocks: Vec<Block>,
+    pub result: Width,
+}
+
+class Builder {
+    blocks: Vec<Block>,
+    next: int,
+}
+
+impl Builder {
+    pub static fn new(Vec<Width> params) -> Builder {
+        return new Builder([Block::new(params)], params.len());
+    }
+
+    /// Start the next block and return its first parameter ID.
+    pub fn begin(Vec<Width> params) -> int {
+        let base = self.next;
+        self.blocks.push(Block::new(params));
+        self.next = base + params.len();
+        return base;
+    }
+
+    pub fn push(Node node) -> int {
+        let id = self.next;
+        self.blocks[self.blocks.len() - 1].nodes.push(node);
+        self.next = id + 1;
+        return id;
+    }
+
+    pub fn end(Exit exit) {
+        self.blocks[self.blocks.len() - 1].exit = exit;
+    }
+
+    pub fn finish(Width result) -> Procedure {
+        return new Procedure(self.blocks, result);
+    }
+}
+
+class Analysis {
+    pub flow: Flow,
+    pub base: Vec<int>,
+    pub owner: Vec<int>,
+    pub widths: Vec<Width>,
+    pub uses: Vec<int>,
+    // Sparse reader lists only for references crossing block boundaries.
+    heads: Vec<int>,
+    readers: Vec<int>,
+    links: Vec<int>,
+}
+
+impl Analysis {
+    fn read(int block, int before, int id) {
+        if id < 0 || id >= self.owner.len() {
+            raise Error::InvalidValue(block, id);
+        }
+        let source = self.owner[id];
+        if source == block {
+            if id >= before {
+                raise Error::InvalidOperand(before, id);
+            }
+        } else {
+            if !self.flow.dominates(source, block) {
+                raise Error::NotDominating(block, id);
+            }
+            if self.heads.len() == 0 {
+                while self.heads.len() < self.owner.len() {
+                    self.heads.push(-1);
+                }
+            }
+            let head = self.heads[id];
+            if head < 0 || self.readers[head] != block {
+                self.heads[id] = self.readers.len();
+                self.readers.push(block);
+                self.links.push(head);
+            }
+        }
+        self.uses[id] = self.uses[id] + 1;
+    }
+
+    fn edge(int block, int before, Edge e) {
+        for id in e.args {
+            self.read(block, before, id)?;
+        }
+    }
+
+    fn check_block(Graph view, int index) {
+        let b = view.blocks[index];
+        let id = self.base[index] + b.params.len();
+        for node in b.nodes {
+            if let Some(inputs) = call_inputs(node) {
+                let (pointer, args) = inputs;
+                if pointer >= 0 {
+                    self.read(index, id, pointer)?;
+                }
+                for arg in args {
+                    self.read(index, id, arg)?;
+                }
+            } else {
+                let (x, y) = operands(node);
+                if x >= 0 {
+                    self.read(index, id, x)?;
+                }
+                if y >= 0 {
+                    self.read(index, id, y)?;
+                }
+            }
+            // Shared instruction checker also rejects negative operand IDs.
+            self.widths[id] = node_width(self.widths, id, node)?;
+            id = id + 1;
+        }
+        match b.exit {
+            Exit::Return(value) => {
+                self.read(index, id, value)?;
+            },
+            Exit::Jump(e) => {
+                self.edge(index, id, e)?;
+            },
+            Exit::Branch(cond, yes, no) => {
+                self.read(index, id, cond)?;
+                self.edge(index, id, yes)?;
+                self.edge(index, id, no)?;
+            },
+            Exit::Trap(reason, site) => {
+                self.read(index, id, reason)?;
+                self.read(index, id, site)?;
+            },
+            Exit::Unset => {
+                raise Error::MissingExit(index);
+            },
+        }
+        verify_exit(view, index, self.widths, b.exit)?;
+    }
+
+    /// RPO visits dominators before uses even when blocks are out of layout
+    /// order. Unreachable blocks may only refer to their own local definitions.
+    pub static fn compute(Procedure p) -> Result<Analysis, Error> {
+        let flow = analyze_flow(p.blocks)?;
+        let base: Vec<int> = Vec::with_capacity(p.blocks.len() + 1);
+        let count = 0;
+        for b in p.blocks {
+            base.push(count);
+            count = count + b.params.len() + b.nodes.len();
+        }
+        base.push(count);
+        let widths: Vec<Width> = Vec::with_capacity(count);
+        let owner: Vec<int> = Vec::with_capacity(count);
+        let index = 0;
+        for b in p.blocks {
+            for w in b.params {
+                widths.push(w);
+            }
+            while owner.len() < base[index + 1] {
+                owner.push(index);
+                if widths.len() < owner.len() {
+                    widths.push(Width::I64);
+                }
+            }
+            index = index + 1;
+        }
+        let facts = new Analysis(
+            flow,
+            base,
+            owner,
+            widths,
+            filled(count, 0),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let view = new Graph(p.blocks, p.result);
+        for id in flow.order {
+            facts.check_block(view, id)?;
+        }
+        if flow.order.len() < p.blocks.len() {
+            index = 0;
+            while index < p.blocks.len() {
+                if flow.rank[index] < 0 {
+                    facts.check_block(view, index)?;
+                }
+                index = index + 1;
+            }
+        }
+        return Ok(facts);
+    }
+
+    // Walk backwards only from actual cross-block reads to the defining
+    // block. The value ID is a visit stamp, including for irreducible cycles.
+    pub fn live_inputs() -> Vec<Vec<int>> {
+        let n = self.flow.rank.len();
+        let inputs: Vec<Vec<int>> = Vec::with_capacity(n);
+        while inputs.len() < n {
+            inputs.push(Vec::new());
+        }
+        if self.readers.len() == 0 {
+            return inputs;
+        }
+        let seen = filled(n, -1);
+        let work: Vec<int> = Vec::new();
+        let id = 0;
+        for head in self.heads {
+            let link = head;
+            while link >= 0 {
+                work.push(self.readers[link]);
+                link = self.links[link];
+            }
+            while work.len() > 0 {
+                let at = work.pop() ?? 0;
+                if seen[at] == id || at == self.owner[id] {
+                    continue;
+                }
+                seen[at] = id;
+                inputs[at].push(id);
+                let j = self.flow.starts[at];
+                while j < self.flow.starts[at + 1] {
+                    work.push(self.flow.predecessors[j]);
+                    j = j + 1;
+                }
+            }
+            id = id + 1;
+        }
+        return inputs;
+    }
+}
+
+fn analyze(Procedure p) -> Result<Analysis, Error> {
+    return Analysis::compute(p);
+}
+
+fn transform(Procedure p, Procedure -> Procedure pass) -> Result<Procedure, Error> {
+    let _ = analyze(p)?;
+    let result = pass(p);
+    let _ = analyze(result)?;
+    if result.result != p.result || result.blocks[0].params != p.blocks[0].params {
+        raise Error::ChangedSignature;
+    }
+    return Ok(result);
+}
+
+fn rewrite_edge(Edge e, Vec<int> ids, Vec<Vec<int>> extras) -> Edge {
+    let args = remap_args(e.args, ids);
+    if extras.len() > 0 {
+        for id in extras[e.target] {
+            args.push(ids[id]);
+        }
+    }
+    return new Edge(e.target, args);
+}
+
+fn rewrite(Block b, Vec<Width> params, Vec<int> ids, Vec<Vec<int>> extras) -> Block {
+    let nodes: Vec<Node> = Vec::with_capacity(b.nodes.len());
+    for node in b.nodes {
+        nodes.push(remap_node(node, ids));
+    }
+    let exit = match b.exit {
+        Exit::Return(v) => Exit::Return(ids[v]),
+        Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+        Exit::Jump(e) => Exit::Jump(rewrite_edge(e, ids, extras)),
+        Exit::Branch(c, y, n) => Exit::Branch(
+            ids[c],
+            rewrite_edge(y, ids, extras),
+            rewrite_edge(n, ids, extras),
+        ),
+        Exit::Unset => Exit::Unset,
+    };
+    return new Block(params, nodes, exit);
+}
+
+/// Convert verified block-local input without changing block indices.
+fn number_graph(Graph g) -> Result<Procedure, Error> {
+    let _ = verify_graph(g)?;
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    let base = 0;
+    for b in g.blocks {
+        let size = b.params.len() + b.nodes.len();
+        let ids: Vec<int> = Vec::with_capacity(size);
+        while ids.len() < size {
+            ids.push(base + ids.len());
+        }
+        blocks.push(rewrite(b, b.params, ids, Vec::new()));
+        base = base + size;
+    }
+    return Ok(new Procedure(blocks, g.result));
+}
+
+/// Compatibility lowering for any GraphBackend. Keep explicit parameters
+/// first and append only the values needed on each path.
+fn localize(Procedure p) -> Result<Graph, Error> {
+    if p.blocks.len() == 1 {
+        let single = new Graph(p.blocks, p.result);
+        let _ = verify_graph(single)?;
+        return Ok(single);
+    }
+    let facts = analyze(p)?;
+    let extras = facts.live_inputs();
+    let ids = filled(facts.owner.len(), -1);
+    let blocks: Vec<Block> = Vec::with_capacity(p.blocks.len());
+    for b in p.blocks {
+        let index = blocks.len();
+        if facts.flow.rank[index] < 0 {
+            blocks.push(b);
+            continue;
+        }
+        let params = b.params;
+        if extras[index].len() > 0 {
+            params = Vec::with_capacity(b.params.len() + extras[index].len());
+            for w in b.params {
+                params.push(w);
+            }
+        }
+        let next = facts.base[index];
+        for w in b.params {
+            ids[next] = next - facts.base[index];
+            next = next + 1;
+        }
+        for id in extras[index] {
+            ids[id] = params.len();
+            params.push(facts.widths[id]);
+        }
+        let local = params.len();
+        while next < facts.base[index + 1] {
+            ids[next] = local;
+            next = next + 1;
+            local = local + 1;
+        }
+        blocks.push(rewrite(b, params, ids, extras));
+    }
+    let result = new Graph(blocks, p.result);
+    if facts.flow.order.len() < blocks.len() {
+        return Ok(remove_unreachable(result));
+    }
+    return Ok(result);
+}
