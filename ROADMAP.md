@@ -76,7 +76,8 @@ from optimized MIR text or a [binary CNMIR section](docs/coil.md#binary-mir-from
 The fixtures cover scalar selections, branches,
 loops and arithmetic across both Coil engines and all three Armature targets.
 
-1. **Compiler interface.** Connect Coil’s driver to the binary reader.
+1. **Compiler interface.** The optional [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
+   selects verified compiler output. Add an in-process handoff from Coil.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
    let the driver supply runtime functions. Add managed values and indirect calls. Keep unsupported

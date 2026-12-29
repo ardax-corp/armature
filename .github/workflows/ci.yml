@@ -45,3 +45,27 @@ jobs:
       - run: scripts/bench-graphs.sh --check --samples 1 --nodes 5000
         env:
           COIL_STDLIB: .tools/stdlib/src
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: armature
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+        with:
+          stdlib: "true"
+          stdlib-ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+        id: toolkit
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-lang
+          ref: refs/tags/edge
+          path: coil-lang
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify the optional archive driver
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          scripts/build-archive.sh
+          scripts/check-archive.sh

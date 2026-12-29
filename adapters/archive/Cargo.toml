@@ -1,0 +1,13 @@
+[package]
+name = "armature-select"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Optional driver glue. Use the same Coil checkout as the archive producer.
+[dependencies]
+coil-cli = { path = "coil-lang/coil-cli" }
+compiler = { path = "coil-lang/compiler" }
+
+[profile.dev]
+debug = 0

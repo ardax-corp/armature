@@ -218,6 +218,54 @@ masked and total arithmetic semantics for other frontends. See
 [issue #28](https://github.com/ardax-corp/armature/issues/28) for remaining
 runtime integration work.
 
+## Compile selected functions from a Coil archive
+
+Use this optional Linux driver to compile a group of scalar functions
+from a trusted `.ccoil` file. It calls Coil's archive reader, checks the
+memory strategy bindings and passes the selected bodies to the
+[binary MIR adapter](#binary-mir-from-a-compiler-driver). This avoids
+formatting and parsing diagnostic text. The selector reads the archive
+without running the input program. As with Coil itself, archive checks
+do not establish provenance. Use archives from a build you trust.
+
+The selector is a small Rust tool because it calls the existing compiler's
+Rust APIs. It needs a recent stable Rust toolchain, Cargo and a matching
+Coil source checkout. The adapter, instruction selection and object writer
+are written in Coil. Other Armature APIs have no Rust build dependency.
+
+Install the [toolkit and standard library](../README.md#run-locally).
+For an edge toolkit, run these commands from the Armature checkout.
+If you already have matching sources, set `COIL_LANG` to that directory
+instead. The default is `../coil-lang`.
+
+```sh
+git clone --branch edge --depth 1 https://github.com/ardax-corp/coil-lang.git .tools/coil-lang-edge
+COIL_LANG=.tools/coil-lang-edge scripts/build-archive.sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/group.coil -o target/group.ccoil
+scripts/archive-object.sh target/group.ccoil --list | grep weighted
+scripts/archive-object.sh target/group.ccoil weighted_pick,weighted_total,bump_base \
+    x86_64 target/weighted.o
+readelf -Ws target/weighted.o
+```
+
+The list has the entry label (or `-` when absent), a tab and the exact
+body name. Supply names in the desired output order, separated by commas.
+Only functions retained by the compiler can be selected. Include every
+direct callee or provide its [binding](#link-a-second-object-or-c-helper).
+The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
+path you may pass the handler and the same `--sites`, `--host` and
+`--import` options as the file driver. An error leaves any existing
+output object unchanged.
+
+The archive and native MIR versions are independent. If the reader rejects
+a newer archive, rebuild the selector using the same Coil revision as the
+producer. If the MIR version changes, the adapter needs an explicit format
+review. Run `scripts/check-archive.sh` after building to exercise all three
+targets, compare grouped and split execution on the host and test failure
+handling. This driver produces a C-callable object. It does not initialize
+the Coil runtime, load external libraries or package a complete application.
+
 ## Binary MIR from a compiler driver
 
 With both `adapters` and `src` on the module search path, call
@@ -287,12 +335,10 @@ With Clang, LLD and QEMU user mode installed, run
 `scripts/check-section-calls.sh` next to verify the linked AArch64 and
 RISC-V callers.
 
-A complete `.ccoil` archive contains additional data and many functions.
-The binary reader requires the compiler to provide a section containing only supported bodies.
-The test helper extracts known adjacent bodies from controlled fixtures
-only. For arbitrary source files, keep using `scripts/coil-object.sh`
-until Coil's driver exposes this boundary. Use trusted compiler output,
-since the adapter does not replace Coil's archive verifier.
+The binary reader needs a section containing only supported bodies.
+Use the [archive driver](#compile-selected-functions-from-a-coil-archive)
+for real archives. The Python helper in the adapter tests assumes known
+adjacent bodies and is only suitable for those controlled fixtures.
 
 ### Link a second object or C helper
 

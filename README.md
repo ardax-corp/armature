@@ -24,6 +24,10 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend.o
 ```
 
+For several functions or separate compilation, the optional
+[archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
+selects optimized bodies from a trusted `.ccoil` file by name.
+
 ## Choose an API
 
 - Use [typed functions](docs/typed.md) for [Bool](docs/typed.md#booleans), I32 and I64 parameters, reusable
