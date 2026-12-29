@@ -1,4 +1,5 @@
 use coil::ownership::verify_owned;
+use coil::guards::failure;
 use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
@@ -196,6 +197,20 @@ enum Retention {
     Disabled,
     Hook(string),
     CoilRc,
+}
+
+// Inline at each borrowed scalar read. An unsigned comparison also
+// rejects negative indices. Never consume a runtime bail sentinel as data.
+fn checked_index(string handler) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    let length = entry.push(Node::Direct(handler + "!len", [1], w));
+    let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
+    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, 2]), new Edge(2, [3]));
+    let read = Block::new([w, w, w]);
+    let word = read.push(Node::Direct(handler + "!index", [0, 1, 2], w));
+    read.exit = Exit::Return(word);
+    return new Graph([entry, read, failure(handler, 5)], w);
 }
 
 class Reader {
@@ -1124,6 +1139,41 @@ impl Reader {
         return id;
     }
 
+    fn heap_parameter(Source entry) -> Result<int, string> {
+        let source = self.word()?;
+        if source >= self.count ||
+           self.data[self.types + source] as int != 3 ||
+           position(entry.inputs, source) < 0 {
+            raise "expected borrowed MIR heap parameter";
+        }
+        return Ok(source);
+    }
+
+    fn runtime_index(Source entry, Source block, string handler, int context, Trace trace) {
+        let dst = self.word()?;
+        let width = self.width(dst)?;
+        let source = self.heap_parameter(entry)?;
+        let index = self.value(Width::I64)?;
+        // Preserve checks even when an upstream pass marked a read safe.
+        if self.octet()? > 1 {
+            raise "invalid MIR index flag";
+        }
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+        let read = Node::Direct(handler + "!checked", [context, source, index, site], Width::I64);
+        if width == Width::I64 {
+            block.nodes.push(read);
+        } else {
+            let raw = self.temporary(block, read);
+            let conversion = if width == Width::F64 {
+                Conversion::Bitcast
+            } else {
+                Conversion::ToBool
+            };
+            block.nodes.push(Node::Convert(conversion, raw));
+        }
+        block.outputs.push(dst);
+    }
+
     // coil_native_alloc copies an array from full-width words, including
     // for byte storage. The runtime owns allocation and object layout.
     fn runtime_array(Source block, string handler, int context) -> Result<int, string> {
@@ -1266,6 +1316,8 @@ impl Reader {
             entry.inputs.push(id);
         }
         let kind = self.octet()?;
+        let start = trace.sites.len();
+        let indexed = false;
         let scalar_return = retention == Retention::CoilRc && kind != 3;
         let result = if scalar_return {
             scalar(kind)?
@@ -1326,14 +1378,14 @@ impl Reader {
             let array = -1;
             for i in 0..count {
                 let tag = self.octet()?;
+                if tag == 9 && retention == Retention::CoilRc && !owned && array < 0 {
+                    self.runtime_index(entry, block, handler, context, trace)?;
+                    indexed = true;
+                    continue;
+                }
                 if tag == 10 && retention == Retention::CoilRc && array < 0 {
                     let dst = self.value(Width::I64)?;
-                    let source = self.word()?;
-                    if source >= self.count ||
-                       self.data[self.types + source] as int != 3 ||
-                       position(entry.inputs, source) < 0 {
-                        raise "expected MIR length parameter";
-                    }
+                    let source = self.heap_parameter(entry)?;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
                     continue;
@@ -1523,7 +1575,6 @@ impl Reader {
             self.forwarding.dispatch(slot, symbol)?;
             let _ = symbols.insert(handler + "$" + slot.show(), symbol);
         }
-        let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         if self.has_capture && n > 1 {
             graph = plan_captures(graph);
@@ -1536,6 +1587,14 @@ impl Reader {
         }
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
+        }
+        if indexed {
+            return match inline_calls(graph, handler + "!checked", checked_index(handler)) {
+                Ok(expanded) => Ok(expanded),
+                Err(_) => {
+                    raise "invalid MIR indexed read";
+                },
+            };
         }
         if self.has_copy && !symbols.contains(handler + "@280") {
             let mode = if self.access == MemoryAccess::Native {
@@ -1799,6 +1858,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc {
+        let _ = symbols.insert(handler + "!index", "coil_native_index");
+        declare_import(
+            "coil_native_index",
+            new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!len", "coil_native_len");
         declare_import(
             "coil_native_len",

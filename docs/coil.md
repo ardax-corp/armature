@@ -193,6 +193,7 @@ the following reason codes.
 | 2 | division by zero | Zero divisor in division or remainder |
 | 3 | negative exponent | Integer exponent below zero, including for bases 0 and ±1 |
 | 4 | shift count out of range | Count below zero or above 63 |
+| 5 | index out of bounds | Negative index or index at least the vector length in a [borrowed read](#read-a-vector-element) |
 
 The site is the numeric part of the destination MIR value. For example,
 `v17 = idiv v0, v1` supplies 17. Interpret it within the imported function
@@ -436,8 +437,8 @@ scripts/check-runtime.sh
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also builds and reads four kinds of scalar vectors. Link-time wrappers
-forward 68 allocations, 34 length reads, 102 retains and 34 releases to
-the real runtime. These counts exclude calls within Coil's own object,
+forward 68 allocations, 102 length reads, 68 indexed reads, 102 retains
+and 34 releases to the real runtime. These counts exclude calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
 
 For this fixture only, the script resolves private implementation names
@@ -493,8 +494,37 @@ Pass the vector handle as an I64 and keep it live throughout the call.
 Both functions leave ownership with the caller. The adapter lowers MIR
 `arraylen` on a managed parameter to `coil_native_len(handle)`. The helper
 needs only the handle, so the same function works for word and packed
-byte storage. Indexed reads remain unsupported because bounds failures
-also require propagating the runtime's trap state.
+byte storage.
+
+### Read a vector element
+
+Compile scalar reads from the [sample archive](#return-a-scalar-vector-literal)
+with `--coil-rc` or `import_coil_rc`. To identify the failing expression,
+supply a [trap handler](#integer-traps) and keep the site table alongside
+the object.
+
+```bash
+scripts/archive-object.sh target/samples.ccoil read_int,read_float,read_bool,read_byte,read_pair \
+    x86_64 target/index.o report --coil-rc --sites 2>target/index.sites
+```
+
+Each reader takes the live context, a borrowed vector handle and a signed
+I64 index. `read_pair` takes a second index and adds the two integer
+elements with overflow checking. The results are I64 for integers and
+bytes, F64 for floats and Bool for booleans. Pass the exact vector type
+declared in Coil. MIR represents these handles with the same opaque type.
+
+Armature checks each index against `coil_native_len(handle)` before calling
+`coil_native_index(context, handle, index)`. Even reads marked unchecked
+in MIR receive this guard. A failed check invokes `report(5, site)` when
+configured and traps if the handler returns. In `read_pair`, a failing
+first index prevents both reads. A failing second index prevents the
+addition. Each operation has its own site.
+
+This is the standalone trap ABI. It does not run Coil's panic unwinder,
+deferred cleanup or backtrace printer. Indexing in owning variants,
+reference results, writes and indexing through managed temporaries remain
+unsupported.
 
 ### Transfer owned parameters
 

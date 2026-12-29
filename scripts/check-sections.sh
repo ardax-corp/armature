@@ -35,6 +35,8 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o target/check-index
+target/check-index
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
 target/check-tag
 for mode in group split; do

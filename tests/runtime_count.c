@@ -3,7 +3,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static unsigned allocations, lengths, retains, releases;
+static unsigned allocations, lengths, reads, retains, releases;
+
+extern long __real_coil_native_index(long, long, long);
+long __wrap_coil_native_index(long ctx, long handle, long i) {
+    if (!ctx || !handle || i < 0 || i > 1) abort();
+    ++reads;
+    return __real_coil_native_index(ctx, handle, i);
+}
 
 extern long __real_coil_native_len(long);
 long __wrap_coil_native_len(long handle) {
@@ -30,5 +37,5 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 }
 
 __attribute__((destructor)) static void report(void) {
-    fprintf(stderr, "Armature allocations %u lengths %u retains %u releases %u\n", allocations, lengths, retains, releases);
+    fprintf(stderr, "Armature allocations %u lengths %u reads %u retains %u releases %u\n", allocations, lengths, reads, retains, releases);
 }

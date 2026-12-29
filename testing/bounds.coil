@@ -1,0 +1,8 @@
+use samples::{numbers, read_int};
+use io::sync::println;
+
+fn main() {
+    let xs = numbers(3, 5);
+    println(read_int(xs, -1).show())?;
+    println(xs[0].show())?;
+}

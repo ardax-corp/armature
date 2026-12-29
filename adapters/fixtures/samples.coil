@@ -30,8 +30,38 @@ fn fits(Vec<byte> xs, int n) -> bool {
     return n <= xs.len();
 }
 
+#[inline(never)]
+fn read_int(Vec<int> xs, int i) -> int {
+    return xs[i];
+}
+
+#[inline(never)]
+fn read_float(Vec<float> xs, int i) -> float {
+    return xs[i];
+}
+
+#[inline(never)]
+fn read_bool(Vec<bool> xs, int i) -> bool {
+    return xs[i];
+}
+
+#[inline(never)]
+fn read_byte(Vec<byte> xs, int i) -> byte {
+    return xs[i];
+}
+
+#[inline(never)]
+fn read_pair(Vec<int> xs, int i, int j) -> int {
+    return xs[i] + xs[j];
+}
+
 fn main() {
     let xs = numbers(1, 2);
+    println(read_int(xs, 0).show())?;
+    println(read_float(doubles(0.5, -3.25), 0).show())?;
+    println(read_bool(flags(false, true), 1).show())?;
+    println(read_byte(octets(1 as byte, 255 as byte), 0).show())?;
+    println(read_pair(xs, 0, 1).show())?;
     println(size(xs).show())?;
     println(fits(octets(0 as byte, 1 as byte), 2).show())?;
     println(xs[0].show())?;

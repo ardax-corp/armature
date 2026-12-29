@@ -101,8 +101,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Scalar vector returns](docs/coil.md#return-a-scalar-vector-literal)
    use the runtime allocator and transfer one owner to the caller.
    [Length reads](docs/coil.md#read-a-vector-length) use the runtime helper
-   with a liveness check for owned inputs. Connect bounds failures to
-   runtime trap propagation before adding indexed reads.
+   with a liveness check for owned inputs. [Borrowed scalar reads](docs/coil.md#read-a-vector-element)
+   report bounds failures through the standalone trap ABI. Connect that
+   ABI to Coil's panic unwinder before enabling reads in owning functions.
    Add managed temporaries, closures that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

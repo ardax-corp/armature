@@ -5,6 +5,7 @@ non-inlined scalar functions next to one another immediately before main.
 Keep inline scopes intact and rebuild the body count for each test.
 """
 from pathlib import Path
+import os
 import re
 import struct
 import subprocess
@@ -525,6 +526,52 @@ def iteration():
     print("Loop-local closures and one- and two-iteration overlaps checked")
 
 
+def indexed():
+    header, bodies = fixture_bodies("samples")
+    names = ["read_int", "read_float", "read_bool", "read_byte", "read_pair"]
+    source = Path("adapters/fixtures/samples.coil").read_bytes()
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    path = Path("target/index.cnmir")
+    path.write_bytes(data)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                              "bounds", "--coil-rc", "--sites"], capture_output=True, check=True)
+        Path(f"target/{arch}-index.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [(site, body, source[start:end].strip()) for site, body, _, _, start, end, _ in rows] == [
+            (0, 0, b"xs[i]"), (1, 1, b"xs[i]"), (2, 2, b"xs[i]"), (3, 3, b"xs[i]"),
+            (4, 4, b"xs[i]"), (5, 4, b"xs[j]"), (6, 4, b"xs[i] + xs[j]")]
+    # Coil reports a one-based line and zero-based byte column here.
+    start = rows[0][4]
+    line = source[:start].count(b"\n") + 1
+    column = start - source.rfind(b"\n", 0, start) - 1
+    expected = f"panic: index out of bounds at adapters/fixtures/samples.coil:{line}:{column}"
+    for engine in ("native", "wasm"):
+        run = subprocess.run(["coil", "--engine", engine, "--root", "adapters/fixtures",
+                              "--root", os.environ.get("COIL_STDLIB", "../coil-stdlib/src"),
+                              "--auto-par", "off", "--fold-calls", "off", "testing/bounds.coil"],
+                             capture_output=True, text=True)
+        assert run.returncode == 1 and expected in run.stderr, run
+    single = header + struct.pack("<I", 1) + bodies["read_int"]
+    op = struct.pack("<BIIIB", 9, 2, 0, 1, 0)
+    assert single.count(op) == 1
+    for args, error in [
+        ((2, 1, 1, 0), "expected borrowed MIR heap parameter"),
+        ((0, 0, 1, 0), "unsupported MIR type 3"),
+        ((2, 0, 0, 0), "unsupported MIR type 3"),
+        ((2, 0, 1, 2), "invalid MIR index flag"),
+    ]:
+        reject(single.replace(op, struct.pack("<BIIIB", 9, *args)), error, "read_int", "--coil-rc")
+    # A trusted upstream proof must not suppress the adapter's guard.
+    for flag in (0, 1):
+        path.write_bytes(single.replace(op, op[:-1] + bytes([flag])))
+        obj = subprocess.check_output(["target/test-section", "x86_64", "read_int", path, "--coil-rc"])
+        if flag == 0:
+            checked = obj
+        else:
+            assert obj == checked
+
+
 def arrays():
     header, bodies = fixture_bodies("samples")
     # Add a Bool token to the type table for the synthetic release.
@@ -543,7 +590,7 @@ def arrays():
     reject(prefix + owned.replace(single, struct.pack("<I", 2) + drop + read),
            "MIR parameter already consumed", name, "--coil-rc")
     reject(prefix + body.replace(read, struct.pack("<BII", 10, 1, 1)),
-           "expected MIR length parameter", "size", "--coil-rc")
+           "expected borrowed MIR heap parameter", "size", "--coil-rc")
     reject(prefix + body, "expected managed MIR result", "size", "--retain-return", "retain_text")
     owned = owned.replace(single, struct.pack("<I", 2) + read + drop)
     names = "numbers,doubles,flags,octets,size,fits"
@@ -871,6 +918,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    indexed()
     arrays()
     retained()
     locations()
