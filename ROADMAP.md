@@ -84,6 +84,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers,
+   [capture-free named functions](docs/coil.md#pass-named-functions-from-coil),
    [runtime selection in branches and loops](docs/coil.md#choose-a-callback-at-runtime)
    and [forwarding across objects](docs/coil.md#forward-callbacks-across-objects)
    through typed imports.

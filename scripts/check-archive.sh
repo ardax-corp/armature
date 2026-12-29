@@ -27,8 +27,13 @@ contract=(--callback relay_word 1 apply_word i64,i64,i64
           --callback choose_amount 2 apply_amount f64,i64,f64,i64)
 choices=$work/choices.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/choices.coil -o "$choices"
+"$driver" "$choices" --list > "$work/entries"
+bump=$(label bump)
+decrease=$(label decrease)
 for arch in x86_64 aarch64 riscv64; do
-    "$driver" "$choices" bump,decrease,pick_word,pick_loop "$arch" "$work/choices.o" \
+    "$driver" "$choices" --closure bump,decrease,named_choice,pick_loop "$arch" "$work/choices.o" \
+        --function "$bump" 11 invoke_choice i64,i64,i64 \
+        --function "$decrease" 22 invoke_choice i64,i64,i64 \
         --callback pick_word 1 invoke_choice i64,i64,i64 \
         --callback pick_word 2 invoke_choice i64,i64,i64 \
         --callback pick_loop 1 invoke_choice i64,i64,i64 \

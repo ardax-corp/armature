@@ -130,6 +130,12 @@ impl Forwarding {
         }
     }
 
+    pub fn scalar_target(int label) {
+        if self.expected.contains(label) {
+            raise "MIR function target requires scalar parameters";
+        }
+    }
+
     pub fn verify(Vec<string> dispatchers) {
         for entry in self.supplied {
             if self.expected.get_or(entry.key, 0) != entry.value {

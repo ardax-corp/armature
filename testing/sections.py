@@ -345,10 +345,17 @@ def callbacks():
 
 def choices():
     header, bodies = fixture_bodies("choices")
-    names = ["decrease", "pick_word", "pick_loop"]
+    names = ["decrease", "pick_word", "pick_loop", "named_choice"]
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[k] for k in names)
     opts = []
-    for name in names[1:]:
+    def label(name):
+        return struct.unpack_from("<I", bodies[name], 8 + len(name))[0]
+    # The other module already defines bump. Exercise both an imported
+    # target and a definition in this group.
+    opts.extend(["--import", str(label("bump")), "bump", "i64,i64"])
+    for name, handle in [("bump", "11"), ("decrease", "22")]:
+        opts.extend(["--function", str(label(name)), handle, "invoke_choice", "i64,i64,i64"])
+    for name in names[1:3]:
         for index in ("1", "2"):
             opts.extend(["--callback", name, index, "invoke_choice", "i64,i64,i64"])
     # The toolkit currently emits a diamond and phi. Exercise the equivalent
@@ -365,13 +372,39 @@ def choices():
             obj.write_bytes(subprocess.check_output(["target/test-section", arch, key, path, *opts]))
             relocs = subprocess.check_output(["readelf", "-rW", obj], text=True)
             assert relocs.count("invoke_choice") == 2, relocs
-    reject(data, "unbound MIR heap parameter", key, *opts[5:])
+    reject(data, "unbound MIR heap parameter", key, *opts[:14], *opts[19:])
+    reject(data, "unbound MIR function", key, *opts[:4], *opts[9:])
+    reject(data, "missing or incompatible MIR function target", key, *opts[4:])
+    reject(data, "invalid or duplicate MIR function label", key, *opts, *opts[4:9])
+    reject(data, "duplicate MIR function handle", key, *opts[:11], "11", *opts[12:])
+    reject(data, "missing or incompatible MIR function target", key, *opts[:3], "i64,bool", *opts[4:])
+    alloc = struct.pack("<BIB5I", 16, 3, 4, label("bump"), 65536, 0, 0, 0)
+    assert data.count(alloc) == 1
+    for offset, error in [(10, "arity"), (14, "captured"), (18, "captured"), (22, "captured")]:
+        bad = bytearray(alloc)
+        bad[offset] = 1
+        reject(data.replace(alloc, bad), error, key, *opts)
+    home = struct.pack("<BIII", 34, 10, 0, 9)
+    assert data.count(home) == 1
+    reject(data.replace(home, struct.pack("<BIII", 34, 10, 0, 0)),
+           "unsupported MIR callback home", key, *opts)
+    ret = struct.pack("<BBIBI", 2, 1, 7, 0, 0)
+    assert ret in bodies["named_choice"]
+    reject(data.replace(bodies["named_choice"], bodies["named_choice"].replace(
+        ret, struct.pack("<BBIBI", 2, 1, 9, 0, 0))), "callback home word escaped", key, *opts)
     reject(data, "unbound MIR heap parameter", key, *opts[:-5])
     wrong = opts.copy()
     wrong[-2] = "different_choice"
     reject(data, "conflicting MIR callback dispatchers", key, *wrong)
+    resume = struct.pack("<BIBIBI", 28, 0, 0, 152, 0, 0)
+    assert data.count(resume) == 1
+    reject(data.replace(resume, struct.pack("<BIBIBI", 28, 0, 0, 150, 0, 0)),
+           "unexpected MIR callback cleanup", key, *opts)
     wrong = ["i64,i64,f64" if s == "i64,i64,i64" else s for s in opts]
-    reject(data, "signature mismatch", key, *wrong)
+    reject(data, "incompatible MIR function target", key, *wrong)
+    # With matching target signatures, reject a mismatch at the merged call itself.
+    plain = header + struct.pack("<I", 2) + bodies["pick_word"] + bodies["pick_loop"]
+    reject(plain, "signature mismatch", "pick_word,pick_loop", *wrong[14:])
     clear = struct.pack("<BII", 20, 18, 27)
     assert data.count(clear) == 1
     reject(data.replace(clear, struct.pack("<BII", 20, 18, 0)),
@@ -379,7 +412,7 @@ def choices():
     for operation in (phi, select):
         bad = operation[:-4] + struct.pack("<I", 3)
         reject(data.replace(phi, bad), "expected MIR callback handle", key, *opts)
-    print("Callback phi, select, loop back edges and incompatible origins checked")
+    print("Callback choices, named functions, cleanup and incompatible origins checked")
 
 
 def memory():

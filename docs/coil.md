@@ -270,7 +270,7 @@ fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
-path you may pass the handler and the same `--sites`, `--host`, `--callback`,
+path you may pass the handler and the same `--sites`, `--host`, `--callback`, `--function`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
 output object unchanged.
 
@@ -473,15 +473,22 @@ still rely on the destination's binding.
 
 In [this example](../adapters/fixtures/choices.coil), `pick_word` invokes
 one of two functions and `pick_loop` changes the function between calls.
-Both take callbacks at zero-based positions 1 and 2. The
+Both take callbacks at zero-based positions 1 and 2. A third function,
+`named_choice`, passes the named functions `bump` and `decrease` to
+`pick_word` from Coil. The
 [C dispatcher](../tests/choices.c) maps handle 11 to `bump` and 22 to
 `decrease`. Run on x86-64 Linux after building the archive driver.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/choices.coil -o target/choices.ccoil
-scripts/archive-object.sh target/choices.ccoil bump,decrease,pick_word,pick_loop \
+scripts/archive-object.sh target/choices.ccoil --list > target/choices.tsv
+bump=$(awk '$2 == "bump" {print $1}' target/choices.tsv)
+decrease=$(awk '$2 == "decrease" {print $1}' target/choices.tsv)
+scripts/archive-object.sh target/choices.ccoil --closure bump,decrease,named_choice,pick_loop \
     x86_64 target/choices.o \
+    --function "$bump" 11 invoke_choice i64,i64,i64 \
+    --function "$decrease" 22 invoke_choice i64,i64,i64 \
     --callback pick_word 1 invoke_choice i64,i64,i64 \
     --callback pick_word 2 invoke_choice i64,i64,i64 \
     --callback pick_loop 1 invoke_choice i64,i64,i64 \
@@ -490,11 +497,35 @@ cc -DCHOICES_MAIN tests/choices.c target/choices.o -o target/choices
 target/choices
 ```
 
-The program prints the branch and loop results for each input from −2
+The program prints the branch, loop and named-call results for inputs from −2
 through 16 and checks how often the dispatcher ran. The caller must keep
 both handles valid throughout the call. A MIR `ClearWord` on a borrowed
 handle has no managed frame root to release and yields the false unit
 token. The adapter does not allocate closures or manage captures.
+
+### Pass named functions from Coil
+
+Use `--function LABEL HANDLE DISPATCHER RESULT,i64[,PARAM...]` for each
+capture-free function value created by the selected bodies. Look up the
+entry label in the same archive with `--list`, as shown above. Choose a
+stable integer handle unique within the dispatcher and teach the dispatcher
+to call the corresponding target. Include the target explicitly among
+the selected names or supply a matching `--import`. The target takes
+only the scalar arguments after the handle. For example, the dispatcher
+`invoke_choice` takes two integers and calls `bump` with just the second.
+The adapter verifies both signatures. The dispatcher owns the mapping
+from handles to implementations.
+
+For library use, pass a vector of
+`new FunctionBinding(label, handle, symbol, signature)` as the fourth
+argument to `coil::section::import_functions(section, names, options, functions)`.
+Use the same `Imports` options and dispatcher prototypes as for borrowed
+parameters. This API also returns the graphs and trap sites.
+
+The generated code uses constant handles. There is no runtime allocation
+or reference counting for these values. The reader accepts only the
+compiler's reference cleanup for these handles. Custom cleanup, partial
+application, captures and escaping handles remain unsupported.
 
 ### Forward callbacks across objects
 

@@ -57,6 +57,14 @@ class CallbackBinding {
     pub signature: Prototype,
 }
 
+/// A capture-free MIR function represented by a stable dispatcher handle.
+class FunctionBinding {
+    pub label: int,
+    pub handle: int,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -87,6 +95,12 @@ class Reader {
     active: HashMap<int, int>,
     forwarding: Forwarding,
     choices: Vec<int>,
+    functions: Vec<FunctionBinding>,
+    targets: HashMap<int, int>,
+    home_words: HashSet<int>,
+    zeros: HashSet<int>,
+    homes: HashSet<int>,
+    home_limit: int,
 }
 
 impl Reader {
@@ -138,6 +152,9 @@ impl Reader {
     fn width(int id) -> Result<Width, string> {
         if id >= self.count {
             raise "invalid MIR value index";
+        }
+        if self.home_words.len() > 0 && self.home_words.contains(id) {
+            raise "callback home word escaped";
         }
         return scalar(self.data[self.types + id] as int);
     }
@@ -373,6 +390,34 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // A named function with no environment has no object identity visible
+    // through the borrowed callback API. Never expose a handle as an address.
+    fn function_value(Source block) {
+        let dst = self.choice_value(3, Width::I64)?;
+        self.expect(4)?;
+        let label = self.word()?;
+        let i = self.targets.get_or(label, -1);
+        if i < 0 {
+            raise "unbound MIR function " + label.show();
+        }
+        let item = self.functions[i];
+        let operand = self.word()?;
+        if operand != ((item.signature.params.len() - 1) << 16) {
+            raise "unsupported MIR function operand or arity";
+        }
+        // No partial arguments, capture values or capture kinds.
+        for j in 0..3 {
+            if self.word()? != 0 {
+                raise "captured MIR function unsupported";
+            }
+        }
+        let binding = self.callbacks.len() - self.functions.len() + i;
+        let origin = self.forwarding.parameter(0xffffffff, 0, binding);
+        self.forwarding.incoming(self.active.get_or(dst, -1), origin);
+        block.nodes.push(Node::Const(Width::I64, item.handle));
+        block.outputs.push(dst);
+    }
+
     fn instruction(Source block, HashMap<int, bool> flags, string handler, HashSet<int> wrapping) {
         let tag = self.octet()?;
         if tag <= 2 {
@@ -383,7 +428,11 @@ impl Reader {
             if w == Width::Bool && bits != 0 && bits != 1 {
                 raise "invalid MIR Boolean";
             }
-            block.outputs.push(self.value(w)?);
+            let dst = self.value(w)?;
+            if self.functions.len() > 0 && w == Width::I64 && bits == 0 {
+                let _ = self.zeros.insert(dst);
+            }
+            block.outputs.push(dst);
             block.nodes.push(Node::Const(w, bits));
         } else if tag == 3 || tag == 4 {
             let op = self.octet()?;
@@ -507,7 +556,16 @@ impl Reader {
                         ),
                     );
             } else if op == 2 && w == Width::I64 {
-                block.nodes.push(Node::Convert(Conversion::BoolToI32, self.value(Width::Bool)?));
+                let src = self.word()?;
+                if self.functions.len() > 0 && self.active.contains(src) {
+                    // A private GC home alias has no scalar IR definition.
+                    let _ = self.home_words.insert(dst);
+                    return;
+                }
+                if self.width(src)? != Width::Bool {
+                    raise "wrong type for MIR v" + src.show();
+                }
+                block.nodes.push(Node::Convert(Conversion::BoolToI32, src));
                 block.outputs.push(-2);
                 block.nodes.push(Node::Convert(Conversion::ZeroExtend, -2));
             } else {
@@ -552,7 +610,33 @@ impl Reader {
             // Resolve once the section's forward definitions are known.
             block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
             block.outputs.push(dst);
-        } else if tag == 20 {
+        } else if tag == 16 && self.functions.len() > 0 {
+            self.function_value(block)?;
+        } else if tag == 34 && self.functions.len() > 0 {
+            // No HomeLoad, exception/defer homes or managed frames are
+            // supported. Only a callback root or its zero clear can be stored.
+            let dst = self.value(Width::Bool)?;
+            let home = self.word()?;
+            if home >= self.home_limit {
+                self.home_limit = home + 1;
+            }
+            let src = self.word()?;
+            if self.home_words.contains(src) {
+                let _ = self.homes.insert(home);
+            } else if !self.zeros.contains(src) {
+                raise "unsupported MIR callback home";
+            }
+            block.nodes.push(Node::Const(Width::Bool, 0));
+            block.outputs.push(dst);
+        } else if (tag == 52 || tag == 53) && self.functions.len() > 0 {
+            let dst = self.value(Width::Bool)?;
+            if !self.active.contains(self.word()?) {
+                raise "unsupported MIR callback reference count";
+            }
+            self.expect(0)?; // No conditional reference count operations.
+            block.nodes.push(Node::Const(Width::Bool, 0));
+            block.outputs.push(dst);
+        } else if tag == 20 || tag == 31 {
             // ClearWord drops a scanned frame root. Borrowed handles never
             // create such roots here. Only the false unit token remains.
             let dst = self.value(Width::Bool)?;
@@ -632,15 +716,78 @@ impl Reader {
         for i in 0..8 {
             self.table(4)?;
         }
-        if self.word()? != 0 {
+        // Every home must be accounted for by a borrowed function root.
+        // A defer home base is unsupported.
+        let count = self.word()?;
+        if count != self.homes.len() || count != self.home_limit {
             raise "MIR defer homes unsupported";
         }
-        self.expect(0)?;
-        self.expect(0)?;
-        self.expect(0)?;
-        if self.word()? != 0xffffffff {
-            raise "paired MIR body unsupported";
+        for i in 0..count {
+            self.expect(0)?; // i64
         }
+        self.expect(0)?;
+        self.expect(0)?;
+    }
+
+    fn pad_word(int expected) {
+        if self.word()? != expected {
+            raise "unexpected MIR callback cleanup";
+        }
+    }
+
+    // Only the compiler's root-release pad is inert for immortal handles.
+    // Validate its entire program, including the unwind resume intrinsic.
+    // User cleanup, nested pads and arbitrary host calls must never vanish.
+    fn cleanup(string name, Trace trace) {
+        let n = self.homes.len();
+        if self.octet()? != 1 || n == 0 {
+            raise "unsupported MIR cleanup";
+        }
+        self.name(to_bytes(name + "$pad"))?;
+        self.pad_word(0)?;
+        self.pad_word(2 + 2 * n)?;
+        self.expect(0)?;
+        self.expect(0)?;
+        for i in 0..n {
+            self.expect(0)?;
+            self.expect(2)?;
+        }
+        self.pad_word(0)?; // No parameters, one i64 result.
+        self.expect(0)?;
+        self.expect(255)?;
+        self.pad_word(0)?;
+        self.expect(0)?;
+        self.pad_word(1)?;
+        self.pad_word(0)?;
+        self.pad_word(2 + 2 * n)?;
+        for i in 0..n {
+            let id = 2 + 2 * i;
+            self.expect(33)?; // HomeLoad
+            self.pad_word(id)?;
+            self.pad_word(i)?;
+            self.expect(53)?; // RcDec
+            self.pad_word(id + 1)?;
+            self.pad_word(id)?;
+            self.expect(0)?;
+        }
+        self.expect(28)?; // HostInvoke UNWIND_RESUME
+        self.pad_word(0)?;
+        self.expect(0)?;
+        self.pad_word(152)?;
+        self.expect(0)?; // Plain scalar layout.
+        self.pad_word(0)?;
+        self.expect(0)?; // iconst 0
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        self.pad_word(1)?;
+        self.expect(2)?; // return v1
+        self.expect(1)?;
+        self.pad_word(1)?;
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.metadata(trace, false)?;
+        self.expect(0)?;
+        self.pad_word(0xffffffff)?;
     }
 
     pub fn done() -> bool {
@@ -678,6 +825,9 @@ impl Reader {
                 for i in 0..params.len() {
                     let index = self.positions.get_or(item.symbol + "#" + i.show(), -1);
                     if index >= 0 {
+                        if self.targets.contains(item.label) {
+                            raise "MIR function target requires scalar parameters";
+                        }
                         if params[i] != Width::I64 {
                             raise "imported MIR callback must occupy an i64 parameter";
                         }
@@ -699,6 +849,9 @@ impl Reader {
             }
         }
         self.forwarding.verify(dispatchers)?;
+        for item in self.functions {
+            self.forwarding.scalar_target(item.label)?;
+        }
     }
 
     pub fn body(
@@ -729,6 +882,12 @@ impl Reader {
         self.next = 5 * self.count;
         self.has_copy = false;
         self.types = self.take(self.count)?;
+        if self.functions.len() > 0 {
+            self.home_words.clear();
+            self.zeros.clear();
+            self.homes.clear();
+            self.home_limit = 0;
+        }
         let entry = Source::new(0);
         let arity = self.word()?;
         // A heap parameter must lead to a bound indirect call. Keep
@@ -815,6 +974,14 @@ impl Reader {
         let start = trace.sites.len();
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         self.metadata(trace, trace.sites.len() > start)?;
+        if self.homes.len() > 0 {
+            self.cleanup(name, trace)?;
+        } else {
+            self.expect(0)?;
+        }
+        if self.word()? != 0xffffffff {
+            raise "paired MIR body unsupported";
+        }
         if self.has_copy && !symbols.contains(handler + "@280") {
             let mode = if self.access == MemoryAccess::Native {
                 Access::UnalignedWords
@@ -888,6 +1055,7 @@ fn decode_group(
     Vec<byte> section,
     Vec<string> names,
     Imports options,
+    Vec<FunctionBinding> functions,
     Trace trace,
 ) -> Result<Vec<Graph>, string> {
     let handler = options.handler;
@@ -902,6 +1070,22 @@ fn decode_group(
             raise "duplicate MIR callback binding";
         }
     }
+    let callbacks: Vec<CallbackBinding> = Vec::new();
+    for cb in options.callbacks {
+        callbacks.push(cb);
+    }
+    let targets: HashMap<int, int> = HashMap::new();
+    let handles: HashSet<string> = HashSet::new();
+    for i in 0..functions.len() {
+        let item = functions[i];
+        if item.label < 0 || item.label >= 0xffffffff || !targets.insert(item.label, i) {
+            raise "invalid or duplicate MIR function label";
+        }
+        if !handles.insert(item.symbol + "#" + item.handle.show()) {
+            raise "duplicate MIR function handle";
+        }
+        callbacks.push(new CallbackBinding("", 0, item.symbol, item.signature));
+    }
     let reader = new Reader(
         section,
         0,
@@ -911,11 +1095,17 @@ fn decode_group(
         access,
         0,
         false,
-        options.callbacks,
+        callbacks,
         positions,
         HashMap::new(),
         Forwarding::new(),
         Vec::new(),
+        functions,
+        targets,
+        HashSet::new(),
+        HashSet::new(),
+        HashSet::new(),
+        0,
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
@@ -941,8 +1131,8 @@ fn decode_group(
         }
         declare_import(host.symbol, host.signature, handler, signatures)?;
     }
-    for i in 0..options.callbacks.len() {
-        let cb = options.callbacks[i];
+    for i in 0..callbacks.len() {
+        let cb = callbacks[i];
         let params = cb.signature.params;
         if cb.parameter < 0 || params.len() == 0 || params[0] != Width::I64 {
             raise "expected callback parameter and leading i64 handle";
@@ -961,6 +1151,16 @@ fn decode_group(
             raise "duplicate MIR function";
         }
         graphs.push(g);
+    }
+    for item in functions {
+        let name = symbols.get_or(handler + "#" + item.label.show(), "");
+        let params: Vec<Width> = Vec::new();
+        for j in 1..item.signature.params.len() {
+            params.push(item.signature.params[j]);
+        }
+        if name == "" || signatures.declare(name, params, item.signature.result).unwrap_or(true) {
+            raise "missing or incompatible MIR function target";
+        }
     }
     reader.verify_callbacks(options.bindings, options.hosts)?;
     if !reader.done() {
@@ -1011,7 +1211,7 @@ fn import_group(
 ) -> Result<Vec<Graph>, string> {
     let options = Imports::new();
     options.handler = handler;
-    return decode_group(section, names, options, Trace::new(false));
+    return decode_group(section, names, options, Vec::new(), Trace::new(false));
 }
 
 /// Use the handler's second argument as an index into the returned site table.
@@ -1072,8 +1272,17 @@ fn import_configured(
     Vec<string> names,
     Imports options,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_functions(section, names, options, Vec::new());
+}
+
+fn import_functions(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    let graphs = decode_group(section, names, options, trace)?;
+    let graphs = decode_group(section, names, options, functions, trace)?;
     return Ok((graphs, trace.sites));
 }
 

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #endif
 
+extern long named_choice(long);
 extern long bump(long);
 extern long decrease(long);
 extern long pick_word(_Bool, long, long, long);
@@ -24,8 +25,11 @@ int check_choices(void) {
         long expected = 0;
         for (long i = 0; i < n; i++) expected += i == 0 || i > 3 ? 3 : -1;
         if (total != expected || calls != 1 + (n > 0 ? n : 0)) return 2;
+        calls = 0;
+        long named = named_choice(n);
+        if (named != selected || calls != 1) return 3;
 #ifndef CROSS_ENTRY
-        printf("%ld\n%ld\n", selected, total);
+        printf("%ld\n%ld\n%ld\n", selected, total, named);
 #endif
     }
     return pick_word(1, 22, 11, 9) != 8 || pick_word(0, 22, 11, 9) != 12;

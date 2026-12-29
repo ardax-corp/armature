@@ -37,11 +37,17 @@ fn pick_loop(int n, fn(int x) -> int a, fn(int x) -> int b) -> int {
     return total;
 }
 
+#[inline(never)]
+fn named_choice(int n) -> int {
+    return pick_word(n > 0, bump, decrease, n);
+}
+
 fn main() {
     let n = -2;
     while n <= 16 {
         println(pick_word(n > 0, bump, decrease, n).show())?;
         println(pick_loop(n, bump, decrease).show())?;
+        println(named_choice(n).show())?;
         n = n + 1;
     }
 }
