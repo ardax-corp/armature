@@ -11,9 +11,9 @@ fi
 if [[ $# == 2 && $2 == --list ]]; then
     exec "$selector" "$1" --list
 fi
-closure=false
+selection=--select
 if [[ ${2:-} == --closure ]]; then
-    closure=true
+    selection=--closure
     set -- "$1" "${@:3}"
 fi
 if [[ $# -lt 4 || $2 == --list || $4 != *.o || -d $4 || $1 -ef $4 ]]; then
@@ -28,21 +28,37 @@ shift 4
 # Stage next to the destination to publish with a single rename.
 tmp=$(mktemp -d -- "$(dirname -- "$output")/.armature.XXXXXXXX")
 trap 'rm -f -- "$tmp/bodies.cnmir" "$tmp/module.o"; rmdir -- "$tmp"' EXIT
-if $closure; then
-    # Leave explicit imports at the object boundary. The emitter validates
-    # binding signatures and rejects a root that also has an import.
-    imports=()
-    options=("$@")
-    for ((i=0; i < $#; i++)); do
-        case ${options[i]} in
-            --import) imports+=("${options[i+1]:-}"); ((i+=3)) ;;
-            --host|--capture) ((i+=3)) ;;
-            --callback|--function) ((i+=4)) ;;
-        esac
-    done
-    names=$("$selector" "$archive" --closure "$names" "$tmp/bodies.cnmir" "${imports[@]}")
-else
-    "$selector" "$archive" "$names" > "$tmp/bodies.cnmir"
+# Resolve symbolic labels in the same archive decode as dependency selection.
+# Only positional label arguments are replaced. Keep shell arguments intact.
+options=("$@")
+requests=()
+positions=()
+for ((i=0; i < $#; i++)); do
+    case ${options[i]} in
+        --import|--capture|--function|--capture-in)
+            kind=${options[i]#--}
+            value=${options[i+1]:-}
+            if [[ $kind == capture-in ]]; then
+                options[i]=--capture
+                value=@$value
+            fi
+            if [[ $value == @* || ( $kind == import && $selection == --closure ) ]]; then
+                positions+=("$((i+1))")
+                requests+=("$kind:$value")
+            fi
+            if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
+        --host) ((i+=3)) ;;
+        --callback) ((i+=4)) ;;
+    esac
+done
+reply=$("$selector" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
+mapfile -t lines <<< "$reply"
+if (( ${#lines[@]} != 1 + ${#positions[@]} )); then
+    echo "Unexpected archive selector output. Rebuild with scripts/build-archive.sh" >&2
+    exit 1
 fi
-"$emitter" "$arch" "$names" "$tmp/bodies.cnmir" "$@" > "$tmp/module.o"
+for i in "${!positions[@]}"; do
+    options[${positions[i]}]=${lines[i+1]}
+done
+"$emitter" "$arch" "${lines[0]}" "$tmp/bodies.cnmir" "${options[@]}" > "$tmp/module.o"
 mv -T -- "$tmp/module.o" "$output"

@@ -253,6 +253,13 @@ The list has the entry label (or `-` when absent), a tab and the exact
 body name. Supply names in the desired output order, separated by commas.
 Only functions retained by the compiler can be selected.
 
+The archive driver accepts `@NAME` in place of a numeric entry label in
+`--import`, `--function` and `--capture`. Use the exact archive name,
+including its module path. For example, `--import @weighted_pick select_amount f64,bool,f64,i64`
+binds the archive function to the linker symbol `select_amount`. The
+selector resolves names while reading the archive and rejects missing or
+ambiguous names. The standalone section emitter still takes numeric labels.
+
 With `--closure`, give one or more root names. The driver follows direct
 MIR calls and function values created by `alloc.fn`, including lambdas.
 It resolves each entry label and emits roots in the requested order,
@@ -484,13 +491,10 @@ Both take callbacks at zero-based positions 1 and 2. A third function,
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/choices.coil -o target/choices.ccoil
-scripts/archive-object.sh target/choices.ccoil --list > target/choices.tsv
-bump=$(awk '$2 == "bump" {print $1}' target/choices.tsv)
-decrease=$(awk '$2 == "decrease" {print $1}' target/choices.tsv)
 scripts/archive-object.sh target/choices.ccoil --closure named_choice,pick_loop \
     x86_64 target/choices.o \
-    --function "$bump" 11 invoke_choice i64,i64,i64 \
-    --function "$decrease" 22 invoke_choice i64,i64,i64 \
+    --function @bump 11 invoke_choice i64,i64,i64 \
+    --function @decrease 22 invoke_choice i64,i64,i64 \
     --callback pick_word 1 invoke_choice i64,i64,i64 \
     --callback pick_word 2 invoke_choice i64,i64,i64 \
     --callback pick_loop 1 invoke_choice i64,i64,i64 \
@@ -508,8 +512,8 @@ token.
 ### Pass named functions from Coil
 
 Use `--function LABEL HANDLE DISPATCHER RESULT,i64[,PARAM...]` for each
-capture-free function value created by the selected bodies. Look up the
-entry label in the same archive with `--list`, as shown above. Choose a
+capture-free function value created by the selected bodies. Use
+`@NAME` as shown above or get the numeric label with `--list`. Choose a
 stable integer handle unique within the dispatcher and teach the dispatcher
 to call the corresponding target. Here `--closure` finds `bump` and
 `decrease` when `named_choice` constructs the two callbacks. To link a
@@ -545,20 +549,20 @@ that integer. It loads the three captures in MIR order and calls the
 lambda with the captures first. No C dispatcher or heap allocator is
 required.
 
-Run on x86-64 Linux after building the archive driver. The lambda name
-includes a source offset, so read its label from the current archive.
-Use `captured` as the only root. The driver finds both the lambda and
-`apply_twice`. The label still tells `--capture` which lambda to bind
-to the generated dispatcher.
+Run on x86-64 Linux after building the archive driver. With
+`--capture-in captured`, the driver finds the single distinct captured
+lambda constructed by `captured`. This works even when edits change the
+lambda's source offset. The option fails if the function constructs no
+captured lambda or constructs several different ones. Use `--list` and
+`--capture LABEL` to identify a specific target in that case.
+`--closure` selects the lambda and `apply_twice` from the single root.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/captures.coil -o target/captures.ccoil
-scripts/archive-object.sh target/captures.ccoil --list > target/captures.tsv
-label=$(awk '$2 ~ /^captured::<lambda@/ {print $1}' target/captures.tsv)
 scripts/archive-object.sh target/captures.ccoil --closure captured \
     x86_64 target/captures.o \
-    --capture "$label" invoke_capture i64,i64,i64 \
+    --capture-in captured invoke_capture i64,i64,i64 \
     --callback apply_twice 0 invoke_capture i64,i64,i64
 cc -DCAPTURES_MAIN tests/captures.c target/captures.o -o target/captures
 target/captures
@@ -601,15 +605,12 @@ after creating `target/callbacks.ccoil` above.
 
 ```sh
 archive=target/callbacks.ccoil
-scripts/archive-object.sh "$archive" --list > target/entries.txt
-relay=$(awk '$2 == "relay_word" {print $1}' target/entries.txt)
-choose=$(awk '$2 == "choose_amount" {print $1}' target/entries.txt)
 contract=(--callback relay_word 1 apply_word i64,i64,i64
           --callback choose_amount 1 test_word bool,i64,i64
           --callback choose_amount 2 apply_amount f64,i64,f64,i64)
 scripts/archive-object.sh "$archive" --closure chain_word,relay_amount x86_64 target/consumer.o \
-    "${contract[@]}" --import "$relay" relay_word i64,i64,i64 \
-    --import "$choose" choose_amount f64,i64,i64,i64,f64
+    "${contract[@]}" --import @relay_word relay_word i64,i64,i64 \
+    --import @choose_amount choose_amount f64,i64,i64,i64,f64
 scripts/archive-object.sh "$archive" --closure bump,scale,positive,relay_word,choose_amount \
     x86_64 target/dispatch-provider.o "${contract[@]}" --callback compose_word 0 apply_word i64,i64,i64
 cc -DDISPATCH_MAIN tests/dispatch.c target/consumer.o target/dispatch-provider.o -o target/split-dispatch

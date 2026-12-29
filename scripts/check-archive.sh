@@ -35,24 +35,32 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 "$driver" "$captures" --list > "$work/entries"
 lambda=$(awk '$2 ~ /^captured::<lambda@/ { print $2 }' "$work/entries")
 entry=$(label "$lambda")
-capture_args=(--capture "$entry" invoke_capture i64,i64,i64
-              --callback apply_twice 0 invoke_capture i64,i64,i64)
-choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
-             --function "$decrease" 22 invoke_choice i64,i64,i64
-             --callback pick_word 1 invoke_choice i64,i64,i64
+two=$work/two.ccoil
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/two_captures.coil -o "$two"
+dispatch=(invoke_capture i64,i64,i64 --callback apply_twice 0 invoke_capture i64,i64,i64)
+capture_args=(--capture "$entry" "${dispatch[@]}")
+receivers=(--callback pick_word 1 invoke_choice i64,i64,i64
              --callback pick_word 2 invoke_choice i64,i64,i64
              --callback pick_loop 1 invoke_choice i64,i64,i64
              --callback pick_loop 2 invoke_choice i64,i64,i64)
+choice_args=(--function "$bump" 11 invoke_choice i64,i64,i64
+             --function "$decrease" 22 invoke_choice i64,i64,i64 "${receivers[@]}")
 for arch in x86_64 aarch64 riscv64; do
-    "$driver" "$captures" --closure captured "$arch" "$work/captures.o" "${capture_args[@]}"
+    "$driver" "$captures" --closure captured "$arch" "$work/captures.o" \
+        --capture-in captured "${dispatch[@]}"
     "$driver" "$captures" "captured,$lambda,apply_twice" "$arch" "$work/manual.o" "${capture_args[@]}"
     cmp "$work/manual.o" "$work/captures.o"
-    "$driver" "$choices" --closure named_choice,pick_loop "$arch" "$work/choices.o" "${choice_args[@]}"
+    "$driver" "$captures" "captured,$lambda,apply_twice" "$arch" "$work/by-name.o" \
+        --capture "@$lambda" "${dispatch[@]}"
+    cmp "$work/by-name.o" "$work/captures.o"
+    "$driver" "$choices" --closure named_choice,pick_loop "$arch" "$work/choices.o" \
+        --function @bump 11 invoke_choice i64,i64,i64 \
+        --function @decrease 22 invoke_choice i64,i64,i64 "${receivers[@]}"
     "$driver" "$choices" named_choice,pick_loop,bump,decrease,pick_word "$arch" "$work/manual.o" "${choice_args[@]}"
     cmp "$work/manual.o" "$work/choices.o"
     # Imported function values stop traversal just like imported direct calls.
     "$driver" "$choices" --closure named_choice,pick_loop "$arch" "$work/imported.o" \
-        "${choice_args[@]}" --import "$bump" bump i64,i64
+        "${choice_args[@]}" --import @bump bump i64,i64
     "$driver" "$choices" named_choice,pick_loop,decrease,pick_word "$arch" "$work/manual.o" \
         "${choice_args[@]}" --import "$bump" bump i64,i64
     cmp "$work/manual.o" "$work/imported.o"
@@ -126,6 +134,12 @@ reject "$input" 'signature mismatch' --closure weighted_total x86_64 "$work/exis
     --import "$pick" weighted_pick i64
 reject "$captures" 'missing or incompatible MIR function target' captured,apply_twice x86_64 \
     "$work/existing.o" "${capture_args[@]}"
+reject "$two" 'multiple captured targets' --closure two x86_64 "$work/existing.o" \
+    --capture-in two invoke_capture i64,i64,i64
+reject "$captures" 'no captured target' --closure captured x86_64 "$work/existing.o" \
+    --capture-in apply_twice invoke_capture i64,i64,i64
+reject "$input" 'missing function' --closure weighted_total x86_64 "$work/existing.o" \
+    --import @typo other i64
 head -c 64 "$input" > "$work/broken.ccoil"
 reject "$work/broken.ccoil" 'cannot read Coil archive' weighted_total x86_64 "$work/existing.o"
 echo "Archive selection, linked execution, and failure handling passed"

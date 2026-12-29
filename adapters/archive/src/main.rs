@@ -6,6 +6,58 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+// Only index names that the driver asks about. A capture is identified by
+// its constructor in MIR, independent of generated names and source offsets.
+fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<u32>, HashSet<u32>), String> {
+    let mut wanted = HashMap::new();
+    let mut specs = Vec::with_capacity(requests.len());
+    for request in requests {
+        let (kind, value) = request.split_once(':').ok_or("invalid binding request")?;
+        if let Some(name) = value.strip_prefix('@') {
+            wanted.insert(name, None);
+        }
+        specs.push((kind, value));
+    }
+    if !wanted.is_empty() {
+        for body in bodies {
+            if let Some(slot) = wanted.get_mut(body.name.as_str()) {
+                if slot.replace(body).is_some() {
+                    return Err(format!("ambiguous function {:?}", body.name));
+                }
+            }
+        }
+    }
+    let mut labels = Vec::with_capacity(specs.len());
+    let mut imports = HashSet::new();
+    for (kind, value) in specs {
+        let label = if let Some(name) = value.strip_prefix('@') {
+            let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
+            if kind == "capture-in" {
+                let mut found = None;
+                for inst in body.mir.blocks.iter().flat_map(|block| &block.insts) {
+                    if let MirInst::Alloc {
+                        kind: MirAllocKind::Fn { target, mask: 0, .. }, elems, ..
+                    } = inst && !elems.is_empty() {
+                        if found.replace(target.0).is_some_and(|prior| prior != target.0) {
+                            return Err(format!("multiple captured targets in {name:?}; use --capture LABEL"));
+                        }
+                    }
+                }
+                found.ok_or_else(|| format!("no captured target in {name:?}"))?
+            } else {
+                body.entry.ok_or_else(|| format!("no entry label for {name:?}"))?.0
+            }
+        } else {
+            value.parse::<u32>().map_err(|_| format!("invalid {kind} label {value:?}"))?
+        };
+        if kind == "import" {
+            imports.insert(label);
+        }
+        labels.push(label);
+    }
+    Ok((labels, imports))
+}
+
 fn select(
     bodies: Vec<NativeBody>,
     names: &str,
@@ -74,15 +126,14 @@ fn select(
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (path, selection, closure) = match args.as_slice() {
+    let (path, selection, output) = match args.as_slice() {
         [path, names] => (path, names, None),
-        [path, flag, names, file, labels @ ..] if flag == "--closure" && names != "--list" => {
-            let imports = labels.iter().map(|value| {
-                value.parse::<u32>().map_err(|_| format!("invalid import label {value:?}"))
-            }).collect::<Result<HashSet<_>, _>>()?;
-            (path, names, Some((file, imports)))
+        [path, flag, names, file, requests @ ..]
+            if matches!(flag.as_str(), "--closure" | "--select") && names != "--list" =>
+        {
+            (path, names, Some((file, flag == "--closure", requests)))
         }
-        _ => return Err("expected ARCHIVE.ccoil and names, --list or --closure NAMES FILE [LABEL...]".into()),
+        _ => return Err("expected ARCHIVE.ccoil and names, --list or --closure/--select NAMES FILE [BINDING...]".into()),
     };
     // Release the outer archive before decoding all MIR instructions.
     let (section, memory, scopes) = {
@@ -105,15 +156,20 @@ fn run() -> Result<(), String> {
             writeln!(out, "{label}\t{}", body.name).map_err(|e| e.to_string())?;
         }
     } else {
-        let selected = select(bodies, selection, closure.as_ref().map(|(_, ids)| ids))?;
+        let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
+        let traverse = output.is_some_and(|(_, closure, _)| closure);
+        let selected = select(bodies, selection, traverse.then_some(&imports))?;
         let section = archive::encode(&selected, &ids, &scopes);
-        if let Some((file, _)) = closure {
+        if let Some((file, _, _)) = output {
             std::fs::File::create_new(file)
                 .and_then(|mut f| f.write_all(&section))
                 .map_err(|e| e.to_string())?;
             for (i, body) in selected.iter().enumerate() {
                 write!(out, "{}{}", if i == 0 { "" } else { "," }, body.name)
                     .map_err(|e| e.to_string())?;
+            }
+            for label in labels {
+                write!(out, "\n{label}").map_err(|e| e.to_string())?;
             }
         } else {
             out.write_all(&section).map_err(|e| e.to_string())?;
