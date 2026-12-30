@@ -15,7 +15,9 @@ extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
 extern word *collect_pairs(word *, word *);
+extern word *select_choices(word *, word *, word *);
 static word result[4], writes, owners, built, cleaned, queued;
+static word selecting, held, released, pushed, pending[2];
 static word input[3] = {23, (word)-7, 42}, reserves, reads;
 word coil_native_host(word *context, word id, word layout, word *args, word count) {
     if (context != ctx || *ctx || id != 113 || layout || count != 2 ||
@@ -31,7 +33,10 @@ word coil_native_index(word *context, word *array, word index) {
     return input[index];
 }
 word queue_cleanup(word *context, word *words, word count) {
-    if (context != ctx || !*ctx || !reports || count != 1 || cleaned++) __builtin_trap();
+    if (context != ctx || !*ctx || !reports || cleaned++) __builtin_trap();
+    if (selecting) {
+        if (count != 3 || words[1] != pending[0] || words[2] != pending[1]) __builtin_trap();
+    } else if (count != 1) __builtin_trap();
     queued = words[0];
     return 0;
 }
@@ -49,7 +54,15 @@ word coil_native_alloc(word *context, word kind, word *words, word count, word e
     return (word)result;
 }
 word coil_native_lane_push(word *context, word *array, word x, word y, word t, word p, word u) {
-    if (context != ctx || *ctx || t || p || u) __builtin_trap();
+    if (context != ctx || *ctx || t || u) __builtin_trap();
+    if (selecting) {
+        if (array != result + built || p != 2 || x != data[0] || y != data[1] ||
+            held != released + 2) __builtin_trap();
+        ++pushed;
+        if (fail == 5 && built == 1) { *ctx = 2; return 0; }
+        return (word)(result + ++built);
+    }
+    if (p) __builtin_trap();
     if (array != data) {
         // Move the handle on each success to expose stale loop inputs.
         if (array != result + built || built >= 3) __builtin_trap();
@@ -81,13 +94,25 @@ word coil_native_lane_index(word *context, word *array, word index) {
     if (context != ctx || *ctx || array != data || index) __builtin_trap();
     ++calls;
     ctx[4] = data[1];
-    if (fail) *ctx = 2;
+    if (fail == 1) *ctx = 2;
     return data[0];
 }
 
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
     if (!action && value == (word)result) { ++owners; return 0; }
+    if (selecting) {
+        if (!action) {
+            if (held >= released + 2 || value != data[held % 2]) __builtin_trap();
+            pending[held++ % 2] = value;
+        } else {
+            if (action != 1 || held <= released || value != pending[released % 2] ||
+                pushed * 2 != held) __builtin_trap();
+            pending[released++ % 2] = 0;
+        }
+        ctx[4] = 123;
+        return 0;
+    }
     if (action == 1) {
         if (retains != 2 || value != data[1] || drops++) __builtin_trap();
     } else if (action || retains >= 2 || value != data[retains++]) __builtin_trap();
@@ -97,7 +122,8 @@ word coil_native_rc(word *context, word value, word action) {
 
 word panic(word *context, word reason, word site) {
     (void)site;
-    if (context != ctx || reports++ || (!reason && !*ctx)) __builtin_trap();
+    if (context != ctx || (!reason && !*ctx)) __builtin_trap();
+    if (reports++ && !(selecting && reports == 2 && cause == 5 && !reason)) __builtin_trap();
     cause = reason;
     *ctx = 2;
     return 0;
@@ -161,5 +187,18 @@ int main(void) {
     *ctx = reports = cleaned = fail = 0;
     if (collect_pairs(ctx, input) != result + 3 || reserves != 3 || reads != 4 ||
         owners != 8 || reports || cleaned) return 23;
+    selecting = 1;
+    input[0] = input[1] = input[2] = 0;
+    data[0] = 71;
+    data[1] = 1;
+    if (select_choices(ctx, input, data) != result + 3 || reports || cleaned ||
+        held != 6 || released != 6 || pushed != 3) return 24;
+    input[1] = 1;
+    if (select_choices(ctx, input, data) || reports != 2 || cleaned != 1 ||
+        queued != (word)(result + 1) || held != 8 || released != 8 || pushed != 4) return 25;
+    *ctx = reports = cleaned = input[1] = 0;
+    fail = 5;
+    if (select_choices(ctx, input, data) || reports != 1 || cause || cleaned != 1 ||
+        queued != (word)(result + 1) || held != 12 || released != 10 || pushed != 6) return 26;
     return 0;
 }

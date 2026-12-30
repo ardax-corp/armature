@@ -111,7 +111,10 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
 static unsigned lanes, appends, stores;
 extern long __real_coil_native_lane_push(long, long, long, long, long, long, long);
 long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t, long p, long u) {
-    if (!ctx || !handle || (y != -5 && x != y && (x < 0 || x >= y || y > 17)) || t || p || u) abort();
+    if (!ctx || !handle || t || u) abort();
+    if (p == 2) {
+        if ((y != 0 && y != 1) || (!y && x)) abort();
+    } else if (p || (y != -5 && x != y && (x < 0 || x >= y || y > 17))) abort();
     ++appends;
     return __real_coil_native_lane_push(ctx, handle, x, y, t, p, u);
 }

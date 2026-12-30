@@ -421,6 +421,8 @@ class Reader {
     output: int,
     tag_producers: HashSet<string>,
     tag_releases: Vec<string>,
+    pair_producers: HashSet<string>,
+    pair_releases: Vec<string>,
 }
 
 impl Reader {
@@ -1208,6 +1210,11 @@ impl Reader {
     }
 
     pub fn verify_tags(HashMap<string, string> symbols) {
+        for key in self.pair_releases {
+            if !self.pair_producers.contains(symbols.get_or(key, "")) {
+                raise "unproven MIR lane pair transfer";
+            }
+        }
         for key in self.tag_releases {
             if !self.tag_producers.contains(symbols.get_or(key, "")) {
                 raise "unproven MIR option tag";
@@ -2296,7 +2303,7 @@ impl Reader {
         int context,
         string handler,
         Trace trace,
-    ) {
+    ) -> Result<(int, int, string), string> {
         let dst = self.word()?;
         let first = self.width(dst)?;
         let result = first;
@@ -2348,6 +2355,7 @@ impl Reader {
             block.outputs.push(dst);
             self.check_bail(block, handler, context, trace, dst);
         }
+        return Ok((dst, high, key));
     }
 
     fn scalar_word(Source block, int value, Width width) -> int {
@@ -2441,8 +2449,8 @@ impl Reader {
         block.outputs.push(dst);
     }
 
-    // Only scalar tuple writes here. A boxed enum fallback would need
-    // validated tag and payload masks, even for packed input vectors.
+    // Option pushes must immediately consume both transferred call
+    // results. The runtime needs the payload mask for boxed fallback.
     fn lane_write(
         Source entry,
         Source block,
@@ -2451,6 +2459,8 @@ impl Reader {
         Trace trace,
         bool store,
         bool builder,
+        int payload,
+        int presence,
     ) {
         let dst = self.word()?;
         if store {
@@ -2474,17 +2484,33 @@ impl Reader {
         }
         for i in 0..2 {
             let value = self.word()?;
-            args.push(self.scalar_word(block, value, self.width(value)?));
+            let width = self.width(value)?;
+            if payload >= 0 &&
+               (width != Width::I64 || (i == 0 && value != payload) || (i == 1 && value != presence)) {
+                raise "wrong MIR option push operands";
+            }
+            args.push(self.scalar_word(block, value, width));
         }
         for i in 0..7 {
-            if self.word()? != 0 {
+            let expected = if payload >= 0 && i == 3 {
+                2
+            } else {
+                0
+            };
+            if self.word()? != expected {
                 raise "unsupported MIR lane write shape";
             }
         }
         let zero = self.temporary(block, Node::Const(Width::I64, 0));
-        for i in 0..3 {
-            args.push(zero);
-        }
+        args.push(zero);
+        args.push(
+            if payload >= 0 {
+                self.temporary(block, Node::Const(Width::I64, 2))
+            } else {
+                zero
+            },
+        );
+        args.push(zero);
         if store {
             let raw = self.temporary(
                 block,
@@ -2492,7 +2518,12 @@ impl Reader {
             );
             block.nodes.push(Node::Convert(Conversion::ToBool, raw));
         } else {
-            block.nodes.push(Node::Direct(handler + "!lane_push", args, Width::I64));
+            let symbol = if payload >= 0 {
+                "!option_push"
+            } else {
+                "!lane_push"
+            };
+            block.nodes.push(Node::Direct(handler + symbol, args, Width::I64));
         }
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
@@ -3474,6 +3505,8 @@ impl Reader {
         // In a runtime group we emit the release and also accept a high
         // word that the producer explicitly retained for transfer.
         let releasable_high = high == 0 && more == 0;
+        let retained_pair = releasable_high && kind == 0;
+        let option_builder = false;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
@@ -3710,8 +3743,42 @@ impl Reader {
                     indexed = true;
                     continue;
                 }
+                if builder && tag == 8 {
+                    if i + 4 > count {
+                        raise "incomplete MIR option append";
+                    }
+                    let (lo, hi, key) = self.managed_call(
+                        element_uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    if hi < 0 || lo == hi || element_uses.len() != 0 {
+                        raise "expected borrowed MIR option call";
+                    }
+                    self.pair_releases.push(key);
+                    self.expect(47)?;
+                    self.lane_write(entry, block, handler, context, trace, false, true, lo, hi)?;
+                    let one = self.temporary(block, Node::Const(Width::I64, 1));
+                    for word in [lo, hi] {
+                        self.expect(53)?;
+                        let token = self.value(Width::Bool)?;
+                        self.pad_word(word)?;
+                        self.expect(0)?;
+                        let _ = self.home_words.insert(token);
+                        let _ = self.temporary(
+                            block,
+                            Node::Direct(handler + "!tag_drop", [context, word, one], Width::I64),
+                        );
+                    }
+                    option_builder = true;
+                    consumed = i + 4;
+                    continue;
+                }
                 if builder && tag == 47 {
-                    self.lane_write(entry, block, handler, context, trace, false, true)?;
+                    self.lane_write(entry, block, handler, context, trace, false, true, -1, -1)?;
                     continue;
                 }
                 if builder && tag > 7 && tag != 10 {
@@ -3719,7 +3786,17 @@ impl Reader {
                 }
                 if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
                     rows.clear();
-                    self.lane_write(entry, block, handler, context, trace, tag == 46, false)?;
+                    self.lane_write(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        tag == 46,
+                        false,
+                        -1,
+                        -1,
+                    )?;
                     lane_stores = lane_stores || tag == 46;
                     mutations += 1;
                     continue;
@@ -3949,7 +4026,7 @@ impl Reader {
                     continue;
                 }
                 if tag == 8 && scalar_return && !owned {
-                    self.managed_call(element_uses, entry, block, context, handler, trace)?;
+                    let _ = self.managed_call(element_uses, entry, block, context, handler, trace)?;
                     mutations += 1;
                     continue;
                 }
@@ -4427,6 +4504,7 @@ impl Reader {
                             );
                         }
                     }
+                    retained_pair = retained_pair && lane_lo >= 0;
                     if releasable_high &&
                        lane_hi < 0 &&
                        !literal(block, y, 0) &&
@@ -4539,6 +4617,9 @@ impl Reader {
             initial.outputs = prepend(self.word_slot, initial.outputs);
             blocks[0] = initial;
         }
+        if retained_pair && returned {
+            let _ = self.pair_producers.insert(name);
+        }
         if releasable_high {
             let _ = self.tag_producers.insert(name);
         }
@@ -4613,7 +4694,11 @@ impl Reader {
                 raise "invalid MIR element home layout";
             }
             if builder {
-                element_homes = 1;
+                element_homes = if option_builder {
+                    3
+                } else {
+                    1
+                };
             }
             for id in temporaries {
                 if !matched.contains(id) {
@@ -5151,6 +5236,8 @@ fn decode_group(
         -1,
         None,
         -1,
+        HashSet::new(),
+        Vec::new(),
         HashSet::new(),
         Vec::new(),
     );

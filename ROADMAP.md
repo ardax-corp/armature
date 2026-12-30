@@ -155,6 +155,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
    reserve capacity from a borrowed input length, validate cleanup slots,
    transfer a single owner through loop joins and queue it on failure.
+   [Numeric option appends](docs/coil.md#append-numeric-options-from-a-call)
+   also protect retained call results until the append succeeds.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

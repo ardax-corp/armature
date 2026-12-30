@@ -769,6 +769,23 @@ def managed_calls():
 def lane_writes(header, bodies):
     prefix = header + struct.pack("<I", 1)
     args = ("--coil-unwind", "panic")
+    data = header + struct.pack("<I", 2) + bodies["select_choices"] + bodies["choice"]
+    opts = ("select_choices,choice", *args, "--defer", "queue_cleanup")
+    push = struct.pack("<B5I3Q", 47, 16, 21, 14, 15, 0, 0, 2, 0)
+    drops = struct.pack("<BIIBBIIB", 53, 30, 14, 0, 53, 31, 15, 0)
+    assert data.count(push + drops) == 1
+    reject(data.replace(push, struct.pack("<B5I3Q", 47, 16, 21, 15, 14, 0, 0, 2, 0)),
+           "wrong MIR option push operands", *opts)
+    reject(data.replace(push, struct.pack("<B5I3Q", 47, 16, 21, 14, 15, 0, 0, 1, 0)),
+           "unsupported MIR lane write shape", *opts)
+    reject(data.replace(drops, struct.pack("<BIIBBIIB", 53, 30, 14, 0, 53, 31, 14, 0)),
+           "unexpected MIR cleanup word", *opts)
+    # A callee with the same signature but no pair retain cannot transfer two owners.
+    read = struct.pack("<B5I3Q", 45, 2, 3, 0, 0, 1, 0, 0, 0)
+    keeps = struct.pack("<BIIBBIIB", 52, 4, 2, 0, 52, 5, 3, 0)
+    body = struct.pack("<I", 3) + read + keeps
+    assert data.count(body) == 1
+    reject(data.replace(body, struct.pack("<I", 1) + read), "unproven MIR lane pair transfer", *opts)
     data = prefix + bodies["collect_pairs"]
     opts = ("collect_pairs", *args, "--defer", "queue_cleanup")
     home = struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 1, 23)

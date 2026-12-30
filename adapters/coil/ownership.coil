@@ -261,9 +261,17 @@ fn verify_elements(
                     } else {
                         raise "unbalanced MIR element ownership";
                     }
-                } else if builder && key == handler + "!lane_push" {
+                } else if builder &&
+                          (key == handler + "!lane_push" || key == handler + "!option_push") {
                     if live[0] == zero || args[1] != live[0] || pushed >= 0 {
                         raise "inactive MIR lane builder";
+                    }
+                    if key == handler + "!option_push" {
+                        // Only the push guard can fail between receiving
+                        // the pair and the two verified normal releases.
+                        live[1] = args[2];
+                        live[2] = args[3];
+                        block.nodes[j] = Node::Direct(handler + "!lane_push", args, w);
                     }
                     pushed = block.outputs[j];
                 } else if key == handler + "!checked" ||
@@ -308,6 +316,10 @@ fn verify_elements(
                         // the success edge can use the returned handle.
                         if key == handler + "!bail" && pushed >= 0 {
                             live[0] = pushed;
+                            if homes == 3 {
+                                live[1] = zero;
+                                live[2] = zero;
+                            }
                             pushed = -1;
                         }
                     }
@@ -386,6 +398,9 @@ fn verify_elements(
                                 raise "wrong MIR lane builder phi input";
                             }
                             carried = [id];
+                            for slot in 1..homes {
+                                carried.push(zero);
+                            }
                             renamed = true;
                         }
                     }

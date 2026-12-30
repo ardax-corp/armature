@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 391 allocation calls, 204 structural comparisons,
-153 string comparisons, 2150 length reads,
-102 word views, 51 packed single-precision views, 1164 indexed reads, 153 two-word reads,
-17 reservations, 221 two-word appends, 17 two-word stores,
+elements. Link-time wrappers forward 408 allocation calls, 204 structural comparisons,
+153 string comparisons, 2286 length reads,
+102 word views, 51 packed single-precision views, 1215 indexed reads, 204 two-word reads,
+34 reservations, 272 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1265 retains and 579 release calls to the
-real runtime. Of these calls, 35 retains and 26 releases pass zero and have no effect. Of the 34 string stores,
+checks, 85 appends, 34 reference stores, 1384 retains and 681 release calls to the
+real runtime. Of these calls, 71 retains and 62 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2140,7 +2140,8 @@ Armature calls `coil_native_lane_push` or `coil_native_lane_store` and
 checks the panic flag. A negative or out-of-range index reports reason
 five before calling the store helper. Both fixture mutators return unit
 (an I64 zero). Indexed reads and writes require borrowed vector parameters.
-Wider elements, managed fields and nonzero shape masks are unsupported.
+Wider elements and managed fields are unsupported. The borrowed tuple
+mutators require zero shape masks.
 
 ### Build a pair vector in a loop
 
@@ -2177,6 +2178,33 @@ vector and its loop parameter. The importer validates slot assignments,
 clears and the release-only cleanup pad, then tracks one owner across
 those slots. Multiple simultaneous builders and arbitrary capacity
 expressions remain unsupported.
+
+### Append numeric options from a call
+
+Compile the builder with the function that returns each option.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure select_choices x86_64 target/selected.o \
+    --coil-unwind report_panic --defer queue_cleanup
+```
+
+Pass a live context, borrowed `Vec<int>` indices and borrowed
+`Vec<Option<int>>` values to `select_choices`. For example, indices
+[1, 0, 1] and values [Some(7), None] produce [None, Some(7), None].
+Check the panic flag before using the owned result. Release it once.
+
+The callee must explicitly retain both I64 words of a lane read on every
+return. The builder must immediately push those same words with masks
+`0/2/0` (only tag one has a scalar payload), then release them in order.
+The importer checks the callee even when it follows the builder in the
+archive. An imported signature alone cannot establish the transfer.
+
+For this builder, `queue_cleanup` receives three words in order. The
+first is the current vector handle, or zero before acquisition. The
+other two hold the payload and tag when the append fails. They are
+zero on a failed lookup because no pair was transferred. Copy all
+three words before returning from the hook. A successful append
+releases both words through the runtime, including zero values.
 
 ### Return a string or row from a vector
 
