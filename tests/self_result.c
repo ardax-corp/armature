@@ -2,10 +2,19 @@
 // distinct handles for the same tag so pointer equality cannot pass.
 typedef unsigned long word;
 #if defined(__clang__)
-extern word *result(word *, word *) __asm__("armature::ir::result_value");
+#define IR(name) __asm__("armature::ir::" #name)
 #else
-extern word *result(word *, word *) __asm__("\"armature::ir::result_value\"");
+#define IR(name) __asm__("\"armature::ir::" #name "\"")
 #endif
+extern word *result(word *, word *) IR(result_value);
+extern _Bool single_result(word *, word *) IR(single_result);
+extern _Bool buffer_result(word *, word *) IR(buffer_result);
+extern _Bool mixed64(word *, word *) IR(mixed64);
+extern _Bool two_fields(word *, word *) IR(two_fields);
+extern _Bool record_width(word *, word *) IR(record_width);
+extern _Bool floating(word *, word *) IR(floating);
+extern _Bool signature_only(word *, word *) IR(signature_only);
+extern word width_bytes(word *, word *) IR(width_bytes);
 
 static word ctx[1], input, variants[19], calls, stop, reports, retained, last_site;
 
@@ -41,8 +50,19 @@ word panic(word *context, word reason, word site) {
 
 int main(void) {
     for (word i = 0; i < 19; ++i) variants[i] = i;
+    // The test table follows the declaration order of Width.
+    const word bytes[] = {4, 8, 16, 1, 4, 8, 8, 8, 8, 16, 16, 16, 16, 8, 8, 8, 8, 8, 0};
     for (input = 0; input < 19; ++input) {
-        calls = retained = 0;
+        retained = 0;
+        if (single_result(ctx, &input) != (input == 16 || input == 17)) return 5;
+        if (buffer_result(ctx, &input) != (input >= 13 && input <= 17)) return 6;
+        if (mixed64(ctx, &input) != (input == 11 || input == 12)) return 7;
+        if (two_fields(ctx, &input) != (input >= 9 && input <= 12)) return 8;
+        if (record_width(ctx, &input) != (input >= 6 && input <= 12)) return 9;
+        if (floating(ctx, &input) != (input >= 4 && input <= 12)) return 10;
+        if (signature_only(ctx, &input) != (input >= 13)) return 11;
+        if (width_bytes(ctx, &input) != bytes[input] || retained) return 12;
+        calls = 0;
         word *value = result(ctx, &input);
         if (input < 13) {
             if (value != &input || retained != 1 || calls != 12) return 1;

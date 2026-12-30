@@ -1804,7 +1804,9 @@ exercises all three call forms and the fallback in `armature::ir::call_result`.
 It checks nested reads, retain counts and failed allocations. The
 [result width test](../tests/self_result.c) checks all 19 `Width` variants
 in `armature::ir::result_value`, including short-circuit comparisons and
-failures at each helper call. The test links
+failures at each helper call. It also checks eight width queries against
+an independent table of byte sizes, register classes, aggregate shapes
+and return conventions. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to
