@@ -10,9 +10,34 @@ fn read_row(Vec<Vec<int>> xs, int i) -> Vec<int> {
     return xs[i];
 }
 
+#[inline(never)]
+fn cell(Vec<Vec<int>> xs, int i, int j) -> int {
+    return xs[i][j];
+}
+
+#[inline(never)]
+fn size_row(Vec<Vec<int>> xs, int i) -> int {
+    return xs[i].len();
+}
+
+#[inline(never)]
+fn deep(Vec<Vec<Vec<int>>> xs, int i, int j, int k) -> int {
+    return xs[i][j][k];
+}
+
+#[inline(never)]
+fn name_at(Vec<Vec<string>> xs, int i, int j) -> string {
+    return xs[i][j];
+}
+
 fn main() {
     let texts: Vec<string> = ["hello", "there"];
     let rows: Vec<Vec<int>> = [[1], [2]];
+    let names: Vec<Vec<string>> = [texts];
+    println(name_at(names, 0, 1))?;
+    println(cell(rows, 1, 0).show())?;
+    println(size_row(rows, 0).show())?;
+    println(deep([rows], 0, 0, 0).show())?;
     println(read_text(texts, 0))?;
     println(read_row(rows, 1)[0].show())?;
 }

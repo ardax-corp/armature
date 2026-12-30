@@ -1,4 +1,4 @@
-use elements::{read_text, read_row};
+use elements::{read_text, read_row, cell, size_row, name_at};
 use string::slice_bytes;
 use text_rows::write_text;
 use nested::replace;
@@ -43,6 +43,10 @@ fn main() {
         rows[0] = [n + 2];
         println(saved_row[0].show())?;
         println(row[0].show())?;
+        println(cell(rows, 0, 0).show())?;
+        println(size_row(rows, 1).show())?;
+        let names: Vec<Vec<string>> = [texts];
+        println(name_at(names, 0, 1))?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
         let bits = flags(n < 0, n == 0);

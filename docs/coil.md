@@ -438,8 +438,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 323 length reads,
-136 indexed reads, 153 indexed writes, 187 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 425 length reads,
+221 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -554,10 +554,43 @@ reports reason 5 at the index expression and returns a zero placeholder
 in unwind mode. It never loads or retains an element. Use `--coil-rc`
 instead of `--coil-unwind report_panic` for a standalone trap.
 
-The importer accepts a heap element from a borrowed vector parameter only
-when an unconditional retain and return of that same element immediately
-follow the read. Other uses of the borrowed element require separate
-lifetime tracking.
+Returning a heap element requires an unconditional retain and return
+of that same element immediately after the read. Intermediate vectors
+can also be borrowed by the next operation.
+
+### Read nested vectors
+
+The [same fixture](../adapters/fixtures/elements.coil) demonstrates
+indexing through several vectors and querying an inner length. After
+compiling `target/elements.ccoil` as above, select the nested readers.
+
+```bash
+scripts/archive-object.sh target/elements.ccoil cell,size_row,deep,name_at x86_64 \
+    target/nested_reads.o --coil-unwind report_panic 2>target/nested_reads.sites
+```
+
+Pass the live context first, then the borrowed outer vector, then each
+signed index in source order. All arguments and results are 64-bit words.
+
+| Function | Outer vector | Expression | Result |
+| --- | --- | --- | --- |
+| `cell` | `Vec<Vec<int>>` | `xs[i][j]` | Integer |
+| `size_row` | `Vec<Vec<int>>` | `xs[i].len()` | Row length |
+| `deep` | `Vec<Vec<Vec<int>>>` | `xs[i][j][k]` | Integer |
+| `name_at` | `Vec<Vec<string>>` | `xs[i][j]` | One owned string |
+
+Keep the outer vector and its contents stable during the call. Each
+intermediate handle is borrowed directly for the next index or length
+operation. Only the returned string in this example gains an owner.
+Release that owner as described above. A different source handle, an
+intervening mutation or call, or carrying a borrowed row to another
+block falls outside this sequence.
+
+Each index has its own bounds check and source span. For `cell`, an
+invalid `i` reports `xs[i]` before any element load. An invalid `j`
+reports `xs[i][j]` after loading the selected row and checking its
+actual length. Both failures skip all remaining reads and retains.
+Check the panic state before consuming the result.
 
 ### Write a scalar vector element
 

@@ -1,0 +1,7 @@
+use elements::cell;
+use io::sync::println;
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[1, 2], [3]];
+    println(cell(rows, 1, 1).show())?;
+}

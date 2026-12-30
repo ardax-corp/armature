@@ -1195,8 +1195,14 @@ impl Reader {
         return id;
     }
 
-    fn heap_parameter(Source entry) -> Result<int, string> {
+    fn vector_source(Source entry, int borrowed) -> Result<int, string> {
         let source = self.word()?;
+        if borrowed >= 0 {
+            if source != borrowed {
+                raise "expected immediately borrowed MIR vector";
+            }
+            return Ok(source);
+        }
         if source >= self.count ||
            self.data[self.types + source] as int != 3 ||
            position(entry.inputs, source) < 0 {
@@ -1448,7 +1454,7 @@ impl Reader {
     }
 
     fn runtime_index(
-        Source entry,
+        int source,
         Source block,
         string handler,
         int context,
@@ -1457,7 +1463,6 @@ impl Reader {
         int dst,
         Width width,
     ) {
-        let source = self.heap_parameter(entry)?;
         let index = self.value(Width::I64)?;
         let value = -1;
         if writing {
@@ -1757,9 +1762,15 @@ impl Reader {
             // Allocations and borrowed element reads can produce a heap
             // result only when the next instruction retains that exact ID.
             let pending = -1;
+            // An intermediate row is borrowed from the enclosing vector.
+            // Consume it before any mutation, call or control-flow edge.
+            let borrowed = -1;
             let clear = -1;
             for i in 0..count {
                 let tag = self.octet()?;
+                if borrowed >= 0 && tag != 9 && tag != 10 {
+                    raise "expected MIR index or length after borrowed element";
+                }
                 if clear >= 0 && tag != 53 {
                     raise "missing MIR owner release";
                 }
@@ -1781,31 +1792,38 @@ impl Reader {
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
-                    self.runtime_index(entry, block, handler, context, trace, true, dst, width)?;
+                    let source = self.vector_source(entry, -1)?;
+                    self.runtime_index(source, block, handler, context, trace, true, dst, width)?;
                     writes = true;
                     continue;
                 }
                 if tag == 9 && runtime && (!owned || zero >= 0) && pending < 0 {
                     let dst = self.word()?;
+                    let source = self.vector_source(entry, borrowed)?;
+                    borrowed = -1;
                     let width = if !owned &&
-                                   !scalar_return &&
                                    dst < self.count &&
                                    self.data[self.types + dst] as int == 3 {
-                        if i + 2 != count || position(entry.inputs, dst) >= 0 {
-                            raise "expected fresh MIR element before final retain";
+                        if i + 1 == count || position(entry.inputs, dst) >= 0 {
+                            raise "expected fresh MIR element with immediate use";
                         }
-                        pending = dst;
+                        if !scalar_return && i + 2 == count {
+                            pending = dst;
+                        } else {
+                            borrowed = dst;
+                        }
                         Width::I64
                     } else {
                         self.width(dst)?
                     };
-                    self.runtime_index(entry, block, handler, context, trace, false, dst, width)?;
+                    self.runtime_index(source, block, handler, context, trace, false, dst, width)?;
                     indexed = true;
                     continue;
                 }
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
-                    let source = self.heap_parameter(entry)?;
+                    let source = self.vector_source(entry, borrowed)?;
+                    borrowed = -1;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
                     continue;

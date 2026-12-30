@@ -46,34 +46,25 @@ READ_INT:
 array_body READ_INT, read_int
 #endif
 #ifndef ONLY_PANIC
-.macro writer symbol, target
+.macro three_args symbol, target, module=writes
 .globl \symbol
 \symbol:
     mov %rdx, %rcx
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp "writes::\target"
+    jmp "\module::\target"
 .endm
-writer WRITE_INT, write_int
-writer WRITE_FLOAT, write_float
-writer WRITE_BOOL, write_bool
-writer WRITE_BYTE, write_byte
-writer SWAP, swap
-.globl WRITE_TEXT
-WRITE_TEXT:
-    mov %rdx, %rcx
-    mov %rsi, %rdx
-    mov %rdi, %rsi
-    mov %r15, %rdi
-    jmp "text_rows::write_text"
-.globl REPLACE
-REPLACE:
-    mov %rdx, %rcx
-    mov %rsi, %rdx
-    mov %rdi, %rsi
-    mov %r15, %rdi
-    jmp "nested::replace$own"
+three_args WRITE_INT, write_int
+three_args WRITE_FLOAT, write_float
+three_args WRITE_BOOL, write_bool
+three_args WRITE_BYTE, write_byte
+three_args SWAP, swap
+three_args WRITE_TEXT, write_text, text_rows
+three_args REPLACE, replace$own, nested
+three_args CELL, cell, elements
+three_args NAME_AT, name_at, elements
+array_body SIZE_ROW, size_row, elements
 array_body READ_TEXT, read_text, elements
 array_body READ_ROW, read_row, elements
 array_body NUMBERS, numbers

@@ -688,15 +688,31 @@ def owned_reads():
 def retained_elements():
     header, bodies = fixture_bodies("elements")
     path = Path("target/elements.cnmir")
-    path.write_bytes(header + struct.pack("<I", 2) + bodies["read_text"] + bodies["read_row"])
+    names = ["read_text", "read_row", "cell", "size_row", "deep", "name_at"]
+    path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/elements.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
-        run = subprocess.run(["target/test-section", arch, "read_text,read_row", path,
+        run = subprocess.run(["target/test-section", arch, ",".join(names), path,
                               "--coil-unwind", "report_panic"], capture_output=True, check=True)
         Path(f"target/{arch}-elements.o").write_bytes(run.stdout)
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [(r[0], r[1], source[r[4]:r[5]]) for r in rows] == [
-            (0, 0, b"xs[i]"), (1, 1, b"xs[i]")]
+            (0, 0, b"xs[i]"), (1, 1, b"xs[i]"),
+            (2, 2, b"xs[i]"), (3, 2, b"xs[i][j]"), (4, 3, b"xs[i]"),
+            (5, 4, b"xs[i]"), (6, 4, b"xs[i][j]"), (7, 4, b"xs[i][j][k]"),
+            (8, 5, b"xs[i]"), (9, 5, b"xs[i][j]")]
+    cell = header + struct.pack("<I", 1) + bodies["cell"]
+    second = struct.pack("<BIIIB", 9, 4, 3, 2, 0)
+    assert cell.count(second) == 1
+    reject(cell.replace(second, struct.pack("<BIIIB", 9, 4, 0, 2, 0)),
+           "expected immediately borrowed MIR vector", "cell", "--coil-rc")
+    reject(cell.replace(second, bytes([55]) + second[1:]),
+           "expected MIR index or length", "cell", "--coil-rc")
+    size = header + struct.pack("<I", 1) + bodies["size_row"]
+    length = struct.pack("<BII", 10, 3, 2)
+    assert size.count(length) == 1
+    reject(size.replace(length, struct.pack("<BII", 10, 3, 0)),
+           "expected immediately borrowed MIR vector", "size_row", "--coil-rc")
     single = header + struct.pack("<I", 1) + bodies["read_text"]
     load = struct.pack("<BIIIB", 9, 2, 0, 1, 0)
     inc = struct.pack("<BIIB", 52, 3, 2, 0)
@@ -750,7 +766,7 @@ def indexed():
     assert single.count(op) == 1
     for args, error in [
         ((2, 1, 1, 0), "expected borrowed MIR heap parameter"),
-        ((0, 0, 1, 0), "unsupported MIR type 3"),
+        ((0, 0, 1, 0), "expected fresh MIR element"),
         ((2, 0, 0, 0), "unsupported MIR type 3"),
         ((2, 0, 1, 2), "invalid MIR index flag"),
     ]:

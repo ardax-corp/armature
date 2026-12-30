@@ -12,17 +12,24 @@ extern long read_pair(long, long, long, long);
 
 static long data[3], length = 3, reads;
 static long reason, site;
+#ifdef UNWIND
+static long rows[2], cube[1];
+#endif
 #define INPUT (long)&reads, (long)data
 
 long coil_native_len(long handle) {
+#ifdef UNWIND
+    if (handle == (long)rows) return 2;
+    if (handle == (long)cube) return 1;
+#endif
     return handle == (long)data ? length : 0;
 }
 
 long coil_native_index(long ctx, long handle, long i) {
-    if (ctx != (long)&reads || handle != (long)data || i < 0 || i >= length)
+    if (ctx != (long)&reads || i < 0 || i >= coil_native_len(handle))
         __builtin_trap();
     ++reads;
-    return data[i];
+    return ((long *)handle)[i];
 }
 
 #ifdef CROSS_ENTRY
@@ -37,9 +44,13 @@ __asm__(".text\n.globl _start\n_start:\nbl main\n.globl finish\nfinish:\nmov x8,
 #ifdef UNWIND
 extern long read_text(long, long, long);
 extern long read_row(long, long, long);
-static long panics, retained, retains;
+extern long cell(long, long, long, long);
+extern long size_row(long, long, long);
+extern long deep(long, long, long, long, long);
+extern long name_at(long, long, long, long);
+static long panics, retained, retains, expected_reads;
 long coil_native_rc(long context, long word, long how) {
-    if (context != (long)&reads || how || reads != retains + 1) __builtin_trap();
+    if (context != (long)&reads || how || reads != expected_reads) __builtin_trap();
     ++retains;
     retained = word;
     return 0; // The retained handle must survive this call.
@@ -96,11 +107,28 @@ int main(void) {
     if (panics) return 17;
     reads = 0;
     data[1] = 0x1234567812345678L;
+    expected_reads = 1;
     if (read_text(INPUT, 1) != data[1] || retained != data[1] || retains != 1) return 12;
+    expected_reads = 2;
     if (read_row(INPUT, 2) != data[2] || retained != data[2] || retains != 2) return 13;
     if (read_text(INPUT, -1) || reason != 5 || site != 0 || panics != 1) return 14;
     if (read_row(INPUT, 3) || reason != 5 || site != 1 || panics != 2) return 15;
     if (retains != 2 || reads != 2) return 16;
+    rows[1] = (long)data;
+    cube[0] = (long)rows;
+    long ctx = (long)&reads;
+    reads = panics = 0;
+    if (cell(ctx, (long)rows, 1, 2) != data[2] || reads != 2) return 18;
+    if (size_row(ctx, (long)rows, 1) != 3 || reads != 3) return 19;
+    if (deep(ctx, (long)cube, 0, 1, 1) != data[1] || reads != 6 || retains != 2) return 20;
+    expected_reads = 8;
+    if (name_at(ctx, (long)rows, 1, 1) != data[1] || retains != 3 || retained != data[1]) return 21;
+    if (panics || cell(ctx, (long)rows, 2, 0) || site != 2 || reads != 8) return 22;
+    if (cell(ctx, (long)rows, 1, -1) || site != 3 || reads != 9) return 23;
+    if (deep(ctx, (long)cube, 0, 2, 1) || site != 6 || reads != 10) return 24;
+    if (deep(ctx, (long)cube, 0, 1, 3) || site != 7 || reads != 12) return 25;
+    if (name_at(ctx, (long)rows, 1, 3) || site != 9 || reads != 13) return 26;
+    if (reason != 5 || panics != 5 || retains != 3) return 27;
     panics = 0;
     if (read_float(INPUT, 3) != 0.0 || panics != 1 || reason != 5 || site != 1) return 10;
     if (read_bool(INPUT, -1) || reason != 5 || site != 2 || panics != 2) return 11;
