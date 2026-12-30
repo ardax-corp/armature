@@ -3,11 +3,32 @@ typedef unsigned long long word;
 int _fltused;
 struct pair { word key; double value; };
 extern struct pair make_pair(word, double);
+extern word large_frame(word, word);
 extern word combine(word, word);
 extern word quotient(word, word, word, word);
 extern word negative_to_word(double);
 typedef double (*callback)(int, double, word, double, float, _Bool);
 extern double call_mixed(callback, double, int, double, float, word, _Bool);
+#define EACH_PACKET(X) X(1) X(2) X(3) X(4) X(5) X(7) X(8) X(9) X(12) X(16) X(23) X(24)
+#define PACKET(N) \
+    struct r##N { unsigned char data[N]; }; \
+    extern struct r##N relay##N(double, word, struct r##N, float, word); \
+    struct r##N change##N(double tag, word key, struct r##N input, float tail, word last) { \
+        volatile unsigned char *p = input.data; \
+        unsigned delta = tag == 1.5 && tail == -2.75f && last == ~key ? 13 : 0; \
+        for (unsigned i = 0; i < N; ++i) p[i] += delta; \
+        return input; \
+    }
+EACH_PACKET(PACKET)
+
+#define CHECK_PACKET(N) do { \
+    struct r##N input; \
+    for (unsigned i = 0; i < N; ++i) input.data[i] = (unsigned char)(a + i); \
+    struct r##N result = relay##N(1.5, b, input, -2.75f, ~b); \
+    for (unsigned i = 0; i < N; ++i) \
+        if (result.data[i] != (unsigned char)(a + i + 13 + (i ? 0 : a))) return 10 + N; \
+} while (0);
+
 
 static double check(int a, double b, word c, double d, float e, _Bool f) {
     return a == -7 && b == -4.25 && c == 0xfedcba9876543210ULL &&
@@ -21,5 +42,7 @@ word run_win64(word a, word b) {
     if (out.key != b || out.value != -3.75) return 1;
     if (negative_to_word(-0x1.8p63) != 0xc000000000000000ULL) return 2;
     if (quotient(a, b | 1, 17, 31) != ((a / (b | 1) + 17) ^ 31)) return 3;
+    if (large_frame(a, b) != 3 * a + (b ^ 13)) return 4;
+    EACH_PACKET(CHECK_PACKET)
     return combine(a, b);
 }

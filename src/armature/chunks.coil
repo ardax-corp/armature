@@ -48,3 +48,23 @@ fn shift<T: Sink>(T sink, Binary op, int bits, int byte_offset) -> int {
     let amount = sink.append_node(Node::Const(Width::I64, byte_offset * 8));
     return sink.append_node(Node::Apply(op, bits, amount));
 }
+
+/// Copy non-overlapping storage using at most the permitted access width.
+/// Callers bound expansion and choose 1, 2, 4 or 8 for the target.
+fn copy_chunks<T: Sink>(T sink, int dst, int src, int bytes, int width) {
+    let offset = 0;
+    let size = width;
+    while offset < bytes {
+        while size > bytes - offset {
+            size = size / 2;
+        }
+        if size == 4 {
+            let piece = sink.append_node(Node::LoadAt(Width::I32, src, offset));
+            let _ = sink.append_node(Node::StoreAt(dst, offset, piece));
+        } else {
+            let piece = load_chunk(sink, src, offset, size);
+            store_chunk(sink, dst, offset, size, piece);
+        }
+        offset = offset + size;
+    }
+}

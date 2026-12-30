@@ -382,11 +382,76 @@ returned via memory, use `Width::IndirectResult` with the destination
 address in the first I64 position. This shifts the visible arguments
 by one. See [the mixed callback and result example](../testing/win64.coil).
 
-Use scalar wrappers for by-value aggregate and I128 interfaces. Vector
-kernels use scalar expansion. This target emits text and call relocations.
-It does not yet provide Windows unwind records, stack probes, variadic
-calls, DLL import tables or debug information. Avoid exceptions crossing
-generated frames and functions that need to grow the committed stack.
+Use scalar wrappers for I128 interfaces. Vector kernels use scalar
+expansion. Large local and outgoing allocations probe the stack in
+steps of at most 2 KiB before moving RSP. This target emits text and
+call relocations. Windows unwind records, variadic calls, DLL import
+tables and debug information are still pending. Avoid exceptions
+crossing generated frames.
+
+### Windows x64 C structs
+
+Use `armature::win64::Record::new` with a naturally aligned
+`Layout::record` (maximum alignment 8). Include array fields and
+nested records in the layout. The padded size selects the convention.
+Packed records, custom alignment and C++ object semantics are outside
+this interface.
+
+| Size in bytes | One argument position | Result |
+| --- | --- | --- |
+| 1, 2, 4, 8 | Low bits of I64, including float fields | Low bits of RAX |
+| All others | I64 address of a writable private copy | Leading I64 destination in RCX, returned in RAX |
+
+Use `record.argument()` and `record.result()` in signatures. Prepend
+the destination only when the **result** record is indirect. For example,
+this function receives the address of its argument in RDX.
+
+```coil
+use armature::coff::Module;
+use armature::win64::Record;
+use armature::layout::{Layout, LayoutError};
+use armature::ir::{Error, Function, Width};
+
+fn pair_type() -> Result<Record, LayoutError> {
+    // struct Pair { double x, y; };
+    // struct Pair identity(struct Pair input);
+    let d = Layout::scalar(Width::F64);
+    return Record::new(Layout::record([d, d])?);
+}
+
+fn main() {
+    let pair = match pair_type() {
+        Ok(value) => value,
+        Err(_) => { raise Error::Unsupported("invalid record"); },
+    };
+    let f = Function::new([Width::I64, pair.argument()], pair.result());
+    let input = pair.incoming(f, 1);
+    f.output = match pair.write_result(f, 0, input) {
+        Ok(value) => value,
+        Err(_) => { raise Error::Unsupported("record too large"); },
+    };
+    let m = Module::x86_64();
+    let _ = m.function("identity", f)?;
+    let bytes = m.finish()?;
+}
+```
+
+- `incoming(sink, id)` gives a writable address for a parameter or call
+  result. It stores only the declared bytes for a direct value. Ignore
+  unused register bits.
+- `outgoing(sink, source)?` takes an address and produces one argument
+  ID. It creates a 16-byte-aligned private copy for indirect arguments.
+  For an indirect call result, also supply a separate writable buffer
+  as the first argument, for example `Node::AlignedSlot(size, 16)`.
+- `write_result(sink, destination, source)?` returns the output ID.
+  Direct results ignore the destination. Indirect results require
+  disjoint storage or the same ID for a result constructed in place.
+
+These helpers accept a Function, Block or SSA Builder. Inline copies
+over 2,048 bytes fail with `PlanError::CopyTooLarge` before emitting
+nodes. For larger inputs, use a loop or a runtime copy into independent
+aligned storage and pass its address. Account for the total frame limit
+when choosing scratch storage. See [the C round trips](../testing/win64.coil).
 
 Run `scripts/check-coff.sh` with Clang, lld-link and Python Unicorn on
 Linux. The script also accepts `LLD_LINK` or the linker bundled with a

@@ -164,16 +164,30 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
    with freestanding C code under ld64.lld. Apple arm64 supports
    [struct arguments and results](docs/modules.md#apple-silicon-struct-arguments-and-results).
-   [Windows x64](docs/modules.md#windows-x64) links scalar COFF modules
-   with Clang callers under lld-link. Add Windows unwind metadata, stack
-   probing and aggregate classification. Run native Windows and macOS
+   [Windows x64](docs/modules.md#windows-x64) links scalar and
+   [C struct](docs/modules.md#windows-x64-c-structs) calls under lld-link
+   and probes large stack allocations. Add Windows unwind metadata. Run native Windows and macOS
    tests. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
    Add vector parameters and results, automatic vectorization and
    feature selection for additional instruction sets.
-5. **Bootstrap and cutover.** Package Armature with a narrow versioned
+5. **Debugging and unwinding.** Record source positions and frame changes
+   during emission, including spills, outgoing calls and multiple exits.
+   Check source stepping and backtraces across generated and C frames.
+   Test ELF and Mach-O call frame information and Windows x64 unwind
+   tables against platform tools. Keep runtime panic cleanup tests separate
+   from system stack walking.
+6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,
+   enforce write-then-execute permissions, synchronize instruction caches
+   and register debug and unwind data for the lifetime of each code range.
+   Test repeated load, call and unload against the same AOT fixtures.
+7. **Managed objects and runtime.** Extend the Coil adapter to the remaining
+   allocation, ownership, collector and error paths. Test live references
+   across calls, callbacks and unwinding with the real Coil runtime. Compare
+   results, cleanup, diagnostics and memory use in both AOT and JIT execution.
+8. **Bootstrap and cutover.** Package Armature with a narrow versioned
    adapter that Coil's Rust driver can load without a circular build.
    Cover runtime calls, data, JIT loading, AOT packaging, debug info and
    unwind requirements. Run the existing Coil corpus and benchmarks with

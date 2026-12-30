@@ -1,5 +1,6 @@
 // Non-variadic Windows x64. Only the volatile registers are allocatable.
 // R10/R11 and XMM4/XMM5 are scratch. Keep XMM6-XMM15 untouched.
+pub use armature::win64_record::Record;
 use armature::Artifact;
 use armature::Code;
 use armature::convention::ArgumentStack;
@@ -24,13 +25,40 @@ use armature::wide_div::as_graph;
 use armature::x64::emit_nodes;
 use armature::x64::float_target;
 use armature::x64::machine;
+use armature::x64::frame_change;
 use armature::x64::saturate_with;
 use armature::x64::unary_with;
 
 class Win64 {}
 
+// There are at most two downward adjustments between return-address
+// pushes (locals and outgoing calls). Both are multiples of eight.
+// Two unprobed steps plus the push span at most 2040 + 2040 + 8 bytes.
+// For larger steps touch each half-page and the bottom before moving RSP.
+fn checked_frame(Code code, int size, bool enter) {
+    if enter && size >= 2048 {
+        let depth = 2048;
+        while true {
+            if depth > size {
+                depth = size;
+            }
+            // TEST dword ptr [rsp - depth], eax. No register clobbers.
+            code.emit(0x85);
+            code.emit(0x84);
+            code.emit(0x24);
+            code.word(-depth);
+            if depth == size {
+                break;
+            }
+            depth = depth + 2048;
+        }
+    }
+    frame_change(code, size, enter);
+}
+
 fn target() -> Machine {
     let m = machine();
+    m.frame = checked_frame;
     m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 8, -1, []);
     return m;
 }

@@ -4,7 +4,7 @@ import random
 import struct
 import sys
 
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_64
+from unicorn import UC_HOOK_MEM_READ, Uc, UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as x86
 
 
@@ -63,12 +63,25 @@ def execute(data):
         preserved[getattr(x86, f"UC_X86_REG_XMM{i}")] = rng.getrandbits(128)
     for reg, value in preserved.items():
         cpu.reg_write(reg, value)
+    # Observe actual reads below the unadjusted stack pointer on the
+    # first run. A sparse local near the old RSP would miss the guard.
+    probes = []
+    def observe(cpu, access, address, size, value, data):
+        depth = cpu.reg_read(x86.UC_X86_REG_RSP) - address
+        if depth >= 2048 and size == 4:
+            probes.append(depth)
+
+    hook = cpu.hook_add(UC_HOOK_MEM_READ, observe, begin=top - 0x8000, end=top)
     for a, b in cases:
         cpu.mem_write(top - 40, struct.pack("<Q", top))
         cpu.reg_write(x86.UC_X86_REG_RSP, top - 40)
         cpu.reg_write(x86.UC_X86_REG_RCX, a)
         cpu.reg_write(x86.UC_X86_REG_RDX, b)
-        cpu.emu_start(base + entry, top, count=4096)
+        cpu.emu_start(base + entry, top, count=16384)
+        if hook is not None:
+            cpu.hook_del(hook)
+            hook = None
+            assert probes == [2048, 4080], probes
         assert cpu.reg_read(x86.UC_X86_REG_RIP) == top
         assert cpu.reg_read(x86.UC_X86_REG_RSP) == top - 32
         expected = 3 * (3 * a + (b ^ 13) + b) + (a ^ 13)

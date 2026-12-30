@@ -1,0 +1,88 @@
+// Fixed-prototype Microsoft x64 C structs. Classification depends on
+// storage size, including padding, independently of member types.
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::chunks::load_chunk;
+use armature::chunks::store_chunk;
+use armature::chunks::copy_chunks;
+use armature::records::Sink;
+use armature::registers::MAX_ARGUMENTS;
+use armature::word_args::PlanError;
+
+class Record {
+    bytes: int,
+}
+
+impl Record {
+    pub static fn new(Layout layout) -> Result<Record, LayoutError> {
+        if !layout.is_record() {
+            raise LayoutError::ExpectedRecord;
+        }
+        if layout.alignment() > 8 {
+            raise LayoutError::WideMember;
+        }
+        return Ok(new Record(layout.size()));
+    }
+
+    pub fn indirect() -> bool {
+        let n = self.bytes;
+        return n != 1 && n != 2 && n != 4 && n != 8;
+    }
+
+    /// One integer position holds low bits or the private copy's address.
+    pub fn argument() -> Width {
+        return Width::I64;
+    }
+
+    /// Indirect results require an extra leading I64 destination.
+    pub fn result() -> Width {
+        if self.indirect() {
+            return Width::IndirectResult;
+        }
+        return Width::I64;
+    }
+
+    /// Address of an incoming argument or a call result.
+    pub fn incoming<T: Sink>(T sink, int value) -> int {
+        if self.indirect() {
+            return value;
+        }
+        let ptr = sink.append_node(Node::StackSlot(self.bytes));
+        store_chunk(sink, ptr, 0, self.bytes, value);
+        return ptr;
+    }
+
+    fn check_copy() -> Result<unit, PlanError> {
+        if self.bytes > MAX_ARGUMENTS * 8 {
+            raise PlanError::CopyTooLarge(self.bytes);
+        }
+        return Ok(());
+    }
+
+    /// Prepare a by-value call argument from a source address.
+    pub fn outgoing<T: Sink>(T sink, int source) -> Result<int, PlanError> {
+        if !self.indirect() {
+            return Ok(load_chunk(sink, source, 0, self.bytes));
+        }
+        self.check_copy()?;
+        let ptr = sink.append_node(Node::AlignedSlot(self.bytes, 16));
+        copy_chunks(sink, ptr, source, self.bytes, 8);
+        return Ok(ptr);
+    }
+
+    /// Return the ID for Function.output or a graph return. Direct
+    /// results ignore destination. Indirect storage must not overlap
+    /// the source unless the result was built in place (same ID).
+    pub fn write_result<T: Sink>(T sink, int destination, int source) -> Result<int, PlanError> {
+        if !self.indirect() {
+            return Ok(load_chunk(sink, source, 0, self.bytes));
+        }
+        if destination != source {
+            self.check_copy()?;
+            copy_chunks(sink, destination, source, self.bytes, 8);
+        }
+        return Ok(destination);
+    }
+}

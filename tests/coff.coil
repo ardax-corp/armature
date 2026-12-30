@@ -1,3 +1,9 @@
+use armature::win64::Record;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::word_args::PlanError;
+use armature::ir::Narrow;
+use armature::ir::Extension;
 use armature::Artifact;
 use armature::Relocation;
 use armature::RelocKind;
@@ -69,4 +75,27 @@ test("COFF validates patches and writes a deterministic copy") {
     f.nodes[0] = Node::Direct("callee", [0], w);
     assert!(matches!(Ok(1), m.function("bad", f)));
     assert!(first != m.finish()?);
+}
+
+test("Win64 classifies C records by padded size and bounds copy expansion") {
+    let f32 = Layout::scalar(Width::F32);
+    let byte_field = Layout::small(Narrow::Byte, Extension::Unsigned);
+    assert!(matches!(Err(LayoutError::ExpectedRecord), Record::new(f32)));
+    let wide = Layout::record([Layout::scalar(Width::I128)])?;
+    assert!(matches!(Err(LayoutError::WideMember), Record::new(wide)));
+    for layout in [Layout::record([f32])?, Layout::record([byte_field, f32])?] {
+        let direct = Record::new(layout)?;
+        assert!(!direct.indirect());
+        assert!(direct.argument() == Width::I64 && direct.result() == Width::I64);
+    }
+    let huge = Record::new(Layout::record([byte_field.array(2049)?])?)?;
+    let f = Function::new([Width::I64, huge.argument()], huge.result());
+    assert!(huge.indirect() && huge.result() == Width::IndirectResult);
+    assert!(matches!(Err(PlanError::CopyTooLarge(2049)), huge.outgoing(f, 1)));
+    assert!(matches!(Err(PlanError::CopyTooLarge(2049)), huge.write_result(f, 0, 1)));
+    assert!(matches!(Ok(0), huge.write_result(f, 0, 0)));
+    assert!(f.nodes.len() == 0);
+    let three = Record::new(Layout::record([byte_field.array(3)?])?)?;
+    let _ = three.outgoing(f, 1)?;
+    assert!(matches!(Node::AlignedSlot(3, 16), f.nodes[0]));
 }

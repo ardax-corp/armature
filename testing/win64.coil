@@ -12,6 +12,48 @@ use armature::ir::Error;
 use io::stdout;
 use io::sync::write_all;
 
+use armature::win64::Record;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::ir::Narrow;
+use armature::word_args::PlanError;
+
+fn packet(int n) -> Result<Record, LayoutError> {
+    let data = Layout::small(Narrow::Byte, Extension::Unsigned).array(n)?;
+    return Record::new(Layout::record([data])?);
+}
+
+fn relay(int n, Record record) -> Result<Function, PlanError> {
+    let w = Width::I64;
+    let d = Width::F64;
+    let s = Width::F32;
+    let params: Vec<Width> = [d, w, record.argument(), s, w];
+    let base = 0;
+    if record.indirect() {
+        params = [w, d, w, record.argument(), s, w];
+        base = 1;
+    }
+    let f = Function::new(params, record.result());
+    let original = record.incoming(f, base + 2);
+    let arg = record.outgoing(f, original)?;
+    let args: Vec<int> = Vec::new();
+    if record.indirect() {
+        args.push(f.push(Node::AlignedSlot(n, 16)));
+    }
+    for id in [base, base + 1, arg, base + 3, base + 4] {
+        args.push(id);
+    }
+    let call = f.push(Node::Direct("change" + n.show(), args, record.result()));
+    let out = record.incoming(f, call);
+    // Observe the original after the callee mutates its argument.
+    let first = f.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, original, 0));
+    let changed = f.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, out, 0));
+    let sum = f.push(Node::Apply(Binary::Add, first, changed));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, out, 0, sum));
+    f.output = record.write_result(f, 0, out)?;
+    return Ok(f);
+}
+
 fn build() -> Result<Vec<byte>, Error> {
     let m = Module::x86_64();
     let w = Width::I64;
@@ -39,11 +81,32 @@ fn build() -> Result<Vec<byte>, Error> {
     div.output = div.push(Node::Apply(Binary::Xor, a, 3));
     let _ = m.function("quotient", div)?;
 
+    let large = Function::new([w, w], w);
+    let slot = large.push(Node::StackSlot(4080));
+    let _ = large.push(Node::StoreAt(slot, 4072, 0));
+    large.output = large.push(Node::Direct("adjust_value", [0, 1], w));
+    let _ = m.function("large_frame", large)?;
+
     let pair = Function::new([w, w, d], Width::IndirectResult);
     let _ = pair.push(Node::Store(0, 1));
     let _ = pair.push(Node::StoreAt(0, 8, 2));
     pair.output = 0;
     let _ = m.function("make_pair", pair)?;
+    for n in [1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 23, 24] {
+        let record = match packet(n) {
+            Ok(value) => value,
+            Err(_) => {
+                raise Error::BadBody;
+            },
+        };
+        let body = match relay(n, record) {
+            Ok(value) => value,
+            Err(_) => {
+                raise Error::BadBody;
+            },
+        };
+        let _ = m.function("relay" + n.show(), body)?;
+    }
     return m.finish();
 }
 
