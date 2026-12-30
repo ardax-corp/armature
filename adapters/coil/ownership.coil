@@ -15,6 +15,78 @@ const PAIR_RAW = 1;
 
 const PAIR_KEPT = 2;
 
+// Follow only the arithmetic slice that reaches a Some payload. A
+// machine word from a call, lane read or handle cast is not evidence
+// of a raw scalar, even behind an expression or a join. SSA validation
+// separately checks definitions, dominance and incoming edge coverage.
+fn raw_payloads(Vec<Source> blocks, Vec<int> work, Vec<byte> data, int types, int count) -> bool {
+    if work.len() == 0 {
+        return true;
+    }
+    let definitions: HashMap<int, (int, int)> = HashMap::new();
+    for b in 0..blocks.len() {
+        let block = blocks[b];
+        for i in 0..block.inputs.len() {
+            let _ = definitions.insert(block.inputs[i], (b, -1 - i));
+        }
+        for i in 0..block.outputs.len() {
+            let id = block.outputs[i];
+            if id >= 0 && id < count {
+                let _ = definitions.insert(id, (b, i));
+            }
+        }
+    }
+    let seen: HashSet<int> = HashSet::new();
+    while work.len() > 0 {
+        let id = work.pop() ?? -1;
+        if id < 0 || id >= count || data[types + id] as int != 0 {
+            return false;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let (b, i) = definitions.get_or(id, (-1, 0));
+        if b < 0 {
+            return false;
+        }
+        let block = blocks[b];
+        if i < 0 {
+            if b == 0 {
+                continue;
+            }
+            let index = -1 - i;
+            if index >= block.phis.len() || block.phis[index].len() == 0 {
+                return false;
+            }
+            for edge in block.phis[index] {
+                let (_, value) = edge;
+                work.push(value);
+            }
+        } else {
+            match block.nodes[i] {
+                Node::Const(Width::I64, _) => {
+                    continue;
+                },
+                Node::Apply(_, x, y) => {
+                    work.push(x);
+                    work.push(y);
+                },
+                Node::LoadAt(Width::I64, _, _) => {
+                    // Only the adapter's synthetic match edge performs
+                    // these checked payload loads. MIR labels are u32.
+                    if block.label < 4294967296 {
+                        return false;
+                    }
+                },
+                default => {
+                    return false;
+                },
+            }
+        }
+    }
+    return true;
+}
+
 // Only visit definitions reachable from a builder. Record reverse
 // edges so each change can propagate to forwarding callers without
 // walking the whole graph again. Cycles need no recursive traversal.

@@ -168,8 +168,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    releases its reference.
    [Numeric option appends](docs/coil.md#append-numeric-options-from-a-call)
    protect retained results until the append succeeds and verify
-   forwarded pairs across calls. Proven scalar parameter payloads bypass
-   reference counting and never enter cleanup buffers.
+   forwarded pairs across calls. Proven scalar payloads bypass reference
+   counting and never enter cleanup buffers, including arithmetic on
+   matched enum fields and joins of scalar values.
    [Option equality](docs/coil.md#compare-a-numeric-option-returned-by-a-call)
    verifies that each comparison arm releases a retained payload once.
    [Rows of pairs or options](docs/coil.md#store-and-read-rows-of-pairs-or-numeric-options)

@@ -106,6 +106,7 @@ FILL_ENTRY:
     mov %r15, %rdi
     jmp "lanes::fill_entry"
 array_body COLLECT_OPTIONS, collect_options, lanes
+array_body COLLECT_ADJUSTED, collect_adjusted, lanes
 array_body GATHER_CHOICES, gather_choices, lanes
 array_body SELECT_CHOICES, select_choices, lanes
 array_body COLLECT_PAIRS, collect_pairs, lanes

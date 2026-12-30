@@ -31,6 +31,7 @@ use coil::ownership::verify_elements;
 use coil::ownership::PAIR_RAW;
 use coil::ownership::PAIR_KEPT;
 use coil::ownership::resolve_pairs;
+use coil::ownership::raw_payloads;
 use coil::guards::failure;
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
@@ -3926,6 +3927,7 @@ impl Reader {
         let safe_pair = runtime && releasable_high && kind == 0;
         let forwarded_pairs: Vec<string> = [];
         let pair_mode = 0;
+        let computed: Vec<int> = [];
         let option_builder = false;
         let tuple_builder = false;
         let stored_mask = -1;
@@ -5263,10 +5265,9 @@ impl Reader {
                             // object. An arbitrary I64 can alias a handle.
                             let empty = literal(block, x, 0);
                             if literal(block, y, 1) && !empty && !literal(block, x, 1) {
-                                // Only an actual I64 parameter proves raw
-                                // provenance here. A lane read or call with
-                                // the same carrier may transfer an owner.
-                                safe_pair = position(entry.inputs, x) >= 0;
+                                if position(entry.inputs, x) < 0 {
+                                    computed.push(x);
+                                }
                                 pair_mode = pair_mode | PAIR_RAW;
                             } else {
                                 safe_pair = (empty && literal(block, y, 0)) ||
@@ -5387,7 +5388,9 @@ impl Reader {
             initial.outputs = prepend(self.word_slot, initial.outputs);
             blocks[0] = initial;
         }
-        if safe_pair && returned {
+        if safe_pair &&
+           returned &&
+           raw_payloads(blocks, computed, self.data, self.types, self.count) {
             let _ = self.pair_producers.insert(name, forwarded_pairs);
             let _ = self.pair_modes.insert(name, pair_mode);
         }

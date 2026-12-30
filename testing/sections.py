@@ -869,6 +869,15 @@ def lane_writes(header, bodies):
     some = pair_return(0, 4)
     assert data.count(some) == 1
     reject(data.replace(some, pair_return(0, 0)), "unproven MIR lane pair transfer", *opts)
+    names = ("adjusted", "collect_adjusted")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    # Replace the mask with an unrelated load. Its result flows through
+    # three arithmetic operations and only one of the phi predecessors.
+    mask = struct.pack("<BQI", 0, 4294967295, 7)
+    assert data.count(mask) == 1
+    reject(data.replace(mask, struct.pack("<B3I", 11, 7, 0, 0)),
+           "unproven MIR lane pair transfer", *opts)
     data = prefix + bodies["collect_pairs"]
     opts = ("collect_pairs", *args, "--defer", "queue_cleanup")
     home = struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 1, 23)

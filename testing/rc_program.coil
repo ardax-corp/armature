@@ -1,4 +1,4 @@
-use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, maybe_pairs, save_pairs, save_options, Line, build_line, save_line, Table, save_table, refresh_table, matches_choice, update_matches, clear_cell, reset_table, Worklist, schedule, select_choices, gather_choices, collect_options, add_row, set_row, add_pairs, row_value, clear_entry, fill_entry, change_pair, clear_option};
+use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, maybe_pairs, save_pairs, save_options, Line, build_line, save_line, Table, save_table, refresh_table, matches_choice, update_matches, clear_cell, reset_table, Worklist, schedule, select_choices, gather_choices, collect_options, Adjustment, collect_adjusted, add_row, set_row, add_pairs, row_value, clear_entry, fill_entry, change_pair, clear_option};
 use construct::{any_positive, active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
@@ -78,6 +78,12 @@ fn main() {
         selected.push(select_choices([0, 1, 0], options));
         selected.push(gather_choices([-2, -1, 0], options));
         selected.push(collect_options([n, 123, -1]));
+        // Keep the enum boxed so Coil calls the bridged entry instead of $words.
+        let deltas = [Adjustment::Delta(4294967295, 0), Adjustment::Keep];
+        selected.push(collect_adjusted([n, 123, -1], deltas[n & 1]));
+        for value in selected[3] {
+            println((value ?? -25).show())?;
+        }
         for value in selected[2] {
             println((value ?? -23).show())?;
         }

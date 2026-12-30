@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 595 allocation calls, 204 structural comparisons,
-153 string comparisons, 4286 length reads,
-102 word views, 51 packed single-precision views, 2130 indexed reads, 611 two-word reads,
-221 row conversion calls, 220 reservations, 830 two-word appends, 119 two-word stores,
+elements. Link-time wrappers forward 612 allocation calls, 204 structural comparisons,
+153 string comparisons, 4371 length reads,
+102 word views, 51 packed single-precision views, 2181 indexed reads, 611 two-word reads,
+221 row conversion calls, 237 reservations, 881 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 136 appends, 34 reference stores, 2421 retains and 1480 release calls to the
+checks, 136 appends, 34 reference stores, 2438 retains and 1480 release calls to the
 real runtime. Of these calls, 313 retains and 200 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2216,10 +2216,22 @@ context and one borrowed `Vec<int>`. For input [9, −2, 0] it returns
 The full I64 payload reaches the vector even if its bits happen to match
 a live object address.
 
+Use `--closure collect_adjusted` to append computed payloads. Pass a
+context, a borrowed `Vec<int>` and a borrowed `Adjustment` enum. With
+`Delta(d, cutoff)`, each input x yields Some(x + d). For x below the
+cutoff, the helper sign-extends the low 32 bits of d before adding.
+For example, `Delta(4294967295, 0)` maps [−3, 5] to [Some(−4),
+Some(4294967300)]. `Keep` produces None for every input. An arithmetic
+overflow stops the loop and queues the current builder for cleanup.
+
 Every return path must satisfy one of these conditions.
 
 - Return both explicitly retained I64 words of a lane read.
-- Return a scalar I64 parameter with a literal presence tag of one.
+- Return a proven scalar I64 with a literal presence tag of one.
+  The importer follows binary integer operations and every incoming
+  value at joins back to parameters, integer literals or I64 fields of
+  a matched enum. A call result or vector read hidden inside arithmetic
+  does not qualify.
 - Return a literal pair for None, Some(0) or Some(1). Neither zero nor
   one identifies a runtime object. An arbitrary integer can alias one.
 - Return both words of the final direct call unchanged, in order.
@@ -2229,7 +2241,7 @@ The builder MIR must immediately push those same words with masks
 `0/2/0` (only tag one has a scalar payload), then release them in order.
 The importer checks the whole forwarding chain after resolving the
 group, independent of archive order. An imported signature alone cannot
-establish the transfer. A chain combining a raw parameter and a retained
+establish the transfer. A chain combining a raw scalar and a retained
 read is rejected because the two-word ABI carries no ownership flag.
 
 Copy all three `queue_cleanup` words before returning from the hook.
@@ -2238,7 +2250,7 @@ The first is the current vector handle, or zero before acquisition.
 | Result source | Successful append | Remaining two cleanup words on failure |
 | --- | --- | --- |
 | Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
-| Raw parameter, optionally with inert literals | Omit both releases | Always zero |
+| Raw scalar, optionally with inert literals | Omit both releases | Always zero |
 
 ### Compare a numeric option returned by a call
 

@@ -26,6 +26,8 @@ extern word clear_cell(word *, word *, word, word);
 extern word reset_table(word *, word *, word, word *);
 extern word save_table(word *, word *, word, word *);
 extern word save_line(word *, word *, word, word *);
+extern word *collect_adjusted(word *, word *, word *);
+static word adjustment[] = {3, 1, 2 << 8, 0, 0};
 extern word *collect_options(word *, word *);
 extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
@@ -152,7 +154,11 @@ word coil_native_lane_push(word *context, word *array, word x, word y, word t, w
     if (selecting == 3) {
         if (array != result + built || p != 2 || built >= 3) __builtin_trap();
         word some = (long)input[built] > 0;
-        if (x != (some ? input[built] : 0) || y != some) __builtin_trap();
+        if (adjustment[3]) {
+            word d = adjustment[3];
+            if ((long)input[built] < 0) d = (word)(long)(int)d;
+            if (y != adjustment[1] || x != (y ? input[built] + d : 0)) __builtin_trap();
+        } else if (x != (some ? input[built] : 0) || y != some) __builtin_trap();
         if (fail == 5 && built == 1) { *ctx = 2; return 0; }
         return (word)(result + ++built);
     }
@@ -340,7 +346,7 @@ word coil_native_rc(word *context, word value, word action) {
 word panic(word *context, word reason, word site) {
     (void)site;
     if (context != ctx || (!reason && !*ctx && !from_field)) __builtin_trap();
-    if (reports++ && !(selecting && reports == 2 && cause == 5 && !reason)) __builtin_trap();
+    if (reports++ && !(selecting && reports == 2 && cause == (adjustment[3] ? 1UL : 5UL) && !reason)) __builtin_trap();
     cause = reason;
     *ctx = 2;
     return 0;
@@ -457,6 +463,26 @@ int main(void) {
     fail = 5;
     if (collect_options(ctx, input) || reports != 1 || cause || cleaned != 1 ||
         queued != (word)(result + 1)) return 30;
+    // Reach the same raw address through a matched field, a phi and an add.
+    adjustment[3] = (word)data - 5;
+    input[1] = 5;
+    input[2] = 10;
+    for (word test = 0; test < 3; ++test) {
+        *ctx = fail = reports = cause = cleaned = queued = 0;
+        adjustment[1] = test != 0;
+        if (test == 2) fail = 5;
+        word *out = collect_adjusted(ctx, input, adjustment);
+        if (out != (fail ? 0 : result + 3) || reports != !!fail || cause ||
+            cleaned != !!fail || queued != (fail ? (word)(result + 1) : 0)) return 44;
+    }
+    // Checked addition in the producer fails before the second append.
+    *ctx = fail = reports = cause = cleaned = queued = 0;
+    input[1] = 0x7fffffffffffffffUL;
+    if (collect_adjusted(ctx, input, adjustment) || built != 1 || reports != 2 ||
+        cause || cleaned != 1 || queued != (word)(result + 1)) return 45;
+    adjustment[3] = 0;
+    input[1] = (word)data;
+    input[2] = 0x7fffffffffffffffUL;
     saving = 1;
     for (word options = 0; options < 2; ++options) {
         selecting = options ? 3 : 0;
