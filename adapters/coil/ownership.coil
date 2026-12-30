@@ -158,28 +158,36 @@ fn verify_owned(
     return Ok(blocks);
 }
 
-// A scalar loop may retain one indexed element in home zero. The same
+// The index in each live vector is the compiler-assigned home. The same
 // instruction can run again only after every path has emptied the home.
 // Resolve uses after decoding so block order never acts as dominance.
-fn verify_element(
+fn verify_elements(
     Vec<Source> blocks,
     HashMap<int, int> starts,
-    int element,
+    HashMap<int, int> elements,
+    int homes,
     int zero,
     string handler,
 ) -> Result<Vec<Source>, string> {
-    let incoming: Vec<int> = Vec::with_capacity(blocks.len());
+    let incoming: Vec<Vec<int>> = Vec::with_capacity(blocks.len());
     for block in blocks {
-        incoming.push(-1);
+        incoming.push(Vec::new());
     }
-    incoming[0] = zero;
+    let empty: Vec<int> = Vec::with_capacity(homes);
+    for i in 0..homes {
+        empty.push(zero);
+    }
+    incoming[0] = empty;
     let work: Vec<int> = [0];
     let visited = 0;
     while work.len() > 0 {
         let index = work.pop() ?? 0;
         visited += 1;
         let block = blocks[index];
-        let live = incoming[index];
+        let live: Vec<int> = Vec::with_capacity(homes);
+        for id in incoming[index] {
+            live.push(id);
+        }
         if block.split.is_some() {
             raise "unsupported split in MIR element loop";
         }
@@ -189,38 +197,47 @@ fn verify_element(
             // Even the loop increment can carry an overflow guard.
             if let Node::Apply(op, _, _) = block.nodes[j] {
                 if reason_for(op, None) >= 0 {
-                    nodes.push(Node::Direct("!owners", [live], Width::I64));
+                    let snapshot: Vec<int> = Vec::with_capacity(homes);
+                    for id in live {
+                        snapshot.push(id);
+                    }
+                    nodes.push(Node::Direct("!owners", snapshot, Width::I64));
                     outputs.push(OWNER_SNAPSHOT);
                 }
             }
             if let Node::Direct(key, args, w) = block.nodes[j] {
                 if key == handler + "!count" {
                     if args.len() != 3 ||
-                       args[1] != element ||
+                       elements.get_or(args[1], -1) < 0 ||
                        j == 0 ||
                        block.outputs[j - 1] != args[2] {
                         raise "wrong MIR element release";
                     }
-                    if block.nodes[j - 1] == Node::Const(Width::I64, 0) && live == zero {
-                        live = element;
-                    } else if block.nodes[j - 1] == Node::Const(Width::I64, 1) && live == element {
-                        live = zero;
+                    let element = args[1];
+                    let slot = elements.get_or(element, -1);
+                    if block.nodes[j - 1] == Node::Const(Width::I64, 0) && live[slot] == zero {
+                        live[slot] = element;
+                    } else if block.nodes[j - 1] == Node::Const(Width::I64, 1) &&
+                              live[slot] == element {
+                        live[slot] = zero;
                     } else {
                         raise "unbalanced MIR element ownership";
                     }
                 } else if key == handler + "!checked" || key == handler + "!bail" {
-                    if key == handler + "!checked" &&
-                       (live != zero || position(blocks[0].inputs, args[1]) < 0) {
+                    if key == handler + "!checked" && position(blocks[0].inputs, args[1]) < 0 {
                         raise "expected independent MIR element read";
                     }
-                    args.push(live);
+                    for id in live {
+                        args.push(id);
+                    }
                     block.nodes[j] = Node::Direct(key, args, w);
                 } else if key == handler + "!eq" ||
                           key == handler + "!str_eq" ||
                           key == handler + "!len" ||
                           key.starts_with(handler + "#") {
                     for id in args {
-                        if id == element && live != element {
+                        let slot = elements.get_or(id, -1);
+                        if slot >= 0 && live[slot] != id {
                             raise "inactive MIR element";
                         }
                     }
@@ -234,7 +251,7 @@ fn verify_element(
         block.nodes = nodes;
         block.outputs = outputs;
         blocks[index] = block;
-        if block.successors.len() == 0 && live != zero {
+        if block.successors.len() == 0 && live != empty {
             raise "unreleased MIR element";
         }
         for label in block.successors {
@@ -242,7 +259,7 @@ fn verify_element(
             if next < 0 {
                 raise "unknown MIR element successor";
             }
-            if incoming[next] < 0 {
+            if incoming[next].len() == 0 {
                 incoming[next] = live;
                 work.push(next);
             } else if incoming[next] != live {

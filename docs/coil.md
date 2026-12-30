@@ -1258,10 +1258,10 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
-68 string comparisons, 1453 length reads,
-102 word views, 51 packed single-precision views, 824 indexed reads,
+153 string comparisons, 1657 length reads,
+102 word views, 51 packed single-precision views, 960 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 857 retains and 273 release calls to the
+checks, 85 appends, 34 reference stores, 993 retains and 409 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1543,7 +1543,7 @@ Compile the [constructor fixture](#return-a-new-class-instance) and select
 its search function with both panic hooks enabled.
 
 ```bash
-scripts/archive-object.sh target/construct.ccoil contains_event x86_64 \
+scripts/archive-object.sh target/construct.ccoil contains_event,overlap x86_64 \
     target/search.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -1553,18 +1553,29 @@ The loop compares payloads and stops at the first match. Keep both inputs
 alive until the function returns and check the panic state before using
 the result.
 
-The importer recognizes a single indexed reference retained in home zero.
-It can cross branches, compare against borrowed arguments or unit variants,
-and pass to a borrowed helper in the same group. Each normal path must
-clear the home and release that element before returning or starting the
-next iteration. The verifier checks the home at every control-flow join.
-Multiple simultaneous owners and mutations of the scanned vector are
-unsupported.
+Call `overlap(context, left, right)` with two borrowed `Vec<string>`
+values to search for any common string. Passing the same vector twice is
+valid. The inner loop retains a second element while the outer element
+remains live. Both are released before an early return.
 
-On panic, the [cleanup hook](#defer-releases-after-an-owning-read-fails) receives one
-word. It holds the element if the comparison or a nested call failed,
-or zero if the index check failed before the retain or the loop increment
-failed after release. Queue one release for a nonzero word only.
+Each retained element occupies a numbered cleanup slot (a MIR home).
+It can cross branches, compare against another live element, a borrowed
+argument or a unit variant, and pass to a borrowed helper in the same
+group. A slot must be cleared and its value released before reuse.
+The verifier checks the contents of every slot at each control-flow join.
+Mutations of the scanned vectors are unsupported.
+
+On panic, the [cleanup hook](#defer-releases-after-an-owning-read-fails)
+receives one word per slot in slot order. Queue one release per nonzero
+word, even when two words hold the same handle. For `overlap` the
+possible states are
+
+| Failure | Cleanup words |
+| --- | --- |
+| Outer index or outer increment | `[0, 0]` |
+| Inner index or inner increment | `[outer, 0]` |
+| String comparison | `[outer, inner]` |
+
 `scripts/check-self-emit.sh --cross` exercises this path by compiling
 Armature’s own `armature::ir::has_float` loop and injecting failures
 inside its comparisons and helper calls.
@@ -2563,7 +2574,7 @@ This mode accepts the compiler's contiguous parameter homes in argument
 order, clears paired with unconditional decrements and a validated pad
 that releases those homes and resumes unwinding. Arbitrary user `defer`
 bodies remain unsupported. A [retained loop element](#scan-a-vector-of-managed-values)
-can also use a single release home. The importer rejects unrecognized
+uses one home per simultaneously retained element. The importer rejects unrecognized
 cleanup code.
 
 ### Write through an owned vector parameter

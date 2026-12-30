@@ -257,7 +257,21 @@ fn contains_event(Vec<Event> events, Event needle) -> bool {
     return false;
 }
 
+#[inline(never)]
+fn overlap(Vec<string> left, Vec<string> right) -> bool {
+    for a in left {
+        for b in right {
+            if a == b {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn main() {
+    let labels: Vec<string> = ["start", "end"];
+    println(overlap(labels, labels).show())?;
     let a = sample(10, -1.5, true);
     println(result_x(outcome(a, a, false)).show())?;
     if let Err(failed) = status(a, false) {

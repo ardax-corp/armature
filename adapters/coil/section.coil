@@ -24,7 +24,7 @@ use coil::temporary::Lookup;
 use coil::temporary::BoundsPath;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
-use coil::ownership::verify_element;
+use coil::ownership::verify_elements;
 use coil::guards::failure;
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
@@ -3215,7 +3215,8 @@ impl Reader {
         let arms: HashMap<int, int> = HashMap::new();
         let joins: Vec<(int, int)> = Vec::new();
         let rows = new RowBorrows(-1, false, None);
-        let element = -1;
+        let elements: HashMap<int, int> = HashMap::new();
+        let cleared: Vec<(int, int)> = Vec::new();
         let element_uses: Vec<int> = Vec::new();
         let allow_cross = scalar_return && !owned && n > 1;
         let cross_read = false;
@@ -3376,10 +3377,10 @@ impl Reader {
                 if retention == Retention::Cleanup && scalar_return && !owned {
                     if tag == 52 && rows.fresh && i + 3 <= count {
                         let j = block.outputs.len() - 1;
-                        if element >= 0 || j < 0 || block.outputs[j] != rows.latest {
-                            raise "expected one MIR element home";
+                        if j < 0 || block.outputs[j] != rows.latest {
+                            raise "expected immediately retained MIR element";
                         }
-                        element = rows.latest;
+                        let element = rows.latest;
                         let token = self.value(Width::Bool)?;
                         self.pad_word(element)?;
                         self.expect(0)?;
@@ -3390,12 +3391,15 @@ impl Reader {
                         self.pad_word(element)?;
                         self.expect(34)?;
                         let stored = self.value(Width::Bool)?;
-                        self.pad_word(0)?;
+                        let home = self.word()?;
                         self.pad_word(alias)?;
-                        if token == stored || !self.homes.insert(0) {
+                        if token == stored || !elements.insert(element, home) {
                             raise "duplicate MIR element home";
                         }
-                        self.home_limit = 1;
+                        let _ = self.homes.insert(home);
+                        if home >= self.home_limit {
+                            self.home_limit = home + 1;
+                        }
                         let _ = self.home_words.insert(alias);
                         let _ = self.home_words.insert(token);
                         let _ = self.home_words.insert(stored);
@@ -3407,7 +3411,7 @@ impl Reader {
                     }
                     if tag == 34 && i + 2 <= count {
                         let token = self.value(Width::Bool)?;
-                        self.pad_word(0)?;
+                        let home = self.word()?;
                         let empty = self.value(Width::I64)?;
                         let j = block.outputs.len() - 1;
                         if j < 0 ||
@@ -3426,7 +3430,7 @@ impl Reader {
                         }
                         let _ = self.home_words.insert(token);
                         let _ = self.home_words.insert(released);
-                        element_uses.push(source);
+                        cleared.push((source, home));
                         self.runtime_count(block, handler, context, source, 1);
                         consumed = i + 2;
                         continue;
@@ -4086,11 +4090,21 @@ impl Reader {
             raise "unstable MIR vector field borrow";
         }
         for id in element_uses {
-            if id != element {
+            if elements.get_or(id, -1) < 0 {
                 raise "expected borrowed MIR reference argument or live indexed element";
             }
         }
-        if element >= 0 {
+        for pair in cleared {
+            let (id, home) = pair;
+            if elements.get_or(id, -1) != home {
+                raise "wrong MIR element release home";
+            }
+        }
+        let element_homes = self.homes.len();
+        if elements.len() > 0 {
+            if element_homes != self.home_limit || element_homes > 4080 / 8 {
+                raise "invalid MIR element home layout";
+            }
             if products || writes || matches || statics || field_stores || folds != 0 || cross_read {
                 raise "unsupported MIR element loop effect";
             }
@@ -4100,7 +4114,7 @@ impl Reader {
             initial.nodes = prepend(Node::Const(Width::I64, 0), initial.nodes);
             initial.outputs = prepend(empty, initial.outputs);
             blocks[0] = initial;
-            blocks = verify_element(blocks, starts, element, empty, handler)?;
+            blocks = verify_elements(blocks, starts, elements, element_homes, empty, handler)?;
         }
         if cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
@@ -4190,19 +4204,15 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
-        let live_homes = if element >= 0 {
-            1
+        let live_homes = if elements.len() > 0 {
+            element_homes
         } else if zero >= 0 {
             owners.len()
         } else {
             0
         };
         if checked_helpers || mutations != 0 {
-            graph = match inline_calls(
-                graph,
-                handler + "!bail",
-                checked_bail(handler, element >= 0),
-            ) {
+            graph = match inline_calls(graph, handler + "!bail", checked_bail(handler, live_homes)) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR runtime check";

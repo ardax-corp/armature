@@ -827,7 +827,7 @@ def constructors():
     reject(data.replace(compare + clear + release, clear + release + compare),
            "inactive MIR element", *options)
     reject(data.replace(release, struct.pack("<BIIB", 53, 20, 1, 0)),
-           "expected borrowed MIR reference", *options)
+           "wrong MIR element release home", *options)
     reject(data.replace(clear, struct.pack("<BQI", 0, 1, 21) + clear[13:]),
            "invalid MIR element clear", *options)
     # Omit the clear and decrement on both successors of the comparison.
@@ -835,6 +835,19 @@ def constructors():
     assert data.count(loop) == 1
     dangling = data.replace(loop, struct.pack("<IIB3IB", 2, 5, 9, 7, 0, 4, 1))
     reject(dangling.replace(clear + release, b""), "ownership at join", *options)
+    data = prefix + bodies["overlap"]
+    options = ("overlap", "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    store = struct.pack("<B3I", 34, 39, 1, 38)
+    clear = struct.pack("<B3I", 34, 43, 1, 42)
+    assert data.count(store) == data.count(clear) == 1
+    reject(data.replace(clear, struct.pack("<B3I", 34, 43, 0, 42)),
+           "wrong MIR element release home", *options)
+    for slot, error in [(0, "unbalanced MIR element ownership"),
+                        (2, "invalid MIR element home layout"),
+                        (0xffffffff, "invalid MIR element home layout")]:
+        collision = data.replace(store, struct.pack("<B3I", 34, 39, slot, 38))
+        reject(collision.replace(clear, struct.pack("<B3I", 34, 43, slot, 42)),
+               error, *options)
     data = prefix + bodies["same_text"]
     compare = struct.pack("<B3IB", 21, 2, 0, 1, 2)
     assert data.count(compare) == 1

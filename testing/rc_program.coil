@@ -1,4 +1,4 @@
-use construct::{contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
+use construct::{overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -171,6 +171,10 @@ fn main() {
         write_text(texts, 1, buffer);
         let saved = read_text(texts, 0);
         println(same_text(saved, piece).show())?;
+        let lhs: Vec<string> = [a, saved];
+        let rhs: Vec<string> = [b, piece];
+        println(overlap(lhs, rhs).show())?;
+        println(overlap(lhs, lhs).show())?;
         println(different_text(saved, buffer).show())?;
         println(same_text(a, b).show())?;
         println(different_text(a, a).show())?;
