@@ -7,13 +7,68 @@
 #include <stdint.h>
 #define ARM_TYPED_HEADER(count) 0x41524d54, 1, 0, 0, 0, (count)
 
+/* Require v1.1 scalar operations. Older readers reject the feature bit. */
+#define ARM_FEATURE_SCALARS 1
+#define ARM_SCALAR_HEADER(count) 0x41524d54, 1, 1, ARM_FEATURE_SCALARS, 0, (count)
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64
 };
 enum arm_instruction {
     ARM_CONST = 1, ARM_CALL, ARM_PROMOTE, ARM_DEMOTE,
     ARM_FADD = 10, ARM_FSUB, ARM_FMUL, ARM_FDIV, ARM_FEQ, ARM_FLT,
-    ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT
+    ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT,
+    /* ARM_FEATURE_SCALARS */
+    ARM_AND = 25,
+    ARM_OR = 26,
+    ARM_XOR = 27,
+    ARM_NE = 28,
+    ARM_ULT = 29,
+    ARM_SLE = 30,
+    ARM_ULE = 31,
+    ARM_SGT = 32,
+    ARM_UGT = 33,
+    ARM_SGE = 34,
+    ARM_UGE = 35,
+    ARM_SHL = 36,
+    ARM_ASHR = 37,
+    ARM_LSHR = 38,
+    ARM_ROTL = 39,
+    ARM_ROTR = 40,
+    ARM_SDIV = 41,
+    ARM_UDIV = 42,
+    ARM_SREM = 43,
+    ARM_UREM = 44,
+    ARM_SMUL_HIGH = 45,
+    ARM_UMUL_HIGH = 46,
+    ARM_FNE = 47,
+    ARM_FLE = 48,
+    ARM_FGT = 49,
+    ARM_FGE = 50,
+    ARM_FORD = 51,
+    ARM_FUNO = 52,
+    ARM_BSWAP = 60,
+    ARM_CLZ = 61,
+    ARM_CTZ = 62,
+    ARM_POPCNT = 63,
+    ARM_NOT = 64,
+    ARM_FNEG = 65,
+    ARM_FABS = 66,
+    ARM_SQRT = 67,
+    ARM_TRUNC = 68,
+    ARM_SEXT = 69,
+    ARM_ZEXT = 70,
+    ARM_TO_BOOL = 71,
+    ARM_BOOL_I32 = 72,
+    ARM_BITCAST = 73,
+    ARM_SI_F32 = 74,
+    ARM_UI_F32 = 75,
+    ARM_SI_F64 = 76,
+    ARM_UI_F64 = 77,
+    ARM_SAT_I32 = 78,
+    ARM_SAT_U32 = 79,
+    ARM_SAT_I64 = 80,
+    ARM_SAT_U64 = 81,
 };
 enum arm_terminator {
     ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP

@@ -1,6 +1,7 @@
 // Produce a typed group directly from a C host, independent of Coil archives.
 #include "armature.h"
 #include "typed.h"
+#include "typed_scalars.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,19 @@ static int64_t group[] = {
           ARM_FMUL, 0, 2, ARM_FDIV, 3, 1, ARM_RETURN, 4,
     1, 1, ARM_FLT, 0, 1, ARM_RETURN, 2,
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
+};
+
+#define ONE(name, op, t, r) +1
+#define NAME(name, op, t, r) "," #name
+#define UNARY_SIG(name, op, t, r) ARM_##r, 1, ARM_##t,
+#define BINARY_SIG(name, op, t, r) ARM_##r, 2, ARM_##t, ARM_##t,
+#define UNARY_BODY(name, op, t, r) 1, 1, ARM_##op, 0, ARM_RETURN, 1,
+#define BINARY_BODY(name, op, t, r) 1, 1, ARM_##op, 0, 1, ARM_RETURN, 2,
+static const char scalar_names[] = SCALAR_CASES(NAME, NAME);
+static int64_t scalars[] = {
+    ARM_SCALAR_HEADER(0 SCALAR_CASES(ONE, ONE)),
+    SCALAR_CASES(UNARY_SIG, BINARY_SIG)
+    SCALAR_CASES(UNARY_BODY, BINARY_BODY)
 };
 
 static void reject(const char *symbols, int64_t *data, int64_t size, const char *why) {
@@ -139,6 +153,20 @@ static void invalid(coil_runtime *runtime) {
         }
         assert(coil_handle_release(h));
     }
+    int64_t unary[] = {ARM_TYPED_HEADER(1), ARM_I32, 1, ARM_I32, 1, 1,
+                       ARM_CLZ, 0, ARM_RETURN, 1};
+    reject("x", unary, COUNT(unary), "feature bit");
+    unary[3] = ARM_FEATURE_SCALARS;
+    reject("x", unary, COUNT(unary), "version 1.1");
+    unary[2] = 1;
+    unary[11] = ARM_NOT;
+    reject("x", unary, COUNT(unary), "invalid operand");
+    unary[11] = ARM_FNEG;
+    reject("x", unary, COUNT(unary), "invalid operand");
+    unary[11] = ARM_TRUNC;
+    reject("x", unary, COUNT(unary), "invalid operand");
+    unary[11] = 53;
+    reject("x", unary, COUNT(unary), "unknown instruction");
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -172,9 +200,16 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "x86_64")) invalid(runtime);
     // A compatible newer minor carries the same required records.
     group[2] = 1;
-    coil_handle h = argc == 4
-        ? armature_compile_typed_debug_v1(argv[1], names, group, COUNT(group), atoi(argv[2]), locations)
-        : armature_compile_typed_v1(argv[1], names, group, COUNT(group), atoi(argv[2]));
+    coil_handle h;
+    int flags = atoi(argv[2]);
+    if (argc == 3) {
+        h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "scalars")) {
+        h = armature_compile_typed_v1(argv[1], scalar_names + 1, scalars, COUNT(scalars), flags);
+    } else {
+        assert(!strcmp(argv[3], "debug"));
+        h = armature_compile_typed_debug_v1(argv[1], names, group, COUNT(group), flags, locations);
+    }
     assert(h);
     int64_t n = armature_size_v1(h);
     if (n <= 0) {

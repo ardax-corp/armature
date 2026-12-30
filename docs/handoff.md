@@ -1,6 +1,6 @@
 # Typed scalar input from C
 
-Use this experimental version 1.0 profile to compile a closed group of
+Use this experimental version 1.1 profile to compile a closed group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops and hard traps. A producer can pass the fields of a small aggregate
@@ -87,9 +87,11 @@ without padding.
 
 1. `ARM_TYPED_HEADER(n)` expands to the magic number `0x41524d54`,
    major 1, minor 0, required feature mask 0, runtime ID 0 and positive
-   function count `n`. A newer nonnegative minor is accepted with this
-   same record grammar. A different major, nonzero required bits or
-   another runtime ID fails before code generation.
+   function count `n`. For the [scalar extension](#scalar-extension-11),
+   `ARM_SCALAR_HEADER(n)` sets minor 1 and mask `ARM_FEATURE_SCALARS`
+   (value 1). A newer minor is accepted with the same record grammar.
+   Unknown required bits, a different major or another runtime ID fail
+   before code generation.
 2. Write all `n` signatures first. Each contains the result type, parameter
    count and parameter types. Use `ARM_BOOL`, `ARM_I32`, `ARM_I64`,
    `ARM_F32` or `ARM_F64`. Calls use the target's scalar C convention.
@@ -132,6 +134,64 @@ recoverable exception or language panic handler. Emit explicit guards
 before wrapping arithmetic if the source language requires checked
 operations. Calls may trap and cannot be discarded as pure expressions.
 
+## Scalar extension (1.1)
+
+Use `ARM_SCALAR_HEADER(n)` to enable the following tags in addition
+to the base instructions. The feature bit belongs in the **input
+header**. The optimization and unwind flags are separate arguments.
+Every unary instruction takes one earlier value ID. Every binary
+instruction takes two earlier IDs of the same type. Integer means
+I32 or I64, and float means F32 or F64. Signedness is per operation.
+
+| Binary tags | Operands | Result |
+| --- | --- | --- |
+| `ARM_AND`, `ARM_OR`, `ARM_XOR` | Integer or Bool | Bitwise result of the same type. Both operands have already been evaluated. |
+| `ARM_NE` | Integer or Bool | I32 zero or one |
+| `ARM_ULT`, `ARM_ULE`, `ARM_UGT`, `ARM_UGE` | Integer | Unsigned relation as I32 zero or one |
+| `ARM_SLE`, `ARM_SGT`, `ARM_SGE` | Integer | Signed relation as I32 zero or one. Signed less-than uses the base `ARM_SLT`. |
+| `ARM_SHL`, `ARM_ASHR`, `ARM_LSHR` | Integer | Left, sign-filling right or zero-filling right shift |
+| `ARM_ROTL`, `ARM_ROTR` | Integer | Left or right rotation |
+| `ARM_SDIV`, `ARM_SREM`, `ARM_UDIV`, `ARM_UREM` | Integer | Signed or unsigned quotient or remainder |
+| `ARM_SMUL_HIGH`, `ARM_UMUL_HIGH` | Integer | High half of the full signed or unsigned product |
+| `ARM_FNE`, `ARM_FLE`, `ARM_FGT`, `ARM_FGE` | Float | Bool. If either operand is NaN, only `ARM_FNE` is true. |
+| `ARM_FORD`, `ARM_FUNO` | Float | Bool indicating neither operand is NaN or at least one is NaN, respectively |
+
+Shifts, rotations, division, remainder and high products preserve width.
+Counts wrap modulo the bit width. Division truncates toward zero.
+For a zero divisor the quotient is all ones and the remainder is the
+dividend. Signed minimum divided by −1 yields signed minimum and a zero
+remainder. Branch to an explicit trap for languages that require one.
+
+| Unary tags | Operand | Result |
+| --- | --- | --- |
+| `ARM_BSWAP`, `ARM_CLZ`, `ARM_CTZ`, `ARM_POPCNT` | Integer | Same width. Reverse bytes, count leading zeros, trailing zeros or set bits. Both zero counts return the width for input zero. |
+| `ARM_NOT` | Bool | Logical negation |
+| `ARM_TO_BOOL` | Integer | Bool, true for nonzero |
+| `ARM_BOOL_I32` | Bool | I32 zero or one |
+| `ARM_TRUNC` | I64 | Low 32 bits as I32 |
+| `ARM_SEXT`, `ARM_ZEXT` | I32 | Sign or zero extension to I64 |
+| `ARM_FNEG`, `ARM_FABS`, `ARM_SQRT` | Float | Negation, absolute value or square root at input precision |
+| `ARM_BITCAST` | Integer or float | Reinterpret I32 ↔ F32 or I64 ↔ F64, preserving every bit |
+| `ARM_SI_F32`, `ARM_UI_F32`, `ARM_SI_F64`, `ARM_UI_F64` | Integer | Convert signed or unsigned input to the named precision |
+| `ARM_SAT_I32`, `ARM_SAT_U32`, `ARM_SAT_I64`, `ARM_SAT_U64` | Float | Truncate toward zero, clamp to the indicated signed or unsigned range and return I32 or I64 bits. NaN gives zero. |
+
+For example, to return a Bool indicating whether two unsigned 64-bit
+values would overflow on multiplication, use the following array in
+place of the subtraction example's input. Declare the generated function
+as `_Bool overflows(unsigned long long, unsigned long long)` in C and
+pass `"overflows"` as the symbol string.
+
+```c
+int64_t words[] = {
+    ARM_SCALAR_HEADER(1),
+    ARM_BOOL, 2, ARM_I64, ARM_I64,
+    1, 2,
+    ARM_UMUL_HIGH, 0, 1,  // value 2
+    ARM_TO_BOOL, 2,       // value 3
+    ARM_RETURN, 3
+};
+```
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -168,3 +228,8 @@ forward calls, a precision-sensitive branch and join, a loop with
 block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) checks that adding one
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
+
+The [scalar extension tests](../tests/typed_scalar_run.c) compare generated
+functions with C at both integer and floating widths, with and without
+optimization. They exercise zero divisors, signed overflow, masked shift
+counts, NaNs, infinities, exact bitcasts and saturating conversions.

@@ -90,8 +90,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group.
    Both paths can emit source lines and unwind tables. The [typed scalar
-   interface](docs/handoff.md) takes native F32, F64 and explicit conversions
-   from a C producer. [Managed records and origins](docs/design.md#direct-coil-handoff)
+   interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
+   including [scalar operations and conversions](docs/handoff.md#scalar-extension-11).
+   [Managed records and ownership](docs/design.md#direct-coil-handoff)
    remain a proposal for that interface.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)

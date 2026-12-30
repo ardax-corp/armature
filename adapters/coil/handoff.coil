@@ -17,6 +17,8 @@ use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Unary;
 use armature::ir::FloatOp;
 use armature::ir::FloatCmp;
 use armature::ir::Conversion;
@@ -31,6 +33,7 @@ use text::Searchable;
 shared class Input {
     data: ptr<int>,
     size: int,
+    features: int,
     pub at: int,
     names: Vec<string>,
     signatures: Vec<Prototype>,
@@ -99,9 +102,13 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if features != 0 {
+        if (features & ~1) != 0 {
             raise "unsupported required feature bits " + features.show();
         }
+        if features != 0 && minor < 1 {
+            raise "scalar extension requires typed version 1.1 or later";
+        }
+        self.features = features;
         let runtime = self.word()?;
         if runtime != 0 {
             raise "expected standalone runtime 0, received " + runtime.show();
@@ -164,10 +171,41 @@ impl Input {
             };
             return Ok(Node::Convert(kind, self.word()?));
         }
-        if (op < 10 || op > 15) && (op < 20 || op > 24) {
+        if (op >= 25 && op <= 52) || (op >= 60 && op <= 81) {
+            if (self.features & 1) == 0 {
+                raise "instruction requires scalar feature bit 1";
+            }
+        } else if (op < 10 || op > 15) && (op < 20 || op > 24) {
             raise "unknown instruction " + op.show();
         }
         let x = self.word()?;
+        if op >= 60 {
+            return match op {
+                60 => Ok(Node::Unary(Unary::ByteSwap, x)),
+                61 => Ok(Node::Unary(Unary::Clz, x)),
+                62 => Ok(Node::Unary(Unary::Ctz, x)),
+                63 => Ok(Node::Unary(Unary::PopCount, x)),
+                64 => Ok(Node::Unary(Unary::Not, x)),
+                65 => Ok(Node::Unary(Unary::FloatNeg, x)),
+                66 => Ok(Node::Unary(Unary::FloatAbs, x)),
+                67 => Ok(Node::Unary(Unary::Sqrt, x)),
+                68 => Ok(Node::Convert(Conversion::Truncate, x)),
+                69 => Ok(Node::Convert(Conversion::SignExtend, x)),
+                70 => Ok(Node::Convert(Conversion::ZeroExtend, x)),
+                71 => Ok(Node::Convert(Conversion::ToBool, x)),
+                72 => Ok(Node::Convert(Conversion::BoolToI32, x)),
+                73 => Ok(Node::Convert(Conversion::Bitcast, x)),
+                74 => Ok(Node::Convert(Conversion::ToF32(Extension::Signed), x)),
+                75 => Ok(Node::Convert(Conversion::ToF32(Extension::Unsigned), x)),
+                76 => Ok(Node::Convert(Conversion::ToF64(Extension::Signed), x)),
+                77 => Ok(Node::Convert(Conversion::ToF64(Extension::Unsigned), x)),
+                78 => Ok(Node::Convert(Conversion::SaturateI32(Extension::Signed), x)),
+                79 => Ok(Node::Convert(Conversion::SaturateI32(Extension::Unsigned), x)),
+                80 => Ok(Node::Convert(Conversion::SaturateI64(Extension::Signed), x)),
+                81 => Ok(Node::Convert(Conversion::SaturateI64(Extension::Unsigned), x)),
+                default => Err("unknown instruction " + op.show()),
+            };
+        }
         let y = self.word()?;
         return match op {
             10 => Ok(Node::Float(FloatOp::Add, x, y)),
@@ -181,6 +219,34 @@ impl Input {
             22 => Ok(Node::Apply(Binary::Mul, x, y)),
             23 => Ok(Node::Apply(Binary::Eq, x, y)),
             24 => Ok(Node::Apply(Binary::LtS, x, y)),
+            25 => Ok(Node::Apply(Binary::And, x, y)),
+            26 => Ok(Node::Apply(Binary::Or, x, y)),
+            27 => Ok(Node::Apply(Binary::Xor, x, y)),
+            28 => Ok(Node::Apply(Binary::Ne, x, y)),
+            29 => Ok(Node::Apply(Binary::LtU, x, y)),
+            30 => Ok(Node::Apply(Binary::LeS, x, y)),
+            31 => Ok(Node::Apply(Binary::LeU, x, y)),
+            32 => Ok(Node::Apply(Binary::GtS, x, y)),
+            33 => Ok(Node::Apply(Binary::GtU, x, y)),
+            34 => Ok(Node::Apply(Binary::GeS, x, y)),
+            35 => Ok(Node::Apply(Binary::GeU, x, y)),
+            36 => Ok(Node::Apply(Binary::Shl, x, y)),
+            37 => Ok(Node::Apply(Binary::ShrS, x, y)),
+            38 => Ok(Node::Apply(Binary::ShrU, x, y)),
+            39 => Ok(Node::Apply(Binary::RotL, x, y)),
+            40 => Ok(Node::Apply(Binary::RotR, x, y)),
+            41 => Ok(Node::Apply(Binary::DivS, x, y)),
+            42 => Ok(Node::Apply(Binary::DivU, x, y)),
+            43 => Ok(Node::Apply(Binary::RemS, x, y)),
+            44 => Ok(Node::Apply(Binary::RemU, x, y)),
+            45 => Ok(Node::Apply(Binary::MulHighS, x, y)),
+            46 => Ok(Node::Apply(Binary::MulHighU, x, y)),
+            47 => Ok(Node::CompareFloat(FloatCmp::Ne, x, y)),
+            48 => Ok(Node::CompareFloat(FloatCmp::Le, x, y)),
+            49 => Ok(Node::CompareFloat(FloatCmp::Gt, x, y)),
+            50 => Ok(Node::CompareFloat(FloatCmp::Ge, x, y)),
+            51 => Ok(Node::CompareFloat(FloatCmp::Ordered, x, y)),
+            52 => Ok(Node::CompareFloat(FloatCmp::Unordered, x, y)),
             default => Err("unknown instruction " + op.show()),
         };
     }
@@ -355,7 +421,19 @@ fn compile_typed(
     if data.is_null() || count <= 0 {
         raise "expected a nonempty typed word array";
     }
-    let reader = new Input(data, count, 0, symbols.split(","), Vec::new(), "", -1, -1, None, None);
+    let reader = new Input(
+        data,
+        count,
+        0,
+        0,
+        symbols.split(","),
+        Vec::new(),
+        "",
+        -1,
+        -1,
+        None,
+        None,
+    );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, locations) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {

@@ -31,7 +31,9 @@ particular frontend. The following rules guide new APIs.
 
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
 in-process interface. The [typed scalar profile](handoff.md) implements
-the standalone subset of version 1.0 in the Linux shared library.
+the standalone 1.0 input and the 1.1 scalar extension in the Linux shared
+library. The extension requires mask bit 0 so a 1.0 reader can reject the
+entire group before processing individual instructions.
 It receives a borrowed word array, verifies signatures before lowering
 bodies, and emits one function at a time. An optional source map keys
 entries, calls and traps by function and input word. The managed records,

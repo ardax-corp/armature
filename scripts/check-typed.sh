@@ -13,11 +13,14 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$obj"
         "$work/host" "$arch" "$flags" debug >"$work/debug.o"
         test -s "$work/debug.o"
+        "$work/host" "$arch" "$flags" scalars >"$work/scalars.o"
+        test -s "$work/scalars.o"
         if [[ $arch != *-* ]]; then
             python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o"
         fi
         case "$arch" in
             x86_64)
+                scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
                 scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
                 cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"
                 python3 - "$work/trap" <<'PY'
@@ -32,6 +35,7 @@ PY
                 ;;
             aarch64|riscv64)
                 if [[ ${1:-} == --cross ]]; then
+                    scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
                     scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
                 fi
                 ;;
