@@ -71,6 +71,10 @@ three_args PROBE_ROW, probe_row, elements
 three_args PARITY, parity, reduce
 array_body PRODUCT_FLOAT, product_float, reduce
 array_body PRODUCT_SINGLE, product_single, reduce
+array_body MAX_FIRST_INT, max_first_int, extrema
+// The extra integer move is unused for floating seeds in XMM0.
+array_body MIN_LAST_FLOAT, min_last_float, extrema
+array_body MAX_LAST_SINGLE, max_last_single, extrema
 .globl SUM_SINGLE
 SUM_SINGLE:
     mov %rdi, %rsi

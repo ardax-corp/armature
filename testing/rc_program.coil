@@ -1,3 +1,4 @@
+use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
 use elements::{read_text, read_row, cell, size_row, name_at, adjacent, last_cell, across, head_or, pick_column, probe_row};
 use string::slice_bytes;
@@ -60,12 +61,15 @@ fn main() {
         let words: Vec<int> = [n, 4096, -7, n + 3, 10, 11, 12];
         println(parity(words, 7, 64).show())?;
         println(total(words).show())?;
+        println(max_first_int(words, -10).show())?;
         println(words[0].show())?;
         let doubles_view: Vec<float> = [n as float, 0.1, -0.75, 2.0, 0.5, 1.1, 0.25];
         println(sum_float(doubles_view, -0.125).show())?;
+        println(min_last_float(doubles_view, 0.0).show())?;
         println(product_float(doubles_view, 7).show())?;
         let singles_view: Vec<float32> = [n as float32, 0.1, -0.75, 2.0, 0.5, 1.1, 0.25];
         println(sum_single(singles_view, -0.125).show())?;
+        println(max_last_single(singles_view, 0.0).show())?;
         println(product_single(singles_view, 7).show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);

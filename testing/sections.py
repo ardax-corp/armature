@@ -700,6 +700,39 @@ def owned_reads():
         reject(section.replace(old, new), error, name, *opts)
 
 
+def extrema():
+    header, bodies = fixture_bodies("extrema")
+    names = ",".join(bodies)
+    source = Path("adapters/fixtures/extrema.coil").read_bytes()
+    path = Path("target/extrema.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    expected = None
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
+            run = subprocess.run(["target/test-section", arch, names, path,
+                                  "--coil-unwind", "report_panic", *flags],
+                                 capture_output=True, check=True)
+            if expected is None:
+                rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+                assert [source[r[4]:r[5]].strip() for r in rows] == [b"xs[i]", b"i += 1"] * len(bodies)
+                expected = run.stderr
+            assert run.stderr == expected
+            Path(f"target/{arch}-extrema{suffix}.o").write_bytes(run.stdout)
+
+    # Prove these fixtures actually exercise all comparison folds. Reject
+    # adjacent reserved encodings before interpreting the lane expression.
+    for name, body in bodies.items():
+        lane = 1 if name.endswith("_int") else 3
+        fold = {"min_first": 8, "min_last": 9, "max_first": 10, "max_last": 11}[name.rsplit("_", 1)[0]]
+        term = bytes([4, 81, 2]) if name.endswith("_single") else bytes([2])
+        marker = bytes([lane, fold]) + term + struct.pack("<I", 0)
+        assert body.count(marker) == 1, name
+        if fold == 8:
+            for bad in (7, 12, 255):
+                malformed = body.replace(marker, bytes([lane, bad]) + marker[2:])
+                reject(header + struct.pack("<I", 1) + malformed, "unsupported MIR reduction", name, "--coil-rc")
+
+
 def reductions():
     header, bodies = fixture_bodies("reduce")
     names = ["total", "parity", "product", "common_bits", "any_bits", "sum_float", "product_float",
@@ -1387,6 +1420,7 @@ if __name__ == "__main__":
     indexed()
     retained_elements()
     reductions()
+    extrema()
     temporary_arrays()
     small_arrays()
     indexed_writes()

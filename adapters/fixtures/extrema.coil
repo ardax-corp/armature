@@ -1,0 +1,187 @@
+use io::sync::println;
+
+#[inline(never)]
+fn min_first_int(Vec<int> xs, int seed) -> int {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x < acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn min_last_int(Vec<int> xs, int seed) -> int {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x <= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_first_int(Vec<int> xs, int seed) -> int {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x > acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_last_int(Vec<int> xs, int seed) -> int {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x >= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn min_first_float(Vec<float> xs, float seed) -> float {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x < acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn min_last_float(Vec<float> xs, float seed) -> float {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x <= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_first_float(Vec<float> xs, float seed) -> float {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x > acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_last_float(Vec<float> xs, float seed) -> float {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x >= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn min_first_single(Vec<float32> xs, float32 seed) -> float32 {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x < acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn min_last_single(Vec<float32> xs, float32 seed) -> float32 {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x <= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_first_single(Vec<float32> xs, float32 seed) -> float32 {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x > acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn max_last_single(Vec<float32> xs, float32 seed) -> float32 {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        let x = xs[i];
+        if x >= acc {
+            acc = x;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let a: Vec<int> = [2, -3, 5, 1];
+    let b: Vec<float> = [2.0, -3.0, 5.0, 1.0];
+    let c: Vec<float32> = [2.0, -3.0, 5.0, 1.0];
+    println(min_first_int(a, 0).show())?;
+    println(min_last_int(a, 0).show())?;
+    println(max_first_int(a, 0).show())?;
+    println(max_last_int(a, 0).show())?;
+    println(min_first_float(b, 0.0).show())?;
+    println(min_last_float(b, 0.0).show())?;
+    println(max_first_float(b, 0.0).show())?;
+    println(max_last_float(b, 0.0).show())?;
+    println(min_first_single(c, 0.0).show())?;
+    println(min_last_single(c, 0.0).show())?;
+    println(max_first_single(c, 0.0).show())?;
+    println(max_last_single(c, 0.0).show())?;
+}

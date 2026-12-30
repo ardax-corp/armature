@@ -6,6 +6,7 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::ir::Binary;
 use armature::ir::FloatOp;
+use armature::ir::FloatCmp;
 use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -21,42 +22,128 @@ const ROUND_ACC = 2;
 
 const ROUND_INPUT = 4;
 
-const FOLD_COUNT = FLOAT_BASE + 8;
+// Format 35 uses 8..11 for take-if LT, LE, GT and GE. Keep integer
+// slots distinct from floating slots, including rounded lane loads.
+const TAKE_INT = FLOAT_BASE + 8;
+
+const TAKE_FLOAT = TAKE_INT + 4;
+
+const FOLD_COUNT = TAKE_FLOAT + 8;
+
+fn is_float(int fold) -> bool {
+    return (fold >= FLOAT_BASE && fold < TAKE_INT) || fold >= TAKE_FLOAT;
+}
 
 fn round_single(Block body, int id) -> int {
     let narrow = body.push(Node::Convert(Conversion::Demote, id));
     return body.push(Node::Convert(Conversion::Promote, narrow));
 }
 
-// Use the same ordered arithmetic for indexed loads and borrowed views.
-// A packed single has already rounded to its storage precision.
-fn update(Block body, int fold, Binary op, int acc, int element, bool single) -> int {
-    if fold < FLOAT_BASE {
-        return body.push(Node::Apply(op, acc, element));
+fn candidate(Block body, int fold, int element, bool single) -> int {
+    if !is_float(fold) {
+        return element;
     }
-    let flags = fold - FLOAT_BASE;
-    let value = if single {
-        body.push(Node::Convert(Conversion::Promote, element))
+    if single {
+        return body.push(Node::Convert(Conversion::Promote, element));
+    }
+    let value = body.push(Node::Convert(Conversion::Bitcast, element));
+    let base = if fold >= TAKE_FLOAT {
+        TAKE_FLOAT
     } else {
-        body.push(Node::Convert(Conversion::Bitcast, element))
+        FLOAT_BASE
     };
-    if !single && (flags & ROUND_INPUT) != 0 {
-        value = round_single(body, value);
+    if ((fold - base) & ROUND_INPUT) != 0 {
+        return round_single(body, value);
     }
-    let kind = if (flags & 1) == 0 {
-        FloatOp::Add
+    return value;
+}
+
+// Test the incoming lane against the accumulator in source order. The
+// selected value retains its exact bits even on a tie or unordered input.
+fn take_lane(Block body, int fold, int value, int acc) -> int {
+    if fold >= TAKE_FLOAT {
+        let cmp = match (fold - TAKE_FLOAT) & 3 {
+            0 => FloatCmp::Lt,
+            1 => FloatCmp::Le,
+            2 => FloatCmp::Gt,
+            default => FloatCmp::Ge,
+        };
+        return body.push(Node::CompareFloat(cmp, value, acc));
+    }
+    let cmp = match fold - TAKE_INT {
+        0 => Binary::LtS,
+        1 => Binary::LeS,
+        2 => Binary::GtS,
+        default => Binary::GeS,
+    };
+    return body.push(Node::Apply(cmp, value, acc));
+}
+
+fn commit(int target, int value, bool indexed) -> Edge {
+    if indexed {
+        return new Edge(target, [0, 1, 2, 3, 4, value]);
+    }
+    return new Edge(target, [0, 1, 2, value]);
+}
+
+// Indexed loops carry context, handle, position, end, offset and accumulator.
+// Direct loops carry only the cursor, position, end and accumulator.
+fn finish_lane(
+    Block body,
+    int fold,
+    Binary op,
+    int element,
+    bool single,
+    int target,
+    bool indexed,
+) {
+    let acc = if indexed {
+        5
     } else {
-        FloatOp::Mul
+        3
     };
-    let updated = body.push(Node::Float(kind, acc, value));
-    if (flags & ROUND_ACC) != 0 {
-        return round_single(body, updated);
+    let value = candidate(body, fold, element, single);
+    if fold >= TAKE_INT {
+        let take = take_lane(body, fold, value, acc);
+        body.exit = Exit::Branch(
+            take,
+            commit(target, value, indexed),
+            commit(target, acc, indexed),
+        );
+        return;
     }
-    return updated;
+    let next = if is_float(fold) {
+        let flags = fold - FLOAT_BASE;
+        let kind = if (flags & 1) == 0 {
+            FloatOp::Add
+        } else {
+            FloatOp::Mul
+        };
+        let updated = body.push(Node::Float(kind, acc, value));
+        if (flags & ROUND_ACC) != 0 {
+            round_single(body, updated)
+        } else {
+            updated
+        }
+    } else {
+        body.push(Node::Apply(op, acc, value))
+    };
+    let advance = commit(target, next, indexed);
+    if fold <= 1 {
+        let (failed, _) = guard(body, op, acc, value, next);
+        let pos = if indexed {
+            2
+        } else {
+            1
+        };
+        body.exit = Exit::Branch(failed, new Edge(4, [acc, pos]), advance);
+    } else {
+        body.exit = Exit::Jump(advance);
+    }
 }
 
 fn reduction(string handler, int fold) -> Graph {
-    let floating = fold >= FLOAT_BASE;
+    let floating = is_float(fold);
     let acc = if floating {
         Width::F64
     } else {
@@ -98,14 +185,7 @@ fn reduction(string handler, int fold) -> Graph {
     let body = Block::new(params);
     let index = body.push(Node::Apply(Binary::Add, 2, 4));
     let element = body.push(Node::Direct(handler + "!index", [0, 1, index], w));
-    let next = update(body, fold, op, 5, element, false);
-    let commit = new Edge(3, [0, 1, 2, 3, 4, next]);
-    if fold <= 1 {
-        let (failed, _) = guard(body, op, 5, element, next);
-        body.exit = Exit::Branch(failed, new Edge(4, [5, 2]), commit);
-    } else {
-        body.exit = Exit::Jump(commit);
-    }
+    finish_lane(body, fold, op, element, false, 3, true);
     let advance = Block::new(params);
     let one = advance.push(Node::Const(w, 1));
     let pos = advance.push(Node::Apply(Binary::Add, 2, one));
@@ -207,14 +287,7 @@ fn append_view(
             w
         }, 0),
     );
-    let next = update(body, fold, op, 3, element, single);
-    let commit = new Edge(id + 1, [0, 1, 2, next]);
-    if fold <= 1 {
-        let (failed, _) = guard(body, op, 3, element, next);
-        body.exit = Exit::Branch(failed, new Edge(4, [3, 1]), commit);
-    } else {
-        body.exit = Exit::Jump(commit);
-    }
+    finish_lane(body, fold, op, element, single, id + 1, false);
     blocks.push(body);
     let advance = Block::new(loop_types);
     let step = advance.push(Node::Const(w, if single {

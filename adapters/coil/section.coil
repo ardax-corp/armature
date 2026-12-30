@@ -7,6 +7,8 @@ use coil::reduction::ROUND_INPUT;
 use coil::reduction::reduction;
 use coil::reduction::FLOAT_BASE;
 use coil::reduction::FOLD_COUNT;
+use coil::reduction::TAKE_INT;
+use coil::reduction::TAKE_FLOAT;
 use coil::reference::shared_store;
 use coil::reference::Sharing;
 use coil::temporary::local_array;
@@ -1760,7 +1762,11 @@ impl Reader {
         if floating {
             // Format 35 reductions 5 and 6 round the updated accumulator.
             // Unary ROUND32 on the load independently rounds each operand.
-            if fold == 5 || fold == 6 {
+            let base = FLOAT_BASE;
+            if fold >= 8 && fold <= 11 {
+                base = TAKE_FLOAT;
+                fold -= 8;
+            } else if fold == 5 || fold == 6 {
                 fold = fold - 5 + ROUND_ACC;
             } else if fold > 1 {
                 raise "unsupported MIR reduction";
@@ -1772,7 +1778,9 @@ impl Reader {
             } else if term != 2 {
                 raise "unsupported MIR reduction";
             }
-            fold += FLOAT_BASE;
+            fold += base;
+        } else if fold >= 8 && fold <= 11 && term == 2 {
+            fold = TAKE_INT + fold - 8;
         } else if fold > 4 || term != 2 {
             raise "unsupported MIR reduction";
         }

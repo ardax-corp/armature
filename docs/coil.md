@@ -770,9 +770,9 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 1155 length reads,
-68 word views, 34 packed single-precision views, 713 indexed reads,
-153 indexed writes, 272 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 1257 length reads,
+102 word views, 51 packed single-precision views, 713 indexed reads,
+153 indexed writes, 289 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1095,6 +1095,46 @@ Both precisions use scalar instructions. The importer accepts one direct
 load, optionally rounded to F32, and follows the MIR accumulator rounding
 independently. Explicit row owners, other compound lane expressions and
 stores remain unsupported.
+
+### Choose a minimum or maximum
+
+The [extrema fixture](../adapters/fixtures/extrema.coil) folds a borrowed
+vector into a seed. A loop compares each element `x` to the current
+accumulator and replaces the accumulator only if the comparison succeeds.
+The adapter accepts these four format 35 reductions for signed integers,
+doubles and single-precision values.
+
+| Function prefix | Replacement condition | Which equal value wins |
+| --- | --- | --- |
+| `min_first_` | `x < acc` | First |
+| `min_last_` | `x <= acc` | Last |
+| `max_first_` | `x > acc` | First |
+| `max_last_` | `x >= acc` | Last |
+
+Append `int`, `float` or `single` to the prefix. For example, compile
+one function of each type with the [archive driver](#compile-selected-functions-from-a-coil-archive).
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/extrema.coil -o target/extrema.ccoil
+scripts/archive-object.sh target/extrema.ccoil max_first_int,min_last_float,max_last_single \
+    x86_64 target/extrema.o --coil-unwind report_panic --optimize --unwind-tables \
+    2>target/extrema.sites
+```
+
+All three functions take `(context, handle, seed)`. Use a live Coil
+context, a borrowed handle of the matching vector type and the
+[same runtime helpers](#reduce-an-integer-vector) as for other reductions.
+For `int`, the seed and result are signed I64. Both floating-point
+variants pass and return F64. The `single` variant rounds the seed and
+each incoming value to F32 before comparison.
+
+The seed participates as the first value, so an empty array returns the
+seed at the selected precision. With a seed of `+0.0` and one element
+`-0.0`, `min_first_float` returns `+0.0` and `min_last_float` returns
+`-0.0`. Comparisons against NaN are false. A NaN element leaves the
+accumulator unchanged, and a NaN seed stays NaN. The indexed and
+read-only view paths use the same comparisons.
 
 ### Write a scalar vector element
 
