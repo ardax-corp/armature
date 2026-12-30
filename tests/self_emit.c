@@ -1,5 +1,5 @@
 // Exercise Armature's own emitter methods from the archive built for the
-// driver. Model only the three runtime calls they require.
+// driver. Model only the runtime calls they require.
 typedef unsigned long word;
 #if defined(__clang__)
 #define METHOD(name) __asm__("armature::Code::" name)
@@ -13,8 +13,20 @@ extern word put_word(word *, word *, word) METHOD("word");
 extern word arm_constant(word *, word *, word, word) METHOD("arm_constant");
 extern word x86_constant(word *, word *, word, word) METHOD("x86_constant");
 
+extern _Bool patch_x86(word *, word *, word, word) METHOD("patch_x86");
+extern _Bool patch_arm(word *, word *, word, word) METHOD("patch_arm");
+
+extern word x86_rr(word *, word *, word, word, word, _Bool) METHOD("x86_rr");
+extern word *finish(word *, word *) METHOD("finish");
+
+static word stores, cause, retains;
 static word context[1], original, bytes[64], length, unique, attempts;
 static word stop_at, panics, last, previous;
+word coil_native_rc(word *ctx, word *array, word action) {
+    if (ctx != context || *ctx || array != bytes || action != 0) __builtin_trap();
+    ++retains;
+    return 0;
+}
 word coil_native_len(word *array) {
     if (array != bytes) __builtin_trap();
     return length;
@@ -32,8 +44,18 @@ word coil_native_array_push(word *ctx, word *array, word value) {
     else bytes[length++] = value;
     return (word)array;
 }
+word coil_native_store_index(word *ctx, word *array, word index, word value) {
+    if (ctx != context || *ctx || array != bytes || index >= length) __builtin_trap();
+    ++stores;
+    array[index] = value;
+    return value;
+}
 word panic(word *ctx, word reason, word site) {
-    if (ctx != context || !*ctx || reason) __builtin_trap();
+    if (ctx != context || ((*ctx != 0) != (reason == 0))) __builtin_trap();
+    if (reason) {
+        cause = reason;
+        *ctx = 2;
+    }
     ++panics;
     previous = last;
     last = site;
@@ -84,5 +106,32 @@ int main(void) {
     stop_at = attempts + 2;
     arm_constant(context, code, 3, 0x123456789abcdef0UL);
     if (length != 1 || attempts != stop_at || panics != 4 || last == previous) return 7;
+
+    // Patch an unaligned x86 rel32 and an aligned AArch64 branch.
+    *context = 0;
+    stop_at = 99;
+    length = 12;
+    if (!patch_x86(context, code, 1, 0) || stores != 4 ||
+        bytes[1] != 0xfb || bytes[2] != 255 || bytes[3] != 255 || bytes[4] != 255) return 8;
+    if (!patch_arm(context, code, 8, 4) || stores != 8 ||
+        bytes[8] != 255 || bytes[9] != 255 || bytes[10] != 255 || bytes[11] != 0x17) return 9;
+    word before = unique;
+    if (patch_arm(context, code, 8, 7) || patch_arm(context, code, 8, 134217736) ||
+        patch_x86(context, code, 1, 2147483653UL) || stores != 8 || before != unique) return 10;
+
+    // Two bytes fit. The third store unwinds through the Bool caller.
+    if (patch_x86(context, code, 10, 271) || stores != 10 ||
+        bytes[10] != 1 || bytes[11] != 1 || panics != 6 || cause != 5 ||
+        last == previous) return 11;
+
+    // imul r10, r9 followed by mov eax, ecx, then transfer one owner.
+    *context = 0;
+    length = 0;
+    x86_rr(context, code, 0x0faf, 10, 9, 1);
+    x86_rr(context, code, 0x89, 1, 0, 0);
+    word *result = finish(context, code);
+    if (result != bytes || retains != 1 || length != 7 ||
+        result[0] != 0x4d || result[1] != 0x0f || result[2] != 0xaf || result[3] != 0xd1 ||
+        result[4] != 0x40 || result[5] != 0x89 || result[6] != 0xc8) return 12;
     return 0;
 }

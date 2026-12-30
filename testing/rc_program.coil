@@ -1,4 +1,4 @@
-use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick};
+use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
@@ -24,6 +24,9 @@ fn main() {
         println(width(series).show())?;
         println(origin(series).x.show())?;
         let saved_values = series.values;
+        fill(series, n + 40);
+        println(saved_values[0].show())?;
+        println(series.values[1].show())?;
         extend(series, n);
         println(saved_values.len().show())?;
         println(series.values[3].show())?;

@@ -71,6 +71,15 @@ fn pick(Series series, int index) -> float {
     return element(series, index) as float;
 }
 
+#[inline(never)]
+fn fill(Series series, int n) {
+    let i = 0;
+    while i < 2 {
+        series.values[i] = n + i;
+        i += 1;
+    }
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
@@ -82,6 +91,9 @@ fn main() {
     println(width(series).show())?;
     println(origin(series).x.show())?;
     let saved_values = series.values;
+    fill(series, 7);
+    println(saved_values[0].show())?;
+    println(series.values[1].show())?;
     extend(series, 7);
     println(saved_values.len().show())?;
     println(series.values[3].show())?;

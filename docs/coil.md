@@ -1122,9 +1122,10 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 1300 length reads,
+elements. Link-time wrappers forward 68 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
-153 indexed writes, 17 field uniqueness checks, 68 appends, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
+187 indexed writes, 34 field uniqueness checks, 68 appends, 306 retains
+and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1268,11 +1269,40 @@ transferring ownership into a vector are still unsupported.
 
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
-its byte, word, offset and constant emission methods. The test links
+its byte and word emitters, offset query, constant emitters, register
+encoder, branch patchers and buffer finalizer. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
-against Clang encodings and injects failures inside nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to
+against Clang encodings, patches branches and injects failures inside
+nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
+
+### Update a vector field in a loop
+
+Use the [product example](#read-fields-from-borrowed-objects) to compile
+a loop that updates the first two elements of `series.values`.
+
+```bash
+scripts/archive-object.sh target/products.ccoil fill \
+    x86_64 target/fill.o --coil-unwind product_bail --optimize
+```
+
+Call `fill(context, series, n)` with a live context, a borrowed `Series`
+handle and an I64. It writes `n` followed by `n + 1` and returns the
+unit word. An earlier copy of `series.values` keeps its old contents.
+Each write checks its own bounds. For example, with a one-element vector
+and `n = 7`, the first element becomes 7 and the second write reports
+reason 5. Link `coil_native_cow_field`, `coil_native_len` and
+`coil_native_store_index` from the matching runtime.
+
+This form requires the entry block to make the field unique and load
+the same slot from the same parameter. The adapter verifies the handle
+on a paired format 35 safepoint marker and uses the helper's returned
+handle for that marker. Scalar stores can reuse the loaded vector
+across loop iterations. A second uniqueness operation, an append or
+a managed call in the same function rules out this cross-block borrow.
+The check covers all blocks, including paths that return to the loop.
+General GC stack maps and stores of managed elements remain separate work.
 
 ### Read a vector length
 
@@ -1430,7 +1460,9 @@ scalar-returning functions with borrowed parameters. The row definition
 must dominate the use, meaning every path to the read must execute the
 definition first. Vector stores, appends, field uniqueness checks and
 [managed calls](#call-another-managed-function) anywhere in the function
-rule out this form of borrowing, including on loop backedges. Merging
+rule out this form of borrowing, including on loop backedges. A
+[unique vector field](#update-a-vector-field-in-a-loop) supports a
+separate checked write path. Merging
 row handles through phi nodes and vectorized reductions with explicit
 row owners require separate lowering.
 

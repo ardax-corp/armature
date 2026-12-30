@@ -1921,13 +1921,14 @@ impl Reader {
         string handler,
         Trace trace,
         bool append,
-    ) {
+    ) -> Result<(int, int, int), string> {
         let dst = self.word()?;
         if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR mutation handle";
         }
         let (source, _) = self.vector_source(entry, rows, false)?;
         let argument = -1;
+        let slot = -1;
         let symbol = handler + "!unique";
         if append {
             let value = self.word()?;
@@ -1937,7 +1938,7 @@ impl Reader {
             if self.octet()? != 1 {
                 raise "unsupported managed MIR instruction for non-unique sharing";
             }
-            let slot = self.word()?;
+            slot = self.word()?;
             if slot == 0xffffffff {
                 raise "expected MIR unique field slot";
             }
@@ -1946,6 +1947,20 @@ impl Reader {
         block.nodes.push(Node::Direct(symbol, [context, source, argument], Width::I64));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
+        return Ok((dst, source, slot));
+    }
+
+    // Format 35 pairs a safepoint with the immediately preceding
+    // allocating helper. Its result is the post-call handle, never a
+    // pointer into storage that may have moved during the call.
+    fn safepoint(Source block, int produced) {
+        self.expect(15)?;
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 3 || self.word()? != produced {
+            raise "invalid MIR mutation safepoint";
+        }
+        block.nodes.push(Node::Apply(Binary::Or, produced, produced));
+        block.outputs.push(dst);
     }
 
     fn runtime_index(
@@ -2167,7 +2182,14 @@ impl Reader {
         let statics = false;
         let indexed = false;
         let products = false;
-        let mutations = false;
+        let mutations = 0;
+        // A vector detached from a borrowed parameter in the entry
+        // block stays rooted in that field across scalar stores. Track
+        // only its exact SSA value, never another row or reload.
+        let field_owner = -1;
+        let field_slot = -1;
+        let field_value = -1;
+        let field_used = false;
         let writes = false;
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
@@ -2347,7 +2369,13 @@ impl Reader {
                 // Constants and scalar operations (0..6), index, field and length
                 // preserve borrows. An append can consume a borrow and
                 // ends the region immediately after the helper call.
-                if tag > 6 && tag != 9 && tag != 10 && tag != 11 && tag != 17 && tag != 60 {
+                if tag > 6 &&
+                   tag != 9 &&
+                   tag != 10 &&
+                   tag != 11 &&
+                   tag != 17 &&
+                   tag != 60 &&
+                   !(tag == 55 && rows.latest >= 0 && rows.latest == field_value) {
                     if rows.fresh {
                         raise "expected MIR index or length after borrowed element";
                     }
@@ -2394,23 +2422,46 @@ impl Reader {
                 }
                 if tag == 8 && scalar_return && !owned {
                     self.managed_call(entry, block, context, handler, trace)?;
-                    mutations = true;
+                    mutations += 1;
                     continue;
                 }
                 // ArrayPushOwned with the same scalar value and owner
                 // has no counted reference to transfer. width() rejects
                 // heap elements and the separate-owner tag stays excluded.
                 if (tag == 14 || tag == 17 || tag == 60) && scalar_return && !owned {
-                    self.mutate(entry, block, rows, context, handler, trace, tag != 14)?;
+                    let (produced, object, slot) = self.mutate(
+                        entry,
+                        block,
+                        rows,
+                        context,
+                        handler,
+                        trace,
+                        tag != 14,
+                    )?;
+                    if index == 0 && mutations == 0 && tag == 14 {
+                        field_owner = object;
+                        field_slot = slot;
+                    }
+                    if i + 1 < count && self.at < self.data.len() && self.data[self.at] as int == 15 {
+                        self.safepoint(block, produced)?;
+                        consumed = i + 2;
+                    }
                     rows.fresh = false;
                     rows.clear();
-                    mutations = true;
+                    mutations += 1;
                     continue;
                 }
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
-                    let (source, _) = self.vector_source(entry, rows, false)?;
+                    let (source, external) = self.vector_source(entry, rows, field_value >= 0)?;
+                    if source == field_value {
+                        field_used = true;
+                    } else if external || position(entry.inputs, source) < 0 {
+                        raise "expected unique MIR vector field";
+                    }
+                    rows.fresh = false;
+                    rows.clear();
                     self.runtime_index(source, block, handler, context, trace, true, dst, width)?;
                     writes = true;
                     continue;
@@ -2421,7 +2472,11 @@ impl Reader {
                    pending < 0 {
                     let dst = self.word()?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
-                    cross_read = cross_read || external;
+                    if external && source == field_value {
+                        field_used = true;
+                    } else {
+                        cross_read = cross_read || external;
+                    }
                     rows.fresh = false;
                     let width = if !owned &&
                                    dst < self.count &&
@@ -2439,7 +2494,15 @@ impl Reader {
                         self.width(dst)?
                     };
                     if tag == 11 {
-                        let slot = self.temporary(block, Node::Const(Width::I64, self.word()?));
+                        let number = self.word()?;
+                        if index == 0 &&
+                           source == field_owner &&
+                           number == field_slot &&
+                           self.data[self.types + dst] as int == 3 &&
+                           field_value < 0 {
+                            field_value = dst;
+                        }
+                        let slot = self.temporary(block, Node::Const(Width::I64, number));
                         let site = self.temporary(
                             block,
                             Node::Const(Width::I64, trace.record(dst)),
@@ -2469,7 +2532,11 @@ impl Reader {
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
-                    cross_read = cross_read || external;
+                    if external && source == field_value {
+                        field_used = true;
+                    } else {
+                        cross_read = cross_read || external;
+                    }
                     rows.fresh = false;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
@@ -2682,7 +2749,10 @@ impl Reader {
         }
         // A store on another path or a loop backedge can invalidate
         // the borrow, even when it occurs later in the byte stream.
-        if cross_read && (writes || mutations) {
+        if field_used && mutations != 1 {
+            raise "unstable MIR vector field borrow";
+        }
+        if cross_read && (writes || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
@@ -2763,7 +2833,7 @@ impl Reader {
         } else {
             0
         };
-        if mutations {
+        if mutations != 0 {
             graph = match inline_calls(graph, handler + "!bail", checked_bail(handler)) {
                 Ok(expanded) => expanded,
                 Err(_) => {

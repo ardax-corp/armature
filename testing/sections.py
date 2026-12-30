@@ -670,6 +670,19 @@ def product_mutations():
         (push, struct.pack("<BIII", 17, 5, 0, 1), "expected immediately borrowed"),
     ]:
         reject(data.replace(original, replacement), message, "extend", "--coil-rc")
+    # The helper and its paired marker must agree. Changing the slot
+    # or detaching the field again invalidates the cross-block store.
+    data = header + struct.pack("<I", 1) + bodies["fill"]
+    barrier = struct.pack("<BII", 15, 7, 6)
+    field = struct.pack("<BIII", 11, 8, 0, 1)
+    assert data.count(barrier) == data.count(field) == 1
+    for original, replacement, message in [
+        (barrier, struct.pack("<BII", 15, 7, 0), "invalid MIR mutation safepoint"),
+        (barrier, struct.pack("<BII", 15, 1, 6), "invalid MIR mutation safepoint"),
+        (barrier, struct.pack("<BIIBI", 14, 7, 0, 1, 1), "unstable MIR vector field borrow"),
+        (field, struct.pack("<BIII", 11, 8, 0, 2), "expected borrowed MIR heap parameter"),
+    ]:
+        reject(data.replace(original, replacement), message, "fill", "--coil-rc")
 
 
 def nested_writes():
