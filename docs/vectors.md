@@ -238,11 +238,14 @@ extern words4 add4(words4, words4);
   result is in XMM0. Use the default convention, leaving `__vectorcall`
   off the declaration. No additional pointer indirection is needed in C.
 
-Windows leaf kernels have six volatile SIMD registers. The scheduler
-rejects kernels that exceed this limit, variable integer shifts, byte
-and halfword permutations, and integer products other than I16x8.
-Dead operations do not consume scratch registers. The generated leaf
-does not adjust the stack or modify nonvolatile registers. See the
+Windows leaf kernels use the six volatile registers XMM0–5. All four
+integer lane widths support wrapping multiplication. I16x8 uses
+`PMULLW` directly. Live I8x16, I32x4 or I64x2 products reserve XMM4
+and XMM5 for intermediate results, leaving four registers for inputs
+and other values. Unused inputs and dead steps do not consume registers.
+The scheduler rejects kernels that exceed the available registers,
+variable integer shifts, and byte or halfword permutations. The
+generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
 
@@ -428,10 +431,19 @@ vector registers across the entire function, including earlier blocks.
 Baseline RV64 expands all kernels. The V profile has a separate vector
 register file.
 
+Windows x64 always reserves XMM0–3 for the surrounding scalar code.
+Inline kernels can use XMM4 and XMM5. For example, the
+[`inline_product` fixture](../testing/platform_vectors.coil) keeps an
+F64 argument live across two I32x4 operations. Its two-input add uses
+`PADDD`. The following multiply needs more registers and expands to four
+scalar products. The scalar argument returns unchanged. Use the
+[by-value API](#selecting-the-platform-vector-abi) for a standalone
+Windows function that can use the full volatile bank.
+
 For example, `mul_then_add` and `mul_then_add_blocks` in
 [examples/vector.coil](../examples/vector.coil) multiply two pairs of
 64-bit integers into the destination, then add the second input in place.
-SSE2, NEON and RISC-V V pack both operations. If the destination is the second
+On Linux, SSE2, NEON and RISC-V V pack both operations. If the destination is the second
 input, the add reads the product twice. Use a distinct destination when
 you need the original second input.
 

@@ -877,8 +877,10 @@ returned via memory, use `Width::IndirectResult` with the destination
 address in the first I64 position. This shifts the visible arguments
 by one. See [the mixed callback and result example](../testing/win64.coil).
 
-Use scalar wrappers for I128 interfaces. Vector kernels use scalar
-expansion. Large local and outgoing allocations probe the stack in
+Use scalar wrappers for I128 interfaces. [Inline vector kernels](vectors.md#inline-operations-in-functions-and-graphs)
+use SSE2 when they fit XMM4 and XMM5. Other kernels expand to scalar
+operations. [Standalone vector functions](vectors.md#selecting-the-platform-vector-abi)
+can use all six volatile SIMD registers. Large local and outgoing allocations probe the stack in
 steps of at most 2 KiB before moving RSP. Variadic calls and DLL import
 tables are still pending.
 

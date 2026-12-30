@@ -22,6 +22,12 @@ enum Packing {
 
 // Without liveness information, conservatively check even unused steps.
 fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
+    return available_for(x86, k, last, free, 14);
+}
+
+// The two consecutive scratch registers must be reserved by the same
+// convention used for emission. A shared bank may consist of only these two.
+fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratch) -> int {
     if k.shape == Shape::F32x4 || k.shape == Shape::F64x2 || (!x86 && k.shape != Shape::I64x2) {
         return free;
     }
@@ -40,10 +46,9 @@ fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
             if missing_shift {
                 return 0;
             }
-            // Synthesized products use XMM14/15 or V30/31. V31 is
-            // already reserved for permutations and variable shifts.
+            // NEON uses V30/31. V31 also handles shifts and permutations.
             free = free & if x86 {
-                0x3fff
+                ~(3 << scratch)
             } else {
                 0x3fffffff
             };
@@ -81,6 +86,20 @@ fn volatile_mask(bool x86) -> int {
     } else {
         0x7fff00ff
     };
+}
+
+// On Win64 XMM0..3 may contain live scalar values throughout a
+// vector region. Standalone leaves can also allocate those registers.
+const WIN_SCRATCH = 4;
+
+fn sse_schedule(Kernel k, Vec<int> last, int bank, int scratch) -> Option<Vec<int>> {
+    let free = available_for(true, k, Some(last), bank, scratch);
+    return schedule_mask(k, last, free, true);
+}
+
+fn win_inline(Kernel k, bool shared) -> bool {
+    let last = verify(k).unwrap_or(Vec::new());
+    return sse_schedule(k, last, 3 << WIN_SCRATCH, WIN_SCRATCH).is_some();
 }
 
 fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> Option<Vec<int>> {
@@ -146,6 +165,19 @@ fn allocate(
 }
 
 fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addresses, int result) {
+    emit_region(code, m, x86, k, regs, addresses, result, 14);
+}
+
+fn emit_region(
+    Code code,
+    Machine m,
+    bool x86,
+    Kernel k,
+    Vec<int> regs,
+    Vec<int> addresses,
+    int result,
+    int pair,
+) {
     let scratch = m.abi.pointer;
     for id in 0..k.inputs {
         let dst = regs[id];
@@ -159,7 +191,7 @@ fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addres
             code.word(0x3dc00000 | (base << 5) | dst);
         }
     }
-    emit_steps(code, x86, k, regs);
+    emit_steps(code, x86, k, regs, pair);
     let base = reload(code, m, addresses[0], scratch);
     let value = regs[k.output];
     if x86 {
@@ -172,7 +204,7 @@ fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addres
     }
 }
 
-fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs) {
+fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
     for id in k.inputs..regs.len() {
         let dst = regs[id];
         if dst < 0 {
@@ -182,7 +214,7 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs) {
         match k.steps[id - k.inputs] {
             Step::Apply(op, _, _) => {
                 if x86 {
-                    sse(code, k.shape, op, dst, regs[a], regs[b]);
+                    sse(code, k.shape, op, dst, regs[a], regs[b], scratch);
                 } else {
                     neon(code, k.shape, op, dst, regs[a], regs[b]);
                 }
@@ -242,7 +274,7 @@ fn emit_by_value(Code code, bool x86, Kernel k, Vec<int> last) -> bool {
             }
             id += 1;
         }
-        emit_steps(code, x86, k, regs);
+        emit_steps(code, x86, k, regs, 14);
         let src = regs[k.output];
         if src != 0 {
             if x86 {
@@ -308,16 +340,17 @@ fn size(Shape shape) -> int {
 
 // Keep each low lane product. Read both sources before overwriting
 // dst, which may alias either source when squaring a vector.
-fn sse_product(Code code, Shape shape, int dst, int b) {
+fn sse_product(Code code, Shape shape, int dst, int b, int scratch) {
+    let next = scratch + 1;
     if shape == Shape::I8x16 {
         // Odd bytes move into the low halves of their words. The low
         // byte of a word product depends only on the two low bytes.
-        for reg in 14..16 {
+        for reg in scratch..(scratch + 2) {
             rr(
                 code,
                 0x6f,
                 reg,
-                if reg == 14 {
+                if reg == scratch {
                     dst
                 } else {
                     b
@@ -326,49 +359,49 @@ fn sse_product(Code code, Shape shape, int dst, int b) {
             rr(code, 0x71, 2, reg); // PSRLW
             code.emit(8);
         }
-        rr(code, 0xd5, 14, 15);
-        rr(code, 0x71, 6, 14); // PSLLW
+        rr(code, 0xd5, scratch, next);
+        rr(code, 0x71, 6, scratch); // PSLLW
         code.emit(8);
         rr(code, 0xd5, dst, b);
         rr(code, 0x71, 6, dst);
         code.emit(8);
         rr(code, 0x71, 2, dst);
         code.emit(8);
-        rr(code, 0xeb, dst, 14);
+        rr(code, 0xeb, dst, scratch);
         return;
     }
     // PSHUFD swaps the halves of each 64-bit lane. PMULUDQ uses
     // only the even dwords, producing two full 64-bit products.
-    rr(code, 0x70, 14, dst);
+    rr(code, 0x70, scratch, dst);
     code.emit(0xb1);
-    rr(code, 0x70, 15, b);
+    rr(code, 0x70, next, b);
     code.emit(0xb1);
     if shape == Shape::I32x4 {
-        rr(code, 0xf4, 14, 15);
+        rr(code, 0xf4, scratch, next);
         rr(code, 0xf4, dst, b);
-        rr(code, 0x70, 14, 14);
+        rr(code, 0x70, scratch, scratch);
         code.emit(0x88);
         rr(code, 0x70, dst, dst);
         code.emit(0x88);
-        rr(code, 0x62, dst, 14); // PUNPCKLDQ
+        rr(code, 0x62, dst, scratch); // PUNPCKLDQ
     } else {
         // lo*lo + ((hi*lo + lo*hi) << 32) modulo 2^64.
-        rr(code, 0xf4, 14, b);
-        rr(code, 0xf4, 15, dst);
-        rr(code, 0xd4, 14, 15);
-        rr(code, 0x73, 6, 14); // PSLLQ
+        rr(code, 0xf4, scratch, b);
+        rr(code, 0xf4, next, dst);
+        rr(code, 0xd4, scratch, next);
+        rr(code, 0x73, 6, scratch); // PSLLQ
         code.emit(32);
         rr(code, 0xf4, dst, b);
-        rr(code, 0xd4, dst, 14);
+        rr(code, 0xd4, dst, scratch);
     }
 }
 
-fn sse(Code code, Shape shape, Binary op, int dst, int a, int b) {
+fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
     if dst != a {
         rr(code, 0x6f, dst, a);
     }
     if op == Binary::Mul && shape != Shape::I16x8 {
-        sse_product(code, shape, dst, b);
+        sse_product(code, shape, dst, b, scratch);
         return;
     }
     let opcode = match op {
@@ -525,11 +558,30 @@ fn emit_inline(
     int dst,
     bool shared_fp,
 ) {
+    emit_with_pair(code, m, x86, k, args, homes, dst, shared_fp, 14);
+}
+
+fn emit_with_pair(
+    Code code,
+    Machine m,
+    bool x86,
+    Kernel k,
+    Vec<int> args,
+    Vec<int> homes,
+    int dst,
+    bool shared_fp,
+    int pair,
+) {
     let last = verify(k).unwrap_or(Vec::new());
-    let regs = schedule(x86, k, last, shared_fp) ?? Vec::new();
+    let plan = if x86 && shared_fp {
+        sse_schedule(k, last, 3 << pair, pair)
+    } else {
+        schedule(x86, k, last, shared_fp)
+    };
+    let regs = plan ?? Vec::new();
     let addresses: Vec<int> = Vec::with_capacity(args.len());
     for id in args {
         addresses.push(homes[id]);
     }
-    emit(code, m, x86, k, regs, addresses, dst);
+    emit_region(code, m, x86, k, regs, addresses, dst, pair);
 }

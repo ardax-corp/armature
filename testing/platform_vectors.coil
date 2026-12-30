@@ -1,3 +1,6 @@
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
 use armature::targets::ObjectWriter;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
@@ -26,6 +29,32 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     let sum = words.push(Step::Apply(Binary::Add, left, right));
     words.output = words.push(Step::Apply(Binary::Xor, sum, middle));
     let _ = m.define("value_words", generate(backend, words)?)?;
+    for item in [
+        (Shape::I8x16, "product8"),
+        (Shape::I16x8, "product16"),
+        (Shape::I32x4, "product32"),
+        (Shape::I64x2, "product64"),
+    ] {
+        let (shape, name) = item;
+        let k = Kernel::new(shape, 4);
+        let x = k.push(Step::Apply(Binary::Mul, 0, 1));
+        let y = k.push(Step::Apply(Binary::Mul, 2, 2));
+        let z = k.push(Step::Apply(Binary::Add, x, y));
+        k.output = k.push(Step::Apply(Binary::Xor, z, 3));
+        let _ = m.define(name, generate(backend, k)?)?;
+    }
+    // Preserve a live scalar across a packed add and a product that
+    // needs legalization when only the shared scratch pair is available.
+    let w = Width::I64;
+    let f = Function::new([w, w, w, Width::F64], Width::F64);
+    let add = Kernel::new(Shape::I32x4, 2);
+    add.output = add.push(Step::Apply(Binary::Add, 0, 1));
+    let out = f.push(Node::Vector(add, [0, 1, 2]));
+    let mul = Kernel::new(Shape::I32x4, 2);
+    mul.output = mul.push(Step::Apply(Binary::Mul, 0, 1));
+    let _ = f.push(Node::Vector(mul, [out, out, 2]));
+    f.output = 3;
+    let _ = m.code.function("inline_product", f)?;
     return m.code.finish();
 }
 

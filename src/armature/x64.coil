@@ -1,5 +1,6 @@
 use armature::ir::buffer_result;
-use armature::vector_packed::emit_inline;
+use armature::vector_packed::emit_with_pair;
+use armature::vector_packed::WIN_SCRATCH;
 use armature::scalar_graph::lower_packed_for;
 use armature::vector_packed::Packing;
 use armature::vector_lower::lower_function;
@@ -119,6 +120,7 @@ impl Backend for SystemV {
             -1,
             f.output,
             false,
+            14,
         );
         if f.result != Width::Void {
             let src = reload(code, target, regs[f.output], 0);
@@ -490,6 +492,7 @@ fn emit_nodes(
         -1,
         -1,
         false,
+        14,
     );
 }
 
@@ -504,7 +507,34 @@ fn emit_range(
     int end,
     int occupied_mask,
 ) {
-    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1, true);
+    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1, true, 14);
+}
+
+fn win_range(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+) {
+    emit_body(
+        code,
+        target,
+        nodes,
+        widths,
+        regs,
+        saved,
+        start,
+        end,
+        occupied_mask,
+        -1,
+        true,
+        WIN_SCRATCH,
+    );
 }
 
 fn emit_body(
@@ -519,6 +549,7 @@ fn emit_body(
     int occupied_mask,
     int output,
     bool shared_fp,
+    int vector_pair,
 ) {
     let call_index = 0;
     let used = occupied_mask;
@@ -612,7 +643,7 @@ fn emit_body(
         }
         let is_call = false;
         match node {
-            Node::Vector(k, inputs) => emit_inline(
+            Node::Vector(k, inputs) => emit_with_pair(
                 code,
                 target,
                 true,
@@ -621,6 +652,7 @@ fn emit_body(
                 regs,
                 dst,
                 shared_fp,
+                vector_pair,
             ),
             Node::Direct(_, _, _) => {
                 is_call = true;

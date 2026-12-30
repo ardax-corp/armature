@@ -6,6 +6,27 @@ extern words4 value_words(words4, words4, words4, words4, words4, words4,
                           words4, words4, words4, words4, words4, words4,
                           words4, words4, words4, words4, words4);
 
+typedef unsigned char bytes16 __attribute__((vector_size(16)));
+typedef unsigned short halves8 __attribute__((vector_size(16)));
+typedef unsigned long long longs2 __attribute__((vector_size(16)));
+extern bytes16 product8(bytes16, bytes16, bytes16, bytes16);
+extern halves8 product16(halves8, halves8, halves8, halves8);
+extern words4 product32(words4, words4, words4, words4);
+extern longs2 product64(longs2, longs2, longs2, longs2);
+extern double inline_product(words4 *, const words4 *, const words4 *, double);
+
+// The four live inputs plus the two product temporaries exactly fill
+// the volatile XMM bank on Windows. Multiplication wraps per lane.
+#define CHECK_PRODUCT(fn, vector, lane, lanes) do { \
+    vector a0 = (vector)x, a1 = (vector)y, a2 = (vector)(x ^ y), a3 = (vector)w; \
+    vector got_product = fn(a0, a1, a2, a3); \
+    for (int j = 0; j < lanes; ++j) { \
+        unsigned long long left = a0[j], right = a1[j], square = a2[j]; \
+        lane expected = (lane)((left * right + square * square) ^ a3[j]); \
+        if (got_product[j] != expected) return 0; \
+    } \
+} while (0)
+
 static int check_vectors(unsigned int a, unsigned int b) {
     singles4 got = value_reverse((singles4){1,-2,3,-4}, (singles4){2,3,4,5});
     if (got[0] != -9 || got[1] != -1 || got[2] != -5 || got[3] != -1) return 0;
@@ -13,6 +34,14 @@ static int check_vectors(unsigned int a, unsigned int b) {
     words4 y = {b, a, 17, 0x80000000u};
     words4 z = {1, 2, 3, 4};
     words4 w = {9, 8, 7, 6};
+    CHECK_PRODUCT(product8, bytes16, unsigned char, 16);
+    CHECK_PRODUCT(product16, halves8, unsigned short, 8);
+    CHECK_PRODUCT(product32, words4, unsigned int, 4);
+    CHECK_PRODUCT(product64, longs2, unsigned long long, 2);
+    words4 out;
+    if (inline_product(&out, &x, &y, -17.25) != -17.25) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (out[i] != (x[i] + y[i]) * y[i]) return 0;
     words4 zero = {0};
     words4 result = value_words(x, zero, z, y, w, zero, zero, zero,
                                 x, zero, zero, zero, zero, zero, zero, zero, y);
@@ -22,6 +51,8 @@ static int check_vectors(unsigned int a, unsigned int b) {
     }
     return 1;
 }
+
+#undef CHECK_PRODUCT
 
 #ifdef VECTOR_MAIN
 int main(void) {

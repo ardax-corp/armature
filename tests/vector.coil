@@ -1,3 +1,4 @@
+use armature::vector_packed::win_inline;
 use armature::vector_abi::PlatformValue;
 use armature::targets::PlatformAbi;
 use armature::vector_lower::lower_graph;
@@ -478,7 +479,13 @@ test("Win64 vector leaves never clobber nonvolatile SIMD registers") {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let k = Kernel::new(shape, 2);
         k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
-        assert!(generate(win, k).is_ok() == (shape == Shape::I16x8));
+        assert!(generate(win, k).is_ok());
+        let five = Kernel::new(shape, 5);
+        five.output = five.push(Step::Apply(Binary::Mul, 0, 1));
+        for i in 2..5 {
+            five.output = five.push(Step::Apply(Binary::Add, five.output, i));
+        }
+        assert!(generate(win, five).is_ok() == (shape == Shape::I16x8));
         k.output = 1;
         assert!(generate(win, k).is_ok());
     }
@@ -498,5 +505,20 @@ test("platform vector selection keeps register and stack argument positions") {
         let actual = generate(new PlatformValue(platform), k)?;
         let expected = generate(new ByValue(native), k)?;
         assert!(actual == expected);
+    }
+}
+
+test("Win64 shared vector regions reserve both volatile scratch registers") {
+    let win = Packing::Custom(win_inline);
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        let k = Kernel::new(shape, 2);
+        k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+        assert!(!needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
+        k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+        assert!(
+            needs_expansion([Node::Vector(k, [0, 1, 2])], win, true) == (shape != Shape::I16x8),
+        );
+        k.output = k.push(Step::Apply(Binary::ShrU, 0, 1));
+        assert!(needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
     }
 }

@@ -23,6 +23,8 @@ use armature::machine::Abi;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_packed_with;
 use armature::vector_packed::Packing;
+use armature::vector_packed::win_inline;
+use armature::x64::win_range;
 use armature::wide_div::as_graph;
 use armature::x64::emit_nodes;
 use armature::x64::rip_address;
@@ -92,6 +94,7 @@ fn scalar_target(Machine m) -> FloatTarget {
     t.abi.second_integer_result = -1;
     t.abi.second_float_result = -1;
     t.available = 15;
+    t.integer = win_range;
     t.left = 4;
     t.right = 5;
     t.saturate = saturate;
@@ -104,8 +107,7 @@ fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         g = adapted;
         types = verify_graph(g)?;
     }
-    // Expand vector kernels until the packed scheduler supports a
-    // six-register volatile bank. Internal I128 operations still lower.
+    // The positional ABI always uses the shared scalar register bank.
     return lower_packed_with(
         target(),
         g,
@@ -113,7 +115,7 @@ fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         scalar_target,
         emit_nodes,
         None,
-        Packing::Scalar,
+        Packing::Custom(win_inline),
         true,
     );
 }
