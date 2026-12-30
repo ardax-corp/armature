@@ -82,17 +82,18 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
 }
 
 fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
-    let ids: Vec<int> = Vec::new();
     match block.exit {
-        Exit::Return(id) => ids.push(id),
+        Exit::Return(id) => {
+            return [id];
+        },
         Exit::Trap(reason, site) => {
-            ids.push(reason);
-            ids.push(site);
+            return [reason, site];
         },
         Exit::Jump(edge) => {
             return edge.args;
         },
         Exit::Branch(cond, yes, no) => {
+            let ids: Vec<int> = Vec::with_capacity(2 + yes.args.len() + no.args.len());
             if fuse && single_compare(block, cond, yes, no) {
                 let params = block.params.len();
                 if let Node::Apply(op, a, b) = block.nodes[cond - params] {
@@ -111,10 +112,12 @@ fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
             for id in no.args {
                 ids.push(id);
             }
+            return ids;
         },
-        Exit::Unset => {},
+        Exit::Unset => {
+            return Vec::new();
+        },
     }
-    return ids;
 }
 
 fn copy_reg(Code code, Machine target, int dst, int src) {
@@ -407,7 +410,26 @@ impl Locations for LocalAllocator {
         if abi.args.len() > 0 && abi.result != abi.args[0] {
             free = free & ~(1 << abi.result);
         }
-        let args: Vec<int> = Vec::new();
+        // An edge already in ABI order needs no new hint list. Only
+        // accept locations the normal hint selection would keep.
+        if incoming.len() <= abi.args.len() {
+            let i = 0;
+            while i < incoming.len() &&
+                  previous[incoming[i]] == abi.args[i] &&
+                  (free & (1 << abi.args[i])) != 0 {
+                i += 1;
+            }
+            if i == incoming.len() {
+                return source.allocate(block);
+            }
+        }
+        let args: Vec<int> = Vec::with_capacity(
+            if incoming.len() > FIRST_SLOT {
+                FIRST_SLOT
+            } else {
+                incoming.len()
+            },
+        );
         for id in incoming {
             if free == 0 {
                 break;

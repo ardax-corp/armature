@@ -1,3 +1,4 @@
+use armature::branches::{plan_for, Locations};
 use tests::assert;
 use armature::Code;
 use armature::ir::Node;
@@ -227,5 +228,66 @@ test("call preferences use outgoing ABI positions even with custom block inputs"
         assert!(frame == 0 && regs[x] == args[3] && regs[y] == args[1]);
         assert!(regs[0] == args[0] && regs[1] == args[4]);
         assert!(check_case(t, new Graph([b], w)).is_ok());
+    }
+}
+
+test("register hints survive spills, empty blocks and calls") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let wide: Vec<Width> = Vec::new();
+    let ids: Vec<int> = Vec::new();
+    while ids.len() < 32 {
+        wide.push(w);
+        ids.push(ids.len() % 2);
+    }
+    entry.exit = Exit::Jump(new Edge(1, ids));
+    let many = Block::new(wide);
+    let sum = 0;
+    for i in 1..32 {
+        sum = many.push(Node::Apply(Binary::Add, sum, i));
+    }
+    let test = many.push(Node::Apply(Binary::Eq, sum, 0));
+    many.exit = Exit::Branch(test, new Edge(2, []), new Edge(3, [0, sum]));
+    let empty = Block::new(Vec::new());
+    empty.exit = Exit::Jump(new Edge(4, []));
+    let call = Block::new([w, w]);
+    let result = call.push(Node::Direct("work", [0], w));
+    call.exit = Exit::Jump(new Edge(5, [result, 1]));
+    let other = Block::new(Vec::new());
+    let value = other.push(Node::Const(w, 7));
+    other.exit = Exit::Jump(new Edge(5, [value, value]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(1);
+    let graph = new Graph([entry, many, empty, call, other, done], w);
+    for t in targets() {
+        let m = native_machine(t);
+        let alloc = new LocalAllocator(m);
+        let plan = plan_for(alloc, m, graph)?;
+        assert!(plan.live_calls && plan.saves[3].len() == 1);
+        assert!(plan.sizes[1] > 0 && plan.regs[2].len() == 0);
+        assert!(plan.regs[5][0] == -1 && plan.regs[5][1] >= 0);
+        assert!(check_case(t, graph).is_ok());
+    }
+}
+
+test("incoming hints reuse ABI order only for matching register locations") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Trap(0, 1);
+    for t in targets() {
+        let m = native_machine(t);
+        let alloc = new LocalAllocator(m);
+        let a = m.abi.args[0];
+        let b1 = m.abi.args[1];
+        // Non-identity value IDs can still be in the exact ABI order.
+        let previous: Vec<int> = [b1, a];
+        let expected: Vec<int> = [a, b1];
+        let (ordered, _, _) = alloc.at(1, b, [1, 0], previous)?;
+        assert!(ordered == expected);
+        let (swapped, _, _) = alloc.at(1, b, [0, 1], previous)?;
+        assert!(swapped == previous);
+        let (duplicate, _, _) = alloc.at(1, b, [1, 1], previous)?;
+        assert!(duplicate == expected);
+        assert!(previous[0] == b1 && previous[1] == a && m.abi.args[0] == a && m.abi.args[1] == b1);
     }
 }

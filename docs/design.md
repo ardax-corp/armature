@@ -266,6 +266,22 @@ in RAX across a checked multiply introduced four stack accesses. Blocks
 without a preceding edge use the ABI order as a default. Other predecessors
 adapt to the chosen locations. There is no global assignment search.
 
+When the incoming locations already match the target’s argument register
+order and every register is available, reuse that list. Check the physical
+locations because the value IDs can be permuted. Otherwise build hints
+with space for at most one entry per physical integer register. A jump
+uses its edge arguments directly as liveness roots. A conditional reserves
+room for both outgoing lists and at most two comparison operands.
+
+On a Linux x86-64 host with Coil a798e38, these changes reduced host
+allocator calls per compilation of 64 diamonds from 5,870 to 5,678 on
+all three targets compared with `0c9336d`. The checked loop used eight
+fewer calls per target. Across the 19 cases on each of three targets,
+18 counts fell and 39 stayed equal. Directly emitted bytes matched in
+all 57 comparisons. A trial sharing mutable liveness and hint buffers
+across a whole graph increased counts for small graphs, so keep that
+scratch local to the block for now.
+
 Single-word edges emit directly. For mixed records, expand both halves
 into source and destination locations and schedule those words together
 with the scalar arguments. Scheduling each field or register file separately
