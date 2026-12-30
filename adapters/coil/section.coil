@@ -706,6 +706,39 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    fn field_address(
+        Source block,
+        int object,
+        int number,
+        string key,
+        int dst,
+        Trace trace,
+    ) -> int {
+        let slot = self.temporary(block, Node::Const(Width::I64, number));
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+        return self.temporary(block, Node::Direct(key, [object, slot, site], Width::I64));
+    }
+
+    // Only HeapFieldStore with the scalar bit proves that the outgoing
+    // word owns no reference. Reject generic and transferring stores.
+    fn store_field(Source entry, Source block, RowBorrows rows, string handler, Trace trace) {
+        let dst = self.word()?;
+        let width = self.width(dst)?;
+        let (source, _) = self.vector_source(entry, rows, false)?;
+        let value = self.value(width)?;
+        let number = self.word()?;
+        let address = self.field_address(block, source, number, handler + "!set", dst, trace);
+        if width == Width::Bool {
+            // Replace the entire slot and keep the typed expression result.
+            let word = self.scalar_word(block, value, width);
+            let stored = self.temporary(block, Node::StoreAt(address, 0, word));
+            block.nodes.push(Node::Convert(Conversion::ToBool, stored));
+        } else {
+            block.nodes.push(Node::StoreAt(address, 0, value));
+        }
+        block.outputs.push(dst);
+    }
+
     fn load_word(Source block, Width w, int address) {
         if w == Width::Bool {
             // Coil interprets the low byte of a word as true
@@ -2182,6 +2215,7 @@ impl Reader {
         let statics = false;
         let indexed = false;
         let products = false;
+        let field_stores = false;
         let mutations = 0;
         // A vector detached from a borrowed parameter in the entry
         // block stays rooted in that field across scalar stores. Track
@@ -2375,6 +2409,7 @@ impl Reader {
                    tag != 11 &&
                    tag != 17 &&
                    tag != 60 &&
+                   tag != 54 &&
                    !(tag == 55 && rows.latest >= 0 && rows.latest == field_value) {
                     if rows.fresh {
                         raise "expected MIR index or length after borrowed element";
@@ -2451,6 +2486,13 @@ impl Reader {
                     mutations += 1;
                     continue;
                 }
+                if tag == 54 && scalar_return && !owned {
+                    self.store_field(entry, block, rows, handler, trace)?;
+                    rows.fresh = false;
+                    rows.clear();
+                    field_stores = true;
+                    continue;
+                }
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
@@ -2502,14 +2544,13 @@ impl Reader {
                            field_value < 0 {
                             field_value = dst;
                         }
-                        let slot = self.temporary(block, Node::Const(Width::I64, number));
-                        let site = self.temporary(
+                        let address = self.field_address(
                             block,
-                            Node::Const(Width::I64, trace.record(dst)),
-                        );
-                        let address = self.temporary(
-                            block,
-                            Node::Direct(handler + "!field", [source, slot, site], Width::I64),
+                            source,
+                            number,
+                            handler + "!field",
+                            dst,
+                            trace,
                         );
                         self.load_word(block, width, address);
                         block.outputs.push(dst);
@@ -2752,7 +2793,7 @@ impl Reader {
         if field_used && mutations != 1 {
             raise "unstable MIR vector field borrow";
         }
-        if cross_read && (writes || mutations != 0) {
+        if cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
@@ -2841,8 +2882,16 @@ impl Reader {
                 },
             };
         }
+        if field_stores {
+            graph = match inline_calls(graph, handler + "!set", product_address(handler, true)) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR product write";
+                },
+            };
+        }
         if products {
-            graph = match inline_calls(graph, handler + "!field", product_address(handler)) {
+            graph = match inline_calls(graph, handler + "!field", product_address(handler, false)) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR product read";

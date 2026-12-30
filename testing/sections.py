@@ -683,6 +683,16 @@ def product_mutations():
         (field, struct.pack("<BIII", 11, 8, 0, 2), "expected borrowed MIR heap parameter"),
     ]:
         reject(data.replace(original, replacement), message, "fill", "--coil-rc")
+    data = header + struct.pack("<I", 1) + bodies["set_x"]
+    store = struct.pack("<BIIII", 54, 3, 0, 1, 0)
+    assert data.count(store) == 1
+    for replacement, message in [
+        (bytes([13]) + store[1:], "unsupported managed MIR instruction"),
+        (bytes([62]) + store[1:], "unsupported managed MIR instruction"),
+        (struct.pack("<BIIII", 54, 3, 1, 1, 0), "expected borrowed MIR heap parameter"),
+        (struct.pack("<BIIII", 54, 3, 0, 0, 0), "unsupported MIR type"),
+    ]:
+        reject(data.replace(store, replacement), message, "set_x", "--coil-rc")
 
 
 def nested_writes():

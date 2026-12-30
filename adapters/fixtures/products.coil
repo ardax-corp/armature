@@ -80,9 +80,39 @@ fn fill(Series series, int n) {
     }
 }
 
+#[inline(never)]
+fn set_x(Point point, int x) -> int {
+    let old = point.x;
+    point.x = x;
+    return old;
+}
+
+#[inline(never)]
+fn set_y(Point point, float y) -> float {
+    let old = point.y;
+    point.y = y;
+    return old;
+}
+
+#[inline(never)]
+fn set_active(Series series, bool active) -> bool {
+    let old = series.active;
+    series.active = active;
+    return old;
+}
+
+#[inline(never)]
+fn set_origin_x(Series series, int x) {
+    series.origin.x = x;
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
+    println(set_x(point, 100).show())?;
+    println(set_y(point, -2.25).show())?;
+    println(set_active(series, false).show())?;
+    set_origin_x(series, 123);
     println(coordinate(point).show())?;
     println(ordinate(series).show())?;
     println(pick(series, 1).show())?;

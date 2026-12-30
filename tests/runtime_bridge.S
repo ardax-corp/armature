@@ -56,6 +56,10 @@ array_body ADD_FLOAT, add_float, products
 array_body ADD_FLAG, add_flag, products
 array_body PICK, pick, products
 array_body FILL, fill, products
+array_body SET_X, set_x, products
+array_body SET_Y, set_y, products
+array_body SET_ACTIVE, set_active, products
+array_body SET_ORIGIN_X, set_origin_x, products
 #endif
 #endif
 #ifndef ONLY_PANIC

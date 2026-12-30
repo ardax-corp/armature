@@ -1197,8 +1197,8 @@ The adapter lowers format 35 `productload` for inline and out-of-line
 slots. A nested read borrows the field. A returned reference requires
 the compiler's final retain and calls `coil_native_rc`. Vector accesses
 also need `coil_native_len` and `coil_native_index`. These examples
-cover reads on borrowed parameters. Field stores and owning product
-parameters are still unsupported.
+cover reads on borrowed parameters. See [scalar writes](#write-scalar-fields)
+for mutation. Owning product parameters are still unsupported.
 
 A null handle, unexpected object kind, unknown storage tag or missing
 slot takes the helper failure path with reason zero and the failing
@@ -1206,6 +1206,39 @@ read's site. See [panic propagation](#propagate-a-panic-to-coil) for
 the `product_bail` contract. The runtime must provide valid, live
 storage for every nonzero handle. The archive selector checks field
 offsets and tags at build time against the selected Coil checkout.
+
+### Write scalar fields
+
+Use the [product example](#read-fields-from-borrowed-objects) to build
+writers for both inline and out-of-line instance storage.
+
+```bash
+scripts/archive-object.sh target/products.ccoil set_x,set_y,set_active,set_origin_x \
+    x86_64 target/fields.o --coil-unwind product_bail --optimize
+```
+
+Pass a live native Coil context followed by the borrowed instance handle
+and new value. The caller keeps the object alive for the entire call.
+
+| Call | Effect | Return |
+| --- | --- | --- |
+| `set_x(context, point, x)` | Store an I64 | Previous I64 |
+| `set_y(context, point, y)` | Store an F64, preserving its bits | Previous F64 |
+| `set_active(context, series, active)` | Replace the whole slot with zero or one | Previous Bool |
+| `set_origin_x(context, series, x)` | Store an I64 through the shared origin point | Unit word zero |
+
+The first three functions explicitly read the old value before writing.
+The format 35 instruction `heapsetfield.num` itself yields the new value.
+The compiler's scalar flag guarantees that neither the replaced value
+nor the new one owns a reference. The adapter checks that the receiver
+is a class instance and that the slot exists before storing. Enum
+payloads are read-only. Invalid receivers or slots report reason zero
+at the failed operation without writing to that slot.
+
+The receiver can be a parameter or a checked borrow in the same block.
+The caller must supply objects matching the original Coil types.
+Reference-valued writes and transfers of ownership into fields are
+still unsupported.
 
 ### Call another managed function
 

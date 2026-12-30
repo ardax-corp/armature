@@ -40,6 +40,7 @@ selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal),
 [borrowed object fields](docs/coil.md#read-fields-from-borrowed-objects),
+[scalar field writes](docs/coil.md#write-scalar-fields),
 [direct managed calls](docs/coil.md#call-another-managed-function),
 [scalar vector appends](docs/coil.md#append-scalar-values-to-vectors),
 [loop updates to vector fields](docs/coil.md#update-a-vector-field-in-a-loop),

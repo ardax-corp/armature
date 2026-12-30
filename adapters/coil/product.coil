@@ -15,7 +15,7 @@ fn octet(Block block, int offset) -> int {
 
 // Format 35 PRODUCT_SLOTS. The selector checks these offsets against
 // Coil's runtime layout. Only inspect the active storage variant.
-fn product_address(string handler) -> Graph {
+fn product_address(string handler, bool writing) -> Graph {
     let w = Width::I64;
     // Borrowed handle, unsigned slot, site. Reason zero is TRAP_HELPER.
     let entry = Block::new([w, w, w]);
@@ -26,8 +26,13 @@ fn product_address(string handler) -> Graph {
     let header = Block::new([w, w, w, w]);
     let kind = octet(header, 0);
     let two = header.push(Node::Const(w, 2));
-    let delta = header.push(Node::Apply(Binary::Sub, kind, two));
-    let product = header.push(Node::Apply(Binary::LtU, delta, two));
+    // Only instances (2) are mutable. Enum payloads (3) are readable.
+    let product = if writing {
+        header.push(Node::Apply(Binary::Eq, kind, two))
+    } else {
+        let delta = header.push(Node::Apply(Binary::Sub, kind, two));
+        header.push(Node::Apply(Binary::LtU, delta, two))
+    };
     header.exit = Exit::Branch(product, new Edge(2, [0, 1, 2, 3]), new Edge(6, [3, 2]));
 
     let storage = Block::new([w, w, w, w]);

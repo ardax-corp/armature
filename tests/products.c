@@ -4,6 +4,10 @@ extern word coordinate(word, const word *);
 extern double ordinate(word, const word *);
 extern _Bool enabled(word, const word *);
 
+extern word set_x(word, word *, word);
+extern double set_y(word, word *, double);
+extern _Bool set_active(word, word *, _Bool);
+extern word set_origin_x(word, word *, word);
 extern double pick(word *, const word *, word);
 
 static word failures, last, context[1], cause, inner;
@@ -58,5 +62,26 @@ int main(void) {
     slots[1] = 123;
     if (pick(context, series, 0) != 0.0 || failures != 8 || cause != 5 ||
         inner != 5 || last != 7) return 9;
+
+    // Write full slot words, preserving F64 bits and canonicalizing Bool.
+    point[2] = 2 << 8;
+    if (set_x(42, point, ~0UL) != 77 || point[3] != ~0UL) return 10;
+    if (set_y(42, point, -0.0) != 0.125 || point[4] != 1UL << 63) return 11;
+    slots[8] = 257;
+    if (!set_active(42, series, 0) || slots[8] != 0) return 12;
+    if (set_active(42, series, 1) || slots[8] != 1) return 13;
+    if (set_origin_x(42, series, 80) || point[3] != 80 || failures != 8) return 14;
+    // Enums can be read but must never take an instance store.
+    point[0] = 3;
+    if (coordinate(42, point) != 80 || set_x(42, point, 0) ||
+        point[3] != 80 || failures != 9 || last != 10) return 15;
+    if (set_origin_x(42, series, 0) || point[3] != 80 ||
+        failures != 10 || last != 16) return 16;
+    point[0] = 2;
+    point[2] = 0;
+    if (set_origin_x(42, series, 1) || point[3] != 80 ||
+        failures != 11 || last != 16) return 17;
+    slots[0] = 0;
+    if (set_origin_x(42, series, 1) || failures != 12 || last != 16) return 18;
     return 0;
 }

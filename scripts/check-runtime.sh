@@ -14,14 +14,14 @@ coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto
 for mode in normal optimized; do
     flags=()
     if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-    scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick x86_64 \
+    scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick,set_x,set_y,set_active,set_origin_x x86_64 \
         "$work/products.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
         2>"$work/$mode-products" || { cat "$work/$mode-products" >&2; exit 1; }
     cc -Wall -Wextra -Werror -O2 tests/products.c "$work/products.o" -o "$work/products"
     "$work/products"
 done
 cmp "$work/normal-products" "$work/optimized-products"
-echo "Inline and spilled product fields passed six failure checks and a nested bounds panic"
+echo "Inline and spilled product fields passed read, write and nested panic checks"
 
 args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
       --fold-calls off --auto-par off testing/rc_program.coil)
@@ -36,12 +36,12 @@ names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        reduce::sum_float reduce::product_float reduce::sum_single reduce::product_single
        extrema::max_first_int extrema::min_last_float extrema::max_last_single
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
-       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill)
+       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x)
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
         MAX_FIRST_INT MIN_LAST_FLOAT MAX_LAST_SINGLE ADVANCE SWAP_SCALE FLIP_FLAG
-        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL)
+        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
