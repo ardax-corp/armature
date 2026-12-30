@@ -6,6 +6,11 @@ fn choice(Vec<Option<int>> values, int index) -> Option<int> {
 }
 
 #[inline(never)]
+fn choice_or(Vec<Option<int>> values, int index) -> int {
+    return choice(values, index) ?? -17;
+}
+
+#[inline(never)]
 fn sum_pair(Vec<(int, int)> values, int index) -> int {
     let (a, b) = values[index];
     return a + b;
@@ -28,7 +33,7 @@ fn fraction(Vec<(float, int)> values, int index) -> float {
 
 fn main() {
     let opts: Vec<Option<int>> = [Some(9), None];
-    println((choice(opts, 0) ?? -17).show())?;
+    println(choice_or(opts, 0).show())?;
     let pairs: Vec<(int, int)> = [(2, 3)];
     println(sum_pair(pairs, 0).show())?;
     let weights: Vec<(bool, float)> = [(true, 0.125)];

@@ -3271,7 +3271,11 @@ impl Reader {
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
-        let tags_only = high == 0 && more == 0;
+        // Unmanaged readers can erase only proven zero/one releases.
+        // In a runtime group we emit the release and also accept a high
+        // word that the producer explicitly retained for transfer.
+        let releasable_high = high == 0 && more == 0;
+        let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
         // matching the returned phi until every arm has been decoded.
@@ -3469,6 +3473,36 @@ impl Reader {
                     }
                     continue;
                 }
+                if tag == 53 && scalar_return && !owned {
+                    let token = self.value(Width::Bool)?;
+                    let source = self.word()?;
+                    self.expect(0)?;
+                    if source < self.count && self.data[self.types + source] as int == 3 {
+                        if retention != Retention::Cleanup {
+                            raise "unsupported managed MIR instruction 53 in " + name;
+                        }
+                        let _ = self.home_words.insert(token);
+                        cleared.push((source, -2));
+                        self.runtime_count(block, handler, context, source, 1);
+                    } else {
+                        // Only the second projection of a local pair call
+                        // can consume this transfer. Verify every return of
+                        // its definition once all group members are known.
+                        if self.width(source)? != Width::I64 || !dropped_words.insert(source) {
+                            raise "invalid MIR pair word release";
+                        }
+                        let key = self.tag_source(block, source)?;
+                        self.tag_releases.push(key);
+                        let one = self.temporary(block, Node::Const(Width::I64, 1));
+                        let _ = self.temporary(
+                            block,
+                            Node::Direct(handler + "!tag_drop", [context, source, one], Width::I64),
+                        );
+                        block.nodes.push(Node::Const(Width::Bool, 0));
+                        block.outputs.push(token);
+                    }
+                    continue;
+                }
                 if retention == Retention::Cleanup && scalar_return && !owned {
                     if tag == 52 && (rows.fresh || i + 3 <= count) {
                         let token = self.value(Width::Bool)?;
@@ -3526,19 +3560,6 @@ impl Reader {
                         rows.clear();
                         consumed = i + 3;
                         continue;
-                    }
-                    if tag == 53 {
-                        let start = self.at;
-                        let token = self.value(Width::Bool)?;
-                        let source = self.word()?;
-                        if source < self.count && self.data[self.types + source] as int == 3 {
-                            self.expect(0)?;
-                            let _ = self.home_words.insert(token);
-                            cleared.push((source, -2));
-                            self.runtime_count(block, handler, context, source, 1);
-                            continue;
-                        }
-                        self.at = start;
                     }
                     if tag == 34 && i + 2 <= count {
                         let token = self.value(Width::Bool)?;
@@ -4100,8 +4121,11 @@ impl Reader {
                             );
                         }
                     }
-                    if tags_only && !literal(block, y, 0) && !literal(block, y, 1) {
-                        tags_only = false;
+                    if releasable_high &&
+                       lane_hi < 0 &&
+                       !literal(block, y, 0) &&
+                       !literal(block, y, 1) {
+                        releasable_high = false;
                     }
                     if first == Width::Bool {
                         x = self.scalar_word(block, x, first);
@@ -4206,7 +4230,7 @@ impl Reader {
             initial.outputs = prepend(self.word_slot, initial.outputs);
             blocks[0] = initial;
         }
-        if tags_only {
+        if releasable_high {
             let _ = self.tag_producers.insert(name);
         }
         verify_unwraps(blocks, unwraps)?;
@@ -4862,6 +4886,7 @@ fn decode_group(
             )?;
         }
         let _ = symbols.insert(handler + "!lane_keep", "coil_native_rc");
+        let _ = symbols.insert(handler + "!tag_drop", "coil_native_rc");
         let _ = symbols.insert(handler + "!lane_index", "coil_native_lane_index");
         declare_import(
             "coil_native_lane_index",

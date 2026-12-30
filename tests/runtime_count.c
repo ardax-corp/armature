@@ -123,12 +123,13 @@ long __wrap_coil_native_str_eq(long ctx, long a, long b) {
     return __real_coil_native_str_eq(ctx, a, b);
 }
 
-static unsigned empty_releases;
+static unsigned empty_releases, zero_retains;
 extern long __real_coil_native_rc(long ctx, long word, long how);
 
 long __wrap_coil_native_rc(long ctx, long word, long how) {
-    if (!ctx || (!word && how != 1) || (how != 0 && how != 1)) abort();
-    if (!word) ++empty_releases;
+    if (!ctx || (how != 0 && how != 1)) abort();
+    if (!word && how == 1) ++empty_releases;
+    if (!word && how == 0) ++zero_retains;
     if (how == 0) ++retains;
     else ++releases;
     return __real_coil_native_rc(ctx, word, how);
@@ -136,8 +137,8 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
-            "releases %u empty %u keeps %u copies %u views %u singles %u unique %u pushes %u "
+            "releases %u empty %u zero_retains %u keeps %u copies %u views %u singles %u unique %u pushes %u "
             "replacements %u detachments %u structural %u strings %u lanes %u\n",
-            allocations, lengths, reads, writes, retains, releases, empty_releases, keeps, copies,
+            allocations, lengths, reads, writes, retains, releases, empty_releases, zero_retains, keeps, copies,
             views, singles, unique, pushes, replacements, detachments, structural, strings, lanes);
 }

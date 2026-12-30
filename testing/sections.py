@@ -150,6 +150,11 @@ def pair_results():
     assert tags.count(one) == 1
     reject(tags.replace(one, struct.pack("<BQI", 0, 8, 3)),
            "unproven MIR option tag", "chosen,choice")
+    for mode in [("--coil-rc",), ("--coil-unwind", "panic", "--defer", "queue")]:
+        reject(tags.replace(release, struct.pack("<BIIB", 53, 8, 3, 0)),
+               "unsupported MIR tag release", "chosen,choice", *mode)
+        reject(tags.replace(one, struct.pack("<BQI", 0, 8, 3)),
+               "unproven MIR option tag", "chosen,choice", *mode)
     reject(section(["chosen"]), "unproven MIR option tag", "chosen",
            "--import", str(label("choice")), "choice", "i64+i64,i64,bool")
     reject(section(["check_flags"]), "signature mismatch", "check_flags",
@@ -787,6 +792,12 @@ def lane_reads():
     reject(data.replace(ret, struct.pack("<BBIBII", 2, 1, 3, 1, 2, 0)),
            "wrong retained MIR lane result", *options)
     reject(data, "invalid MIR unwind symbol", "choice", "--coil-unwind", "coil_native_lane_index")
+    data = header + struct.pack("<I", 2) + bodies["choice_or"] + bodies["choice"]
+    compare = struct.pack("<BBBIII", 4, 4, 0, 5, 3, 4)
+    release = struct.pack("<BIIB", 53, 7, 3, 0)
+    assert data.count(compare + release) == 1
+    reject(data.replace(compare, struct.pack("<BIIB", 53, 5, 3, 0)),
+           "invalid MIR pair word release", "choice_or,choice", "--coil-rc")
 
 
 def constructors():

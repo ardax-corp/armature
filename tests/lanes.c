@@ -2,12 +2,13 @@
 // Its second result is valid only on success and until the next call.
 typedef unsigned long word;
 typedef struct { word lo, hi; } Pair;
+extern word choice_or(word *, word *, word);
 extern Pair choice(word *, word *, word);
 extern word sum_pair(word *, word *, word);
 extern double weighted(word *, word *, word);
 extern double fraction(word *, word *, word);
 
-static word ctx[5], data[2], calls, fail, reports, cause, retains;
+static word ctx[5], data[2], calls, fail, reports, cause, retains, drops;
 word coil_native_len(word *array) {
     if (*ctx || array != data) __builtin_trap();
     return 1;
@@ -22,8 +23,10 @@ word coil_native_lane_index(word *context, word *array, word index) {
 }
 
 word coil_native_rc(word *context, word value, word action) {
-    if (context != ctx || *ctx || action || retains >= 2 || value != data[retains++])
-        __builtin_trap();
+    if (context != ctx || *ctx) __builtin_trap();
+    if (action == 1) {
+        if (retains != 2 || value != data[1] || drops++) __builtin_trap();
+    } else if (action || retains >= 2 || value != data[retains++]) __builtin_trap();
     ctx[4] = 123;
     return 0;
 }
@@ -54,5 +57,11 @@ int main(void) {
     fail = 1;
     p = choice(ctx, data, 0);
     if (p.lo || p.hi || cause || reports != 1 || calls != 6 || retains != 2) return 6;
+    *ctx = fail = reports = retains = 0;
+    data[0] = 123;
+    data[1] = 1;
+    if (choice_or(ctx, data, 0) != 123 || drops != 1) return 7;
+    data[0] = data[1] = retains = drops = 0;
+    if (choice_or(ctx, data, 0) != (word)-17 || drops != 1 || reports) return 8;
     return 0;
 }

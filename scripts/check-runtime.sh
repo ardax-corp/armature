@@ -23,7 +23,7 @@ for arch in "${targets[@]}"; do
             "$work/products.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
             2>"$work/$mode-products" || { cat "$work/$mode-products" >&2; exit 1; }
         scripts/run-linux-fixture.sh "$arch" "$work/products" tests/products.c "$work/products.o"
-        scripts/archive-object.sh "$work/lanes.ccoil" choice,sum_pair,weighted,fraction "$arch" \
+        scripts/archive-object.sh "$work/lanes.ccoil" choice_or,choice,sum_pair,weighted,fraction "$arch" \
             "$work/lanes.o" --coil-unwind panic --unwind-tables --debug-lines "${flags[@]}" \
             2>"$work/$mode-lanes" || { cat "$work/$mode-lanes" >&2; exit 1; }
         scripts/run-linux-fixture.sh "$arch" "$work/lanes" tests/lanes.c "$work/lanes.o"
@@ -69,7 +69,7 @@ coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
 names=("${selected[@]/#/construct::}"
        construct::contains_event construct::overlap construct::active_total construct::sum_heads construct::any_positive
-       lanes::sum_pair lanes::weighted lanes::fraction
+       lanes::choice_or lanes::sum_pair lanes::weighted lanes::fraction
        retained::choose_text retained::sign_text 'retained::sign_text$own'
        samples::numbers samples::doubles samples::flags samples::octets samples::size samples::fits
        samples::read_int samples::read_float samples::read_bool samples::read_byte
@@ -82,7 +82,7 @@ names=("${selected[@]/#/construct::}"
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point products::point_sum products::active_or)
 macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_STATUS
         CONTAINS_EVENT OVERLAP ACTIVE_TOTAL SUM_HEADS ANY_POSITIVE
-        SUM_PAIR WEIGHTED FRACTION
+        CHOICE_OR SUM_PAIR WEIGHTED FRACTION
         CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
@@ -90,7 +90,7 @@ macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_ST
         COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT POINT_SUM ACTIVE_OR)
 # Only bridge single-word entries. Pair calls stay inside the Armature group,
 # independent of the toolkit's private register convention.
-group=("${names[@]}" construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
+group=("${names[@]}" lanes::choice construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${group[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
@@ -117,14 +117,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_lane_index,--wrap=coil_native_eq,--wrap=coil_native_str_eq,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 323 lengths 1946 reads 1113 writes 187 retains 1129 releases 545 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17 structural 204 strings 153 lanes 51' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 323 lengths 1980 reads 1113 writes 187 retains 1197 releases 579 empty 26 zero_retains 35 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17 structural 204 strings 153 lanes 85' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 323 allocations, 204 structural comparisons, 153 string comparisons, 1946 length checks, 102 word views, 51 single-precision views, 1113 indexed reads, 51 two-word reads, 187 indexed writes, 1129 retains, 545 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 323 allocations, 204 structural comparisons, 153 string comparisons, 1980 length checks, 102 word views, 51 single-precision views, 1113 indexed reads, 85 two-word reads, 187 indexed writes, 1197 retains, 579 releases (26 zero words), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0

@@ -146,7 +146,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    transfer one owner of the selected string or nested vector.
    [Two-word vector reads](docs/coil.md#read-a-two-word-vector-element)
    support scalar pairs and numeric options, including the parameter
-   facts consumed by Armature’s `simplify::literal` helper.
+   facts consumed by Armature’s `simplify::literal` helper. Its caller
+   `simplify::value` checks numeric option tags and keeps a retained
+   operator live through comparison selection and nested lookups.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

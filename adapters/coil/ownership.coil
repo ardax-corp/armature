@@ -189,9 +189,6 @@ fn verify_elements(
         for id in incoming[index] {
             live.push(id);
         }
-        if block.split.is_some() {
-            raise "unsupported split in MIR element loop";
-        }
         let fields: Vec<int> = Vec::new();
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
@@ -281,7 +278,9 @@ fn verify_elements(
                             raise "inactive MIR element";
                         }
                     }
-                } else if key != handler + "!alloc" && key != handler + "!lane_keep" {
+                } else if key != handler + "!alloc" &&
+                          key != handler + "!lane_keep" &&
+                          key != handler + "!tag_drop" {
                     raise "unsupported call in MIR element loop";
                 }
             }
@@ -290,6 +289,21 @@ fn verify_elements(
         }
         block.nodes = nodes;
         block.outputs = outputs;
+        if let Some(choice) = block.split {
+            // Generated select arms rejoin at the next segment without
+            // changing ownership. A power loop can also trap before it.
+            if index + 1 >= blocks.len() || blocks[index + 1].label != block.label {
+                raise "invalid split in MIR element loop";
+            }
+            if choice.power {
+                choice.owners = live;
+                block.split = Some(choice);
+            }
+            blocks[index] = block;
+            incoming[index + 1] = live;
+            work.push(index + 1);
+            continue;
+        }
         blocks[index] = block;
         if block.successors.len() == 0 && live != empty {
             raise "unreleased MIR element";
