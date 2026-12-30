@@ -1,0 +1,15 @@
+use io::sync::println;
+
+extern "c" {
+    fn labs(int x) -> int;
+    fn fabs(float x) -> float;
+}
+
+#[inline(never)]
+fn weight(int x, float y) -> float {
+    return (labs(x) as float) + fabs(y);
+}
+
+fn main() {
+    println(weight(-3, -1.5).show())?;
+}

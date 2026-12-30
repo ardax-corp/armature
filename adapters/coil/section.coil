@@ -295,6 +295,26 @@ impl RowBorrows {
     }
 }
 
+/// Opt in to replacing a resolved Coil extern by a directly linked C symbol.
+/// The signature describes both sides of the binding.
+class ExternBinding {
+    pub name: string,
+    pub symbol: string,
+    pub signature: Prototype,
+}
+
+// Coil common/src/ffi.rs. Only accept bare tags whose ABI and MIR
+// representations agree. In particular a pointer is not a scalar int.
+fn extern_width(int tag) -> Result<Width, string> {
+    if tag == 0 {
+        return Ok(Width::I64);
+    }
+    if tag == 1 {
+        return Ok(Width::F64);
+    }
+    raise "unsupported MIR extern type " + tag.show();
+}
+
 class Reader {
     data: Vec<byte>,
     at: int,
@@ -598,6 +618,106 @@ impl Reader {
             self.forwarding.incoming(self.active.get_or(dst, -1), self.active.get_or(src, -1));
         }
         return Ok(src);
+    }
+
+    fn pad_word(int expected) {
+        if self.word()? != expected {
+            raise "unexpected MIR cleanup word";
+        }
+    }
+
+    // A linked extern has no loader handles. Accept only the complete
+    // load/retain/root, call, clear/release sequence emitted by format 35.
+    // Suppressed definitions never enter SSA, so they cannot escape.
+    fn extern_call(Source block, string handler, Vec<ExternBinding> externs, Trace trace) {
+        let handles: Vec<int> = Vec::new();
+        let homes: Vec<int> = Vec::new();
+        for j in 0..3 {
+            if j != 0 {
+                self.expect(25)?; // LoadStatic
+            }
+            let handle = self.value(Width::I64)?;
+            let _ = self.word()?; // Slot identity is specific to the loader.
+            if !self.home_words.insert(handle) {
+                raise "duplicate MIR extern handle";
+            }
+            handles.push(handle);
+            self.expect(52)?;
+            let _ = self.value(Width::Bool)?;
+            self.pad_word(handle)?;
+            self.expect(0)?;
+            self.expect(34)?;
+            let _ = self.value(Width::Bool)?;
+            let home = self.word()?;
+            if !self.homes.insert(home) {
+                raise "reused MIR extern home";
+            }
+            if home >= self.home_limit {
+                self.home_limit = home + 1;
+            }
+            homes.push(home);
+            self.pad_word(handle)?;
+        }
+        self.expect(51)?; // ExternCall
+        let dst = self.word()?;
+        let size = self.word()?;
+        let start = self.take(size)?;
+        let binding = -1;
+        for j in 0..externs.len() {
+            let bytes = to_bytes(externs[j].name);
+            if bytes.len() == size {
+                let k = 0;
+                while k < size && bytes[k] == self.data[start + k] {
+                    k += 1;
+                }
+                if k == size {
+                    binding = j;
+                    break;
+                }
+            }
+        }
+        if binding < 0 {
+            raise "unbound MIR extern";
+        }
+        let sig = externs[binding].signature;
+        if self.word()? != sig.params.len() {
+            raise "MIR extern arity mismatch";
+        }
+        for w in sig.params {
+            if extern_width(self.word()?)? != w {
+                raise "MIR extern parameter mismatch";
+            }
+        }
+        if extern_width(self.word()?)? != sig.result || self.width(dst)? != sig.result {
+            raise "MIR extern result mismatch";
+        }
+        self.expect(0)?; // Nonvariadic
+        self.pad_word(0)?; // No struct layouts
+        self.pad_word(3 + sig.params.len())?;
+        for handle in handles {
+            self.pad_word(handle)?;
+        }
+        let args: Vec<int> = Vec::new();
+        for w in sig.params {
+            args.push(self.value(w)?);
+        }
+        for j in 0..3 {
+            self.expect(0)?;
+            self.pad_word(0)?;
+            self.pad_word(0)?;
+            let zero = self.value(Width::I64)?;
+            self.expect(34)?;
+            let _ = self.value(Width::Bool)?;
+            self.pad_word(homes[j])?;
+            self.pad_word(zero)?;
+            self.expect(53)?;
+            let _ = self.value(Width::Bool)?;
+            self.pad_word(handles[j])?;
+            self.expect(0)?;
+        }
+        let key = trace.call_key(handler + "&" + binding.show(), dst);
+        block.nodes.push(Node::Direct(key, args, sig.result));
+        block.outputs.push(dst);
     }
 
     fn callback_call(Source block, string handler, Trace trace) {
@@ -1116,12 +1236,6 @@ impl Reader {
         }
         self.expect(0)?;
         self.expect(0)?;
-    }
-
-    fn pad_word(int expected) {
-        if self.word()? != expected {
-            raise "unexpected MIR cleanup word";
-        }
     }
 
     // Root-release pads are inert for immortal callbacks. Owning reads
@@ -1727,6 +1841,7 @@ impl Reader {
         HashMap<string, string> symbols,
         Retention retention,
         Trace trace,
+        Vec<ExternBinding> externs,
     ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
         for b in bytes {
@@ -1762,7 +1877,7 @@ impl Reader {
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
-        if self.has_closures() || runtime {
+        if self.has_closures() || runtime || externs.len() > 0 {
             self.home_words.clear();
             self.zeros.clear();
             self.homes.clear();
@@ -1931,8 +2046,20 @@ impl Reader {
             let pending = -1;
 
             let clear = -1;
+            let consumed = 0;
             for i in 0..count {
+                if i < consumed {
+                    continue;
+                }
                 let tag = self.octet()?;
+                if tag == 25 && externs.len() > 0 {
+                    consumed = i + 19;
+                    if consumed > count {
+                        raise "incomplete MIR extern call";
+                    }
+                    self.extern_call(block, handler, externs, trace)?;
+                    continue;
+                }
                 // Constants and scalar operations (0..6), index and length
                 // preserve borrows. End the region before any other operation.
                 if tag > 6 && tag != 9 && tag != 10 {
@@ -2419,6 +2546,7 @@ fn decode_group(
     FactoryBindings contracts,
     Retention retention,
     Trace trace,
+    Vec<ExternBinding> externs,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -2671,6 +2799,20 @@ fn decode_group(
         }
         declare_import(item.symbol, item.signature, handler, signatures)?;
     }
+    if externs.len() > 0 {
+        let seen: HashSet<string> = HashSet::new();
+        for i in 0..externs.len() {
+            let item = externs[i];
+            if item.name == "" || !seen.insert(item.name) {
+                raise "invalid or duplicate MIR extern binding";
+            }
+            if generated.contains(item.symbol) {
+                raise "MIR capture dispatcher aliases extern";
+            }
+            declare_import(item.symbol, item.signature, handler, signatures)?;
+            let _ = symbols.insert(handler + "&" + i.show(), item.symbol);
+        }
+    }
     for host in options.hosts {
         if host.id < 0 ||
            host.id > 65535 ||
@@ -2710,7 +2852,7 @@ fn decode_group(
             raise "invalid MIR function or trap handler";
         }
         trace.body = graphs.len();
-        let g = reader.body(name, handler, symbols, retention, trace)?;
+        let g = reader.body(name, handler, symbols, retention, trace, externs)?;
         if !signatures.declare(name, g.blocks[0].params, g.result).unwrap_or(false) {
             raise "duplicate MIR function";
         }
@@ -2833,6 +2975,7 @@ fn import_group(
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
         Retention::Disabled,
         Trace::new(false),
+        Vec::new(),
     );
 }
 
@@ -2956,6 +3099,7 @@ fn retained_group(
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
         retention,
         trace,
+        Vec::new(),
     )?;
     return Ok((graphs, trace.sites));
 }
@@ -3074,10 +3218,19 @@ fn import_factory_group(
     FactoryBindings contracts,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
-    return import_traced_group(section, names, options, functions, captures, contracts, trace);
+    return import_traced_group(
+        section,
+        names,
+        options,
+        functions,
+        captures,
+        contracts,
+        trace,
+        Vec::new(),
+    );
 }
 
-// Debug driver only. Resolve any temporary identities after prepare().
+// The driver resolves any temporary debug identities after prepare().
 fn import_traced_group(
     Vec<byte> section,
     Vec<string> names,
@@ -3086,6 +3239,7 @@ fn import_traced_group(
     Vec<CaptureBinding> captures,
     FactoryBindings contracts,
     Trace trace,
+    Vec<ExternBinding> externs,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let graphs = decode_group(
         section,
@@ -3096,6 +3250,7 @@ fn import_traced_group(
         contracts,
         Retention::Disabled,
         trace,
+        externs,
     )?;
     return Ok((graphs, trace.sites));
 }

@@ -25,6 +25,8 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 leaf=$(label shared_leaf)
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/clock_calls.coil -o "$work/clock.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-memory adapters/fixtures/raw.coil -o "$work/raw.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/externs.coil -o "$work/externs.ccoil"
+python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
 "$driver" "$callbacks" --list > "$work/entries"
@@ -133,6 +135,16 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" --allow-memory --debug-lines
         "$driver" "$work/raw.ccoil" move_twice "$arch" "$work/debug-copy.o" \
             "${flags[@]}" --allow-memory --host 280 move_range i64,i64,i64,i64 --debug-lines
+        "$driver" "$work/externs.ccoil" weight "$arch" "$work/externs.o" "${flags[@]}" \
+            --extern labs labs i64,i64 --extern fabs fabs f64,f64 --debug-lines --unwind-tables
+        readelf -rW "$work/externs.o" > "$work/extern-relocs"
+        for symbol in labs fabs; do
+            grep -q " $symbol " "$work/extern-relocs"
+        done
+        if [[ $arch == "$(uname -m)" ]]; then
+            cc tests/externs.c "$work/externs.o" -lm -o "$work/externs"
+            "$work/externs"
+        fi
         flags+=(--import "$leaf" shared_leaf i64,i64)
         "$driver" "$deps" twice "$arch" "$work/debug-twice.o" "${flags[@]}" --debug-lines
         "$driver" "$deps" twice "$arch" "$work/plain-twice.o" "${flags[@]}"
@@ -218,6 +230,11 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/externs.ccoil" 'unbound MIR extern' weight x86_64 "$work/existing.o" --extern labs labs i64,i64
+reject "$work/externs.ccoil" 'extern parameter mismatch' weight x86_64 "$work/existing.o" --extern labs labs i64,f64
+reject "$work/externs.ccoil" 'extern result mismatch' weight x86_64 "$work/existing.o" --extern labs labs f64,i64
+reject "$work/externs.ccoil" 'duplicate MIR extern' weight x86_64 "$work/existing.o" \
+    --extern labs labs i64,i64 --extern labs alternate i64,i64
 reject "$deps" 'signature mismatch' twice x86_64 "$work/existing.o" --debug-lines --optimize \
     --import "$leaf" shared_leaf f64,i64
 reject "$input" 'missing function' weighted x86_64 "$work/existing.o"

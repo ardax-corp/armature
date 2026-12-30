@@ -137,7 +137,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 3. **Calls and FFI.** The three integer backends now use
    [callee-saved registers](docs/calls.md#preserved-registers) across
    repeated calls. [Module signature checks](docs/modules.md#checking-call-signatures)
-   cover named scalar calls. [Typed callbacks](docs/calls.md#calling-through-a-function-pointer)
+   cover named scalar calls. The archive importer accepts explicitly bound
+   [scalar C externs](docs/coil.md#link-a-scalar-c-extern) with signed 64-bit
+   integer and double signatures. [Typed callbacks](docs/calls.md#calling-through-a-function-pointer)
    check arguments against explicit prototypes. [C layout](docs/memory.md#c-structs-and-arrays)
    supports nested records and arrays passed by pointer. [Small integer structs](docs/calls.md#small-structs-by-value)
    can be passed and returned by value in one integer slot.

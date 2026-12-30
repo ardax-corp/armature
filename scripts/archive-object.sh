@@ -65,7 +65,7 @@ for ((i=0; i < $#; i++)); do
             done
             ((i+=2)) ;;
         --retain-return|--coil-unwind|--defer) ((i+=1)) ;;
-        --host) ((i+=3)) ;;
+        --host|--extern) ((i+=3)) ;;
         --callback) ((i+=4)) ;;
     esac
 done

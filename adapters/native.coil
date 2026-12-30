@@ -1,6 +1,6 @@
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_traced_group, import_retained, import_coil_rc, import_coil_cleanup};
+use coil::section::{Binding, ExternBinding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_traced_group, import_retained, import_coil_rc, import_coil_cleanup};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -84,6 +84,7 @@ fn main() {
         at += 2;
     }
     let bindings: Vec<Binding> = Vec::new();
+    let externs: Vec<ExternBinding> = Vec::new();
     let hosts: Vec<HostBinding> = Vec::new();
     let callbacks: Vec<CallbackBinding> = Vec::new();
     let functions: Vec<FunctionBinding> = Vec::new();
@@ -121,6 +122,9 @@ fn main() {
             at += 2;
         } else if runtime || retain != "" || unwind != "" {
             raise "retained returns only support --sites, --unwind-tables and --optimize";
+        } else if argv[at] == "--extern" && at + 3 < argv.len() {
+            externs.push(new ExternBinding(argv[at + 1], argv[at + 2], signature(argv[at + 3])?));
+            at += 4;
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
             access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
                 MemoryAccess::Native
@@ -217,6 +221,7 @@ fn main() {
             captures,
             new FactoryBindings(factories, wrappers, external),
             trace,
+            externs,
         )?
     };
     let dispatchers: HashSet<string> = HashSet::new();

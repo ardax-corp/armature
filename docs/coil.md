@@ -389,7 +389,7 @@ fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
-path you may pass the handler and the same `--sites`, `--host`, `--callback`, `--function`, `--capture`,
+path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
 output object unchanged. See also [factory bindings](#return-a-closure-to-its-caller).
 
@@ -401,6 +401,40 @@ targets, compare grouped and split execution on the host and test failure
 handling. The source-map tests use Python 3, GNU binutils and `ld.lld`
 from PATH or the Rust toolchain, plus GDB when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
+
+## Link a scalar C extern
+
+Use `--extern NAME SYMBOL RESULT[,PARAM...]` once for each C function
+called by the selected bodies. `NAME` is the C symbol recorded in Coil's
+MIR. `SYMBOL` is the symbol your linker will resolve. You can supply a
+compatible wrapper under a different name. The driver checks the
+recorded signature against your binding, including argument order.
+
+For example, [weight](../adapters/fixtures/externs.coil) calls two C
+functions. On x86-64 Linux, build and run it with the system libraries.
+
+```sh
+coil compile --root ../coil-stdlib/src --allow-libc --fold-calls off --auto-par off \
+    adapters/fixtures/externs.coil -o target/externs.ccoil
+scripts/archive-object.sh target/externs.ccoil weight x86_64 target/weight.o \
+    --extern labs labs i64,i64 --extern fabs fabs f64,f64 --debug-lines
+cc tests/externs.c target/weight.o -lm -o target/check-weight
+target/check-weight
+```
+
+This opt-in path replaces dynamic symbol lookup with a direct call.
+Use it when the target linker can provide the intended implementation.
+The archive records symbol names but the binding does not distinguish
+libraries exporting the same name. The caller is responsible for matching
+the C ABI and library behavior. Cross builds need target libraries at
+link time only.
+
+The importer accepts fixed signatures with Coil `int` (signed 64-bit,
+`i64`) and `float` (C double, `f64`). It recognizes the format 35 sequence
+that loads, retains and roots the three loader handles immediately
+before the call and clears and releases them immediately afterwards.
+Other handle lifetimes, variadic calls, void results, pointers, strings,
+structs and callbacks through C extern declarations remain unsupported.
 
 ## Debug a Coil archive
 
@@ -431,7 +465,7 @@ Type `continue` to finish. Use the same source revision and working
 directory as the archive producer, or configure GDB's source path.
 
 The driver maps a function entry to its earliest known outer source
-location. Each surviving direct call, callback invocation or `--host`
+location. Each surviving direct call, callback invocation, `--extern` or `--host`
 call with a known MIR position gets its own row. This includes calls
 across an `--import` boundary and calls whose results are discarded.
 An intrinsic lowered to instructions or an inline loop has no call

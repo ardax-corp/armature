@@ -214,6 +214,7 @@ fn run() -> Result<(), String> {
                     let dest = match inst {
                         MirInst::Call { dest, .. }
                         | MirInst::CallIndirect { dest, .. }
+                        | MirInst::ExternCall { dest, .. }
                         | MirInst::HostInvoke { dest, .. } => *dest,
                         _ => continue,
                     };
