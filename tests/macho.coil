@@ -1,3 +1,9 @@
+use armature::darwin::scalar_target;
+use armature::a64::machine;
+use armature::convention::Location;
+use armature::wide_args::Policy;
+use armature::wide_args::PairRule;
+use armature::wide_args::plan;
 use armature::macho::Module;
 use armature::Artifact;
 use armature::Relocation;
@@ -46,4 +52,71 @@ test("Darwin preserves source names and checks typed calls across failed definit
     assert!(matches!(Err(Error::BadSymbol), m.define("", ret)));
     assert!(matches!(Err(Error::BadBody), m.define("empty", empty)));
     assert!(m.finish()? == m.finish()?);
+}
+
+test("Apple arm64 packs overflow scalars before word-aligned saves") {
+    let abi = scalar_target(machine()).abi;
+    let w = Width::I64;
+    let b = Width::Bool;
+    let i = Width::I32;
+    let s = Width::F32;
+    let sig = abi.classify(
+        [w, w, w, w, w, w, w, w, s, s, s, s, s, s, s, s, b, b, i, s, s, w, b],
+        w,
+    )?;
+    assert!(matches!(Location::Stack(0), sig.args[16]));
+    assert!(matches!(Location::Stack(1), sig.args[17]));
+    assert!(matches!(Location::Stack(4), sig.args[18]));
+    assert!(matches!(Location::Stack(8), sig.args[19]));
+    assert!(matches!(Location::Stack(12), sig.args[20]));
+    assert!(matches!(Location::Stack(16), sig.args[21]));
+    assert!(matches!(Location::Stack(24), sig.args[22]));
+    assert!(sig.stack_bytes == 32);
+}
+
+test("Apple arm64 pairs can start odd, exhaust the bank and align on stack") {
+    let policy = new Policy(scalar_target(machine()).abi, PairRule::Whole);
+    let w = Width::I64;
+    let i = Width::I32;
+    let q = Width::I128;
+    let odd: Vec<int> = [0, 1, 2, 3];
+    assert!(plan(policy, [w, q, w], false).positions == odd);
+    let last: Vec<int> = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
+    assert!(plan(policy, [w, w, w, w, w, w, w, q, w], false).positions == last);
+    for n in [1, 2, 3, 4, 5] {
+        let params: Vec<Width> = [w, w, w, w, w, w, w, w];
+        while params.len() < 8 + n {
+            params.push(i);
+        }
+        params.push(q);
+        let slots = plan(policy, params, false);
+        let sig = policy.abi.classify(slots.widths, w)?;
+        let offset = if n <= 4 {
+            16
+        } else {
+            32
+        };
+        if let Location::Stack(actual) = sig.args[slots.positions[8 + n]] {
+            assert!(actual == offset);
+        } else {
+            assert!(false);
+        }
+        assert!(sig.stack_bytes == offset + 16);
+    }
+}
+
+test("arm64 Mach-O accepts only aligned ARM calls with zero addends") {
+    let m = Module::arm64();
+    let bytes: Vec<byte> = [0, 0, 0, 148, 192, 3, 95, 214];
+    let a = new Artifact(bytes, [new Relocation(0, RelocKind::X86Call32, "dest", -4)]);
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("source", a)));
+    a.relocations[0].kind = RelocKind::ArmCall26;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("source", a)));
+    a.relocations[0].addend = 0;
+    a.relocations[0].offset = 1;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("source", a)));
+    a.relocations[0].offset = 0;
+    assert!(matches!(Ok(0), m.define_artifact("source", a)));
+    let data = m.finish()?;
+    assert!(data[323] == 148);
 }

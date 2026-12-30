@@ -1,3 +1,4 @@
+use env::args;
 use armature::macho::Module;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -11,8 +12,7 @@ use io::stdout;
 use io::sync::write_all;
 
 // Export combine(a, b) = adjust(adjust(a, b) + b, a).
-fn build() -> Result<Vec<byte>, Error> {
-    let m = Module::x86_64();
+fn build(Module m) -> Result<Vec<byte>, Error> {
     let w = Width::I64;
     let _ = m.declare("adjust", [w, w], w)?;
     let entry = Block::new([w, w]);
@@ -29,7 +29,15 @@ fn build() -> Result<Vec<byte>, Error> {
 }
 
 fn main() {
-    match build() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = if argv.len() == 1 || (argv.len() == 2 && argv[1] == "x86_64") {
+        Module::x86_64()
+    } else if argv.len() == 2 && argv[1] == "arm64" {
+        Module::arm64()
+    } else {
+        raise "expected x86_64 or arm64";
+    };
+    match build(m) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";

@@ -1,3 +1,5 @@
+use armature::Code;
+use armature::ir::width_bytes;
 use armature::ir::single_result;
 use armature::ir::buffer_result;
 use armature::ir::check_signature;
@@ -37,6 +39,13 @@ enum Buffer {
     DedicatedDoubles(int),
 }
 
+// Natural alignment requires width-specific integer accesses at byte
+// offsets. Spills and register saves always use full machine words.
+enum ArgumentStack {
+    Words,
+    Natural(fn(Code, Width, int, int, bool) -> unit),
+}
+
 class Signature {
     pub args: Vec<Location>,
     pub result: Location,
@@ -54,9 +63,25 @@ class Convention {
     pub second_float_result: int,
     pub buffer: Buffer,
     pub mixed_return: MixedReturn,
+    pub stack: ArgumentStack,
+    // Optional fixed entry sequence, paired with the machine return
+    // and trap callbacks. Account for its size in integer.entry_bytes.
+    pub setup: Option<fn(Code) -> unit>,
 }
 
 impl Convention {
+    pub fn stack_size(Width w) -> int {
+        if let ArgumentStack::Natural(_) = self.stack {
+            return width_bytes(w);
+        }
+        return 8;
+    }
+
+    pub fn stack_end(int bytes, Width w) -> int {
+        let size = self.stack_size(w);
+        return ((bytes + size - 1) & -size) + size;
+    }
+
     pub fn classify(Vec<Width> params, Width result) -> Result<Signature, Error> {
         if params.len() > MAX_ARGUMENTS {
             raise Error::TooManyParameters(params.len());
@@ -111,8 +136,10 @@ impl Convention {
                 args.push(Location::Integer(self.integer.args[gp]));
                 gp = gp + 1;
             } else {
+                let size = self.stack_size(w);
+                bytes = (bytes + size - 1) & -size;
                 args.push(Location::Stack(bytes));
-                bytes = bytes + 8;
+                bytes = bytes + size;
             }
         }
         let mixed = mixed64(result);
@@ -156,6 +183,6 @@ impl Convention {
         } else {
             Location::Integer(self.integer.result)
         };
-        return Ok(new Signature(args, output, bytes));
+        return Ok(new Signature(args, output, (bytes + 7) & -8));
     }
 }

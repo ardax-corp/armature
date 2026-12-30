@@ -11,6 +11,8 @@ enum PairRule {
     Consecutive,
     Even,
     Split,
+    // Consecutive registers, no backfill after a pair overflows.
+    Whole,
 }
 
 class Policy {
@@ -80,9 +82,11 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
                 widths.push(Width::I64);
                 gp = gp + 1;
             }
-            if gp == limit && stack % 2 != 0 {
+            // Round the next word up to eight bytes. If bit 3 is set,
+            // one more word brings the pair to a 16-byte boundary.
+            if gp == limit && ((stack + 7) & 8) != 0 {
                 widths.push(Width::I64);
-                stack = stack + 1;
+                stack = abi.stack_end(stack, Width::I64);
             }
             positions.push(widths.len());
             widths.push(Width::I64);
@@ -90,7 +94,7 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
             widths.push(Width::I64);
             gp = gp + 2;
             if gp > limit {
-                stack = stack + gp - limit;
+                stack = ((stack + 7) & -8) + 8 * (gp - limit);
                 gp = limit;
             }
             continue;
@@ -113,10 +117,10 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
             if gp < limit {
                 gp = gp + 1;
             } else {
-                stack = stack + 1;
+                stack = abi.stack_end(stack, w);
             }
         } else {
-            stack = stack + 1;
+            stack = abi.stack_end(stack, w);
         }
         positions.push(widths.len());
         widths.push(w);

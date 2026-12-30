@@ -1,6 +1,8 @@
 // Little-endian MH_OBJECT, one executable section. All file positions,
 // section-relative relocation offsets and symbol indices are checked
 // before reserving the output.
+use armature::darwin::arm_function;
+use armature::darwin::arm_graph;
 use armature::Artifact;
 use armature::Code;
 use armature::Relocation;
@@ -16,6 +18,8 @@ use armature::ir::Width;
 use collections::map::HashMap;
 use string::to_bytes;
 
+const CPU_ARM64 = 0x0100000c;
+
 const CPU_X86_64 = 0x01000007;
 
 // 32-byte header plus 280 bytes of commands, aligned to 16 bytes.
@@ -27,16 +31,27 @@ fn patch_size(int cpu, Relocation r) -> int {
     if cpu == CPU_X86_64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
         return 4;
     }
+    if cpu == CPU_ARM64 && r.kind == RelocKind::ArmCall26 && r.addend == 0 {
+        return 4;
+    }
     return 0;
 }
 
 class Module {
+    cpu: int,
     unit: Unit,
 }
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size));
+        return new Module(
+            CPU_X86_64,
+            Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size),
+        );
+    }
+
+    pub static fn arm64() -> Module {
+        return new Module(CPU_ARM64, Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size));
     }
 
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
@@ -60,7 +75,7 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return encode(self.unit.functions);
+        return encode(self.cpu, self.unit.functions);
     }
 }
 
@@ -72,6 +87,7 @@ fn zeros(Code out, int end) {
 
 fn header(
     Code out,
+    int cpu,
     int size,
     int reloc,
     int count,
@@ -82,8 +98,12 @@ fn header(
     int length,
 ) {
     out.word(0xfeedfacf);
-    out.word(CPU_X86_64);
-    out.word(3); // CPU_SUBTYPE_X86_64_ALL
+    out.word(cpu);
+    out.word(if cpu == CPU_ARM64 {
+        0
+    } else {
+        3
+    });
     out.word(1); // MH_OBJECT
     out.word(4);
     out.word(152 + 24 + 80 + 24);
@@ -155,7 +175,7 @@ fn put_name(Code out, Vec<byte> name) {
     out.emit(0);
 }
 
-fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
+fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
     let indices: HashMap<string, int> = HashMap::new();
     let imports: Vec<Vec<byte>> = Vec::new();
     let starts: Vec<int> = Vec::with_capacity(functions.len());
@@ -190,6 +210,7 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
     let out = Code::reserve(end);
     header(
         out,
+        cpu,
         size,
         reloc,
         count,
@@ -202,7 +223,11 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
     let i = 0;
     for f in functions {
         while out.offset() < TEXT_OFFSET + starts[i] {
-            out.emit(0x90);
+            if cpu == CPU_ARM64 {
+                out.word(0xd503201f); // NOP
+            } else {
+                out.emit(0x90);
+            }
         }
         for b in f.body {
             out.emit(b as int);
@@ -220,7 +245,16 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
             j = j - 1;
             let r = records[j];
             let address = starts[i] + r.offset;
-            out.replace_word(TEXT_OFFSET + address, 0);
+            // Both branch relocations use type 2. The ARM field also
+            // contains the BL opcode, whereas x86 patches just rel32.
+            out.replace_word(
+                TEXT_OFFSET + address,
+                if cpu == CPU_ARM64 {
+                    0x94000000
+                } else {
+                    0
+                },
+            );
             out.word(address);
             out.word(0x2d000000 | indices.get_or(r.symbol, 0)); // branch, external, 4 bytes, PC relative
         }

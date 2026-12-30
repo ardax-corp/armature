@@ -1,6 +1,6 @@
 # Export several functions from one object
 
-For [macOS x86-64](#macos-x86-64), select the Mach-O module below.
+For [macOS x86-64](#macos-x86-64) or [Apple Silicon](#apple-silicon), select the Mach-O module below.
 Use `armature::elf::Module` when a translation unit contains several
 C-callable functions. Choose the target once. The result is a little-endian
 ELF64 relocatable object for that target, independent of the host.
@@ -215,7 +215,36 @@ The script uses Clang and `ld64.lld` on PATH, falling back to the linker
 in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
 Object generation itself needs only Coil and the standard library.
 
-This first Darwin target covers x86-64 text and non-variadic calls.
-It emits no data sections, unwind tables or debug info. The Linux
-cross-link test exercises the calling convention and relocation records.
-It does not exercise the macOS loader or system libraries.
+## Apple Silicon
+
+Use `armature::macho::Module::arm64()` for macOS 11.0 or later on
+Apple Silicon. To cross-compile the example above from Linux, run
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/macho.coil -- arm64 > combine-arm64.o
+```
+
+For raw code or artifacts, pass `new Arm64()` from
+`armature::darwin` to `generate`, `generate_artifact`, `generate_graph`
+or `generate_graph_artifact`. Use `Module::arm64()` with the same
+undecorated C names and `finish()?` as on x86-64. Each raw definition
+must contain whole four-byte instructions. A named call uses an
+aligned `ArmCall26` relocation with zero addend. The writer emits
+`ARM64_RELOC_BRANCH26` on a BL instruction.
+
+Pass scalar parameters in source order. Armature assigns integer and
+floating registers independently and lays out overflow arguments at
+their natural alignment. Two adjacent stacked Bool arguments use one
+byte each. Two stacked I32 or F32 arguments use four bytes each.
+I128 can start in an odd-numbered register. When only X7 is available,
+the pair and subsequent integer parameters go on the stack, with the
+pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
+X29 and X30 together in a frame record for non-leaf functions.
+
+Both macOS targets currently cover text and non-variadic scalar calls.
+Use scalar wrappers for aggregate arguments on Apple Silicon. Linux
+record planners assume different stack slot sizes. Mach-O output
+omits data sections, unwind tables and debug information. The Linux
+cross-link test runs both architectures in Unicorn, including
+[Apple-specific stack and wide argument cases](../tests/darwin.c).
+Native loader and system library integration remain untested.

@@ -160,9 +160,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    All three targets support structs with two to four floats as
    [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
-   CPU features in target descriptions. The [macOS x86-64 writer](docs/modules.md#macos-x86-64)
-   links with freestanding C code under ld64.lld. Add native macOS
-   testing, Darwin arm64 calling conventions and COFF/Win64 with target
+   CPU features in target descriptions. The [macOS writer](docs/modules.md#macos-x86-64)
+   links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
+   with freestanding C code under ld64.lld. Add native macOS testing,
+   Darwin aggregate argument classification and COFF/Win64 with target
    link tests. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and

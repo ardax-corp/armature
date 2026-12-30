@@ -1,0 +1,148 @@
+// Apple arm64 uses the same instructions and register banks as AAPCS64,
+// with different stack packing and placement of 128-bit parameters.
+use armature::Artifact;
+use armature::Code;
+use armature::a64::Aapcs;
+use armature::a64::machine;
+use armature::a64::float_target;
+use armature::a64::emit_nodes;
+use armature::ir::Backend;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::generate_artifact;
+use armature::ir::width_bytes;
+use armature::graph::Graph;
+use armature::graph::GraphBackend;
+use armature::graph::generate_graph_artifact;
+use armature::machine::Machine;
+use armature::fp::FloatTarget;
+use armature::convention::ArgumentStack;
+use armature::wide::has_wide;
+use armature::wide_args::PairRule;
+use armature::wide_div::as_graph;
+use armature::scalar_graph::lower_packed_with;
+use armature::vector_packed::Packing;
+
+class Arm64 {}
+
+fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
+    let bytes = width_bytes(w);
+    let op = match bytes {
+        1 => 0x39000000,
+        4 => 0xb9000000,
+        default => 0xf9000000,
+    };
+    if !store {
+        op = op | (1 << 22);
+    }
+    let base = 31;
+    // A large local frame can put a byte parameter beyond LDRB's
+    // 12-bit displacement. Incoming loads may use the address scratch.
+    if offset >= 4096 && bytes == 1 {
+        code.word(0x914007f1); // ADD X17, SP, #1, LSL #12
+        base = 17;
+        offset = offset - 4096;
+    }
+    code.word(op | ((offset / bytes) << 10) | (base << 5) | reg);
+}
+
+fn scalar_target(Machine m) -> FloatTarget {
+    let target = float_target(m);
+    target.abi.stack = ArgumentStack::Natural(stack_argument);
+    return target;
+}
+
+// Keep a frame record throughout every non-leaf body. The incoming
+// link is saved once, outside the temporary area for outgoing arguments.
+fn setup_frame(Code code) {
+    code.word(0xa9bf7bfd); // STP X29, X30, [SP, #-16]!
+    code.word(0x910003fd); // MOV X29, SP
+}
+
+fn return_frame(Code code) {
+    code.word(0xa8c17bfd); // LDP X29, X30, [SP], #16
+    code.word(0xd65f03c0);
+}
+
+fn trap_frame(Code code) {
+    code.word(0xa8c17bfd);
+    code.word(0xd4200000);
+}
+
+fn framed_target(Machine m) -> FloatTarget {
+    let target = scalar_target(m);
+    target.abi.setup = Some(setup_frame);
+    return target;
+}
+
+fn has_calls(Vec<Node> nodes) -> bool {
+    for node in nodes {
+        if call_inputs(node).is_some() {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn lower(Graph g, Vec<Vec<Width>> types, bool calls) -> Result<Artifact, Error> {
+    let m = machine();
+    if calls {
+        m.abi.entry_bytes = 16;
+        m.abi.link = -1;
+        m.ret = return_frame;
+        m.trap = trap_frame;
+    }
+    return lower_packed_with(
+        m,
+        g,
+        types,
+        if calls {
+            framed_target
+        } else {
+            scalar_target
+        },
+        emit_nodes,
+        Some(PairRule::Whole),
+        Packing::Neon,
+        true,
+    );
+}
+
+impl Backend for Arm64 {
+    pub fn emit_function(Arm64 backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+        let calls = has_calls(f.nodes);
+        if calls || f.params.len() > 8 || has_wide(widths) {
+            return lower(as_graph(f), [widths], calls);
+        }
+        return (new Aapcs()).emit_function(f, widths);
+    }
+}
+
+impl GraphBackend for Arm64 {
+    pub fn emit_graph(Arm64 backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+        let scalar = g.blocks[0].params.len() > 8;
+        let i = 0;
+        for block in g.blocks {
+            if has_calls(block.nodes) {
+                return lower(g, types, true);
+            }
+            scalar = scalar || has_wide(types[i]);
+            i = i + 1;
+        }
+        if scalar {
+            return lower(g, types, false);
+        }
+        return (new Aapcs()).emit_graph(g, types);
+    }
+}
+
+fn arm_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Arm64(), f);
+}
+
+fn arm_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Arm64(), g);
+}

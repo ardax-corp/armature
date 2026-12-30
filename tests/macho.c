@@ -7,5 +7,9 @@ word adjust(word a, word b) {
 }
 
 word run_macho(word a, word b) {
+#ifdef __arm64__
+    extern _Bool check_darwin(word, word);
+    if (!check_darwin(a, b)) return 0;
+#endif
     return combine(a, b) ^ (b + 1);
 }

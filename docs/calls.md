@@ -21,8 +21,9 @@ fn main() {
 ```
 
 The same operation works in graph blocks. A name must be nonempty and
-contain no NUL bytes. Supply argument IDs in declaration order. Use the exact linker
-symbol name. [Module signature checks](modules.md#checking-call-signatures)
+contain no NUL bytes. Supply argument IDs in declaration order. For ELF, use the exact
+linker symbol name. For [Mach-O](modules.md#macos-x86-64), use the C name
+before the platform adds its leading underscore. [Module signature checks](modules.md#checking-call-signatures)
 ensure typed calls and definitions agree within one object. Declare external
 prototypes with `Module.declare` to check the first use too. You still need
 to match the linked C implementation.
@@ -139,7 +140,8 @@ fn main() {
 | Target | Argument registers | Only one register left | Result, low then high |
 | --- | --- | --- | --- |
 | x86-64 System V | Two consecutive integer registers | Both halves on the stack. A later scalar may use R9. | RAX, RDX |
-| AArch64 AAPCS64 | Even-numbered register followed by the next register | Skip X7 and put both halves on the stack. | X0, X1 |
+| [Apple arm64](modules.md#apple-silicon) | Two consecutive integer registers, including odd starts | Skip X7 and put both halves on the stack. | X0, X1 |
+| Linux AArch64 AAPCS64 | Even-numbered register followed by the next register | Skip X7 and put both halves on the stack. | X0, X1 |
 | RV64 LP64D | Two consecutive integer registers | Low half in a7, high half in the next stack slot. | a0, a1 |
 
 A value entirely on the stack starts at a 16-byte boundary. The low

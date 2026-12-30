@@ -53,8 +53,9 @@ use `expand_function_for(f, widths, Some(policy))?` and
 `expand_graph_for(g, types, Some(policy))?`. Construct `policy` with
 `new Policy(convention, rule)` from `armature::wide_args`. Supply the
 same `Convention` as the scalar emitter. Choose `PairRule::Consecutive`
-for System V, `PairRule::Even` for AAPCS64 or `PairRule::Split` for
-LP64D. See [register and stack placement](calls.md#128-bit-integer-arguments).
+for System V, `PairRule::Even` for Linux AAPCS64, `PairRule::Whole` for
+Apple arm64 or `PairRule::Split` for LP64D. Whole permits odd starting
+registers and exhausts the integer bank when a pair cannot fit. See [register and stack placement](calls.md#128-bit-integer-arguments).
 The planner creates ordinary scalar slots for the physical signature.
 Only pass those slots to `Convention.classify`.
 
@@ -274,11 +275,13 @@ A target can reject these functions with `Error::Unsupported` or call
    `classify(params, result)` for fixed scalar signatures. The returned
    `Signature` uses separate `Location::Integer` and `Location::Float`
    register numbers. `Location::Stack` counts bytes from the caller's
-   SP before the call. `stack_bytes` excludes final alignment padding.
+   SP before the call. `stack_bytes` rounds up to a full save word and
+   excludes any further padding for call alignment.
 
-   The last four constructor arguments of `Convention` are
-   `second_integer_result`, `second_float_result`, `buffer` and
-   `mixed_return`. Provide the second integer return register
+   The last six constructor arguments of `Convention` are
+   `second_integer_result`, `second_float_result`, `buffer`,
+   `mixed_return`, `stack` and `setup`. Existing custom targets can append
+   `ArgumentStack::Words, None` for the original behavior. Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps
@@ -286,6 +289,20 @@ A target can reject these functions with `Error::Unsupported` or call
    bank or their respective spill slots. The target's 64-bit `bits`
    and `to_bits` callbacks must preserve arbitrary bits. These results
    bypass the single-register `record_result` callback.
+
+   For compact stack arguments select `ArgumentStack::Natural(access)`.
+   The callback receives code, width, integer register, byte offset from
+   SP and a store flag. Emit an access of exactly the declared width.
+   Floating stack arguments use the existing FP memory callback. Spills
+   and saved registers still use full words. To use this convention
+   even on integer-only graphs, call `scalar_graph::lower_packed_with`
+   with the same arguments as `lower_packed_for` and a final `true`.
+
+   For a fixed entry sequence, set `setup` to `Some(callback)` taking a
+   `Code`. The scalar emitter calls it once before allocating locals.
+   Include any stack adjustment in `Abi.entry_bytes`, restore it in the
+   return and trap callbacks and set `Abi.link` to -1 if the prologue
+   already saves the link. See [Darwin arm64](../src/armature/darwin.coil).
 
    Set `second_float_result` to the second floating return register
    or -1 to reject [double pairs](calls.md#two-double-struct-results).

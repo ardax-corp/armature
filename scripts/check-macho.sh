@@ -3,13 +3,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 mkdir -p target
-coil --fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" examples/macho.coil >target/macho.o
 linker=${LD64_LLD:-ld64.lld}
 if ! command -v "$linker" >/dev/null && [[ -z ${LD64_LLD:-} ]] && command -v rustc >/dev/null; then
     linker="$(rustc --print target-libdir)/../bin/gcc-ld/ld64.lld"
 fi
-clang -target x86_64-apple-macos11 -ffreestanding -fno-stack-protector -O2 \
-    -c tests/macho.c -o target/macho-c.o
-"$linker" -arch x86_64 -platform_version macos 11.0 11.0 -e _run_macho \
-    -o target/macho-linked target/macho-c.o target/macho.o
-python3 tests/macho.py target/macho.o target/macho-linked
+roots=(--fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}")
+for arch in x86_64 arm64; do
+    prefix="target/macho-$arch"
+    flags=(-target "$arch-apple-macos11" -ffreestanding -fno-stack-protector -O2)
+    coil "${roots[@]}" examples/macho.coil -- "$arch" >"$prefix.o"
+    clang "${flags[@]}" -c tests/macho.c -o "$prefix-c.o"
+    extra=()
+    if [[ $arch == arm64 ]]; then
+        coil "${roots[@]}" testing/darwin.coil >target/darwin-abi.o
+        clang "${flags[@]}" -c tests/darwin.c -o target/darwin-arm64-c.o
+        extra=(target/darwin-abi.o target/darwin-arm64-c.o)
+    fi
+    "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -e _run_macho \
+        -o "$prefix-linked" "$prefix-c.o" "$prefix.o" "${extra[@]}"
+    python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch"
+done

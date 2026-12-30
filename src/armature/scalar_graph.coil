@@ -78,6 +78,21 @@ fn lower_packed_for(
     Option<PairRule> pairs,
     Packing packing,
 ) -> Result<Artifact, Error> {
+    return lower_packed_with(target, g, types, make_float, emit_nodes, pairs, packing, false);
+}
+
+// Request scalar classification even for integer-only code when the
+// target's stack arguments do not occupy uniform machine words.
+fn lower_packed_with(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Machine) -> FloatTarget make_float,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    Option<PairRule> pairs,
+    Packing packing,
+    bool scalar,
+) -> Result<Artifact, Error> {
     for row in types {
         if has_wide(row) {
             let policy: Option<Policy> = None;
@@ -89,12 +104,12 @@ fn lower_packed_for(
             break;
         }
     }
-    let mixed = needs_scalar_graph(g, types);
+    let mixed = scalar || needs_scalar_graph(g, types);
     for block in g.blocks {
         if needs_expansion(block.nodes, packing, mixed) {
             g = expand_graph(g)?;
             types = verify_graph(g)?;
-            mixed = needs_scalar_graph(g, types);
+            mixed = scalar || needs_scalar_graph(g, types);
             break;
         }
     }

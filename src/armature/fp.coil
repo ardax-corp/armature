@@ -41,6 +41,7 @@ use armature::calls::begin_call;
 use armature::calls::end_call;
 use armature::calls::count_live;
 use armature::calls::source;
+use armature::convention::ArgumentStack;
 use armature::convention::Signature;
 
 // Scalar operations. Two disjoint scratch registers are outside
@@ -412,6 +413,13 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     return Ok(code.artifact());
 }
 
+fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int offset, bool store) {
+    match t.abi.stack {
+        ArgumentStack::Words => m.stack(code, reg, offset / 8, store),
+        ArgumentStack::Natural(access_arg) => access_arg(code, w, reg, offset, store),
+    }
+}
+
 fn scalar_entry(
     Code code,
     Machine m,
@@ -423,6 +431,9 @@ fn scalar_entry(
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
+    if let Some(setup) = t.abi.setup {
+        setup(code);
+    }
     adjust(code, m, frame, true);
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
@@ -479,7 +490,15 @@ fn scalar_entry(
                     } else {
                         loc
                     };
-                    m.stack(code, dst, (frame + m.abi.entry_bytes + off) / 8, false);
+                    argument_access(
+                        code,
+                        m,
+                        t,
+                        widths[id],
+                        dst,
+                        frame + m.abi.entry_bytes + off,
+                        false,
+                    );
                     if widths[id] == Width::Bool {
                         m.import_bool(code, dst);
                     }
@@ -944,7 +963,7 @@ fn arrange_mixed(
                     t.memory(code, wide, src, t.sp, off, true);
                 } else {
                     let src = reload(code, m, source(gp[v], words), m.abi.temporary);
-                    m.stack(code, src, off / 8, true);
+                    argument_access(code, m, t, w, src, off, true);
                 }
             },
             Location::Integer(r) => {

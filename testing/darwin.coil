@@ -1,0 +1,63 @@
+// Exercise both directions of the Apple arm64 boundary in one object.
+use armature::macho::Module;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use io::stdout;
+use io::sync::write_all;
+
+fn build() -> Result<Vec<byte>, Error> {
+    let m = Module::arm64();
+    let w = Width::I64;
+    let b = Width::Bool;
+    let i = Width::I32;
+    let s = Width::F32;
+    let q = Width::I128;
+    let mixed = Block::new(
+        [w, w, w, w, w, w, w, w, b, b, i, i, s, s, s, s, s, s, s, s, s, s, Width::F64, b, w],
+    );
+    let result = mixed
+        .push(
+            Node::Direct(
+                "check_mixed",
+                [
+                    7, 1, 2, 3, 4, 5, 6, 0, 9, 8, 11, 10, 12, 13, 14, 15, 16, 17, 18, 19, 21, 20,
+                    22, 23, 24,
+                ],
+                w,
+            ),
+        );
+    mixed.exit = Exit::Return(result);
+    let _ = m.graph("relay_mixed", new Graph([mixed], w))?;
+
+    // The first pair starts in X1. Two stacked I32s together occupy
+    // eight bytes, leaving eight bytes of padding before the second pair.
+    let wide = Function::new([w, q, w, w, w, w, w, i, i, q, w], q);
+    wide.output = wide.push(Node::Direct("check_wide", [6, 9, 2, 3, 4, 5, 0, 8, 7, 1, 10], q));
+    let _ = m.function("relay_wide", wide)?;
+
+    // A single free GPR is skipped when the last pair cannot fit.
+    let last = Function::new([w, w, w, w, w, w, w, q, w], q);
+    let high = last.push(Node::Join(0, 8));
+    last.output = last.push(Node::Apply(Binary::Xor, high, 7));
+    let _ = m.function("last_pair", last)?;
+
+    let large = Function::new([w, w, w, w, w, w, w, w, w, w, w, b], b);
+    let slot = large.push(Node::StackSlot(4080));
+    let _ = large.push(Node::Store(slot, 0));
+    large.output = 11;
+    let _ = m.function("large_frame", large)?;
+    return m.finish();
+}
+
+fn main() {
+    let bytes = build()?;
+    if write_all(stdout(), bytes).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}
