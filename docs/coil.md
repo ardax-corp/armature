@@ -1122,8 +1122,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 1291 length reads,
-102 word views, 51 packed single-precision views, 730 indexed reads,
+elements. Link-time wrappers forward 68 allocations, 1300 length reads,
+102 word views, 51 packed single-precision views, 739 indexed reads,
 153 indexed writes, 17 field uniqueness checks, 68 appends, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1206,6 +1206,38 @@ the `product_bail` contract. The runtime must provide valid, live
 storage for every nonzero handle. The archive selector checks field
 offsets and tags at build time against the selected Coil checkout.
 
+### Call another managed function
+
+Use `--closure` to include the direct callees from the same archive.
+With the [product example](#read-fields-from-borrowed-objects) built,
+compile a selector that calls three other functions.
+
+```bash
+scripts/archive-object.sh target/products.ccoil --closure pick \
+    x86_64 target/pick.o --coil-unwind product_bail --optimize
+```
+
+Call `pick(context, series, index)` with a live Coil context, a borrowed
+`Series` handle and an I64 index. It calls `enabled(series)` first.
+If true, it returns the F64 from `ordinate(series)`. Otherwise it calls
+`element(series, index)` and converts the integer result to F64.
+
+The adapter forwards the context as the first argument of each call.
+Both `--coil-rc` and `--coil-unwind` accept same-group calls between
+borrowed functions with scalar results. Supply scalar arguments and
+borrowed heap parameters only. The adapter checks the original MIR
+parameter and result types, including the distinction between heap
+handles and I64. It rejects missing callees, owning twins, and handles
+borrowed from fields or elements as call arguments. Calls may mutate
+objects, so a body making calls cannot keep a row borrow across blocks.
+
+For `--coil-unwind`, the [panic hook](#propagate-a-panic-to-coil) must
+mark the context as unwinding. The callee reports the original reason
+and site. Each caller then sees the context flag, reports reason zero
+at its own call site and returns a zero placeholder. Preserve the
+original panic when recording those frames, as `coil_native_unwind`
+does. Check the context before using the outermost return value.
+
 ### Append scalar values to vectors
 
 The [product example](../adapters/fixtures/products.coil) also appends
@@ -1236,9 +1268,9 @@ transferring ownership into a vector are still unsupported.
 
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
-its `Code::emit`, `Code::word` and `Code::offset` methods. The test links
-a small runtime double, checks little-endian bytes and injects helper
-failures. Add `--cross` with Clang, LLD and QEMU user mode installed to
+its byte, word, offset and constant emission methods. The test links
+a small runtime double, checks x86-64 and AArch64 instruction bytes
+against Clang encodings and injects failures inside nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
 
@@ -1396,10 +1428,11 @@ Otherwise the first missing position reports reason 5 at `row[j]`.
 The adapter supports cross-block reads and length queries in read-only,
 scalar-returning functions with borrowed parameters. The row definition
 must dominate the use, meaning every path to the read must execute the
-definition first. A vector store anywhere in the function rules out this
-form of borrowing, including stores on loop backedges. Managed calls,
-merging row handles through phi nodes and vectorized reductions with
-explicit row owners require separate lowering.
+definition first. Vector stores, appends, field uniqueness checks and
+[managed calls](#call-another-managed-function) anywhere in the function
+rule out this form of borrowing, including on loop backedges. Merging
+row handles through phi nodes and vectorized reductions with explicit
+row owners require separate lowering.
 
 ### Reduce an integer vector
 

@@ -25,7 +25,7 @@ ASM
 fi
 coil compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$work/driver.ccoil"
-names=armature::Code::offset,armature::Code::emit,armature::Code::word
+names=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant
 for arch in "${targets[@]}"; do
     for mode in normal optimized; do
         flags=()
@@ -45,5 +45,5 @@ for arch in "${targets[@]}"; do
         fi
     done
     cmp "$work/normal" "$work/optimized"
-    echo "$arch passed Armature byte and word emission, copy-on-write and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, copy-on-write and helper failures"
 done

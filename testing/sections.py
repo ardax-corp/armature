@@ -638,6 +638,24 @@ def text_writes():
            "unexpected MIR cleanup word", "write_text", *opts)
 
 
+def managed_calls():
+    header, bodies = fixture_bodies("products")
+    label, = struct.unpack_from("<I", bodies["element"], 8 + len("element"))
+    call = struct.pack("<BIBIIIII", 8, 7, 0, 0, label, 2, 0, 1)
+    assert bodies["pick"].count(call) == 1
+    # Both orders must reject an integer/handle swap even though the
+    # lowered signatures are identical. A missing callee cannot be linked.
+    names = ["pick", "element", "ordinate", "enabled"]
+    for order in (names, names[::-1], ["pick", "ordinate", "enabled"]):
+        data = header + struct.pack("<I", len(order)) + b"".join(bodies[n] for n in order)
+        if "element" not in order:
+            reject(data, "unbound MIR call target", ",".join(order), "--coil-rc")
+            continue
+        swapped = call[:-8] + struct.pack("<II", 1, 0)
+        reject(data.replace(call, swapped), "managed MIR call signature mismatch",
+               ",".join(order), "--coil-rc")
+
+
 def product_mutations():
     header, bodies = fixture_bodies("products")
     data = header + struct.pack("<I", 1) + bodies["extend"]
@@ -1452,6 +1470,7 @@ if __name__ == "__main__":
     owned_arithmetic()
     owned_reads()
     owned_writes()
+    managed_calls()
     product_mutations()
     nested_writes()
     text_writes()

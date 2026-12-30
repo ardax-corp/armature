@@ -1,5 +1,5 @@
 use coil::product::product_address;
-use coil::product::checked_handle;
+use coil::product::checked_bail;
 use coil::externs::CBinding;
 use coil::externs::carrier;
 use coil::externs::argument;
@@ -359,6 +359,7 @@ class Reader {
     scopes: int,
     access: MemoryAccess,
     globals: HashMap<int, StaticBinding>,
+    contracts: HashMap<int, Vec<byte>>,
     next: int,
     has_copy: bool,
     has_capture: bool,
@@ -1851,6 +1852,56 @@ impl Reader {
         return Ok(fold);
     }
 
+    // Machine signatures alone cannot distinguish a borrowed handle from
+    // an integer. Reconcile calls and definitions in either archive order.
+    fn contract(int label, Vec<byte> shape) {
+        if let Some(prior) = self.contracts.get(label) {
+            if prior != shape {
+                raise "managed MIR call signature mismatch";
+            }
+        } else {
+            let _ = self.contracts.insert(label, shape);
+        }
+    }
+
+    fn check_bail(Source block, string handler, int context, Trace trace, int dst) {
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+        let _ = self.temporary(block, Node::Direct(handler + "!bail", [context, site], Width::I64));
+    }
+
+    fn managed_call(Source entry, Source block, int context, string handler, Trace trace) {
+        let dst = self.word()?;
+        let result = self.width(dst)?;
+        self.expect(0)?;
+        if self.word()? != 0 {
+            raise "multiple managed MIR call results unsupported";
+        }
+        let target = self.word()?;
+        let count = self.word()?;
+        if count > (self.data.len() - self.at) / 4 {
+            raise "truncated managed MIR arguments";
+        }
+        let shape: Vec<byte> = [self.data[self.types + dst]];
+        let args: Vec<int> = [context];
+        for i in 0..count {
+            let id = self.word()?;
+            if id < self.count && self.data[self.types + id] as int == 3 {
+                if position(entry.inputs, id) < 0 {
+                    raise "expected borrowed parameter in managed MIR call";
+                }
+            } else {
+                let _ = self.width(id)?;
+            }
+            shape.push(self.data[self.types + id]);
+            args.push(id);
+        }
+        self.contract(target, shape)?;
+        let key = trace.call_key(handler + "#" + target.show(), dst);
+        block.nodes.push(Node::Direct(key, args, result));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+    }
+
     fn scalar_word(Source block, int value, Width width) -> int {
         if width == Width::F64 {
             return self.temporary(block, Node::Convert(Conversion::Bitcast, value));
@@ -1892,13 +1943,9 @@ impl Reader {
             }
             argument = self.temporary(block, Node::Const(Width::I64, slot));
         }
-        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
-        let handle = self.temporary(
-            block,
-            Node::Direct(symbol, [context, source, argument], Width::I64),
-        );
-        block.nodes.push(Node::Direct(handler + "!bail", [context, handle, site], Width::I64));
+        block.nodes.push(Node::Direct(symbol, [context, source, argument], Width::I64));
         block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
     }
 
     fn runtime_index(
@@ -2126,6 +2173,18 @@ impl Reader {
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
         let scalar_return = runtime && kind != 3;
+        if runtime && label_id != 0xffffffff {
+            // Owning twins consume their arguments. A borrowed call must
+            // never resolve to one, even with identical native carriers.
+            let shape: Vec<byte> = [kind as byte];
+            if owned {
+                shape[0] = 255 as byte;
+            }
+            for i in 0..arity {
+                shape.push(self.data[self.types + entry.inputs[i + 1]]);
+            }
+            self.contract(label_id, shape)?;
+        }
         let result = if scalar_return {
             scalar(kind)?
         } else if managed {
@@ -2288,7 +2347,7 @@ impl Reader {
                 // Constants and scalar operations (0..6), index, field and length
                 // preserve borrows. An append can consume a borrow and
                 // ends the region immediately after the helper call.
-                if tag > 6 && tag != 9 && tag != 10 && tag != 11 && tag != 17 {
+                if tag > 6 && tag != 9 && tag != 10 && tag != 11 && tag != 17 && tag != 60 {
                     if rows.fresh {
                         raise "expected MIR index or length after borrowed element";
                     }
@@ -2333,8 +2392,16 @@ impl Reader {
                     count_result = true;
                     continue;
                 }
-                if (tag == 14 || tag == 17) && scalar_return && !owned {
-                    self.mutate(entry, block, rows, context, handler, trace, tag == 17)?;
+                if tag == 8 && scalar_return && !owned {
+                    self.managed_call(entry, block, context, handler, trace)?;
+                    mutations = true;
+                    continue;
+                }
+                // ArrayPushOwned with the same scalar value and owner
+                // has no counted reference to transfer. width() rejects
+                // heap elements and the separate-owner tag stays excluded.
+                if (tag == 14 || tag == 17 || tag == 60) && scalar_return && !owned {
+                    self.mutate(entry, block, rows, context, handler, trace, tag != 14)?;
                     rows.fresh = false;
                     rows.clear();
                     mutations = true;
@@ -2697,10 +2764,10 @@ impl Reader {
             0
         };
         if mutations {
-            graph = match inline_calls(graph, handler + "!bail", checked_handle(handler)) {
+            graph = match inline_calls(graph, handler + "!bail", checked_bail(handler)) {
                 Ok(expanded) => expanded,
                 Err(_) => {
-                    raise "invalid MIR mutation";
+                    raise "invalid MIR runtime check";
                 },
             };
         }
@@ -3017,6 +3084,7 @@ fn decode_group(
         0,
         access,
         globals,
+        HashMap::new(),
         0,
         false,
         false,

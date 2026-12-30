@@ -54,6 +54,7 @@ array_body ORIGIN, origin, products
 array_body EXTEND, extend, products
 array_body ADD_FLOAT, add_float, products
 array_body ADD_FLAG, add_flag, products
+array_body PICK, pick, products
 #endif
 #endif
 #ifndef ONLY_PANIC

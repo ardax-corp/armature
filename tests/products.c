@@ -4,9 +4,27 @@ extern word coordinate(word, const word *);
 extern double ordinate(word, const word *);
 extern _Bool enabled(word, const word *);
 
-static word failures, last;
+extern double pick(word *, const word *, word);
+
+static word failures, last, context[1], cause, inner;
+word coil_native_len(word array) {
+    if (array != 123) __builtin_trap();
+    return 0;
+}
+word coil_native_index(word ctx, word array, word index) {
+    (void)ctx;
+    (void)array;
+    (void)index;
+    __builtin_trap();
+}
 word product_bail(word ctx, word reason, word site) {
-    if (ctx != 42 || reason != 0) __builtin_trap();
+    if (ctx == (word)context) {
+        if (!*context) {
+            cause = reason;
+            inner = site;
+            *context = 2;
+        } else if (reason != 0) __builtin_trap();
+    } else if (ctx != 42 || reason != 0) __builtin_trap();
     failures++;
     last = site;
     return 0;
@@ -33,5 +51,12 @@ int main(void) {
     series[4] = 0;
     series[3] = 0;
     if (ordinate(42, series) != 0.0 || failures != 6 || last != 1) return 8;
+    // A bounds panic in element unwinds through pick. Keep its reason
+    // and append the caller site, even when the caller returns a double.
+    series[3] = (word)slots;
+    series[4] = 9;
+    slots[1] = 123;
+    if (pick(context, series, 0) != 0.0 || failures != 8 || cause != 5 ||
+        inner != 5 || last != 7) return 9;
     return 0;
 }

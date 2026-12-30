@@ -68,13 +68,13 @@ fn product_address(string handler) -> Graph {
 
 // A runtime helper can return a handle while setting NATIVE_CTX_BAIL.
 // Test the context before any further use or side effect.
-fn checked_handle(string handler) -> Graph {
+fn checked_bail(string handler) -> Graph {
     let w = Width::I64;
-    let entry = Block::new([w, w, w]);
+    let entry = Block::new([w, w]);
     let bail = entry.push(Node::LoadAt(w, 0, 0));
     let zero = entry.push(Node::Const(w, 0));
     let ok = entry.push(Node::Apply(Binary::Eq, bail, zero));
-    entry.exit = Exit::Branch(ok, new Edge(1, [1]), new Edge(2, [zero, 2]));
+    entry.exit = Exit::Branch(ok, new Edge(1, [zero]), new Edge(2, [zero, 1]));
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
     return new Graph([entry, done, failure(handler, 0)], w);

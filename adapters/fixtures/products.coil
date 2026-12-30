@@ -63,11 +63,20 @@ fn add_flag(Vec<bool> xs, bool v) {
     xs.push(v);
 }
 
+#[inline(never)]
+fn pick(Series series, int index) -> float {
+    if enabled(series) {
+        return ordinate(series);
+    }
+    return element(series, index) as float;
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
     println(coordinate(point).show())?;
     println(ordinate(series).show())?;
+    println(pick(series, 1).show())?;
     println(enabled(series).show())?;
     println(element(series, 1).show())?;
     println(width(series).show())?;
