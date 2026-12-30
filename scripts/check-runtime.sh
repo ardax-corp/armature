@@ -20,15 +20,17 @@ names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        elements::cell elements::size_row elements::name_at elements::adjacent elements::last_cell elements::across
        elements::head_or elements::pick_column elements::probe_row reduce::total reduce::parity
        reduce::sum_float reduce::product_float reduce::sum_single reduce::product_single
-       extrema::max_first_int extrema::min_last_float extrema::max_last_single)
+       extrema::max_first_int extrema::min_last_float extrema::max_last_single
+       context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag)
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
-        MAX_FIRST_INT MIN_LAST_FLOAT MAX_LAST_SINGLE)
+        MAX_FIRST_INT MIN_LAST_FLOAT MAX_LAST_SINGLE ADVANCE SWAP_SCALE FLIP_FLAG)
+slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
-    x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
+    x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
-    x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --optimize --unwind-tables 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
+    x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" --optimize --unwind-tables 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
 cmp "$work/normal-sites" "$work/optimized-sites"
 
 # Resolve only the selected private definitions in a disposable object.

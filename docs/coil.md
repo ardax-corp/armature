@@ -300,6 +300,7 @@ the following reason codes.
 
 | Reason | Coil panic | Trigger |
 | --- | --- | --- |
+| 0 | runtime helper failure | Missing [per-context static slot](#use-per-context-coil-statics) |
 | 1 | integer overflow | Signed addition, subtraction, multiplication, exponentiation or negation outside I64, or MIN divided by −1 |
 | 2 | division by zero | Zero divisor in division or remainder |
 | 3 | negative exponent | Integer exponent below zero, including for bases 0 and ±1 |
@@ -393,7 +394,8 @@ The command accepts `x86_64`, `aarch64`, `riscv64` or [`riscv64+v`](riscv64.md#o
 path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--static`,
 `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
-output object unchanged. See also [factory bindings](#return-a-closure-to-its-caller).
+output object unchanged. For functions running inside Coil, see
+[per-context statics](#use-per-context-coil-statics). See also [factory bindings](#return-a-closure-to-its-caller).
 
 The archive and native MIR versions are independent. If the reader rejects
 a newer archive, rebuild the selector using the same Coil revision as the
@@ -449,6 +451,43 @@ For the Coil API, start with `Imports::new()` and call
 before `import_configured` or `import_c_group`. Both `Imports` and
 `StaticBinding` live in `coil::section`. If constructing `Imports`
 positionally, supply the new final vector of static bindings.
+
+## Use per-context Coil statics
+
+When Coil owns the storage, put `--coil-static SLOT TYPE` after
+`--coil-rc` or `--coil-unwind SYMBOL`. Inspect the archive with
+`coil dissect --mir` to find the slot numbers for this build. Declare
+each accessible slot once as `i64` (int), `f64` (float) or `bool`.
+The importer checks the declared width against each load and store.
+Only scalar-returning bodies without ownership transfer can access
+these slots. Managed values and loader handles remain unsupported.
+
+Using the archive from [Bind scalar statics](#bind-scalar-statics),
+run the same functions with two independent contexts on x86-64 Linux.
+
+```sh
+scripts/archive-object.sh target/statics.ccoil bump,reset_to,set_scale,toggle \
+    x86_64 target/context.o --coil-unwind report_slot \
+    --coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool \
+    --optimize --unwind-tables 2>target/context.sites
+cc -O2 tests/context_statics.c target/context.o -o target/check-context
+target/check-context
+```
+
+Pass the format 35 native context as the first argument. Coil supplies
+the initialized eight-byte words and their count. Keep the table valid
+for the duration of the call and synchronize shared access externally.
+[The C harness](../tests/context_statics.c) models only the context prefix
+needed by these functions. Each access checks the current length before
+using the table. An absent slot traps with `--coil-rc`. With
+`--coil-unwind` it calls `report_slot(context, 0, site)` and returns
+a zero placeholder if the hook returns. Resolve the site in
+`target/context.sites`.
+
+For the Coil API, pass a final `Vec<(int, Width)>` of slot and width pairs
+to `coil::section::import_coil_rc_slots(section, names, handler, locations, slots)`
+or `coil::section::import_coil_cleanup_slots(section, names, symbol, queue, slots)`.
+Use an empty queue name when no deferred cleanup is needed.
 
 ## Link a scalar C extern
 

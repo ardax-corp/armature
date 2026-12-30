@@ -279,6 +279,24 @@ fn checked_index(string handler, int homes, bool writing) -> Graph {
     return new Graph([entry, access, fail], w);
 }
 
+// Format 35 native context layout, common/src/rt_layout.rs. The table
+// belongs to this invocation's context. Match Coil's TRAP_HELPER bail
+// before reading its base when a slot is absent.
+fn checked_static(string handler) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    let length = entry.push(Node::LoadAt(w, 0, 80));
+    let valid = entry.push(Node::Apply(Binary::LtU, 1, length));
+    let helper = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1]), new Edge(2, [helper, 2]));
+    let access = Block::new([w, w]);
+    let base = access.push(Node::LoadAt(w, 0, 72));
+    let three = access.push(Node::Const(w, 3));
+    let offset = access.push(Node::Apply(Binary::Shl, 1, three));
+    access.exit = Exit::Return(access.push(Node::Apply(Binary::Add, base, offset)));
+    return new Graph([entry, access, failure(handler, 0)], w);
+}
+
 // One row needs no lookup table. Keep earlier rows only when a block
 // reads multiple vectors without a possible invalidation in between.
 class RowBorrows {
@@ -651,7 +669,7 @@ impl Reader {
         return id;
     }
 
-    fn static_access(Source block, bool store) {
+    fn static_access(Source block, bool store, int context, string handler, Trace trace) {
         let dst = self.word()?;
         let slot = self.word()?;
         let binding = match self.globals.get(slot) {
@@ -661,7 +679,16 @@ impl Reader {
             },
         };
         let w = binding.width;
-        let address = self.temporary(block, Node::Address(binding.symbol));
+        let address = if context < 0 {
+            self.temporary(block, Node::Address(binding.symbol))
+        } else {
+            let index = self.temporary(block, Node::Const(Width::I64, slot));
+            let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+            self.temporary(
+                block,
+                Node::Direct(handler + "!slot", [context, index, site], Width::I64),
+            )
+        };
         if store {
             if self.width(dst)? != Width::Bool {
                 raise "invalid MIR static store token";
@@ -1242,7 +1269,7 @@ impl Reader {
             block.nodes.push(Node::Const(Width::Bool, 0));
             block.outputs.push(dst);
         } else if tag == 25 || tag == 26 {
-            self.static_access(block, tag == 26)?;
+            self.static_access(block, tag == 26, -1, handler, trace)?;
         } else if tag == 28 {
             self.host_call(block, flags, wrapping, handler, symbols, trace)?;
         } else if tag == 30 {
@@ -2005,6 +2032,7 @@ impl Reader {
         }
         let kind = self.octet()?;
         let start = trace.sites.len();
+        let statics = false;
         let indexed = false;
         let writes = false;
         let fallback: Option<BoundsPath> = None;
@@ -2192,6 +2220,11 @@ impl Reader {
                         raise "invalid MIR owner clear";
                     }
                     clear = owners[home];
+                    continue;
+                }
+                if (tag == 25 || tag == 26) && scalar_return && !owned && pending < 0 {
+                    self.static_access(block, tag == 26, context, handler, trace)?;
+                    statics = true;
                     continue;
                 }
                 if tag == 66 && scalar_return && !owned {
@@ -2537,6 +2570,14 @@ impl Reader {
         } else {
             0
         };
+        if statics {
+            graph = match inline_calls(graph, handler + "!slot", checked_static(handler)) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR static access";
+                },
+            };
+        }
         if folds != 0 {
             for fold in 0..FOLD_COUNT {
                 if (folds & (1 << fold)) != 0 {
@@ -2811,15 +2852,18 @@ fn decode_group(
     }
     let globals: HashMap<int, StaticBinding> = HashMap::new();
     let storage: HashSet<string> = HashSet::new();
+    let per_context = retention == Retention::CoilRc || retention == Retention::Cleanup;
     for item in options.globals {
         if item.slot < 0 ||
            item.slot > 0xffffffff ||
            !scalar_width(item.width) ||
-           item.symbol == "" ||
-           item.symbol == handler ||
-           item.symbol.contains("\0") ||
            !globals.insert(item.slot, item) ||
-           !storage.insert(item.symbol) {
+           (per_context && item.symbol != "") ||
+           (!per_context &&
+            (item.symbol == "" ||
+             item.symbol == handler ||
+             item.symbol.contains("\0") ||
+             !storage.insert(item.symbol))) {
             raise "invalid or duplicate MIR static binding";
         }
     }
@@ -3149,7 +3193,7 @@ fn import_retained(
     if retain == "" {
         raise "missing retain symbol";
     }
-    return retained_group(section, names, Retention::Hook(retain), handler, locations);
+    return retained_group(section, names, Retention::Hook(retain), handler, locations, Vec::new());
 }
 
 /// Native Coil runtime ABI. Each graph takes a leading I64 context.
@@ -3159,7 +3203,17 @@ fn import_coil_rc(
     string handler,
     bool locations,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    return retained_group(section, names, Retention::CoilRc, handler, locations);
+    return import_coil_rc_slots(section, names, handler, locations, Vec::new());
+}
+
+fn import_coil_rc_slots(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    bool locations,
+    Vec<(int, Width)> slots,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return retained_group(section, names, Retention::CoilRc, handler, locations, slots);
 }
 
 /// Runtime callers check the context after each call. The driver maps
@@ -3215,6 +3269,16 @@ fn import_coil_cleanup(
     string symbol,
     string queue,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_coil_cleanup_slots(section, names, symbol, queue, Vec::new());
+}
+
+fn import_coil_cleanup_slots(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     check_hook(names, symbol)?;
     let mode = Retention::CoilRc;
     if queue != "" {
@@ -3224,7 +3288,7 @@ fn import_coil_cleanup(
         }
         mode = Retention::Cleanup;
     }
-    let (graphs, sites) = retained_group(section, names, mode, "", true)?;
+    let (graphs, sites) = retained_group(section, names, mode, "", true, slots)?;
     for i in 0..graphs.len() {
         graphs[i] = route_unwind(
             graphs[i],
@@ -3245,9 +3309,14 @@ fn retained_group(
     Retention retention,
     string handler,
     bool locations,
+    Vec<(int, Width)> slots,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
+    for pair in slots {
+        let (slot, width) = pair;
+        options.globals.push(new StaticBinding(slot, "", width));
+    }
     let trace = Trace::new(locations);
     let graphs = decode_group(
         section,

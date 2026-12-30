@@ -2,7 +2,7 @@ use coil::externs::CBinding;
 use coil::section::StaticBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_c_group, import_retained, import_coil_rc, import_coil_cleanup};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_c_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -55,7 +55,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -87,6 +87,7 @@ fn main() {
     }
     let bindings: Vec<Binding> = Vec::new();
     let externs: Vec<CBinding> = Vec::new();
+    let slots: Vec<(int, Width)> = Vec::new();
     let globals: Vec<StaticBinding> = Vec::new();
     let hosts: Vec<HostBinding> = Vec::new();
     let callbacks: Vec<CallbackBinding> = Vec::new();
@@ -123,8 +124,11 @@ fn main() {
                 raise "missing MIR cleanup symbol";
             }
             at += 2;
+        } else if argv[at] == "--coil-static" && (runtime || unwind != "") && at + 2 < argv.len() {
+            slots.push((parse_int(argv[at + 1])?, width(argv[at + 2])?));
+            at += 3;
         } else if runtime || retain != "" || unwind != "" {
-            raise "retained returns only support --sites, --unwind-tables and --optimize";
+            raise "retained returns only support runtime options, --sites, --unwind-tables and --optimize";
         } else if argv[at] == "--static" && at + 3 < argv.len() {
             globals
                 .push(
@@ -216,9 +220,9 @@ fn main() {
     }
     let (graphs, sites) = if unwind != "" {
         locations = true;
-        import_coil_cleanup(data, names, unwind, queue)?
+        import_coil_cleanup_slots(data, names, unwind, queue, slots)?
     } else if runtime {
-        import_coil_rc(data, names, handler, locations)?
+        import_coil_rc_slots(data, names, handler, locations, slots)?
     } else if retain != "" {
         import_retained(data, names, retain, handler, locations)?
     } else {

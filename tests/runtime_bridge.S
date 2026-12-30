@@ -71,6 +71,9 @@ three_args PROBE_ROW, probe_row, elements
 three_args PARITY, parity, reduce
 array_body PRODUCT_FLOAT, product_float, reduce
 array_body PRODUCT_SINGLE, product_single, reduce
+array_body ADVANCE, advance_counter, context_slots
+array_body SWAP_SCALE, swap_scale, context_slots
+array_body FLIP_FLAG, flip_flag, context_slots
 array_body MAX_FIRST_INT, max_first_int, extrema
 // The extra integer move is unused for floating seeds in XMM0.
 array_body MIN_LAST_FLOAT, min_last_float, extrema

@@ -1,3 +1,4 @@
+use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
 use elements::{read_text, read_row, cell, size_row, name_at, adjacent, last_cell, across, head_or, pick_column, probe_row};
@@ -12,6 +13,9 @@ use retained::{choose_text, sign_text};
 fn main() {
     let n = -8;
     while n <= 8 {
+        println(advance_counter(n).show())?;
+        println(swap_scale(2.5).show())?;
+        println(flip_flag().show())?;
         let a = "negative " + n.show();
         let b = "zero " + n.show();
         let c = "positive " + n.show();

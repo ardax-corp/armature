@@ -1,0 +1,24 @@
+static let counter: int = 7;
+
+static let scale: float = 1.25;
+
+static let enabled: bool = true;
+
+#[inline(never)]
+fn advance_counter(int step) -> int {
+    counter = counter + step;
+    return counter;
+}
+
+#[inline(never)]
+fn swap_scale(float x) -> float {
+    let old = scale;
+    scale = x;
+    return old;
+}
+
+#[inline(never)]
+fn flip_flag() -> bool {
+    enabled = !enabled;
+    return enabled;
+}

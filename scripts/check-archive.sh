@@ -159,6 +159,11 @@ for arch in x86_64 aarch64 riscv64; do
             --extern step_int8 step_int8 i8,i8 --extern step_int16 step_int16 i16,i16 \
             --extern step_uint8 step_uint8 u8,u8 --extern step_uint16 step_uint16 u16,u16 \
             --extern step_uint32 step_uint32 u32,u32 --extern step_uint64 step_uint64 u64,u64
+        "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle "$arch" "$work/context.o" \
+            --coil-unwind report_slot --coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool \
+            "${flags[@]}" --unwind-tables 2>"$work/context-sites" || { cat "$work/context-sites" >&2; exit 1; }
+        test "$(wc -l < "$work/context-sites")" -eq 10
+        "$driver" "$work/statics.ccoil" bump "$arch" "$work/raw-slot.o" --coil-rc --coil-static 0 i64 "${flags[@]}"
         "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/statics.o" \
             "${flags[@]}" --static 0 shared_counter i64 --static 1 shared_scale f64 --static 2 shared_enabled bool \
             --extern labs labs i64,i64 --debug-lines --unwind-tables
@@ -179,6 +184,8 @@ for arch in x86_64 aarch64 riscv64; do
         if [[ $arch == "$(uname -m)" ]]; then
             cc -O2 tests/extern_integers.c "$work/extern-integers.o" -o "$work/extern-integers"
             "$work/extern-integers"
+            cc -O2 tests/context_statics.c "$work/context.o" -o "$work/context"
+            "$work/context"
             cc -O2 tests/statics.c "$work/statics.o" -o "$work/statics"
             "$work/statics"
             cc -O2 tests/extern_ptr.c "$work/extern-ptr.o" -o "$work/extern-ptr"
@@ -277,6 +284,11 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/statics.ccoil" 'invalid option --coil-static' bump x86_64 "$work/existing.o" --coil-static 0 i64
+reject "$work/statics.ccoil" 'unbound MIR static slot 0' bump x86_64 "$work/existing.o" --coil-rc
+reject "$work/statics.ccoil" 'MIR static store type mismatch' reset_to x86_64 "$work/existing.o" --coil-rc --coil-static 0 bool
+reject "$work/statics.ccoil" 'invalid or duplicate MIR static binding' bump x86_64 "$work/existing.o" \
+    --coil-rc --coil-static 0 i64 --coil-static 0 i64
 reject "$work/statics.ccoil" 'unbound MIR static slot 0' bump x86_64 "$work/existing.o"
 reject "$work/statics.ccoil" 'MIR static store type mismatch' reset_to x86_64 "$work/existing.o" --static 0 total bool
 reject "$work/statics.ccoil" 'MIR static load type mismatch' set_scale x86_64 "$work/existing.o" --static 1 scale i64
