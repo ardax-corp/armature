@@ -139,10 +139,86 @@ fn select(
     Ok(selected)
 }
 
+// Keep archive decoding in the compiler's library. Only pass raw words
+// referenced by selected bodies to the target-independent Coil writer.
+fn snapshot_map(
+    path: &str, prefix: &str, selected: &[NativeBody], startup: &[common::StartupOp],
+    pool: &[u64], kinds: &[u8], count: u32,
+) -> Result<(), String> {
+    use common::{HeapSnapshot, SnapWord, StartupOp, WORD_SCALAR};
+    let mut slots = std::collections::BTreeMap::new();
+    for body in selected {
+        let mir = &body.mir;
+        for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
+            let (slot, id) = match *inst {
+                MirInst::LoadStatic { slot, dest } => (slot, dest),
+                MirInst::StoreStatic { slot, value, .. } => (slot, value),
+                _ => continue,
+            };
+            if slot >= count {
+                return Err(format!("invalid static slot {slot}"));
+            }
+            // Extern handles also use LoadStatic. Leave those unbound for
+            // the Coil reader, which checks the whole extern call sequence
+            // and rejects any other access to an unbound slot.
+            if kinds.get(slot as usize) != Some(&WORD_SCALAR) {
+                continue;
+            }
+            let ty = match mir.ty(id) {
+                MirTy::I64 => "i64",
+                MirTy::F64 => "f64",
+                MirTy::Bool => "bool",
+                _ => return Err(format!("non-scalar MIR static slot {slot}")),
+            };
+            if slots.insert(slot, (ty, None)).is_some_and(|(prev, _)| prev != ty) {
+                return Err(format!("inconsistent types for static slot {slot}"));
+            }
+        }
+    }
+    for op in startup {
+        match *op {
+            StartupOp::Init { slot, .. } if slots.contains_key(&slot) =>
+                return Err(format!("static slot {slot} requires startup code")),
+            StartupOp::Restore { at } if !slots.is_empty() => {
+                let words = pool.get(at as usize..).ok_or("bad snapshot offset")?;
+                let snapshot = HeapSnapshot::decode(words).map_err(|e| format!("bad snapshot: {e:?}"))?;
+                for (slot, word) in snapshot.statics {
+                    let Some((_, value)) = slots.get_mut(&slot) else { continue };
+                    let SnapWord::Raw(bits) = word else {
+                        return Err(format!("non-scalar snapshot slot {slot}"));
+                    };
+                    if value.replace(bits as i64).is_some() {
+                        return Err(format!("repeated snapshot slot {slot}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
+    let mut out = io::BufWriter::new(file);
+    for (slot, (ty, value)) in slots {
+        let bits = value.ok_or_else(|| format!("no snapshot for static slot {slot}"))?;
+        writeln!(out, "{slot}\t{prefix}{slot}\t{ty}\t{bits}").map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| e.to_string())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (map, args) = match args.as_slice() {
         [flag, file, rest @ ..] if flag == "--line-map" => (Some(file), rest),
+        rest => (None, rest),
+    };
+    let (snapshot, args) = match args {
+        [flag, file, prefix, rest @ ..] if flag == "--snapshot-map" => {
+            if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || prefix.as_bytes()[0].is_ascii_digit()
+            {
+                return Err("expected an identifier prefix for --snapshot-statics".into());
+            }
+            (Some((file, prefix)), rest)
+        }
         rest => (None, rest),
     };
     let (path, selection, output) = match args {
@@ -155,7 +231,7 @@ fn run() -> Result<(), String> {
         _ => return Err("expected ARCHIVE.ccoil and names, --list or --closure/--select NAMES FILE [BINDING...]".into()),
     };
     // Release the outer archive before decoding all MIR instructions.
-    let (section, memory, scopes, debug) = {
+    let (section, memory, scopes, debug, state) = {
         let program = coil_cli::try_load_archive(path).map_err(|why| match why {
             coil_cli::LoadErr::Version(version) => format!(
                 "unsupported archive {}.{}. Rebuild the selector with matching Coil sources",
@@ -170,7 +246,9 @@ fn run() -> Result<(), String> {
         } else {
             std::mem::take(&mut debug.inline_scopes)
         };
-        (program.native_mir, program.memory, scopes, map.map(|_| debug))
+        let state = snapshot.map(|(file, prefix)| (file, prefix, program.startup,
+            program.constants, program.static_word_kinds, program.static_slots));
+        (program.native_mir, program.memory, scopes, map.map(|_| debug), state)
     };
     let (bodies, ids) = archive::decode_executable(&section, memory)?;
     drop(section);
@@ -184,6 +262,9 @@ fn run() -> Result<(), String> {
         let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
         let traverse = output.is_some_and(|(_, closure, _)| closure);
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
+        if let Some((file, prefix, startup, pool, kinds, count)) = state {
+            snapshot_map(file, prefix, &selected, &startup, &pool, &kinds, count)?;
+        }
         // Preserve source coordinates separately from the executable section.
         // Key calls and static accesses by their original result IDs.
         if let (Some(file), Some(debug)) = (map, debug) {

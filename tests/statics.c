@@ -1,9 +1,18 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef SNAPSHOT
+extern int64_t demo_0;
+extern double demo_1;
+extern uint64_t demo_2;
+#define shared_counter demo_0
+#define shared_scale demo_1
+#define shared_enabled demo_2
+#else
 int64_t shared_counter = 7;
 double shared_scale = 1.25;
 uint64_t shared_enabled = 1;
+#endif
 
 extern int64_t bump(int64_t), reset_to(int64_t), magnitude(void);
 extern double set_scale(double);

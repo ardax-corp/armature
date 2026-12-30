@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 coil-cli = { path = "coil-lang/coil-cli" }
 compiler = { path = "coil-lang/compiler" }
+common = { path = "coil-lang/common" }
 
 [profile.dev]
 debug = 0

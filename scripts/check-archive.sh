@@ -184,6 +184,10 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" "${static_args[@]}" --debug-lines
         "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/plain-statics.o" \
             "${flags[@]}" "${static_args[@]}"
+        "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/snapshot.o" \
+            "${flags[@]}" --snapshot-statics demo_ --extern labs labs i64,i64 --debug-lines --unwind-tables
+        nm --defined-only "$work/snapshot.o" > "$work/snapshot-symbols"
+        test "$(grep -c ' D demo_[012]$' "$work/snapshot-symbols")" -eq 3
         readelf -rW "$work/statics.o" > "$work/static-relocs"
         for symbol in shared_counter shared_scale shared_enabled labs; do
             grep -q " $symbol " "$work/static-relocs"
@@ -207,6 +211,8 @@ for arch in x86_64 aarch64 riscv64; do
             "$work/context"
             cc -O2 tests/statics.c "$work/statics.o" -o "$work/statics"
             "$work/statics"
+            cc -O2 -DSNAPSHOT tests/statics.c "$work/snapshot.o" -o "$work/snapshot"
+            "$work/snapshot"
             cc -O2 tests/extern_ptr.c "$work/extern-ptr.o" -o "$work/extern-ptr"
             "$work/extern-ptr"
             cc tests/extern_void.c "$work/extern-void.o" -o "$work/extern-void"
@@ -303,6 +309,9 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 for platform in x86_64-macos aarch64-macos x86_64-windows; do
     "$driver" "$input" --closure weighted_total "$platform" "$work/group-platform.o" --optimize --unwind-tables
     grep -aq weighted_total "$work/group-platform.o"
+    "$driver" "$work/statics.ccoil" bump "$platform" "$work/one-slot.o" --debug-lines --snapshot-statics demo_
+    grep -aq demo_0 "$work/one-slot.o"
+    if grep -aqE 'demo_[12]' "$work/one-slot.o"; then exit 1; fi
     "$driver" "$input" --closure weighted_total "$platform" "$work/group-platform.o" \
         --optimize --unwind-tables --debug-lines
     if [[ $platform == *-macos ]]; then
@@ -313,6 +322,14 @@ for platform in x86_64-macos aarch64-macos x86_64-windows; do
     fi
     reject "$input" 'Coil runtime bindings require Linux' bump_base "$platform" "$work/existing.o" --coil-rc
 done
+reject "$work/statics.ccoil" 'identifier prefix' bump x86_64 "$work/existing.o" --snapshot-statics 1bad
+reject "$work/statics.ccoil" 'cannot combine' bump x86_64 "$work/existing.o" --static 0 cell i64 --snapshot-statics demo_
+reject "$work/statics.ccoil" 'expected --snapshot-statics' bump x86_64 "$work/existing.o" --snapshot-statics a --snapshot-statics b
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/snapshots.coil -o "$work/snapshots.ccoil"
+"$driver" "$work/snapshots.ccoil" swap_bias,swap_origin x86_64 "$work/signed.o" --snapshot-statics example_
+objcopy -O binary --only-section=.data "$work/signed.o" "$work/signed.bin"
+python3 -c 'import struct,sys; assert open(sys.argv[1],"rb").read() == struct.pack("<qd", -17, -0.0)' "$work/signed.bin"
+reject "$work/snapshots.ccoil" 'static slot 2' started_at x86_64 "$work/existing.o" --snapshot-statics example_
 reject "$work/math.ccoil" 'requires --libm' power_of x86_64 "$work/existing.o"
 reject "$work/math.ccoil" 'MIR call signature mismatch' remainder_of x86_64 "$work/existing.o" --host 132 wrong f64,i64,i64
 reject "$work/math.ccoil" 'duplicate MIR host binding' power_of x86_64 "$work/existing.o" --libm --host 110 wrong f64,f64,f64

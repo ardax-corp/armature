@@ -535,6 +535,48 @@ from PATH or the Rust toolchain. GDB, LLVM symbolization tools and
 `dsymutil` enable additional checks when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
 
+## Embed scalar statics from a snapshot
+
+Use `--snapshot-statics PREFIX` with the [archive driver](#compile-selected-functions-from-a-coil-archive)
+when standalone functions should share writable storage initialized from
+the compiler's saved values. This avoids looking up slot numbers and writing
+C initializers. The selector reads the snapshot without executing the archive.
+Only scalar slots referenced by the selected MIR bodies are emitted, including
+dependencies selected by `--closure`.
+
+For example, build the [statics fixture](../adapters/fixtures/statics.coil)
+and link a C caller on x86-64 Linux.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off --allow-libc \
+    adapters/fixtures/statics.coil -o target/statics.ccoil
+scripts/archive-object.sh target/statics.ccoil bump,reset_to,set_scale,toggle,magnitude \
+    x86_64 target/snapshot.o --snapshot-statics demo_ --extern labs labs i64,i64 \
+    --debug-lines --unwind-tables --optimize
+nm --defined-only target/snapshot.o
+cc -O2 -DSNAPSHOT tests/statics.c target/snapshot.o -o target/check-snapshot
+target/check-snapshot
+```
+
+This build defines `demo_0`, `demo_1` and `demo_2` with initial values 7,
+1.25 and true. Each symbol occupies one eight-byte aligned writable word.
+Initializers preserve all 64 bits, including the sign of floating-point zero.
+The prefix must be a nonempty ASCII identifier. The suffix is the decimal
+slot number for this archive and can change when rebuilding.
+
+Choose a distinct prefix for each independent object. To share state between
+separately compiled objects, define the slots in one object and use
+[`--static`](#bind-scalar-statics) with the matching names in the others.
+Synchronize concurrent access externally.
+
+This option restores **saved scalar values only**. It does not execute
+startup calls or their side effects. Use it when the saved state is sufficient
+for the selected functions. A required scalar without a saved word fails
+compilation. Heap objects and runtime initialization require a separate
+integration path. Bind C externs explicitly as usual. Use one storage mode
+per invocation, choosing snapshot storage, external symbols or
+[per-context slots](#use-per-context-coil-statics).
+
 ## Bind scalar statics
 
 Use `--static SLOT SYMBOL TYPE` when you want a standalone object to share a
