@@ -76,8 +76,8 @@ compile each definition and `finish()` to serialize the object. Run any
 [IR passes](typed.md#validate-and-optimize) before submitting each body. Function and graph
 IDs share one sequence starting at zero. For source positions, match
 `output.lines` and use the returned `LineWriter`'s `call_sites(id)` and
-`finish_debug(rows)` in place of ordinary finalization. ELF and Mach-O supply
-this capability.
+`finish_debug(rows)` in place of ordinary finalization. All built-in targets
+supply this capability.
 
 To plug in another target, pass your configured ELF module to
 `from_elf(module)`, or construct `new Emitter(declare, function, graph,
@@ -620,7 +620,7 @@ pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
 X29 and X30 together in a frame record for non-leaf functions.
 
 Both macOS targets support non-variadic calls and
-[static data](#export-static-data). Mach-O output omits source debug information. The Linux
+[static data](#export-static-data). Use [macOS source maps](#macos-source-maps) for debugging. The Linux
 cross-link test runs both architectures in Unicorn, including
 [Apple-specific stack and wide argument cases](../tests/darwin.c).
 
@@ -788,8 +788,35 @@ by one. See [the mixed callback and result example](../testing/win64.coil).
 
 Use scalar wrappers for I128 interfaces. Vector kernels use scalar
 expansion. Large local and outgoing allocations probe the stack in
-steps of at most 2 KiB before moving RSP. Variadic calls, DLL import
-tables and source debug information are still pending.
+steps of at most 2 KiB before moving RSP. Variadic calls and DLL import
+tables are still pending.
+
+### Windows x64 source maps
+
+Use `armature::coff::Module::x86_64()` with the same
+[`Line` rows and `call_sites` API](#linux-source-maps) as ELF.
+`finish_debug(rows)?` appends a CodeView C13 `.debug$S` section to
+the object. Ordinary `finish()` leaves the debug section out. Both
+methods retain the [unwind records](#windows-x64-stack-walking)
+for typed functions.
+
+Each mapped function has a procedure record and a line table. Each
+line entry uses a byte offset from the function start. Consecutive
+entries may refer to different source files. The linker resolves the
+section and offset of every mapped function, so the object can be
+placed anywhere in the final code section.
+
+Use one-based line numbers up to `0xffffff`, excluding the reserved
+CodeView values `0xfeefee` and `0xf00f00`. Columns range from 1 to
+65535, with zero for unknown. Out-of-range positions and function
+names too large for a 16-bit record length cause an error. File paths
+are stored without checksums. Armature does not read the source files.
+
+Pass `/debug:full` and `/pdb:app.pdb` to `lld-link` when linking the
+application. Keep the matching PDB with the executable for source
+breakpoints and backtraces. The records cover function names and
+source positions. Function types, locals and inline scopes are not
+yet emitted. See [the archive example](coil.md#debug-a-windows-archive).
 
 ### Windows x64 stack walking
 

@@ -69,6 +69,10 @@ fn from_macho(Mach writer) -> Emitter {
 
 fn from_coff(Coff writer) -> Emitter {
     let m = new Session(writer);
+    let lines = new LineWriter(
+        fn (int id) use (m) => m.writer.call_sites(id),
+        fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
+    );
     return new Emitter(
         fn (string name, Vec<Width> params, Width result) use (m) => m
             .writer
@@ -76,7 +80,7 @@ fn from_coff(Coff writer) -> Emitter {
         fn (string name, Function f) use (m) => m.writer.function(name, f),
         fn (string name, Graph g) use (m) => m.writer.graph(name, g),
         fn () use (m) => m.writer.finish(),
-        None,
+        Some(lines),
     );
 }
 

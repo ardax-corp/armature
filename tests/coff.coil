@@ -1,3 +1,4 @@
+use armature::dwarf::Line;
 use armature::win64::Record;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
@@ -104,4 +105,33 @@ test("COFF rejects virtual section sizes that would truncate to 32 bits") {
     let m = Module::x86_64();
     let _ = m.zeroed("big", 1 << 32, 64)?;
     assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
+}
+
+test("CodeView source maps check file runs and reject truncation") {
+    let m = Module::x86_64();
+    let code: Vec<byte> = [0x90, 0x90, 0xc3];
+    let _ = m.define("three", code)?;
+    let _ = m.zeroed("zero", 65536, 16)?;
+    let _ = m.data("flag", [1 as byte], 1, true)?;
+    let plain = m.finish()?;
+    let first = new Line(0, 0, "body.coil", 1, 0);
+    let next = new Line(0, 1, "other.coil", 0xffffff, 65535);
+    let final_row = new Line(0, 2, "body.coil", 2, 1);
+    assert!(m.finish_debug(Vec::new()).is_err());
+    assert!(m.finish_debug([first, first]).is_err());
+    assert!(m.finish_debug([next, first]).is_err());
+    assert!(m.finish_debug([new Line(0, 3, "a", 1, 0)]).is_err());
+    assert!(m.finish_debug([new Line(0, 1, "a\0b", 1, 0)]).is_err());
+    assert!(m.finish_debug([new Line(0, 1, "", 1, 0)]).is_err());
+    assert!(m.finish_debug([new Line(0, 1, "a", 1, 65536)]).is_err());
+    for line in [0, 0xfeefee, 0xf00f00, 0x1000000] {
+        assert!(m.finish_debug([new Line(0, 1, "a", line, 0)]).is_err());
+    }
+    let rows: Vec<Line> = [first, next, final_row];
+    let debug = m.finish_debug(rows)?;
+    assert!(debug == m.finish_debug(rows)?);
+    assert!(plain == m.finish()?);
+    assert!(debug.len() < 1024);
+    // .text, .bss, .data, .debug$S with two relocation pairs.
+    assert!(debug[2] == 4 && debug[140 + 32] == 4);
 }

@@ -73,7 +73,7 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
 Use these new targets for standalone scalar functions. The current Coil
 runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
 and atomic helper objects require Linux targets. Archive `--debug-lines`
-supports Linux and [macOS](#debug-a-macos-archive).
+supports Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
 On macOS `--unwind-tables` requests compact unwind records. Windows
 always emits unwind data for typed functions. The adapter does not
 retarget platform-dependent constants, library names or host-specific
@@ -440,10 +440,11 @@ output object unchanged. For functions running inside Coil, see
 The archive and native MIR versions are independent. If the reader rejects
 a newer archive, rebuild the selector using the same Coil revision as the
 producer. If the MIR version changes, the adapter needs an explicit format
-review. Run `scripts/check-archive.sh` after building to exercise all three
+review. Run `scripts/check-archive.sh` after building to exercise all six
 targets, compare grouped and split execution on the host and test failure
-handling. The source-map tests use Python 3, GNU binutils and `ld.lld`
-from PATH or the Rust toolchain, plus GDB when available. This driver produces a C-callable object. It does not initialize
+handling. The source-map tests use Python 3, GNU binutils and the LLD linkers
+from PATH or the Rust toolchain. GDB, LLVM symbolization tools and
+`dsymutil` enable additional checks when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
 
 ## Bind scalar statics
@@ -655,7 +656,8 @@ a Coil collection. Never supply a managed handle as a raw address.
 
 Use `--debug-lines` with the [archive driver](#compile-selected-functions-from-a-coil-archive)
 to add [DWARF source maps](modules.md#linux-source-maps) to Linux
-or [macOS](#debug-a-macos-archive) objects. To walk the stack through generated functions, also pass
+or [macOS](#debug-a-macos-archive) objects and CodeView source maps to
+[Windows](#debug-a-windows-archive) objects. To walk the stack through generated functions, also pass
 `--unwind-tables`. After building the driver, try this from the
 repository root on x86-64 Linux.
 
@@ -736,6 +738,36 @@ lldb -o 'breakpoint set --file group.coil --line 19' -o run group-demo
 
 Keep the original Coil source available to LLDB. The recorded paths
 are relative to the build directory when the frontend used relative paths.
+
+## Debug a Windows archive
+
+Use `x86_64-windows` and `--debug-lines` to emit
+[CodeView records](modules.md#windows-x64-source-maps). The linker
+creates the PDB. On a Linux build host with LLD and LLVM tools,
+use the `target/group.ccoil` archive from the
+[Linux example](#debug-a-coil-archive) to inspect a freestanding
+image. This image uses a function as its entry point for address
+inspection only. It has no C runtime startup code.
+
+```sh
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
+    x86_64-windows target/group-win.o --optimize --debug-lines
+lld-link /machine:x64 /nodefaultlib /entry:weighted_total /subsystem:console \
+    /debug:full /pdb:target/group-win.pdb /out:target/group-win.exe target/group-win.o
+llvm-pdbutil dump -l --symbols target/group-win.pdb
+llvm-objdump -d target/group-win.exe
+```
+
+Look for the two calls in `weighted_total`. They correspond to lines
+18 and 19 in `adapters/fixtures/group.coil`. Pass either call instruction
+address to `llvm-symbolizer --obj=target/group-win.exe ADDRESS` to check
+the mapping. A normal Windows application should link the object
+alongside its own entry point and runtime. In a C caller, declare
+`double weighted_total(int64_t, double)`.
+
+LLD resolves relative paths against its working directory. Run it from
+the source checkout or map the recorded source paths in your debugger
+when moving the executable and PDB to another machine.
 
 ## Binary MIR from a compiler driver
 

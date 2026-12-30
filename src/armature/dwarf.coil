@@ -159,6 +159,28 @@ fn encode_macho(int stride, Vec<Definition> functions, Vec<Line> rows) -> Result
     return build(None, stride, functions, rows);
 }
 
+fn check_row(
+    Line row,
+    Vec<Definition> functions,
+    int stride,
+    int last,
+    int offset,
+) -> Result<unit, string> {
+    if row.id < last ||
+       row.id < 0 ||
+       row.id >= functions.len() ||
+       row.offset < 0 ||
+       row.offset >= functions[row.id].body.len() ||
+       row.offset % stride != 0 ||
+       (last == row.id && row.offset <= offset) {
+        raise "invalid or unordered code location";
+    }
+    if row.line < 1 || row.line > 0xffffffff || row.column < 0 || row.column > 0xffffffff {
+        raise "invalid line or column";
+    }
+    return Ok(());
+}
+
 fn build(
     Option<(int, int)> elf,
     int stride,
@@ -174,18 +196,7 @@ fn build(
     let last = -1;
     let offset = -1;
     for row in rows {
-        if row.id < last ||
-           row.id < 0 ||
-           row.id >= functions.len() ||
-           row.offset < 0 ||
-           row.offset >= functions[row.id].body.len() ||
-           row.offset % stride != 0 ||
-           (last == row.id && row.offset <= offset) {
-            raise "invalid or unordered code location";
-        }
-        if row.line < 1 || row.line > 0xffffffff || row.column < 0 || row.column > 0xffffffff {
-            raise "invalid line or column";
-        }
+        check_row(row, functions, stride, last, offset)?;
         last = row.id;
         offset = row.offset;
         if !files.contains(row.path) {

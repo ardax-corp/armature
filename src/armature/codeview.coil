@@ -1,0 +1,144 @@
+// CodeView C13 for AMD64 COFF. Section-relative offsets and section
+// numbers are resolved by the linker when it builds the PDB.
+use text::Searchable;
+use armature::Code;
+use armature::dwarf::Line;
+use armature::dwarf::check_row;
+use armature::object::Definition;
+use collections::map::HashMap;
+use string::to_bytes;
+
+class Symbols {
+    pub bytes: Vec<byte>,
+    pub sites: Vec<(int, int)>,
+}
+
+fn half(Code out, int value) {
+    out.emit(value);
+    out.emit(value >> 8);
+}
+
+fn pad(Code out) {
+    while (out.offset() & 3) != 0 {
+        out.emit(0);
+    }
+}
+
+fn procedure(Code out, Vec<(int, int)> sites, int id, Definition f) -> Result<unit, string> {
+    let length = (40 + f.name.len() + 3) & -4;
+    if length - 2 > 65535 {
+        raise "CodeView function name too long";
+    }
+    out.word(0xf1); // DEBUG_S_SYMBOLS
+    out.word(length + 4);
+    half(out, length - 2);
+    half(out, 0x1110); // S_GPROC32
+    out.word(0); // parent
+    out.word(0); // end, filled by the linker
+    out.word(0); // next
+    out.word(f.body.len());
+    out.word(0); // debug start
+    out.word(0); // debug end
+    out.word(0); // T_NOTYPE
+    sites.push((out.offset(), id));
+    out.word(0);
+    half(out, 0);
+    out.emit(0); // flags
+    for b in f.name {
+        out.emit(b as int);
+    }
+    out.emit(0);
+    pad(out);
+    out.word(0x00060002); // S_END
+    return Ok(());
+}
+
+fn encode(Vec<Definition> functions, Vec<Line> rows) -> Result<Symbols, string> {
+    if rows.len() == 0 {
+        raise "empty source map";
+    }
+    let out = Code::reserve(64);
+    out.word(4); // CV_SIGNATURE_C13
+    let sites: Vec<(int, int)> = Vec::new();
+    let files: HashMap<string, int> = HashMap::new();
+    let names = Code::reserve(32);
+    names.emit(0);
+    let checks = Code::reserve(8);
+    let i = 0;
+    let last = -1;
+    let previous = -1;
+    while i < rows.len() {
+        let id = rows[i].id;
+        if id < 0 || id >= functions.len() {
+            raise "invalid or unordered code location";
+        }
+        let f = functions[id];
+        procedure(out, sites, id, f)?;
+        out.word(0xf2); // DEBUG_S_LINES
+        let size = out.offset();
+        out.word(0);
+        sites.push((out.offset(), id));
+        out.word(0);
+        half(out, 0);
+        half(out, 1); // CV_LINES_HAVE_COLUMNS
+        out.word(f.body.len());
+        while i < rows.len() && rows[i].id == id {
+            let path = rows[i].path;
+            if !files.contains(path) {
+                if path == "" || path.contains("\0") {
+                    raise "invalid CodeView source path";
+                }
+                files.insert(path, checks.offset());
+                checks.word(names.offset());
+                // Source contents are optional. Never invent a checksum.
+                checks.word(0);
+                for b in to_bytes(path) {
+                    names.emit(b as int);
+                }
+                names.emit(0);
+            }
+            // Each file run has a line array followed by a column array.
+            let start = i;
+            while i < rows.len() && rows[i].id == id && rows[i].path == path {
+                let row = rows[i];
+                check_row(row, functions, 1, last, previous)?;
+                if row.line > 0xffffff ||
+                   row.line == 0xfeefee ||
+                   row.line == 0xf00f00 ||
+                   row.column > 65535 {
+                    raise "source position cannot be represented in CodeView";
+                }
+                last = id;
+                previous = row.offset;
+                i += 1;
+            }
+            out.word(files.get_or(path, 0));
+            out.word(i - start);
+            out.word(12 + (i - start) * 12);
+            for j in start..i {
+                out.word(rows[j].offset);
+                out.word(0x80000000 | rows[j].line);
+            }
+            for j in start..i {
+                half(out, rows[j].column);
+                half(out, 0);
+            }
+        }
+        out.replace_word(size, out.offset() - size - 4);
+    }
+    out.word(0xf4); // DEBUG_S_FILECHKSMS
+    out.word(checks.offset());
+    for b in checks.finish() {
+        out.emit(b as int);
+    }
+    out.word(0xf3); // DEBUG_S_STRINGTABLE
+    out.word(names.offset());
+    for b in names.finish() {
+        out.emit(b as int);
+    }
+    pad(out);
+    if out.offset() > 0xffffffff {
+        raise "CodeView section too large";
+    }
+    return Ok(new Symbols(out.finish(), sites));
+}

@@ -32,7 +32,7 @@ test("target callbacks share definitions, signatures and one unwind table") {
         assert!(out.declare("identity", [Width::Bool], w).is_err());
         let bytes = out.finish()?;
         assert!(bytes.len() > 100);
-        assert!(out.lines.is_some() == (arch != "x86_64-windows"));
+        assert!(out.lines.is_some());
         if let Some(lines) = out.lines {
             let sites = lines.call_sites(0)?;
             assert!(sites.len() == 1);

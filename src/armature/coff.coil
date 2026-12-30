@@ -1,5 +1,8 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
+use armature::dwarf::Line;
+use armature::codeview::Symbols;
+use armature::codeview::encode as codeview;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -89,6 +92,20 @@ impl Module {
         let id = self.unit.graph(name, g)?;
         self.framed.push(id);
         return Ok(id);
+    }
+
+    pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.call_sites(id);
+    }
+
+    pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
+        let debug = codeview(self.unit.functions, rows)?;
+        return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                raise "cannot assemble COFF debug object";
+            },
+        };
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
@@ -229,6 +246,15 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
+    return emit_object(functions, framed, segments, None);
+}
+
+fn emit_object(
+    Vec<Definition> functions,
+    Vec<int> framed,
+    Vec<Segment> segments,
+    Option<Symbols> debug,
+) -> Result<Vec<byte>, Error> {
     let text = module_layout(functions, segments);
     let strings = 4;
     for f in functions {
@@ -249,6 +275,9 @@ fn assemble(
     };
     let first_storage = sections + 1;
     sections += segments.len();
+    if debug.is_some() {
+        sections += 1;
+    }
     let start = 20 + 40 * sections;
     let xdata = start + text.size + reloc_bytes(text.count);
     let pdata = xdata + 8;
@@ -272,6 +301,9 @@ fn assemble(
             }
         }
     }
+    if let Some(cv) = debug {
+        symbols += cv.bytes.len() + reloc_bytes(cv.sites.len() * 2);
+    }
     let end = symbols + 18 * total + strings;
     if end > 0xffffffff {
         raise Error::Unsupported("COFF object exceeds format limits");
@@ -294,6 +326,9 @@ fn assemble(
         if segment.kind != Storage::Zero {
             raw += segment.size + reloc_bytes(segment.pointers.len());
         }
+    }
+    if let Some(cv) = debug {
+        section(out, 0x6265642e, 0x53246775, cv.bytes.len(), raw, cv.sites.len() * 2, 0x42300040); // .debug$S
     }
     let i = 0;
     for f in functions {
@@ -341,6 +376,21 @@ fn assemble(
                 out.word(text.indices.get_or(fix.symbol, 0));
                 short(out, 1); // IMAGE_REL_AMD64_ADDR64
             }
+        }
+    }
+    if let Some(cv) = debug {
+        for b in cv.bytes {
+            out.emit(b as int);
+        }
+        overflow(out, cv.sites.len() * 2);
+        for site in cv.sites {
+            let (at, id) = site;
+            out.word(at);
+            out.word(id);
+            short(out, 11); // IMAGE_REL_AMD64_SECREL
+            out.word(at + 4);
+            out.word(id);
+            short(out, 10); // IMAGE_REL_AMD64_SECTION
         }
     }
     let cursor = 4;

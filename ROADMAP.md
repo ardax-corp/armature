@@ -194,7 +194,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.
-   [Linux](docs/modules.md#linux-source-maps) and [macOS](docs/modules.md#macos-source-maps) source maps support
+   [Linux](docs/modules.md#linux-source-maps), [macOS](docs/modules.md#macos-source-maps)
+   and [Windows](docs/modules.md#windows-x64-source-maps) source maps support
    function entries, direct calls, callbacks and bound host calls from Coil
    archives. Extend coverage to statements, local variables and inline scopes. Check
    source stepping and backtraces across generated and C frames.
