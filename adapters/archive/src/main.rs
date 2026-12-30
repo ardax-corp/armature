@@ -141,7 +141,11 @@ fn select(
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (path, selection, output) = match args.as_slice() {
+    let (map, args) = match args.as_slice() {
+        [flag, file, rest @ ..] if flag == "--line-map" => (Some(file), rest),
+        rest => (None, rest),
+    };
+    let (path, selection, output) = match args {
         [path, names] => (path, names, None),
         [path, flag, names, file, requests @ ..]
             if matches!(flag.as_str(), "--closure" | "--select") && names != "--list" =>
@@ -151,7 +155,7 @@ fn run() -> Result<(), String> {
         _ => return Err("expected ARCHIVE.ccoil and names, --list or --closure/--select NAMES FILE [BINDING...]".into()),
     };
     // Release the outer archive before decoding all MIR instructions.
-    let (section, memory, scopes) = {
+    let (section, memory, scopes, debug) = {
         let program = coil_cli::try_load_archive(path).map_err(|why| match why {
             coil_cli::LoadErr::Version(version) => format!(
                 "unsupported archive {}.{}. Rebuild the selector with matching Coil sources",
@@ -160,7 +164,13 @@ fn run() -> Result<(), String> {
             ),
             other => format!("cannot read Coil archive {path:?}: {other:?}"),
         })?;
-        (program.native_mir, program.memory, program.debug.inline_scopes)
+        let mut debug = program.debug;
+        let scopes = if map.is_some() {
+            debug.inline_scopes.clone()
+        } else {
+            std::mem::take(&mut debug.inline_scopes)
+        };
+        (program.native_mir, program.memory, scopes, map.map(|_| debug))
     };
     let (bodies, ids) = archive::decode_executable(&section, memory)?;
     drop(section);
@@ -174,6 +184,55 @@ fn run() -> Result<(), String> {
         let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
         let traverse = output.is_some_and(|(_, closure, _)| closure);
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
+        // Preserve source coordinates separately from the executable section.
+        // Match direct calls by selected body ID, never by layout order.
+        if let (Some(file), Some(debug)) = (map, debug) {
+            let writer = std::fs::File::create_new(file).map_err(|e| e.to_string())?;
+            let mut rows = io::BufWriter::new(writer);
+            let targets: HashMap<_, _> = selected.iter().enumerate()
+                .filter_map(|(i, b)| b.entry.map(|label| (label.0, i))).collect();
+            for (id, body) in selected.iter().enumerate() {
+                let position = |loc| {
+                    let (_, outer) = debug.inline_frames(loc);
+                    let (file, line) = debug.line_of(outer)?;
+                    let path = debug.source_files.get(file as usize)?;
+                    (line.is_known() && !path.is_empty()).then_some((path, line.line, line.column as u64 + 1))
+                };
+                let mut record = |target: i64, (path, line, col): (&String, u32, u64)| {
+                    if path.contains(['\t', '\n', '\r', '\0']) {
+                        return Err("unsupported control character in debug path".to_string());
+                    }
+                    writeln!(rows, "{id}\t{target}\t{line}\t{col}\t{path}").map_err(|e| e.to_string())
+                };
+                let mir = &body.mir;
+                // The archive has no separate function declaration span.
+                // Use the earliest known outer location as an entry anchor.
+                if let Some(first) = mir.value_locs.values().chain(mir.op_locs.values())
+                    .chain(mir.term_locs.values()).filter_map(|loc| position(*loc)).min()
+                {
+                    record(-1, first)?;
+                }
+                let mut calls = HashMap::new();
+                for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
+                    if let MirInst::Call { target, dest, .. } = inst
+                        && let Some(&callee) = targets.get(&target.0)
+                    {
+                        let loc = position(mir.op_loc(*dest));
+                        calls.entry(callee).and_modify(|prior| {
+                            if *prior != loc { *prior = None; }
+                        }).or_insert(loc);
+                    }
+                }
+                let mut calls: Vec<_> = calls.into_iter().collect();
+                calls.sort_unstable_by_key(|(callee, _)| *callee);
+                for (callee, loc) in calls {
+                    if let Some(loc) = loc {
+                        record(callee as i64, loc)?;
+                    }
+                }
+            }
+            rows.flush().map_err(|e| e.to_string())?;
+        }
         let section = archive::encode(&selected, &ids, &scopes);
         if let Some((file, _, _)) = output {
             std::fs::File::create_new(file)

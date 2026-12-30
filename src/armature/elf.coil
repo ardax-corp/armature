@@ -1,6 +1,9 @@
 pub use armature::object::{Definition, symbol_bytes};
 use armature::object::Unit;
 use armature::cfi::Frames;
+use armature::dwarf::Line;
+use armature::dwarf::Sections;
+use armature::dwarf::encode as debug_sections;
 use armature::elf_unwind::target as unwind_target;
 use armature::builtins::Native;
 use armature::Artifact;
@@ -101,6 +104,17 @@ impl Writer {
         Option<(string, int, Vec<byte>)> attributes,
         Option<Frames> frames,
     ) -> Vec<byte> {
+        return Writer::build(machine, flags, functions, attributes, frames, None);
+    }
+
+    pub static fn build(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+        Option<Frames> frames,
+        Option<Sections> debug,
+    ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let count = 0;
@@ -155,6 +169,15 @@ impl Writer {
                 local = 2; // local .text section symbol for non-preemptible references
             }
         }
+        let debug_name = names.len();
+        if debug.is_some() {
+            local = 4;
+            for b in to_bytes(
+                ".debug_abbrev\0.debug_line\0.debug_info\0.rela.debug_line\0.rela.debug_info\0",
+            ) {
+                names.push(b);
+            }
+        }
         let text_size = 0;
         let size = names.len();
         for f in functions {
@@ -182,6 +205,14 @@ impl Writer {
         }
         if sites.len() > 0 {
             num_sections = num_sections + 2;
+        }
+        let debug_index = num_sections;
+        let debug_start = sections;
+        let debug_rela = sections;
+        if let Some(d) = debug {
+            debug_rela = (sections + d.abbrev.len() + d.lines.len() + d.info.len() + 7) & -8;
+            sections = debug_rela + d.line_rela.len() + d.info_rela.len();
+            num_sections += 5;
         }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
@@ -218,10 +249,17 @@ impl Writer {
         while out.data.len() < symbols + 24 {
             out.data.push(0);
         }
-        if local == 2 {
+        for index in 1..local {
             out.put(0, 4);
             out.put(3, 2); // STB_LOCAL | STT_SECTION
-            out.put(1, 2);
+            out.put(
+                if index == 1 {
+                    1
+                } else {
+                    debug_index + index - 2
+                },
+                2,
+            );
             out.put(0, 8);
             out.put(0, 8);
         }
@@ -279,6 +317,16 @@ impl Writer {
             out.put(1, 4);
             out.put(offset, 8);
         }
+        if let Some(d) = debug {
+            out.append(d.abbrev);
+            out.append(d.lines);
+            out.append(d.info);
+            while out.data.len() < debug_rela {
+                out.data.push(0);
+            }
+            out.append(d.line_rela);
+            out.append(d.info_rela);
+        }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
         out.section(7, 2, 0, symbols, sym_size, 3, local, 8, 24);
@@ -300,7 +348,36 @@ impl Writer {
                 frame_rela,
                 sites.len() * 24,
                 2,
-                num_sections - 2,
+                debug_index - 2,
+                8,
+                24,
+            );
+        }
+        if let Some(d) = debug {
+            let line_start = debug_start + d.abbrev.len();
+            let info_start = line_start + d.lines.len();
+            out.section(debug_name, 1, 0, debug_start, d.abbrev.len(), 0, 0, 1, 0);
+            out.section(debug_name + 14, 1, 0, line_start, d.lines.len(), 0, 0, 1, 0);
+            out.section(debug_name + 26, 1, 0, info_start, d.info.len(), 0, 0, 1, 0);
+            out.section(
+                debug_name + 38,
+                4,
+                64,
+                debug_rela,
+                d.line_rela.len(),
+                2,
+                debug_index + 1,
+                8,
+                24,
+            );
+            out.section(
+                debug_name + 55,
+                4,
+                64,
+                debug_rela + d.line_rela.len(),
+                d.info_rela.len(),
+                2,
+                debug_index + 2,
                 8,
                 24,
             );
@@ -469,6 +546,46 @@ impl Module {
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
         return Ok(self.record(id));
+    }
+
+    /// Named calls in final code order. Offsets point to the instruction,
+    /// including the opcode on x86 and the AUIPC on RISC-V.
+    pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
+        if id < 0 || id >= self.unit.functions.len() {
+            raise "unknown function ID";
+        }
+        let calls: Vec<(int, string)> = Vec::new();
+        for r in self.unit.functions[id].relocations {
+            let at = r.offset;
+            if r.kind == RelocKind::X86Call32 {
+                if at == 0 || self.unit.functions[id].body[at - 1] != 0xe8 as byte {
+                    raise "expected a direct call opcode";
+                }
+                at -= 1;
+            }
+            calls.push((at, r.symbol));
+        }
+        return Ok(calls);
+    }
+
+    /// Attach ordered, function-relative source rows to this snapshot.
+    pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
+        let sections = debug_sections(
+            self.target.machine,
+            self.target.instruction_bytes,
+            self.unit.functions,
+            rows,
+        )?;
+        return Ok(
+            Writer::build(
+                self.target.machine,
+                self.target.flags,
+                self.unit.functions,
+                self.target.attributes,
+                self.frames,
+                Some(sections),
+            ),
+        );
     }
 
     pub fn finish() -> Vec<byte> {

@@ -1,0 +1,47 @@
+"""Check linked DWARF from two independent archive selections."""
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+
+
+def run(*command):
+    return subprocess.check_output(command, text=True, env={**os.environ, "LC_ALL": "C"})
+
+
+root = Path(sys.argv[1])
+arch = sys.argv[2]
+group = root / "debug-group.o"
+deps = root / "debug-deps.o"
+image = root / "debug-linked"
+run("ld.lld", "--entry=weighted_total", deps, group, "-o", image)
+symbols = {}
+for row in run("readelf", "-Ws", image).splitlines():
+    fields = row.split()
+    if len(fields) >= 8 and fields[3] == "FUNC":
+        symbols[fields[7]] = int(fields[1], 16)
+
+# The group starts at a nonzero offset in each merged debug section.
+def expect(pc, name, source, line):
+    actual = run("addr2line", "-f", "-e", image, hex(pc)).splitlines()
+    assert actual[0] == name and actual[1].endswith(f"{source}.coil:{line}"), actual
+
+
+for name, source, line in [
+    ("combined", "dependencies", 23),
+    ("weighted_total", "group", 18),
+    ("weighted_pick", "group", 10),
+    ("bump_base", "group", 5),
+]:
+    expect(symbols[name], name, source, line)
+
+# Check the actual opcode address after call layout, including the x86
+# displacement bias and the first instruction of a RISC-V call pair.
+relocations = run("readelf", "-Wr", group)
+for callee, line in [("bump_base", 18), ("weighted_pick", 19)]:
+    hit = re.search(rf"^([0-9a-f]+)\s+.*\s{callee} [+-]", relocations, re.M)
+    assert hit, relocations
+    offset = int(hit[1], 16) - int(arch == "x86_64")
+    expect(symbols["weighted_total"] + offset, "weighted_total", "group", line)
+print(f"{arch} linked DWARF source lines passed")

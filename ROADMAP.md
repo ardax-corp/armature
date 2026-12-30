@@ -176,7 +176,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.
-   Check source stepping and backtraces across generated and C frames.
+   [Linux source maps](docs/modules.md#linux-source-maps) support
+   function entries and unambiguous calls from Coil archives. Extend
+   coverage to statements, local variables and inline scopes. Check
+   source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate

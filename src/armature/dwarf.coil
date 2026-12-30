@@ -1,0 +1,232 @@
+// DWARF 4 for little-endian ELF64. Input offsets are final machine-code
+// positions, independent of the source language or optimization passes.
+use armature::Code;
+use armature::object::Definition;
+use collections::map::HashMap;
+use string::to_bytes;
+
+class Line {
+    pub id: int,
+    pub offset: int,
+    pub path: string,
+    pub line: int,
+    pub column: int,
+}
+
+class Sections {
+    pub abbrev: Vec<byte>,
+    pub lines: Vec<byte>,
+    pub info: Vec<byte>,
+    pub line_rela: Vec<byte>,
+    pub info_rela: Vec<byte>,
+}
+
+fn uleb(Code out, int value) {
+    while value >= 128 {
+        out.emit(value | 128);
+        value = value >> 7;
+    }
+    out.emit(value);
+}
+
+fn sleb(Code out, int value) {
+    while value < -64 || value > 63 {
+        out.emit(value | 128);
+        value = value >> 7;
+    }
+    out.emit(value & 127);
+}
+
+fn quad(Code out, int value) {
+    out.word(value);
+    out.word(value >> 32);
+}
+
+fn text(Code out, string s) {
+    for b in to_bytes(s) {
+        out.emit(b as int);
+    }
+    out.emit(0);
+}
+
+// Local section symbols in the ELF writer: text=1, abbrev=2, line=3.
+// Section offsets must be relocated too when linking several objects.
+fn fix(Code rel, Code out, int kind, int symbol, int addend) {
+    quad(rel, out.offset());
+    rel.word(kind);
+    rel.word(symbol);
+    quad(rel, addend);
+    out.word(0);
+    if symbol == 1 {
+        out.word(0);
+    }
+}
+
+fn relocation(int machine) -> Result<(int, int), string> {
+    return match machine {
+        62 => Ok((1, 10)), // X86_64_64, X86_64_32
+        183 => Ok((257, 258)), // AARCH64_ABS64, ABS32
+        243 => Ok((2, 1)), // RISCV_64, RISCV_32
+        default => {
+            raise "unsupported ELF debug relocation";
+        },
+    };
+}
+
+fn advance(Code out, int delta) {
+    if delta > 0 {
+        out.emit(2); // DW_LNS_advance_pc
+        uleb(out, delta);
+    }
+}
+
+fn end_sequence(Code out, int remaining) {
+    advance(out, remaining);
+    out.emit(0);
+    out.emit(1);
+    out.emit(1);
+}
+
+fn header(Code out) {
+    out.word(0);
+    out.emit(4);
+    out.emit(0);
+    out.word(0);
+    // Instruction bytes, max operations, default is_stmt, line_base,
+    // line_range, opcode_base, then operand counts and empty directories.
+    let fields: Vec<byte> = [1, 1, 1, 251, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0];
+    for b in fields {
+        out.emit(b as int);
+    }
+}
+
+fn encode(
+    int machine,
+    int stride,
+    Vec<Definition> functions,
+    Vec<Line> rows,
+) -> Result<Sections, string> {
+    if rows.len() == 0 {
+        raise "empty source map";
+    }
+    let (address, section) = relocation(machine)?;
+    let lines = Code::reserve(64);
+    header(lines);
+    let files: HashMap<string, int> = HashMap::new();
+    let last = -1;
+    let offset = -1;
+    for row in rows {
+        if row.id < last ||
+           row.id < 0 ||
+           row.id >= functions.len() ||
+           row.offset < 0 ||
+           row.offset >= functions[row.id].body.len() ||
+           row.offset % stride != 0 ||
+           (last == row.id && row.offset <= offset) {
+            raise "invalid or unordered code location";
+        }
+        if row.line < 1 || row.line > 0xffffffff || row.column < 0 || row.column > 0xffffffff {
+            raise "invalid line or column";
+        }
+        last = row.id;
+        offset = row.offset;
+        if !files.contains(row.path) {
+            let path = to_bytes(row.path);
+            if path.len() == 0 {
+                raise "empty source path";
+            }
+            for b in path {
+                if b == 0 {
+                    raise "NUL in source path";
+                }
+                lines.emit(b as int);
+            }
+            lines.word(0); // terminator, directory, mtime, length
+            files.insert(row.path, files.len() + 1);
+        }
+    }
+    lines.emit(0);
+    lines.replace_word(6, lines.offset() - 10);
+
+    // Compile unit: name, statement list, low PC and relative high PC.
+    // Subprogram: name, low PC, relative high PC and external flag.
+    let abbrev: Vec<byte> = [
+        1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0, 2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0,
+    ];
+    let info = Code::reserve(64);
+    let ir = Code::reserve(96);
+    let lr = Code::reserve(24);
+    info.word(0);
+    info.emit(4);
+    info.emit(0);
+    fix(ir, info, section, 2, 0);
+    info.emit(8);
+    info.emit(1);
+    text(info, rows[0].path);
+    fix(ir, info, section, 3, 0);
+    fix(ir, info, address, 1, 0);
+    let size = 0;
+    for f in functions {
+        size = ((size + 15) & -16) + f.body.len();
+    }
+    quad(info, size);
+
+    let index = 0;
+    let start = 0;
+    last = -1;
+    let file = 1;
+    let line = 1;
+    let column = 0;
+    for row in rows {
+        if row.id != last {
+            if last >= 0 {
+                end_sequence(lines, functions[last].body.len() - offset);
+            }
+            while index < row.id {
+                start = (start + functions[index].body.len() + 15) & -16;
+                index += 1;
+            }
+            let f = functions[row.id];
+            info.emit(2);
+            text(info, f.symbol);
+            fix(ir, info, address, 1, start);
+            quad(info, f.body.len());
+            lines.emit(0);
+            lines.emit(9);
+            lines.emit(2); // DW_LNE_set_address
+            fix(lr, lines, address, 1, start);
+            last = row.id;
+            offset = 0;
+            file = 1;
+            line = 1;
+            column = 0;
+        }
+        let next = files.get_or(row.path, 0);
+        if next != file {
+            lines.emit(4);
+            uleb(lines, next);
+            file = next;
+        }
+        if row.column != column {
+            lines.emit(5);
+            uleb(lines, row.column);
+            column = row.column;
+        }
+        advance(lines, row.offset - offset);
+        if row.line != line {
+            lines.emit(3);
+            sleb(lines, row.line - line);
+        }
+        lines.emit(1); // DW_LNS_copy
+        offset = row.offset;
+        line = row.line;
+    }
+    end_sequence(lines, functions[last].body.len() - offset);
+    info.emit(0);
+    if lines.offset() >= 0xfffffff0 || info.offset() >= 0xfffffff0 {
+        raise "DWARF32 unit too large";
+    }
+    lines.replace_word(0, lines.offset() - 4);
+    info.replace_word(0, info.offset() - 4);
+    return Ok(new Sections(abbrev, lines.finish(), info.finish(), lr.finish(), ir.finish()));
+}

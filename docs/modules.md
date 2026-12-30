@@ -147,6 +147,58 @@ The test executable enters at `run_module` with registers and a return
 address supplied by the emulator. For a normal application, link the object
 with your program's usual startup files and runtime.
 
+## Linux source maps
+
+Use `finish_debug(rows)?` on an ELF module to produce DWARF 4 line
+tables and function names for x86-64, AArch64 or RV64. It works with
+ordinary modules and [unwind tables](#linux-stack-walking). Each
+`armature::dwarf::Line` takes a definition ID, a byte offset from the
+function start, a source path, a one-based line and a one-based column.
+Use column zero if unknown. The source path is stored in the object.
+
+```coil
+use armature::Target;
+use armature::elf::Module;
+use armature::dwarf::Line;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("report", [0], w));
+    let id = match m.function("forward", f) {
+        Ok(value) => value,
+        Err(_) => { raise "could not emit forward"; },
+    };
+    let calls = m.call_sites(id)?;
+    let (pc, symbol) = calls[0];
+    let rows: Vec<Line> = [new Line(id, 0, "source.coil", 10, 1)];
+    if pc > 0 {
+        rows.push(new Line(id, pc, "source.coil", 11, 5));
+    }
+    let object = m.finish_debug(rows)?;
+}
+```
+
+Submit a nonempty vector ordered by definition ID and then strictly
+increasing offset within each definition. Offsets must point inside the
+body at instruction boundaries. Armature checks fixed-width alignment.
+For x86-64 the producer must know instruction boundaries. Use
+`call_sites(id)?` for named calls in final code order. It returns
+`(offset, symbol)` pairs pointing at the x86 CALL opcode, AArch64 BL or
+the first instruction of a RISC-V call pair. Raw artifacts must use the
+same call conventions. Indirect calls lack a named relocation.
+
+Each row covers the range through the byte before the next row or the
+function end. Omit untracked functions. Each mapped function starts a
+new line sequence, so padding and omitted functions do not inherit the
+preceding line. Source paths must be nonempty and contain no NUL bytes.
+Line and column numbers must fit unsigned 32-bit fields. Invalid maps
+return an error without changing the module. Calling `finish()` still
+produces a snapshot without source maps. For debugging Coil archives,
+see [source breakpoints](coil.md#debug-a-coil-archive).
+
 ## Linux stack walking
 
 For a system backtrace through generated code, construct the module with

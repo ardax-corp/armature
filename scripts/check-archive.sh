@@ -115,6 +115,9 @@ for arch in x86_64 aarch64 riscv64; do
         --import "$choose" choose_amount f64,i64,i64,i64,f64
     "$driver" "$callbacks" --closure bump,scale,positive,relay_word,choose_amount "$arch" "$work/dispatch-provider.o" \
         "${contract[@]}" --callback compose_word 0 apply_word i64,i64,i64
+    "$driver" "$input" --closure weighted_total "$arch" "$work/debug-group.o" --optimize --debug-lines --unwind-tables
+    "$driver" "$deps" --closure combined "$arch" "$work/debug-deps.o" --debug-lines
+    python3 testing/debug_lines.py "$work" "$arch"
     "$driver" "$input" weighted_pick,weighted_total,bump_base "$arch" "$work/group.o" --unwind-tables
     readelf -wf "$work/group.o" > "$work/frames"
     test "$(grep -c ' FDE ' "$work/frames")" -eq 3
@@ -166,6 +169,13 @@ int main(void) {
     return weighted_total(2, 1.5) != 20.5 || weighted_total(-2, 3.5) != 3.5;
 }
 C
+        cc -g "$work/check.c" "$work/debug-deps.o" "$work/debug-group.o" -o "$work/debug-native"
+        "$work/debug-native"
+        if command -v gdb >/dev/null; then
+            DEBUGINFOD_URLS= gdb -nx -batch -ex 'info line adapters/fixtures/group.coil:19' \
+                "$work/debug-native" > "$work/line"
+            grep -q 'weighted_total+' "$work/line"
+        fi
         cc "$work/check.c" "$work/closure.o" "$work/group.o" -o "$work/group"
         "$work/group"
         cc "$work/check.c" "$work/closure.o" "$work/caller.o" "$work/provider.o" -o "$work/split"
@@ -184,6 +194,9 @@ reject() {
     grep -q "$pattern" "$work/error" || { cat "$work/error" >&2; exit 1; }
     cmp "$work/group.o" "$work/existing.o"
 }
+coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtures/group.coil -o "$work/stripped.ccoil"
+reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
+reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$input" 'missing function' weighted x86_64 "$work/existing.o"
 reject "$input" 'repeated function' bump_base,bump_base x86_64 "$work/existing.o"
 reject "$input" 'unbound MIR call target' weighted_total x86_64 "$work/existing.o"

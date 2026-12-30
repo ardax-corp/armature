@@ -27,14 +27,19 @@ output=$4
 shift 4
 # Stage next to the destination to publish with a single rename.
 tmp=$(mktemp -d -- "$(dirname -- "$output")/.armature.XXXXXXXX")
-trap 'rm -f -- "$tmp/bodies.cnmir" "$tmp/module.o"; rmdir -- "$tmp"' EXIT
+trap 'rm -f -- "$tmp/bodies.cnmir" "$tmp/module.o" "$tmp/lines"; rmdir -- "$tmp"' EXIT
 # Resolve symbolic labels in the same archive decode as dependency selection.
 # Only positional label arguments are replaced. Keep shell arguments intact.
 options=("$@")
 requests=()
 positions=()
+source_map=()
 for ((i=0; i < $#; i++)); do
     case ${options[i]} in
+        --debug-lines)
+            if (( ${#source_map[@]} )); then echo "repeated --debug-lines" >&2; exit 2; fi
+            source_map=(--line-map "$tmp/lines")
+            map_at=$i ;;
         --import|--capture|--function|--factory|--capture-in|--capture-all-in)
             kind=${options[i]#--}
             value=${options[i+1]:-}
@@ -64,7 +69,7 @@ for ((i=0; i < $#; i++)); do
         --callback) ((i+=4)) ;;
     esac
 done
-reply=$("$selector" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
+reply=$("$selector" "${source_map[@]}" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
 mapfile -t lines <<< "$reply"
 if (( ${#lines[@]} != 1 + ${#positions[@]} )); then
     echo "Unexpected archive selector output. Rebuild with scripts/build-archive.sh" >&2
@@ -73,5 +78,8 @@ fi
 for i in "${!positions[@]}"; do
     options[${positions[i]}]=${lines[i+1]}
 done
+if (( ${#source_map[@]} )); then
+    options=("${options[@]:0:map_at}" "${source_map[@]}" "${options[@]:map_at+1}")
+fi
 "$emitter" "$arch" "${lines[0]}" "$tmp/bodies.cnmir" "${options[@]}" > "$tmp/module.o"
 mv -T -- "$tmp/module.o" "$output"

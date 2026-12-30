@@ -4,7 +4,7 @@ use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use coil::objects::object_module;
+use coil::objects::{object_module, debug_object};
 use text::Searchable;
 use coil::optimize::prepare;
 use env::args;
@@ -89,12 +89,19 @@ fn main() {
     let queue = "";
     let optimize = false;
     let tables = false;
+    let source_map = "";
     let locations = false;
     let access = MemoryAccess::Disabled;
     while at < argv.len() {
         if argv[at] == "--optimize" && !optimize {
             optimize = true;
             at += 1;
+        } else if argv[at] == "--line-map" && source_map == "" && at + 1 < argv.len() {
+            source_map = argv[at + 1];
+            if source_map == "" {
+                raise "missing source map";
+            }
+            at += 2;
         } else if argv[at] == "--unwind-tables" && !tables {
             tables = true;
             at += 1;
@@ -227,7 +234,12 @@ fn main() {
             i = i + 1;
         }
     }
-    if write_all(stdout(), module.finish()).is_err() {
+    let object = if source_map == "" {
+        module.finish()
+    } else {
+        debug_object(module, names, source_map)?
+    };
+    if write_all(stdout(), object).is_err() {
         raise "write failed";
     }
 }

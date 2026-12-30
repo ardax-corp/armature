@@ -398,8 +398,53 @@ a newer archive, rebuild the selector using the same Coil revision as the
 producer. If the MIR version changes, the adapter needs an explicit format
 review. Run `scripts/check-archive.sh` after building to exercise all three
 targets, compare grouped and split execution on the host and test failure
-handling. This driver produces a C-callable object. It does not initialize
+handling. The source-map tests use `ld.lld`, Python 3 and GNU binutils,
+plus GDB when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
+
+## Debug a Coil archive
+
+Use `--debug-lines` with the [archive driver](#compile-selected-functions-from-a-coil-archive)
+to add [DWARF source maps](modules.md#linux-source-maps) to Linux
+objects. To walk the stack through generated functions, also pass
+`--unwind-tables`. After building the driver, try this from the
+repository root on x86-64 Linux.
+
+```sh
+coil compile -g1 --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/group.coil -o target/group.ccoil
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
+    x86_64 target/group-debug.o --optimize --debug-lines --unwind-tables
+readelf -wL target/group-debug.o
+cat > target/group-main.c <<'C'
+extern double weighted_total(long, double);
+int main(void) {
+    return weighted_total(2, 1.5) != 20.5;
+}
+C
+cc -g target/group-main.c target/group-debug.o -o target/group-debug
+gdb -q -ex 'break adapters/fixtures/group.coil:19' -ex run -ex bt target/group-debug
+```
+
+GDB stops at the call to `weighted_pick` inside `weighted_total`.
+Type `continue` to finish. Use the same source revision and working
+directory as the archive producer, or configure GDB's source path.
+
+The driver maps a function entry to its earliest known outer source
+location. It also maps direct calls between selected bodies after
+optimization and final layout. It uses the outer call site for inlined
+code. When calls to the same callee have different or missing positions,
+the driver skips the ambiguous call rows. A debugger displays the
+previous row until the next known location in that function. These
+sparse rows support breakpoints and backtraces. Statement-by-statement
+stepping, local variables and inline frame reconstruction remain pending.
+
+The archive must carry recorded line information. Recompile with
+`-g1` or `-g2` if the selection has none. File paths containing tabs,
+line breaks or NUL are unsupported. The archive selector reads recorded
+coordinates without reopening the source files. The text MIR wrapper
+lacks this source table. Panic reporting via `--sites` and
+`--coil-unwind` remains independent.
 
 ## Binary MIR from a compiler driver
 
