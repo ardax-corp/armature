@@ -1,3 +1,4 @@
+use armature::simplify::propagate_branches;
 use tests::assert;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -82,4 +83,68 @@ test("unsigned comparison respects sign extension of I128 literals") {
     } else {
         raise "missing jump";
     }
+}
+
+test("propagate a comparison through executable edges and ignore a conflicting dead edge") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    let minus = entry.push(Node::Const(w, 4294967295));
+    let zero = entry.push(Node::Const(w, 0));
+    let test = entry.push(Node::Apply(Binary::LtS, minus, zero));
+    entry.exit = Exit::Jump(new Edge(1, [test, minus, zero]));
+    let select = Block::new([w, w, w]);
+    select.exit = Exit::Branch(0, new Edge(2, [1]), new Edge(2, [2]));
+    let join = Block::new([w]);
+    let limit = join.push(Node::Const(w, 1));
+    let above = join.push(Node::Apply(Binary::GtU, 0, limit));
+    join.exit = Exit::Branch(above, new Edge(3, [0]), new Edge(2, [limit]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, select, join, done], w);
+    let local = transform_graph(g, simplify_branches)?;
+    assert!(matches!(Exit::Branch(_, _, _), local.blocks[1].exit));
+    let out = transform_graph(g, propagate_branches)?;
+    for i in 1..3 {
+        if let Exit::Jump(edge) = out.blocks[i].exit {
+            assert!(edge.target == i + 1 && edge.args[0] == 2 - i);
+        } else {
+            raise "lost a propagated constant";
+        }
+    }
+}
+
+test("weaken an optimistic condition after a loop backedge and revisit downstream blocks") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    let one = entry.push(Node::Const(w, 1));
+    entry.exit = Exit::Jump(new Edge(1, [one]));
+    let header = Block::new([w]);
+    header.exit = Exit::Jump(new Edge(2, [0]));
+    let body = Block::new([w]);
+    let zero = body.push(Node::Const(w, 0));
+    body.exit = Exit::Branch(0, new Edge(1, [zero]), new Edge(3, [0]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, header, body, done], w);
+    let out = transform_graph(g, propagate_branches)?;
+    assert!(matches!(Exit::Branch(_, _, _), out.blocks[2].exit));
+}
+
+test("merge equal I32 bit patterns and keep conflicting arguments independent") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    let neg = entry.push(Node::Const(w, -1));
+    let all = entry.push(Node::Const(w, 4294967295));
+    let zero = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Branch(0, new Edge(1, [neg, zero]), new Edge(1, [all, neg]));
+    let join = Block::new([w, w]);
+    join.exit = Exit::Branch(0, new Edge(2, [1]), new Edge(0, [0]));
+    let second = Block::new([w]);
+    second.exit = Exit::Branch(0, new Edge(0, [0]), new Edge(3, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([entry, join, second, end], w), propagate_branches)?;
+    assert!(matches!(Exit::Branch(_, _, _), out.blocks[0].exit));
+    assert!(matches!(Exit::Jump(_), out.blocks[1].exit));
+    assert!(matches!(Exit::Branch(_, _, _), out.blocks[2].exit));
 }

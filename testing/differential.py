@@ -328,6 +328,37 @@ def constant_branches(arch, path):
                     raise RuntimeError(f"{arch} {width} {x} {op} {y}: {failure}")
 
 
+def propagated_conditions(arch, path):
+    # The second visit must reach the exit. Folding at the first visit
+    # would leave an infinite loop. Keep stores on both iterations.
+    entry = Block(5)
+    one = entry.push("const", 64, 1)
+    entry.edges = [(1, [one, 0, 2])]
+    body = Block(3)
+    zero = body.push("const", 64, 0)
+    body.push("store", 64, 0)
+    body.value = body.push("ne", 32, 0, zero)
+    body.edges = [(1, [zero, 1, 2]), (2, [1])]
+    failure = check(arch, [entry, body, Block(1)], inputs(0), path)
+    if failure:
+        raise RuntimeError(f"{arch} changing loop predicate: {failure}")
+
+    # Two forwarding paths agree on the comparison operand. The data
+    # argument is still selected at runtime. Exercise both paths.
+    entry = Block(5)
+    high = entry.push("const", 64, -1)
+    entry.value = entry.push("eq", 32, 4, entry.push("const", 64, 1))
+    entry.edges = [(1, [high, 0]), (2, [high, 1])]
+    join = Block(2)
+    join.value = join.push("gtu", 32, 0, join.push("const", 64, 1))
+    join.edges = [(3, [1]), (3, [0])]
+    blocks = [entry, Block(2, edges=[(2, [0, 1])]), join, Block(1)]
+    for seed in (0, 1):
+        failure = check(arch, blocks, inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} partial join constants: {failure}")
+
+
 def dead_loop(arch, path):
     # The accumulator keeps its own previous value live locally, but no
     # observable operation ever consumes it, including after loop exit.
@@ -375,6 +406,7 @@ def main():
             probe(arch, path)
             constant_chain(arch, path)
             constant_branches(arch, path)
+            propagated_conditions(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)

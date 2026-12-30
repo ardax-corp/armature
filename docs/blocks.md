@@ -362,6 +362,55 @@ The [example](#example) shows the pass order. Its comparison depends on
 two arguments, so it stays dynamic. If both operands were the same ID,
 the less-than test would always take the false edge.
 
+### Propagating branch conditions across blocks
+
+Choose `propagate_branches` in place of `simplify_branches` to include
+constants passed through block parameters. It performs the local checks
+too. A parameter is constant when every executable incoming edge supplies
+the same value. Different parameters of the same block can have different
+answers. For example, both paths here send a true flag, but the caller
+chooses which integer to return.
+
+```coil
+use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
+use armature::ir::{Node, Width};
+use armature::simplify::propagate_branches;
+use armature::merge::merge_blocks;
+use armature::dead::remove_dead_values;
+use armature::graph::generate_graph;
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let entry = Block::new([Width::Bool, w, w]);
+    let flag = entry.push(Node::Const(Width::Bool, 1));
+    entry.exit = Exit::Branch(0, new Edge(1, [flag, 1]), new Edge(1, [flag, 2]));
+    let join = Block::new([Width::Bool, w]);
+    join.exit = Exit::Branch(0, new Edge(2, [1]), new Edge(3, [1]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let fail = Block::new([w]);
+    fail.exit = Exit::Trap(0, 0);
+    let g = new Graph([entry, join, done, fail], w);
+    let simplified = transform_graph(g, propagate_branches)?;
+    let merged = transform_graph(simplified, merge_blocks)?;
+    let compact = transform_graph(merged, remove_dead_values)?;
+    let code = generate_graph(new SystemV(), compact)?;
+}
+```
+
+The join becomes a jump. Merging removes the unreachable trap and dead
+value elimination drops the flag. The entry branch still selects the data.
+Entry parameters always represent unknown caller inputs, even with jumps
+back to entry. A loop that first supplies true and later false keeps its
+dynamic test.
+
+The worklist tracks literals, forwarded parameters and integer comparisons
+of known operands. Arithmetic, loads and calls do not produce known values.
+The pass rewrites only exits and waits for all reachable paths to agree.
+Storage scales with the number of blocks and reachable parameters. Use
+the local pass to skip the worklist when compile time matters most.
+
 ### Merging blocks and removing dead values
 
 Use `transform_graph(g, merge_blocks)?` to remove unreachable blocks and

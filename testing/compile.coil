@@ -1,4 +1,4 @@
-use armature::simplify::simplify_branches;
+use armature::simplify::propagate_branches;
 use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::graph::transform_graph;
@@ -189,7 +189,7 @@ fn main() {
     let reader = new Reader(data, 0, parse_int(argv[3])?);
     let g = reader.graph();
     if argv.len() == 5 {
-        g = match transform_graph(g, simplify_branches) {
+        g = match transform_graph(g, propagate_branches) {
             Ok(graph) => graph,
             Err(_) => {
                 raise "invalid branch simplification";

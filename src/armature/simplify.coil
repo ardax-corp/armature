@@ -52,35 +52,133 @@ fn compare(Binary op, int x, int y) -> bool {
     };
 }
 
-fn decision(Block b, int id) -> Option<bool> {
-    let base = b.params.len();
-    if id < base {
+// The local pass and blocks without incoming facts use an empty row.
+fn literal(Block b, Vec<Option<int>> params, int id) -> Option<int> {
+    if id < b.params.len() {
+        if id < params.len() {
+            return params[id];
+        }
         return None;
     }
-    let node = b.nodes[id - base];
-    if let Node::Const(w, n) = node {
-        return Some(signed_value(w, n) != 0);
-    }
-    // Floating comparisons have a separate node and may involve NaNs.
-    if let Node::Apply(op, a, c) = node {
-        if is_comparison(op) {
-            if a == c {
-                return Some(compare(op, 0, 0));
-            }
-            if a >= base && c >= base {
-                if let Node::Const(w, x) = b.nodes[a - base] {
-                    if let Node::Const(_, y) = b.nodes[c - base] {
-                        return Some(compare(op, signed_value(w, x), signed_value(w, y)));
-                    }
-                }
-            }
-        }
+    if let Node::Const(w, n) = b.nodes[id - b.params.len()] {
+        return Some(signed_value(w, n));
     }
     return None;
 }
 
-/// Use with transform_graph. Preserve the original graph if no exit changes.
+fn bit(bool result) -> Option<int> {
+    if result {
+        return Some(1);
+    }
+    return Some(0);
+}
+
+// Limit inspection to an edge argument or condition and its immediate
+// operands. No recursion or table indexed by every node in the graph.
+fn value(Block b, Vec<Option<int>> params, int id) -> Option<int> {
+    if id >= b.params.len() {
+        // Floating comparisons have a separate node and may involve NaNs.
+        if let Node::Apply(op, a, c) = b.nodes[id - b.params.len()] {
+            if is_comparison(op) {
+                if a == c {
+                    return bit(compare(op, 0, 0));
+                }
+                if let Some(x) = literal(b, params, a) {
+                    if let Some(y) = literal(b, params, c) {
+                        return bit(compare(op, x, y));
+                    }
+                }
+                return None;
+            }
+        }
+    }
+    return literal(b, params, id);
+}
+
+fn decision(Block b, Vec<Option<int>> params, int id) -> Option<bool> {
+    if let Some(n) = value(b, params, id) {
+        return Some(n != 0);
+    }
+    return None;
+}
+
+// 0 unseen, 1 queued, 2 processed. Once reached, a parameter can only
+// change from a constant to unknown. Never specialize the entry signature.
+class Flow {
+    pub rows: Vec<Vec<Option<int>>>,
+    pub state: Vec<int>,
+    pub pending: Vec<int>,
+}
+
+impl Flow {
+    pub fn send(Block b, Vec<Option<int>> params, Edge edge) {
+        let dest = edge.target;
+        if dest == 0 {
+            return;
+        }
+        let first = self.state[dest] == 0;
+        let changed = first;
+        if first {
+            let row: Vec<Option<int>> = Vec::with_capacity(edge.args.len());
+            for arg in edge.args {
+                row.push(value(b, params, arg));
+            }
+            self.rows[dest] = row;
+        } else {
+            for i in 0..edge.args.len() {
+                if self.rows[dest][i].is_some() &&
+                   self.rows[dest][i] != value(b, params, edge.args[i]) {
+                    self.rows[dest][i] = None;
+                    changed = true;
+                }
+            }
+        }
+        if changed && self.state[dest] != 1 {
+            self.pending.push(dest);
+            self.state[dest] = 1;
+        }
+    }
+}
+
+/// Use with transform_graph to include constants passed on executable
+/// edges. Wait for all backedges and joins to settle before editing exits.
+fn propagate_branches(Graph g) -> Graph {
+    let rows: Vec<Vec<Option<int>>> = Vec::with_capacity(g.blocks.len());
+    let state: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let empty: Vec<Option<int>> = Vec::new();
+    for block in g.blocks {
+        rows.push(empty);
+        state.push(0);
+    }
+    let flow = new Flow(rows, state, [0]);
+    while let Some(i) = flow.pending.pop() {
+        flow.state[i] = 2;
+        let b = g.blocks[i];
+        let params = flow.rows[i];
+        match b.exit {
+            Exit::Jump(e) => flow.send(b, params, e),
+            Exit::Branch(id, yes, no) => {
+                let known = decision(b, params, id);
+                if known != Some(false) {
+                    flow.send(b, params, yes);
+                }
+                if known != Some(true) {
+                    flow.send(b, params, no);
+                }
+            },
+            default => {},
+        }
+    }
+    return rewrite(g, flow.rows);
+}
+
+/// Use with transform_graph for local checks without cross-block analysis.
 fn simplify_branches(Graph g) -> Graph {
+    return rewrite(g, Vec::new());
+}
+
+fn rewrite(Graph g, Vec<Vec<Option<int>>> rows) -> Graph {
+    let empty: Vec<Option<int>> = Vec::new();
     let out: Vec<Block> = Vec::new();
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
@@ -88,7 +186,12 @@ fn simplify_branches(Graph g) -> Graph {
             let known = if same_edge(yes, no) {
                 Some(true)
             } else {
-                decision(b, id)
+                let params = if rows.len() == 0 {
+                    empty
+                } else {
+                    rows[i]
+                };
+                decision(b, params, id)
             };
             if let Some(taken) = known {
                 if out.len() == 0 {
