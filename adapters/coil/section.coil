@@ -2846,6 +2846,9 @@ fn decode_group(
             if generated.contains(item.symbol) {
                 raise "MIR capture dispatcher aliases extern";
             }
+            if access == MemoryAccess::Disabled && item.uses_pointer() {
+                raise "raw MIR extern pointer requires memory access";
+            }
             let lowered = item.prototype()?;
             if let Some(previous) = prototypes.get(item.symbol) {
                 if previous != item.tags {

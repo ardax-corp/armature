@@ -32,6 +32,8 @@ const U32 = 10;
 
 const U64 = 11;
 
+const PTR = 12;
+
 const F32 = 17;
 
 class CBinding {
@@ -66,6 +68,9 @@ fn tag_name(string name) -> Result<int, string> {
     if name == "u64" {
         return Ok(U64);
     }
+    if name == "ptr" {
+        return Ok(PTR);
+    }
     if name == "f32" {
         return Ok(F32);
     }
@@ -75,7 +80,7 @@ fn tag_name(string name) -> Result<int, string> {
     if name == "bool" {
         return Ok(BOOL);
     }
-    raise "expected an integer, f32, f64 or bool for extern";
+    raise "expected an integer, ptr, f32, f64 or bool for extern";
 }
 
 fn width_tag(Width w) -> Result<int, string> {
@@ -111,7 +116,7 @@ fn abi_width(int tag) -> Result<Width, string> {
     if tag == BOOL {
         return Ok(Width::Bool);
     }
-    if tag == I64 || tag == U64 {
+    if tag == I64 || tag == U64 || tag == PTR {
         return Ok(Width::I64);
     }
     if tag >= I8 && tag <= U32 {
@@ -155,6 +160,15 @@ impl CBinding {
             tags.push(width_tag(w)?);
         }
         return Ok(new CBinding(name, symbol, tags));
+    }
+
+    pub fn uses_pointer() -> bool {
+        for tag in self.tags {
+            if tag == PTR {
+                return true;
+            }
+        }
+        return false;
     }
 
     pub fn prototype() -> Result<Prototype, string> {

@@ -1,0 +1,24 @@
+use io::sync::println;
+
+extern "c" {
+    fn offset_cell(ptr<int32> base, int offset) -> ptr<int32>;
+    fn read_cell(ptr<int32> cell) -> int32;
+    fn first_cell() -> ptr<int32>;
+}
+
+#[inline(never)]
+fn lookup(ptr<int32> base, int offset) -> ptr<int32> {
+    return offset_cell(base, offset);
+}
+
+#[inline(never)]
+fn read_offset(int offset) -> int {
+    let base = first_cell();
+    let cell = offset_cell(base, offset);
+    return read_cell(cell);
+}
+
+fn main() {
+    println(read_offset(1).show())?;
+    println(read_cell(lookup(first_cell(), 0)).show())?;
+}

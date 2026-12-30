@@ -30,6 +30,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapt
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_bool.coil -o "$work/extern-bool.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_void.coil -o "$work/extern-void.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_integers.coil -o "$work/extern-integers.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_ptr.coil -o "$work/extern-ptr.ccoil"
 python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
@@ -157,6 +158,10 @@ for arch in x86_64 aarch64 riscv64; do
             --extern step_int8 step_int8 i8,i8 --extern step_int16 step_int16 i16,i16 \
             --extern step_uint8 step_uint8 u8,u8 --extern step_uint16 step_uint16 u16,u16 \
             --extern step_uint32 step_uint32 u32,u32 --extern step_uint64 step_uint64 u64,u64
+        "$driver" "$work/extern-ptr.ccoil" lookup,read_offset "$arch" "$work/extern-ptr.o" \
+            "${flags[@]}" --allow-memory --debug-lines --unwind-tables \
+            --extern offset_cell offset_cell ptr,ptr,i64 --extern first_cell first_cell ptr \
+            --extern read_cell read_cell i32,ptr
         "$driver" "$work/extern-bool.ccoil" flag,word,negative "$arch" "$work/extern-bool.o" \
             "${flags[@]}" --extern choose_flag read_byte bool,bool,i64 --extern choose_word read_word i32,bool,i64 \
             --extern test_double below_zero bool,f64 --debug-lines --unwind-tables
@@ -166,6 +171,8 @@ for arch in x86_64 aarch64 riscv64; do
         if [[ $arch == "$(uname -m)" ]]; then
             cc -O2 tests/extern_integers.c "$work/extern-integers.o" -o "$work/extern-integers"
             "$work/extern-integers"
+            cc -O2 tests/extern_ptr.c "$work/extern-ptr.o" -o "$work/extern-ptr"
+            "$work/extern-ptr"
             cc tests/extern_void.c "$work/extern-void.o" -o "$work/extern-void"
             "$work/extern-void"
             cc tests/extern_bool.c "$work/extern-bool.o" -o "$work/extern-bool"
@@ -260,6 +267,12 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/extern-ptr.ccoil" 'raw MIR extern pointer requires memory access' lookup x86_64 "$work/existing.o" \
+    --extern offset_cell offset_cell ptr,ptr,i64
+reject "$work/extern-ptr.ccoil" 'extern parameter mismatch' lookup x86_64 "$work/existing.o" \
+    --allow-memory --extern offset_cell offset_cell ptr,i64,i64
+reject "$work/extern-ptr.ccoil" 'extern result mismatch' lookup x86_64 "$work/existing.o" \
+    --allow-memory --extern offset_cell offset_cell i64,ptr,i64
 reject "$work/extern-integers.ccoil" 'conflicting MIR extern signatures' wrap_int8,wrap_uint8 x86_64 "$work/existing.o" \
     --extern step_int8 same i8,i8 --extern step_uint8 same u8,u8
 reject "$work/extern-integers.ccoil" 'extern parameter mismatch' wrap_int16 x86_64 "$work/existing.o" \

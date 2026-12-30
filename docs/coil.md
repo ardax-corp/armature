@@ -445,6 +445,7 @@ Coil-facing entry points keep their usual scalar representations.
 | `float` | `f64` | `double` | Passed directly |
 | `float32` | `f32` | `float` | Narrow the argument and widen the result to double |
 | `bool` | `bool` | `uint8_t` | Pass 0 or 1 and test the returned byte for nonzero |
+| `ptr`, `ptr<T>` | `ptr` | `void *`, `T *` | Pass a raw address with `--allow-memory` |
 | No result | `void` | `void` | Call for effects only |
 
 For example, bind [wrap_uint16](../adapters/fixtures/extern_integers.coil)'s
@@ -492,8 +493,36 @@ target/check-extern32
 The importer recognizes the format 35 sequence that loads, retains and
 roots three loader handles. Scalar argument calculations can follow in
 the same block. The call must immediately clear and release those roots.
-Other handle lifetimes, variadic calls, pointers, strings,
+Other handle lifetimes, variadic calls, managed buffers, strings,
 structs and callbacks through C extern declarations remain unsupported.
+
+### Pass raw pointers through C calls
+
+Use `ptr` for both untyped and typed raw pointers. The selected Linux
+targets pass these addresses in a 64-bit word. The binding checks the
+pointer tag separately from `i64`. It cannot check the pointee type.
+The archive driver requires `--allow-memory`, which also enables
+[ordinary memory operations](#compile-raw-memory-operations). In library code
+set `options.access` to `MemoryAccess::Bytewise` for a portable choice.
+
+In [this example](../adapters/fixtures/extern_ptr.coil), `lookup` returns
+an interior pointer into a caller-owned array. `read_offset` takes the
+address from one C call and passes it through two more.
+
+```sh
+coil compile --root ../coil-stdlib/src --allow-libc --fold-calls off --auto-par off \
+    adapters/fixtures/extern_ptr.coil -o target/ptr.ccoil
+scripts/archive-object.sh target/ptr.ccoil lookup,read_offset x86_64 target/ptr.o \
+    --allow-memory --extern offset_cell offset_cell ptr,ptr,i64 \
+    --extern first_cell first_cell ptr --extern read_cell read_cell i32,ptr
+cc tests/extern_ptr.c target/ptr.o -o target/check-ptr
+target/check-ptr
+```
+
+Pass only valid native addresses or null when the C function allows it.
+Keep the storage alive for every use, including uses of returned aliases.
+This path passes the address unchanged. It cannot pin, copy or write back
+a Coil collection. Never supply a managed handle as a raw address.
 
 ## Debug a Coil archive
 

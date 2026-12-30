@@ -139,7 +139,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    repeated calls. [Module signature checks](docs/modules.md#checking-call-signatures)
    cover named scalar calls. The archive importer accepts explicitly bound
    [scalar C externs](docs/coil.md#link-a-scalar-c-extern) with signed and unsigned
-   8-, 16-, 32- and 64-bit integers, both float widths, byte booleans and
+   8-, 16-, 32- and 64-bit integers, both float widths, byte booleans,
+   [raw pointers](docs/coil.md#pass-raw-pointers-through-c-calls) and
    [void results](docs/calls.md#calling-and-defining-void-functions). [Typed callbacks](docs/calls.md#calling-through-a-function-pointer)
    check arguments against explicit prototypes. [C layout](docs/memory.md#c-structs-and-arrays)
    supports nested records and arrays passed by pointer. [Small integer structs](docs/calls.md#small-structs-by-value)
