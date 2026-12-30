@@ -146,6 +146,24 @@ struct double_integer { double value; word key; };
 struct floats3 { float v[3]; };
 struct floats4 { float v[4]; };
 
+#define FLOAT_RESULT(N) \
+    static struct floats##N produce##N(float x) { \
+        union { unsigned u; float f; } nan = {0x7fc01234u}; \
+        struct floats##N out = {{x, nan.f, 42.5f}}; \
+        out.v[N-1] = -0.0f; \
+        return out; \
+    } \
+    extern struct floats##N reverse_floats##N(struct floats##N *, struct floats##N (*)(float), float); \
+    static int test_result##N(void) { \
+        struct { unsigned before; struct floats##N tmp; unsigned after; } box = {9, {{0}}, 17}; \
+        struct floats##N out = reverse_floats##N(&box.tmp, produce##N, -1.5f); \
+        union { float f; unsigned u; } zero = {out.v[0]}, nan = {out.v[1]}; \
+        return box.before == 9 && box.after == 17 && zero.u == 0x80000000u && \
+               nan.u == 0x7fc01234u && (N == 3 || out.v[2] == 42.5f) && out.v[N-1] == -1.5f; \
+    }
+FLOAT_RESULT(3)
+FLOAT_RESULT(4)
+
 #define FLOATS(N, P, PREFIX, OK) \
     extern word floats_##N##_##P(PREFIX struct floats##N, float, word); \
     word check_floats_##N##_##P(PREFIX struct floats##N p, float tail, word tag) { \
@@ -587,6 +605,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_float_records(void) {
+    if (!test_result3() || !test_result4()) return __LINE__;
     if (!test_floats()) return __LINE__;
     if (!check_hfa_moves()) return __LINE__;
     if (!check_hfa_result3() || !check_hfa_result4()) return __LINE__;

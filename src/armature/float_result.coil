@@ -1,0 +1,113 @@
+// Natural C records containing two to four consecutive F32 fields.
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::records::Sink;
+use armature::records::F32Pair;
+use armature::records::packed_pair;
+use armature::records::unpack_pair;
+use armature::records::pair_result;
+use armature::records::result_fields;
+use armature::word_args::PlanError;
+
+enum FloatReturn {
+    IntegerWords,
+    FloatingWords,
+    Individual,
+}
+
+class FloatResult {
+    count: int,
+    policy: FloatReturn,
+}
+
+impl FloatResult {
+    pub static fn new(int count, FloatReturn policy) -> Result<FloatResult, PlanError> {
+        if count < 2 || count > 4 {
+            raise PlanError::InvalidFloats(0);
+        }
+        return Ok(new FloatResult(count, policy));
+    }
+
+    /// A leading I64 in IR only. The ABI still returns every field in registers.
+    pub fn buffered() -> bool {
+        return self.count > 2 && self.policy == FloatReturn::Individual;
+    }
+
+    pub fn width() -> Width {
+        if self.count == 2 {
+            return Width::F32Pair;
+        }
+        return match self.policy {
+            FloatReturn::IntegerWords => Width::I64Pair,
+            FloatReturn::FloatingWords => Width::F64Pair,
+            FloatReturn::Individual => if self.count == 3 {
+                Width::F32TripleResult
+            } else {
+                Width::F32QuadResult
+            },
+        };
+    }
+
+    fn packing() -> F32Pair {
+        return if self.policy == FloatReturn::IntegerWords {
+            F32Pair::PackedInteger
+        } else {
+            F32Pair::PackedFloat
+        };
+    }
+
+    /// Supply the leading parameter ID as destination for a buffered return.
+    pub fn pack<T: Sink>(T sink, int destination, Vec<int> fields) -> Result<int, PlanError> {
+        if fields.len() != self.count {
+            raise PlanError::ValueCount(self.count, fields.len());
+        }
+        if self.count == 2 {
+            return Ok(pair_result(sink, fields[0], fields[1]));
+        }
+        if self.buffered() {
+            if destination < 0 {
+                raise PlanError::MissingCopy;
+            }
+            let offset = 0;
+            for field in fields {
+                let _ = sink.append_node(Node::StoreAt(destination, offset, field));
+                offset = offset + 4;
+            }
+            return Ok(destination);
+        }
+        let last = if self.count == 4 {
+            fields[3]
+        } else {
+            sink.append_node(Node::Const(Width::F32, 0))
+        };
+        let kind = self.packing();
+        let first = packed_pair(sink, kind, fields[0], fields[1]);
+        let second = packed_pair(sink, kind, fields[2], last);
+        return Ok(sink.append_node(Node::Words(first, second)));
+    }
+
+    pub fn fields<T: Sink>(T sink, int value) -> Vec<int> {
+        if self.count == 2 {
+            let (x, y) = result_fields(sink, value);
+            return [x, y];
+        }
+        if self.buffered() {
+            let ids: Vec<int> = Vec::with_capacity(self.count);
+            while ids.len() < self.count {
+                let field = sink.append_node(Node::LoadAt(Width::F32, value, ids.len() * 4));
+                ids.push(field);
+            }
+            return ids;
+        }
+        let kind = self.packing();
+        let first = sink.append_node(Node::Word(value, 0));
+        let second = sink.append_node(Node::Word(value, 1));
+        let (a, b) = unpack_pair(sink, kind, first);
+        let (c, d) = unpack_pair(sink, kind, second);
+        return if self.count == 3 {
+            [a, b, c]
+        } else {
+            [a, b, c, d]
+        };
+    }
+}

@@ -1,3 +1,4 @@
+use armature::ir::single_result;
 use armature::ir::buffer_result;
 use armature::ir::check_signature;
 use armature::ir::Width;
@@ -14,6 +15,7 @@ enum Location {
     IntegerPair(int, int),
     Float(int),
     FloatPair(int, int),
+    Singles(int),
     Doubles(int), // First n FP argument registers, in declaration order.
     Mixed(int, int), // Integer register, floating register, in either field order.
     Stack(int),
@@ -119,7 +121,7 @@ impl Convention {
         }
         let output = if buffer_result(result) && result != Width::IndirectResult {
             if let Buffer::DedicatedDoubles(_) = self.buffer {
-                let count = if result == Width::F64TripleResult {
+                let count = if result == Width::F64TripleResult || result == Width::F32TripleResult {
                     3
                 } else {
                     4
@@ -127,9 +129,13 @@ impl Convention {
                 if self.floats.len() < count {
                     raise Error::Unsupported("not enough floating result registers");
                 }
-                Location::Doubles(count)
+                if single_result(result) {
+                    Location::Singles(count)
+                } else {
+                    Location::Doubles(count)
+                }
             } else {
-                raise Error::Unsupported("homogeneous double result");
+                raise Error::Unsupported("homogeneous floating result");
             }
         } else if mixed && self.mixed_return == MixedReturn::Separate {
             Location::Mixed(self.integer.result, self.float_result)

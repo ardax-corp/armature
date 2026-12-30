@@ -23,10 +23,19 @@ enum Width {
     // The same IR buffer contract, with the ABI result in FP registers.
     F64TripleResult,
     F64QuadResult,
+    F32TripleResult,
+    F32QuadResult,
+}
+
+fn single_result(Width w) -> bool {
+    return w == Width::F32TripleResult || w == Width::F32QuadResult;
 }
 
 fn buffer_result(Width w) -> bool {
-    return w == Width::IndirectResult || w == Width::F64TripleResult || w == Width::F64QuadResult;
+    return single_result(w) ||
+           w == Width::IndirectResult ||
+           w == Width::F64TripleResult ||
+           w == Width::F64QuadResult;
 }
 
 fn mixed_record(Width w) -> bool {
@@ -955,6 +964,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::I32F32 => Err(Error::InvalidConversion(id)),
                         Width::F32I32 => Err(Error::InvalidConversion(id)),
                         Width::F64TripleResult => Err(Error::InvalidConversion(id)),
+                        Width::F32TripleResult => Err(Error::InvalidConversion(id)),
+                        Width::F32QuadResult => Err(Error::InvalidConversion(id)),
                         Width::F64QuadResult => Err(Error::InvalidConversion(id)),
                         Width::IndirectResult => Err(Error::InvalidConversion(id)),
                         Width::I128 => Err(Error::InvalidConversion(id)),

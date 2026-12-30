@@ -1,3 +1,5 @@
+use armature::float_result::FloatResult;
+use armature::float_result::FloatReturn;
 use armature::large_args::LargeArgument;
 use armature::large_args::Passing;
 use armature::layout::Layout;
@@ -245,4 +247,13 @@ fn large_argument(Native target, Layout layout) -> Result<LargeArgument, LayoutE
         Passing::PrivateCopy
     };
     return LargeArgument::new(layout, mode);
+}
+
+fn float_result(Native target, int count) -> Result<FloatResult, PlanError> {
+    let policy = match target {
+        Native::SystemV64 => FloatReturn::FloatingWords,
+        Native::Aapcs64 => FloatReturn::Individual,
+        Native::Lp64d => FloatReturn::IntegerWords,
+    };
+    return FloatResult::new(count, policy);
 }

@@ -1,4 +1,5 @@
-use armature::fp::double_stores;
+use armature::builtins::float_result;
+use armature::fp::field_stores;
 use armature::passes::last_uses;
 use armature::builtins::large_result;
 use armature::builtins::large_argument;
@@ -727,7 +728,12 @@ test("large results select homogeneous double markers only for matching AAPCS64 
 
 test("homogeneous result markers require a buffer and a compatible emitter") {
     let w = Width::I64;
-    for r in [Width::F64TripleResult, Width::F64QuadResult] {
+    for r in [
+        Width::F64TripleResult,
+        Width::F64QuadResult,
+        Width::F32TripleResult,
+        Width::F32QuadResult,
+    ] {
         assert!(verify(Function::new([Width::F64], r)).is_err());
         assert!(verify(Function::new([r], w)).is_err());
         let f = Function::new([w, w], r);
@@ -753,9 +759,9 @@ test("direct double returns need complete independent private stores") {
     let a = f.push(Node::StoreAt(0, 16, 1));
     let _ = f.push(Node::Store(0, 2));
     f.output = 0;
-    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
+    assert!(field_stores(f, verify(f)?, last_uses(f), 3).is_none());
     let _ = f.push(Node::StoreAt(0, 8, 1));
-    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_some());
+    assert!(field_stores(f, verify(f)?, last_uses(f), 3).is_some());
     let _ = f.push(Node::Load(d, 0));
     for extra in [
         Node::Load(d, 0),
@@ -770,12 +776,12 @@ test("direct double returns need complete independent private stores") {
         Node::Call(0, [], w),
     ] {
         f.nodes[3] = extra;
-        assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
+        assert!(field_stores(f, verify(f)?, last_uses(f), 3).is_none());
     }
     f.nodes[3] = Node::Call(3, [1], w);
-    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_some());
+    assert!(field_stores(f, verify(f)?, last_uses(f), 3).is_some());
     f.output = 3;
-    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
+    assert!(field_stores(f, verify(f)?, last_uses(f), 3).is_none());
 }
 
 test("float aggregates preserve source field order alongside other packed arguments") {
@@ -837,4 +843,43 @@ test("float aggregates count physical carriers and reject unsupported counts") {
     assert!(plan.incoming(f).len() == 512);
     args.push(Argument::Floats(2));
     assert!(word_plan(Native::SystemV64, args).is_err());
+}
+
+test("float result plans check counts and expose only declared fields") {
+    let s = Width::F32;
+    for target in [Native::Aapcs64, Native::SystemV64, Native::Lp64d] {
+        assert!(float_result(target, 1).is_err());
+        assert!(float_result(target, 5).is_err());
+        for n in [2, 3, 4] {
+            let plan = float_result(target, n)?;
+            assert!(plan.buffered() == (target == Native::Aapcs64 && n > 2));
+            let params: Vec<Width> = if plan.buffered() {
+                [Width::I64, s]
+            } else {
+                [s]
+            };
+            let f = Function::new(params, plan.width());
+            assert!(plan.pack(f, 0, [0]).is_err());
+            let fields: Vec<int> = Vec::new();
+            while fields.len() < n {
+                fields.push(params.len() - 1);
+            }
+            if plan.buffered() {
+                assert!(plan.pack(f, -1, fields).is_err());
+            }
+            assert!(f.nodes.len() == 0);
+            let id = plan.pack(f, 0, fields)?;
+            let values = plan.fields(f, id);
+            assert!(values.len() == n);
+            f.output = id;
+            let widths = verify(f)?;
+            for value in values {
+                assert!(widths[value] == s);
+            }
+            if plan.buffered() {
+                assert!(field_stores(f, widths, last_uses(f), n).is_none());
+                assert!(generate(new Aapcs(), f).is_ok());
+            }
+        }
+    }
 }

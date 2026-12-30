@@ -17,6 +17,7 @@ use armature::ir::floating;
 use armature::machine::Machine;
 use armature::convention::Convention;
 use armature::convention::Buffer;
+use armature::ir::single_result;
 use armature::ir::buffer_result;
 use armature::ir::call_result;
 use armature::convention::Location;
@@ -114,6 +115,9 @@ fn bank(
                     if !fp {
                         incoming.push(reg);
                     }
+                },
+                Location::Singles(_) => {
+                    raise Error::Unsupported("aggregate result used as argument");
                 },
                 Location::Doubles(_) => {
                     raise Error::Unsupported("aggregate result used as argument");
@@ -276,6 +280,9 @@ fn plan_live(
 // Reserve a private result object above all spills and addressable locals.
 // The dedicated register is an internal home, never an incoming pointer.
 fn result_bytes(Signature sig) -> int {
+    if let Location::Singles(n) = sig.result {
+        return 16; // Round up private storage only. A caller may provide exactly 12 bytes.
+    }
     if let Location::Doubles(n) = sig.result {
         return n * 8;
     }
@@ -285,7 +292,18 @@ fn result_bytes(Signature sig) -> int {
 // The result address refers to fresh storage only for a register return.
 // Accept independent full-width stores in any order. Even a single use
 // of the address elsewhere (including a callback) requires real storage.
-fn double_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Option<Vec<int>> {
+fn field_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Option<Vec<int>> {
+    let single = single_result(f.result);
+    let stride = if single {
+        4
+    } else {
+        8
+    };
+    let field = if single {
+        Width::F32
+    } else {
+        Width::F64
+    };
     if f.output != 0 || f.nodes.len() < count {
         return None;
     }
@@ -299,14 +317,14 @@ fn double_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Opt
             default => -1,
         };
         if offset >= 0 {
-            if offset % 8 != 0 ||
-               offset / 8 >= count ||
-               widths[id] != Width::F64 ||
+            if offset % stride != 0 ||
+               offset / stride >= count ||
+               widths[id] != field ||
                last[id] != id ||
-               fields[offset / 8] >= 0 {
+               fields[offset / stride] >= 0 {
                 return None;
             }
-            fields[offset / 8] = id;
+            fields[offset / stride] = id;
             seen = seen + 1;
         } else {
             let (a, b) = operands(node);
@@ -339,7 +357,11 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     let bytes = result_bytes(sig);
     let direct: Option<Vec<int>> = None;
     if bytes > 0 {
-        if let Some(stores) = double_stores(f, widths, last, bytes / 8) {
+        let count = match sig.result {
+            Location::Singles(n) => n,
+            default => bytes / 8,
+        };
+        if let Some(stores) = field_stores(f, widths, last, count) {
             // Each store was an effect root, so all producers are live.
             // Extend their lifetimes to the return and retire the stores.
             last[0] = -1;
@@ -371,7 +393,17 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
             fields[i] = plan.regs[fields[i]];
             i = i + 1;
         }
-        move_floats(code, m, t, fields, -1);
+        move_floats(
+            code,
+            m,
+            t,
+            fields,
+            if single_result(f.result) {
+                0
+            } else {
+                -1
+            },
+        );
     } else {
         scalar_result(code, m, t, plan, f.output, f.result, sig.result);
     }
@@ -417,6 +449,7 @@ fn scalar_entry(
                     t.copy(code, wide, dst, reg);
                 }
             },
+            Location::Singles(_) => {},
             Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
@@ -797,13 +830,14 @@ fn scalar_result(
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
+    if let Location::Singles(n) = result_loc {
+        let addr = reload(code, m, gp[output], m.abi.pointer);
+        transfer_fields(code, t, addr, n, false, false);
+        return;
+    }
     if let Location::Doubles(n) = result_loc {
         let addr = reload(code, m, gp[output], m.abi.pointer);
-        let i = 0;
-        while i < n {
-            t.memory(code, true, t.abi.floats[i], addr, i * 8, false);
-            i = i + 1;
-        }
+        transfer_fields(code, t, addr, n, true, false);
         return;
     }
     if let Location::Mixed(integer, value) = result_loc {
@@ -898,6 +932,7 @@ fn arrange_mixed(
         let v = inputs[i];
         let w = widths[v];
         match arg {
+            Location::Singles(_) => {},
             Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
@@ -973,6 +1008,19 @@ fn move_floats(Code code, Machine m, FloatTarget t, Vec<int> floats, int doubles
     }
 }
 
+fn transfer_fields(Code code, FloatTarget t, int addr, int n, bool wide, bool store) {
+    let stride = if wide {
+        8
+    } else {
+        4
+    };
+    let i = 0;
+    while i < n {
+        t.memory(code, wide, t.abi.floats[i], addr, i * stride, store);
+        i = i + 1;
+    }
+}
+
 fn mixed_call(
     Code code,
     Machine m,
@@ -1018,14 +1066,18 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
+        Location::Singles(n) => {
+            let addr = m.abi.pointer;
+            m.stack(code, addr, saved_buffer, false);
+            transfer_fields(code, t, addr, n, false, true);
+            if gp[id] >= 0 {
+                move_integer(code, m, source(gp[id], words), addr);
+            }
+        },
         Location::Doubles(n) => {
             let addr = m.abi.pointer;
             m.stack(code, addr, saved_buffer, false);
-            let i = 0;
-            while i < n {
-                t.memory(code, true, t.abi.floats[i], addr, i * 8, true);
-                i = i + 1;
-            }
+            transfer_fields(code, t, addr, n, true, true);
             if gp[id] >= 0 {
                 move_integer(code, m, source(gp[id], words), addr);
             }

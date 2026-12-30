@@ -157,8 +157,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [stack storage](docs/memory.md#local-stack-storage). AAPCS64 also
    passes homogeneous three- and four-double arguments in floating
    registers or on the stack and [returns them in floating registers](docs/calls.md#three-and-four-double-results).
-   All three targets accept [struct arguments with two to four floats](docs/calls.md#float-struct-arguments).
-   Add three- and four-float results.
+   All three targets support structs with two to four floats as
+   [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. Add COFF/Win64 and Mach-O/Darwin
    with target link tests. Keep host feature detection out of cross builds.

@@ -315,11 +315,18 @@ A target can reject these functions with `Error::Unsupported` or call
    carries the address after Armature restores it if necessary.
 
    `Buffer::DedicatedDoubles(reg)` adds support for [three- and
-   four-double results](calls.md#three-and-four-double-results) to the
+   four-double results](calls.md#three-and-four-double-results) and
+   [float results](calls.md#float-struct-results) to the
    dedicated buffer convention. Choose this for an ABI like AAPCS64
    with a 16-byte aligned stack and the first three or four floating
    argument registers also used for returns. `Location::Doubles(n)`
-   identifies that register sequence. The shared emitter schedules
+   and `Location::Singles(n)` identify the sequence and field precision.
+   Select `FloatResult::new(n, FloatReturn::Individual)?` from
+   `armature::float_result` for this float convention. The other options
+   `FloatingWords` and `IntegerWords` use the target's corresponding
+   two-word return convention for three and four floats. All three
+   policies use the existing F32Pair convention for two floats.
+   The shared emitter schedules
    independent field writes as parallel copies to those registers.
    Reserve a floating scratch register outside the destination set for
    cycles. When addressable storage is required, the emitter initializes

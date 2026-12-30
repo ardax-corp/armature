@@ -1,3 +1,4 @@
+use armature::builtins::float_result;
 use armature::records::mixed_result;
 use armature::records::mixed_fields;
 use armature::records::mixed_width;
@@ -527,6 +528,41 @@ fn callback_doubles(Width result, bool read_back) -> Function {
     return f;
 }
 
+// The callback returns a struct in registers. Swap its two outer fields.
+fn reverse_floats(Native native, int count) -> Result<Function, PlanError> {
+    let plan = float_result(native, count)?;
+    let w = Width::I64;
+    let s = Width::F32;
+    let base = if plan.buffered() {
+        1
+    } else {
+        0
+    };
+    let params: Vec<Width> = if plan.buffered() {
+        [w, w, w, s]
+    } else {
+        [w, w, s]
+    };
+    let f = Function::new(params, plan.width());
+    let args: Vec<int> = if plan.buffered() {
+        [base, base + 2]
+    } else {
+        [base + 2]
+    };
+    let types: Vec<Width> = if plan.buffered() {
+        [w, s]
+    } else {
+        [s]
+    };
+    let call = f.push(Node::Indirect(base + 1, args, new Prototype(types, plan.width())));
+    let fields = plan.fields(f, call);
+    let first = fields[0];
+    fields[0] = fields[count - 1];
+    fields[count - 1] = first;
+    f.output = plan.pack(f, 0, fields)?;
+    return Ok(f);
+}
+
 fn double_result(Native native, int count) -> Result<Width, LayoutError> {
     let d = Layout::scalar(Width::F64);
     return large_result(native, Layout::record([d.array(count)?])?);
@@ -748,6 +784,15 @@ fn main() {
     }
     let native = linux_target(argv[1])?;
     for count in [3, 4] {
+        let reverse = match reverse_floats(native, count) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid float result";
+            },
+        };
+        if m.function("reverse_floats" + count.show(), reverse).is_err() {
+            raise "float result emission failed";
+        }
         let result = match double_result(native, count) {
             Ok(value) => value,
             Err(_) => {

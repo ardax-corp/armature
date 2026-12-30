@@ -688,8 +688,54 @@ The 256-slot limit includes padding and applies after packing.
 | AAPCS64 | One FP register per field or the whole struct on the stack. Later FP arguments also go on the stack after overflow. |
 | RV64 LP64D | Two integer words, which may split between the last integer argument register and the stack. |
 
-For two floats, the placement rules above for pairs apply. Only pairs
-currently support a float struct return by value.
+For two floats, the placement rules above for pairs apply.
+
+### Float struct results
+
+Use `float_result(target, n)?` for a natural C struct of two, three or
+four floats. Use `plan.width()` for the result in the function, call and
+declaration. This example calls `struct point make(float)` and returns
+the point with its outer fields exchanged.
+
+```coil
+use armature::builtins::{Native, float_result};
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let plan = float_result(Native::Aapcs64, 3)?;
+    let w = Width::I64;
+    let s = Width::F32;
+    let params: Vec<Width> = if plan.buffered() { [w, s] } else { [s] };
+    let f = Function::new(params, plan.width());
+    let args: Vec<int> = if plan.buffered() { [0, 1] } else { [0] };
+    let value = f.push(Node::Direct("make", args, plan.width()));
+    let ids = plan.fields(f, value);
+    f.output = plan.pack(f, 0, [ids[2], ids[1], ids[0]])?;
+}
+```
+
+`fields` returns F32 IDs in declaration order. `pack` takes the same
+number of F32 IDs and produces the function's return ID. The destination
+argument to `pack` is ignored unless `buffered()` is true.
+
+| Target | Return convention for three or four floats | IR result |
+| --- | --- | --- |
+| System V x86-64 | First pair in XMM0, remaining fields in XMM1 | F64Pair |
+| AAPCS64 | S0 through S2 or S3 | F32TripleResult or F32QuadResult |
+| RV64 LP64D | First pair in a0, remaining fields in a1 | I64Pair |
+
+On AAPCS64 for three or four fields, `buffered()` is true. Prepend an
+I64 destination to the IR signature and call arguments. The pointer
+uses no C argument register. Inside a function, parameter zero points
+to private storage. The example reuses it as the destination of the
+nested call. For independent results, give each call its own writable
+`Node::StackSlot(n * 4)` or another four-byte aligned destination of
+at least that size. The call evaluates to its destination address.
+The emitter can return independent field stores directly in registers.
+
+For the packed conventions, keep both words opaque until extracting
+fields. A triple uses only the low 32 bits of the second word. For two
+fields the helper always uses `Width::F32Pair` without a buffer.
 
 ### Two-double struct arguments
 
