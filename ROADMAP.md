@@ -122,7 +122,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    check consecutive slots together, follow borrowed fields through branches
    and retain only the returned reference, including nested selections.
    [Enum matches](docs/coil.md#match-a-borrowed-enum)
-   load payloads only on a hit and can retain a selected reference for return.
+   load payloads only on a hit and can return a retained reference from
+   a payload or one of its fields.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
    support guarded reference reads, retained payloads, tagged returns and
    [ownership transfers](docs/coil.md#consume-an-option-or-result).

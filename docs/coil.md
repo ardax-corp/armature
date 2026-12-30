@@ -1479,8 +1479,19 @@ through the call and release the returned reference once when finished.
 The selected path must end with an unconditional retain of the exact
 value it returns. A failed match check transfers no ownership.
 
-Cross-block payload borrows require a read-only body. The adapter rejects
-uses outside the matching path. Owning match parameters are still unsupported.
+A matched reference may itself hold a result field. For example, Armature’s
+[`call_result`](../src/armature/ir.coil) returns the width stored in a
+direct call or reads `proto.result` from an indirect call. Only the matching
+arm can read the prototype. The parent stays borrowed, and the caller owns
+one reference to the selected width. On a non-call node the helper returns
+the frozen `Width::I64` variant.
+
+Cross-block payload borrows require that the function leave existing
+objects unchanged. A return arm may initialize fresh storage or obtain
+a frozen variant, since neither changes the borrowed input. The adapter
+checks the runtime failure flag on those paths too. It rejects payload
+uses reachable from a miss, even when the archive lists the reader before
+the match. Owning match parameters are still unsupported.
 
 ### Use one-word options and results
 
@@ -1747,9 +1758,13 @@ for vectors of shared objects.
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
 its byte and word emitters, offset query, constant emitters, register
-encoder, branch patchers and buffer finalizer. It also compiles
-`armature::ssa::Builder::push` and verifies that a failed insertion
-leaves the next SSA ID unchanged. The test links
+encoder, branch patchers and buffer finalizer. It extracts
+`armature::ssa::Builder::push` and verifies that a failed insertion leaves
+the next SSA ID unchanged. A [separate entry point](../testing/self_block.coil)
+tests block-local numbering through `armature::graph::Block::push` even
+when Coil inlines every call in the driver. The [call result test](../tests/self_call.c)
+exercises all three call forms and the fallback in `armature::ir::call_result`.
+It checks nested reads, retain counts and failed allocations. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to

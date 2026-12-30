@@ -1,0 +1,57 @@
+// Exercise ir::call_result on Node::Call, Indirect, Direct and a miss.
+// The tag numbers follow the declaration order in src/armature/ir.coil.
+typedef unsigned long word;
+#if defined(__clang__)
+extern word *result(word *, word *) __asm__("armature::ir::call_result");
+#else
+extern word *result(word *, word *) __asm__("\"armature::ir::call_result\"");
+#endif
+
+static word ctx[1], width, other, frozen, owners, reports, allocs, stop, last_site;
+
+word *coil_native_alloc(word *context, word kind, word data, word count, word extra) {
+    // The fallback is Width::I64, a frozen unit variant.
+    if (context != ctx || *ctx || kind != 2 || data || count || extra != 1) __builtin_trap();
+    ++allocs;
+    if (stop) *ctx = 2;
+    return &frozen;
+}
+
+word coil_native_rc(word *context, word *value, word action) {
+    if (context != ctx || *ctx || action || (value != &width && value != &other)) __builtin_trap();
+    ++owners;
+    return 0;
+}
+
+word panic(word *context, word reason, word site) {
+    if (context != ctx || reason || site >= 5) __builtin_trap();
+    // Short and null prototypes fail at the same nested read. Short
+    // payload and allocation failure each have a separate source site.
+    if (reports && (site == last_site) != (reports == 1)) __builtin_trap();
+    last_site = site;
+    ++reports;
+    return 0;
+}
+
+int main(void) {
+    word node[] = {3, 21, 3 << 8, 0, 0, (word)&width};
+    if (result(ctx, node) != &width || owners != 1) return 1;
+    node[1] = 23;
+    if (result(ctx, node) != &width || owners != 2) return 2;
+    word proto[] = {2, 0, 2 << 8, 0, (word)&other};
+    node[1] = 22;
+    node[5] = (word)proto;
+    if (result(ctx, node) != &other || owners != 3 || allocs || reports) return 3;
+    proto[2] = 1 << 8;
+    if (result(ctx, node) || reports != 1 || owners != 3) return 4;
+    node[5] = 0;
+    if (result(ctx, node) || reports != 2 || owners != 3) return 5;
+    node[2] = 2 << 8;
+    node[5] = 1;
+    if (result(ctx, node) || reports != 3 || owners != 3) return 6;
+    node[1] = 0;
+    if (result(ctx, node) != &frozen || allocs != 1 || reports != 3 || owners != 3) return 7;
+    stop = 1;
+    if (result(ctx, node) || allocs != 2 || reports != 4 || owners != 3) return 8;
+    return 0;
+}

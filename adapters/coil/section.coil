@@ -2934,6 +2934,7 @@ impl Reader {
         let products = false;
         let field_stores = false;
         let mutations = 0;
+        let allocations = false;
         // A vector detached from a borrowed parameter in the entry
         // block stays rooted in that field across scalar stores. Track
         // only its exact SSA value, never another row or reload.
@@ -3043,6 +3044,7 @@ impl Reader {
         let transfers: HashMap<int, int> = HashMap::new();
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
+        let payload_reads: Vec<int> = Vec::new();
         let candidates: Vec<int> = Vec::new();
         let tokens: Vec<int> = Vec::new();
         let references: Vec<int> = Vec::new();
@@ -3366,10 +3368,13 @@ impl Reader {
                    (!owned || zero >= 0) &&
                    pending < 0 {
                     let dst = self.word()?;
-                    let nested = tag == 11 && references.len() > 0;
+                    let nested = tag == 11 && !scalar_return && !niche && !niche_result && n > 1;
                     let (source, external) = self.vector_source(entry, rows, allow_cross || nested)?;
                     if external && nested && position(references, source) < 0 {
-                        raise "expected borrowed MIR product field";
+                        // The match that defines the borrow can follow
+                        // this block in the archive. Check its origin
+                        // below, then let SSA verify edge dominance.
+                        payload_reads.push(source);
                     }
                     if external && source == field_value {
                         field_used = true;
@@ -3496,8 +3501,11 @@ impl Reader {
                             trace,
                             count - i,
                         )?;
+                        // This suffix initializes fresh storage or returns a
+                        // frozen variant. It ends in a return and cannot
+                        // invalidate a borrow of an existing input.
                         constructed = true;
-                        mutations += 1;
+                        allocations = true;
                         break;
                     }
                     if i + 2 != count {
@@ -3747,6 +3755,11 @@ impl Reader {
             let _ = self.tag_producers.insert(name);
         }
         verify_unwraps(blocks, unwraps)?;
+        for id in payload_reads {
+            if !payload_refs.contains(id) {
+                raise "expected borrowed MIR product field";
+            }
+        }
         for pair in payload_returns {
             let (id, value) = pair;
             if !payload_refs.contains(id) {
@@ -3878,7 +3891,7 @@ impl Reader {
         } else {
             0
         };
-        if mutations != 0 {
+        if allocations || mutations != 0 {
             graph = match inline_calls(graph, handler + "!bail", checked_bail(handler)) {
                 Ok(expanded) => expanded,
                 Err(_) => {

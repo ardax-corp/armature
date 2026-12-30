@@ -11,20 +11,27 @@ if [[ ${1:-} == --cross ]]; then
 fi
 coil compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$work/driver.ccoil"
+coil compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+    --fold-calls off --auto-par off testing/self_block.coil -o "$work/block.ccoil"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 for arch in "${targets[@]}"; do
-    for fixture in emit builder; do
-        names=$emit
-        if [[ $fixture == builder ]]; then names=armature::ssa::Builder::push; fi
+    for fixture in emit builder block call; do
+        archive=$work/driver.ccoil
+        case "$fixture" in
+            emit) names=$emit ;;
+            builder) names=armature::ssa::Builder::push ;;
+            block) names=insert; archive=$work/block.ccoil ;;
+            call) names=armature::ir::call_result ;;
+        esac
         for mode in normal optimized; do
             flags=()
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-            scripts/archive-object.sh "$work/driver.ccoil" --closure "$names" "$arch" \
+            scripts/archive-object.sh "$archive" --closure "$names" "$arch" \
                 "$work/code.o" --coil-unwind panic --debug-lines --unwind-tables "${flags[@]}" \
                 2>"$work/$mode" || { cat "$work/$mode" >&2; exit 1; }
             scripts/run-linux-fixture.sh "$arch" "$work/test" "tests/self_$fixture.c" "$work/code.o"
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, SSA insertion and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection and helper failures"
 done

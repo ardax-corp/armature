@@ -877,6 +877,17 @@ def constructors():
     path.write_bytes(data.replace(original, reordered))
     subprocess.check_output(["target/test-section", "x86_64", "saved_value", path, "--coil-rc"])
 
+    # Read a reference from the matched object into the unused heap ID
+    # v4. Its block can precede the match but must be dominated by a hit.
+    read = struct.pack("<BIII", 11, 4, 2, 1)
+    child = struct.pack("<II", 1, 2) + read + transfer(5, 4, 4)
+    path.write_bytes(data.replace(original, reordered.replace(hit, child)))
+    subprocess.check_output(["target/test-section", "x86_64", "saved_value", path, "--coil-rc"])
+    miss = struct.pack("<II", 2, 1) + transfer(6, 1, 1)
+    wrong = struct.pack("<II", 2, 2) + read + transfer(6, 4, 4)
+    assert data.count(miss) == 1
+    reject(data.replace(miss, wrong), "does not dominate", "saved_value", "--coil-rc")
+
 
 def niche_checks():
     header, bodies = fixture_bodies("construct")
