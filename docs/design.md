@@ -33,8 +33,9 @@ particular frontend. The following rules guide new APIs.
 in-process interface. The [typed scalar profile](handoff.md) implements
 the standalone subset of version 1.0 in the Linux shared library.
 It receives a borrowed word array, verifies signatures before lowering
-bodies, and emits one function at a time. The managed records, materialized
-layouts and explicit source origins below remain a proposal. The
+bodies, and emits one function at a time. An optional source map keys
+entries, calls and traps by function and input word. The managed records,
+materialized layouts and richer source origins below remain a proposal. The
 [archive and source bridge](coil.md#compile-in-process-on-linux) still
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35

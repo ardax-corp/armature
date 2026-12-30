@@ -20,6 +20,7 @@ use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
+use armature::graph::TrapLog;
 use armature::registers::layout_native;
 use armature::registers::MAX_ARGUMENTS;
 use armature::preserve::tally;
@@ -87,6 +88,9 @@ fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
             return [id];
         },
         Exit::Trap(reason, site) => {
+            return [reason, site];
+        },
+        Exit::TrapAt(reason, site, _, _) => {
             return [reason, site];
         },
         Exit::Jump(edge) => {
@@ -712,6 +716,16 @@ fn emit_layout<T: GraphBody>(
     return first;
 }
 
+fn trap_exit(Code code, Machine target, Vec<int> regs, int reason, int site, int frame, int kept) {
+    let args = target.abi.args;
+    if args.len() < 2 {
+        raise Error::Unsupported("trap needs two integer argument registers");
+    }
+    parallel(code, target, args, [regs[reason], regs[site]], target.abi.pointer);
+    leave(code, target, frame, kept);
+    target.trap(code);
+}
+
 fn emit_graph_body<T: GraphBody>(
     T body,
     Machine target,
@@ -722,8 +736,7 @@ fn emit_graph_body<T: GraphBody>(
     int kept,
     bool far,
 ) -> Result<Artifact, Error> {
-    let args = target.abi.args;
-    let scratch = target.abi.pointer;
+    let traps: Vec<(TrapLog, int, int)> = Vec::new();
     let code = Code::reserve(g.blocks.len() * 16);
     // Back edges to block zero land after the external ABI prologue.
     body.prologue(code, target, g.blocks[0], frame);
@@ -746,12 +759,11 @@ fn emit_graph_body<T: GraphBody>(
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
-                if args.len() < 2 {
-                    raise Error::Unsupported("trap needs two integer argument registers");
-                }
-                parallel(code, target, args, [regs[reason], regs[site]], scratch);
-                leave(code, target, frame, kept);
-                target.trap(code);
+                trap_exit(code, target, regs, reason, site, frame, kept)?;
+            },
+            Exit::TrapAt(reason, site, key, log) => {
+                trap_exit(code, target, regs, reason, site, frame, kept)?;
+                traps.push((log, key, code.offset()));
             },
             Exit::Jump(edge) => {
                 if !unchanged(edge, regs, homes[edge.target]) {
@@ -814,6 +826,10 @@ fn emit_graph_body<T: GraphBody>(
         if !fix(code, target, site, labels[dest], short) {
             raise Error::JumpRange(dest);
         }
+    }
+    for record in traps {
+        let (log, key, end) = record;
+        log.sites.push((key, end));
     }
     return Ok(code.artifact());
 }

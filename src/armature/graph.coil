@@ -14,18 +14,26 @@ class Edge {
     pub args: Vec<int>,
 }
 
+// Appended in machine layout order after branch fixups succeed. Each
+// pair holds a caller-defined key and the offset just past the trap.
+shared class TrapLog {
+    pub sites: Vec<(int, int)>,
+}
+
 enum Exit {
     Unset,
     Return(int),
     Trap(int, int),
     Jump(Edge),
     Branch(int, Edge, Edge),
+    TrapAt(int, int, int, TrapLog),
 }
 
 fn exit_inputs(Exit exit) -> Vec<int> {
     return match exit {
         Exit::Return(id) => [id],
         Exit::Trap(reason, site) => [reason, site],
+        Exit::TrapAt(reason, site, _, _) => [reason, site],
         Exit::Jump(e) => e.args,
         Exit::Branch(cond, yes, no) => {
             let ids: Vec<int> = [cond];
@@ -50,6 +58,7 @@ fn remap_exit(Exit exit, Vec<int> ids) -> Exit {
     return match exit {
         Exit::Return(v) => Exit::Return(ids[v]),
         Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+        Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
         Exit::Jump(e) => Exit::Jump(remap_edge(e, ids)),
         Exit::Branch(c, y, n) => Exit::Branch(ids[c], remap_edge(y, ids), remap_edge(n, ids)),
         Exit::Unset => Exit::Unset,
@@ -101,6 +110,17 @@ fn edge_valid(Graph g, int index, Vec<Width> widths, Edge edge) -> Result<bool, 
     return Ok(true);
 }
 
+fn check_trap(int index, Vec<Width> widths, int reason, int site) {
+    for id in [reason, site] {
+        if id < 0 || id >= widths.len() {
+            raise Error::InvalidLocal(index, id);
+        }
+        if widths[id] != Width::I64 {
+            raise Error::InvalidTrapOperand(index, id);
+        }
+    }
+}
+
 fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
     match exit {
         Exit::Unset => {
@@ -114,16 +134,8 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
                 raise Error::WrongResult;
             }
         },
-        Exit::Trap(reason, site) => {
-            for id in [reason, site] {
-                if id < 0 || id >= widths.len() {
-                    raise Error::InvalidLocal(index, id);
-                }
-                if widths[id] != Width::I64 {
-                    raise Error::InvalidTrapOperand(index, id);
-                }
-            }
-        },
+        Exit::Trap(reason, site) => check_trap(index, widths, reason, site)?,
+        Exit::TrapAt(reason, site, _, _) => check_trap(index, widths, reason, site)?,
         Exit::Jump(edge) => {
             let _ = edge_valid(g, index, widths, edge)?;
         },

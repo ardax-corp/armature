@@ -307,6 +307,16 @@ before setting the exit. Emit an ELF object and link your own
 return value. If the handler returns, execution still traps. The bare exit
 requires no runtime symbol and works in raw code.
 
+To track the emitted instruction, create a fresh
+`let log = new TrapLog(Vec::new());` from `armature::graph` per function.
+Use `Exit::TrapAt(reason, site, key, log)` with a frontend integer key.
+Include this variant when matching exits exhaustively. After successful
+emission, read `log.sites` in layout order. Each pair holds the key and
+function-relative byte offset immediately after the trap. For built-in
+targets use `spec.trap_offset(end)` to get the instruction start.
+Custom machines define their own trap encoding. Failed branch layout
+attempts leave no entries.
+
 At a trap, Linux targets restore the entry stack pointer. [Windows x64](modules.md#windows-x64-stack-walking) and
 [macOS compact unwind](modules.md#macos-compact-unwind) keep the frame
 record for stack walking. The first two integer argument registers hold the reason and site,

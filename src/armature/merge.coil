@@ -66,6 +66,9 @@ fn chain(Graph g, int head, Vec<int> blocks) -> Block {
             Exit::Return(v) => {
                 out.exit = Exit::Return(ids[v]);
             },
+            Exit::TrapAt(r, s, key, log) => {
+                out.exit = Exit::TrapAt(ids[r], ids[s], key, log);
+            },
             Exit::Unset => {},
         }
         break;

@@ -162,6 +162,10 @@ impl Analysis {
                 self.read(index, id, reason)?;
                 self.read(index, id, site)?;
             },
+            Exit::TrapAt(reason, site, _, _) => {
+                self.read(index, id, reason)?;
+                self.read(index, id, site)?;
+            },
             Exit::Unset => {
                 raise Error::MissingExit(index);
             },
@@ -344,6 +348,7 @@ fn rewrite_exit(Exit exit, Vec<int> ids, Vec<Vec<int>> extras) -> Exit {
     return match exit {
         Exit::Return(v) => Exit::Return(ids[v]),
         Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+        Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
         Exit::Jump(e) => Exit::Jump(rewrite_edge(e, ids, extras)),
         Exit::Branch(c, y, n) => Exit::Branch(
             ids[c],

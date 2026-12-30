@@ -229,6 +229,15 @@ impl TargetSpec {
         };
     }
 
+    /// Built-in trap callbacks end with UD2, BRK or EBREAK.
+    pub fn trap_offset(int end) -> int {
+        return if self.isa() == Isa::X86_64 {
+            end - 2
+        } else {
+            end - 4
+        };
+    }
+
     /// Return three or four homogeneous doubles in FP registers.
     pub fn homogeneous_double_results() -> bool {
         return self.abi == PlatformAbi::LinuxAapcs64 || self.abi == PlatformAbi::AppleArm64;

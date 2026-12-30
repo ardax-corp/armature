@@ -1,5 +1,11 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
+use armature::graph::TrapLog;
+use coil::sites::Trace;
+use coil::sites::CallOrigins;
+use coil::objects::resolve_symbols;
+use coil::objects::debug_with_traps;
+use collections::map::HashMap;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -31,6 +37,8 @@ shared class Input {
     pub function: string,
     pub block: int,
     pub value: int,
+    trace: Option<Trace>,
+    log: Option<TrapLog>,
 }
 
 impl Input {
@@ -115,7 +123,7 @@ impl Input {
         }
     }
 
-    fn call(Vec<Width> widths) -> Result<Node, string> {
+    fn call(Vec<Width> widths, int key) -> Result<Node, string> {
         let index = self.word()?;
         if index < 0 || index >= self.names.len() {
             raise "unknown callee " + index.show();
@@ -131,7 +139,11 @@ impl Input {
                 raise "invalid argument " + i.show() + " for " + self.names[index];
             }
         }
-        return Ok(Node::Direct(self.names[index], args, sig.result));
+        let name = self.names[index];
+        if let Some(trace) = self.trace {
+            name = trace.call_key(name, key);
+        }
+        return Ok(Node::Direct(name, args, sig.result));
     }
 
     fn instruction(Vec<Width> widths) -> Result<Node, string> {
@@ -142,7 +154,7 @@ impl Input {
             return Ok(Node::Const(w, bits));
         }
         if op == 2 {
-            return self.call(widths);
+            return self.call(widths, self.at - 1);
         }
         if op == 3 || op == 4 {
             let kind = if op == 3 {
@@ -196,6 +208,9 @@ impl Input {
         if tag == 4 {
             let reason = self.word()?;
             let site = self.word()?;
+            if let Some(log) = self.log {
+                return Ok(Exit::TrapAt(reason, site, self.at - 3, log));
+            }
             return Ok(Exit::Trap(reason, site));
         }
         raise "unknown terminator " + tag.show();
@@ -271,21 +286,54 @@ impl Input {
         return Ok(graph);
     }
 
-    pub fn emit(TargetSpec spec, bool optimize, bool tables) -> Result<Vec<byte>, string> {
+    pub fn emit(
+        TargetSpec spec,
+        bool optimize,
+        bool tables,
+        Option<string> locations,
+    ) -> Result<Vec<byte>, string> {
         self.header()?;
         let module = spec.open(tables)?;
+        let orders: Vec<Vec<(string, int)>> = Vec::new();
+        let traps: Vec<Vec<(int, int)>> = Vec::new();
         for i in 0..self.names.len() {
             self.function = self.names[i];
             self.block = -1;
             self.value = -1;
+            if locations.is_some() {
+                let trace = Trace::new(false);
+                trace.body = i;
+                trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
+                self.trace = Some(trace);
+                self.log = Some(new TrapLog(Vec::new()));
+            }
             let graph = self.body(i)?;
             let ready = prepare(graph, optimize)?;
+            if let Some(trace) = self.trace {
+                if let Some(origins) = trace.calls {
+                    orders.push(resolve_symbols(ready, origins));
+                }
+            }
             if module.graph(self.function, ready).is_err() {
                 raise "target cannot emit typed function";
+            }
+            if let Some(log) = self.log {
+                let sites: Vec<(int, int)> = Vec::with_capacity(log.sites.len());
+                for pair in log.sites {
+                    let (key, end) = pair;
+                    sites.push((spec.trap_offset(end), key));
+                }
+                traps.push(sites);
             }
         }
         if self.at != self.size {
             raise "trailing typed input";
+        }
+        if let Some(source) = locations {
+            if let Some(lines) = module.lines {
+                return debug_with_traps(lines, orders, source, Vec::new(), traps);
+            }
+            raise "target has no source line writer";
         }
         return finish_object(module);
     }
@@ -297,6 +345,7 @@ fn compile_typed(
     ptr input,
     int count,
     int flags,
+    Option<string> locations,
 ) -> Result<Vec<byte>, string> {
     let spec = TargetSpec::parse(target)?;
     if (flags & ~3) != 0 {
@@ -306,8 +355,8 @@ fn compile_typed(
     if data.is_null() || count <= 0 {
         raise "expected a nonempty typed word array";
     }
-    let reader = new Input(data, count, 0, symbols.split(","), Vec::new(), "", -1, -1);
-    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0) {
+    let reader = new Input(data, count, 0, symbols.split(","), Vec::new(), "", -1, -1, None, None);
+    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, locations) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();

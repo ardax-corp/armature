@@ -350,6 +350,7 @@ fn expand_block(
             edge(out, no, lo, hi, entry),
         ),
         Exit::Trap(reason, site) => Exit::Trap(lo[reason], lo[site]),
+        Exit::TrapAt(reason, site, key, log) => Exit::TrapAt(lo[reason], lo[site], key, log),
         Exit::Unset => Exit::Unset,
     };
     out.exit = exit;

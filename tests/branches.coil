@@ -8,6 +8,7 @@ use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
+use armature::graph::TrapLog;
 use armature::graph::generate_graph;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
@@ -289,5 +290,26 @@ test("incoming hints reuse ABI order only for matching register locations") {
         let (duplicate, _, _) = alloc.at(1, b, [1, 1], previous)?;
         assert!(duplicate == expected);
         assert!(previous[0] == b1 && previous[1] == a && m.abi.args[0] == a && m.abi.args[1] == b1);
+    }
+}
+
+test("trap positions commit only after a successful long branch retry") {
+    let log = new TrapLog(Vec::new());
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::I32]);
+    entry.exit = Exit::Branch(2, new Edge(1, [0, 1]), new Edge(2, [0, 1]));
+    let gap = Block::new([w, w]);
+    let _ = gap.push(Node::Const(w, 4096));
+    gap.exit = Exit::TrapAt(0, 1, 17, log);
+    let end = Block::new([w, w]);
+    end.exit = Exit::TrapAt(1, 0, 23, log);
+    let compiler = GraphCompiler::new(native_machine(Native::Lp64d), pad);
+    let bytes = generate_graph(compiler, new Graph([entry, gap, end], w))?;
+    assert!(log.sites.len() == 2);
+    let (a, first) = log.sites[0];
+    let (b, last) = log.sites[1];
+    assert!(a == 17 && b == 23 && first > 4096 && first < last && last == bytes.len());
+    for pc in [first, last] {
+        assert!(bytes[pc - 4] == 0x73 as byte && bytes[pc - 2] == 0x10 as byte);
     }
 }

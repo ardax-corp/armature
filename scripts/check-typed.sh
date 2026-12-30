@@ -11,6 +11,11 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         obj="$work/$arch.o"
         "$work/host" "$arch" "$flags" >"$obj"
         test -s "$obj"
+        "$work/host" "$arch" "$flags" debug >"$work/debug.o"
+        test -s "$work/debug.o"
+        if [[ $arch != *-* ]]; then
+            python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o"
+        fi
         case "$arch" in
             x86_64)
                 scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"

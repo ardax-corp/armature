@@ -51,6 +51,10 @@ impl Marks {
                     self.keep(b, reason);
                     self.keep(b, site);
                 },
+                Exit::TrapAt(reason, site, _, _) => {
+                    self.keep(b, reason);
+                    self.keep(b, site);
+                },
                 Exit::Jump(e) => incoming[e.target].push((b, e)),
                 Exit::Branch(cond, yes, no) => {
                     self.keep(b, cond);
@@ -124,6 +128,7 @@ fn remove_dead_values(Graph g) -> Graph {
         out.exit = match block.exit {
             Exit::Return(v) => Exit::Return(ids[v]),
             Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+            Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
             Exit::Jump(e) => Exit::Jump(marks.edge(ids, e)),
             Exit::Branch(c, yes, no) => Exit::Branch(
                 ids[c],

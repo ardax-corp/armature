@@ -158,5 +158,16 @@ extern fn armature_compile_typed_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return compilation(compile_typed(target, symbols, input, count, flags));
+    return compilation(compile_typed(target, symbols, input, count, flags, None));
+}
+
+extern fn armature_compile_typed_debug_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    string locations,
+) -> Compilation {
+    return compilation(compile_typed(target, symbols, input, count, flags, Some(locations)));
 }

@@ -290,6 +290,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    static accesses from Coil archives. Linux runtime groups also preserve
    source positions through [mixed pair calls](docs/coil.md#mix-raw-and-retained-option-results)
    and map each generated implementation to the original body.
+   [Typed hosts](docs/handoff.md#source-locations) can map entries, calls
+   and native traps across all built-in profiles.
    Extend coverage to statements, local variables and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three

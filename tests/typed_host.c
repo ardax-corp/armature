@@ -38,7 +38,8 @@ static int64_t group[] = {
     3,
         0, ARM_BRANCH, 0, 1, 1, 1, 2, 0,
         1, ARM_I64, 2, ARM_CONST, ARM_I64, 1, ARM_ADD, 0, 1, ARM_RETURN, 2,
-        0, 2, ARM_CONST, ARM_I64, 7, ARM_CONST, ARM_I64, 42, ARM_TRAP, 0, 1,
+        0, 3, ARM_CONST, ARM_I64, 7, ARM_CONST, ARM_I64, 42,
+            ARM_CALL, 6, 2, 0, 1, ARM_TRAP, 0, 1,
     // Carry a counter, increment and accumulator around a backedge.
     4,
         1, ARM_CONST, ARM_F32, 0x3f800000, ARM_JUMP, 1, 3, 0, 1, 2,
@@ -115,6 +116,29 @@ static void invalid(coil_runtime *runtime) {
     reject("flag", extra, COUNT(extra) - 1, "invalid operand");
     extra[10] = 999;
     reject("flag", extra, COUNT(extra) - 1, "unknown instruction 999");
+    const char *invalid_maps[] = {"", "11\t-1\t1\t1\tx", "0\t0\t1\t1\tx", "broken"};
+    for (int i = 0; i < COUNT(invalid_maps); ++i) {
+        coil_handle h = armature_compile_typed_debug_v1("x86_64", names, group, COUNT(group),
+                                                       1, invalid_maps[i]);
+        assert(h && !armature_size_v1(h) && *armature_error_v1(h));
+        assert(coil_handle_release(h));
+    }
+    // Only the discarded edge has a source location.
+    int64_t dead[] = {ARM_TYPED_HEADER(1), ARM_I64, 0, 3,
+                      1, ARM_CONST, ARM_BOOL, 1, ARM_BRANCH, 0, 1, 0, 2, 0,
+                      0, 1, ARM_CONST, ARM_I64, 0, ARM_RETURN, 0,
+                      0, 1, ARM_CONST, ARM_I64, 42, ARM_TRAP, 0, 0};
+    for (int opt = 0; opt <= 1; ++opt) {
+        coil_handle h = armature_compile_typed_debug_v1("x86_64", "dead", dead, COUNT(dead),
+                                                       opt, "0\t31\t1\t1\tdead.coil");
+        assert(h);
+        if (opt) {
+            assert(!armature_size_v1(h) && strstr(armature_error_v1(h), "no recorded source"));
+        } else {
+            assert(armature_size_v1(h) > 0);
+        }
+        assert(coil_handle_release(h));
+    }
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -133,13 +157,24 @@ static void invalid(coil_runtime *runtime) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
+    assert(group[67] == ARM_CALL && group[80] == ARM_CALL);
+    assert(group[148] == ARM_CALL && group[153] == ARM_TRAP);
+    const char *locations =
+        "0\t-1\t10\t1\ttyped.coil\n"
+        "0\t67\t11\t3\ttyped.coil\n"
+        "0\t80\t12\t3\ttyped.coil\n"
+        "3\t-1\t18\t1\ttyped.coil\n"
+        "3\t148\t19\t2\ttyped.coil\n"
+        "3\t153\t20\t2\ttyped.coil\n";
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
     if (!strcmp(argv[1], "x86_64")) invalid(runtime);
     // A compatible newer minor carries the same required records.
     group[2] = 1;
-    coil_handle h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), atoi(argv[2]));
+    coil_handle h = argc == 4
+        ? armature_compile_typed_debug_v1(argv[1], names, group, COUNT(group), atoi(argv[2]), locations)
+        : armature_compile_typed_v1(argv[1], names, group, COUNT(group), atoi(argv[2]));
     assert(h);
     int64_t n = armature_size_v1(h);
     if (n <= 0) {

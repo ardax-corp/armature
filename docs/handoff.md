@@ -8,9 +8,10 @@ as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
 This profile has no managed references, pointer operations, runtime
-dependencies, external calls or implicit cleanup. Every origin is
-unknown. Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
-for Coil source or archives and source locations. Coil's default compiler
+dependencies, external calls or implicit cleanup. Hosts can supply
+[source locations](#source-locations) for entries, calls and traps.
+Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
+for Coil source or archives. Coil's default compiler
 and its archive format are unchanged.
 
 ## Build a host
@@ -130,6 +131,35 @@ A trap terminates execution at a native trap instruction. There is no
 recoverable exception or language panic handler. Emit explicit guards
 before wrapping arithmetic if the source language requires checked
 operations. Calls may trap and cannot be discarded as pure expressions.
+
+## Source locations
+
+Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
+with the same first five arguments and handle lifetime as the ordinary
+entry point. Supply a UTF-8 string with one tab-separated row per site.
+The fields are function index, word index, line, column and file path.
+Lines and columns start at one. Use the zero-based function index and
+`-1` for its entry. For a call or trap, save the **absolute zero-based
+index in words** just before appending the `ARM_CALL` or `ARM_TRAP` tag.
+Keep the runtime reason and site operands independent of this index.
+
+For example, the [test producer](../tests/typed_host.c) puts a call in
+function 3 at word 148 and a trap at word 153. A partial map is sufficient.
+
+```c
+const char *locations =
+    "3\t-1\t18\t1\ttyped.coil\n"
+    "3\t148\t19\t2\ttyped.coil\n"
+    "3\t153\t20\t2\ttyped.coil\n";
+```
+
+The last row for a key wins. Unmatched sites, including instructions
+removed by optimization, produce no row. At least one row must match.
+A site at offset zero takes precedence over the entry. The target emits
+DWARF lines on Linux and macOS or CodeView lines on Windows. Set flag
+bit 1 (value 2) separately for unwind tables.
+
+## Verify the producer
 
 Run `scripts/check-typed.sh` after building the library. Add `--cross`
 with Clang, LLD and QEMU user emulators to run the Linux AArch64 and RV64
