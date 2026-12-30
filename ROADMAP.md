@@ -58,7 +58,8 @@ functions, reusable values, verification, optional optimization passes
 and independently implemented targets. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
 add block parameters, jumps, loops, local definition checks and unreachable
-block elimination. [Function-wide IDs](docs/blocks.md#function-wide-value-ids)
+block elimination. Optional passes [simplify branches, merge blocks and
+remove dead values](docs/blocks.md#simplifying-branches). [Function-wide IDs](docs/blocks.md#function-wide-value-ids)
 support dominance checks, use counts and live inputs.
 [Loop-aware scheduling](docs/blocks.md#loop-aware-layout) groups loop
 bodies and computes value ranges through back edges. The compatibility

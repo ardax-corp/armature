@@ -1,0 +1,85 @@
+use tests::assert;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::simplify::simplify_branches;
+use armature::merge::merge_blocks;
+use armature::dead::remove_dead_values;
+
+test("fold literal branches using only the declared bits and preserve the input") {
+    for pair in [(Width::Bool, 0), (Width::Bool, 1), (Width::I32, 4294967296), (Width::I32, -2)] {
+        let (w, n) = pair;
+        let b = Block::new([Width::I64, Width::I64]);
+        let c = b.push(Node::Const(w, n));
+        b.exit = Exit::Branch(c, new Edge(1, [0]), new Edge(1, [1]));
+        let end = Block::new([Width::I64]);
+        end.exit = Exit::Return(0);
+        let g = new Graph([b, end], Width::I64);
+        let out = transform_graph(g, simplify_branches)?;
+        assert!(matches!(Exit::Branch(_, _, _), b.exit));
+        let merged = transform_graph(out, merge_blocks)?;
+        let compact = transform_graph(merged, remove_dead_values)?;
+        assert!(compact.blocks.len() == 1 && compact.blocks[0].nodes.len() == 0);
+        let expected = if n == 0 || n == 4294967296 {
+            1
+        } else {
+            0
+        };
+        assert!(compact.blocks[0].exit == Exit::Return(expected));
+    }
+}
+
+test("keep calls and reachable traps while folding a reflexive integer comparison") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let b = Block::new([w, w]);
+    let result = b.push(Node::Call(0, [1], w));
+    let c = b.push(Node::Apply(Binary::GeU, result, result));
+    b.exit = Exit::Branch(c, new Edge(2, [result, 1]), new Edge(1, [0, 1]));
+    let fail = Block::new([w, w]);
+    fail.exit = Exit::Trap(0, 1);
+    let g = new Graph([entry, b, fail], w);
+    let out = transform_graph(g, simplify_branches)?;
+    assert!(out.blocks.len() == 3 && out.blocks[1].nodes.len() == 2);
+    let merged = transform_graph(out, merge_blocks)?;
+    let compact = transform_graph(merged, remove_dead_values)?;
+    assert!(compact.blocks.len() == 1 && compact.blocks[0].nodes.len() == 1);
+    assert!(compact.blocks[0].exit == Exit::Trap(2, 1));
+}
+
+test("a shared destination requires matching argument order and float equality can be false") {
+    let w = Width::I64;
+    let b = Block::new([Width::F64, w, w]);
+    let c = b.push(Node::CompareFloat(FloatCmp::Eq, 0, 0));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(0);
+    for first in [2, 1] {
+        b.exit = Exit::Branch(c, new Edge(1, [1, 2]), new Edge(1, [first, 2]));
+        let out = transform_graph(new Graph([b, end], w), simplify_branches)?;
+        assert!(matches!(Exit::Jump(_), out.blocks[0].exit) == (first == 1));
+    }
+}
+
+test("unsigned comparison respects sign extension of I128 literals") {
+    let w = Width::I128;
+    let b = Block::new([w]);
+    let negative = b.push(Node::Const(w, -1));
+    let zero = b.push(Node::Const(w, 0));
+    let c = b.push(Node::Apply(Binary::GtU, negative, zero));
+    b.exit = Exit::Branch(c, new Edge(1, [0]), new Edge(0, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([b, end], w), simplify_branches)?;
+    if let Exit::Jump(e) = out.blocks[0].exit {
+        assert!(e.target == 1);
+    } else {
+        raise "missing jump";
+    }
+}

@@ -17,6 +17,7 @@ epilogue into its only predecessor. The result is a linkable AArch64 object in m
 use armature::Target;
 use armature::ir::{Width, Node, Binary};
 use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
+use armature::simplify::simplify_branches;
 use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::elf::graph_object;
@@ -35,7 +36,8 @@ fn main() {
     end.exit = Exit::Return(0);
 
     let graph = new Graph([entry, diff, end], w);
-    let merged = transform_graph(graph, merge_blocks)?;
+    let simplified = transform_graph(graph, simplify_branches)?;
+    let merged = transform_graph(simplified, merge_blocks)?;
     let compact = transform_graph(merged, remove_dead_values)?;
     let object = graph_object(Target::Aapcs64, "distance", compact)?;
 }
@@ -337,6 +339,30 @@ it reports the following errors from `armature::ir::Error`.
 sides, including signature preservation. The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,
 removes disconnected blocks and updates edge destinations.
+
+### Simplifying branches
+
+Run `transform_graph(g, simplify_branches)?` from
+`armature::simplify` before merging blocks. This optional pass replaces
+a branch with a jump in three cases.
+
+- The condition is a Bool or I32 literal. Only the low 32 bits of an I32
+  count, so `4294967296` takes the false edge.
+- The condition compares two integer literals or compares an integer
+  value to itself. Signed and unsigned comparisons follow the operand
+  width. Floating-point self-comparisons stay dynamic because of NaNs.
+- Both edges have the same destination and the same argument IDs in the
+  same order. A branch that sends different values to a shared block
+  still selects between those values.
+
+The pass examines local definitions only. It keeps block and value IDs,
+calls, stores and all nodes in place. It returns the input graph if no
+branch changes. After a change it shares the existing node lists.
+The [example](#example) shows the pass order. Its comparison depends on
+two arguments, so it stays dynamic. If both operands were the same ID,
+the less-than test would always take the false edge.
+
+### Merging blocks and removing dead values
 
 Use `transform_graph(g, merge_blocks)?` to remove unreachable blocks and
 combine straight-line paths. If A jumps directly to B and that jump is the

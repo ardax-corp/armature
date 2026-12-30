@@ -1,0 +1,117 @@
+// Examine only the branch and its immediate inputs. Leave effects and
+// numbering intact for passes that use block or value IDs.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+
+fn same_edge(Edge a, Edge b) -> bool {
+    if a.target != b.target {
+        return false;
+    }
+    // Verification guarantees the arities agree at a shared destination.
+    for i in 0..a.args.len() {
+        if a.args[i] != b.args[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Use sign-extended values for every width. I128 literals already
+// sign-extend their I64 payload, preserving both orderings.
+fn signed_value(Width w, int n) -> int {
+    if w == Width::I32 {
+        return ((n & 4294967295) ^ 2147483648) - 2147483648;
+    }
+    return n;
+}
+
+fn compare(Binary op, int x, int y) -> bool {
+    let unsigned_less = if (x < 0) != (y < 0) {
+        x >= 0
+    } else {
+        x < y
+    };
+    return match op {
+        Binary::Eq => x == y,
+        Binary::Ne => x != y,
+        Binary::LtS => x < y,
+        Binary::LeS => x <= y,
+        Binary::GtS => x > y,
+        Binary::GeS => x >= y,
+        Binary::LtU => unsigned_less,
+        Binary::LeU => unsigned_less || x == y,
+        Binary::GtU => !unsigned_less && x != y,
+        Binary::GeU => !unsigned_less,
+        default => false,
+    };
+}
+
+fn decision(Block b, int id) -> Option<bool> {
+    let base = b.params.len();
+    if id < base {
+        return None;
+    }
+    let node = b.nodes[id - base];
+    if let Node::Const(w, n) = node {
+        return Some(signed_value(w, n) != 0);
+    }
+    // Floating comparisons have a separate node and may involve NaNs.
+    if let Node::Apply(op, a, c) = node {
+        if is_comparison(op) {
+            if a == c {
+                return Some(compare(op, 0, 0));
+            }
+            if a >= base && c >= base {
+                if let Node::Const(w, x) = b.nodes[a - base] {
+                    if let Node::Const(_, y) = b.nodes[c - base] {
+                        return Some(compare(op, signed_value(w, x), signed_value(w, y)));
+                    }
+                }
+            }
+        }
+    }
+    return None;
+}
+
+/// Use with transform_graph. Preserve the original graph if no exit changes.
+fn simplify_branches(Graph g) -> Graph {
+    let out: Vec<Block> = Vec::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Exit::Branch(id, yes, no) = b.exit {
+            let known = if same_edge(yes, no) {
+                Some(true)
+            } else {
+                decision(b, id)
+            };
+            if let Some(taken) = known {
+                if out.len() == 0 {
+                    out = Vec::with_capacity(g.blocks.len());
+                    for j in 0..i {
+                        out.push(g.blocks[j]);
+                    }
+                }
+                let edge = if taken {
+                    yes
+                } else {
+                    no
+                };
+                out.push(new Block(b.params, b.nodes, Exit::Jump(edge)));
+                continue;
+            }
+        }
+        if out.len() > 0 {
+            out.push(b);
+        }
+    }
+    if out.len() == 0 {
+        return g;
+    }
+    return new Graph(out, g.result);
+}

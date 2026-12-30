@@ -10,7 +10,7 @@ import capstone as cs
 import unicorn as u
 from unicorn import riscv_const as rv, arm64_const as arm, x86_const as x86
 
-from cases import Block, CALLBACK, DATA, combine, decode, encode, generate, inputs, interpret
+from cases import Block, CALLBACK, COMPARISONS, DATA, combine, decode, encode, generate, inputs, interpret
 
 BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
 TARGETS = ("x86_64", "aarch64", "riscv64")
@@ -310,6 +310,24 @@ def constant_chain(arch, path):
         raise RuntimeError(f"{arch} constant chain failed: {failure}")
 
 
+def constant_branches(arch, path):
+    # Compare both target execution paths to the independent interpreter.
+    # Both edges land in the same block but carry different values.
+    for width in (32, 64):
+        for op in COMPARISONS:
+            for x, y in ((1 << (width - 1) if width == 32 else -(1 << 63), 1),
+                         (0xffffffff if width == 32 else -1, -1), (0, -1)):
+                entry = Block(5)
+                left = entry.push("const", width, x)
+                right = entry.push("const", width, y)
+                entry.value = entry.push(op, 32, left, right)
+                entry.push("store", 64, 0)
+                entry.edges = [(1, [0]), (1, [1])]
+                failure = check(arch, [entry, Block(1)], inputs(0), path)
+                if failure:
+                    raise RuntimeError(f"{arch} {width} {x} {op} {y}: {failure}")
+
+
 def dead_loop(arch, path):
     # The accumulator keeps its own previous value live locally, but no
     # observable operation ever consumes it, including after loop exit.
@@ -356,6 +374,7 @@ def main():
         for arch in TARGETS:
             probe(arch, path)
             constant_chain(arch, path)
+            constant_branches(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)
