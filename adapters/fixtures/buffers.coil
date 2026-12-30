@@ -81,6 +81,11 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    let first = buffers(3);
+    let second = buffers(5);
+    println(index_buffers(3, first).items[2].size.show())?;
+    println(alternate(3, first, second)[1].size.show())?;
+    println((first.size + second.size).show())?;
     let words = encode_words([123, 456, -1]);
     println((words[1] as int).show())?;
     println(pack_buffers(3).ids[1].show())?;
@@ -132,4 +137,35 @@ fn encode_words(Vec<int> words) -> Vec<byte> {
         output.push((w >> 8) as byte);
     }
     return output;
+}
+
+shared class Indexed {
+    pub size: int,
+    pub ids: Vec<int>,
+    pub items: Vec<Buffers>,
+}
+
+#[inline(never)]
+fn index_buffers(int n, Buffers item) -> Indexed {
+    let ids: Vec<int> = Vec::with_capacity(n);
+    let items: Vec<Buffers> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        ids.push(i);
+        items.push(item);
+        i += 1;
+    }
+    return new Indexed(n, ids, items);
+}
+
+#[inline(never)]
+fn alternate(int n, Buffers first, Buffers second) -> Vec<Buffers> {
+    let items: Vec<Buffers> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        items.push(first);
+        items.push(second);
+        i += 1;
+    }
+    return items;
 }

@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 729 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 737 allocation calls, 204 structural comparisons,
 153 string comparisons, 4529 length reads,
 102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 313 reservations, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 319 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 162 appends, 34 reference stores, 2673 retains and 1598 release calls to the
+checks, 186 appends, 34 reference stores, 2683 retains and 1600 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1366,8 +1366,8 @@ A loop returning a vector carries one fresh vector. Its entry call must
 use a verified capacity constructor. The importer checks storage in the
 callee and the current handle on each incoming loop edge, append, length
 read and return. Word storage accepts scalar values. Packed byte storage
-requires a range proof for every append. Pointer storage requires separate
-element ownership checks and is unsupported in these loops.
+requires a range proof for every append. Pointer storage accepts
+[borrowed heap arguments](#build-vectors-of-borrowed-references).
 
 ### Move a completed vector into a new object
 
@@ -1438,6 +1438,38 @@ the latest successful handle or zero if construction has yet to complete.
 For example, if the second append fails, cleanup receives the new first
 handle and the previous second handle. A failed constructor queues its
 own cleanup word before the caller queues both words.
+
+### Build vectors of borrowed references
+
+Use `--closure` to include the capacity constructors. The importer
+checks their actual allocation tags against the appends to each vector.
+A pointer vector requires a borrowed heap parameter at every append.
+A scalar, a local vector handle or an ownership transfer will fail
+verification even if the argument occupies the same machine word.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/buffers.coil -o target/buffers.ccoil
+scripts/archive-object.sh target/buffers.ccoil --closure index_buffers,alternate \
+    x86_64 target/references.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+With live `Buffers` instances `a` and `b` from the matching runtime,
+`alternate(context, 3, a, b)` returns a vector containing
+`[a, b, a, b, a, b]`. The arguments may alias. Each successful
+`coil_native_array_push` acquires a reference for that occurrence.
+Keep the inputs alive through the call and release the returned vector
+once. Its elements need no separate releases.
+
+`index_buffers(context, 3, a)` returns an owned `Indexed` instance with
+size 3, IDs `[0, 1, 2]` and items `[a, a, a]`. Release that instance once.
+
+If an append fails, cleanup receives the last successful vector handle,
+including all earlier entries. For `index_buffers`, the ID vector comes
+first and the pointer vector second. Never queue the borrowed arguments
+separately. These examples use ordinary `arraypush` loops. Consuming
+`$own` variants and bulk reference fills require different lifetime handling.
 
 ### Construct an object from several owned results
 

@@ -6,7 +6,8 @@ import sys
 
 section = Path(sys.argv[1])
 data = section.read_bytes()
-names = "fill_buffers,pack_buffers,encode_words,Vec::with_capacity$scalar,Vec::with_capacity$bytes"
+names = ("fill_buffers,pack_buffers,encode_words,index_buffers,alternate,"
+         "Vec::with_capacity$scalar,Vec::with_capacity$bytes,Vec::with_capacity$ptr")
 command = ["target/armature-emit", "x86_64", names,
            section, "--coil-unwind", "panic", "--defer", "queue_cleanup"]
 valid = subprocess.run(command, capture_output=True, check=True)
@@ -52,6 +53,18 @@ for bad in (256, 511, (1 << 64) - 1):
 reject("BBBIII", (3, 5, 0, 15, 13, 14), (3, 6, 0, 15, 13, 14), error)
 reject("BIBII", (16, 1, 0, 0, 3), (16, 1, 0, 0, 2), error)
 reject("BIBII", (16, 1, 0, 0, 1), (16, 1, 0, 0, 3), error)
+
+# Only borrowed argument handles may reach pointer storage. Reject
+# self-insertion, sibling owners, owned moves and scalar/reference swaps.
+borrow = "expected borrowed MIR builder reference"
+for bad in (2, 3, 10, 28, 30):
+    reject("BIII", (17, 14, 30, 1), (17, 14, 30, bad), borrow)
+reject("BIII", (17, 13, 10, 2), (60, 13, 10, 2), borrow)
+reject("BIII", (17, 14, 30, 1), (17, 14, 30, 5), error)
+reject("BIII", (17, 10, 28, 5), (17, 10, 28, 1), error)
+reject("BIII", (17, 13, 10, 2), (17, 13, 21, 2), "inactive MIR lane builder")
+for storage in (1, 3):
+    reject("BIBII", (16, 1, 0, 0, 2), (16, 1, 0, 0, storage), error)
 
 # Operand order does not matter. A smaller mask and a literal fit too.
 masked = struct.pack("<BBBIII", 3, 5, 0, 15, 13, 14)

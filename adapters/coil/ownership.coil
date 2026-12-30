@@ -369,6 +369,23 @@ fn verify_owned(
     return Ok(blocks);
 }
 
+// Accumulate the union of append kinds on every path to each owner.
+// The allocation's actual storage tag is known after group resolution.
+const BYTE_APPEND = 1;
+
+const WORD_APPEND = 2;
+
+const REFERENCE_APPEND = 4;
+
+fn valid_vector_storage(int storage, int appends) -> bool {
+    return match storage {
+        1 => (appends & REFERENCE_APPEND) == 0,
+        2 => appends == REFERENCE_APPEND,
+        3 => appends == BYTE_APPEND,
+        default => false,
+    };
+}
+
 // Storage is resolved after the group is decoded. Collect direct proofs
 // of byte range once per scalar builder, independent of block order.
 // SSA validation checks uniqueness and dominance before emission.
@@ -611,7 +628,8 @@ fn verify_elements(
                 } else if builder &&
                           (key == handler + "!lane_push" ||
                            key == handler + "!option_push" ||
-                           key == handler + "!scalar_push") {
+                           key == handler + "!scalar_push" ||
+                           key == handler + "!reference_push") {
                     fields.clear();
                     pending_slot = if dual_builder {
                         position(live, args[1])
@@ -624,19 +642,24 @@ fn verify_elements(
                        pushed >= 0 {
                         raise "inactive MIR lane builder";
                     }
-                    if key == handler + "!scalar_push" {
-                        if (!dual_builder && active < 0) || (dual_builder && active >= 0) {
+                    if key == handler + "!scalar_push" || key == handler + "!reference_push" {
+                        let reference = key == handler + "!reference_push";
+                        // A loop appending borrowed parameters can have no
+                        // compiler home. The checked owner above still feeds
+                        // every bailout and checked arithmetic snapshot.
+                        if (!dual_builder && !reference && active < 0) ||
+                           (dual_builder && active >= 0) {
                             raise "unrooted MIR scalar append";
                         }
-                        // Bit zero records a proven append. Bit one
-                        // rules out packed storage on any incoming path.
                         if pending_slot >= appends.len() {
                             raise "missing MIR builder constructor";
                         }
-                        if bytes.contains(args[2]) {
-                            appends[pending_slot] |= 1;
+                        if reference {
+                            appends[pending_slot] |= REFERENCE_APPEND;
+                        } else if bytes.contains(args[2]) {
+                            appends[pending_slot] |= BYTE_APPEND;
                         } else {
-                            appends[pending_slot] |= 2;
+                            appends[pending_slot] |= WORD_APPEND;
                         }
                         block.nodes[j] = Node::Direct(handler + "!push", args, w);
                     } else if key == handler + "!option_push" {

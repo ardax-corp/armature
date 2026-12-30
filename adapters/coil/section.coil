@@ -38,6 +38,7 @@ use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::ownership::verify_comparisons;
 use coil::ownership::verify_elements;
+use coil::ownership::valid_vector_storage;
 use coil::ownership::PAIR_RAW;
 use coil::ownership::PAIR_KEPT;
 use coil::ownership::resolve_pairs;
@@ -450,8 +451,8 @@ class Reader {
     pair_modes: HashMap<string, int>,
     pair_releases: Vec<string>,
     // HeapRef alone cannot prove storage or exclusive ownership.
-    scalar_constructors: HashMap<string, int>,
-    scalar_builders: Vec<(string, bool)>,
+    vector_constructors: HashMap<string, int>,
+    vector_builders: Vec<(string, int)>,
 }
 
 impl Reader {
@@ -1242,10 +1243,10 @@ impl Reader {
         if self.pair_releases.len() > 0 {
             resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases, plan)?;
         }
-        for binding in self.scalar_builders {
-            let (key, byte_safe) = binding;
-            let storage = self.scalar_constructors.get_or(symbols.get_or(key, ""), 0);
-            if storage != 1 && !(storage == 3 && byte_safe) {
+        for binding in self.vector_builders {
+            let (key, appends) = binding;
+            let storage = self.vector_constructors.get_or(symbols.get_or(key, ""), 0);
+            if !valid_vector_storage(storage, appends) {
                 raise "unproven MIR scalar vector constructor";
             }
         }
@@ -4245,7 +4246,7 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
-        let scalar_builder = false;
+        let vector_builder = false;
         let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
         let child_homes = 0;
@@ -4626,7 +4627,7 @@ impl Reader {
                    !owned &&
                    retention == Retention::Cleanup &&
                    ((!builder && (i == 0 || (i == 1 && (capacity >= 0 || leading_integer)))) ||
-                    (scalar_builder && i == 3 && self.homes.len() == 1)) {
+                    (vector_builder && i == 3 && self.homes.len() == 1)) {
                     let (id, _, key) = self.managed_call(
                         true,
                         element_uses,
@@ -4637,12 +4638,12 @@ impl Reader {
                         trace,
                     )?;
                     constructors.push(key);
-                    dual_builder = scalar_builder;
+                    dual_builder = vector_builder;
                     if !elements.insert(id, 0) {
                         raise "duplicate MIR scalar constructor";
                     }
                     builder = true;
-                    scalar_builder = true;
+                    vector_builder = true;
                     checked_helpers = true;
                     continue;
                 }
@@ -4663,7 +4664,7 @@ impl Reader {
                     constructed = true;
                     break;
                 }
-                if scalar_builder && !dual_builder && tag == 16 && i + 5 == count {
+                if vector_builder && !dual_builder && tag == 16 && i + 5 == count {
                     retained = self.runtime_object(
                         entry,
                         block,
@@ -4686,29 +4687,34 @@ impl Reader {
                     constructed = true;
                     break;
                 }
-                if scalar_builder && (tag == 17 || tag == 60) {
+                if vector_builder && (tag == 17 || tag == 60) {
                     let dst = self.builder_handle()?;
                     let vector = self.builder_handle()?;
                     let value = self.word()?;
-                    let raw = self.scalar_word(block, value, self.width(value)?);
+                    let helper = "!scalar_push";
+                    let raw = value;
+                    if value < self.count && self.data[self.types + value] as int == 3 {
+                        if tag != 17 || !self.is_borrowed_argument(entry, value) {
+                            raise "expected borrowed MIR builder reference";
+                        }
+                        // The runtime acquires one owner per successful
+                        // append. The caller retains the original argument.
+                        helper = "!reference_push";
+                    } else {
+                        raw = self.scalar_word(block, value, self.width(value)?);
+                    }
                     if !elements.insert(dst, 0) {
                         raise "duplicate MIR scalar append";
                     }
                     block
                         .nodes
-                        .push(
-                            Node::Direct(
-                                handler + "!scalar_push",
-                                [context, vector, raw],
-                                Width::I64,
-                            ),
-                        );
+                        .push(Node::Direct(handler + helper, [context, vector, raw], Width::I64));
                     block.outputs.push(dst);
                     self.check_bail(block, handler, context, trace, dst);
                     continue;
                 }
-                if scalar_builder && tag > 7 && tag != 9 && tag != 10 && tag != 34 {
-                    raise "unsupported MIR scalar builder effect";
+                if vector_builder && tag > 7 && tag != 9 && tag != 10 && tag != 34 {
+                    raise "unsupported MIR vector builder effect";
                 }
                 // Empty Vec::with_capacity has no compiler home. Treat
                 // the retained result as one temporary cleanup root until
@@ -4728,7 +4734,7 @@ impl Reader {
                         raise "expected MIR integer capacity";
                     }
                     let (id, storage) = self.runtime_array(block, handler, context, true)?;
-                    let _ = self.scalar_constructors.insert(name, storage);
+                    let _ = self.vector_constructors.insert(name, storage);
                     self.check_bail(block, handler, context, trace, id);
                     self.expect(52)?;
                     let token = self.value(Width::Bool)?;
@@ -5578,7 +5584,7 @@ impl Reader {
                     let (source, external) = self.vector_source(
                         entry,
                         rows,
-                        allow_cross || scalar_builder,
+                        allow_cross || vector_builder,
                     )?;
                     if i == 0 || (i == 1 && rows.fresh && rows.latest == source) {
                         allocation_at = i + 1;
@@ -5828,7 +5834,7 @@ impl Reader {
             if consuming_constructor && term != 2 {
                 raise "expected shared MIR constructor return";
             }
-            if scalar_builder && constructed && term != 2 {
+            if vector_builder && constructed && term != 2 {
                 raise "expected MIR builder object return";
             }
             if builder && term > 2 {
@@ -6189,7 +6195,7 @@ impl Reader {
                 handler,
             )?;
             for i in 0..constructors.len() {
-                self.scalar_builders.push((constructors[i], appends[i] == 1));
+                self.vector_builders.push((constructors[i], appends[i]));
             }
         }
         if elements.len() == 0 && cross_read && (writes || field_stores || mutations != 0) {

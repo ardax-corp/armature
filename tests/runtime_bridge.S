@@ -211,6 +211,8 @@ array_body WORKSPACE, workspace$own, buffers
 array_body FILL_BUFFERS, fill_buffers, buffers
 array_body PACK_BUFFERS, pack_buffers, buffers
 array_body ENCODE_WORDS, encode_words, buffers
+array_body INDEX_BUFFERS, index_buffers, buffers
+three_args ALTERNATE, alternate, buffers
 three_args CHOOSE_BATCH, choose_batch, buffers
 three_args LAST_BATCH, last_batch, buffers
 .globl SELECT_BATCH
