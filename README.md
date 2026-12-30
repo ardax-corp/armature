@@ -44,6 +44,9 @@ with Coil native and Wasm.
 It also checks that [deferred releases](docs/coil.md#defer-releases-after-an-owning-read-fails)
 run once for the references still owned at failure.
 
+Both Coil object wrappers accept [`--optimize`](docs/coil.md#optimize-imported-code)
+to run Armature’s optional optimization passes after MIR import.
+
 ## Choose an API
 
 - Use [typed functions](docs/typed.md) for [Bool](docs/typed.md#booleans), I32 and I64 parameters, reusable

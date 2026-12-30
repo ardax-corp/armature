@@ -1,0 +1,25 @@
+// Perform all rewrites after the importer has made effects and traps
+// explicit. Layout is last because removing edges can change loop order.
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::fold::fold_graph_constants;
+use armature::simplify::propagate_branches;
+use armature::merge::merge_blocks;
+use armature::dead::remove_dead_values;
+use armature::loops::reorder;
+
+fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
+    if !optimize {
+        return Ok(reorder(graph));
+    }
+    let passes: Vec<Graph -> Graph> = [
+        fold_graph_constants,
+        propagate_branches,
+        merge_blocks,
+        remove_dead_values,
+    ];
+    return match transform_graph_many(graph, passes) {
+        Ok(out) => Ok(reorder(out)),
+        Err(_) => Err("invalid graph during optimization"),
+    };
+}

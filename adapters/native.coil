@@ -7,7 +7,7 @@ use io::sync::eprintln;
 use armature::builtins::linux_elf;
 use armature::elf::Module;
 use text::Searchable;
-use armature::loops::reorder;
+use coil::optimize::prepare;
 use env::args;
 use io::file::read_bytes;
 use io::sync::write_all;
@@ -49,7 +49,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -88,10 +88,14 @@ fn main() {
     let wrappers: Vec<FactoryWrapper> = Vec::new();
     let factories: Vec<Factory> = Vec::new();
     let queue = "";
+    let optimize = false;
     let locations = false;
     let access = MemoryAccess::Disabled;
     while at < argv.len() {
-        if argv[at] == "--sites" && !locations {
+        if argv[at] == "--optimize" && !optimize {
+            optimize = true;
+            at += 1;
+        } else if argv[at] == "--sites" && !locations {
             locations = true;
             at = at + 1;
         } else if argv[at] == "--defer" && unwind != "" && queue == "" && at + 1 < argv.len() {
@@ -101,7 +105,7 @@ fn main() {
             }
             at += 2;
         } else if runtime || retain != "" || unwind != "" {
-            raise "retained returns only support --sites";
+            raise "retained returns only support --sites and --optimize";
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
             access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
                 MemoryAccess::Native
@@ -209,7 +213,7 @@ fn main() {
     };
     let i = 0;
     for graph in graphs {
-        if module.graph(names[i], reorder(graph)).is_err() {
+        if module.graph(names[i], prepare(graph, optimize)?).is_err() {
             raise "target cannot emit " + names[i];
         }
         i = i + 1;

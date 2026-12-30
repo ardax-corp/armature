@@ -25,6 +25,9 @@ macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLO
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
+scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
+    x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --optimize 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
+cmp "$work/normal-sites" "$work/optimized-sites"
 
 # Resolve only the selected private definitions in a disposable object.
 # Their indices vary with the compiler and dependencies.
@@ -40,14 +43,17 @@ for i in "${!names[@]}"; do
 done
 objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
 objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
-cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
-    "$work/runtime.o" "$work/armature.o" -Wl,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
-    -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
-"$work/mixed" > "$work/actual" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-grep -Fxq 'Armature allocations 68 lengths 883 reads 645 writes 153 retains 238 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+for mode in armature optimized; do
+    cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
+        "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
+        -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
+    "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 68 lengths 883 reads 645 writes 153 retains 238 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+done
+diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
-    diff -u "$work/$engine" "$work/actual"
+    diff -u "$work/$engine" "$work/armature.out"
 done
 echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 883 length checks, 645 indexed reads, 153 indexed writes, 238 retains, 119 releases and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
@@ -139,6 +145,9 @@ for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds t
     coil package --release --emit obj "${args[@]}" -o "$work/bounds.o"
     scripts/archive-object.sh "$work/bounds.ccoil" "$name" x86_64 \
         "$work/read.o" --coil-unwind report_panic "${options[@]}" 2>"$work/sites" || { cat "$work/sites" >&2; exit 1; }
+    scripts/archive-object.sh "$work/bounds.ccoil" "$name" x86_64 \
+        "$work/optimized-read.o" --coil-unwind report_panic "${options[@]}" --optimize 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
+    cmp "$work/sites" "$work/optimized-sites"
     frame=$(python3 - "$work/sites" "$site" "$fixture" <<'PY'
 from pathlib import Path
 import sys
@@ -187,10 +196,15 @@ PY
         --globalize-symbol=coil_native_index --globalize-symbol=coil_native_unwind \
         --globalize-symbol=coil_rt_report_texts "${extra[@]}" "$work/bounds.o" "$work/exposed.o"
     objcopy --weaken-symbol="$id" "$work/exposed.o" "$work/runtime.o"
-    cc "-D$macro=$id" "-DEXPECTED_FRAME=\"$frame\"" "-DEXPECTED_SITE=$site" "-DEXPECTED_REASON=$reason" "${defines[@]}" \
-        "$bridge" tests/runtime_unwind.c "$work/runtime.o" "$work/read.o" \
-        -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/panic"
-    check_panic mixed "$work/panic"
+    for mode in mixed optimized; do
+        object="$work/read.o"
+        if [[ $mode == optimized ]]; then object="$work/optimized-read.o"; fi
+        cc "-D$macro=$id" "-DEXPECTED_FRAME=\"$frame\"" "-DEXPECTED_SITE=$site" "-DEXPECTED_REASON=$reason" "${defines[@]}" \
+            "$bridge" tests/runtime_unwind.c "$work/runtime.o" "$object" \
+            -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/panic"
+        check_panic "$mode" "$work/panic"
+    done
+    diff -u "$work/mixed.err" "$work/optimized.err"
     for engine in native wasm; do
         check_panic "$engine" coil --engine "$engine" "${args[@]}"
         diff -u "$work/$engine.err" "$work/mixed.err"

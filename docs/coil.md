@@ -39,6 +39,46 @@ scripts/coil-object.sh adapters/fixtures/integer.coil choose aarch64 target/choo
 readelf -hWs target/choose-arm.o
 ```
 
+## Optimize imported code
+
+Append `--optimize` to either object wrapper. With a trap handler, put
+its name before the flag. The default skips these additional Armature
+passes to keep compilation work low.
+
+```sh
+scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 target/series-opt.o --optimize
+scripts/coil-object.sh adapters/fixtures/integer.coil divide aarch64 target/div-opt.o report --optimize
+```
+
+For the [archive driver](#compile-selected-functions-from-a-coil-archive), put the flag
+after any runtime mode and its arguments. For example, after building
+the driver and compiling the reduction fixture, compare code sizes with
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/reduce.coil -o target/reduce.ccoil
+scripts/archive-object.sh target/reduce.ccoil total,parity riscv64 target/plain.o \
+    --coil-unwind report_panic 2>target/plain.sites
+scripts/archive-object.sh target/reduce.ccoil total,parity riscv64 target/opt.o \
+    --coil-unwind report_panic --optimize 2>target/opt.sites
+cmp target/plain.sites target/opt.sites
+size target/plain.o target/opt.o
+```
+
+The adapter first lowers Coil checks and ownership operations. It then
+runs [constant folding](typed.md#integer-constant-folding),
+[branch propagation](blocks.md#propagating-branch-conditions-across-blocks),
+block merging and dead value removal on each graph before loop layout.
+This applies to generated closure dispatchers too. Each pass result is
+verified. The source site table keeps its original IDs, so it can contain
+unused entries when a check is proven safe. A handler referenced only by
+unreachable paths may disappear from the object's undefined symbols.
+An operation proven to overflow still takes its failure path.
+
+Code size and runtime improvements depend on the input. Many scalar
+functions already arrive simplified by Coil. Use the same target and
+frontend options when comparing both modes.
+
 ## Compile a floating-point loop
 
 Coil `float` corresponds to C `double`. The [floating fixture](../adapters/fixtures/floating.coil)

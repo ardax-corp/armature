@@ -1,4 +1,4 @@
-use armature::loops::reorder;
+use coil::optimize::prepare;
 use armature::ir::Error;
 use coil::mir::import_with_handler;
 use armature::builtins::linux_elf;
@@ -10,8 +10,14 @@ use io::stdout;
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 4 && argv.len() != 5 {
-        raise "expected ARCH FUNCTION MIR_FILE [HANDLER]";
+    let optimize = argv.len() > 4 && argv[argv.len() - 1] == "--optimize";
+    let end = if optimize {
+        argv.len() - 1
+    } else {
+        argv.len()
+    };
+    if end != 4 && end != 5 || (end == 5 && argv[4] == "--optimize") {
+        raise "expected ARCH FUNCTION MIR_FILE [HANDLER] [--optimize]";
     }
     let target = linux_elf(argv[1])?;
     let dump = match read_text(argv[3]) {
@@ -20,13 +26,13 @@ fn main() {
             raise "cannot read MIR dump";
         },
     };
-    let handler = if argv.len() == 5 {
+    let handler = if end == 5 {
         argv[4]
     } else {
         ""
     };
     let graph = import_with_handler(dump, argv[2], handler)?;
-    match graph_for(target, argv[2], reorder(graph)) {
+    match graph_for(target, argv[2], prepare(graph, optimize)?) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";

@@ -41,8 +41,10 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/reduce.c "target/$host-reduce.o" -o target/check-reduce
-target/check-reduce
+for fixture in reduce reduce-opt; do
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/reduce.c "target/$host-$fixture.o" -o target/check-reduce
+    target/check-reduce
+done
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o target/check-index
 target/check-index
 cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwind.o" "target/$host-elements.o" -o target/check-unwind

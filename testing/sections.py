@@ -234,7 +234,10 @@ def locations():
     for arch in ("x86_64", "aarch64", "riscv64"):
         run = subprocess.run(["target/test-section", arch, ",".join(names), path,
                               "observe", "--sites"], capture_output=True, check=True)
-        Path(f"target/{arch}-sites.o").write_bytes(run.stdout)
+        optimized = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                                    "observe", "--sites", "--optimize"], capture_output=True, check=True)
+        assert optimized.stderr == run.stderr, arch
+        Path(f"target/{arch}-sites.o").write_bytes(optimized.stdout)
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert len(rows) == len(expected), rows
         for index, (site, body, value, file_id, start, end, scope) in enumerate(rows):
@@ -694,8 +697,13 @@ def reductions():
     for arch in ("x86_64", "aarch64", "riscv64"):
         run = subprocess.run(["target/test-section", arch, ",".join(names), path,
                               "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        optimized = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                                    "--coil-unwind", "report_panic", "--optimize"],
+                                   capture_output=True, check=True)
+        assert optimized.stderr == run.stderr, arch
         obj = Path(f"target/{arch}-reduce.o")
         obj.write_bytes(run.stdout)
+        Path(f"target/{arch}-reduce-opt.o").write_bytes(optimized.stdout)
         assert b"!fold" not in subprocess.check_output(["nm", "-u", obj])
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [source[r[4]:r[5]].strip() for r in rows] == [
@@ -1305,9 +1313,11 @@ def check():
             path = Path(f"target/{name}.cnmir")
             path.write_bytes(data)
             for arch in ("x86_64", "aarch64", "riscv64"):
-                actual = subprocess.check_output(["target/test-section", arch, name, path])
-                assert actual == Path(f"target/{arch}-{name}.o").read_bytes(), (arch, name)
-                count += 1
+                for folder, flags in [("target", []), ("target/optimized", ["--optimize"])]:
+                    actual = subprocess.check_output(["target/test-section", arch, name, path, *flags])
+                    assert actual == Path(f"{folder}/{arch}-{name}.o").read_bytes(), (arch, name, flags)
+                    count += 1
+    reject(data, "invalid option", name, "--optimize", "--optimize")
     print(count, "binary MIR objects match the text adapter")
 
 
