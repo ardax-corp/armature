@@ -1,5 +1,6 @@
 //! Exercise the library in a compiler process without an intermediate file.
 mod bridge;
+mod frontend;
 mod selection;
 
 use compiler::native_mir::archive;
@@ -9,8 +10,21 @@ use std::process::ExitCode;
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [path, names, target, options @ ..] = args.as_slice() else {
-        return Err("expected ARCHIVE.ccoil ROOTS TARGET [HANDLER] [--optimize] [--unwind-tables]".into());
+    let mut args = args.as_slice();
+    let source = args.first().is_some_and(|s| s == "--source");
+    let mut roots = Vec::new();
+    if source {
+        args = &args[1..];
+        while let [flag, dir, rest @ ..] = args {
+            if flag != "--root" {
+                break;
+            }
+            roots.push(dir.into());
+            args = rest;
+        }
+    }
+    let [path, names, target, options @ ..] = args else {
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--optimize] [--unwind-tables]".into());
     };
     let mut handler = "";
     let mut optimize = false;
@@ -23,12 +37,15 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
-    let (bodies, ids, scopes) = {
+    let (bodies, ids, scopes) = if source {
+        frontend::compile(path, target, roots)?
+    } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
         let (bodies, ids) = archive::decode_executable(&program.native_mir, program.memory)?;
-        (selection::select(bodies, names, Some(&HashSet::new()))?, ids, program.debug.inline_scopes)
+        (bodies, ids, program.debug.inline_scopes)
     };
+    let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = backend.compile(&bodies, &ids, &scopes, target, handler, optimize, tables)?;
     std::io::stdout().lock().write_all(&object).map_err(|e| e.to_string())

@@ -25,8 +25,39 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             cmp "$work/first.o" "$work/actual.o"
         fi
     done
-    echo "$arch in-process and command-line objects match"
+    "$host" --source --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/fixtures/group.coil \
+        weighted_total "$arch" --optimize --unwind-tables >"$work/source.o"
+    "$host" "$work/group.ccoil" weighted_total "$arch" --optimize --unwind-tables >"$work/archive.o"
+    cmp "$work/source.o" "$work/archive.o"
+    # The source branch must see the destination, even on a different host.
+    os=linux
+    case "$arch" in
+        *-macos) os=macos ;;
+        *-windows) os=windows ;;
+    esac
+    cpu=${arch%%[-+]*}
+    cat > "$work/gated.coil" <<EOF
+use target;
+comptime if target::os() == "$os" && target::arch() == "$cpu" {
+    #[inline(never)]
+    fn selected(int n) -> int { return n + 4; }
+}
+fn main() {
+    let _ = selected(3);
+}
+EOF
+    "$host" --source "$work/gated.coil" selected "$arch" >"$work/gated.o"
+    test -s "$work/gated.o"
+    echo "$arch in-process, source and command-line objects match"
 done
+# The last condition selects Windows only. A Linux compile must fail
+# before emission and keep the frontend's diagnostic on stderr.
+if "$host" --source "$work/gated.coil" selected x86_64 >"$work/rejected.o" 2>"$work/error"; then
+    echo "expected source rejection" >&2
+    exit 1
+fi
+test ! -s "$work/rejected.o"
+grep -q 'selected' "$work/error"
 if "$host" "$work/group.ccoil" weighted_total bad-target >"$work/rejected.o" 2>"$work/error"; then
     echo "expected target rejection" >&2
     exit 1

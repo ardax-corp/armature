@@ -38,7 +38,9 @@ For several functions or separate compilation, the optional
 [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
 selects optimized bodies from a trusted `.ccoil` file by name.
 The [Linux shared library](docs/coil.md#compile-in-process-on-linux)
-accepts native MIR directly from a C or Rust host process.
+accepts native MIR from a C or Rust host process. The optional
+[source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
+runs Coil's frontend and Armature together without an intermediate archive.
 Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)
 or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)
 using the target C ABI.

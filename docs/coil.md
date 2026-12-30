@@ -1038,6 +1038,38 @@ on stdout is a complete object. Check the process exit status before
 using the redirected file. The binary looks for `libarmature.so` in
 `target/` relative to its build location.
 
+### Compile from source without creating an archive
+
+Use `--source` to run Coil's Rust frontend and the Armature backend in
+the same process. After building the host above, run
+
+```sh
+target/archive-build/debug/armature-inprocess --source \
+    --root ../coil-stdlib/src adapters/fixtures/group.coil \
+    weighted_total aarch64 --optimize --unwind-tables > target/from-source.o
+readelf -hWs target/from-source.o
+```
+
+This command compiles the source project, selects `weighted_total` and
+its direct dependencies, then emits an AArch64 Linux object. It runs
+neither `main` nor the generated object. As with other compiler tools,
+use trusted projects. Repeat `--root DIR` before the source path for
+each module root. The current directory is the project directory.
+Explicit roots replace the default search roots. This small host uses
+the compiler pipeline directly, with call folding and automatic
+parallelization off. It does not process the Coil CLI's package settings,
+capability flags or build cache. `--optimize` controls Armature passes.
+
+The [source frontend](../adapters/archive/src/frontend.rs) sets the
+destination before parsing target-gated code. Linux profiles use GNU
+triples, macOS profiles use Apple Darwin triples, and Windows uses
+`x86_64-pc-windows-gnu`. Both RISC-V profiles report `riscv64` to
+`target::arch()`. The `+v` profile enables V instructions in the backend.
+When loading a prebuilt archive these conditions have already been
+evaluated for its original target. Use source mode when they matter.
+
+### Use captured bodies in a Rust driver
+
 A host that already owns Coil compiler bodies can skip the outer archive.
 See [bridge.rs](../adapters/archive/src/bridge.rs). Create one
 `Backend::new()?` per attached host thread. Call
