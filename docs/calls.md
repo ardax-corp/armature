@@ -556,13 +556,24 @@ The call writes the supplied buffer even if its returned address is unused.
 The [indirect result rules](#indirect-struct-results) for buffer lifetime,
 alignment, argument planning and returning the original address apply.
 
-On AAPCS64 the callee gets a private stack object. Fill every field before
-returning and keep its address local to the invocation. Armature loads
-D0–D2 or D0–D3 at return and stores those registers to the caller's
-destination after a call. The buffer occupies one IR parameter and no
-external argument register. Other targets use their normal indirect
-return conventions. See [combine_doubles](../examples/records.coil)
-for a callback and a named call in one graph.
+On AAPCS64 the result buffer occupies one IR parameter and no external
+argument register. Fill every field before returning and keep the address
+local to the invocation. The callee returns the fields in D0–D2 or D0–D3.
+After a call Armature stores those registers to the caller's destination.
+Other targets use their normal indirect return conventions.
+
+For a function or single-block graph like the example above, Armature
+can omit the callee's private result buffer. Write each field once with
+an F64 `Store` or `StoreAt` through parameter zero at its natural offset,
+ignore the store result IDs and return parameter zero. Stores may appear
+in any order. The example returns the input in three registers with two
+copies and a return instruction. Other operations can still require
+stack space for spills, calls or locals.
+
+Reading a field back, passing the buffer address to a callback or using
+multiple blocks keeps the private stack object. The IR interface is the
+same either way. See [the records example](../examples/records.coil)
+for a four-way rotation, a callback and a multi-block return.
 
 ## Floating-point structs
 

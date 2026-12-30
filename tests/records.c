@@ -51,6 +51,22 @@ static int test_doubles(void) {
 struct doubles3 { double v[3]; };
 struct doubles4 { double v[4]; };
 
+extern struct doubles4 rotate_hfa(double, double, double, double);
+extern struct doubles3 callback_hfa(double (*)(double), double);
+extern struct doubles3 read_hfa(double (*)(double), double);
+
+static double add_two(double x) { return x + 2.0; }
+
+static int check_hfa_moves(void) {
+    struct doubles4 rotation = rotate_hfa(1.0, -2.0, 3.5, -4.5);
+    if (rotation.v[0] != -2.0 || rotation.v[1] != 3.5 ||
+        rotation.v[2] != -4.5 || rotation.v[3] != 1.0) return 0;
+    struct doubles3 direct = callback_hfa(add_two, 4.25);
+    struct doubles3 buffered = read_hfa(add_two, 4.25);
+    return direct.v[0] == 4.25 && direct.v[1] == 6.25 && direct.v[2] == -4.25 &&
+           buffered.v[0] == 4.25 && buffered.v[1] == 6.25 && buffered.v[2] == -4.25;
+}
+
 #define DOUBLE_RESULTS(N) \
     struct doubles##N make_hfa##N(double input, word tag) { \
         struct doubles##N out = {{0}}; \
@@ -534,6 +550,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_float_records(void) {
+    if (!check_hfa_moves()) return __LINE__;
     if (!check_hfa_result3() || !check_hfa_result4()) return __LINE__;
     if (!test_hfa()) return __LINE__;
     struct double_integer reordered = reorder_item(42, -1.75);

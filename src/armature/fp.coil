@@ -2,6 +2,9 @@ use armature::Code;
 use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::flow::filled;
 use armature::ir::local_slot;
 use armature::ir::Width;
 use armature::ir::two_fields;
@@ -198,6 +201,17 @@ fn scalar_plan(
     Vec<int> roots,
 ) -> Result<ScalarPlan, Error> {
     let last = live_with(m, f.params.len(), f.nodes, roots);
+    return plan_live(m, t, f, widths, args, last);
+}
+
+fn plan_live(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Vec<Location> args,
+    Vec<int> last,
+) -> Result<ScalarPlan, Error> {
     let local_bytes = 0;
     let aligned_bytes = 0;
     let integer_last: Vec<int> = Vec::new();
@@ -268,20 +282,99 @@ fn result_bytes(Signature sig) -> int {
     return 0;
 }
 
+// The result address refers to fresh storage only for a register return.
+// Accept independent full-width stores in any order. Even a single use
+// of the address elsewhere (including a callback) requires real storage.
+fn double_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Option<Vec<int>> {
+    if f.output != 0 || f.nodes.len() < count {
+        return None;
+    }
+    let fields = filled(count, -1);
+    let seen = 0;
+    let id = f.params.len();
+    for node in f.nodes {
+        let offset = match node {
+            Node::Store(0, _) => 0,
+            Node::StoreAt(0, off, _) => off,
+            default => -1,
+        };
+        if offset >= 0 {
+            if offset % 8 != 0 ||
+               offset / 8 >= count ||
+               widths[id] != Width::F64 ||
+               last[id] != id ||
+               fields[offset / 8] >= 0 {
+                return None;
+            }
+            fields[offset / 8] = id;
+            seen = seen + 1;
+        } else {
+            let (a, b) = operands(node);
+            if a == 0 || b == 0 {
+                return None;
+            }
+            if let Some(call) = variable_inputs(node) {
+                let (pointer, args) = call;
+                if pointer == 0 {
+                    return None;
+                }
+                for arg in args {
+                    if arg == 0 {
+                        return None;
+                    }
+                }
+            }
+        }
+        id = id + 1;
+    }
+    if seen != count {
+        return None;
+    }
+    return Some(fields);
+}
+
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
-    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
+    let last = live_with(m, f.params.len(), f.nodes, [f.output]);
+    let bytes = result_bytes(sig);
+    let direct: Option<Vec<int>> = None;
+    if bytes > 0 {
+        if let Some(stores) = double_stores(f, widths, last, bytes / 8) {
+            // Each store was an effect root, so all producers are live.
+            // Extend their lifetimes to the return and retire the stores.
+            last[0] = -1;
+            let values: Vec<int> = Vec::with_capacity(stores.len());
+            for id in stores {
+                let (v, _) = operands(f.nodes[id - f.params.len()]);
+                last[id] = -1;
+                last[v] = last.len();
+                values.push(v);
+            }
+            direct = Some(values);
+            bytes = 0;
+        }
+    }
+    let plan = plan_live(m, t, f, widths, sig.args, last)?;
     let code = Code::reserve(8 * f.nodes.len() + 16);
     let (frame, aligned) = frame_size(
         m,
         plan.frame,
         plan.local_bytes,
-        plan.aligned_bytes + result_bytes(sig),
+        plan.aligned_bytes + bytes,
         f.output,
     )?;
     scalar_entry(code, m, t, sig, f.params, plan, frame);
     scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
-    scalar_result(code, m, t, plan, f.output, f.result, sig.result);
+    if let Some(fields) = direct {
+        let i = 0;
+        while i < fields.len() {
+            fields[i] = plan.regs[fields[i]];
+            i = i + 1;
+        }
+        move_floats(code, m, t, fields, -1);
+    } else {
+        scalar_result(code, m, t, plan, f.output, f.result, sig.result);
+    }
     adjust(code, m, frame, false);
     m.ret(code);
     return Ok(code.artifact());
@@ -300,7 +393,7 @@ fn scalar_entry(
     let gp = plan.gp;
     adjust(code, m, frame, true);
     let bytes = result_bytes(sig);
-    if bytes > 0 {
+    if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {
             t.local_address(code, reg, frame - bytes);
         }
@@ -857,6 +950,12 @@ fn arrange_mixed(
             i = i + 1;
         }
     }
+    move_floats(code, m, t, floats, doubles);
+}
+
+// Floating arguments and homogeneous double results both use the
+// leading FP registers. Schedule cycles and repeated sources together.
+fn move_floats(Code code, Machine m, FloatTarget t, Vec<int> floats, int doubles) {
     if floats.len() > 0 {
         let sink = new FloatMoves(Vec::with_capacity(floats.len() + 1));
         parallel(sink, m, t.abi.floats, floats, t.right);

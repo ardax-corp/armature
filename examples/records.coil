@@ -468,6 +468,37 @@ fn relay_large(
     return Ok(f);
 }
 
+// A single-block graph with a cycle in the floating return registers.
+fn rotate_doubles(Width result) -> Graph {
+    let d = Width::F64;
+    let entry = Block::new([Width::I64, d, d, d, d]);
+    let _ = entry.push(Node::StoreAt(0, 24, 1));
+    let _ = entry.push(Node::StoreAt(0, 8, 3));
+    let _ = entry.push(Node::Store(0, 2));
+    let _ = entry.push(Node::StoreAt(0, 16, 4));
+    entry.exit = Exit::Return(0);
+    return new Graph([entry], result);
+}
+
+// Keep the first field live through a callback. Reading the stored
+// field instead of its source forces the addressable fallback.
+fn callback_doubles(Width result, bool read_back) -> Function {
+    let d = Width::F64;
+    let f = Function::new([Width::I64, Width::I64, d], result);
+    let _ = f.push(Node::Store(0, 2));
+    let second = f.push(Node::Call(1, [2], d));
+    let _ = f.push(Node::StoreAt(0, 8, second));
+    let source = if read_back {
+        f.push(Node::Load(d, 0))
+    } else {
+        2
+    };
+    let third = f.push(Node::Unary(Unary::FloatNeg, source));
+    let _ = f.push(Node::StoreAt(0, 16, third));
+    f.output = 0;
+    return f;
+}
+
 fn double_result(Native native, int count) -> Result<Width, LayoutError> {
     let d = Layout::scalar(Width::F64);
     return large_result(native, Layout::record([d.array(count)?])?);
@@ -697,6 +728,14 @@ fn main() {
         };
         if m.graph("combine_hfa" + count.show(), combine_doubles(result, count)).is_err() {
             raise "double result emission failed";
+        }
+        if count == 4 {
+            if m.graph("rotate_hfa", rotate_doubles(result)).is_err() {
+                raise "double rotation emission failed";
+            }
+        } else if m.function("callback_hfa", callback_doubles(result, false)).is_err() ||
+                  m.function("read_hfa", callback_doubles(result, true)).is_err() {
+            raise "double callback emission failed";
         }
         let leaf = Function::new([Width::I64, Width::F64], result);
         let field = 0;

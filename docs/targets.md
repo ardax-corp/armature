@@ -319,8 +319,11 @@ A target can reject these functions with `Error::Unsupported` or call
    dedicated buffer convention. Choose this for an ABI like AAPCS64
    with a 16-byte aligned stack and the first three or four floating
    argument registers also used for returns. `Location::Doubles(n)`
-   identifies that register sequence. The dedicated integer register
-   holds a local address initialized by the emitter on entry. The
+   identifies that register sequence. The shared emitter schedules
+   independent field writes as parallel copies to those registers.
+   Reserve a floating scratch register outside the destination set for
+   cycles. When addressable storage is required, the emitter initializes
+   the dedicated integer register with a local address on entry. The
    caller saves its own destination before the call and copies the
    result there before restoring live registers. The other buffer
    conventions reject these register result markers.

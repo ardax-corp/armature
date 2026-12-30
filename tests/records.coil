@@ -1,3 +1,5 @@
+use armature::fp::double_stores;
+use armature::passes::last_uses;
 use armature::builtins::large_result;
 use armature::builtins::large_argument;
 use armature::builtins::indirect_result;
@@ -742,4 +744,36 @@ test("homogeneous result markers require a buffer and a compatible emitter") {
         full.output = full.push(Node::StackSlot(4080));
         assert!(generate(new Aapcs(), full).is_err());
     }
+}
+
+test("direct double returns need complete independent private stores") {
+    let d = Width::F64;
+    let w = Width::I64;
+    let f = Function::new([w, d, d, w], Width::F64TripleResult);
+    let a = f.push(Node::StoreAt(0, 16, 1));
+    let _ = f.push(Node::Store(0, 2));
+    f.output = 0;
+    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
+    let _ = f.push(Node::StoreAt(0, 8, 1));
+    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_some());
+    let _ = f.push(Node::Load(d, 0));
+    for extra in [
+        Node::Load(d, 0),
+        Node::Store(3, 0),
+        Node::StoreAt(0, 8, 1),
+        Node::StoreAt(0, -8, 1),
+        Node::StoreAt(0, 4, 1),
+        Node::StoreAt(0, 24, 1),
+        Node::Store(0, 3),
+        Node::Store(3, a),
+        Node::Call(3, [0], w),
+        Node::Call(0, [], w),
+    ] {
+        f.nodes[3] = extra;
+        assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
+    }
+    f.nodes[3] = Node::Call(3, [1], w);
+    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_some());
+    f.output = 3;
+    assert!(double_stores(f, verify(f)?, last_uses(f), 3).is_none());
 }

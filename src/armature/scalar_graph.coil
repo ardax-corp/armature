@@ -35,6 +35,7 @@ use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
 use armature::fp::frame_size;
 use armature::fp::result_bytes;
+use armature::fp::emit_float;
 use armature::fp::scalar_entry;
 use armature::fp::scalar_nodes;
 use armature::fp::scalar_result;
@@ -265,6 +266,13 @@ fn emit_scalar_graph(
 ) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
+    if n == 1 && result_bytes(sig) > 0 {
+        let entry = g.blocks[0];
+        if let Exit::Return(id) = entry.exit {
+            let f = new Function(entry.params, g.result, entry.nodes, id);
+            return emit_float(m, t, f, types[0]);
+        }
+    }
     let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
     let frame = 0;
     let locals = 0;

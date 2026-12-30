@@ -141,6 +141,17 @@ def check_records(arch):
     load(cpu, path, machine)
     cpu.mem_map(TOP - 8192, 16384)
     symbols = function_symbols(path)
+    if arch == "aarch64":
+        import capstone as cs
+        decoder = cs.Cs(cs.CS_ARCH_ARM64, 0)
+        # A broadcast needs n-1 copies. The four-way rotation needs a
+        # scratch register to break the cycle. Neither needs a frame.
+        for name, moves in (("repeat_hfa3", 2), ("repeat_hfa4", 3), ("rotate_hfa", 5)):
+            start = symbols[name]
+            code = cpu.mem_read(start, (moves + 1) * 4)
+            ops = [ins.mnemonic for ins in decoder.disasm(code, start)]
+            assert ops == ["fmov"] * moves + ["ret"], (name, ops)
+        print(arch, "double aggregate broadcasts and rotation use registers only")
     if arch == "riscv64":
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)
         for tag in [0, 0x7fffffff, 0x80000000, 0xffffffff]:
