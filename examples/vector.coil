@@ -125,8 +125,7 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     let changed = g.push(Node::Load(Width::F64, 0));
     g.output = g.push(Node::Float(FloatOp::Sub, changed, old));
     let _ = m.function("product_delta", g)?;
-    // On SSE2 and NEON only the product needs scalar expansion. The
-    // packed add must read the stored product, even across a block edge.
+    // The packed add must read the stored product, even across a block edge.
     let product = Kernel::new(Shape::I64x2, 2);
     product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
     let plus = Kernel::new(Shape::I64x2, 2);
@@ -219,6 +218,15 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();
+        // Square while both arguments remain live, then overwrite a
+        // dying input with its own square.
+        let poly = Kernel::new(shape, 2);
+        let square = poly.push(Step::Apply(Binary::Mul, 0, 0));
+        let cross = poly.push(Step::Apply(Binary::Mul, 0, 1));
+        let final_square = poly.push(Step::Apply(Binary::Mul, 1, 1));
+        let partial = poly.push(Step::Apply(Binary::Add, square, cross));
+        poly.output = poly.push(Step::Apply(Binary::Sub, partial, final_square));
+        export_value(m, target, "poly" + suffix, poly)?;
         let k = Kernel::new(shape, 2);
         let sum = k.push(Step::Apply(Binary::Add, 0, 1));
         let diff = k.push(Step::Apply(Binary::Sub, 0, 1));
@@ -245,6 +253,10 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
         let product = Kernel::new(shape, 2);
         product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
         export(m, target, rvv, "mul" + suffix, product)?;
+        if target != Native::Lp64d {
+            let packed = generate(new Linux(target, Mode::RequireSimd), product)?;
+            let _ = m.define("mul" + suffix + "_packed", packed)?;
+        }
         let reverse: Vec<int> = Vec::new();
         let gather: Vec<int> = Vec::new();
         while reverse.len() < n {

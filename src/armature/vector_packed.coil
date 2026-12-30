@@ -21,9 +21,9 @@ enum Packing {
 }
 
 // Without liveness information, conservatively check even unused steps.
-fn supports_arithmetic(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
+fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
     if k.shape == Shape::F32x4 || k.shape == Shape::F64x2 || (!x86 && k.shape != Shape::I64x2) {
-        return true;
+        return free;
     }
     for i in 0..k.steps.len() {
         if let Step::Apply(op, _, _) = k.steps[i] {
@@ -37,18 +37,27 @@ fn supports_arithmetic(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
                     continue;
                 }
             }
-            return false;
+            if missing_shift {
+                return 0;
+            }
+            // Synthesized products use XMM14/15 or V30/31. V31 is
+            // already reserved for permutations and variable shifts.
+            free = free & if x86 {
+                0x3fff
+            } else {
+                0x3fffffff
+            };
+            if !x86 || free == 0 {
+                return free;
+            }
         }
     }
-    return true;
+    return free;
 }
 
 // Use only volatile registers. SSE2 overwrites its left operand, so keep
 // a distinct right operand reserved until the instruction is complete.
 fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
-    if !supports_arithmetic(x86, k, Some(last)) {
-        return None;
-    }
     let free = volatile_mask(x86);
     if shared_fp {
         // XMM14/15 are the scalar scratch pair. On Arm use V16
@@ -61,6 +70,7 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
             0x40010000
         };
     }
+    free = arithmetic_mask(x86, k, Some(last), free);
     return schedule_mask(k, last, free, x86);
 }
 
@@ -199,10 +209,11 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs) {
 // Homogeneous 128-bit vector arguments under AMD64 System V and AAPCS64.
 // This leaf never adjusts SP. Only x86 has a return address on the stack.
 fn emit_by_value(Code code, bool x86, Kernel k, Vec<int> last) -> bool {
-    if !supports_arithmetic(x86, k, Some(last)) {
+    let free = arithmetic_mask(x86, k, Some(last), volatile_mask(x86));
+    if free == 0 {
         return false;
     }
-    if let Some(regs) = allocate(k, last, volatile_mask(x86), x86, 8) {
+    if let Some(regs) = allocate(k, last, free, x86, 8) {
         let id = 8;
         while id < k.inputs {
             let dst = regs[id];
@@ -295,9 +306,70 @@ fn size(Shape shape) -> int {
     };
 }
 
+// Keep each low lane product. Read both sources before overwriting
+// dst, which may alias either source when squaring a vector.
+fn sse_product(Code code, Shape shape, int dst, int b) {
+    if shape == Shape::I8x16 {
+        // Odd bytes move into the low halves of their words. The low
+        // byte of a word product depends only on the two low bytes.
+        for reg in 14..16 {
+            rr(
+                code,
+                0x6f,
+                reg,
+                if reg == 14 {
+                    dst
+                } else {
+                    b
+                },
+            );
+            rr(code, 0x71, 2, reg); // PSRLW
+            code.emit(8);
+        }
+        rr(code, 0xd5, 14, 15);
+        rr(code, 0x71, 6, 14); // PSLLW
+        code.emit(8);
+        rr(code, 0xd5, dst, b);
+        rr(code, 0x71, 6, dst);
+        code.emit(8);
+        rr(code, 0x71, 2, dst);
+        code.emit(8);
+        rr(code, 0xeb, dst, 14);
+        return;
+    }
+    // PSHUFD swaps the halves of each 64-bit lane. PMULUDQ uses
+    // only the even dwords, producing two full 64-bit products.
+    rr(code, 0x70, 14, dst);
+    code.emit(0xb1);
+    rr(code, 0x70, 15, b);
+    code.emit(0xb1);
+    if shape == Shape::I32x4 {
+        rr(code, 0xf4, 14, 15);
+        rr(code, 0xf4, dst, b);
+        rr(code, 0x70, 14, 14);
+        code.emit(0x88);
+        rr(code, 0x70, dst, dst);
+        code.emit(0x88);
+        rr(code, 0x62, dst, 14); // PUNPCKLDQ
+    } else {
+        // lo*lo + ((hi*lo + lo*hi) << 32) modulo 2^64.
+        rr(code, 0xf4, 14, b);
+        rr(code, 0xf4, 15, dst);
+        rr(code, 0xd4, 14, 15);
+        rr(code, 0x73, 6, 14); // PSLLQ
+        code.emit(32);
+        rr(code, 0xf4, dst, b);
+        rr(code, 0xd4, dst, 14);
+    }
+}
+
 fn sse(Code code, Shape shape, Binary op, int dst, int a, int b) {
     if dst != a {
         rr(code, 0x6f, dst, a);
+    }
+    if op == Binary::Mul && shape != Shape::I16x8 {
+        sse_product(code, shape, dst, b);
+        return;
     }
     let opcode = match op {
         Binary::Add => if shape == Shape::I64x2 {
@@ -331,6 +403,19 @@ fn shuffle(Code code, int dst, int src, Vec<int> order) {
 }
 
 fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    if op == Binary::Mul && shape == Shape::I64x2 {
+        // Sum adjacent 32-bit cross products and add the widened
+        // low-half product. Both narrow reads precede the final sum.
+        code.word(0x4ea0081f | (b << 5)); // REV64
+        code.word(0x4ea09fff | (a << 16)); // MUL
+        code.word(0x6ea02bff); // UADDLP
+        code.word(0x4f6057ff); // SHL #32
+        code.word(0x0ea1281e | (b << 5)); // XTN
+        code.word(0x0ea12800 | (a << 5) | dst);
+        code.word(0x2ebec000 | (dst << 5) | dst); // UMULL
+        code.word(0x4eff8400 | (dst << 5) | dst); // ADD
+        return;
+    }
     if is_shift(op) {
         // SSHL/USHL take a signed count from the low byte of each lane.
         // Mask before negating so even oversized counts wrap by lane width.

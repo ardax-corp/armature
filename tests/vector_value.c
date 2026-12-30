@@ -18,11 +18,29 @@ extern longs value_last(longs, longs, longs, longs, longs, longs, longs, longs);
 extern singles value_reverse(singles, singles);
 extern doubles value_scale(doubles, doubles, doubles);
 
+extern bytes poly8(bytes, bytes);
+extern halves poly16(halves, halves);
+extern words poly32(words, words);
+extern longs poly64(longs, longs);
+
 unsigned long long run_vector_value(void) {
     // A borrow must stop at each byte boundary. Keep both halves of
     // the mask live across the generated function-to-function call.
     bits x = ((bits)0x4001000200030004ULL << 64) | 0x9000000000000010ULL;
     bits y = ((bits)0x0100000100020003ULL << 64) | 0x0100000000000011ULL;
+    // Unsigned arithmetic keeps the low bits even for promoted short lanes.
+    bytes p8 = poly8((bytes)x, (bytes)y);
+    halves p16 = poly16((halves)x, (halves)y);
+    words p32 = poly32((words)x, (words)y);
+    longs p64 = poly64((longs)x, (longs)y);
+    for (unsigned i = 0; i < 16; ++i) {
+        unsigned long long a = (x >> (8 * i)), b = (y >> (8 * i));
+        unsigned long long p = a * a + a * b - b * b;
+        if (p8[i] != (unsigned char)p) return __LINE__;
+        if (!(i % 2) && p16[i / 2] != (unsigned short)p) return __LINE__;
+        if (!(i % 4) && p32[i / 4] != (unsigned int)p) return __LINE__;
+        if (!(i % 8) && p64[i / 8] != p) return __LINE__;
+    }
     bits mask = ((bits)0xaabbccddeeff1234ULL << 64) | 0x56789abcdef01234ULL;
     bits expected = ((bits)0x3f01000100010001ULL << 64) | 0x8f000000000000ffULL;
     if (masked_bytes(x, y, mask) != (expected ^ mask)) return __LINE__;

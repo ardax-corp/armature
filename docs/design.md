@@ -560,6 +560,43 @@ allocator directly. `tests/linked.py` checks both results and local stack
 traffic for these functions on the three baseline targets. These sizes
 do not establish execution speed for longer kernels.
 
+## Packed integer multiplication
+
+Compare the standalone [vector kernels](vectors.md#selecting-a-lowering)
+on x86-64 or AArch64 Linux with the matching host object. The benchmark
+runs seven samples of three million calls per mode. It reports median
+process CPU time per call, including the call and memory access. Each
+call writes the next call's first operand. Independent products in a
+longer kernel can have different throughput.
+
+```sh
+mkdir -p target
+host=$(uname -m)
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil \
+    -- "$host" > "target/$host-vector.o"
+cc -std=c11 -O2 benchmarks/products.c "target/$host-vector.o" -o target/products
+target/products
+readelf -sW "target/$host-vector.o" | grep -E ' mul(8|16|32|64)(_scalar|_packed)?$'
+```
+
+ELF function sizes in bytes, excluding padding, for the two explicit modes
+in `examples/vector.coil` follow. The automatic mode uses the smaller
+sequence except for SSE2 with 32-bit lanes.
+
+| Lane bits | x86-64 scalar | x86-64 packed | AArch64 scalar | AArch64 packed |
+| --- | ---: | ---: | ---: | ---: |
+| 8 | 729 | 68 | 420 | 20 |
+| 16 | 287 | 20 | 148 | 20 |
+| 32 | 65 | 53 | 68 | 20 |
+| 64 | 33 | 58 | 36 | 48 |
+
+On one AMD EPYC 9V74 host, the median for 32-bit lanes was 3.11 ns
+scalar and 4.86 ns packed. The SSE2 sequence saves 12 bytes but adds
+shuffles to the dependency chain. Byte lanes took 21.99 ns scalar and
+6.26 ns packed. These are local observations. Recheck on the intended
+processor before overriding the default. The AArch64 decision uses
+code size only. No timing is inferred from emulation.
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

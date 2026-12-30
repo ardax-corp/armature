@@ -117,22 +117,54 @@ test("integer products use the same lane support in inline and leaf kernels") {
             } else {
                 Packing::Neon
             };
-            let supported = if x86 {
-                shape == Shape::I16x8
+            let scratch = if x86 {
+                shape != Shape::I16x8
             } else {
-                shape != Shape::I64x2
+                shape == Shape::I64x2
             };
-            let backend = new Linux(target, Mode::RequireSimd);
             k.output = product;
-            assert!(generate(backend, k).is_ok() == supported);
-            for shared in [false, true] {
-                assert!(
-                    needs_expansion([Node::Vector(k, [0, 1, 2])], packing, shared) == !supported,
-                );
+            let packed = generate(new Linux(target, Mode::RequireSimd), k)?;
+            let automatic = generate(new Linux(target, Mode::Auto), k)?;
+            if shape == Shape::I64x2 || (x86 && shape == Shape::I32x4) {
+                let scalar = generate(new Linux(target, Mode::Scalar), k)?;
+                assert!(automatic == scalar);
+            } else {
+                assert!(automatic == packed);
             }
+            assert!(generate(new ByValue(target), k).is_ok());
+            let region = Node::Vector(k, [0, 1, 2]);
+            assert!(!needs_expansion([region], packing, false));
+            assert!(needs_expansion([region], packing, true) == scratch);
             k.output = 0;
-            assert!(generate(backend, k).is_ok());
+            assert!(generate(new Linux(target, Mode::RequireSimd), k).is_ok());
             assert!(!needs_expansion([Node::Vector(k, [0, 1, 2])], packing, false));
+        }
+    }
+}
+
+test("only live synthesized products reserve scratch registers") {
+    for x86 in [true, false] {
+        let limit = if x86 {
+            14
+        } else {
+            22
+        };
+        for count in [limit, limit + 1] {
+            let k = Kernel::new(Shape::I64x2, count);
+            k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+            for i in 2..count {
+                k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+            }
+            let target = if x86 {
+                Native::SystemV64
+            } else {
+                Native::Aapcs64
+            };
+            assert!(generate(new ByValue(target), k).is_ok() == (count == limit));
+            assert!(schedule(x86, k, verify(k)?, false).is_some() == (count == limit));
+            k.steps[0] = Step::Apply(Binary::Add, 0, 1);
+            let _ = k.push(Step::Apply(Binary::Mul, 0, 1));
+            assert!(generate(new ByValue(target), k).is_ok());
         }
     }
 }
@@ -321,7 +353,7 @@ test("by-value kernels read the last stack argument at its original position") {
 
 test("by-value kernels never substitute the pointer ABI") {
     let k = Kernel::new(Shape::I32x4, 2);
-    k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+    k.output = k.push(Step::Apply(Binary::Shl, 0, 1));
     assert!(generate(new ByValue(Native::SystemV64), k).is_err());
     assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
     assert!(generate(new ByValue(Native::Lp64d), k).is_ok());

@@ -582,12 +582,15 @@ def check_vectors(arch):
         mask = (1 << bits) - 1
         for op in ("mix", "mul", "shl", "shru", "shrs", "shift_sum", "reverse", "pick"):
             name = op + str(bits)
-            packed_mul = ((arch == "x86_64" and bits == 16) or
-                          (arch == "aarch64" and bits < 64))
+            variants = ("", "_scalar")
+            packed_name = name
+            if op == "mul" and arch != "riscv64":
+                variants += ("_packed",)
+                packed_name += "_packed"
             packed_shift = arch == "aarch64" and op in ("shl", "shru", "shrs")
-            if packed_shift or (arch != "riscv64" and (op == "mix" or (op == "mul" and packed_mul))):
+            if packed_shift or (arch != "riscv64" and op in ("mix", "mul")):
                 ops = []
-                for ins in decoder.disasm(cpu.mem_read(symbols[name], 128), symbols[name]):
+                for ins in decoder.disasm(cpu.mem_read(symbols[packed_name], 128), symbols[packed_name]):
                     ops.append(ins.mnemonic)
                     if ins.mnemonic == "ret":
                         break
@@ -595,7 +598,12 @@ def check_vectors(arch):
                 if packed_shift:
                     assert ("sshl" if op == "shrs" else "ushl") in ops, ops
                 elif op == "mul":
-                    assert ("pmullw" if arch == "x86_64" else "mul") in ops, ops
+                    if arch == "x86_64":
+                        assert ("pmullw" if bits <= 16 else "pmuludq") in ops, ops
+                    else:
+                        assert "mul" in ops, ops
+                        if bits == 64:
+                            assert {"umull", "uaddlp"} <= set(ops), ops
                 elif arch == "x86_64":
                     suffix = {8: "b", 16: "w", 32: "d", 64: "q"}[bits]
                     assert {"padd" + suffix, "psub" + suffix, "pand", "por", "pxor"} <= set(ops), ops
@@ -634,7 +642,7 @@ def check_vectors(arch):
                 p = TOP + 128 + bits // 8
                 q = p + 48
                 out = (p, q, p + bits // 8, p + 96)[i % 4]
-                for suffix in ("", "_scalar"):
+                for suffix in variants:
                     cpu.mem_write(p, lanes.pack(*a))
                     cpu.mem_write(q, lanes.pack(*b))
                     before = cpu.mem_read(out - 8, 32)

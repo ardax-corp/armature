@@ -274,17 +274,36 @@ supports all six shapes and all permutations with up to 29 simultaneously
 live vector registers. It uses the ordinary pointer ABI and accepts stack
 arguments.
 
-Packed integer multiplication depends on the target and lane width.
-These limits apply to both standalone kernels and inline regions.
+All four integer widths support packed wrapping multiplication.
+The same lowering applies to standalone kernels and inline regions.
 
-| Target | Packed integer product widths | Instruction |
+| Target | Lane bits | Packed instructions |
 | --- | --- | --- |
+| SSE2 | 8 | `pmullw` on separate even and odd bytes, then shifts and `por` |
 | SSE2 | 16 | `pmullw` |
+| SSE2 | 32 | Two `pmuludq` operations with shuffles and `punpckldq` |
+| SSE2 | 64 | Three `pmuludq` operations with shifts and addition |
 | NEON | 8, 16, 32 | `mul` |
+| NEON | 64 | `mul` and `uaddlp` for cross products, then `umull` and `add` |
 | RISC-V V 1.0 | 8, 16, 32, 64 | `vmul.vv` |
 
-Automatic mode uses scalar arithmetic for other widths. An unused
-multiplication step does not force fallback.
+For 64-bit products on SSE2 and NEON, splitting each operand into two
+32-bit halves lets the compiler omit the high-by-high product. It would
+contribute only bits above bit 63.
+
+For a standalone pointer kernel consisting of one multiplication,
+`Mode::Auto` keeps 64-bit products scalar on SSE2 and NEON. It also
+keeps 32-bit products scalar on SSE2 to avoid the shuffle chain.
+Use `Mode::RequireSimd` to force the packed sequence. This choice
+does not apply to by-value vectors, larger expressions or inline regions.
+See [product measurements](design.md#packed-integer-multiplication) for
+code sizes and a reproducible latency benchmark.
+
+A live multi-instruction product reserves two scratch registers. This
+leaves room for up to 14 simultaneous vector values on SSE2 or 22 on
+NEON in a standalone kernel. Unused products reserve nothing. Inline
+regions sharing registers with scalar values can run out sooner and
+use the scalar fallback.
 
 The SSE2 and NEON leaf paths use volatile vector registers and no stack space.
 When inputs exceed the register argument limit, a live operation is
@@ -350,8 +369,7 @@ register file.
 For example, `mul_then_add` and `mul_then_add_blocks` in
 [examples/vector.coil](../examples/vector.coil) multiply two pairs of
 64-bit integers into the destination, then add the second input in place.
-On SSE2 and NEON the products use scalar instructions and the add stays
-packed. RISC-V V packs both operations. If the destination is the second
+SSE2, NEON and RISC-V V pack both operations. If the destination is the second
 input, the add reads the product twice. Use a distinct destination when
 you need the original second input.
 
