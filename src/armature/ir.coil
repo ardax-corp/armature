@@ -612,7 +612,12 @@ fn check_storage(Width w) -> Result<unit, Error> {
 
 /// Infer types in one block. Every operand must precede its use.
 fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
-    let widths: Vec<Width> = Vec::with_capacity(params.len() + nodes.len());
+    return infer_into(Vec::with_capacity(params.len() + nodes.len()), params, nodes);
+}
+
+// A validation-only caller can reuse one row across successive blocks.
+fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
+    widths.clear();
     for w in params {
         if w == Width::IndirectResult {
             raise Error::Unsupported("indirect result is a signature result only");
@@ -977,6 +982,20 @@ fn generate_artifact<T: Backend>(T backend, Function f) -> Result<Artifact, Erro
 /// Check both boundaries so a faulty transform cannot feed malformed IR to a target.
 fn transform(Function f, Function -> Function pass) -> Result<Function, Error> {
     let _ = verify(f)?;
+    return checked_pass(f, pass);
+}
+
+/// Verify the input and every intermediate function once, in order.
+fn transform_many(Function f, Vec<Function -> Function> passes) -> Result<Function, Error> {
+    let _ = verify(f)?;
+    let current = f;
+    for pass in passes {
+        current = checked_pass(current, pass)?;
+    }
+    return Ok(current);
+}
+
+fn checked_pass(Function f, Function -> Function pass) -> Result<Function, Error> {
     let next = pass(f);
     if f.result != next.result || f.params != next.params {
         raise Error::ChangedSignature;

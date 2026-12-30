@@ -24,6 +24,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
+use armature::graph::validate_graph;
 
 fn position(Vec<int> ids, int needle) -> int {
     let i = 0;
@@ -697,7 +698,7 @@ fn lower(
         sites.push(positions);
     }
     let result = checked(g, widths, sites, handler, wrapping, trace);
-    if verify_graph(result).is_err() {
+    if validate_graph(result).is_err() {
         raise "invalid checked MIR graph";
     }
     return Ok(result);

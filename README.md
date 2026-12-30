@@ -226,6 +226,19 @@ or predict overall application performance.
 
 ## Compare graph compilation
 
+To measure verification and [pass batching](docs/blocks.md#validation-passes-and-emission)
+on a chain of 256 blocks, run
+
+```sh
+coil --release --fold-calls off --root ../coil-stdlib/src benchmarks/pipeline.coil
+```
+
+Each timing averages 200 rounds. Compare `full` (return every block’s widths)
+with `validation` (reuse one row). Compare `single` (four separate pass
+calls) with `batch` (the same four passes in one list). Both apply constant
+folding, branch propagation, block merging and dead value removal. Timings
+exclude graph construction and machine code emission.
+
 Install the Python disassembler once with `python3 -m pip install capstone==5.0.6`.
 Run the following on each revision, keeping the same host, Coil build,
 stdlib and sample settings. Save the first run outside the checkout and

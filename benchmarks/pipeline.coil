@@ -1,0 +1,84 @@
+use armature::ir::Error;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Edge;
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::graph::verify_graph;
+use armature::graph::validate_graph;
+use armature::fold::fold_graph_constants;
+use armature::simplify::propagate_branches;
+use armature::dead::remove_dead_values;
+use armature::merge::merge_blocks;
+use clock::mono_nanos;
+use io::sync::println;
+use string::format;
+
+// Keep input construction and code generation outside the timed loops.
+fn measure() -> Result<bool, Error> {
+    let blocks: Vec<Block> = Vec::new();
+    let w = Width::I64;
+    for i in 0..256 {
+        let b = Block::new([w]);
+        let n = b.push(Node::Const(w, i));
+        let x = b.push(Node::Apply(Binary::Add, n, 0));
+        b.exit = if i == 255 {
+            Exit::Return(x)
+        } else {
+            Exit::Jump(new Edge(i + 1, [x]))
+        };
+        blocks.push(b);
+    }
+    let g = new Graph(blocks, w);
+    let passes: Vec<Graph -> Graph> = [
+        fold_graph_constants,
+        propagate_branches,
+        merge_blocks,
+        remove_dead_values,
+    ];
+    for mode in ["full", "validation", "single", "batch"] {
+        let start = mono_nanos();
+        let sum = 0;
+        let rounds = 200;
+        for i in 0..rounds {
+            if mode == "full" {
+                let rows = verify_graph(g)?;
+                sum += rows.len();
+            } else if mode == "validation" {
+                validate_graph(g)?;
+                sum += g.blocks.len();
+            } else {
+                let out = g;
+                if mode == "single" {
+                    for pass in passes {
+                        out = transform_graph(out, pass)?;
+                    }
+                } else {
+                    out = transform_graph_many(g, passes)?;
+                }
+                sum += out.blocks[0].nodes.len();
+            }
+        }
+        let elapsed = mono_nanos() - start;
+        let expected = if mode == "full" || mode == "validation" {
+            256
+        } else {
+            512
+        };
+        if sum != rounds * expected {
+            return Ok(false);
+        }
+        let _ = println(format("%s %i ns/graph", mode, elapsed / rounds));
+    }
+    return Ok(true);
+}
+
+fn main() {
+    if !measure().unwrap_or(false) {
+        raise "unexpected validation or optimization result";
+    }
+}

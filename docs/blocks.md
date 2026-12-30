@@ -321,8 +321,10 @@ but must preserve the order of reachable traps, calls and stores.
 ## Validation, passes and emission
 
 `verify_graph(g)` returns a width vector for each block. It checks every
-block, even when the entry cannot reach it. In addition to [node errors](typed.md),
-it reports the following errors from `armature::ir::Error`.
+block, even when the entry cannot reach it. Use `validate_graph(g)?`
+when you only need to check the graph. It performs the same checks and
+reuses one width vector across blocks. In addition to [node errors](typed.md),
+both report the following errors from `armature::ir::Error`.
 
 | Error | Meaning |
 | --- | --- |
@@ -336,7 +338,15 @@ it reports the following errors from `armature::ir::Error`.
 | `JumpRange(block)` | Encoded displacement is out of range |
 
 `transform_graph(g, pass)` runs a `Graph -> Graph` pass and verifies both
-sides, including signature preservation. The optional
+sides, including signature preservation. For a sequence, use
+`transform_graph_many(g, passes)?` from `armature::graph` as in the
+[branch propagation example](#propagating-branch-conditions-across-blocks).
+Each pass receives the preceding result in list order. The input and
+each result are validated once. Four passes require five checks. The first
+error stops execution, even if a later pass could remove the invalid block.
+An empty list validates and returns the input.
+
+The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,
 removes disconnected blocks and updates edge destinations.
 
@@ -372,7 +382,7 @@ answers. For example, both paths here send a true flag, but the caller
 chooses which integer to return.
 
 ```coil
-use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
+use armature::graph::{Block, Edge, Exit, Graph, transform_graph_many};
 use armature::ir::{Node, Width};
 use armature::simplify::propagate_branches;
 use armature::merge::merge_blocks;
@@ -392,9 +402,8 @@ fn main() {
     let fail = Block::new([w]);
     fail.exit = Exit::Trap(0, 0);
     let g = new Graph([entry, join, done, fail], w);
-    let simplified = transform_graph(g, propagate_branches)?;
-    let merged = transform_graph(simplified, merge_blocks)?;
-    let compact = transform_graph(merged, remove_dead_values)?;
+    let passes: Vec<Graph -> Graph> = [propagate_branches, merge_blocks, remove_dead_values];
+    let compact = transform_graph_many(g, passes)?;
     let code = generate_graph(new SystemV(), compact)?;
 }
 ```

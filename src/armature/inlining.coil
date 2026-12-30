@@ -5,6 +5,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
+use armature::graph::validate_graph;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -56,7 +57,7 @@ fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
 /// guarantees the named definition is fixed and cannot be interposed.
 fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
     let types = verify_graph(caller)?;
-    let _ = verify_graph(body)?;
+    validate_graph(body)?;
     if body.result == Width::IndirectResult || record_width(body.result) {
         raise Error::Unsupported("inline scalar results only");
     }
@@ -136,6 +137,6 @@ fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
         index = index + 1;
     }
     let result = localize(out.finish(caller.result))?;
-    let _ = verify_graph(result)?;
+    validate_graph(result)?;
     return Ok(result);
 }

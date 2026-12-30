@@ -1,0 +1,93 @@
+use tests::{assert, matches};
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::transform_many;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::graph::validate_graph;
+use armature::graph::verify_graph;
+use armature::fold::fold_constants;
+use armature::fold::fold_graph_constants;
+use armature::passes::remove_unused;
+use armature::merge::merge_blocks;
+use armature::dead::remove_dead_values;
+
+fn broken(Function f) -> Function {
+    return new Function(f.params, f.result, f.nodes, -1);
+}
+
+fn changed_signature(Function f) -> Function {
+    return new Function([Width::I32], Width::I32, Vec::new(), 0);
+}
+
+fn invalid_graph(Graph g) -> Graph {
+    return new Graph(Vec::new(), g.result);
+}
+
+fn other_graph(Graph g) -> Graph {
+    let b = Block::new([Width::I32]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], Width::I32);
+}
+
+test("run function passes in order and stop before a later pass can repair bad IR") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let c = f.push(Node::Const(w, 3));
+    f.output = f.push(Node::Apply(Binary::Mul, c, c));
+    let out = transform_many(f, [fold_constants, remove_unused])?;
+    assert!(out.nodes.len() == 1 && out.nodes[0] == Node::Const(w, 9));
+    assert!(out.output == 1 && f.output == 2);
+    assert!(
+        matches!(Err(Error::InvalidOutput(-1)), transform_many(f, [broken, changed_signature])),
+    );
+    assert!(matches!(Err(Error::ChangedSignature), transform_many(f, [changed_signature, broken])));
+    assert!(matches!(Err(Error::InvalidOutput(-1)), transform_many(broken(f), Vec::new())));
+    assert!(transform_many(f, Vec::new()).is_ok());
+}
+
+test("graph passes expose new constants in order and reject invalid intermediate graphs") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let value = entry.push(Node::Const(w, 3));
+    entry.exit = Exit::Jump(new Edge(1, [value]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Mul, 0, 0)));
+    let g = new Graph([entry, end], w);
+    let out = transform_graph_many(g, [merge_blocks, fold_graph_constants, remove_dead_values])?;
+    assert!(out.blocks.len() == 1 && out.blocks[0].nodes.len() == 1);
+    assert!(out.blocks[0].nodes[0] == Node::Const(w, 9));
+    assert!(
+        matches!(Err(Error::EmptyGraph), transform_graph_many(g, [invalid_graph, other_graph])),
+    );
+    assert!(
+        matches!(
+            Err(Error::ChangedSignature),
+            transform_graph_many(g, [other_graph, invalid_graph]),
+        ),
+    );
+    assert!(matches!(Err(Error::EmptyGraph), transform_graph_many(invalid_graph(g), Vec::new())));
+    assert!(transform_graph_many(g, Vec::new()).is_ok());
+}
+
+test("discarded widths cannot leak into a shorter unreachable block") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    entry.exit = Exit::Return(2);
+    let short = Block::new([w]);
+    short.exit = Exit::Return(2);
+    let g = new Graph([entry, short], w);
+    assert!(matches!(Err(Error::InvalidLocal(1, 2)), validate_graph(g)));
+    assert!(matches!(Err(Error::InvalidLocal(1, 2)), verify_graph(g)));
+    short.exit = Exit::Return(0);
+    let _ = short.push(Node::Apply(Binary::Add, 0, 1));
+    let bad = new Graph([entry, short], w);
+    assert!(matches!(Err(Error::InvalidOperand(1, 1)), validate_graph(bad)));
+    assert!(matches!(Err(Error::InvalidOperand(1, 1)), verify_graph(bad)));
+}

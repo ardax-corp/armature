@@ -5,6 +5,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::infer;
+use armature::ir::infer_into;
 
 /// Argument IDs belong to the source block. Assignment is simultaneous.
 class Edge {
@@ -104,12 +105,28 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
     }
 }
 
-/// Block-local IDs make dominance a local definition-order check.
-fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
+fn check_entry(Graph g) -> Result<unit, Error> {
     if g.blocks.len() == 0 {
         raise Error::EmptyGraph;
     }
-    check_signature(g.blocks[0].params, g.result)?;
+    return check_signature(g.blocks[0].params, g.result);
+}
+
+/// Use when inferred widths are not needed after verification.
+fn validate_graph(Graph g) -> Result<unit, Error> {
+    check_entry(g)?;
+    let widths: Vec<Width> = Vec::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        widths = infer_into(widths, b.params, b.nodes)?;
+        verify_exit(g, i, widths, b.exit)?;
+    }
+    return Ok(());
+}
+
+/// Block-local IDs make dominance a local definition-order check.
+fn verify_graph(Graph g) -> Result<Vec<Vec<Width>>, Error> {
+    check_entry(g)?;
     let types: Vec<Vec<Width>> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let index = types.len();
@@ -138,9 +155,23 @@ fn generate_graph_artifact<T: GraphBackend>(T backend, Graph g) -> Result<Artifa
 }
 
 fn transform_graph(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
-    let _ = verify_graph(g)?;
+    validate_graph(g)?;
+    return checked_pass(g, pass);
+}
+
+/// A verified output is already a valid input to the next pass.
+fn transform_graph_many(Graph g, Vec<Graph -> Graph> passes) -> Result<Graph, Error> {
+    validate_graph(g)?;
+    let current = g;
+    for pass in passes {
+        current = checked_pass(current, pass)?;
+    }
+    return Ok(current);
+}
+
+fn checked_pass(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
     let next = pass(g);
-    let _ = verify_graph(next)?;
+    validate_graph(next)?;
     if next.result != g.result || next.blocks[0].params != g.blocks[0].params {
         raise Error::ChangedSignature;
     }

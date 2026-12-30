@@ -568,7 +568,7 @@ generating a function. This example turns the product of two constants
 into 42 and keeps the runtime addition. The result wraps at 64 bits.
 
 ```coil
-use armature::ir::{Binary, Function, Node, Width, generate, transform};
+use armature::ir::{Binary, Function, Node, Width, generate, transform_many};
 use armature::fold::fold_constants;
 use armature::passes::remove_unused;
 use armature::x64::SystemV;
@@ -580,8 +580,7 @@ fn main() {
     let seven = f.push(Node::Const(w, 7));
     let product = f.push(Node::Apply(Binary::Mul, six, seven));
     f.output = f.push(Node::Apply(Binary::Add, 0, product));
-    let folded = transform(f, fold_constants)?;
-    let compact = transform(folded, remove_unused)?;
+    let compact = transform_many(f, [fold_constants, remove_unused])?;
     let code = generate(new SystemV(), compact)?;
 }
 ```
@@ -611,8 +610,12 @@ passes need a compact list. These cleanup passes can change IDs.
 nodes, including unused ones. `generate` and `typed_object` verify their input.
 `transform(f, pass)` accepts a Coil function of type `Function -> Function`.
 It verifies the input and output and checks that the signature stayed
-the same. Call it once per pass in the desired order. A pass author must
-test semantic equivalence separately.
+the same. For several passes, use `transform_many(f, passes)?` from
+`armature::ir` as in the [folding example](#integer-constant-folding).
+Pass a `Vec<Function -> Function>` in execution order. The input and
+each pass result are verified once. Errors stop the sequence immediately.
+An empty list still validates the input. A pass author must test semantic
+equivalence separately.
 
 `remove_unused` walks backward from the output, stores and calls, removes dead computations
 and renumbers the surviving values. Use it when another pass or target

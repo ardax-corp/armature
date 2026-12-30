@@ -12,7 +12,7 @@ use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
-use armature::graph::verify_graph;
+use armature::graph::validate_graph;
 use armature::graph::verify_exit;
 use armature::ir::Node;
 use armature::ir::Error;
@@ -356,7 +356,7 @@ fn rewrite_exit(Exit exit, Vec<int> ids, Vec<Vec<int>> extras) -> Exit {
 
 /// Convert verified block-local input without changing block indices.
 fn number_graph(Graph g) -> Result<Procedure, Error> {
-    let _ = verify_graph(g)?;
+    validate_graph(g)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let base = 0;
     for b in g.blocks {
@@ -385,7 +385,7 @@ fn scheduled_graph(Procedure p) -> Result<Graph, Error> {
 fn adapt(Procedure p, bool scheduled) -> Result<Graph, Error> {
     if p.blocks.len() == 1 {
         let single = new Graph(p.blocks, p.result);
-        let _ = verify_graph(single)?;
+        validate_graph(single)?;
         return Ok(single);
     }
     let facts = analyze(p)?;

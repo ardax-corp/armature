@@ -2,7 +2,7 @@ use armature::fold::fold_graph_constants;
 use armature::simplify::propagate_branches;
 use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
-use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
 use armature::ssa::scheduled_graph;
 use armature::loops::reorder;
 use armature::ssa::number_graph;
@@ -190,28 +190,16 @@ fn main() {
     let reader = new Reader(data, 0, parse_int(argv[3])?);
     let g = reader.graph();
     if argv.len() == 5 {
-        g = match transform_graph(g, fold_graph_constants) {
+        let passes: Vec<Graph -> Graph> = [
+            fold_graph_constants,
+            propagate_branches,
+            merge_blocks,
+            remove_dead_values,
+        ];
+        g = match transform_graph_many(g, passes) {
             Ok(graph) => graph,
             Err(_) => {
-                raise "invalid constant fold";
-            },
-        };
-        g = match transform_graph(g, propagate_branches) {
-            Ok(graph) => graph,
-            Err(_) => {
-                raise "invalid branch simplification";
-            },
-        };
-        g = match transform_graph(g, merge_blocks) {
-            Ok(graph) => graph,
-            Err(_) => {
-                raise "invalid block merge";
-            },
-        };
-        g = match transform_graph(g, remove_dead_values) {
-            Ok(graph) => graph,
-            Err(_) => {
-                raise "invalid dead value rewrite";
+                raise "invalid graph optimization";
             },
         };
     }

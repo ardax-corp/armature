@@ -9,7 +9,7 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
-use armature::graph::verify_graph;
+use armature::graph::validate_graph;
 use armature::passes::remap_node;
 use armature::passes::remap_args;
 use armature::vector::scalarize;
@@ -93,7 +93,7 @@ fn expand_function(Function f) -> Result<Function, Error> {
 }
 
 fn expand_graph(Graph g) -> Result<Graph, Error> {
-    let _ = verify_graph(g)?;
+    validate_graph(g)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         blocks.push(expand(block)?);
