@@ -2578,6 +2578,91 @@ impl Reader {
         return Ok(edge);
     }
 
+    // A unit variant can be interned by the runtime. Never infer
+    // equality from its address or acquire a temporary owner.
+    fn frozen_enum(Source block, string handler, int context, Trace trace, int dst, int tag) {
+        let w = Width::I64;
+        let kind = self.temporary(block, Node::Const(w, 2));
+        let zero = self.temporary(block, Node::Const(w, 0));
+        let extra = self.temporary(block, Node::Const(w, tag));
+        block.nodes.push(Node::Direct(handler + "!alloc", [context, kind, zero, zero, extra], w));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+    }
+
+    // Only inspect the following opcode at the fixed unit-variant
+    // boundary. A payload word in a longer constructor can also be 21.
+    fn unit_comparison() -> bool {
+        if self.at + 17 >= self.data.len() ||
+           self.data[self.at + 4] as int != 2 ||
+           self.data[self.at + 17] as int != 21 {
+            return false;
+        }
+        for i in 9..13 {
+            if self.data[self.at + i] as int != 0 {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn managed_equality(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        bool literal,
+    ) {
+        let frozen = -1;
+        if literal {
+            frozen = self.word()?;
+            if frozen >= self.count ||
+               self.data[self.types + frozen] as int != 3 ||
+               position(entry.inputs, frozen) >= 0 {
+                raise "invalid MIR comparison literal";
+            }
+            self.expect(2)?;
+            let tag = self.word()?;
+            if self.word()? != 0 || self.word()? != 0 {
+                raise "expected MIR unit variant";
+            }
+            self.expect(21)?;
+            self.frozen_enum(block, handler, context, trace, frozen, tag);
+        }
+        let dst = self.value(Width::Bool)?;
+        let left = self.word()?;
+        let right = self.word()?;
+        let flags = self.octet()?;
+        if flags > 3 || (literal && (flags >= 2 || (left == frozen) == (right == frozen))) {
+            raise "invalid MIR equality operands or flags";
+        }
+        if left != frozen {
+            self.borrowed_argument(entry, left)?;
+        }
+        if right != frozen {
+            self.borrowed_argument(entry, right)?;
+        }
+        // Format 35 uses the same opcode for structural and string equality.
+        let symbol = if flags >= 2 {
+            "!str_eq"
+        } else {
+            "!eq"
+        };
+        let raw = self.temporary(
+            block,
+            Node::Direct(handler + symbol, [context, left, right], Width::I64),
+        );
+        self.check_bail(block, handler, context, trace, dst);
+        let value = Node::Convert(Conversion::ToBool, raw);
+        if (flags & 1) != 0 {
+            let equal = self.temporary(block, value);
+            value = Node::Unary(Unary::Not, equal);
+        }
+        block.nodes.push(value);
+        block.outputs.push(dst);
+    }
+
     // Enum payloads use the allocation helper's copy and retain path.
     // The first sixteen words carry two bits each of tracing metadata.
     fn runtime_enum(
@@ -2601,11 +2686,14 @@ impl Reader {
             raise "invalid MIR enum constructor size or suffix";
         }
         let w = Width::I64;
-        let words = if count == 0 {
-            self.temporary(block, Node::Const(w, 0))
-        } else {
-            self.temporary(block, Node::StackSlot(8 * count))
-        };
+        if count == 0 {
+            if self.word()? != 0 {
+                raise "invalid MIR enum payload layout";
+            }
+            self.frozen_enum(block, handler, context, trace, dst, tag);
+            return Ok(dst);
+        }
+        let words = self.temporary(block, Node::StackSlot(8 * count));
         let inferred = 0;
         let bytes = 0;
         for i in 0..count {
@@ -2636,9 +2724,7 @@ impl Reader {
         if (kinds & ~bytes) != inferred {
             raise "invalid MIR enum payload layout";
         }
-        if count > 0 {
-            self.reference_count(defs, 52, dst)?;
-        }
+        self.reference_count(defs, 52, dst)?;
         let kind = self.temporary(block, Node::Const(w, 2));
         let length = self.temporary(block, Node::Const(w, count));
         let extra = self.temporary(block, Node::Const(w, (kinds << 32) | tag));
@@ -2647,10 +2733,7 @@ impl Reader {
             .push(Node::Direct(handler + "!alloc", [context, kind, words, length, extra], w));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
-        // Unit variants are frozen and may be interned by the runtime.
-        if count > 0 {
-            self.runtime_count(block, handler, context, dst, 0);
-        }
+        self.runtime_count(block, handler, context, dst, 0);
         return Ok(dst);
     }
 
@@ -2934,7 +3017,7 @@ impl Reader {
         let products = false;
         let field_stores = false;
         let mutations = 0;
-        let allocations = false;
+        let checked_helpers = false;
         // A vector detached from a borrowed parameter in the entry
         // block stays rooted in that field across scalar stores. Track
         // only its exact SSA value, never another row or reload.
@@ -3445,6 +3528,21 @@ impl Reader {
                     block.outputs.push(dst);
                     continue;
                 }
+                // Alloc.enum with an empty payload occupies 17 bytes
+                // after the opcode. Consume its comparison as one pair.
+                if runtime &&
+                   !owned &&
+                   !niche &&
+                   !niche_result &&
+                   pending < 0 &&
+                   (tag == 21 || (tag == 16 && i + 1 < count && self.unit_comparison())) {
+                    self.managed_equality(entry, block, handler, context, trace, tag == 16)?;
+                    checked_helpers = true;
+                    if tag == 16 {
+                        consumed = i + 2;
+                    }
+                    continue;
+                }
                 if tag == 16 &&
                    scalar_return &&
                    !owned &&
@@ -3505,7 +3603,7 @@ impl Reader {
                         // frozen variant. It ends in a return and cannot
                         // invalidate a borrow of an existing input.
                         constructed = true;
-                        allocations = true;
+                        checked_helpers = true;
                         break;
                     }
                     if i + 2 != count {
@@ -3563,8 +3661,11 @@ impl Reader {
                     let _ = self.take(13 * payload_count - 1)?;
                     break;
                 }
+                // Boolean joins in a short-circuit expression are scalar
+                // even when a later branch returns a managed reference.
                 let scalar_choice = (tag == 7 || tag == 70) &&
-                                    scalar_return &&
+                                    (scalar_return ||
+                                     (runtime && tag == 7 && !niche && !niche_result)) &&
                                     !owned &&
                                     self.at < self.data.len() &&
                                     self.data[self.at] as int < 3;
@@ -3891,7 +3992,7 @@ impl Reader {
         } else {
             0
         };
-        if allocations || mutations != 0 {
+        if checked_helpers || mutations != 0 {
             graph = match inline_calls(graph, handler + "!bail", checked_bail(handler)) {
                 Ok(expanded) => expanded,
                 Err(_) => {
@@ -4318,6 +4419,16 @@ fn decode_group(
             handler,
             signatures,
         )?;
+        let _ = symbols.insert(handler + "!eq", "coil_native_eq");
+        let _ = symbols.insert(handler + "!str_eq", "coil_native_str_eq");
+        for symbol in ["coil_native_eq", "coil_native_str_eq"] {
+            declare_import(
+                symbol,
+                new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+                handler,
+                signatures,
+            )?;
+        }
         let _ = symbols.insert(handler + "!index", "coil_native_index");
         declare_import(
             "coil_native_index",
@@ -4668,6 +4779,8 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_array_push" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_view" ||
+       symbol == "coil_native_eq" ||
+       symbol == "coil_native_str_eq" ||
        symbol == "coil_native_len" ||
        symbol == "coil_native_alloc" ||
        symbol == "coil_native_rc" {

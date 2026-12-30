@@ -43,11 +43,28 @@ extern word *pair_choose(word *, word *);
 extern word bundle_x(word *, word *);
 extern double bundle_value(word *, word *);
 
+extern _Bool same_event(word *, word *, word *);
+extern _Bool has_payload(word *, word *);
+extern _Bool same_text(word *, word *, word *);
+extern _Bool different_text(word *, word *, word *);
+
 static word bundle_slots[5];
 static word dropped, empty_drops;
 static word tagged;
 static word context[1], objects[7][7], slots[9], owners[7], failures, site;
-static word stop;
+static word stop, comparisons, strings;
+word coil_native_eq(word *ctx, word *a, word *b) {
+    if (ctx != context || *ctx || !a || !b) __builtin_trap();
+    ++comparisons;
+    if (stop) *ctx = 2;
+    return a[1] == b[1];
+}
+word coil_native_str_eq(word *ctx, word *a, word *b) {
+    if (ctx != context || *ctx || !a || !b) __builtin_trap();
+    ++strings;
+    if (stop) *ctx = 2;
+    return a[0] == b[0];
+}
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
     if (ctx != context || *ctx) __builtin_trap();
     word type = (unsigned)extra;
@@ -276,5 +293,18 @@ int main(void) {
     if (pair_choose(context, links) != fallback || owners[2] != 3) return 61;
     links[5] = 0;
     if (pair_choose(context, links) || failures != 15 || owners[2] != 3 || dropped != 10) return 62;
+    word one[] = {7, 0}, two[] = {7, 1}, three[] = {8, 0};
+    if (!same_event(context, one, three) || same_event(context, one, two) ||
+        has_payload(context, one) || !has_payload(context, two) || comparisons != 4) return 63;
+    if (!same_text(context, one, two) || same_text(context, one, three) ||
+        different_text(context, one, two) || !different_text(context, one, three) ||
+        strings != 4) return 64;
+    stop = 1;
+    // The failed helper's word must not escape, even through !=.
+    if (different_text(context, one, three) || failures != 16 || strings != 5) return 65;
+    *context = 0;
+    if (same_event(context, one, three) || failures != 17 || comparisons != 5) return 66;
+    *context = 0;
+    if (has_payload(context, two) || failures != 18 || comparisons != 5) return 67;
     return 0;
 }

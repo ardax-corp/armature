@@ -227,6 +227,26 @@ fn status(Sample bad, bool success) -> Result<(), Sample> {
     return Err(bad);
 }
 
+#[inline(never)]
+fn same_event(Event a, Event b) -> bool {
+    return a == b;
+}
+
+#[inline(never)]
+fn has_payload(Event item) -> bool {
+    return item != Event::Empty;
+}
+
+#[inline(never)]
+fn same_text(string a, string b) -> bool {
+    return a == b;
+}
+
+#[inline(never)]
+fn different_text(string a, string b) -> bool {
+    return a != b;
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
     println(result_x(outcome(a, a, false)).show())?;
@@ -246,6 +266,10 @@ fn main() {
     println(result_error(Err(a), a).x.show())?;
     let events = [empty(), reading(1, 1.5, true), saved(a, 2)];
     println(is_empty(events[0]).show())?;
+    println(same_event(events[0], events[1]).show())?;
+    println(has_payload(events[0]).show())?;
+    println(same_text("alpha", "beta").show())?;
+    println(different_text("alpha", "beta").show())?;
     println(reading_value(events[1], 42).show())?;
     println(reading_float(events[1]).show())?;
     println(saved_x(events[2]).show())?;

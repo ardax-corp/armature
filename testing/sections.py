@@ -782,6 +782,33 @@ def constructors():
     assert data.count(layout) == 1
     reject(data.replace(layout, layout[:-4] + struct.pack("<I", 597)),
            "payload layout", "bundle", "--coil-rc")
+    data = prefix + bodies["same_text"]
+    compare = struct.pack("<B3IB", 21, 2, 0, 1, 2)
+    assert data.count(compare) == 1
+    for dst, left, right, flags, error in [
+        (2, 0, 1, 4, "invalid MIR equality"),
+        (2, 0, 2, 2, "expected borrowed MIR reference"),
+        (2, 3, 1, 2, "expected borrowed MIR reference"),
+        (0, 0, 1, 2, "unsupported MIR type 3"),
+    ]:
+        reject(data.replace(compare, struct.pack("<B3IB", 21, dst, left, right, flags)),
+               error, "same_text", "--coil-rc")
+    for hook in ("coil_native_eq", "coil_native_str_eq"):
+        reject(data, "invalid MIR unwind symbol", "same_text", "--coil-unwind", hook)
+    data = prefix + bodies["has_payload"]
+    literal = struct.pack("<BIB3I", 16, 1, 2, 0, 0, 0)
+    compare = struct.pack("<B3IB", 21, 3, 0, 1, 1)
+    assert data.count(literal + compare) == 1
+    for old, new, error in [
+        (literal, struct.pack("<BIB3I", 16, 0, 2, 0, 0, 0), "invalid MIR comparison literal"),
+        (literal, struct.pack("<BIB3I", 16, 1, 2, 0, 0, 1), "expected MIR unit variant"),
+        (compare, struct.pack("<B3IB", 21, 3, 0, 1, 3), "invalid MIR equality"),
+        (compare, struct.pack("<B3IB", 21, 3, 0, 0, 0), "invalid MIR equality"),
+        (compare, struct.pack("<B3IB", 21, 3, 1, 1, 0), "invalid MIR equality"),
+        (compare, struct.pack("<B3IB", 21, 3, 2, 1, 0), "expected borrowed MIR reference"),
+    ]:
+        reject(data.replace(old, new), error, "has_payload", "--coil-rc")
+
     data = prefix + bodies["bundle_choose"]
     release = struct.pack("<BIIB", 53, 11, 1, 0)
     branch = struct.pack("<BIII", 1, 4, 2, 1)

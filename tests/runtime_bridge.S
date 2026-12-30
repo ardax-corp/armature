@@ -83,6 +83,10 @@ array_body BUNDLE_X, bundle_x, construct
 array_body BUNDLE_CHOOSE, bundle_choose, construct
 array_body PAIR_CHILD, pair_child, construct
 array_body PAIR_CHOOSE, pair_choose, construct
+array_body SAME_EVENT, same_event, construct
+array_body HAS_PAYLOAD, has_payload, construct
+array_body SAME_TEXT, same_text, construct
+array_body DIFFERENT_TEXT, different_text, construct
 array_body SAMPLE, sample, construct
 array_body EMPTY, empty, construct
 array_body READING, reading, construct

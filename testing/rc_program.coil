@@ -1,4 +1,4 @@
-use construct::{Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
+use construct::{same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -19,6 +19,8 @@ fn print_events(Vec<Event> events, Sample fallback) {
         let point = saved_value(event, fallback);
         println(point.x.show())?;
         println(is_empty(event).show())?;
+        println(has_payload(event).show())?;
+        println(same_event(event, events[1]).show())?;
         println(reading_value(event, 99).show())?;
         println(reading_float(event).show())?;
     }
@@ -83,6 +85,9 @@ fn main() {
         // ABI even when Coil can specialize immediate matches to $words.
         let events: Vec<Event> = [empty(), reading(n, -2.25, n < 0), saved(left, n + 4)];
         print_events(events, right)?;
+        let copy = Event::Reading(n, -2.25, n < 0);
+        println(same_event(events[1], copy).show())?;
+        println(reading_float(copy).show())?;
         let both = pair(left, left);
         let other = new Pair(right, right);
         let holder = new Holder(bundle(left, n + 4, -2.25, n < 0), (both, n < 0, other));
@@ -161,6 +166,12 @@ fn main() {
         write_text(texts, 0, piece);
         write_text(texts, 1, buffer);
         let saved = read_text(texts, 0);
+        println(same_text(saved, piece).show())?;
+        println(different_text(saved, buffer).show())?;
+        println(same_text(a, b).show())?;
+        println(different_text(a, a).show())?;
+        println(buffer.len().show())?;
+        println(piece.len().show())?;
         texts[0] = "replaced";
         println(saved + piece)?;
         println(texts[1] + buffer)?;

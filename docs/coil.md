@@ -1256,7 +1256,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 272 allocations, 1334 length reads,
+elements. Link-time wrappers forward 323 allocation calls, 119 structural comparisons,
+68 string comparisons, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
 checks, 85 appends, 34 reference stores, 772 retains and 188 release calls to the
@@ -1492,6 +1493,42 @@ a frozen variant, since neither changes the borrowed input. The adapter
 checks the runtime failure flag on those paths too. It rejects payload
 uses reachable from a miss, even when the archive lists the reader before
 the match. Owning match parameters are still unsupported.
+
+### Compare borrowed values
+
+Use the [constructor archive](#return-a-new-class-instance) and the
+matching Coil runtime. For example, compile these four functions together.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil \
+    same_event,has_payload,same_text,different_text \
+    x86_64 target/comparisons.o --coil-unwind product_bail --optimize
+```
+
+All four take the context first and return a Boolean. Keep each argument
+alive through the call. None transfers ownership.
+
+| Call | Successful result |
+| --- | --- |
+| `same_event(context, a, b)` | Structural equality of two `Event` values, including their payloads |
+| `has_payload(context, item)` | Whether the event differs from `Event::Empty` |
+| `same_text(context, a, b)` | Equality of string contents, including slices |
+| `different_text(context, a, b)` | Inequality of string contents |
+
+The format 35 equality instruction specifies how to compare its operands.
+Armature calls `coil_native_eq(context, a, b)` for structural equality and
+`coil_native_str_eq(context, a, b)` for strings. Both return a word holding
+zero or one. The adapter checks the context before negating a result for
+`!=`. On failure the unwind hook receives reason zero and the comparison
+site. Propagate the failure before using the placeholder result.
+
+The adapter accepts borrowed heap parameters on both sides. A structural
+comparison may also use a unit variant constructed immediately beforehand.
+The runtime supplies this frozen value through `coil_native_alloc` and may
+reuse an existing object. A failed allocation stops before the comparison.
+Scalar joins preserve short-circuit evaluation when the function later
+returns a managed reference. Other temporary objects and consuming
+operands need separate lifetime handling.
 
 ### Use one-word options and results
 
@@ -1764,7 +1801,10 @@ the next SSA ID unchanged. A [separate entry point](../testing/self_block.coil)
 tests block-local numbering through `armature::graph::Block::push` even
 when Coil inlines every call in the driver. The [call result test](../tests/self_call.c)
 exercises all three call forms and the fallback in `armature::ir::call_result`.
-It checks nested reads, retain counts and failed allocations. The test links
+It checks nested reads, retain counts and failed allocations. The
+[result width test](../tests/self_result.c) checks all 19 `Width` variants
+in `armature::ir::result_value`, including short-circuit comparisons and
+failures at each helper call. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to

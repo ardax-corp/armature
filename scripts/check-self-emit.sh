@@ -15,13 +15,14 @@ coil compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off testing/self_block.coil -o "$work/block.ccoil"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block call; do
+    for fixture in emit builder block call result; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
             builder) names=armature::ssa::Builder::push ;;
             block) names=insert; archive=$work/block.ccoil ;;
             call) names=armature::ir::call_result ;;
+            result) names=armature::ir::result_value ;;
         esac
         for mode in normal optimized; do
             flags=()
@@ -33,5 +34,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection, width normalization and helper failures"
 done

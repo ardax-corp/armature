@@ -124,6 +124,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Enum matches](docs/coil.md#match-a-borrowed-enum)
    load payloads only on a hit and can return a retained reference from
    a payload or one of its fields.
+   [Managed equality](docs/coil.md#compare-borrowed-values) supports borrowed
+   strings, structural comparisons and unit variant literals.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
    support guarded reference reads, retained payloads, tagged returns and
    [ownership transfers](docs/coil.md#consume-an-option-or-result).

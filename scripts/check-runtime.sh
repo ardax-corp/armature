@@ -30,7 +30,7 @@ coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto
 constructors=(sample pair record empty reading saved is_empty reading_value reading_float
               saved_x saved_value optional_x optional_value optional_empty maybe_sample
               result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value bundle_x
-              bundle_choose pair_child pair_choose)
+              bundle_choose pair_child pair_choose same_event has_payload same_text different_text)
 owning=('optional_value$own' 'result_error$own' 'maybe_sample$own' 'outcome$own' 'status$own')
 selected=("${constructors[@]}" "${owning[@]}")
 for arch in "${targets[@]}"; do
@@ -78,7 +78,7 @@ cmp "$work/normal-sites" "$work/optimized-sites"
 # Their indices vary with the compiler and dependencies.
 python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" > "$work/ids"
 mapfile -t ids < "$work/ids"
-expose=(--globalize-symbol=coil_native_set_field --globalize-symbol=coil_native_cow_index --globalize-symbol=coil_native_cow_field --globalize-symbol=coil_native_array_push --globalize-symbol=coil_native_view --globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow --globalize-symbol=coil_native_host)
+expose=(--globalize-symbol=coil_native_eq --globalize-symbol=coil_native_str_eq --globalize-symbol=coil_native_set_field --globalize-symbol=coil_native_cow_index --globalize-symbol=coil_native_cow_field --globalize-symbol=coil_native_array_push --globalize-symbol=coil_native_view --globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow --globalize-symbol=coil_native_host)
 weaken=()
 defines=()
 for i in "${!names[@]}"; do
@@ -90,17 +90,17 @@ objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
 objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
 for mode in armature optimized; do
     cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
-        "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
+        "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_eq,--wrap=coil_native_str_eq,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 272 lengths 1334 reads 739 writes 187 retains 772 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 323 lengths 1334 reads 739 writes 187 retains 772 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17 structural 119 strings 68' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 272 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 772 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 323 allocations, 119 structural comparisons, 68 string comparisons, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 772 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
