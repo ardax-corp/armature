@@ -150,6 +150,25 @@ shared class Table {
 }
 
 #[inline(never)]
+fn matches_choice(Vec<Option<int>> values, int i, int j) -> bool {
+    return values[i] == choice(values, j);
+}
+
+#[inline(never)]
+fn update_matches(Table table, int dest, Line line) -> bool {
+    if line.id == 0 {
+        let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
+        for x in line.xs {
+            v.push(forward_positive(x));
+        }
+        table.rows[dest] = v;
+    } else {
+        return table.rows[dest][0] == forward_positive(line.xs[0]);
+    }
+    return true;
+}
+
+#[inline(never)]
 fn refresh_table(Table table, int dest, Line line) -> int {
     if line.id == 0 {
         let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
@@ -263,6 +282,8 @@ fn main() {
     let line = new Line(2, [1, 2, 3]);
     let table = new Table(nested);
     save_table(table, 0, line);
+    println(matches_choice(table.rows[0], 0, 1).show())?;
+    println(update_matches(table, 0, line).show())?;
     println(refresh_table(table, 0, line).show())?;
     println(row_value(table.rows, 0, 0).show())?;
     save_line(nested, 0, line);

@@ -26,6 +26,7 @@ use coil::temporary::Lookup;
 use coil::temporary::BoundsPath;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
+use coil::ownership::verify_comparisons;
 use coil::ownership::verify_elements;
 use coil::ownership::PAIR_RAW;
 use coil::ownership::PAIR_KEPT;
@@ -2605,6 +2606,32 @@ impl Reader {
         return Ok((dst, high, key));
     }
 
+    // A numeric option comparison tests the returned tag, then
+    // releases it immediately. Defer both word effects to resolve_pairs
+    // so raw integers can never be interpreted as runtime handles.
+    fn compare_pair(Source block, int context, int hi, string key, HashMap<int, bool> flags) {
+        self.expect(4)?;
+        self.expect(4)?;
+        self.expect(0)?;
+        let dst = self.value(Width::Bool)?;
+        let other = self.value(Width::I64)?;
+        self.pad_word(hi)?;
+        block.nodes.push(Node::Apply(Binary::Eq, other, hi));
+        block.outputs.push(dst);
+        let _ = flags.insert(dst, false);
+        self.expect(53)?;
+        let token = self.value(Width::Bool)?;
+        self.pad_word(hi)?;
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        let one = self.temporary(block, Node::Const(Width::I64, 1));
+        let _ = self.temporary(
+            block,
+            Node::Direct("!pair_drop" + key, [context, hi, one], Width::I64),
+        );
+        self.pair_releases.push(key);
+    }
+
     fn scalar_word(Source block, int value, Width width) -> int {
         if width == Width::F64 {
             return self.temporary(block, Node::Convert(Conversion::Bitcast, value));
@@ -3784,6 +3811,8 @@ impl Reader {
         let destination_field = false;
         let builder_input = -1;
         let input_home = -1;
+        let comparisons: Vec<(int, int, string)> = Vec::new();
+        let comparison_drops = 0;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
@@ -3987,7 +4016,11 @@ impl Reader {
                    retention == Retention::Cleanup &&
                    !owned &&
                    (kind == 3 ||
-                    (kind == 0 && high == 255 && more == 0 && n > 1 && elements.len() == 0)) &&
+                    ((kind == 0 || kind == 2) &&
+                     high == 255 &&
+                     more == 0 &&
+                     n > 1 &&
+                     elements.len() == 0)) &&
                    self.at + 4 < self.data.len() &&
                    self.data[self.at + 4] as int == 9 {
                     let id = self.runtime_lanes(block, handler, context, trace)?;
@@ -4078,7 +4111,14 @@ impl Reader {
                     indexed = true;
                     continue;
                 }
-                if builder && tag == 8 {
+                let compare_call = tag == 8 &&
+                                   scalar_return &&
+                                   !owned &&
+                                   retention == Retention::Cleanup &&
+                                   i + 3 == count &&
+                                   self.at + 5 < self.data.len() &&
+                                   self.data[self.at + 4] as int == 1;
+                if builder && tag == 8 && !compare_call {
                     if i + 4 > count {
                         raise "incomplete MIR option append";
                     }
@@ -4175,7 +4215,12 @@ impl Reader {
                 // Decode those reads normally and verify their roots on
                 // the actual incoming edges, independent of block order.
                 let builder_read = scalar_return && (tag == 9 || tag == 11 || tag == 45);
-                if builder && tag > 7 && tag != 10 && !builder_read {
+                if builder &&
+                   tag > 7 &&
+                   tag != 10 &&
+                   !builder_read &&
+                   !compare_call &&
+                   !(scalar_return && tag == 53) {
                     raise "unsupported MIR lane builder effect " + tag.show();
                 }
                 if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
@@ -4238,6 +4283,17 @@ impl Reader {
                         let _ = self.home_words.insert(token);
                         cleared.push((source, -2));
                         self.runtime_count(block, handler, context, source, 1);
+                    } else if retention == Retention::Cleanup &&
+                              n > 1 &&
+                              position(block.outputs, source) < 0 &&
+                              self.width(source)? == Width::I64 {
+                        let _ = self.home_words.insert(token);
+                        let one = self.temporary(block, Node::Const(Width::I64, 1));
+                        let _ = self.temporary(
+                            block,
+                            Node::Direct("!compare_drop", [context, source, one], Width::I64),
+                        );
+                        comparison_drops += 1;
                     } else {
                         // Only the second projection of a local pair call
                         // can consume this transfer. Verify every return of
@@ -4457,7 +4513,19 @@ impl Reader {
                         handler,
                         trace,
                     )?;
-                    if safe_pair && i + 1 == count && hi >= 0 {
+                    if compare_call &&
+                       self.at + 15 < self.data.len() &&
+                       self.data[self.at] as int == 4 &&
+                       self.data[self.at + 15] as int == 53 {
+                        if lo == hi ||
+                           self.width(lo)? != Width::I64 ||
+                           self.width(hi)? != Width::I64 {
+                            raise "invalid MIR option comparison result";
+                        }
+                        self.compare_pair(block, context, hi, key, flags)?;
+                        comparisons.push((blocks.len(), lo, key));
+                        consumed = i + 3;
+                    } else if safe_pair && i + 1 == count && hi >= 0 {
                         forward_lo = lo;
                         forward_hi = hi;
                         forward_key = key;
@@ -5153,6 +5221,9 @@ impl Reader {
             if elements.get_or(id, -1) != home {
                 raise "wrong MIR element release home";
             }
+        }
+        if comparisons.len() > 0 || comparison_drops > 0 {
+            blocks = verify_comparisons(blocks, starts, comparisons, comparison_drops)?;
         }
         let element_homes = self.homes.len();
         let pair_base = if builder_input >= 0 || destination_field {

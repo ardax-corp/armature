@@ -167,6 +167,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    protect retained results until the append succeeds and verify
    forwarded pairs across calls. Proven scalar parameter payloads bypass
    reference counting and never enter cleanup buffers.
+   [Option equality](docs/coil.md#compare-a-numeric-option-returned-by-a-call)
+   verifies that each comparison arm releases a retained payload once.
    [Rows of pairs or options](docs/coil.md#store-and-read-rows-of-pairs-or-numeric-options)
    support conversion to boxed storage, sharing, append, replacement and
    checked reads of a borrowed row. Nested cell stores retain the

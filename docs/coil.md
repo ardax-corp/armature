@@ -1258,11 +1258,11 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 561 allocation calls, 204 structural comparisons,
-153 string comparisons, 3691 length reads,
-102 word views, 51 packed single-precision views, 1841 indexed reads, 475 two-word reads,
+153 string comparisons, 3776 length reads,
+102 word views, 51 packed single-precision views, 1875 indexed reads, 526 two-word reads,
 187 row conversion calls, 186 reservations, 728 two-word appends, 85 two-word stores,
 289 indexed writes, 85 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 2081 retains and 1225 release calls to the
+checks, 119 appends, 34 reference stores, 2115 retains and 1259 release calls to the
 real runtime. Of these calls, 211 retains and 149 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2239,6 +2239,34 @@ The first is the current vector handle, or zero before acquisition.
 | --- | --- | --- |
 | Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
 | Raw parameter, optionally with inert literals | Omit both releases | Always zero |
+
+### Compare a numeric option returned by a call
+
+Use the [lane fixture](../adapters/fixtures/lanes.coil) with the matching
+runtime and include the producer definitions in the same object.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure matches_choice,update_matches \
+    x86_64 target/compare.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+- `matches_choice(context, values, i, j)` compares two elements of a
+  borrowed `Vec<Option<int>>`. Pass signed I64 indices. Two absent values
+  compare equal. Two present values compare equal when their integers
+  match. Check the context before using the Boolean result.
+- `update_matches(context, table, index, line)` takes the same arguments
+  as [save_table](#build-a-row-from-an-object-field). When `line.id` is
+  zero, it rebuilds the row and returns true on success. Otherwise it
+  compares the row's first option to Some(x) for a positive first input x
+  or None for a nonpositive x. Both reads require nonempty vectors.
+
+The importer checks the same producer contracts as for numeric option
+appends. For a retained result, it releases the tag after comparing tags,
+then releases the payload once on each path. The path can test equality
+and load constants before releasing the payload. Calls, trapping
+operations and control-flow joins must wait until after that release.
+For a raw integer result, both reference-count operations are omitted,
+even when the integer matches the address of a live object.
 
 ### Build a row and replace an existing element
 

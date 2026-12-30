@@ -1,6 +1,6 @@
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
-use armature::ir::{Node, Width};
+use armature::ir::{Binary, Node, Width};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
 use coil::mir::Source;
@@ -65,6 +65,79 @@ fn resolve_pairs(
             edge = next;
         }
     }
+}
+
+// A comparison drops its tag before branching. The payload must be
+// released exactly once on each arm, before a call, guard or join.
+// Walk only the comparison trees. Unique predecessors exclude entry
+// from outside the transfer and cycles while the payload is live.
+fn verify_comparisons(
+    Vec<Source> blocks,
+    HashMap<int, int> starts,
+    Vec<(int, int, string)> roots,
+    int drops,
+) -> Result<Vec<Source>, string> {
+    let incoming: Vec<int> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        incoming.push(0);
+    }
+    for block in blocks {
+        for label in block.successors {
+            let next = starts.get_or(label, -1);
+            if next < 0 {
+                raise "unknown MIR comparison successor";
+            }
+            incoming[next] += 1;
+        }
+    }
+    let work: Vec<int> = [];
+    for root in roots {
+        let (start, payload, key) = root;
+        if blocks[start].successors.len() != 2 {
+            raise "expected MIR option comparison branch";
+        }
+        work.push(start);
+        while work.len() > 0 {
+            let parent = work.pop() ?? 0;
+            for label in blocks[parent].successors {
+                let index = starts.get_or(label, -1);
+                let block = blocks[index];
+                if index == 0 || incoming[index] != 1 || block.phis.len() != 0 {
+                    raise "shared MIR option comparison arm";
+                }
+                let released = false;
+                for i in 0..block.nodes.len() {
+                    let node = block.nodes[i];
+                    if let Node::Const(_, _) = node {
+                        continue;
+                    }
+                    if let Node::Apply(Binary::Eq, _, _) = node {
+                        continue;
+                    }
+                    if let Node::Direct(name, args, w) = node {
+                        if name == "!compare_drop" && args[1] == payload {
+                            block.nodes[i] = Node::Direct("!pair_drop" + key, args, w);
+                            blocks[index] = block;
+                            drops -= 1;
+                            released = true;
+                            break;
+                        }
+                    }
+                    raise "expected MIR comparison payload release";
+                }
+                if !released {
+                    if block.split.is_some() || block.successors.len() == 0 {
+                        raise "unreleased MIR comparison payload";
+                    }
+                    work.push(index);
+                }
+            }
+        }
+    }
+    if drops != 0 {
+        raise "unsupported MIR tag release";
+    }
+    return Ok(blocks);
 }
 
 fn access_owner(Vec<int> live, Vec<int> params, int value, bool release) {
@@ -449,7 +522,7 @@ fn verify_elements(
                             raise "inactive MIR element";
                         }
                     }
-                } else if !(builder && key.starts_with("!pair_drop")) &&
+                } else if !key.starts_with("!pair_drop") &&
                           key != handler + "!alloc" &&
                           key != handler + "!lane_keep" &&
                           key != handler + "!tag_drop" {

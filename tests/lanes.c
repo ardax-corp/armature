@@ -19,6 +19,8 @@ extern word *maybe_pairs(word *, word *, word);
 extern word save_pairs(word *, word *, word, word *);
 extern word save_options(word *, word *, word, word *);
 extern word *build_line(word *, word *);
+extern _Bool matches_choice(word *, word *, word, word);
+extern _Bool update_matches(word *, word *, word, word *);
 extern word refresh_table(word *, word *, word, word *);
 extern word save_table(word *, word *, word, word *);
 extern word save_line(word *, word *, word, word *);
@@ -29,6 +31,7 @@ static word saving, boxed, stored, freed, empty_input;
 static word line[5], before[3], from_field, pinned, unpinned;
 static word table[4], to_field, unique, acquired, dropped;
 static word refreshing, outer, inner, fetched;
+static word comparing, lhs[2], rhs[2], keeps, releases;
 static word result[4], writes, owners, built, cleaned, queued;
 static word selecting, held, released, pushed, pending[2];
 static word input[3] = {23, (word)-7, 42}, reserves, reads;
@@ -159,6 +162,7 @@ word coil_native_store_index(word *context, word *array, word index, word *row) 
 }
 
 word coil_native_len(word *array) {
+    if (comparing && array == lhs && !*ctx) return 2;
     if (refreshing && !*ctx) {
         if (array == &outer || (array == data && freed)) return 1;
         if (array == &inner) return fail == 12 ? 0 : 1;
@@ -173,6 +177,12 @@ word coil_native_len(word *array) {
 }
 
 word coil_native_lane_index(word *context, word *array, word index) {
+    if (comparing) {
+        if (context != ctx || *ctx || array != lhs || index > 1) __builtin_trap();
+        word *pair = index ? rhs : lhs;
+        ctx[4] = pair[1];
+        return pair[0];
+    }
     if (refreshing) {
         if (context != ctx || *ctx || array != &inner || index || fetched != 1) __builtin_trap();
         if (fail == 13) *ctx = 2;
@@ -188,6 +198,13 @@ word coil_native_lane_index(word *context, word *array, word index) {
 
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
+    if (comparing) {
+        if (action == 0) {
+            if (keeps >= 2 || value != rhs[keeps++]) __builtin_trap();
+        } else if (action != 1 || keeps != 2 || releases >= 2 ||
+                   value != rhs[1 - releases++]) __builtin_trap();
+        return 0;
+    }
     if (to_field && value == (word)data) {
         if (!unique || !boxed || !unpinned || dropped || action != acquired ||
             (action && !stored)) __builtin_trap();
@@ -431,6 +448,26 @@ int main(void) {
                 fetched != (test != 1 && test != 2) || reports != error || cleaned != error ||
                 queued || cause != (test == 2 || test == 3 ? 5 : 0)) return 39;
         }
+    }
+    // A raw integer that aliases an object address must never reach RC.
+    *ctx = fail = reports = queued = cleaned = pinned = unpinned = acquired = unique = freed = 0;
+    line[3] = 1;
+    line[4] = (word)input;
+    table[3] = (word)&outer;
+    from_field = to_field = 0;
+    input[0] = (word)data;
+    built = fetched = 0;
+    if (update_matches(ctx, table, 0, line) || reports || cleaned || fetched != 1) return 40;
+    comparing = 1;
+    for (word flags = 0; flags < 8; ++flags) {
+        keeps = releases = 0;
+        lhs[0] = (word)input;
+        lhs[1] = flags & 1;
+        rhs[0] = flags & 4 ? (word)data : lhs[0];
+        rhs[1] = (flags >> 1) & 1;
+        word expected = lhs[1] == rhs[1] && (!lhs[1] || lhs[0] == rhs[0]);
+        if (matches_choice(ctx, lhs, 0, 1) != expected || keeps != 2 || releases != 2 ||
+            reports || cleaned) return 41;
     }
     return 0;
 }

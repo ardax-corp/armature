@@ -871,6 +871,28 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    names = ("matches_choice", "choice")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    tag = struct.pack("<BIIB", 53, 14, 6, 0)
+    assert data.count(tag) == 1
+    reject(data.replace(tag, struct.pack("<BIIB", 53, 14, 5, 0)),
+           "unexpected MIR cleanup word", *opts)
+    for token in (15, 16, 17):
+        drop = struct.pack("<BIIB", 53, token, 5, 0)
+        assert data.count(drop) == 1
+        reject(data.replace(drop, struct.pack("<BIIB", 53, token, 3, 0)),
+               "expected MIR comparison payload release", *opts)
+    branch = struct.pack("<B3I", 1, 10, 3, 4)
+    assert data.count(branch) == 1
+    reject(data.replace(branch, struct.pack("<B3I", 1, 10, 4, 4)),
+           "shared MIR option comparison arm", *opts)
+    # Omit the release on the unequal-tag edge and return immediately.
+    arm = struct.pack("<IIBIIBBQI", 1, 2, 53, 15, 5, 0, 2, 0, 8)
+    jump = struct.pack("<BI", 0, 5)
+    assert data.count(arm + jump) == 1
+    bad = struct.pack("<IIBQIBBIBI", 1, 1, 2, 0, 8, 2, 1, 8, 0, 0)
+    reject(data.replace(arm + jump, bad), "unreleased MIR comparison payload", *opts)
     names = ("positive_value", "forward_positive", "refresh_table")
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     opts = (",".join(names), *args, "--defer", "queue_cleanup")

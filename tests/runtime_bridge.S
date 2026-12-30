@@ -116,6 +116,8 @@ array_body BUILD_LINE, build_line, lanes
 three_args SAVE_LINE, save_line, lanes
 three_args SAVE_TABLE, save_table, lanes
 three_args REFRESH_TABLE, refresh_table, lanes
+three_args MATCHES_CHOICE, matches_choice, lanes
+three_args UPDATE_MATCHES, update_matches, lanes
 array_body BUILD_PAIRS, build_pairs, lanes
 array_body MAKE_PAIRS, make_pairs, lanes
 array_body MAKE_OPTIONS, make_options, lanes
