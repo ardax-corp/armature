@@ -1,3 +1,4 @@
+use coil::product::product_address;
 use coil::externs::CBinding;
 use coil::externs::carrier;
 use coil::externs::argument;
@@ -698,21 +699,25 @@ impl Reader {
             if self.width(dst)? != w {
                 raise "MIR static load type mismatch";
             }
-            if w == Width::Bool {
-                // Coil interprets the low byte of a static word as true
-                // only when it equals one. Stores replace the whole word.
-                let byte_value = self.temporary(
-                    block,
-                    Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, address, 0),
-                );
-                let one = self.temporary(block, Node::Const(Width::I32, 1));
-                let flag = self.temporary(block, Node::Apply(Binary::Eq, byte_value, one));
-                block.nodes.push(Node::Convert(Conversion::ToBool, flag));
-            } else {
-                block.nodes.push(Node::LoadAt(w, address, 0));
-            }
+            self.load_word(block, w, address);
         }
         block.outputs.push(dst);
+    }
+
+    fn load_word(Source block, Width w, int address) {
+        if w == Width::Bool {
+            // Coil interprets the low byte of a word as true
+            // only when it equals one.
+            let byte_value = self.temporary(
+                block,
+                Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, address, 0),
+            );
+            let one = self.temporary(block, Node::Const(Width::I32, 1));
+            let flag = self.temporary(block, Node::Apply(Binary::Eq, byte_value, one));
+            block.nodes.push(Node::Convert(Conversion::ToBool, flag));
+        } else {
+            block.nodes.push(Node::LoadAt(w, address, 0));
+        }
     }
 
     // A linked extern has no loader handles. Accept only the complete
@@ -1512,7 +1517,7 @@ impl Reader {
         if (rows.latest >= 0 && rows.accepts(source)?) || position(entry.inputs, source) >= 0 {
             return Ok((source, false));
         }
-        // Only checked reads can define heap IDs in borrowed scalar
+        // Only checked element or field reads can define heap IDs in borrowed scalar
         // bodies. Let lower() verify their definition and dominance
         // after every block is available, independent of archive order.
         if !allow_cross {
@@ -2069,6 +2074,7 @@ impl Reader {
         let start = trace.sites.len();
         let statics = false;
         let indexed = false;
+        let products = false;
         let writes = false;
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
@@ -2229,9 +2235,9 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
-                // Constants and scalar operations (0..6), index and length
+                // Constants and scalar operations (0..6), index, field and length
                 // preserve borrows. End the region before any other operation.
-                if tag > 6 && tag != 9 && tag != 10 {
+                if tag > 6 && tag != 9 && tag != 10 && tag != 11 {
                     if rows.fresh {
                         raise "expected MIR index or length after borrowed element";
                     }
@@ -2284,7 +2290,10 @@ impl Reader {
                     writes = true;
                     continue;
                 }
-                if tag == 9 && runtime && (!owned || zero >= 0) && pending < 0 {
+                if (tag == 9 || (tag == 11 && !owned)) &&
+                   runtime &&
+                   (!owned || zero >= 0) &&
+                   pending < 0 {
                     let dst = self.word()?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
                     cross_read = cross_read || external;
@@ -2304,8 +2313,32 @@ impl Reader {
                     } else {
                         self.width(dst)?
                     };
-                    self.runtime_index(source, block, handler, context, trace, false, dst, width)?;
-                    indexed = true;
+                    if tag == 11 {
+                        let slot = self.temporary(block, Node::Const(Width::I64, self.word()?));
+                        let site = self.temporary(
+                            block,
+                            Node::Const(Width::I64, trace.record(dst)),
+                        );
+                        let address = self.temporary(
+                            block,
+                            Node::Direct(handler + "!field", [source, slot, site], Width::I64),
+                        );
+                        self.load_word(block, width, address);
+                        block.outputs.push(dst);
+                        products = true;
+                    } else {
+                        self.runtime_index(
+                            source,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            false,
+                            dst,
+                            width,
+                        )?;
+                        indexed = true;
+                    }
                     continue;
                 }
                 if tag == 10 && runtime && pending < 0 {
@@ -2605,6 +2638,14 @@ impl Reader {
         } else {
             0
         };
+        if products {
+            graph = match inline_calls(graph, handler + "!field", product_address(handler)) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR product read";
+                },
+            };
+        }
         if statics {
             graph = match inline_calls(graph, handler + "!slot", checked_static(handler)) {
                 Ok(expanded) => expanded,

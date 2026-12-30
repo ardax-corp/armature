@@ -1,0 +1,59 @@
+use io::sync::println;
+
+shared class Point {
+    pub x: int,
+    pub y: float,
+}
+
+shared class Series {
+    pub origin: Point,
+    pub values: Vec<int>,
+    pub a: int,
+    pub b: int,
+    pub c: int,
+    pub d: int,
+    pub e: int,
+    pub f: int,
+    pub active: bool,
+}
+
+#[inline(never)]
+fn coordinate(Point point) -> int {
+    return point.x;
+}
+
+#[inline(never)]
+fn ordinate(Series series) -> float {
+    return series.origin.y;
+}
+
+#[inline(never)]
+fn enabled(Series series) -> bool {
+    return series.active;
+}
+
+#[inline(never)]
+fn element(Series series, int index) -> int {
+    return series.values[index];
+}
+
+#[inline(never)]
+fn width(Series series) -> int {
+    return series.values.len();
+}
+
+#[inline(never)]
+fn origin(Series series) -> Point {
+    return series.origin;
+}
+
+fn main() {
+    let point = new Point(-7, 0.125);
+    let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
+    println(coordinate(point).show())?;
+    println(ordinate(series).show())?;
+    println(enabled(series).show())?;
+    println(element(series, 1).show())?;
+    println(width(series).show())?;
+    println(origin(series).x.show())?;
+}

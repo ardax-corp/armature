@@ -44,6 +44,14 @@ READ_INT:
     jmp TEMPORARY
 #else
 array_body READ_INT, read_int
+#ifndef ONLY_PANIC
+array_body COORDINATE, coordinate, products
+array_body ORDINATE, ordinate, products
+array_body ENABLED, enabled, products
+array_body ELEMENT, element, products
+array_body WIDTH, width, products
+array_body ORIGIN, origin, products
+#endif
 #endif
 #ifndef ONLY_PANIC
 .macro three_args symbol, target, module=writes

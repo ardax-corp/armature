@@ -1122,9 +1122,9 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 1257 length reads,
-102 word views, 51 packed single-precision views, 713 indexed reads,
-153 indexed writes, 289 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 1291 length reads,
+102 word views, 51 packed single-precision views, 730 indexed reads,
+153 indexed writes, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1163,6 +1163,48 @@ The optimized MIR must end the block with array allocation, unconditional
 retain and return of that same result. Reference elements, intermediate
 managed values, constructor calls and allocations in owning variants
 remain unsupported.
+
+### Read fields from borrowed objects
+
+With the archive driver built, compile the [product example](../adapters/fixtures/products.coil).
+The example uses shared classes so Coil keeps the object parameter. For
+small value classes the compiler can also generate a separate `$words`
+function whose parameters are already flattened. Check the actual body
+name and signature before linking.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/products.coil -o target/products.ccoil
+scripts/archive-object.sh target/products.ccoil coordinate,ordinate,enabled,element,width,origin \
+    x86_64 target/products.o --coil-unwind product_bail --optimize --unwind-tables
+```
+
+Supply a live native Coil context as the first argument and keep the
+object alive for the call. Use Coil's native 64-bit object handles for
+`point` and `series`. A pointer to a C struct has a different layout.
+
+| Call | Result |
+| --- | --- |
+| `coordinate(context, point)` | I64 field from a small object |
+| `ordinate(context, series)` | F64 field through the nested point |
+| `enabled(context, series)` | Bool, true when the field's low byte equals one |
+| `element(context, series, index)` | I64 from a checked vector access |
+| `width(context, series)` | I64 length of the vector field |
+| `origin(context, series)` | Retained point handle, owned by the caller |
+
+The adapter lowers format 35 `productload` for inline and out-of-line
+slots. A nested read borrows the field. A returned reference requires
+the compiler's final retain and calls `coil_native_rc`. Vector accesses
+also need `coil_native_len` and `coil_native_index`. These examples
+cover reads on borrowed parameters. Field stores and owning product
+parameters are still unsupported.
+
+A null handle, unexpected object kind, unknown storage tag or missing
+slot takes the helper failure path with reason zero and the failing
+read's site. See [panic propagation](#propagate-a-panic-to-coil) for
+the `product_bail` contract. The runtime must provide valid, live
+storage for every nonzero handle. The archive selector checks field
+offsets and tags at build time against the selected Coil checkout.
 
 ### Read a vector length
 

@@ -1,3 +1,4 @@
+use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
@@ -13,6 +14,14 @@ use retained::{choose_text, sign_text};
 fn main() {
     let n = -8;
     while n <= 8 {
+        let point = new Point(n, -1.25);
+        let series = new Series(point, [n, n + 1], 0, 1, 2, 3, 4, 5, n < 0);
+        println(coordinate(point).show())?;
+        println(ordinate(series).show())?;
+        println(enabled(series).show())?;
+        println(element(series, 1).show())?;
+        println(width(series).show())?;
+        println(origin(series).x.show())?;
         println(advance_counter(n).show())?;
         println(swap_scale(2.5).show())?;
         println(flip_flag().show())?;

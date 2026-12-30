@@ -447,3 +447,12 @@ fn main() -> ExitCode {
         }
     }
 }
+
+// Keep adapters/coil/product.coil in sync with the linked runtime.
+const _: () = {
+    let p = common::rt_layout::PRODUCT_SLOTS;
+    assert!(p.kind_at == 0 && p.kind == 2 && p.enum_kind == 3);
+    assert!(p.storage_at == 16 && p.inline_tag == 0 && p.spill_tag == 1);
+    assert!(p.inline_len_at == 17 && p.inline_slots_at == 24);
+    assert!(p.spill_ptr_at == 24 && p.spill_len_at == 32);
+};

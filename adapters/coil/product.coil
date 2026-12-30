@@ -1,0 +1,67 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::failure;
+
+fn octet(Block block, int offset) -> int {
+    return block.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I64, 0, offset));
+}
+
+// Format 35 PRODUCT_SLOTS. The selector checks these offsets against
+// Coil's runtime layout. Only inspect the active storage variant.
+fn product_address(string handler) -> Graph {
+    let w = Width::I64;
+    // Borrowed handle, unsigned slot, site. Reason zero is TRAP_HELPER.
+    let entry = Block::new([w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let live = entry.push(Node::Apply(Binary::Ne, 0, zero));
+    entry.exit = Exit::Branch(live, new Edge(1, [0, 1, 2, zero]), new Edge(6, [zero, 2]));
+
+    let header = Block::new([w, w, w, w]);
+    let kind = octet(header, 0);
+    let two = header.push(Node::Const(w, 2));
+    let delta = header.push(Node::Apply(Binary::Sub, kind, two));
+    let product = header.push(Node::Apply(Binary::LtU, delta, two));
+    header.exit = Exit::Branch(product, new Edge(2, [0, 1, 2, 3]), new Edge(6, [3, 2]));
+
+    let storage = Block::new([w, w, w, w]);
+    let tag = octet(storage, 16);
+    let small = storage.push(Node::Apply(Binary::Eq, tag, 3));
+    storage.exit = Exit::Branch(small, new Edge(3, [0, 1, 2, 3]), new Edge(4, [0, 1, 2, 3, tag]));
+
+    let local = Block::new([w, w, w, w]);
+    let count = octet(local, 17);
+    let start = local.push(Node::Const(w, 24));
+    let slots = local.push(Node::Apply(Binary::Add, 0, start));
+    local.exit = Exit::Jump(new Edge(5, [slots, 1, 2, 3, count]));
+
+    let other = Block::new([w, w, w, w, w]);
+    let one = other.push(Node::Const(w, 1));
+    let spilled = other.push(Node::Apply(Binary::Eq, 4, one));
+    other.exit = Exit::Branch(spilled, new Edge(7, [0, 1, 2, 3]), new Edge(6, [3, 2]));
+
+    let bounds = Block::new([w, w, w, w, w]);
+    let valid = bounds.push(Node::Apply(Binary::LtU, 1, 4));
+    bounds.exit = Exit::Branch(valid, new Edge(8, [0, 1]), new Edge(6, [3, 2]));
+
+    let heap = Block::new([w, w, w, w]);
+    let ptr = heap.push(Node::LoadAt(w, 0, 24));
+    let length = heap.push(Node::LoadAt(w, 0, 32));
+    heap.exit = Exit::Jump(new Edge(5, [ptr, 1, 2, 3, length]));
+
+    let read = Block::new([w, w]);
+    let three = read.push(Node::Const(w, 3));
+    let offset = read.push(Node::Apply(Binary::Shl, 1, three));
+    let address = read.push(Node::Apply(Binary::Add, 0, offset));
+    read.exit = Exit::Return(address);
+    return new Graph(
+        [entry, header, storage, local, other, bounds, failure(handler, 0), heap, read],
+        w,
+    );
+}
