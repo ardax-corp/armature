@@ -666,7 +666,8 @@ def product_mutations():
         (cow, cow[:-4] + bytes([255]) * 4, "expected MIR unique field slot"),
         (cow, struct.pack("<BIIBI", 14, 2, 0, 0, 1), "non-unique sharing"),
         (push, struct.pack("<BIII", 17, 1, 4, 1), "expected MIR mutation handle"),
-        (push, struct.pack("<BIII", 17, 5, 4, 0), "unsupported MIR type"),
+        (push, struct.pack("<BIII", 60, 5, 4, 0), "unsupported MIR type"),
+        (push, struct.pack("<BIII", 17, 5, 4, 4), "expected borrowed MIR reference argument"),
         (push, struct.pack("<BIII", 17, 5, 0, 1), "expected immediately borrowed"),
     ]:
         reject(data.replace(original, replacement), message, "extend", "--coil-rc")
@@ -687,12 +688,27 @@ def product_mutations():
     store = struct.pack("<BIIII", 54, 3, 0, 1, 0)
     assert data.count(store) == 1
     for replacement, message in [
-        (bytes([13]) + store[1:], "unsupported managed MIR instruction"),
+        (bytes([13]) + store[1:], "expected MIR mutation handle"),
         (bytes([62]) + store[1:], "unsupported managed MIR instruction"),
         (struct.pack("<BIIII", 54, 3, 1, 1, 0), "expected borrowed MIR heap parameter"),
         (struct.pack("<BIIII", 54, 3, 0, 0, 0), "unsupported MIR type"),
     ]:
         reject(data.replace(store, replacement), message, "set_x", "--coil-rc")
+    data = header + struct.pack("<I", 1) + bodies["set_origin"]
+    ref = struct.pack("<BIIII", 13, 2, 0, 1, 0)
+    assert data.count(ref) == 1
+    for replacement, message in [
+        (bytes([62]) + ref[1:], "unsupported managed MIR instruction"),
+        (struct.pack("<BIIII", 13, 2, 0, 2, 0), "expected borrowed MIR reference argument"),
+        (struct.pack("<BIIII", 13, 2, 0, 3, 0), "expected borrowed MIR reference argument"),
+    ]:
+        reject(data.replace(ref, replacement), message, "set_origin", "--coil-rc")
+    reject(data, "invalid MIR unwind symbol", "set_origin", "--coil-unwind", "coil_native_set_field")
+    data = header + struct.pack("<I", 1) + bodies["append_point"]
+    detach = struct.pack("<BIII", 58, 3, 0, 1)
+    assert data.count(detach) == 1
+    reject(data.replace(detach, struct.pack("<BIII", 58, 3, 0, 2)),
+           "unsupported MIR type", "append_point", "--coil-rc")
 
 
 def nested_writes():

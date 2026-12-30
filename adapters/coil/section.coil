@@ -1946,6 +1946,16 @@ impl Reader {
         return value;
     }
 
+    // A borrowed value remains rooted by the caller while the runtime
+    // acquires the container's owner. Never apply this to an owned move.
+    fn borrowed_argument(Source entry, int id) {
+        if id >= self.count ||
+           self.data[self.types + id] as int != 3 ||
+           position(entry.inputs, id) < 0 {
+            raise "expected borrowed MIR reference argument";
+        }
+    }
+
     fn mutate(
         Source entry,
         Source block,
@@ -1953,21 +1963,27 @@ impl Reader {
         int context,
         string handler,
         Trace trace,
-        bool append,
+        int tag,
     ) -> Result<(int, int, int), string> {
         let dst = self.word()?;
         if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR mutation handle";
         }
         let (source, _) = self.vector_source(entry, rows, false)?;
-        let argument = -1;
         let slot = -1;
+        let args: Vec<int> = [context, source];
         let symbol = handler + "!unique";
-        if append {
+        if tag == 13 {
             let value = self.word()?;
-            argument = self.scalar_word(block, value, self.width(value)?);
-            symbol = handler + "!push";
-        } else {
+            self.borrowed_argument(entry, value)?;
+            let index = self.word()?;
+            args.push(self.temporary(block, Node::Const(Width::I64, index)));
+            args.push(value);
+            symbol = handler + "!replace";
+        } else if tag == 58 {
+            args.push(self.value(Width::I64)?);
+            symbol = handler + "!detach";
+        } else if tag == 14 {
             if self.octet()? != 1 {
                 raise "unsupported managed MIR instruction for non-unique sharing";
             }
@@ -1975,9 +1991,19 @@ impl Reader {
             if slot == 0xffffffff {
                 raise "expected MIR unique field slot";
             }
-            argument = self.temporary(block, Node::Const(Width::I64, slot));
+            args.push(self.temporary(block, Node::Const(Width::I64, slot)));
+        } else {
+            let value = self.word()?;
+            if tag == 17 && value < self.count && self.data[self.types + value] as int == 3 {
+                self.borrowed_argument(entry, value)?;
+                args.push(value);
+            } else {
+                // A scalar ArrayPushOwned has no counted owner to move.
+                args.push(self.scalar_word(block, value, self.width(value)?));
+            }
+            symbol = handler + "!push";
         }
-        block.nodes.push(Node::Direct(symbol, [context, source, argument], Width::I64));
+        block.nodes.push(Node::Direct(symbol, args, Width::I64));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
         return Ok((dst, source, slot));
@@ -2401,14 +2427,14 @@ impl Reader {
                     continue;
                 }
                 // Constants and scalar operations (0..6), index, field and length
-                // preserve borrows. An append can consume a borrow and
-                // ends the region immediately after the helper call.
+                // preserve borrows. Mutations can consume a borrow and
+                // end the region immediately after the helper call.
+                let mutation = tag == 13 || tag == 14 || tag == 17 || tag == 58 || tag == 60;
                 if tag > 6 &&
                    tag != 9 &&
                    tag != 10 &&
                    tag != 11 &&
-                   tag != 17 &&
-                   tag != 60 &&
+                   !mutation &&
                    tag != 54 &&
                    !(tag == 55 && rows.latest >= 0 && rows.latest == field_value) {
                     if rows.fresh {
@@ -2460,10 +2486,7 @@ impl Reader {
                     mutations += 1;
                     continue;
                 }
-                // ArrayPushOwned with the same scalar value and owner
-                // has no counted reference to transfer. width() rejects
-                // heap elements and the separate-owner tag stays excluded.
-                if (tag == 14 || tag == 17 || tag == 60) && scalar_return && !owned {
+                if mutation && scalar_return && !owned {
                     let (produced, object, slot) = self.mutate(
                         entry,
                         block,
@@ -2471,18 +2494,33 @@ impl Reader {
                         context,
                         handler,
                         trace,
-                        tag != 14,
+                        tag,
                     )?;
                     if index == 0 && mutations == 0 && tag == 14 {
                         field_owner = object;
                         field_slot = slot;
                     }
-                    if i + 1 < count && self.at < self.data.len() && self.data[self.at] as int == 15 {
+                    if tag != 13 &&
+                       i + 1 < count &&
+                       self.at < self.data.len() &&
+                       self.data[self.at] as int == 15 {
                         self.safepoint(block, produced)?;
                         consumed = i + 2;
                     }
                     rows.fresh = false;
                     rows.clear();
+                    // CowIndex returns the element now rooted in the array.
+                    // Detaching one of its fields leaves that object live.
+                    if tag == 58 || (tag == 14 && position(entry.inputs, object) < 0) {
+                        rows.remember(
+                            if tag == 58 {
+                                produced
+                            } else {
+                                object
+                            },
+                        );
+                        rows.fresh = false;
+                    }
                     mutations += 1;
                     continue;
                 }
@@ -3241,7 +3279,8 @@ fn decode_group(
         )?;
         let _ = symbols.insert(handler + "!unique", "coil_native_cow_field");
         let _ = symbols.insert(handler + "!push", "coil_native_array_push");
-        for symbol in ["coil_native_cow_field", "coil_native_array_push"] {
+        let _ = symbols.insert(handler + "!detach", "coil_native_cow_index");
+        for symbol in ["coil_native_cow_field", "coil_native_array_push", "coil_native_cow_index"] {
             declare_import(
                 symbol,
                 new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
@@ -3257,12 +3296,15 @@ fn decode_group(
             signatures,
         )?;
         let _ = symbols.insert(handler + "!store", "coil_native_store_index");
-        declare_import(
-            "coil_native_store_index",
-            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
-            handler,
-            signatures,
-        )?;
+        let _ = symbols.insert(handler + "!replace", "coil_native_set_field");
+        for symbol in ["coil_native_store_index", "coil_native_set_field"] {
+            declare_import(
+                symbol,
+                new Prototype([Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
+                handler,
+                signatures,
+            )?;
+        }
         let _ = symbols.insert(handler + "!view", "coil_native_view");
         declare_import(
             "coil_native_view",
@@ -3569,6 +3611,8 @@ fn check_hook(Vec<string> names, string symbol) {
     if symbol == "" ||
        symbol == "coil_native_unwind" ||
        symbol == "coil_native_defer" ||
+       symbol == "coil_native_cow_index" ||
+       symbol == "coil_native_set_field" ||
        symbol == "coil_native_cow_field" ||
        symbol == "coil_native_array_push" ||
        symbol == "coil_native_index" ||

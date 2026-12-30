@@ -60,6 +60,7 @@ array_body SET_X, set_x, products
 array_body SET_Y, set_y, products
 array_body SET_ACTIVE, set_active, products
 array_body SET_ORIGIN_X, set_origin_x, products
+array_body SET_ORIGIN, set_origin, products
 #endif
 #endif
 #ifndef ONLY_PANIC
@@ -72,6 +73,7 @@ array_body SET_ORIGIN_X, set_origin_x, products
     mov %r15, %rdi
     jmp "\module::\target"
 .endm
+three_args APPEND_POINT, append_point, products
 three_args WRITE_INT, write_int
 three_args WRITE_FLOAT, write_float
 three_args WRITE_BOOL, write_bool

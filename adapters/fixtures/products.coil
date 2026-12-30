@@ -106,6 +106,20 @@ fn set_origin_x(Series series, int x) {
     series.origin.x = x;
 }
 
+#[inline(never)]
+fn set_origin(Series series, Point point) {
+    series.origin = point;
+}
+
+class Page {
+    pub points: Vec<Point>,
+}
+
+#[inline(never)]
+fn append_point(Vec<Page> pages, int index, Point point) {
+    pages[index].points.push(point);
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
@@ -113,6 +127,14 @@ fn main() {
     println(set_y(point, -2.25).show())?;
     println(set_active(series, false).show())?;
     set_origin_x(series, 123);
+    let other = new Point(11, 0.5);
+    set_origin(series, other);
+    set_origin(series, other);
+    let pages: Vec<Page> = [new Page([point])];
+    let saved = pages[0];
+    append_point(pages, 0, other);
+    println(saved.points.len().show())?;
+    println(pages[0].points[1].x.show())?;
     println(coordinate(point).show())?;
     println(ordinate(series).show())?;
     println(pick(series, 1).show())?;

@@ -1124,8 +1124,8 @@ It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 68 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
-187 indexed writes, 34 field uniqueness checks, 68 appends, 306 retains
-and 119 releases to the real runtime. Of the 34 string stores,
+187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
+checks, 85 appends, 34 reference stores, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1237,8 +1237,43 @@ at the failed operation without writing to that slot.
 
 The receiver can be a parameter or a checked borrow in the same block.
 The caller must supply objects matching the original Coil types.
-Reference-valued writes and transfers of ownership into fields are
-still unsupported.
+For shared objects, see [borrowed reference stores](#store-a-borrowed-reference).
+
+### Store a borrowed reference
+
+Use the [product example](#read-fields-from-borrowed-objects) to replace
+a shared field and append a shared point to a vector inside a page.
+
+```bash
+scripts/archive-object.sh target/products.ccoil set_origin,append_point \
+    x86_64 target/references.o --coil-unwind product_bail --optimize
+```
+
+Pass a live native Coil context, keep all handle arguments alive through
+the call and check the context for a panic before continuing. Both
+functions return Coil's unit word zero.
+
+- `set_origin(context, series, point)` replaces the series' origin.
+  The adapter calls `coil_native_set_field(context, series, 0, point)`.
+  The runtime acquires the new field owner and retires the previous
+  one when the objects differ. Assigning the same object twice leaves
+  the owner count unchanged.
+- `append_point(context, pages, index, point)` updates
+  `pages[index].points`. The runtime makes the page unique with
+  `coil_native_cow_index`. The adapter uses the returned page handle
+  for `coil_native_cow_field`, reloads its points vector and calls
+  `coil_native_array_push`. The vector acquires its own reference to
+  the point. Earlier copies of the page keep their original vectors.
+
+The value being stored must be a borrowed heap parameter. The receiver
+can also come from a checked borrow in the same block. A mutation ends
+earlier borrows. The page returned from a successful index uniqueness
+check remains rooted in the array while its field is made unique.
+A failing runtime helper stops the sequence and reports reason zero
+at that instruction. Preserve the underlying runtime cause, including
+an out-of-bounds index. These operations do not consume the caller's
+reference. Ownership-transferring field stores and pushes still require
+separate lowering.
 
 ### Call another managed function
 
@@ -1297,13 +1332,15 @@ object, slot)` before reloading the field. For `arraypush` it calls
 `coil_native_array_push(context, array, value_word)`. The runtime
 handles resizing and packed storage. After each helper, a nonzero
 context bail flag stops execution at that instruction with reason
-zero. Earlier writes remain visible. Appending a heap reference and
-transferring ownership into a vector are still unsupported.
+zero. Earlier writes remain visible. See [borrowed reference stores](#store-a-borrowed-reference)
+for vectors of shared objects.
 
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
 its byte and word emitters, offset query, constant emitters, register
-encoder, branch patchers and buffer finalizer. The test links
+encoder, branch patchers and buffer finalizer. It also compiles
+`armature::ssa::Builder::push` and verifies that a failed insertion
+leaves the next SSA ID unchanged. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to

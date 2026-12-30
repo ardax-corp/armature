@@ -1,4 +1,4 @@
-use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x};
+use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
@@ -30,6 +30,17 @@ fn main() {
         println(set_active(series, n >= 0).show())?;
         println(series.active.show())?;
         set_origin_x(series, n + 30);
+        println(point.x.show())?;
+        let other = new Point(n + 50, 0.5);
+        set_origin(series, other);
+        set_origin(series, other);
+        let pages: Vec<Page> = [new Page([point])];
+        let saved_page = pages[0];
+        append_point(pages, 0, other);
+        println(saved_page.points.len().show())?;
+        println(pages[0].points[1].x.show())?;
+        println(series.origin.x.show())?;
+        println(other.x.show())?;
         println(point.x.show())?;
         let saved_values = series.values;
         fill(series, n + 40);

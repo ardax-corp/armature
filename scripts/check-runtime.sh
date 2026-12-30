@@ -36,12 +36,12 @@ names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        reduce::sum_float reduce::product_float reduce::sum_single reduce::product_single
        extrema::max_first_int extrema::min_last_float extrema::max_last_single
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
-       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x)
+       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point)
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
         MAX_FIRST_INT MIN_LAST_FLOAT MAX_LAST_SINGLE ADVANCE SWAP_SCALE FLIP_FLAG
-        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X)
+        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
@@ -53,7 +53,7 @@ cmp "$work/normal-sites" "$work/optimized-sites"
 # Their indices vary with the compiler and dependencies.
 python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" > "$work/ids"
 mapfile -t ids < "$work/ids"
-expose=(--globalize-symbol=coil_native_cow_field --globalize-symbol=coil_native_array_push --globalize-symbol=coil_native_view --globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow --globalize-symbol=coil_native_host)
+expose=(--globalize-symbol=coil_native_set_field --globalize-symbol=coil_native_cow_index --globalize-symbol=coil_native_cow_field --globalize-symbol=coil_native_array_push --globalize-symbol=coil_native_view --globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow --globalize-symbol=coil_native_host)
 weaken=()
 defines=()
 for i in "${!names[@]}"; do
@@ -65,17 +65,17 @@ objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
 objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
 for mode in armature optimized; do
     cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
-        "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
+        "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 68 lengths 1334 reads 739 writes 187 retains 306 releases 119 keeps 34 copies 17 views 102 singles 51 unique 34 pushes 68' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 68 lengths 1334 reads 739 writes 187 retains 306 releases 119 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 306 retains, 119 releases, 34 copy-on-write checks, 68 appends and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 306 retains, 119 releases, 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
