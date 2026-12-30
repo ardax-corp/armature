@@ -389,7 +389,8 @@ fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
 The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
-path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--callback`, `--function`, `--capture`,
+path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--static`,
+`--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
 output object unchanged. See also [factory bindings](#return-a-closure-to-its-caller).
 
@@ -401,6 +402,52 @@ targets, compare grouped and split execution on the host and test failure
 handling. The source-map tests use Python 3, GNU binutils and `ld.lld`
 from PATH or the Rust toolchain, plus GDB when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
+
+## Bind scalar statics
+
+Use `--static SLOT SYMBOL TYPE` when you want a standalone object to share a
+scalar variable with the program that links it. Look for `loadstatic` and
+`storestatic` in `coil dissect --mir` for the **same archive** you will
+compile. Slot numbers can change on rebuild. Give each slot one distinct
+linker symbol and check the types against the following table.
+
+| Binding | C definition example | Coil value |
+| --- | --- | --- |
+| `i64` | `int64_t shared_counter = 7;` | `int` |
+| `f64` | `double shared_scale = 1.25;` | `float` |
+| `bool` | `uint64_t shared_enabled = 1;` | `bool` |
+
+Provide writable, eight-byte aligned storage for each symbol. All three
+types occupy eight bytes. Boolean loads test whether the low byte equals
+one. Boolean stores replace the whole word with zero or one.
+
+To run the [fixture](../adapters/fixtures/statics.coil) on x86-64 Linux
+after building the archive driver, link the definitions and checks from
+[tests/statics.c](../tests/statics.c).
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off --allow-libc \
+    adapters/fixtures/statics.coil -o target/statics.ccoil
+coil dissect --mir target/statics.ccoil
+scripts/archive-object.sh target/statics.ccoil bump,reset_to,set_scale,toggle,magnitude \
+    x86_64 target/statics.o --static 0 shared_counter i64 --static 1 shared_scale f64 \
+    --static 2 shared_enabled bool --extern labs labs i64,i64
+cc -O2 tests/statics.c target/statics.o -o target/check-statics
+target/check-statics
+```
+
+The embedding program initializes these symbols before calling any generated
+function. Every caller sees the same storage. Synchronize concurrent writes
+and reads externally. Use this mode only when shared lifetime is appropriate.
+The object does not run Coil initializers or provide per-runtime storage.
+Managed references, extern loader slots and the runtime ownership modes
+are excluded. Binding a named scalar requires no `--allow-memory` flag.
+
+For the Coil API, start with `Imports::new()` and call
+`options.globals.push(new StaticBinding(0, "shared_counter", Width::I64))`
+before `import_configured` or `import_c_group`. Both `Imports` and
+`StaticBinding` live in `coil::section`. If constructing `Imports`
+positionally, supply the new final vector of static bindings.
 
 ## Link a scalar C extern
 

@@ -1,4 +1,5 @@
 use coil::externs::CBinding;
+use coil::section::StaticBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
 use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_c_group, import_retained, import_coil_rc, import_coil_cleanup};
@@ -54,7 +55,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -86,6 +87,7 @@ fn main() {
     }
     let bindings: Vec<Binding> = Vec::new();
     let externs: Vec<CBinding> = Vec::new();
+    let globals: Vec<StaticBinding> = Vec::new();
     let hosts: Vec<HostBinding> = Vec::new();
     let callbacks: Vec<CallbackBinding> = Vec::new();
     let functions: Vec<FunctionBinding> = Vec::new();
@@ -123,6 +125,12 @@ fn main() {
             at += 2;
         } else if runtime || retain != "" || unwind != "" {
             raise "retained returns only support --sites, --unwind-tables and --optimize";
+        } else if argv[at] == "--static" && at + 3 < argv.len() {
+            globals
+                .push(
+                    new StaticBinding(parse_int(argv[at + 1])?, argv[at + 2], width(argv[at + 3])?),
+                );
+            at += 4;
         } else if argv[at] == "--extern" && at + 3 < argv.len() {
             externs.push(CBinding::parse(argv[at + 1], argv[at + 2], argv[at + 3])?);
             at += 4;
@@ -201,7 +209,7 @@ fn main() {
         },
     };
     let names = argv[2].split(",");
-    let options = new Imports(handler, bindings, hosts, callbacks, locations, access);
+    let options = new Imports(handler, bindings, hosts, callbacks, locations, access, globals);
     let trace = Trace::new(locations);
     if source_map != "" {
         trace.calls = Some(new CallOrigins(HashMap::new()));

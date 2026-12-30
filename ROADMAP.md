@@ -85,7 +85,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    selects verified compiler output. Add an in-process handoff from Coil.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
-   let the driver supply runtime functions. [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
+   let the driver supply runtime functions. [Scalar statics](docs/coil.md#bind-scalar-statics)
+   can share explicitly initialized storage with C. [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
    use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers,

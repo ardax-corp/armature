@@ -591,6 +591,9 @@ fn lower(
                     let _ = block
                         .push(Node::CompareFloat(op, lookup(values, a)?, lookup(values, b)?));
                 },
+                Node::Address(name) => {
+                    let _ = block.push(Node::Address(name));
+                },
                 Node::StackSlot(bytes) => {
                     let _ = block.push(Node::StackSlot(bytes));
                 },

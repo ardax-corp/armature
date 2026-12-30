@@ -1,0 +1,49 @@
+use io::sync::println;
+
+static let counter: int = 7;
+
+static let scale: float = 1.25;
+
+static let enabled: bool = true;
+
+#[inline(never)]
+fn bump(int step) -> int {
+    counter = counter + step;
+    return counter;
+}
+
+#[inline(never)]
+fn set_scale(float x) -> float {
+    let old = scale;
+    scale = x;
+    return old;
+}
+
+#[inline(never)]
+fn toggle() -> bool {
+    enabled = !enabled;
+    return enabled;
+}
+
+extern "c" {
+    fn labs(int x) -> int;
+}
+
+#[inline(never)]
+fn magnitude() -> int {
+    return labs(counter);
+}
+
+#[inline(never)]
+fn reset_to(int x) -> int {
+    counter = x;
+    return x;
+}
+
+fn main() {
+    println(reset_to(7).show())?;
+    println(magnitude().show())?;
+    println(bump(1).show())?;
+    println(set_scale(-3.0).show())?;
+    println(toggle().show())?;
+}

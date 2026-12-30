@@ -36,6 +36,7 @@ use armature::graph::Exit;
 use armature::graph::Edge;
 use armature::signatures::Signatures;
 use armature::ir::Node;
+use armature::ir::Narrow;
 use armature::chunks::load_chunk;
 use armature::chunks::store_chunk;
 use armature::chunks::shift;
@@ -194,6 +195,13 @@ class FactoryPlan {
     pub capacity: int,
 }
 
+/// A scalar Coil static backed by an eight-byte word in the linked image.
+class StaticBinding {
+    pub slot: int,
+    pub symbol: string,
+    pub width: Width,
+}
+
 /// Per-import options. Existing entry points use the same defaults.
 class Imports {
     pub handler: string,
@@ -202,11 +210,20 @@ class Imports {
     pub callbacks: Vec<CallbackBinding>,
     pub locations: bool,
     pub access: MemoryAccess,
+    pub globals: Vec<StaticBinding>,
 }
 
 impl Imports {
     pub static fn new() -> Imports {
-        return new Imports("", Vec::new(), Vec::new(), Vec::new(), false, MemoryAccess::Disabled);
+        return new Imports(
+            "",
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            MemoryAccess::Disabled,
+            Vec::new(),
+        );
     }
 }
 
@@ -319,6 +336,7 @@ class Reader {
     count: int,
     scopes: int,
     access: MemoryAccess,
+    globals: HashMap<int, StaticBinding>,
     next: int,
     has_copy: bool,
     has_capture: bool,
@@ -631,6 +649,52 @@ impl Reader {
         return id;
     }
 
+    fn static_access(Source block, bool store) {
+        let dst = self.word()?;
+        let slot = self.word()?;
+        let binding = match self.globals.get(slot) {
+            Some(item) => item,
+            None => {
+                raise "unbound MIR static slot " + slot.show();
+            },
+        };
+        let w = binding.width;
+        let address = self.temporary(block, Node::Address(binding.symbol));
+        if store {
+            if self.width(dst)? != Width::Bool {
+                raise "invalid MIR static store token";
+            }
+            let value = self.word()?;
+            if self.width(value)? != w {
+                raise "MIR static store type mismatch";
+            }
+            if w == Width::Bool {
+                let bit = self.temporary(block, Node::Convert(Conversion::BoolToI32, value));
+                value = self.temporary(block, Node::Convert(Conversion::ZeroExtend, bit));
+            }
+            let _ = self.temporary(block, Node::StoreAt(address, 0, value));
+            block.nodes.push(Node::Const(Width::Bool, 0));
+        } else {
+            if self.width(dst)? != w {
+                raise "MIR static load type mismatch";
+            }
+            if w == Width::Bool {
+                // Coil interprets the low byte of a static word as true
+                // only when it equals one. Stores replace the whole word.
+                let byte_value = self.temporary(
+                    block,
+                    Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, address, 0),
+                );
+                let one = self.temporary(block, Node::Const(Width::I32, 1));
+                let flag = self.temporary(block, Node::Apply(Binary::Eq, byte_value, one));
+                block.nodes.push(Node::Convert(Conversion::ToBool, flag));
+            } else {
+                block.nodes.push(Node::LoadAt(w, address, 0));
+            }
+        }
+        block.outputs.push(dst);
+    }
+
     // A linked extern has no loader handles. Accept only the complete
     // load/retain/root, call, clear/release sequence emitted by format 35.
     // Suppressed definitions never enter SSA, so they cannot escape.
@@ -642,7 +706,9 @@ impl Reader {
                 self.expect(25)?; // LoadStatic
             }
             let handle = self.value(Width::I64)?;
-            let _ = self.word()?; // Slot identity is specific to the loader.
+            if self.globals.contains(self.word()?) {
+                raise "MIR static slot aliases extern handle";
+            }
             if !self.home_words.insert(handle) {
                 raise "duplicate MIR extern handle";
             }
@@ -1173,6 +1239,8 @@ impl Reader {
             }
             block.nodes.push(Node::Const(Width::Bool, 0));
             block.outputs.push(dst);
+        } else if tag == 25 || tag == 26 {
+            self.static_access(block, tag == 26)?;
         } else if tag == 28 {
             self.host_call(block, flags, wrapping, handler, symbols, trace)?;
         } else if tag == 30 {
@@ -2077,10 +2145,13 @@ impl Reader {
                         roots = None;
                         continue;
                     }
-                    if tag > 6 {
+                    if tag > 6 && tag != 25 {
                         raise "expected MIR extern or scalar argument";
                     }
-                } else if tag == 25 && externs.len() > 0 {
+                } else if tag == 25 &&
+                          externs.len() > 0 &&
+                          (self.globals.len() == 0 ||
+                           (self.at + 8 < self.data.len() && self.data[self.at + 8] as int == 52)) {
                     if i + 19 > count {
                         raise "incomplete MIR extern call";
                     }
@@ -2731,6 +2802,20 @@ fn decode_group(
         }
         path.clear();
     }
+    let globals: HashMap<int, StaticBinding> = HashMap::new();
+    let storage: HashSet<string> = HashSet::new();
+    for item in options.globals {
+        if item.slot < 0 ||
+           item.slot > 0xffffffff ||
+           !scalar_width(item.width) ||
+           item.symbol == "" ||
+           item.symbol == handler ||
+           item.symbol.contains("\0") ||
+           !globals.insert(item.slot, item) ||
+           !storage.insert(item.symbol) {
+            raise "invalid or duplicate MIR static binding";
+        }
+    }
     let reader = new Reader(
         section,
         0,
@@ -2738,6 +2823,7 @@ fn decode_group(
         0,
         0,
         access,
+        globals,
         0,
         false,
         false,
@@ -2894,8 +2980,18 @@ fn decode_group(
         }
         declare_import(item.symbol, sig, handler, signatures)?;
     }
+    if storage.len() > 0 {
+        for entry in symbols {
+            if storage.contains(entry.value) {
+                raise "MIR static aliases a function";
+            }
+        }
+    }
     let graphs: Vec<Graph> = Vec::new();
     for name in names {
+        if storage.contains(name) {
+            raise "MIR static aliases a function";
+        }
         if name == "" || handler == name {
             raise "invalid MIR function or trap handler";
         }
@@ -3201,7 +3297,7 @@ fn import_with_memory(
     bool locations,
     MemoryAccess access,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    let options = new Imports(handler, bindings, hosts, Vec::new(), locations, access);
+    let options = new Imports(handler, bindings, hosts, Vec::new(), locations, access, Vec::new());
     return import_configured(section, names, options);
 }
 

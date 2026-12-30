@@ -31,6 +31,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapt
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_void.coil -o "$work/extern-void.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_integers.coil -o "$work/extern-integers.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_ptr.coil -o "$work/extern-ptr.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/statics.coil -o "$work/statics.ccoil"
 python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
@@ -158,6 +159,13 @@ for arch in x86_64 aarch64 riscv64; do
             --extern step_int8 step_int8 i8,i8 --extern step_int16 step_int16 i16,i16 \
             --extern step_uint8 step_uint8 u8,u8 --extern step_uint16 step_uint16 u16,u16 \
             --extern step_uint32 step_uint32 u32,u32 --extern step_uint64 step_uint64 u64,u64
+        "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/statics.o" \
+            "${flags[@]}" --static 0 shared_counter i64 --static 1 shared_scale f64 --static 2 shared_enabled bool \
+            --extern labs labs i64,i64 --debug-lines --unwind-tables
+        readelf -rW "$work/statics.o" > "$work/static-relocs"
+        for symbol in shared_counter shared_scale shared_enabled labs; do
+            grep -q " $symbol " "$work/static-relocs"
+        done
         "$driver" "$work/extern-ptr.ccoil" lookup,read_offset "$arch" "$work/extern-ptr.o" \
             "${flags[@]}" --allow-memory --debug-lines --unwind-tables \
             --extern offset_cell offset_cell ptr,ptr,i64 --extern first_cell first_cell ptr \
@@ -171,6 +179,8 @@ for arch in x86_64 aarch64 riscv64; do
         if [[ $arch == "$(uname -m)" ]]; then
             cc -O2 tests/extern_integers.c "$work/extern-integers.o" -o "$work/extern-integers"
             "$work/extern-integers"
+            cc -O2 tests/statics.c "$work/statics.o" -o "$work/statics"
+            "$work/statics"
             cc -O2 tests/extern_ptr.c "$work/extern-ptr.o" -o "$work/extern-ptr"
             "$work/extern-ptr"
             cc tests/extern_void.c "$work/extern-void.o" -o "$work/extern-void"
@@ -267,6 +277,18 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/statics.ccoil" 'unbound MIR static slot 0' bump x86_64 "$work/existing.o"
+reject "$work/statics.ccoil" 'MIR static store type mismatch' reset_to x86_64 "$work/existing.o" --static 0 total bool
+reject "$work/statics.ccoil" 'MIR static load type mismatch' set_scale x86_64 "$work/existing.o" --static 1 scale i64
+reject "$work/statics.ccoil" 'invalid or duplicate MIR static binding' bump x86_64 "$work/existing.o" \
+    --static 0 total i64 --static 1 total f64
+reject "$work/statics.ccoil" 'invalid or duplicate MIR static binding' bump x86_64 "$work/existing.o" \
+    --static 0 total i64 --static 0 tally i64
+reject "$work/statics.ccoil" 'MIR static aliases a function' bump x86_64 "$work/existing.o" --static 0 bump i64
+reject "$work/statics.ccoil" 'MIR static aliases a function' magnitude x86_64 "$work/existing.o" \
+    --static 0 labs i64 --extern labs labs i64,i64
+reject "$work/statics.ccoil" 'MIR static slot aliases extern handle' magnitude x86_64 "$work/existing.o" \
+    --static 3 loader i64 --static 0 total i64 --extern labs labs i64,i64
 reject "$work/extern-ptr.ccoil" 'raw MIR extern pointer requires memory access' lookup x86_64 "$work/existing.o" \
     --extern offset_cell offset_cell ptr,ptr,i64
 reject "$work/extern-ptr.ccoil" 'extern parameter mismatch' lookup x86_64 "$work/existing.o" \
