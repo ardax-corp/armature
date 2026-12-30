@@ -23,6 +23,13 @@ fn combined(int n) -> int {
     return left_branch(n) + right_branch(n);
 }
 
+#[inline(never)]
+fn twice(int n) -> int {
+    let first = shared_leaf(n);
+    return shared_leaf(first);
+}
+
 fn main() {
+    println(twice(2).show())?;
     println(combined(4).show())?;
 }

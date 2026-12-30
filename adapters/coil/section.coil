@@ -21,7 +21,7 @@ use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
 use armature::records::Sink;
 use text::{Searchable, Text};
-use coil::sites::{Trace, TrapSite};
+use coil::sites::{CallOrigin, Trace, TrapSite};
 use collections::set::HashSet;
 
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
@@ -761,6 +761,7 @@ impl Reader {
         string handler,
         HashSet<int> wrapping,
         bool cleanup,
+        Trace trace,
     ) {
         if tag <= 2 {
             let w = scalar(tag)?;
@@ -961,6 +962,14 @@ impl Reader {
             let target = self.word()?;
             let count = self.word()?;
             let args = self.arguments(count, target)?;
+            let key = handler + "#" + target.show();
+            if let Some(calls) = trace.calls {
+                // Capture the original result before factory lowering can
+                // redirect it to a fresh temporary.
+                let alias = key + ":" + trace.body.show() + ":" + dst.show();
+                let _ = calls.entries.insert(alias, new CallOrigin(key, dst));
+                key = alias;
+            }
             if let Some(factory) = self.factories.get(target) {
                 if !heap {
                     raise "invalid MIR factory call result";
@@ -982,7 +991,7 @@ impl Reader {
             }
             // This temporary key cannot equal the handler injected by guards.
             // Resolve once the section's forward definitions are known.
-            block.nodes.push(Node::Direct(handler + "#" + target.show(), args, result));
+            block.nodes.push(Node::Direct(key, args, result));
             block.outputs.push(dst);
         } else if tag == 16 && self.functions.len() > 0 {
             self.function_value(block)?;
@@ -2092,7 +2101,7 @@ impl Reader {
                 if managed && tag > 6 && !scalar_choice {
                     raise "unsupported managed MIR instruction " + tag.show() + " in " + name;
                 }
-                self.instruction(tag, block, flags, handler, wrapping, zero >= 0)?;
+                self.instruction(tag, block, flags, handler, wrapping, zero >= 0, trace)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -2737,6 +2746,18 @@ fn decode_group(
     if !reader.done() {
         raise "trailing MIR bytes";
     }
+    if let Some(calls) = trace.calls {
+        for entry in symbols {
+            if calls.entries.contains(entry.value) {
+                raise "debug call key conflicts with symbol";
+            }
+        }
+        for entry in calls.entries {
+            let origin = entry.value;
+            origin.target = symbols.get_or(origin.target, "");
+            let _ = symbols.insert(entry.key, origin.target);
+        }
+    }
     let pending = Signatures::new();
     let i = 0;
     while i < graphs.len() {
@@ -2745,6 +2766,7 @@ fn decode_group(
             let block = graphs[i].blocks[b];
             let j = 0;
             let changed = false;
+            let tagged: Vec<(int, Node)> = Vec::new();
             while j < block.nodes.len() {
                 if let Node::Direct(key, args, w) = block.nodes[j] {
                     if key != handler {
@@ -2756,6 +2778,11 @@ fn decode_group(
                             }
                             raise "unbound MIR call target";
                         }
+                        if let Some(calls) = trace.calls {
+                            if calls.entries.contains(key) {
+                                tagged.push((j, block.nodes[j]));
+                            }
+                        }
                         block.nodes[j] = Node::Direct(name, args, w);
                         changed = true;
                     }
@@ -2765,6 +2792,12 @@ fn decode_group(
             if changed {
                 if signatures.calls(pending, block.params, block.nodes).is_err() {
                     raise "MIR call signature mismatch in " + names[i];
+                }
+                // Always check signatures against real symbols, including
+                // calls that optimization may subsequently remove.
+                for tag in tagged {
+                    let (at, node) = tag;
+                    block.nodes[at] = node;
                 }
                 graphs[i].blocks[b] = block;
             }
@@ -3035,6 +3068,19 @@ fn import_factory_group(
     FactoryBindings contracts,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let trace = Trace::new(options.locations);
+    return import_traced_group(section, names, options, functions, captures, contracts, trace);
+}
+
+// Debug driver only. Resolve any temporary identities after prepare().
+fn import_traced_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    FactoryBindings contracts,
+    Trace trace,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let graphs = decode_group(
         section,
         names,

@@ -15,12 +15,13 @@ root = Path(sys.argv[1])
 arch = sys.argv[2]
 group = root / "debug-group.o"
 deps = root / "debug-deps.o"
+twice = root / "debug-twice.o"
 image = root / "debug-linked"
 linker = shutil.which("ld.lld")
 if not linker:
     lib = Path(run("rustc", "--print", "target-libdir").strip())
     linker = lib.parent / "bin" / "gcc-ld" / "ld.lld"
-run(linker, "--entry=weighted_total", deps, group, "-o", image)
+run(linker, "--entry=weighted_total", deps, group, twice, "-o", image)
 symbols = {}
 for row in run("readelf", "-Ws", image).splitlines():
     fields = row.split()
@@ -49,4 +50,14 @@ for callee, line in [("bump_base", 18), ("weighted_pick", 19)]:
     assert hit, relocations
     offset = int(hit[1], 16) - int(arch == "x86_64")
     expect(symbols["weighted_total"] + offset, "weighted_total", "group", line)
+# Repeated imports need distinct rows even after optimizing the caller.
+assert run("readelf", "-x", ".text", twice) == run(
+    "readelf", "-x", ".text", root / "plain-twice.o"
+)
+imports = run("readelf", "-Wr", twice)
+hits = re.findall(r"^([0-9a-f]+)\s+.*\sshared_leaf [+-]", imports, re.M)
+assert len(hits) == 2, imports
+for hit, line in zip(hits, [28, 29]):
+    offset = int(hit, 16) - int(arch == "x86_64")
+    expect(symbols["twice"] + offset, "twice", "dependencies", line)
 print(f"{arch} linked DWARF source lines passed")

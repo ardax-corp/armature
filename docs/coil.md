@@ -431,10 +431,13 @@ Type `continue` to finish. Use the same source revision and working
 directory as the archive producer, or configure GDB's source path.
 
 The driver maps a function entry to its earliest known outer source
-location. It also maps direct calls between selected bodies after
-optimization and final layout. It uses the outer call site for inlined
-code. When calls to the same callee have different or missing positions,
-the driver skips the ambiguous call rows. A debugger displays the
+location. Each surviving direct MIR call with a known position gets
+its own row, including repeated calls to the same function and calls
+across an `--import` boundary. For example, you can set independent
+breakpoints on lines 28 and 29 of [dependencies.coil](../adapters/fixtures/dependencies.coil)
+when compiling `--closure twice`, even with `--optimize`. Inlined code
+uses the outer call site. Generated helper calls and calls without
+recorded positions have no separate row. A debugger displays the
 previous row until the next known location in that function. These
 sparse rows support breakpoints and backtraces. Statement-by-statement
 stepping, local variables and inline frame reconstruction remain pending.

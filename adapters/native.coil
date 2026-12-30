@@ -1,10 +1,15 @@
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_factory_group, import_retained, import_coil_rc, import_coil_cleanup};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_traced_group, import_retained, import_coil_rc, import_coil_cleanup};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use coil::objects::{object_module, debug_object};
+use coil::objects::object_module;
+use coil::objects::debug_object;
+use coil::objects::resolve_calls;
+use coil::sites::CallOrigins;
+use coil::sites::Trace;
+use collections::map::HashMap;
 use text::Searchable;
 use coil::optimize::prepare;
 use env::args;
@@ -192,6 +197,10 @@ fn main() {
     };
     let names = argv[2].split(",");
     let options = new Imports(handler, bindings, hosts, callbacks, locations, access);
+    let trace = Trace::new(locations);
+    if source_map != "" {
+        trace.calls = Some(new CallOrigins(HashMap::new()));
+    }
     let (graphs, sites) = if unwind != "" {
         locations = true;
         import_coil_cleanup(data, names, unwind, queue)?
@@ -200,13 +209,14 @@ fn main() {
     } else if retain != "" {
         import_retained(data, names, retain, handler, locations)?
     } else {
-        import_factory_group(
+        import_traced_group(
             data,
             names,
             options,
             functions,
             captures,
             new FactoryBindings(factories, wrappers, external),
+            trace,
         )?
     };
     let dispatchers: HashSet<string> = HashSet::new();
@@ -215,9 +225,14 @@ fn main() {
             names.push(env.symbol);
         }
     }
+    let orders: Vec<Vec<(string, int)>> = Vec::new();
     let i = 0;
     for graph in graphs {
-        if module.graph(names[i], prepare(graph, optimize)?).is_err() {
+        let ready = prepare(graph, optimize)?;
+        if let Some(origins) = trace.calls {
+            orders.push(resolve_calls(ready, origins.entries));
+        }
+        if module.graph(names[i], ready).is_err() {
             raise "target cannot emit " + names[i];
         }
         i = i + 1;
@@ -237,7 +252,7 @@ fn main() {
     let object = if source_map == "" {
         module.finish()
     } else {
-        debug_object(module, names, source_map)?
+        debug_object(module, orders, source_map)?
     };
     if write_all(stdout(), object).is_err() {
         raise "write failed";

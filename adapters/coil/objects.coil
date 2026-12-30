@@ -1,4 +1,7 @@
 use armature::dwarf::Line;
+use armature::graph::Graph;
+use armature::ir::Node;
+use coil::sites::CallOrigin;
 use text::Searchable;
 use collections::map::HashMap;
 use io::file::read_text;
@@ -19,19 +22,39 @@ fn object_module(string arch, bool tables) -> Result<Module, string> {
     };
 }
 
-// A function entry has target -1. Other rows describe a direct call to
-// a selected body. Resolve only after optimization and block layout.
-fn debug_object(Module module, Vec<string> names, string path) -> Result<Vec<byte>, string> {
+// Restore externally visible symbols before target lowering. The three
+// ELF emitters visit direct calls in final block and instruction order.
+fn resolve_calls(Graph graph, HashMap<string, CallOrigin> origins) -> Vec<(string, int)> {
+    let order: Vec<(string, int)> = Vec::new();
+    for b in 0..graph.blocks.len() {
+        let block = graph.blocks[b];
+        for j in 0..block.nodes.len() {
+            if let Node::Direct(key, args, w) = block.nodes[j] {
+                if let Some(origin) = origins.get(key) {
+                    block.nodes[j] = Node::Direct(origin.target, args, w);
+                    order.push((origin.target, origin.value));
+                } else {
+                    order.push((key, -1));
+                }
+            }
+        }
+        graph.blocks[b] = block;
+    }
+    return order;
+}
+
+// A function entry has value -1. Other rows describe original MIR results.
+fn debug_object(
+    Module module,
+    Vec<Vec<(string, int)>> orders,
+    string path,
+) -> Result<Vec<byte>, string> {
     let source = match read_text(path) {
         Ok(value) => value,
         Err(_) => {
             raise "cannot read archive source map";
         },
     };
-    let ids: HashMap<string, int> = HashMap::new();
-    for i in 0..names.len() {
-        ids.insert(names[i], i);
-    }
     let locations: HashMap<int, Line> = HashMap::new();
     for record in source.split("\n") {
         if record == "" {
@@ -42,24 +65,32 @@ fn debug_object(Module module, Vec<string> names, string path) -> Result<Vec<byt
             raise "invalid archive source map";
         }
         let id = parse_int(fields[0])?;
-        let callee = parse_int(fields[1])?;
-        if id < 0 || id >= names.len() || callee < -1 || callee >= names.len() {
+        let value = parse_int(fields[1])?;
+        if id < 0 || id >= orders.len() || value < -1 || value >= 0xffffffff {
             raise "invalid source map body";
         }
         let row = new Line(id, 0, fields[4], parse_int(fields[2])?, parse_int(fields[3])?);
-        locations.insert((id << 32) | (callee + 1), row);
+        locations.insert((id << 32) | (value + 1), row);
     }
     let rows: Vec<Line> = Vec::new();
-    for id in 0..names.len() {
+    for id in 0..orders.len() {
         let start = rows.len();
         if let Some(entry) = locations.get(id << 32) {
             rows.push(entry);
         }
         let calls = module.call_sites(id)?;
-        for call in calls {
-            let (offset, symbol) = call;
-            if let Some(target) = ids.get(symbol) {
-                if let Some(row) = locations.get((id << 32) | (target + 1)) {
+        let order = orders[id];
+        if calls.len() != order.len() {
+            raise "unexpected debug call count";
+        }
+        for j in 0..calls.len() {
+            let (offset, symbol) = calls[j];
+            let (target, value) = order[j];
+            if symbol != target {
+                raise "unexpected debug call target";
+            }
+            if value >= 0 {
+                if let Some(row) = locations.get((id << 32) | (value + 1)) {
                     row.offset = offset;
                     if offset == 0 && rows.len() > start {
                         rows[start] = row;

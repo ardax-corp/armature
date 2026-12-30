@@ -185,12 +185,10 @@ fn run() -> Result<(), String> {
         let traverse = output.is_some_and(|(_, closure, _)| closure);
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
         // Preserve source coordinates separately from the executable section.
-        // Match direct calls by selected body ID, never by layout order.
+        // Key each call by its original result, including calls across objects.
         if let (Some(file), Some(debug)) = (map, debug) {
             let writer = std::fs::File::create_new(file).map_err(|e| e.to_string())?;
             let mut rows = io::BufWriter::new(writer);
-            let targets: HashMap<_, _> = selected.iter().enumerate()
-                .filter_map(|(i, b)| b.entry.map(|label| (label.0, i))).collect();
             for (id, body) in selected.iter().enumerate() {
                 let position = |loc| {
                     let (_, outer) = debug.inline_frames(loc);
@@ -212,22 +210,11 @@ fn run() -> Result<(), String> {
                 {
                     record(-1, first)?;
                 }
-                let mut calls = HashMap::new();
                 for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
-                    if let MirInst::Call { target, dest, .. } = inst
-                        && let Some(&callee) = targets.get(&target.0)
+                    if let MirInst::Call { dest, .. } = inst
+                        && let Some(loc) = position(mir.op_loc(*dest))
                     {
-                        let loc = position(mir.op_loc(*dest));
-                        calls.entry(callee).and_modify(|prior| {
-                            if *prior != loc { *prior = None; }
-                        }).or_insert(loc);
-                    }
-                }
-                let mut calls: Vec<_> = calls.into_iter().collect();
-                calls.sort_unstable_by_key(|(callee, _)| *callee);
-                for (callee, loc) in calls {
-                    if let Some(loc) = loc {
-                        record(callee as i64, loc)?;
+                        record(dest.0 as i64, loc)?;
                     }
                 }
             }
