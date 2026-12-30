@@ -1046,8 +1046,8 @@ the same process. After building the host above, run
 ```sh
 target/archive-build/debug/armature-inprocess --source \
     --root ../coil-stdlib/src adapters/fixtures/group.coil \
-    weighted_total aarch64 --optimize --unwind-tables > target/from-source.o
-readelf -hWs target/from-source.o
+    weighted_total aarch64 --optimize --unwind-tables --debug-lines > target/from-source.o
+readelf -wL target/from-source.o
 ```
 
 This command compiles the source project, selects `weighted_total` and
@@ -1068,6 +1068,14 @@ triples, macOS profiles use Apple Darwin triples, and Windows uses
 When loading a prebuilt archive these conditions have already been
 evaluated for its original target. Use source mode when they matter.
 
+Both source and archive mode accept `--debug-lines`. This adds DWARF
+on Linux and macOS or CodeView on Windows. The driver uses the earliest
+known outer source position for each function entry and tracks surviving
+calls through optimization. Expect gaps between those locations. The
+object contains no local variable descriptions. Request `--unwind-tables`
+separately for stack walking. Omit `--debug-lines` to skip collecting
+the full source map in source mode.
+
 ### Use captured bodies in a Rust driver
 
 A host that already owns Coil compiler bodies can skip the outer archive.
@@ -1079,6 +1087,11 @@ its inline scopes. This returns `Result<Vec<u8>, String>`. The bridge
 encodes the section once and releases each result handle after copying
 its bytes or diagnostic. Drop the backend on the same thread. Keep that
 runtime attached and avoid concurrent calls or nesting other runtimes.
+
+For source breakpoints, call
+`backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)`
+instead. Pass the matching full `common::ProgramDebug` from the archive or
+`pipeline.program_debug_full()`. This supplies both scopes and locations.
 
 ### Call the library from C
 
@@ -1122,7 +1135,25 @@ the optional graph optimizations. Bit 1 requests unwind tables. Other
 bits are rejected. Targets and ABI classification use the same object
 writers as the CLI. This interface supports standalone groups and a trap
 handler. Use the archive driver for imports, managed runtime bindings,
-startup or source maps.
+or startup.
+
+For line tables call `armature_compile_debug_v1` with the same arguments
+and one additional NUL-terminated UTF-8 string. Pass the source map
+contents directly. The library reads the string only during compilation
+and never opens the named files. Each row has five tab-separated fields
+and ends with a newline. For example, these C string literals describe
+an entry and a call in the first selected body.
+
+```c
+"0\t-1\t18\t13\tadapters/fixtures/group.coil\n"
+"0\t6\t19\t12\tadapters/fixtures/group.coil\n"
+```
+
+The first field is the zero-based body index in the supplied section.
+The second is `-1` for entry or the original MIR result ID for a site.
+The remaining fields give the one-based line and column and the file
+path. Avoid tabs and line breaks in paths. At least one row must match
+an emitted location. Both entry points follow the same ownership rules.
 
 - A zero handle indicates an embedding failure. Inspect `coil_last_error()`
   and `coil_runtime_panicked(rt)`. Stop using a panicked runtime.

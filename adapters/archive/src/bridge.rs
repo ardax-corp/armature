@@ -15,6 +15,10 @@ unsafe extern "C" {
         target: *const c_char, names: *const c_char, input: *const u8, size: i64,
         handler: *const c_char, flags: i64,
     ) -> u64;
+    fn armature_compile_debug_v1(
+        target: *const c_char, names: *const c_char, input: *const u8, size: i64,
+        handler: *const c_char, flags: i64, locations: *const c_char,
+    ) -> u64;
     fn armature_size_v1(result: u64) -> i64;
     fn armature_error_v1(result: u64) -> *const c_char;
     fn armature_copy_v1(result: u64, output: *mut u8, capacity: i64) -> i64;
@@ -36,7 +40,7 @@ struct Compilation(u64);
 
 impl Drop for Compilation {
     fn drop(&mut self) {
-        // Only constructed for a nonzero, owned result of armature_compile_v1.
+        // Only constructed for a nonzero, owned compilation result.
         unsafe { coil_handle_release(self.0) };
     }
 }
@@ -61,6 +65,24 @@ impl Backend {
         &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, scopes: &[common::InlineScope],
         target: &str, handler: &str, optimize: bool, tables: bool,
     ) -> Result<Vec<u8>, String> {
+        self.emit(bodies, ids, scopes, target, handler, optimize, tables, None)
+    }
+
+    /// Use the same debug table and inline scopes as the MIR producer.
+    pub fn compile_debug(
+        &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, debug: &common::ProgramDebug,
+        target: &str, handler: &str, optimize: bool, tables: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut rows = Vec::new();
+        crate::locations::write(&mut rows, bodies, debug)?;
+        let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
+        self.emit(bodies, ids, &debug.inline_scopes, target, handler, optimize, tables, Some(&map))
+    }
+
+    fn emit(
+        &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, scopes: &[common::InlineScope],
+        target: &str, handler: &str, optimize: bool, tables: bool, locations: Option<&CStr>,
+    ) -> Result<Vec<u8>, String> {
         let mut names = String::new();
         for body in bodies {
             if body.name.is_empty() || body.name.contains(',') {
@@ -77,10 +99,18 @@ impl Backend {
         let handler = string(handler)?;
         let section = archive::encode(bodies, ids, scopes);
         let flags = i64::from(optimize) | (i64::from(tables) << 1);
-        // All four buffers live until the call returns. No export retains them.
+        // All input buffers live until the call returns. No export retains them.
         let handle = unsafe {
-            armature_compile_v1(target.as_ptr(), names.as_ptr(), section.as_ptr(),
-                section.len() as i64, handler.as_ptr(), flags)
+            match locations {
+                Some(map) => armature_compile_debug_v1(
+                    target.as_ptr(), names.as_ptr(), section.as_ptr(), section.len() as i64,
+                    handler.as_ptr(), flags, map.as_ptr(),
+                ),
+                None => armature_compile_v1(
+                    target.as_ptr(), names.as_ptr(), section.as_ptr(), section.len() as i64,
+                    handler.as_ptr(), flags,
+                ),
+            }
         };
         drop(section);
         if handle == 0 {

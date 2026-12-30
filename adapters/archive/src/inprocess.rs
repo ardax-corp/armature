@@ -1,6 +1,7 @@
 //! Exercise the library in a compiler process without an intermediate file.
 mod bridge;
 mod frontend;
+mod locations;
 mod selection;
 
 use compiler::native_mir::archive;
@@ -24,30 +25,44 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--optimize] [--unwind-tables]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
     let mut tables = false;
+    let mut lines = false;
     for (i, option) in options.iter().enumerate() {
         match option.as_str() {
             "--optimize" => optimize = true,
             "--unwind-tables" => tables = true,
+            "--debug-lines" => lines = true,
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
-    let (bodies, ids, scopes) = if source {
-        frontend::compile(path, target, roots)?
+    let (bodies, ids, debug) = if source {
+        frontend::compile(path, target, roots, lines)?
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
         let (bodies, ids) = archive::decode_executable(&program.native_mir, program.memory)?;
-        (bodies, ids, program.debug.inline_scopes)
+        let debug = if lines {
+            program.debug
+        } else {
+            common::ProgramDebug {
+                inline_scopes: program.debug.inline_scopes,
+                ..Default::default()
+            }
+        };
+        (bodies, ids, debug)
     };
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
-    let object = backend.compile(&bodies, &ids, &scopes, target, handler, optimize, tables)?;
+    let object = if lines {
+        backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?
+    } else {
+        backend.compile(&bodies, &ids, &debug.inline_scopes, target, handler, optimize, tables)?
+    };
     std::io::stdout().lock().write_all(&object).map_err(|e| e.to_string())
 }
 

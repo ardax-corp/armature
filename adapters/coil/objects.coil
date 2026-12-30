@@ -62,18 +62,28 @@ fn debug_with_origins(
     string path,
     Vec<int> sources,
 ) -> Result<Vec<byte>, string> {
-    let originals = orders.len() - sources.len();
-    for source in sources {
-        if source < 0 || source >= originals {
-            raise "invalid generated source body";
-        }
-    }
     let source = match read_text(path) {
         Ok(value) => value,
         Err(_) => {
             raise "cannot read archive source map";
         },
     };
+    return debug_from_text(module, orders, source, sources);
+}
+
+// Accept a borrowed source map from a compiler host without file I/O.
+fn debug_from_text(
+    LineWriter module,
+    Vec<Vec<(string, int)>> orders,
+    string source,
+    Vec<int> sources,
+) -> Result<Vec<byte>, string> {
+    let originals = orders.len() - sources.len();
+    for source in sources {
+        if source < 0 || source >= originals {
+            raise "invalid generated source body";
+        }
+    }
     let locations: HashMap<int, Line> = HashMap::new();
     for record in source.split("\n") {
         if record == "" {

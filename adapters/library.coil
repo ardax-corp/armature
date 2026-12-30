@@ -1,7 +1,11 @@
 // Versioned C entry points for an in-process host. The request payload
 // is still Coil's native MIR section. No pointers survive an export.
 use armature::targets::TargetSpec;
+use coil::objects::debug_from_text;
 use coil::objects::finish_object;
+use coil::objects::resolve_symbols;
+use coil::sites::CallOrigins;
+use collections::map::HashMap;
 use coil::optimize::prepare;
 use coil::section::Imports;
 use coil::section::FactoryBindings;
@@ -26,6 +30,7 @@ fn compile_section(
     int size,
     string handler,
     int flags,
+    Option<string> locations,
 ) -> Result<Vec<byte>, string> {
     if (flags & ~(OPTIMIZE | UNWIND_TABLES)) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
@@ -50,6 +55,10 @@ fn compile_section(
     }
     let options = Imports::new();
     options.handler = handler;
+    let trace = Trace::new(false);
+    if locations.is_some() {
+        trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
+    }
     let (graphs, _) = import_word_group(
         data,
         names,
@@ -57,7 +66,7 @@ fn compile_section(
         Vec::new(),
         Vec::new(),
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
-        Trace::new(false),
+        trace,
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -68,13 +77,30 @@ fn compile_section(
         },
     )?;
     let module = spec.open((flags & UNWIND_TABLES) != 0)?;
+    let orders: Vec<Vec<(string, int)>> = Vec::new();
     for i in 0..graphs.len() {
         let ready = prepare(graphs[i], (flags & OPTIMIZE) != 0)?;
+        if let Some(origins) = trace.calls {
+            orders.push(resolve_symbols(ready, origins));
+        }
         if module.graph(names[i], ready).is_err() {
             raise "target cannot emit " + names[i];
         }
     }
+    if let Some(source) = locations {
+        if let Some(lines) = module.lines {
+            return debug_from_text(lines, orders, source, Vec::new());
+        }
+        raise "target does not support --debug-lines";
+    }
     return finish_object(module);
+}
+
+fn compilation(Result<Vec<byte>, string> result) -> Compilation {
+    return match result {
+        Ok(bytes) => new Compilation(bytes, ""),
+        Err(message) => new Compilation(Vec::new(), message),
+    };
 }
 
 extern fn armature_compile_v1(
@@ -85,10 +111,22 @@ extern fn armature_compile_v1(
     string handler,
     int flags,
 ) -> Compilation {
-    return match compile_section(target, symbols, input, size, handler, flags) {
-        Ok(bytes) => new Compilation(bytes, ""),
-        Err(message) => new Compilation(Vec::new(), message),
-    };
+    return compilation(compile_section(target, symbols, input, size, handler, flags, None));
+}
+
+// Same result ownership as armature_compile_v1. An empty map is an error.
+extern fn armature_compile_debug_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int size,
+    string handler,
+    int flags,
+    string locations,
+) -> Compilation {
+    return compilation(
+        compile_section(target, symbols, input, size, handler, flags, Some(locations)),
+    );
 }
 
 extern fn armature_error_v1(Compilation result) -> string {

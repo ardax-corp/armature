@@ -19,8 +19,8 @@ fn triple(target: &str) -> Result<&'static str, String> {
 }
 
 pub fn compile(
-    path: &str, target: &str, roots: Vec<PathBuf>,
-) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, Vec<common::InlineScope>), String> {
+    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool,
+) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, common::ProgramDebug), String> {
     let mut pipeline = Pipeline::new();
     let mut grants = pipeline.host_grants().clone();
     grants.target = Some(triple(target)?.into());
@@ -37,8 +37,17 @@ pub fn compile(
     let bodies = native_mir::take_native_capture();
     pipeline.finish_reporting().map_err(|e| e.to_string())?;
     native_mir::archive::validate_memory_hooks(&bodies, pipeline.memory())?;
-    let compiler = pipeline.compiler();
-    let ids = compiler.fn_debug_symbols().into_iter()
+    // Avoid reading source files again unless the host requested lines.
+    let mut debug = if lines {
+        pipeline.program_debug_full()
+    } else {
+        common::ProgramDebug {
+            inline_scopes: pipeline.compiler().inline_scopes(),
+            fn_symbols: pipeline.compiler().fn_debug_symbols(),
+            ..Default::default()
+        }
+    };
+    let ids = std::mem::take(&mut debug.fn_symbols).into_iter()
         .map(|symbol| (symbol.name, symbol.body_id)).collect();
-    Ok((bodies, ids, compiler.inline_scopes()))
+    Ok((bodies, ids, debug))
 }

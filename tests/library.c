@@ -44,6 +44,12 @@ int main(int argc, char **argv) {
     rejected(armature_compile_v1("x86_64", names, data, -1, "", 0), "nonempty");
     rejected(armature_compile_v1("x86_64", names, data, size, "", 4), "flags");
     rejected(armature_compile_v1("x86_64", names, data, size - 1, "", 0), "truncated");
+    rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, ""),
+             "no recorded source lines");
+    rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, "bad"),
+             "invalid archive source map");
+    rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, "9\t-1\t1\t1\tfake.coil\n"),
+             "invalid source map body");
     // Warm up all four flag combinations. The only live handle at
     // either checkpoint should be the first, still uncopied result.
     coil_stats warm, after;

@@ -88,7 +88,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    selects verified compiler output. A [Linux in-process bridge](docs/coil.md#compile-in-process-on-linux)
    accepts format 35 from a compiler host. An optional [source path](docs/coil.md#compile-from-source-without-creating-an-archive)
    captures optimized bodies in Coil's Rust frontend and encodes only the
-   selected group. The [typed handoff](docs/design.md#direct-coil-handoff)
+   selected group.
+   Both paths can emit source lines and unwind tables. The [typed handoff](docs/design.md#direct-coil-handoff)
    with explicit ownership and representation information is still a proposal.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
