@@ -1,0 +1,53 @@
+use io::sync::println;
+
+shared class Sample {
+    pub x: int,
+    pub y: float,
+    pub active: bool,
+}
+
+shared class Pair {
+    pub first: Sample,
+    pub second: Sample,
+}
+
+#[inline(never)]
+fn sample(int x, float y, bool active) -> Sample {
+    return new Sample(x, y, active);
+}
+
+#[inline(never)]
+fn pair(Sample first, Sample second) -> Pair {
+    return new Pair(first, second);
+}
+
+shared class Record {
+    pub point: Sample,
+    pub a: int,
+    pub b: int,
+    pub c: int,
+    pub d: int,
+    pub e: int,
+    pub f: int,
+    pub g: int,
+    pub last: bool,
+}
+
+#[inline(never)]
+fn record(Sample point, int n, bool last) -> Record {
+    return new Record(point, n, n, n, n, n, n, n, last);
+}
+
+fn main() {
+    let a = sample(10, -1.5, true);
+    let b = sample(12, 0.125, false);
+    let p = pair(a, b);
+    println(p.first.x.show())?;
+    println(p.second.y.show())?;
+    let r = record(a, 42, true);
+    println(r.point.x.show())?;
+    println(r.g.show())?;
+    println(r.last.show())?;
+    println(a.active.show())?;
+    println(b.active.show())?;
+}

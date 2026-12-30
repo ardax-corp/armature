@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products text_rows elements reduce extrema; do
+for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products construct text_rows elements reduce extrema; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done

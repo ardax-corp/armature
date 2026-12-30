@@ -1,3 +1,4 @@
+use construct::{sample, pair, record};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -14,6 +15,17 @@ use retained::{choose_text, sign_text};
 fn main() {
     let n = -8;
     while n <= 8 {
+        let left = sample(n, -1.25, n < 0);
+        let right = sample(n + 10, 0.125, n > 0);
+        let both = pair(left, left);
+        let large = record(right, n + 20, n == 0);
+        println(both.first.x.show())?;
+        println(both.second.y.show())?;
+        println(large.point.x.show())?;
+        println(large.g.show())?;
+        println(large.last.show())?;
+        println(left.active.show())?;
+        println(right.active.show())?;
         let point = new Point(n, -1.25);
         let series = new Series(point, [n, n + 1], 0, 1, 2, 3, 4, 5, n < 0);
         println(coordinate(point).show())?;

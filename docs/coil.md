@@ -1122,10 +1122,11 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 1334 length reads,
+elements. Link-time wrappers forward 136 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
+checks, 85 appends, 34 reference stores, 425 retains and 119 releases to the real
+runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1164,6 +1165,48 @@ The optimized MIR must end the block with array allocation, unconditional
 retain and return of that same result. Reference elements, intermediate
 managed values, constructor calls and allocations in owning variants
 remain unsupported.
+
+### Return a new class instance
+
+Build the archive driver, then compile the [constructor example](../adapters/fixtures/construct.coil).
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/construct.coil -o target/construct.ccoil
+scripts/archive-object.sh target/construct.ccoil sample,pair,record \
+    x86_64 target/construct.o --coil-unwind product_bail --optimize
+```
+
+Link against the matching Coil runtime and supply the
+[panic hook](#propagate-a-panic-to-coil). Use a live context with the
+same type table as the archive. Type IDs belong to the compiled program.
+
+| Call | Owned result |
+| --- | --- |
+| `sample(context, x, y, active)` | A `Sample` containing an I64, an F64 and a Bool |
+| `pair(context, first, second)` | A `Pair` that owns one reference to each borrowed sample |
+| `record(context, point, n, last)` | A nine-field `Record` with a sample, seven copies of an I64 and a Bool |
+
+Keep reference arguments live until the call returns. Check the context
+for a panic before using the result. Each successful call returns a
+handle with one owner. Release it through Coil when finished. Passing
+the same sample twice to `pair` gives the pair two references to it.
+The caller keeps its original owner.
+
+The adapter passes the archive's field count, type ID and tracing metadata
+to `coil_native_alloc` with allocation kind 3. It checks the context's
+failure flag before retaining the new instance through `coil_native_rc`.
+The runtime provides zeroed storage. Up to four fields are inline.
+Larger instances use the runtime's slot pointer. The adapter writes
+scalar values directly and retains each reference before storing it.
+
+The supported format 35 sequence ends with object allocation, an
+unconditional retain, one initializer per slot in declaration order
+and a return of that same instance. Scalar inputs must already be
+available and reference inputs must be borrowed parameters. The
+adapter rejects missing or repeated fields, mismatched tracing
+metadata and ownership transfers during construction. It does not
+yet lower arbitrary calls or fallible expressions between field writes.
 
 ### Read fields from borrowed objects
 

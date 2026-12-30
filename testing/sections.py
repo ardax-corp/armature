@@ -656,6 +656,36 @@ def managed_calls():
                ",".join(order), "--coil-rc")
 
 
+def constructors():
+    header, bodies = fixture_bodies("construct")
+    prefix = header + struct.pack("<I", 1)
+    data = prefix + bodies["sample"]
+    alloc = struct.pack("<BIB4I", 16, 3, 3, 1, 3, 0, 21)
+    retain = struct.pack("<BIIB", 52, 8, 3, 0)
+    field = struct.pack("<BIIII", 54, 6, 3, 1, 1)
+    for old, new, error in [
+        (alloc, struct.pack("<BIB4I", 16, 3, 3, 1, 4, 0, 21), "initializer count"),
+        (alloc, struct.pack("<BIB4I", 16, 3, 3, 1, 3, 0, 22), "scalar initializer"),
+        (retain, bytes([53]) + retain[1:], "unexpected MIR tag"),
+        (retain, struct.pack("<BIIB", 52, 8, 2, 0), "unexpected MIR cleanup word"),
+        (field, struct.pack("<BIIII", 54, 6, 2, 1, 1), "initializer target"),
+        (field, struct.pack("<BIIII", 54, 6, 3, 1, 0), "initializer value or slot"),
+        (field, struct.pack("<BIIII", 54, 6, 3, 0, 1), "initializer value or slot"),
+        (field, bytes([62]) + field[1:], "unsupported MIR object initializer"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "sample", "--coil-rc")
+    data = prefix + bodies["pair"]
+    field = struct.pack("<BIIII", 13, 4, 2, 0, 0)
+    assert data.count(field) == 1
+    reject(data.replace(field, struct.pack("<BIIII", 13, 4, 2, 2, 0)),
+           "expected borrowed MIR reference argument", "pair", "--coil-rc")
+    alloc = struct.pack("<BIB4I", 16, 2, 3, 2, 2, 0, 10)
+    assert data.count(alloc) == 1
+    reject(data.replace(alloc, alloc[:-4] + struct.pack("<I", 9)),
+           "object reference layout", "pair", "--coil-rc")
+
+
 def product_mutations():
     header, bodies = fixture_bodies("products")
     data = header + struct.pack("<I", 1) + bodies["extend"]
@@ -1510,6 +1540,7 @@ if __name__ == "__main__":
     owned_reads()
     owned_writes()
     managed_calls()
+    constructors()
     product_mutations()
     nested_writes()
     text_writes()

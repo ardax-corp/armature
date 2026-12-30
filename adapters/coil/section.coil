@@ -2061,6 +2061,87 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Format 35 instance constructors finish with Alloc, one retain and
+    // an ordered store per slot. Only accept that complete suffix. No
+    // fallible operations remain after the new owner has been acquired.
+    fn runtime_object(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int remaining,
+    ) -> Result<int, string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        for id in block.outputs {
+            let _ = defs.insert(id, 0);
+        }
+        let dst = self.heap_def(defs)?;
+        self.expect(3)?;
+        let type_id = self.word()?;
+        let count = self.word()?;
+        if count + 2 != remaining || self.word()? != 0 {
+            raise "invalid MIR object initializer count";
+        }
+        let kinds = self.word()?;
+        self.reference_count(defs, 52, dst)?;
+        let w = Width::I64;
+        let kind = self.temporary(block, Node::Const(w, 3));
+        let zero = self.temporary(block, Node::Const(w, 0));
+        let length = self.temporary(block, Node::Const(w, count));
+        let extra = self.temporary(block, Node::Const(w, (kinds << 32) | type_id));
+        block.nodes.push(Node::Direct(handler + "!alloc", [context, kind, zero, length, extra], w));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+        self.runtime_count(block, handler, context, dst, 0);
+
+        // Coil fill_store zeroes all slots. Larger instances use the
+        // spill pointer for both a tail allocation and separate storage.
+        let base = dst;
+        let start = 24;
+        if count > 4 {
+            base = self.temporary(block, Node::LoadAt(w, dst, 24));
+            start = 0;
+        }
+        for i in 0..count {
+            let tag = self.octet()?;
+            let result = self.word()?;
+            if result >= self.count || !defs.insert(result, -1) || self.word()? != dst {
+                raise "invalid MIR object initializer target";
+            }
+            let value = self.word()?;
+            if value >= self.count ||
+               self.word()? != i ||
+               self.data[self.types + value] != self.data[self.types + result] {
+                raise "invalid MIR object initializer value or slot";
+            }
+            // The first sixteen slots have two bits of tracing metadata.
+            let layout = (kinds >> (2 * (i & 15))) & 3;
+            let stored = value;
+            if tag == 13 {
+                self.borrowed_argument(entry, value)?;
+                if i < 16 && layout != 2 {
+                    raise "invalid MIR object reference layout";
+                }
+                // A fresh field's old word is zero. Acquire one owner
+                // for each occurrence, including repeated arguments.
+                self.runtime_count(block, handler, context, value, 0);
+            } else if tag == 54 {
+                if defs.get_or(value, -1) != 0 || (i < 16 && layout != 1 && layout != 3) {
+                    raise "invalid MIR object scalar initializer";
+                }
+                stored = self.scalar_word(block, value, self.width(value)?);
+            } else {
+                raise "unsupported MIR object initializer";
+            }
+            let _ = self.temporary(block, Node::StoreAt(base, start + 8 * i, stored));
+        }
+        return Ok(dst);
+    }
+
     // coil_native_alloc copies an array from full-width words, including
     // for byte storage. The runtime owns allocation and object layout.
     fn runtime_array(Source block, string handler, int context) -> Result<int, string> {
@@ -2387,6 +2468,7 @@ impl Reader {
                 count -= 2 * owners.len();
             }
             let retained = -1;
+            let constructed = false;
             // Allocations and borrowed element reads can produce a heap
             // result only when the next instruction retains that exact ID.
             let pending = -1;
@@ -2666,6 +2748,21 @@ impl Reader {
                     break;
                 }
                 if tag == 16 && runtime && !owned && !scalar_return {
+                    if pending < 0 &&
+                       self.at + 4 < self.data.len() &&
+                       self.data[self.at + 4] as int == 3 {
+                        retained = self.runtime_object(
+                            entry,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            count - i,
+                        )?;
+                        constructed = true;
+                        mutations += 1;
+                        break;
+                    }
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
@@ -2769,7 +2866,9 @@ impl Reader {
                         raise "wrong retained MIR return";
                     }
                     if runtime {
-                        self.runtime_count(block, handler, context, retained, 0);
+                        if !constructed {
+                            self.runtime_count(block, handler, context, retained, 0);
+                        }
                         block.operand = retained;
                     } else {
                         block.nodes.push(Node::Direct(handler + "!count", [retained], Width::I64));

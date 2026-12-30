@@ -73,6 +73,10 @@ array_body SET_ORIGIN, set_origin, products
     mov %r15, %rdi
     jmp "\module::\target"
 .endm
+// The F64 argument of sample stays in XMM0.
+array_body SAMPLE, sample, construct
+array_body PAIR, pair, construct
+three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products
 three_args WRITE_INT, write_int
 three_args WRITE_FLOAT, write_float
