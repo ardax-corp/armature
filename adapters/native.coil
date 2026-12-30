@@ -56,7 +56,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let spec = TargetSpec::parse(argv[1])?;
     let at = 4;
@@ -99,6 +99,7 @@ fn main() {
     let wrappers: Vec<FactoryWrapper> = Vec::new();
     let factories: Vec<Factory> = Vec::new();
     let queue = "";
+    let libm = false;
     let optimize = false;
     let tables = false;
     let source_map = "";
@@ -131,6 +132,13 @@ fn main() {
             at += 3;
         } else if runtime || retain != "" || unwind != "" {
             raise "retained returns only support runtime options, --sites, --unwind-tables and --optimize";
+        } else if argv[at] == "--libm" && !libm {
+            libm = true;
+            let w = Width::F64;
+            let sig = new Prototype([w, w], w);
+            hosts.push(new HostBinding(110, "pow", sig));
+            hosts.push(new HostBinding(132, "fmod", sig));
+            at += 1;
         } else if argv[at] == "--static" && at + 3 < argv.len() {
             globals
                 .push(

@@ -273,7 +273,7 @@ by the installed compiler. This prototype accepts the following subset.
 | Division | Signed `idiv` and `irem` with literal or dynamic divisors |
 | Shifts | `ishl` and arithmetic `ishr` with literal or dynamic counts |
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
-| Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
+| Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv`, [`fpow` and `frem` with `--libm`](#floating-power-and-remainder) |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
 | FFI bit conversions | `host.ffi_f32_bits`, `host.ffi_f32_from_bits` |
 | Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64`, `fround32.f64.f64` |
@@ -308,6 +308,41 @@ dominance. Conversion for native targets adds arguments to intermediate
 blocks only for live values. These extra arguments count toward the
 native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
+
+## Floating power and remainder
+
+Pass `--libm` to compile Coil's floating `**` and `%` operators. These
+operations call the target C library's `double pow(double, double)` and
+`double fmod(double, double)`. For example, `-13.5 % 4.0` yields `-1.5`.
+The remainder uses a quotient truncated toward zero. Integer division,
+remainder and exponentiation keep their [arithmetic checks](#integer-traps).
+
+After [building the archive driver](#compile-selected-functions-from-a-coil-archive),
+run the [fixture](../adapters/fixtures/math_ops.coil) on x86-64 Linux.
+
+```sh
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/math_ops.coil -o target/math_ops.ccoil
+scripts/archive-object.sh target/math_ops.ccoil power_of,remainder_of,power_mod \
+    x86_64 target/math_ops.o --libm --optimize --debug-lines
+cc -std=c11 -O2 tests/math_ops.c target/math_ops.o -lm -o target/check-math
+target/check-math
+```
+
+For one function from text MIR, use
+`scripts/coil-object.sh adapters/fixtures/math_ops.coil power_mod x86_64 target/power_mod.o --libm`
+or `coil::mir::import_with_libm(dump, name, handler)`. Use an empty
+handler string to omit the trap hook. Reserve the names `pow` and `fmod`
+for the library. Cross builds need a math library at **target link time**.
+The destination library determines rounding and NaN results.
+
+The standalone archive driver treats `--libm` as two
+`HostBinding` entries. To supply your own functions, omit `--libm` and
+provide `--host 110 my_pow f64,f64,f64` for power or
+`--host 132 my_fmod f64,f64,f64` for remainder, or both. These bindings
+also apply to the corresponding explicit math host calls. The default
+importers reject unbound operators. With `--debug-lines`, each emitted
+math call uses its recorded MIR source position when available.
 
 ## Recursive calls
 

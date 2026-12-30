@@ -1,6 +1,6 @@
 //! Optional host tooling for trusted .ccoil files. Coil owns archive validation
 //! and serialization. Armature's Coil adapter owns all instruction lowering.
-use compiler::native_mir::{MirAllocKind, MirInst, NativeBody, archive};
+use compiler::native_mir::{MirAllocKind, MirBinOp, MirInst, MirTy, NativeBody, archive};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{self, Write};
@@ -212,7 +212,10 @@ fn run() -> Result<(), String> {
                 }
                 for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
                     let dest = match inst {
-                        MirInst::Call { dest, .. }
+                        MirInst::Bin {
+                            dest, ty: MirTy::F64, op: MirBinOp::Pow | MirBinOp::Rem, ..
+                        }
+                        | MirInst::Call { dest, .. }
                         | MirInst::CallIndirect { dest, .. }
                         | MirInst::ExternCall { dest, .. }
                         | MirInst::LoadStatic { dest, .. }

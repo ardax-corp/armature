@@ -3,7 +3,7 @@ use armature::ir::{Node, Width};
 use coil::mir::import_mir;
 use armature::graph::Exit;
 use tests::{assert, matches};
-use coil::mir::import_with_handler;
+use coil::mir::{import_with_handler, import_with_libm};
 use armature::graph::generate_graph;
 use armature::ir::Error;
 use armature::x64::SystemV;
@@ -273,4 +273,15 @@ test("recursive I64 imports require an explicit label and matching signature") {
     assert!(import_recursive_i64(incorrect, "f", 42).is_err());
     let bad = "func @f(v0: bool) -> i64 {\nbb0:\nv2 = call.i64 42 v0\nreturn v2\n}";
     assert!(import_recursive_i64(bad, "f", 42).is_err());
+}
+
+test("text math calls need explicit binding and binary64 operands") {
+    let source = "func @f(v0: f64, v1: f64) -> f64 {\nbb0:\nv2 = fpow v0, v1\nv3 = frem v2, v0\nreturn v3\n}";
+    assert!(import_mir(source, "f").is_err());
+    assert!(import_with_libm(source, "f", "pow").is_err());
+    let g = import_with_libm(source, "f", "")?;
+    assert!(g.blocks[0].nodes[0] == Node::Direct("pow", [0, 1], Width::F64));
+    assert!(g.blocks[0].nodes[1] == Node::Direct("fmod", [2, 0], Width::F64));
+    let bad = "func @f(v0: i64, v1: f64) -> f64 {\nbb0:\nv2 = frem v0, v1\nreturn v2\n}";
+    assert!(import_with_libm(bad, "f", "").is_err());
 }

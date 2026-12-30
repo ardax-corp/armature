@@ -300,7 +300,13 @@ impl Source {
         raise "missing phi input from bb" + from.show();
     }
 
-    pub fn instruction(string line, HashMap<int, bool> flags, string name, int self_label) {
+    pub fn instruction(
+        string line,
+        HashMap<int, bool> flags,
+        string name,
+        int self_label,
+        bool libm,
+    ) {
         if self.ended {
             raise "instruction after terminator";
         }
@@ -458,7 +464,17 @@ impl Source {
                 if op.starts_with("icmp.") {
                     let _ = flags.insert(dst, false);
                 }
-                if op.starts_with("f") {
+                if op == "fpow" || op == "frem" {
+                    if !libm {
+                        raise "floating remainder or power requires --libm";
+                    }
+                    let symbol = if op == "fpow" {
+                        "pow"
+                    } else {
+                        "fmod"
+                    };
+                    self.nodes.push(Node::Direct(symbol, [a, b], Width::F64));
+                } else if op.starts_with("f") {
                     self.nodes.push(float_expression(op, a, b)?);
                 } else {
                     self.nodes.push(Node::Apply(binary(op)?, a, b));
@@ -507,7 +523,7 @@ fn lower(
     Width result_type,
     HashMap<int, bool> flags,
     string handler,
-    bool recursive,
+    bool check_text_calls,
     HashSet<int> wrapping,
     Trace trace,
 ) -> Result<Graph, string> {
@@ -712,12 +728,18 @@ fn lower(
     if g.blocks.len() != out.len() {
         raise "unreachable MIR block";
     }
-    if recursive {
+    if check_text_calls {
         let i = 0;
         for block in g.blocks {
             for node in block.nodes {
-                if let Node::Direct(_, args, _) = node {
-                    if widths[i][args[0]] != Width::I64 {
+                if let Node::Direct(_, args, result) = node {
+                    if result == Width::F64 {
+                        if args.len() != 2 ||
+                           widths[i][args[0]] != Width::F64 ||
+                           widths[i][args[1]] != Width::F64 {
+                            raise "expected two F64 math arguments";
+                        }
+                    } else if widths[i][args[0]] != Width::I64 {
                         raise "expected an I64 call argument";
                     }
                 }
@@ -745,7 +767,15 @@ fn import_mir(string dump, string name) -> Result<Graph, string> {
 }
 
 fn import_with_handler(string dump, string name, string handler) -> Result<Graph, string> {
-    return parse_body(dump, name, handler, -1);
+    return parse_body(dump, name, handler, -1, false);
+}
+
+/// Allow calls to the target C library's double-precision pow and fmod.
+fn import_with_libm(string dump, string name, string handler) -> Result<Graph, string> {
+    if name == "pow" || name == "fmod" || handler == "pow" || handler == "fmod" {
+        raise "math symbols must be distinct from the function and handler";
+    }
+    return parse_body(dump, name, handler, -1, true);
 }
 
 /// The caller must bind the body's MIR call label, which can differ
@@ -754,10 +784,16 @@ fn import_recursive_i64(string dump, string name, int label) -> Result<Graph, st
     if label < 0 {
         raise "expected a nonnegative MIR call label";
     }
-    return parse_body(dump, name, "", label);
+    return parse_body(dump, name, "", label, false);
 }
 
-fn parse_body(string dump, string name, string handler, int self_label) -> Result<Graph, string> {
+fn parse_body(
+    string dump,
+    string name,
+    string handler,
+    int self_label,
+    bool libm,
+) -> Result<Graph, string> {
     if handler == name {
         raise "trap handler must be distinct from the imported function";
     }
@@ -844,7 +880,7 @@ fn parse_body(string dump, string name, string handler, int self_label) -> Resul
                 raise "missing block";
             }
             let last = blocks.len() - 1;
-            blocks[last].instruction(line, flags, name, self_label)?;
+            blocks[last].instruction(line, flags, name, self_label, libm)?;
             if let Some(choice) = blocks[last].split {
                 // Keep the MIR label for outgoing phi inputs. A negative
                 // label prevents MIR jumps into the middle of a block.
@@ -865,7 +901,7 @@ fn parse_body(string dump, string name, string handler, int self_label) -> Resul
         result_type,
         flags,
         handler,
-        self_label >= 0,
+        self_label >= 0 || libm,
         HashSet::new(),
         Trace::new(false),
     );

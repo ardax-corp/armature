@@ -1,6 +1,6 @@
 use coil::optimize::prepare;
 use armature::ir::Error;
-use coil::mir::import_with_handler;
+use coil::mir::{import_with_handler, import_with_libm};
 use armature::targets::open_target;
 use coil::objects::finish_object;
 use text::Searchable;
@@ -12,7 +12,7 @@ use io::stdout;
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION MIR_FILE [HANDLER] [--optimize] [--unwind-tables]";
+        raise "expected ARCH FUNCTION MIR_FILE [HANDLER] [--optimize] [--unwind-tables] [--libm]";
     }
     let at = 4;
     let handler = "";
@@ -21,10 +21,13 @@ fn main() {
         at += 1;
     }
     let optimize = false;
+    let libm = false;
     let tables = false;
     while at < argv.len() {
         if argv[at] == "--optimize" && !optimize {
             optimize = true;
+        } else if argv[at] == "--libm" && !libm {
+            libm = true;
         } else if argv[at] == "--unwind-tables" && !tables {
             tables = true;
         } else {
@@ -39,7 +42,11 @@ fn main() {
             raise "cannot read MIR dump";
         },
     };
-    let graph = import_with_handler(dump, argv[2], handler)?;
+    let graph = if libm {
+        import_with_libm(dump, argv[2], handler)?
+    } else {
+        import_with_handler(dump, argv[2], handler)?
+    };
     match module.graph(argv[2], prepare(graph, optimize)?) {
         Ok(_) => {
             if write_all(stdout(), finish_object(module)?).is_err() {

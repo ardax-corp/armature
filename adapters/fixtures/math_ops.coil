@@ -1,0 +1,23 @@
+use io::sync::println;
+
+#[inline(never)]
+fn power_of(float a, float b) -> float {
+    return a ** b;
+}
+
+#[inline(never)]
+fn remainder_of(float a, float b) -> float {
+    return a % b;
+}
+
+#[inline(never)]
+fn power_mod(float a, float b, float modulus) -> float {
+    let raised = a ** b;
+    return raised % modulus;
+}
+
+fn main() {
+    println(power_of(2.0, 3.0).show())?;
+    println(remainder_of(-13.5, 4.0).show())?;
+    println(power_mod(-3.0, 3.0, 5.0).show())?;
+}

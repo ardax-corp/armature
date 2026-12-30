@@ -1072,6 +1072,18 @@ impl Reader {
                     },
                 };
                 block.nodes.push(Node::Apply(kind, a, b));
+            } else if w == Width::F64 && (op == 4 || op == 10) {
+                // Use the toolkit's math_rem and math_pow bindings. Both
+                // have the same binary64 ABI as the corresponding operator.
+                let key = handler + if op == 4 {
+                    "@132"
+                } else {
+                    "@110"
+                };
+                if !symbols.contains(key) {
+                    raise "floating remainder or power requires --libm or a math host binding";
+                }
+                block.nodes.push(Node::Direct(trace.call_key(key, dst), [a, b], w));
             } else if w == Width::F64 {
                 let kind = match op {
                     0 => FloatOp::Add,

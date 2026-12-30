@@ -84,6 +84,14 @@ mod_eight irem 8
 DIVISORS
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/division.c "${division[@]}" -o target/division
 target/division
+math=()
+for name in power_of remainder_of power_mod; do
+    coil dissect --fold-calls off --root "$stdlib" --fn "$name" adapters/fixtures/math_ops.coil >"target/$name.mir"
+    target/test-import "$(uname -m)" "$name" "target/$name.mir" --libm --optimize >"target/$name.o"
+    math+=("target/$name.o")
+done
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/math_ops.c "${math[@]}" -lm -o target/math-test
+target/math-test
 # Exercise the public wrapper and its optional runtime dependency too.
 scripts/coil-object.sh "$fixture" divide x86_64 target/divide-handler.o report
 readelf -r target/divide-handler.o | grep ' report '

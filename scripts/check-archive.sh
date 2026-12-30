@@ -32,6 +32,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapt
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_integers.coil -o "$work/extern-integers.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_ptr.coil -o "$work/extern-ptr.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/statics.coil -o "$work/statics.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/math_ops.coil -o "$work/math.ccoil"
 python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
@@ -141,6 +142,17 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" --allow-memory --debug-lines
         "$driver" "$work/raw.ccoil" move_twice "$arch" "$work/debug-copy.o" \
             "${flags[@]}" --allow-memory --host 280 move_range i64,i64,i64,i64 --debug-lines
+        "$driver" "$work/math.ccoil" power_of,remainder_of,power_mod "$arch" "$work/math.o" \
+            "${flags[@]}" --libm --debug-lines --unwind-tables
+        readelf -rW "$work/math.o" > "$work/math-relocs"
+        for symbol in pow fmod; do
+            test "$(grep -c " $symbol " "$work/math-relocs")" -eq 2
+        done
+        readelf -wL "$work/math.o" > "$work/math-lines"
+        grep -Eq 'math_ops.coil +16 ' "$work/math-lines"
+        "$driver" "$work/math.ccoil" power_of "$arch" "$work/custom-power.o" \
+            "${flags[@]}" --host 110 my_power f64,f64,f64 --debug-lines
+        readelf -rW "$work/custom-power.o" | grep ' my_power ' >/dev/null
         "$driver" "$work/externs.ccoil" weight "$arch" "$work/externs.o" "${flags[@]}" \
             --extern labs labs i64,i64 --extern fabs fabs f64,f64 --debug-lines --unwind-tables
         readelf -rW "$work/externs.o" > "$work/extern-relocs"
@@ -185,6 +197,8 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" --extern observe observe void,i64,f64 --extern signal_done signal_done void \
             --debug-lines --unwind-tables
         if [[ $arch == "$(uname -m)" ]]; then
+            cc -std=c11 -O2 -Wall -Wextra -Werror tests/math_ops.c "$work/math.o" -lm -o "$work/math"
+            "$work/math"
             cc -O2 tests/extern_integers.c "$work/extern-integers.o" -o "$work/extern-integers"
             "$work/extern-integers"
             cc -O2 tests/context_statics.c "$work/context.o" -o "$work/context"
@@ -297,6 +311,9 @@ for platform in x86_64-macos aarch64-macos x86_64-windows; do
     fi
     reject "$input" 'Coil runtime bindings require Linux' bump_base "$platform" "$work/existing.o" --coil-rc
 done
+reject "$work/math.ccoil" 'requires --libm' power_of x86_64 "$work/existing.o"
+reject "$work/math.ccoil" 'MIR call signature mismatch' remainder_of x86_64 "$work/existing.o" --host 132 wrong f64,i64,i64
+reject "$work/math.ccoil" 'duplicate MIR host binding' power_of x86_64 "$work/existing.o" --libm --host 110 wrong f64,f64,f64
 reject "$input" 'unknown architecture' bump_base riscv64-windows "$work/existing.o"
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
