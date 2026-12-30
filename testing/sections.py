@@ -871,6 +871,16 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    data = prefix + bodies["maybe_pairs"]
+    opts = ("maybe_pairs", *args, "--defer", "queue_cleanup")
+    branch = struct.pack("<B3I", 1, 3, 5, 1)
+    done = struct.pack("<BBIBI", 2, 1, 23, 0, 0)
+    empty = struct.pack("<BBIBI", 2, 1, 4, 0, 0)
+    assert data.count(branch) == data.count(done) == data.count(empty) == 1
+    reject(data.replace(empty, done), "wrong MIR lane builder return", *opts)
+    # Force both allocations to execute along one path.
+    bad = data.replace(branch, struct.pack("<B3I", 1, 3, 1, 1))
+    reject(bad.replace(done, struct.pack("<BI", 0, 5)), "overlapping MIR lane builders", *opts)
     data = prefix + bodies["build_pairs"]
     opts = ("build_pairs", *args, "--defer", "queue_cleanup")
     phi = struct.pack("<BB6I", 7, 3, 14, 2, 0, 1, 2, 9)

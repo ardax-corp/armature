@@ -3639,8 +3639,6 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
-        let capacity = -1;
-        let initial_vector = -1;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -3744,6 +3742,10 @@ impl Reader {
                 count -= 2 * owners.len();
             }
             let retained = -1;
+            // A reservation must use the length and allocation from this
+            // block, even if another branch builds the same result type.
+            let capacity = -1;
+            let initial_vector = -1;
             let detached = -1;
             let lane_lo = -1;
             let lane_hi = -1;
@@ -3823,7 +3825,6 @@ impl Reader {
                 // A fresh scalar pair vector has a single owner from its
                 // initial retain through every append to the final return.
                 if tag == 16 &&
-                   index == 0 &&
                    (i == 0 || (i == 1 && capacity >= 0)) &&
                    (count > i + 2 || n > 1) &&
                    count >= i + 2 &&
@@ -3862,12 +3863,7 @@ impl Reader {
                 }
                 // A leading arraylen followed by allocation, retain and
                 // home is the with_capacity(input.len()) prologue.
-                if builder &&
-                   tag == 28 &&
-                   index == 0 &&
-                   i == 5 &&
-                   capacity >= 0 &&
-                   self.homes.len() == 1 {
+                if builder && tag == 28 && i == 5 && capacity >= 0 && initial_vector >= 0 {
                     self.reserve_lanes(block, handler, context, trace, initial_vector, capacity)?;
                     continue;
                 }
@@ -4387,7 +4383,7 @@ impl Reader {
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
-                    if index == 0 && i == 0 {
+                    if i == 0 {
                         capacity = dst;
                     }
                     if external && source == field_value {

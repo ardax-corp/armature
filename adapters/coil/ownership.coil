@@ -299,6 +299,12 @@ fn verify_elements(
                     }
                     live[pair_slot] = block.outputs[j];
                     pair_slot += 1;
+                } else if builder && key == handler + "!alloc" {
+                    // Independent branches can each create the result.
+                    // A second allocation on the same path loses an owner.
+                    if live[0] != zero || active >= 0 || !elements.contains(block.outputs[j]) {
+                        raise "overlapping MIR lane builders";
+                    }
                 } else if builder && key == handler + "!runtime" {
                     if active < 0 || live[0] == zero {
                         raise "unrooted MIR lane reservation";

@@ -153,7 +153,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
-   reserve capacity from a borrowed input length, validate cleanup slots,
+   can allocate in separate branches, reserve capacity from a borrowed
+   input length, validate cleanup slots,
    transfer a single owner through loop joins and queue it on failure.
    [Numeric option appends](docs/coil.md#append-numeric-options-from-a-call)
    protect retained results until the append succeeds and verify

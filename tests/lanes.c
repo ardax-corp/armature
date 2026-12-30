@@ -15,6 +15,7 @@ extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
 extern word *collect_pairs(word *, word *);
+extern word *maybe_pairs(word *, word *, word);
 extern word *collect_options(word *, word *);
 extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
@@ -221,6 +222,24 @@ int main(void) {
     *ctx = reports = cleaned = fail = 0;
     if (collect_pairs(ctx, input) != result + 3 || reserves != 3 || reads != 4 ||
         owners != 8 || reports || cleaned) return 23;
+    // A branch can return a fresh empty vector without entering the loop.
+    // A null input makes any speculative length read fail the test.
+    if (maybe_pairs(ctx, 0, 0) != result || reserves != 3 || reads != 4 ||
+        owners != 9 || built || reports || cleaned) return 31;
+    fail = 1;
+    if (maybe_pairs(ctx, 0, 0) || reports != 1 || cause || owners != 9 ||
+        cleaned != 1 || queued) return 32;
+    *ctx = reports = cleaned = 0;
+    fail = 3;
+    if (maybe_pairs(ctx, input, 1) || reports != 1 || cause || owners != 10 ||
+        reserves != 4 || reads != 4 || cleaned != 1 || queued != (word)result) return 33;
+    *ctx = reports = cleaned = 0;
+    fail = 2;
+    if (maybe_pairs(ctx, input, 1) || reports != 1 || cause || owners != 11 ||
+        reserves != 5 || reads != 6 || cleaned != 1 || queued != (word)(result + 1)) return 34;
+    *ctx = reports = cleaned = fail = 0;
+    if (maybe_pairs(ctx, input, 1) != result + 3 || reserves != 6 || reads != 9 ||
+        owners != 12 || reports || cleaned) return 35;
     selecting = 1;
     input[0] = input[1] = input[2] = 0;
     data[0] = 71;

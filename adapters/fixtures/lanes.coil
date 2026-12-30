@@ -70,6 +70,18 @@ fn collect_pairs(Vec<int> xs) -> Vec<(int, int)> {
 }
 
 #[inline(never)]
+fn maybe_pairs(Vec<int> xs, int flag) -> Vec<(int, int)> {
+    if flag == 0 {
+        return [];
+    }
+    let v: Vec<(int, int)> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push((x, x));
+    }
+    return v;
+}
+
+#[inline(never)]
 fn select_choices(Vec<int> indices, Vec<Option<int>> values) -> Vec<Option<int>> {
     let v: Vec<Option<int>> = Vec::with_capacity(indices.len());
     for i in indices {
@@ -191,6 +203,7 @@ fn main() {
     change_pair(rows, 0, 0);
     rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));
+    rows.push(maybe_pairs([1, 2], 1));
     println(rows[0].len().show())?;
     let v = make_pairs(3, 4);
     append_pair(v, 1, 2);

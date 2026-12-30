@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 442 allocation calls, 204 structural comparisons,
-153 string comparisons, 2745 length reads,
-102 word views, 51 packed single-precision views, 1385 indexed reads, 323 two-word reads,
-102 row conversion calls, 68 reservations, 374 two-word appends, 85 two-word stores,
+elements. Link-time wrappers forward 459 allocation calls, 204 structural comparisons,
+153 string comparisons, 2841 length reads,
+102 word views, 51 packed single-precision views, 1433 indexed reads, 339 two-word reads,
+102 row conversion calls, 84 reservations, 422 two-word appends, 85 two-word stores,
 204 indexed writes, 51 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 1724 retains and 970 release calls to the
+checks, 119 appends, 34 reference stores, 1741 retains and 970 release calls to the
 real runtime. Of these calls, 141 retains and 114 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2151,7 +2151,7 @@ Use the same archive with a cleanup hook for a function that keeps a
 fresh vector alive while appending elements.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil build_pairs,collect_pairs x86_64 target/builder.o \
+scripts/archive-object.sh target/lanes.ccoil build_pairs,collect_pairs,maybe_pairs x86_64 target/builder.o \
     --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2167,7 +2167,17 @@ passes the input length in elements to `coil_native_host` (host 113,
 `vec_reserve`) and checks the panic flag before reading the input.
 Each indexed read checks bounds even for MIR marked unchecked.
 
-The importer accepts an initial pair allocation and retain, scalar
+Call `maybe_pairs(context, xs, flag)` with a borrowed `Vec<int>` and an
+I64 flag. Zero returns a fresh empty vector without reading the input or
+reserving space. Any other value builds the same pairs as `collect_pairs`.
+Both paths transfer one reference. An allocation failure on either path
+queues zero and leaves the input with its caller.
+
+The importer accepts a pair allocation and retain at the start of a
+branch or the function entry, optionally preceded by the borrowed input
+length. A reservation must use the length and handle from that same
+block. Separate branches can allocate different vectors as long as each
+execution path builds only one. The importer supports scalar
 computations, borrowed scalar vector reads, branches, joins and scalar
 tuple appends. Each append must
 use the latest handle. Each incoming edge to a vector phi must carry
