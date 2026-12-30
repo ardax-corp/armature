@@ -384,6 +384,34 @@ fn call_triple() -> Graph {
     return new Graph([entry, finish], result);
 }
 
+// Swap the outer floats in a C record, with a trailing scalar of each
+// kind. Seven leading words force a split on LP64D.
+fn relay_floats(Native native, int count, int prefix, string name) -> Result<Function, PlanError> {
+    let params: Vec<Argument> = Vec::new();
+    while params.len() < prefix {
+        params.push(Argument::Scalar(Width::F64));
+    }
+    if prefix != 0 {
+        while params.len() < prefix + 7 {
+            params.push(Argument::Scalar(Width::I64));
+        }
+    }
+    let first = params.len();
+    params.push(Argument::Floats(count));
+    params.push(Argument::Scalar(Width::F32));
+    params.push(Argument::Scalar(Width::I64));
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let last = first + count - 1;
+    let x = ids[first];
+    ids[first] = ids[last];
+    ids[last] = x;
+    let args = plan.outgoing(f, ids)?;
+    f.output = f.push(Node::Direct("check_" + name, args, Width::I64));
+    return Ok(f);
+}
+
 // Keep the aggregate between scalar arguments. Reverse the outer
 // fields in a writable copy, then pass the record back to C by value.
 fn relay_doubles(
@@ -754,6 +782,16 @@ fn main() {
             },
         };
         for prefix in [0, 4, 5, 6, 7, 8] {
+            let symbol = "floats_" + count.show() + "_" + prefix.show();
+            let floats = match relay_floats(native, count, prefix, symbol) {
+                Ok(value) => value,
+                Err(_) => {
+                    raise "invalid float aggregate signature";
+                },
+            };
+            if m.function(symbol, floats).is_err() {
+                raise "float aggregate emission failed";
+            }
             let name = "doubles_" + count.show() + "_" + prefix.show();
             let body = match relay_doubles(native, record, count, prefix, name) {
                 Ok(value) => value,

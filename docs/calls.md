@@ -653,6 +653,44 @@ directly as a result. Extract the fields before doing arithmetic or
 using `pack_pair` for another call. The verifier rejects `Width::F32Pair`
 as a function parameter or call argument.
 
+### Float struct arguments
+
+Use `Argument::Floats(n)` for a naturally laid out C struct containing
+only two, three or four floats. Plan the whole signature once. For
+example, this wrapper reverses the fields of `struct point { float x, y, z; }`
+and passes the struct to a function returning a 64-bit integer.
+
+```coil
+use armature::builtins::{Native, word_plan};
+use armature::ir::{Function, Node, Width};
+use armature::word_args::Argument;
+
+fn main() {
+    let plan = word_plan(Native::SystemV64, [Argument::Floats(3)])?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let args = plan.outgoing(f, [ids[2], ids[1], ids[0]])?;
+    f.output = f.push(Node::Direct("consume", args, Width::I64));
+}
+```
+
+Use `plan.slots()` for both the function and the callee declaration.
+`incoming` and `outgoing` work with one F32 ID per field in declaration
+order. They preserve each field's bits, including signed zero and NaN
+payloads. For a wrapper forwarding the packed values unchanged, use
+`plan.parameters()` and `plan.arguments(f, ids)?` together. Those methods
+use the target's packed slots and omit padding from the source ID list.
+The 256-slot limit includes padding and applies after packing.
+
+| Target | Three or four floats |
+| --- | --- |
+| System V x86-64 | Two XMM registers or the whole struct on the stack. A remaining XMM register can hold a later scalar. |
+| AAPCS64 | One FP register per field or the whole struct on the stack. Later FP arguments also go on the stack after overflow. |
+| RV64 LP64D | Two integer words, which may split between the last integer argument register and the stack. |
+
+For two floats, the placement rules above for pairs apply. Only pairs
+currently support a float struct return by value.
+
 ### Two-double struct arguments
 
 Use `Argument::F64Pair` for a naturally aligned C argument such as

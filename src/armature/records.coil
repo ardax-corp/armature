@@ -160,17 +160,22 @@ fn pack_pair<T: Sink>(T sink, F32Pair plan, int x, int y) -> Vec<int> {
     if plan == F32Pair::Separate {
         return [x, y];
     }
-    let a = sink.append_node(Node::Convert(Conversion::Bitcast, x));
-    let b = sink.append_node(Node::Convert(Conversion::Bitcast, y));
-    let bits = join_halves(sink, a, b);
-    if plan == F32Pair::PackedInteger {
-        return [bits];
-    }
-    let payload = sink.append_node(Node::Convert(Conversion::Bitcast, bits));
+    let payload = packed_pair(sink, plan, x, y);
     if plan == F32Pair::SkipLastFloat {
         return [sink.append_node(Node::Const(Width::F64, 0)), payload];
     }
     return [payload];
+}
+
+// Build one opaque word without allocating a temporary argument vector.
+fn packed_pair<T: Sink>(T sink, F32Pair plan, int x, int y) -> int {
+    let a = sink.append_node(Node::Convert(Conversion::Bitcast, x));
+    let b = sink.append_node(Node::Convert(Conversion::Bitcast, y));
+    let bits = join_halves(sink, a, b);
+    if plan == F32Pair::PackedInteger {
+        return bits;
+    }
+    return sink.append_node(Node::Convert(Conversion::Bitcast, bits));
 }
 
 /// The first ID is the start of the contiguous parameter slots in pair_slots.

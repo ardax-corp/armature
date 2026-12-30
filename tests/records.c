@@ -143,6 +143,43 @@ struct double_integer { double value; word key; };
 #define G8 G7 word last,
 #define CHECK5 (i == 11 && j == 12 && k == 13 && l == 14 && m == 15)
 #define CHECK7 (CHECK5 && n == 16 && o == 17)
+struct floats3 { float v[3]; };
+struct floats4 { float v[4]; };
+
+#define FLOATS(N, P, PREFIX, OK) \
+    extern word floats_##N##_##P(PREFIX struct floats##N, float, word); \
+    word check_floats_##N##_##P(PREFIX struct floats##N p, float tail, word tag) { \
+        union { float f; unsigned u; } zero = {p.v[0]}, nan = {p.v[1]}; \
+        return (OK) && zero.u == 0x80000000u && nan.u == 0x7fc01234u && \
+               p.v[N-1] == -1.5f && (N == 3 || p.v[2] == 42.5f) && \
+               tail == -7.25f && tag == 99; \
+    }
+#define FLOAT_CASES(N) \
+    FLOATS(N, 0, , 1) \
+    FLOATS(N, 4, D4 G7, FIRST4 && CHECK7) \
+    FLOATS(N, 5, D5 G7, FIRST4 && e == 5 && CHECK7) \
+    FLOATS(N, 6, D6 G7, FIRST6 && CHECK7) \
+    FLOATS(N, 7, D7 G7, FIRST6 && g == 7 && CHECK7) \
+    FLOATS(N, 8, D8 G7, FIRST6 && g == 7 && h == 8 && CHECK7)
+FLOAT_CASES(3)
+FLOAT_CASES(4)
+
+static int test_floats(void) {
+    union { float f; unsigned u; } nan = {.u = 0x7fc01234u};
+    struct floats3 three = {{-1.5f, nan.f, -0.0f}};
+    struct floats4 four = {{-1.5f, nan.f, 42.5f, -0.0f}};
+#define LAST(X) 11,12,13,14,15,16,17,X,-7.25f,99
+#define CHECK_FLOATS(N, X) \
+    (floats_##N##_0(X,-7.25f,99) && \
+     floats_##N##_4(1,2,3,4,LAST(X)) && \
+     floats_##N##_5(1,2,3,4,5,LAST(X)) && \
+     floats_##N##_6(1,2,3,4,5,6,LAST(X)) && \
+     floats_##N##_7(1,2,3,4,5,6,7,LAST(X)) && \
+     floats_##N##_8(1,2,3,4,5,6,7,8,LAST(X)))
+    return CHECK_FLOATS(3, three) && CHECK_FLOATS(4, four);
+#undef LAST
+}
+
 #define REST struct integer_double p, struct double_integer q, word tag, double tail
 #define MIX64(NAME, PREFIX, OK) \
     extern word exchange_mixed64_##NAME(PREFIX REST); \
@@ -550,6 +587,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_float_records(void) {
+    if (!test_floats()) return __LINE__;
     if (!check_hfa_moves()) return __LINE__;
     if (!check_hfa_result3() || !check_hfa_result4()) return __LINE__;
     if (!test_hfa()) return __LINE__;

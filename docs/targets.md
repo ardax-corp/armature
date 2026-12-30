@@ -341,6 +341,14 @@ A target can reject these functions with `Error::Unsupported` or call
    Reuse and Skip apply to the final floating register too. Split sends
    both fields through the integer convention when the pair cannot fit.
 
+   For [float struct arguments](calls.md#float-struct-arguments),
+   `Reuse` packs two fields per FP slot with a final F32 for odd counts.
+   `Skip` assigns one FP register per field when the group fits, otherwise
+   it consumes the remaining FP registers as padding and packs the fields
+   on the stack. `Split` uses FP registers only for a pair that fits and
+   passes all other groups as integer words. The planner records the
+   conversions so callers can work with individual F32 IDs.
+
    For [mixed 64-bit arguments](calls.md#mixed-64-bit-struct-arguments),
    `Reuse` requires a free register in each bank or places both fields
    on the stack. `Skip` treats the record as two integer words. `Split`

@@ -8,6 +8,9 @@ use armature::ir::Width;
 use armature::ir::floating;
 use armature::ir::record_width;
 use armature::records::Sink;
+use armature::records::F32Pair;
+use armature::records::unpack_pair;
+use armature::records::packed_pair;
 use armature::records::MixedOrder;
 use armature::registers::MAX_ARGUMENTS;
 
@@ -15,6 +18,7 @@ enum Argument {
     Scalar(Width),
     TwoWords,
     F64Pair,
+    Floats(int),
     HomogeneousDoubles(int),
     Mixed64(MixedOrder),
     // Inline stack payload in eight-byte units, independent of free GPRs.
@@ -33,16 +37,26 @@ enum PlanError {
     TooManySlots,
     InvalidStackWords(int),
     InvalidHomogeneousDoubles(int),
+    InvalidFloats(int),
     MissingCopy,
     CopyTooLarge(int),
     InvalidWord(int),
     ValueCount(int, int),
 }
 
+// Only carriers requiring a conversion need an entry. Indices are
+// in source order before expansion into individual floating fields.
+enum Packing {
+    DoubleBits,
+    Pair,
+    SingleBits,
+}
+
 class WordPlan {
     widths: Vec<Width>,
     positions: Vec<int>,
-    double_bits: Vec<int>,
+    conversions: Vec<(int, Packing)>,
+    fields: int,
     hole: int,
     end: int,
     float_pad: int,
@@ -78,13 +92,16 @@ impl WordPlan {
         let free_float = -1;
         let float_pad = -1;
         let float_end = 0;
-        let double_bits: Vec<int> = Vec::new();
+        let conversions: Vec<(int, Packing)> = Vec::new();
+        let extra = 0;
         let index = 0;
         for arg in args {
             let count = 1;
             let width = Width::I64;
             let stack = false;
             let float_field = -1;
+            let single_tail = false;
+            let required = 0;
             match arg {
                 Argument::Scalar(w) => {
                     if record_width(w) || w == Width::I128 || buffer_result(w) {
@@ -106,9 +123,45 @@ impl WordPlan {
                     } else {
                         // AAPCS64 uses an integer pair. LP64D falls back to
                         // one. System V rolls back both register assignments.
-                        double_bits.push(positions.len() + field);
+                        conversions.push((positions.len() + field, Packing::DoubleBits));
                         stack = policy == LastRegister::Reuse ||
                                 (policy == LastRegister::Skip && remaining == 1);
+                    }
+                },
+                Argument::Floats(n) => {
+                    if n < 2 || n > 4 {
+                        raise PlanError::InvalidFloats(index);
+                    }
+                    // AAPCS64 uses one register per field when the entire
+                    // group fits. LP64D only flattens groups of two.
+                    if fp >= n &&
+                       (policy == LastRegister::Skip || (policy == LastRegister::Split && n == 2)) {
+                        count = n;
+                        width = Width::F32;
+                    } else {
+                        count = (n + 1) / 2;
+                        let start = positions.len();
+                        conversions.push((start, Packing::Pair));
+                        extra = extra + 1;
+                        if n == 4 {
+                            conversions.push((start + 1, Packing::Pair));
+                            extra = extra + 1;
+                        }
+                        if policy == LastRegister::Split {
+                            if n == 3 {
+                                conversions.push((start + 1, Packing::SingleBits));
+                            }
+                        } else {
+                            // System V and stacked AAPCS64 records occupy
+                            // eight-byte chunks, with a final F32 for triples.
+                            width = Width::F64;
+                            single_tail = n == 3;
+                            required = if policy == LastRegister::Skip {
+                                n
+                            } else {
+                                count
+                            };
+                        }
                     }
                 },
                 Argument::F64Pair => {
@@ -118,8 +171,8 @@ impl WordPlan {
                         // LP64D falls back to the integer convention for both
                         // fields. A later scalar can still use the last FPR.
                         width = Width::I64;
-                        double_bits.push(positions.len());
-                        double_bits.push(positions.len() + 1);
+                        conversions.push((positions.len(), Packing::DoubleBits));
+                        conversions.push((positions.len() + 1, Packing::DoubleBits));
                     }
                 },
                 Argument::HomogeneousDoubles(n) => {
@@ -143,7 +196,10 @@ impl WordPlan {
                     stack = true;
                 },
             }
-            if width == Width::F64 && count > 1 && fp < count {
+            if width == Width::F64 && required == 0 {
+                required = count;
+            }
+            if required > 0 && fp < required {
                 // Keep an entire floating aggregate on the stack. Only
                 // System V can backfill the last register after a pair.
                 stack = true;
@@ -178,7 +234,9 @@ impl WordPlan {
             }
             let field = 0;
             while field < count {
-                let slot = if field == float_field {
+                let slot = if single_tail && field == 1 {
+                    Width::F32
+                } else if field == float_field {
                     Width::F64
                 } else {
                     width
@@ -215,7 +273,10 @@ impl WordPlan {
             }
             index = index + 1;
         }
-        return Ok(new WordPlan(widths, positions, double_bits, hole, end, float_pad, float_end));
+        let fields = positions.len() + extra;
+        return Ok(
+            new WordPlan(widths, positions, conversions, fields, hole, end, float_pad, float_end),
+        );
     }
 
     /// Physical signature, including any unused register.
@@ -227,7 +288,7 @@ impl WordPlan {
         return result;
     }
 
-    /// Parameter IDs in source order, with each inline struct flattened.
+    /// Carrier IDs in source order, before unpacking floating fields.
     pub fn parameters() -> Vec<int> {
         let result: Vec<int> = Vec::with_capacity(self.positions.len());
         for id in self.positions {
@@ -241,49 +302,141 @@ impl WordPlan {
         if values.len() != self.positions.len() {
             raise PlanError::ValueCount(self.positions.len(), values.len());
         }
-        let ids: Vec<int> = Vec::with_capacity(self.widths.len());
-        for w in self.widths {
-            ids.push(-1);
-        }
+        let gp = if self.hole < self.end {
+            sink.append_node(Node::Const(Width::I64, 0))
+        } else {
+            -1
+        };
+        let fp = if self.float_pad >= 0 {
+            sink.append_node(Node::Const(Width::F64, 0))
+        } else {
+            -1
+        };
+        let ids = self.empty_arguments(gp, fp);
         let i = 0;
         for position in self.positions {
             ids[position] = values[i];
             i = i + 1;
         }
-        if self.hole < self.end {
-            let zero = sink.append_node(Node::Const(Width::I64, 0));
-            let slot = self.hole;
-            while slot < self.end {
-                ids[slot] = zero;
-                slot = slot + 1;
-            }
-        }
-        if self.float_pad >= 0 {
-            let zero = sink.append_node(Node::Const(Width::F64, 0));
-            let slot = self.float_pad;
-            while slot < self.float_end {
-                ids[slot] = zero;
-                slot = slot + 1;
-            }
-        }
         return Ok(ids);
     }
 
-    /// Source-order parameter IDs with double fields exposed as F64.
-    pub fn incoming<T: Sink>(T sink) -> Vec<int> {
-        let ids = self.parameters();
-        for field in self.double_bits {
-            ids[field] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[field]));
+    fn empty_arguments(int gp, int fp) -> Vec<int> {
+        let ids: Vec<int> = Vec::with_capacity(self.widths.len());
+        for w in self.widths {
+            ids.push(-1);
+        }
+        if gp >= 0 {
+            let slot = self.hole;
+            while slot < self.end {
+                ids[slot] = gp;
+                slot = slot + 1;
+            }
+        }
+        if fp >= 0 {
+            let slot = self.float_pad;
+            while slot < self.float_end {
+                ids[slot] = fp;
+                slot = slot + 1;
+            }
         }
         return ids;
     }
 
-    /// Lower source-order IDs with double fields supplied as F64.
+    fn pair_kind(int position) -> F32Pair {
+        return if self.widths[position] == Width::I64 {
+            F32Pair::PackedInteger
+        } else {
+            F32Pair::PackedFloat
+        };
+    }
+
+    /// Source-order IDs with floating fields exposed at their declared precision.
+    pub fn incoming<T: Sink>(T sink) -> Vec<int> {
+        let ids: Vec<int> = Vec::with_capacity(self.fields);
+        let i = 0;
+        for conversion in self.conversions {
+            let (index, kind) = conversion;
+            while i < index {
+                ids.push(self.positions[i]);
+                i = i + 1;
+            }
+            let position = self.positions[i];
+            match kind {
+                Packing::DoubleBits => ids.push(
+                    sink.append_node(Node::Convert(Conversion::Bitcast, position)),
+                ),
+                Packing::Pair => {
+                    let (x, y) = unpack_pair(sink, self.pair_kind(position), position);
+                    ids.push(x);
+                    ids.push(y);
+                },
+                Packing::SingleBits => {
+                    let bits = sink.append_node(Node::Convert(Conversion::Truncate, position));
+                    ids.push(sink.append_node(Node::Convert(Conversion::Bitcast, bits)));
+                },
+            }
+            i = i + 1;
+        }
+        while i < self.positions.len() {
+            ids.push(self.positions[i]);
+            i = i + 1;
+        }
+        return ids;
+    }
+
+    /// Lower individual fields into the physical signature, including padding.
     pub fn outgoing<T: Sink>(T sink, Vec<int> values) -> Result<Vec<int>, PlanError> {
-        let ids = self.arguments(sink, values)?;
-        for field in self.double_bits {
-            let position = self.positions[field];
-            ids[position] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[position]));
+        if values.len() != self.fields {
+            raise PlanError::ValueCount(self.fields, values.len());
+        }
+        let gp = if self.hole < self.end {
+            sink.append_node(Node::Const(Width::I64, 0))
+        } else {
+            -1
+        };
+        let fp = if self.float_pad >= 0 {
+            sink.append_node(Node::Const(Width::F64, 0))
+        } else {
+            -1
+        };
+        let ids = self.empty_arguments(gp, fp);
+        let i = 0;
+        let field = 0;
+        for conversion in self.conversions {
+            let (index, kind) = conversion;
+            while i < index {
+                ids[self.positions[i]] = values[field];
+                field = field + 1;
+                i = i + 1;
+            }
+            let position = self.positions[i];
+            let value = values[field];
+            field = field + 1;
+            match kind {
+                Packing::DoubleBits => {
+                    ids[position] = sink.append_node(Node::Convert(Conversion::Bitcast, value));
+                },
+                Packing::Pair => {
+                    ids[position] = packed_pair(
+                        sink,
+                        self.pair_kind(position),
+                        value,
+                        values[field],
+                    );
+                    field = field + 1;
+                },
+                Packing::SingleBits => {
+                    let bits = sink.append_node(Node::Convert(Conversion::Bitcast, value));
+                    ids[position] = sink.append_node(Node::Convert(Conversion::ZeroExtend, bits));
+                },
+            }
+            i = i + 1;
+        }
+        while i < self.positions.len() {
+            ids[self.positions[i]] = values[field];
+            field = field + 1;
+            i = i + 1;
         }
         return Ok(ids);
     }
