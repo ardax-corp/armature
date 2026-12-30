@@ -101,8 +101,62 @@ fn saved_value(Event item, Sample fallback) -> Sample {
     return fallback;
 }
 
+#[inline(never)]
+fn optional_x(Option<Sample> item) -> int {
+    if let Some(point) = item {
+        return point.x;
+    }
+    return -1;
+}
+
+#[inline(never)]
+fn optional_value(Option<Sample> item, Sample fallback) -> Sample {
+    if let Some(point) = item {
+        return point;
+    }
+    return fallback;
+}
+
+#[inline(never)]
+fn optional_empty(Option<Sample> item) -> bool {
+    if let None = item {
+        return true;
+    }
+    return false;
+}
+
+#[inline(never)]
+fn maybe_sample(Sample point, bool take) -> Option<Sample> {
+    if take {
+        return Some(point);
+    }
+    return None;
+}
+
+#[inline(never)]
+fn result_x(Result<Sample, Sample> item) -> int {
+    if let Ok(point) = item {
+        return point.x;
+    }
+    return -1;
+}
+
+#[inline(never)]
+fn result_error(Result<Sample, Sample> item, Sample fallback) -> Sample {
+    if let Err(point) = item {
+        return point;
+    }
+    return fallback;
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
+    let opt = maybe_sample(a, true);
+    println(optional_x(opt).show())?;
+    println(optional_value(opt, a).x.show())?;
+    println(optional_empty(opt).show())?;
+    println(result_x(Ok(a)).show())?;
+    println(result_error(Err(a), a).x.show())?;
     let events = [empty(), reading(1, 1.5, true), saved(a, 2)];
     println(is_empty(events[0]).show())?;
     println(reading_value(events[1], 42).show())?;

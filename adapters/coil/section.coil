@@ -1,3 +1,6 @@
+use coil::niche::Unwrap;
+use coil::niche::verify_unwraps;
+use coil::niche::literal;
 use coil::product::product_address;
 use coil::product::checked_bail;
 use coil::product::checked_enum_tag;
@@ -2062,6 +2065,110 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Handle only operations that preserve the reference representation.
+    // Rewind ordinary arithmetic for the scalar reader.
+    fn niche_instruction(
+        int tag,
+        Source entry,
+        Source block,
+        HashMap<int, bool> flags,
+        Vec<Unwrap> unwraps,
+        HashSet<int> payload_refs,
+    ) -> Result<bool, string> {
+        let start = self.at;
+        if tag == 5 && self.octet()? == 1 {
+            let dst = self.word()?;
+            let src = self.word()?;
+            if src < self.count && self.data[self.types + src] as int == 4 {
+                if position(entry.inputs, src) < 0 || self.width(dst)? != Width::Bool {
+                    raise "invalid MIR option test";
+                }
+                let zero = self.temporary(block, Node::Const(Width::I64, 0));
+                block.nodes.push(Node::Apply(Binary::Eq, src, zero));
+                block.outputs.push(dst);
+                let _ = flags.insert(dst, false);
+                return Ok(true);
+            }
+        } else if tag == 3 {
+            let op = self.octet()?;
+            let ty = self.octet()?;
+            let dst = self.word()?;
+            let src = self.word()?;
+            if src < self.count && self.data[self.types + src] as int == 5 {
+                let one = self.value(Width::I64)?;
+                if position(entry.inputs, src) < 0 ||
+                   !literal(block, one, 1) ||
+                   dst >= self.count ||
+                   self.data[self.types + dst] as int != ty ||
+                   !((op == 5 && ty == 0) || (op == 7 && ty == 5)) {
+                    raise "invalid MIR result tag operation";
+                }
+                let kind = if op == 5 {
+                    Binary::And
+                } else {
+                    Binary::Xor
+                };
+                block.nodes.push(Node::Apply(kind, src, one));
+                block.outputs.push(dst);
+                return Ok(true);
+            }
+        } else if tag == 6 && self.octet()? == 2 && self.octet()? == 3 {
+            let dst = self.word()?;
+            let src = self.word()?;
+            if src >= self.count || dst >= self.count || self.data[self.types + dst] as int != 3 {
+                raise "invalid MIR niche reference";
+            }
+            let kind = self.data[self.types + src] as int;
+            let object = src;
+            if kind == 5 && position(entry.inputs, src) < 0 {
+                let index = position(block.outputs, src);
+                if index >= 0 {
+                    if let Node::Apply(Binary::Xor, word, _) = block.nodes[index] {
+                        object = word;
+                    }
+                }
+            }
+            if (kind != 4 && kind != 5) || position(entry.inputs, object) < 0 {
+                raise "expected borrowed MIR niche parameter";
+            }
+            unwraps.push(new Unwrap(block.label, object, kind, object != src));
+            let _ = payload_refs.insert(dst);
+            block.nodes.push(Node::Apply(Binary::Or, src, src));
+            block.outputs.push(dst);
+            return Ok(true);
+        }
+        self.at = start;
+        return Ok(false);
+    }
+
+    fn option_return(Source entry, Source block, int remaining) -> Result<(int, bool), string> {
+        self.expect(2)?;
+        self.expect(4)?;
+        let dst = self.word()?;
+        let src = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 4 || src >= self.count {
+            raise "invalid MIR option result";
+        }
+        let absent = self.data[self.types + src] as int == 0;
+        if absent {
+            if remaining != 1 || !literal(block, src, 0) {
+                raise "expected zero MIR option result";
+            }
+        } else {
+            self.borrowed_argument(entry, src)?;
+            if remaining != 2 {
+                raise "expected retained MIR option payload";
+            }
+            self.expect(52)?;
+            let _ = self.value(Width::Bool)?;
+            self.pad_word(dst)?;
+            self.expect(0)?;
+        }
+        block.nodes.push(Node::Apply(Binary::Or, src, src));
+        block.outputs.push(dst);
+        return Ok((dst, absent));
+    }
+
     // MatchPayload declares definitions on the taken edge. Keep its
     // loads there so a different variant never exposes a payload word.
     fn enum_branch(
@@ -2466,9 +2573,16 @@ impl Reader {
         if self.active.len() > 0 {
             self.active.clear();
         }
+        let niche = false;
         for i in 0..arity {
             let id = self.word()?;
-            if id < self.count && self.data[self.types + id] as int == 3 {
+            if runtime &&
+               !owned &&
+               id < self.count &&
+               (self.data[self.types + id] as int == 4 || self.data[self.types + id] as int == 5) {
+                niche = true;
+                entry.params.push(Width::I64);
+            } else if id < self.count && self.data[self.types + id] as int == 3 {
                 if owned {
                     owners.push(id);
                 } else if !managed {
@@ -2500,7 +2614,8 @@ impl Reader {
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
-        let scalar_return = runtime && kind != 3;
+        let optional = runtime && !owned && kind == 4;
+        let scalar_return = runtime && kind != 3 && !optional;
         if runtime && label_id != 0xffffffff {
             // Owning twins consume their arguments. A borrowed call must
             // never resolve to one, even with identical native carriers.
@@ -2516,7 +2631,7 @@ impl Reader {
         let result = if scalar_return {
             scalar(kind)?
         } else if managed {
-            if kind != 3 {
+            if kind != 3 && !optional {
                 raise "expected managed MIR result";
             }
             Width::I64
@@ -2539,7 +2654,11 @@ impl Reader {
         if self.word()? != 0 {
             raise "multiple MIR results unsupported";
         }
-        self.expect(0)?;
+        self.expect(if optional {
+            2
+        } else {
+            0
+        })?;
         let n = self.word()?;
         if n == 0 {
             raise "missing MIR entry";
@@ -2561,6 +2680,7 @@ impl Reader {
         let folds = 0;
         let count_result = false;
         let matches = false;
+        let unwraps: Vec<Unwrap> = Vec::new();
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
         for index in 0..n {
@@ -2699,6 +2819,20 @@ impl Reader {
                 }
                 if clear >= 0 && tag != 53 {
                     raise "missing MIR owner release";
+                }
+                if optional && tag == 6 {
+                    let (id, absent) = self.option_return(entry, block, count - i)?;
+                    retained = id;
+                    constructed = absent;
+                    break;
+                }
+                if optional && tag > 5 {
+                    raise "unsupported MIR option producer";
+                }
+                if niche &&
+                   (tag == 3 || tag == 5 || tag == 6) &&
+                   self.niche_instruction(tag, entry, block, flags, unwraps, payload_refs)? {
+                    continue;
                 }
                 if tag == 34 && zero >= 0 {
                     let _ = self.value(Width::Bool)?;
@@ -3130,6 +3264,7 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
+        verify_unwraps(blocks, unwraps)?;
         for pair in payload_returns {
             let (id, value) = pair;
             if !payload_refs.contains(id) {

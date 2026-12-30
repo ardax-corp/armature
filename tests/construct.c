@@ -16,6 +16,13 @@ extern double reading_float(word *, word *);
 extern word saved_x(word *, word *);
 extern word *saved_value(word *, word *, word *);
 
+extern word optional_x(word *, word *);
+extern word *optional_value(word *, word *, word *);
+extern _Bool optional_empty(word *, word *);
+extern word *maybe_sample(word *, word *, _Bool);
+extern word result_x(word *, word);
+extern word *result_error(word *, word, word *);
+
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
@@ -120,5 +127,15 @@ int main(void) {
     event[4] = 1;
     if (saved_value(context, event, fallback) || failures != 7 ||
         owners[0] != 5 || owners[2] != 2) return 21;
+    if (!optional_empty(context, 0) || optional_empty(context, p)) return 22;
+    if (optional_x(context, 0) != ~0UL || optional_x(context, p) != 87) return 23;
+    if (maybe_sample(context, p, 0) || owners[0] != 5) return 24;
+    if (maybe_sample(context, p, 1) != p || owners[0] != 6) return 25;
+    if (optional_value(context, p, fallback) != p || owners[0] != 7 ||
+        optional_value(context, 0, fallback) != fallback || owners[2] != 3) return 26;
+    word ok = (word)p, err = ok | 1;
+    if (result_x(context, ok) != 87 || result_x(context, err) != ~0UL) return 27;
+    if (result_error(context, ok, fallback) != fallback || owners[2] != 4 ||
+        result_error(context, err, fallback) != p || owners[0] != 8 || failures != 7) return 28;
     return 0;
 }

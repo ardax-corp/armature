@@ -118,6 +118,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [boxed enum constructors](docs/coil.md#return-an-enum-variant) support
    scalar and borrowed reference inputs. [Enum matches](docs/coil.md#match-a-borrowed-enum)
    load payloads only on a hit and can retain a selected reference for return.
+   [One-word options and results](docs/coil.md#use-one-word-options-and-results)
+   support guarded reference reads, retained payloads and option returns.
    [Length reads](docs/coil.md#read-a-vector-length) use the runtime helper
    with a liveness check for owned inputs. [Borrowed scalar reads](docs/coil.md#read-a-vector-element)
    and [writes](docs/coil.md#write-a-scalar-vector-element) support standalone

@@ -1125,7 +1125,7 @@ it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 187 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 510 retains and 119 releases to the real
+checks, 85 appends, 34 reference stores, 552 retains and 119 releases to the real
 runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1274,8 +1274,47 @@ The selected path must end with an unconditional retain of the exact
 value it returns. A failed match check transfers no ownership.
 
 Cross-block payload borrows require a read-only body. The adapter rejects
-uses outside the matching path. Niche-encoded options and results and
-owning match parameters are still unsupported.
+uses outside the matching path. Owning match parameters are still unsupported.
+
+### Use one-word options and results
+
+For certain types Coil can store the variant and its payload in one
+word. Check `coil dissect --mir` for `niche_opt` or `niche_res` in the
+function signature. These are separate from boxed enum handles and
+multiword results. Compile the [constructor archive](#return-a-new-class-instance)
+and select the following functions.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil \
+    optional_x,optional_value,optional_empty,maybe_sample,result_x,result_error \
+    x86_64 target/niche.o --coil-unwind product_bail --optimize
+```
+
+All six calls take a runtime context first. Keep borrowed inputs live
+until the call returns. No variant allocation is needed.
+
+| Call | Result |
+| --- | --- |
+| `maybe_sample(context, point, take)` | An owned `Some(point)` if `take` is true, otherwise `None` |
+| `optional_empty(context, option)` | True for `None` |
+| `optional_x(context, option)` | The sample’s `x` field or `-1` for `None` |
+| `optional_value(context, option, fallback)` | An owned sample selected from the option or fallback |
+| `result_x(context, result)` | The successful sample’s `x` field or `-1` for an error |
+| `result_error(context, result, fallback)` | An owned error sample or the retained fallback on success |
+
+In these examples `Option<Sample>` is zero for `None` or a sample pointer
+for `Some`. Release each owned nonzero result once. For
+`Result<Sample, Sample>`, the low bit of the aligned pointer is clear
+for `Ok` and set for `Err`. The adapter removes the error bit before
+accessing or retaining the sample. Pass only valid Coil values of the
+declared type.
+
+The reader accepts borrowed inputs and verifies that every incoming
+branch proves the expected variant before exposing the reference.
+The test must be in the immediate predecessor. For option returns it
+accepts a zero literal or an unconditional retain of a wrapped borrowed
+parameter. Returning a one-word `Result` and taking ownership of a
+one-word input are still unsupported.
 
 ### Read fields from borrowed objects
 

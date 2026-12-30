@@ -83,6 +83,12 @@ array_body READING_VALUE, reading_value, construct
 array_body READING_FLOAT, reading_float, construct
 array_body SAVED_X, saved_x, construct
 array_body SAVED_VALUE, saved_value, construct
+array_body OPTIONAL_X, optional_x, construct
+array_body OPTIONAL_VALUE, optional_value, construct
+array_body OPTIONAL_EMPTY, optional_empty, construct
+array_body MAYBE_SAMPLE, maybe_sample, construct
+array_body RESULT_X, result_x, construct
+array_body RESULT_ERROR, result_error, construct
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

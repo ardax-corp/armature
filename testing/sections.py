@@ -761,6 +761,40 @@ def constructors():
     subprocess.check_output(["target/test-section", "x86_64", "saved_value", path, "--coil-rc"])
 
 
+def niche_checks():
+    header, bodies = fixture_bodies("construct")
+    prefix = header + struct.pack("<I", 1)
+    # A cast is only valid on the matching path, including every incoming edge.
+    for name, flag in [("optional_x", 1), ("optional_value", 2),
+                       ("result_x", 4), ("result_error", 5)]:
+        data = prefix + bodies[name]
+        branch = struct.pack("<B3I", 1, flag, 1, 2)
+        assert data.count(branch) == 1
+        reject(data.replace(branch, struct.pack("<B3I", 1, flag, 2, 1)),
+               "unguarded MIR niche payload", name, "--coil-rc")
+        target = 1 if name == "result_error" else 2
+        reject(data.replace(branch, struct.pack("<B3I", 1, flag, target, target)),
+               "unguarded MIR niche payload", name, "--coil-rc")
+
+    for name, id_ in [("result_x", 1), ("result_error", 6)]:
+        data = prefix + bodies[name]
+        bit = struct.pack("<BQI", 0, 1, id_)
+        assert data.count(bit) == 1
+        reject(data.replace(bit, struct.pack("<BQI", 0, 2, id_)),
+               "invalid MIR result tag operation", name, "--coil-rc")
+
+    data = prefix + bodies["maybe_sample"]
+    zero = struct.pack("<BQI", 0, 0, 4)
+    retain = struct.pack("<BIIB", 52, 7, 3, 0)
+    for old, new, error in [
+        (zero, struct.pack("<BQI", 0, 42, 4), "zero MIR option result"),
+        (retain, struct.pack("<BIIB", 52, 7, 0, 0), "unexpected MIR cleanup word"),
+        (retain, struct.pack("<BIIB", 53, 7, 3, 0), "unexpected MIR tag"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "maybe_sample", "--coil-rc")
+
+
 def product_mutations():
     header, bodies = fixture_bodies("products")
     data = header + struct.pack("<I", 1) + bodies["extend"]
@@ -1616,6 +1650,7 @@ if __name__ == "__main__":
     owned_writes()
     managed_calls()
     constructors()
+    niche_checks()
     product_mutations()
     nested_writes()
     text_writes()

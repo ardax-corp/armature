@@ -1,0 +1,67 @@
+// Format 35 uses zero for None and the low bit for Err. Never allow
+// these opaque words into ordinary scalar arithmetic or heap operations.
+use armature::ir::{Node, Binary, Width};
+use coil::mir::{Source, position};
+
+fn literal(Source block, int id, int value) -> bool {
+    let index = position(block.outputs, id);
+    return index >= 0 && block.nodes[index] == Node::Const(Width::I64, value);
+}
+
+// Check the condition in the predecessor before allowing a word cast
+// to introduce a borrowed reference. Both comparisons use zero on the
+// right. Result comparisons test the low bit, option comparisons test
+// the entire pointer.
+fn proves(Source block, int edge, int object, int kind, bool error) -> bool {
+    if block.successors.len() != 2 || block.split.is_some() {
+        return false;
+    }
+    let index = position(block.outputs, block.operand);
+    if index < 0 {
+        return false;
+    }
+    if let Node::Apply(op, value, zero) = block.nodes[index] {
+        if (op != Binary::Eq && op != Binary::Ne) || !literal(block, zero, 0) {
+            return false;
+        }
+        let nonzero = (op == Binary::Ne) == (edge == 0);
+        if kind == 4 {
+            return nonzero && value == object;
+        }
+        let mask = position(block.outputs, value);
+        if mask >= 0 && nonzero == error {
+            if let Node::Apply(Binary::And, source, bit) = block.nodes[mask] {
+                return source == object && literal(block, bit, 1);
+            }
+        }
+    }
+    return false;
+}
+
+class Unwrap {
+    pub label: int,
+    pub object: int,
+    pub kind: int,
+    pub error: bool,
+}
+
+// Check all incoming edges, including any serialized after the cast.
+// SSA validation separately rejects uses outside the definition's scope.
+fn verify_unwraps(Vec<Source> blocks, Vec<Unwrap> uses) {
+    for use_site in uses {
+        let found = false;
+        for block in blocks {
+            for i in 0..block.successors.len() {
+                if block.successors[i] == use_site.label {
+                    if !proves(block, i, use_site.object, use_site.kind, use_site.error) {
+                        raise "unguarded MIR niche payload";
+                    }
+                    found = true;
+                }
+            }
+        }
+        if !found || use_site.label == 0 {
+            raise "missing MIR niche guard";
+        }
+    }
+}
