@@ -580,18 +580,21 @@ def check_vectors(arch):
         n = 128 // bits
         lanes = struct.Struct(f"<{n}{fmt}")
         mask = (1 << bits) - 1
-        for op in ("mix", "mul", "reverse", "pick"):
+        for op in ("mix", "mul", "shl", "shru", "shrs", "shift_sum", "reverse", "pick"):
             name = op + str(bits)
             packed_mul = ((arch == "x86_64" and bits == 16) or
                           (arch == "aarch64" and bits < 64))
-            if arch != "riscv64" and (op == "mix" or (op == "mul" and packed_mul)):
+            packed_shift = arch == "aarch64" and op in ("shl", "shru", "shrs")
+            if packed_shift or (arch != "riscv64" and (op == "mix" or (op == "mul" and packed_mul))):
                 ops = []
                 for ins in decoder.disasm(cpu.mem_read(symbols[name], 128), symbols[name]):
                     ops.append(ins.mnemonic)
                     if ins.mnemonic == "ret":
                         break
                 assert ops[-1] == "ret", ops
-                if op == "mul":
+                if packed_shift:
+                    assert ("sshl" if op == "shrs" else "ushl") in ops, ops
+                elif op == "mul":
                     assert ("pmullw" if arch == "x86_64" else "mul") in ops, ops
                 elif arch == "x86_64":
                     suffix = {8: "b", 16: "w", 32: "d", 64: "q"}[bits]
@@ -604,10 +607,25 @@ def check_vectors(arch):
                 if i < 4:
                     a = [mask, 0] * (n // 2)
                     b = [1] * n
+                    if op.startswith("sh"):
+                        b = [(bits - 1, bits, bits + 1, mask)[i]] * n
                 if op == "mix":
                     expected = [(((x + y) & x) ^ ((x - y) | y)) & mask for x, y in zip(a, b)]
                 elif op == "mul":
                     expected = [(x * y) & mask for x, y in zip(a, b)]
+                elif op == "shl":
+                    expected = [(x << (y % bits)) & mask for x, y in zip(a, b)]
+                elif op == "shru":
+                    expected = [x >> (y % bits) for x, y in zip(a, b)]
+                elif op == "shrs":
+                    sign = 1 << (bits - 1)
+                    expected = [(((x ^ sign) - sign) >> (y % bits)) & mask for x, y in zip(a, b)]
+                elif op == "shift_sum":
+                    expected = []
+                    for x, y in zip(a, b):
+                        wrapped = (x + y) & mask
+                        signed = wrapped if wrapped < (1 << (bits - 1)) else wrapped - (1 << bits)
+                        expected.append(((signed >> (y % bits)) + (wrapped >> (x % bits))) & mask)
                 elif op == "reverse":
                     expected = a[::-1]
                 else:

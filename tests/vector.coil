@@ -407,3 +407,26 @@ test("word permutations preserve whole halves only and ignore dead arithmetic") 
         let _ = verify_function(g)?;
     }
 }
+
+test("per-lane shifts use NEON and fall back on SSE2 for every integer width") {
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            let k = Kernel::new(shape, 2);
+            k.output = k.push(Step::Apply(op, 0, 1));
+            let x = new Linux(Native::SystemV64, Mode::RequireSimd);
+            assert!(generate(x, k).is_err());
+            assert!(generate(new ByValue(Native::SystemV64), k).is_err());
+            assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
+            let region = Node::Vector(k, [0, 1, 2]);
+            for shared in [false, true] {
+                assert!(needs_expansion([region], Packing::Sse2, shared));
+                assert!(!needs_expansion([region], Packing::Neon, shared));
+            }
+            k.output = 0;
+            assert!(generate(x, k).is_ok());
+        }
+    }
+    let floats = Kernel::new(Shape::F32x4, 2);
+    floats.output = floats.push(Step::Apply(Binary::ShrU, 0, 1));
+    assert!(matches!(Err(Error::MixedWidths(2)), verify(floats)));
+}

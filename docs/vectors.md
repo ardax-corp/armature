@@ -32,8 +32,9 @@ are invalid. A kernel has one shape throughout.
 | `Shape::F32x4` | 4 | `float` |
 | `Shape::F64x2` | 2 | `double` |
 
-For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`
-or `Xor`. Arithmetic wraps independently in each lane. For example,
+For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`,
+`Xor` or [per-lane shifts](#per-lane-integer-shifts). Arithmetic wraps
+independently in each lane. For example,
 `Step::Apply(Binary::Mul, 0, 1)` on `Shape::I16x8` keeps the low 16 bits
 of each of eight products. Signed and unsigned inputs give the same low bits.
 
@@ -65,6 +66,37 @@ one vector. Element `i` of the result is element `order[i]` of the source.
 Supply exactly one index per lane. Repeated indices are allowed and
 indices start at zero. Lane zero occupies the lowest memory address.
 Permutations copy bits, including the sign of zero and NaN payloads.
+
+### Per-lane integer shifts
+
+Use `Step::Apply(op, values, counts)` with two vectors of the same integer
+shape. Each lane uses its own count modulo the lane width in bits, including
+counts with the high bit set. `Binary::Shl` shifts left, `Binary::ShrU`
+shifts right with zero fill and `Binary::ShrS` shifts right with sign fill.
+Only the lane's bits participate, even after an overflowing addition.
+
+For example, shifting the four 32-bit words `[8, 8, 8, 0x80000000]`
+right with sign fill using counts `[0, 1, 33, 63]` produces
+`[8, 4, 4, 0xffffffff]`. The effective counts are `[0, 1, 1, 31]`.
+
+```coil
+use armature::builtins::Native;
+use armature::ir::Binary;
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_native::{Linux, Mode};
+
+fn main() {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::ShrS, 0, 1));
+    let bytes = generate(new Linux(Native::Aapcs64, Mode::Auto), k)?;
+}
+```
+
+NEON and RISC-V V support all four lane widths. On x86-64, SSE2 packed
+shifts use a single count for all lanes. Choose `Mode::Auto` for scalar
+fallback. `Mode::RequireSimd` and the x86-64 `ByValue` backend reject
+live per-lane shifts. Use [I128 values](#calling-a-kernel-with-i128-values)
+or the pointer interface when you need portable calls.
 
 ## Calling from C
 
@@ -233,7 +265,7 @@ expression cannot use the packed implementation.
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
 | `Native::SystemV64` | SSE2 arithmetic and logic, 32- and 64-bit permutations | 5 |
-| `Native::Aapcs64` | NEON arithmetic, logic and all permutations | 7 |
+| `Native::Aapcs64` | NEON arithmetic, logic, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
 For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass

@@ -1,5 +1,6 @@
 use armature::Code;
 use armature::ir::Binary;
+use armature::ir::is_shift;
 use armature::ir::FloatOp;
 use armature::vector::Kernel;
 use armature::vector::Shape;
@@ -20,15 +21,17 @@ enum Packing {
 }
 
 // Without liveness information, conservatively check even unused steps.
-fn supports_products(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
-    if k.shape == Shape::F32x4 ||
-       k.shape == Shape::F64x2 ||
-       k.shape == Shape::I16x8 ||
-       (!x86 && k.shape != Shape::I64x2) {
+fn supports_arithmetic(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
+    if k.shape == Shape::F32x4 || k.shape == Shape::F64x2 || (!x86 && k.shape != Shape::I64x2) {
         return true;
     }
     for i in 0..k.steps.len() {
-        if let Step::Apply(Binary::Mul, _, _) = k.steps[i] {
+        if let Step::Apply(op, _, _) = k.steps[i] {
+            let missing_shift = x86 && is_shift(op);
+            let missing_product = op == Binary::Mul && k.shape != Shape::I16x8;
+            if !missing_shift && !missing_product {
+                continue;
+            }
             if let Some(uses) = last {
                 if uses[k.inputs + i] < 0 {
                     continue;
@@ -43,14 +46,14 @@ fn supports_products(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
 // Use only volatile registers. SSE2 overwrites its left operand, so keep
 // a distinct right operand reserved until the instruction is complete.
 fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
-    if !supports_products(x86, k, Some(last)) {
+    if !supports_arithmetic(x86, k, Some(last)) {
         return None;
     }
     let free = volatile_mask(x86);
     if shared_fp {
         // XMM14/15 are the scalar scratch pair. On Arm use V16
         // (also scratch for integer popcount) and V30. V31 stays
-        // available for aliased permutations. No scalar instructions can
+        // available for permutations and shift counts. No scalar instructions can
         // intervene between a kernel’s first load and final store.
         free = if x86 {
             0xc000
@@ -62,7 +65,7 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
 }
 
 fn volatile_mask(bool x86) -> int {
-    // AAPCS64 preserves the low halves of V8..V15. Reserve V31 for permute.
+    // AAPCS64 preserves the low halves of V8..V15. Reserve V31 for scratch.
     return if x86 {
         0xffff
     } else {
@@ -196,7 +199,7 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs) {
 // Homogeneous 128-bit vector arguments under AMD64 System V and AAPCS64.
 // This leaf never adjusts SP. Only x86 has a return address on the stack.
 fn emit_by_value(Code code, bool x86, Kernel k, Vec<int> last) -> bool {
-    if !supports_products(x86, k, Some(last)) {
+    if !supports_arithmetic(x86, k, Some(last)) {
         return false;
     }
     if let Some(regs) = allocate(k, last, volatile_mask(x86), x86, 8) {
@@ -328,6 +331,23 @@ fn shuffle(Code code, int dst, int src, Vec<int> order) {
 }
 
 fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    if is_shift(op) {
+        // SSHL/USHL take a signed count from the low byte of each lane.
+        // Mask before negating so even oversized counts wrap by lane width.
+        let mask = (8 << size(shape)) - 1;
+        code.word(0x4f00e41f | ((mask & 31) << 5) | ((mask >> 5) << 16)); // MOVI
+        code.word(0x4e3f1c1f | (b << 5)); // AND V31.16B, Vb.16B, V31.16B
+        if op != Binary::Shl {
+            code.word(0x6e20bbff); // NEG V31.16B, V31.16B
+        }
+        let shift = if op == Binary::ShrS {
+            0x4e3f4400
+        } else {
+            0x6e3f4400
+        };
+        code.word(shift | (size(shape) << 22) | (a << 5) | dst);
+        return;
+    }
     let opcode = match op {
         Binary::Add => 0x4e208400 | (size(shape) << 22),
         Binary::Sub => 0x6e208400 | (size(shape) << 22),

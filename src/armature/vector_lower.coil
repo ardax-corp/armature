@@ -17,7 +17,7 @@ use armature::vector::scalarize;
 use armature::vector::verify as verify_kernel;
 use armature::vector_packed::Packing;
 use armature::vector_packed::schedule;
-use armature::vector_packed::supports_products;
+use armature::vector_packed::supports_arithmetic;
 
 fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
     let x86 = false;
@@ -39,7 +39,7 @@ fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
     if !shared_fp &&
        k.inputs + k.steps.len() <= 16 &&
        (!x86 || !narrow) &&
-       supports_products(x86, k, None) {
+       supports_arithmetic(x86, k, None) {
         return false;
     }
     let last = verify_kernel(k).unwrap_or(Vec::new());

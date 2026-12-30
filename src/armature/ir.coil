@@ -356,7 +356,10 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
                    op != Binary::Mul &&
                    op != Binary::And &&
                    op != Binary::Or &&
-                   op != Binary::Xor {
+                   op != Binary::Xor &&
+                   op != Binary::Shl &&
+                   op != Binary::ShrU &&
+                   op != Binary::ShrS {
                     raise Error::Unsupported("vector operation");
                 }
             },

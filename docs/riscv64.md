@@ -128,6 +128,8 @@ encoder uses `vsetivli` with LMUL 1 and the exact lane count, so even
 on wider machines a four-word operation touches four words. The vector
 registers are independent of scalar floating-point values. The allocator
 uses v1–v29, reserving v0 for masks and v30–v31 for lane permutations.
+[Per-lane integer shifts](vectors.md#per-lane-integer-shifts) use
+`vsll.vv`, `vsrl.vv` and `vsra.vv` with counts masked by the hardware.
 Excessive register pressure selects the scalar fallback.
 
 To pass fixed 16-byte C vectors by value, use

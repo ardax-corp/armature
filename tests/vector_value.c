@@ -58,7 +58,40 @@ unsigned long long run_vector_value(void) {
 }
 
 #ifdef NATIVE_TEST
+typedef unsigned char byte;
+extern byte *shl8(byte *, const byte *, const byte *);
+extern byte *shru8(byte *, const byte *, const byte *);
+extern byte *shrs8(byte *, const byte *, const byte *);
+extern byte *shift_sum8(byte *, const byte *, const byte *);
+
+static byte signed_right(byte value, unsigned count) {
+    // Bias the sign bit before shifting to avoid signed C shifts.
+    return (byte)(((value ^ 128u) >> count) - (128u >> count));
+}
+
 int main(void) {
-    return (int)run_vector_value();
+    int status = (int)run_vector_value();
+    if (status) return status;
+    // Cover every byte value and count, including all overflow cases.
+    byte x[16], y[16], left[16], right[16], sign[16], chain[16];
+    for (unsigned a = 0; a < 256; ++a) {
+        for (unsigned i = 0; i < 16; ++i) x[i] = (byte)a;
+        for (unsigned base = 0; base < 256; base += 16) {
+            for (unsigned i = 0; i < 16; ++i) y[i] = (byte)(base + i);
+            shl8(left, x, y);
+            shru8(right, x, y);
+            shrs8(sign, x, y);
+            shift_sum8(chain, x, y);
+            for (unsigned i = 0; i < 16; ++i) {
+                unsigned n = y[i] & 7;
+                byte sum = (byte)(a + y[i]);
+                if (left[i] != (byte)(a << n)) return __LINE__;
+                if (right[i] != a >> n) return __LINE__;
+                if (sign[i] != signed_right(x[i], n)) return __LINE__;
+                if (chain[i] != (byte)(signed_right(sum, n) + (sum >> (a & 7)))) return __LINE__;
+            }
+        }
+    }
+    return 0;
 }
 #endif

@@ -226,6 +226,22 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
         let either = k.push(Step::Apply(Binary::Or, diff, 1));
         k.output = k.push(Step::Apply(Binary::Xor, both, either));
         export(m, target, rvv, "mix" + suffix, k)?;
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            let name = match op {
+                Binary::Shl => "shl",
+                Binary::ShrU => "shru",
+                default => "shrs",
+            };
+            let shift = Kernel::new(shape, 2);
+            shift.output = shift.push(Step::Apply(op, 0, 1));
+            export(m, target, rvv, name + suffix, shift)?;
+        }
+        let shifted = Kernel::new(shape, 2);
+        let wrapped = shifted.push(Step::Apply(Binary::Add, 0, 1));
+        let signed = shifted.push(Step::Apply(Binary::ShrS, wrapped, 1));
+        let unsigned = shifted.push(Step::Apply(Binary::ShrU, wrapped, 0));
+        shifted.output = shifted.push(Step::Apply(Binary::Add, signed, unsigned));
+        export(m, target, rvv, "shift_sum" + suffix, shifted)?;
         let product = Kernel::new(shape, 2);
         product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
         export(m, target, rvv, "mul" + suffix, product)?;

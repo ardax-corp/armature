@@ -2,6 +2,7 @@
 // the only effect is a single result written after all input reads.
 use armature::ir::Error;
 use armature::ir::Binary;
+use armature::ir::is_shift;
 use armature::records::Sink;
 use armature::ir::Extension;
 use armature::ir::Function;
@@ -25,8 +26,6 @@ fn scalarize(Kernel k) -> Result<Function, Error> {
     return Ok(expand(k, last));
 }
 
-// No intermediate narrowing is required. Each supported operation
-// computes the same low bits in I32 as it would in I8 or I16.
 fn expand(Kernel k, Vec<int> last) -> Function {
     let f = Function::new(k.signature(), Width::I64);
     let n = lanes(k.shape);
@@ -46,6 +45,9 @@ fn expand(Kernel k, Vec<int> last) -> Function {
         Narrow::Half
     };
     let ids = filled(n * last.len(), -1);
+    // Share the two shift literals across every narrow lane and step.
+    let mask = -1;
+    let pad = -1;
     let id = 0;
     while id < last.len() {
         if last[id] >= 0 {
@@ -61,9 +63,27 @@ fn expand(Kernel k, Vec<int> last) -> Function {
                     v = f.push(load);
                 } else {
                     v = match k.steps[id - k.inputs] {
-                        Step::Apply(op, a, b) => f.push(
-                            Node::Apply(op, ids[a * n + i], ids[b * n + i]),
-                        ),
+                        Step::Apply(op, a, b) => {
+                            let x = ids[a * n + i];
+                            let y = ids[b * n + i];
+                            if stride < 4 && is_shift(op) {
+                                if mask < 0 {
+                                    mask = f.push(Node::Const(Width::I32, stride * 8 - 1));
+                                }
+                                y = f.push(Node::Apply(Binary::And, y, mask));
+                                if op != Binary::Shl {
+                                    // Discard high bits from earlier arithmetic and
+                                    // put the lane sign bit at bit 31. The adjusted
+                                    // shift count is always below 32.
+                                    if pad < 0 {
+                                        pad = f.push(Node::Const(Width::I32, 32 - stride * 8));
+                                    }
+                                    x = f.push(Node::Apply(Binary::Shl, x, pad));
+                                    y = f.push(Node::Apply(Binary::Add, y, pad));
+                                }
+                            }
+                            f.push(Node::Apply(op, x, y))
+                        },
                         Step::Float(op, a, b) => f.push(
                             Node::Float(op, ids[a * n + i], ids[b * n + i]),
                         ),
