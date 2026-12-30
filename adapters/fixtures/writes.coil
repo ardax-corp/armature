@@ -1,0 +1,44 @@
+use io::sync::println;
+
+#[inline(never)]
+fn write_int(Vec<int> xs, int i, int v) {
+    xs[i] = v;
+}
+
+#[inline(never)]
+fn write_float(Vec<float> xs, int i, float v) {
+    xs[i] = v;
+}
+
+#[inline(never)]
+fn write_bool(Vec<bool> xs, int i, bool v) {
+    xs[i] = v;
+}
+
+#[inline(never)]
+fn write_byte(Vec<byte> xs, int i, byte v) {
+    xs[i] = v;
+}
+
+#[inline(never)]
+fn swap(Vec<int> xs, int i, int j) {
+    let a = xs[i];
+    xs[i] = xs[j];
+    xs[j] = a;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3];
+    let fs: Vec<float> = [0.0];
+    let bs: Vec<bool> = [false];
+    let os: Vec<byte> = [0 as byte];
+    write_int(xs, 1, 9);
+    write_float(fs, 0, -0.25);
+    write_bool(bs, 0, true);
+    write_byte(os, 0, 255 as byte);
+    swap(xs, 0, 1);
+    println(xs[0].show())?;
+    println(fs[0].show())?;
+    println(bs[0].show())?;
+    println(os[0].show())?;
+}

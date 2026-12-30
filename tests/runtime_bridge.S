@@ -46,6 +46,20 @@ READ_INT:
 array_body READ_INT, read_int
 #endif
 #ifndef ONLY_PANIC
+.macro writer symbol, target
+.globl \symbol
+\symbol:
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "writes::\target"
+.endm
+writer WRITE_INT, write_int
+writer WRITE_FLOAT, write_float
+writer WRITE_BOOL, write_bool
+writer WRITE_BYTE, write_byte
+writer SWAP, swap
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets

@@ -436,8 +436,8 @@ scripts/check-runtime.sh
 
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
-It also builds and reads four kinds of scalar vectors. Link-time wrappers
-forward 68 allocations, 102 length reads, 68 indexed reads, 102 retains
+It also builds, reads and updates four kinds of scalar vectors. Link-time wrappers
+forward 68 allocations, 238 length reads, 102 indexed reads, 102 indexed writes, 102 retains
 and 34 releases to the real runtime. These counts exclude calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
 
@@ -522,7 +522,40 @@ first index prevents both reads. A failing second index prevents the
 addition. Each operation has its own site.
 
 For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Owning reads require [deferred releases](#defer-releases-after-an-owning-read-fails).
-Reference results and writes remain unsupported. A [temporary vector](#read-a-temporary-vector-without-a-heap-allocation) can be read in the specific case below.
+Reference results remain unsupported. A [temporary vector](#read-a-temporary-vector-without-a-heap-allocation) can be read in the specific case below.
+
+### Write a scalar vector element
+
+Use the [write examples](../adapters/fixtures/writes.coil) with the
+[archive driver](#compile-selected-functions-from-a-coil-archive).
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/writes.coil -o target/writes.ccoil
+scripts/archive-object.sh target/writes.ccoil write_int,write_float,write_bool,write_byte,swap \
+    x86_64 target/writes.o --coil-unwind report_panic 2>target/writes.sites
+```
+
+Pass a live runtime context, a borrowed mutable vector handle, an I64
+index and a value matching the vector's element type. Use I64 for integers
+and bytes, F64 for floats and Bool for booleans. The caller keeps the
+vector alive and must provide exclusive access during mutation. These
+examples return the unit word zero. Check the context for a pending panic
+before continuing in [unwind mode](#propagate-a-panic-to-coil).
+
+For example, `write_int(context, xs, 1, 9)` updates the second element.
+`swap(context, xs, 0, 1)` then exchanges the first two elements. The swap
+reads both elements before either write, so an invalid second index
+leaves the vector unchanged. In general, a panic stops later instructions
+and preserves earlier writes.
+
+Each scalar store checks `coil_native_len(handle)` before calling
+`coil_native_store_index(context, handle, index, word)`. The word preserves
+the float bit pattern and represents a boolean as zero or one. A negative
+or oversized index reports reason 5 at the assignment and skips the store.
+Use `--coil-rc` for standalone traps. Only borrowed scalar stores
+(`storeindex.num`) are supported. Reference stores, ownership transfers
+and copy-on-write operations require separate handling.
 
 ### Read a temporary vector without a heap allocation
 

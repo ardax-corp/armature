@@ -105,7 +105,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    use the runtime allocator and transfer one owner to the caller.
    [Length reads](docs/coil.md#read-a-vector-length) use the runtime helper
    with a liveness check for owned inputs. [Borrowed scalar reads](docs/coil.md#read-a-vector-element)
-   support standalone traps and runtime unwinding. [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
+   and [writes](docs/coil.md#write-a-scalar-vector-element) support standalone
+   traps and runtime unwinding. [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
    and [checked arithmetic](docs/coil.md#defer-releases-after-an-arithmetic-failure)
    carry live references across failure edges and queue their releases after panic.
    Exponentiation preserves the same live owners across loop iterations.

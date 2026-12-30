@@ -1,3 +1,4 @@
+use writes::{write_int, write_float, write_bool, write_byte, swap};
 use io::sync::println;
 use samples::{numbers, doubles, flags, octets, size, fits, read_int, read_float, read_bool, read_byte};
 use retained::{choose_text, sign_text};
@@ -28,6 +29,13 @@ fn main() {
         println(read_float(floats, 1).show())?;
         println(read_bool(bits, 0).show())?;
         println(read_byte(bytes, 0).show())?;
+        write_int(ints, 1, n + 10);
+        write_float(floats, 1, -0.25);
+        write_bool(bits, 0, n >= 0);
+        write_byte(bytes, 1, 123 as byte);
+        swap(ints, 0, 1);
+        println(ints[0].show())?;
+        println(ints[1].show())?;
         println(ints[2].show())?;
         println(floats[1].show())?;
         println(bits[0].show())?;

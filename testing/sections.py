@@ -675,6 +675,30 @@ def emit_lookup(arch, names, path):
     return run
 
 
+def indexed_writes():
+    header, bodies = fixture_bodies("writes")
+    path = Path("target/writes.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    source = Path("adapters/fixtures/writes.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = emit_lookup(arch, ",".join(bodies), path)
+        Path(f"target/{arch}-writes.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [source[r[4]:r[5]] for r in rows] == [b"xs[i] = v"] * 4 + [
+            b"xs[i]", b"xs[j]", b"xs[i] = xs[j]", b"xs[j] = a"]
+    single = header + struct.pack("<I", 1) + bodies["write_float"]
+    store = struct.pack("<BIIIIB", 55, 3, 0, 1, 2, 0)
+    assert single.count(store) == 1
+    for replacement, message in [
+        (bytes([12]) + store[1:], "unsupported managed MIR instruction"),
+        (bytes([61]) + store[1:], "unsupported managed MIR instruction"),
+        (store[:-1] + bytes([2]), "invalid MIR index flag"),
+        (struct.pack("<BIIIIB", 55, 3, 0, 1, 1, 0), "wrong type for MIR"),
+        (struct.pack("<BIIIIB", 55, 3, 1, 1, 2, 0), "expected borrowed MIR heap parameter"),
+    ]:
+        reject(single.replace(store, replacement), message, "write_float", "--coil-rc")
+
+
 def small_arrays():
     header, bodies = fixture_bodies("small")
     path = Path("target/small.cnmir")
@@ -1100,6 +1124,7 @@ if __name__ == "__main__":
     indexed()
     temporary_arrays()
     small_arrays()
+    indexed_writes()
     arrays()
     retained()
     locations()

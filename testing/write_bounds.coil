@@ -1,0 +1,8 @@
+use writes::write_int;
+use io::sync::println;
+
+fn main() {
+    let xs: Vec<int> = [1, 2];
+    write_int(xs, 2, 7);
+    println(xs[0].show())?;
+}

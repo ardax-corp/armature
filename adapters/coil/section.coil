@@ -206,9 +206,9 @@ enum Retention {
     Cleanup,
 }
 
-// Inline at each borrowed scalar read. An unsigned comparison also
+// Inline at each checked scalar access. An unsigned comparison also
 // rejects negative indices. Never consume a runtime bail sentinel as data.
-fn checked_index(string handler, int homes) -> Graph {
+fn checked_index(string handler, int homes, bool writing) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w, w, w]);
     let fail = if homes == 0 {
@@ -228,13 +228,25 @@ fn checked_index(string handler, int homes) -> Graph {
         let reason = fail.push(Node::Const(w, 5));
         fail.exit = Exit::Trap(reason, 0);
     }
+    let inputs: Vec<int> = [0, 1, 2];
+    let access = Block::new([w, w, w]);
+    let symbol = handler + "!index";
+    if writing {
+        inputs.push(entry.params.len());
+        entry.params.push(w);
+        access.params.push(w);
+        symbol = handler + "!store";
+    }
     let length = entry.push(Node::Direct(handler + "!len", [1], w));
     let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
-    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, 2]), new Edge(2, args));
-    let read = Block::new([w, w, w]);
-    let word = read.push(Node::Direct(handler + "!index", [0, 1, 2], w));
-    read.exit = Exit::Return(word);
-    return new Graph([entry, read, fail], w);
+    entry.exit = Exit::Branch(valid, new Edge(1, inputs), new Edge(2, args));
+    let operands: Vec<int> = [0, 1, 2];
+    if writing {
+        operands.push(3);
+    }
+    let word = access.push(Node::Direct(symbol, operands, w));
+    access.exit = Exit::Return(word);
+    return new Graph([entry, access, fail], w);
 }
 
 class Reader {
@@ -1309,21 +1321,42 @@ impl Reader {
         return Ok(new Lookup(elements, index, storage, dst));
     }
 
-    fn runtime_index(Source entry, Source block, string handler, int context, Trace trace) {
+    fn runtime_index(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        bool writing,
+    ) {
         let dst = self.word()?;
         let width = self.width(dst)?;
         let source = self.heap_parameter(entry)?;
         let index = self.value(Width::I64)?;
-        // Preserve checks even when an upstream pass marked a read safe.
+        let value = -1;
+        if writing {
+            value = self.value(width)?;
+            if width == Width::F64 {
+                value = self.temporary(block, Node::Convert(Conversion::Bitcast, value));
+            } else if width == Width::Bool {
+                let bit = self.temporary(block, Node::Convert(Conversion::BoolToI32, value));
+                value = self.temporary(block, Node::Convert(Conversion::ZeroExtend, bit));
+            }
+        }
+        // Keep checks even when an upstream pass marked the access safe.
         if self.octet()? > 1 {
             raise "invalid MIR index flag";
         }
         let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
-        let read = Node::Direct(handler + "!checked", [context, source, index, site], Width::I64);
-        if width == Width::I64 {
-            block.nodes.push(read);
+        let access = if writing {
+            Node::Direct(handler + "!writing", [context, source, index, site, value], Width::I64)
         } else {
-            let raw = self.temporary(block, read);
+            Node::Direct(handler + "!checked", [context, source, index, site], Width::I64)
+        };
+        if width == Width::I64 {
+            block.nodes.push(access);
+        } else {
+            let raw = self.temporary(block, access);
             let conversion = if width == Width::F64 {
                 Conversion::Bitcast
             } else {
@@ -1479,6 +1512,7 @@ impl Reader {
         let kind = self.octet()?;
         let start = trace.sites.len();
         let indexed = false;
+        let writes = false;
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
@@ -1590,8 +1624,13 @@ impl Reader {
                     clear = owners[home];
                     continue;
                 }
+                if tag == 55 && scalar_return && !owned {
+                    self.runtime_index(entry, block, handler, context, trace, true)?;
+                    writes = true;
+                    continue;
+                }
                 if tag == 9 && runtime && (!owned || zero >= 0) && array < 0 {
-                    self.runtime_index(entry, block, handler, context, trace)?;
+                    self.runtime_index(entry, block, handler, context, trace, false)?;
                     indexed = true;
                     continue;
                 }
@@ -1858,11 +1897,23 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
+        if writes {
+            graph = match inline_calls(
+                graph,
+                handler + "!writing",
+                checked_index(handler, 0, true),
+            ) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR indexed write";
+                },
+            };
+        }
         if indexed {
             return match inline_calls(
                 graph,
                 handler + "!checked",
-                checked_index(handler, self.homes.len()),
+                checked_index(handler, self.homes.len(), false),
             ) {
                 Ok(expanded) => Ok(expanded),
                 Err(_) => {
@@ -2132,6 +2183,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc || retention == Retention::Cleanup {
+        let _ = symbols.insert(handler + "!store", "coil_native_store_index");
+        declare_import(
+            "coil_native_store_index",
+            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!index", "coil_native_index");
         declare_import(
             "coil_native_index",
