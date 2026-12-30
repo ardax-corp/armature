@@ -7,38 +7,43 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "The mixed runtime fixture requires x86-64 Linux" >&2
     exit 1
 fi
+targets=(x86_64)
+if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64); fi
 work=$(mktemp -d target/runtime-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/products.coil -o "$work/products.ccoil"
-for mode in normal optimized; do
-    flags=()
-    if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-    scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick,set_x,set_y,set_active,set_origin_x x86_64 \
-        "$work/products.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
-        2>"$work/$mode-products" || { cat "$work/$mode-products" >&2; exit 1; }
-    cc -Wall -Wextra -Werror -O2 tests/products.c "$work/products.o" -o "$work/products"
-    "$work/products"
+for arch in "${targets[@]}"; do
+    for mode in normal optimized; do
+        flags=()
+        if [[ $mode == optimized ]]; then flags+=(--optimize); fi
+        scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick,set_x,set_y,set_active,set_origin_x "$arch" \
+            "$work/products.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
+            2>"$work/$mode-products" || { cat "$work/$mode-products" >&2; exit 1; }
+        scripts/run-linux-fixture.sh "$arch" "$work/products" tests/products.c "$work/products.o"
+    done
+    cmp "$work/normal-products" "$work/optimized-products"
 done
-cmp "$work/normal-products" "$work/optimized-products"
 echo "Inline and spilled product fields passed read, write and nested panic checks"
 coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/construct.coil -o "$work/construct.ccoil"
 constructors=(sample pair record empty reading saved is_empty reading_value reading_float
               saved_x saved_value optional_x optional_value optional_empty maybe_sample
-              result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value bundle_x)
+              result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value bundle_x
+              bundle_choose pair_child pair_choose)
 owning=('optional_value$own' 'result_error$own' 'maybe_sample$own' 'outcome$own' 'status$own')
 selected=("${constructors[@]}" "${owning[@]}")
-for mode in normal optimized; do
-    flags=()
-    if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-    scripts/archive-object.sh "$work/construct.ccoil" "$(IFS=,; echo "${selected[*]}")" x86_64 \
-        "$work/construct.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
-        2>"$work/$mode-construct" || { cat "$work/$mode-construct" >&2; exit 1; }
-    cc -Wall -Wextra -Werror -O2 tests/construct.c "$work/construct.o" -o "$work/construct"
-    "$work/construct"
+for arch in "${targets[@]}"; do
+    for mode in normal optimized; do
+        flags=()
+        if [[ $mode == optimized ]]; then flags+=(--optimize); fi
+        scripts/archive-object.sh "$work/construct.ccoil" "$(IFS=,; echo "${selected[*]}")" "$arch" \
+            "$work/construct.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
+            2>"$work/$mode-construct" || { cat "$work/$mode-construct" >&2; exit 1; }
+        scripts/run-linux-fixture.sh "$arch" "$work/construct" tests/construct.c "$work/construct.o"
+    done
+    cmp "$work/normal-construct" "$work/optimized-construct"
 done
-cmp "$work/normal-construct" "$work/optimized-construct"
 echo "Constructors and matches passed field, ownership, tag and allocation failure checks"
 
 args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
@@ -88,14 +93,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 272 lengths 1334 reads 739 writes 187 retains 721 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 272 lengths 1334 reads 739 writes 187 retains 772 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 272 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 721 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 272 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 772 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
@@ -252,4 +257,4 @@ PY
     echo "$fixture panic message, source locations, caller trace and exit status matched native and Wasm"
 done
 
-scripts/check-self-emit.sh
+scripts/check-self-emit.sh "$@"

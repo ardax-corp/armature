@@ -1247,6 +1247,11 @@ the [archive driver](#compile-selected-functions-from-a-coil-archive) built.
 scripts/check-runtime.sh
 ```
 
+Add `--cross` to run the product, constructor, selector and self-emission
+tests on AArch64 and RV64 as well. This needs Clang, LLD, `qemu-aarch64`
+and `qemu-riscv64`. The cross tests link freestanding C runtime doubles.
+The mixed link against the real Coil runtime still runs on x86-64 Linux.
+
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
@@ -1254,7 +1259,7 @@ it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 272 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 721 retains and 188 release calls to the
+checks, 85 appends, 34 reference stores, 772 retains and 188 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1347,7 +1352,7 @@ signature and cannot replace a managed handle.
 
 ```bash
 scripts/archive-object.sh target/construct.ccoil \
-    bundle,bundle_number,bundle_first,bundle_last,bundle_value,bundle_x \
+    bundle,bundle_number,bundle_first,bundle_last,bundle_value,bundle_x,bundle_choose \
     x86_64 target/bundle.o --coil-unwind product_bail --optimize --unwind-tables
 ```
 
@@ -1365,6 +1370,7 @@ using a result. The following calls borrow the tuple.
 | `bundle_x(context, item)` | Sum of the two samples’ `x` fields with checked addition |
 | `bundle_first(context, item)` | One owned reference to the first sample |
 | `bundle_last(context, item)` | One owned reference to the last sample |
+| `bundle_choose(context, item)` | One owned reference to the first sample if the flag is true, the last otherwise |
 
 Release the tuple and each returned reference independently, even when
 they refer to the same sample. The [runtime test](../testing/rc_program.coil)
@@ -1374,17 +1380,39 @@ Format 35 uses the enum allocator with tag `0xffffffff` for these tuples.
 The adapter accepts scalar fields and borrowed references. It recognizes
 an entry block starting with consecutive reads of slots zero through
 at most fifteen from one borrowed parameter. It checks storage and the
-last slot once before reading fields. A reference selector must return
-the same field that its single unconditional retain names. That retain
-runs only after the check succeeds. Other reference fields are skipped
-in this case. Scalar functions can borrow several fields at once. For
-example, `bundle_x` checks each sample before reading its coordinate,
-without retaining either sample. This also works when both fields
-refer to the same object. A failed read exits before the next read.
+last slot once before reading fields. A straight-line
+selector retains the returned field once after the storage check succeeds.
+Scalar functions can borrow several fields at once. For example, `bundle_x`
+checks each sample before reading its coordinate, without retaining either
+sample. A failed read exits before the next read.
+
+For `bundle_choose`, Coil retains both references in the entry block and
+drops one on each return path. Armature verifies that both branches
+contain only a release and a return of the other field. Since the caller
+keeps the tuple alive, the generated code can defer ownership acquisition
+until the return. It retains only the selected reference, including when
+both fields refer to the same sample.
+
+To read a reference inside a nested object, use the same archive with
+these selectors.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil pair_child,pair_choose \
+    x86_64 target/children.o --coil-unwind product_bail --unwind-tables
+```
+
+Both functions borrow a tuple of type `(Pair, bool, Pair)`.
+`pair_child(context, item)` returns the second sample in the first pair.
+`pair_choose(context, item)` returns that sample when the flag is true,
+or the first sample in the last pair otherwise. Only the selected pair
+is dereferenced. Each successful call returns one owned sample and
+leaves both pairs borrowed. A failed storage check calls the handler
+without retaining a sample.
+
 Keep the tuple rooted by the caller and pass the exact declared type.
 The storage checks cannot identify the source type of an arbitrary
-handle. Consuming selectors and returning a reference from inside a
-nested object still require additional ownership handling.
+handle. Cross-block borrows require a read-only body. Consuming tuple
+selectors still require additional ownership handling.
 
 ### Return an enum variant
 

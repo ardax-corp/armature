@@ -782,6 +782,28 @@ def constructors():
     assert data.count(layout) == 1
     reject(data.replace(layout, layout[:-4] + struct.pack("<I", 597)),
            "payload layout", "bundle", "--coil-rc")
+    data = prefix + bodies["bundle_choose"]
+    release = struct.pack("<BIIB", 53, 11, 1, 0)
+    branch = struct.pack("<BIII", 1, 4, 2, 1)
+    for old, new, error in [
+        (release, bytes([52]) + release[1:], "expected MIR product selector release"),
+        (release, struct.pack("<BIIB", 53, 11, 0, 0), "wrong MIR product selector release"),
+        (release, struct.pack("<BIIB", 53, 11, 5, 0), "wrong retained MIR return"),
+        (release, struct.pack("<BIIB", 53, 8, 1, 0), "duplicate MIR product release token"),
+        (branch, struct.pack("<BIII", 1, 4, 2, 2), "invalid MIR product selector branches"),
+        (branch, struct.pack("<BIII", 1, 4, 0, 1), "invalid MIR product selector branches"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "bundle_choose", "--coil-rc")
+    data = prefix + bodies["pair_choose"]
+    read = struct.pack("<BIII", 11, 7, 3, 0)
+    assert data.count(read) == 1
+    reject(data.replace(read, struct.pack("<BIII", 11, 7, 5, 0)),
+           "expected borrowed MIR product field", "pair_choose", "--coil-rc")
+    retain = struct.pack("<BIIB", 52, 8, 7, 0)
+    assert data.count(retain) == 1
+    reject(data.replace(retain, struct.pack("<BIIB", 52, 8, 3, 0)),
+           "expected final retain", "pair_choose", "--coil-rc")
     data = prefix + bodies["bundle_x"]
     read = struct.pack("<BIII", 11, 6, 1, 0)
     assert data.count(read) == 1

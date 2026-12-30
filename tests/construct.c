@@ -37,6 +37,9 @@ extern word *bundle(word *, word *, word, double, _Bool);
 extern word bundle_number(word *, word *);
 extern word *bundle_first(word *, word *);
 extern word *bundle_last(word *, word *);
+extern word *bundle_choose(word *, word *);
+extern word *pair_child(word *, word *);
+extern word *pair_choose(word *, word *);
 extern word bundle_x(word *, word *);
 extern double bundle_value(word *, word *);
 
@@ -251,5 +254,27 @@ int main(void) {
     bundle_slots[0] = 0;
     bundle_slots[4] = 1; // inaccessible, the first failure must exit
     if (bundle_x(context, tuple) || failures != 13 || site == last_site) return 55;
+    // A selector takes one owner and never touches the discarded reference.
+    bundle_slots[0] = (word)p;
+    bundle_slots[3] = 1;
+    bundle_slots[4] = (word)fallback;
+    if (bundle_choose(context, tuple) != p || owners[0] != 10 || owners[2] != 1) return 56;
+    bundle_slots[3] = 0;
+    if (bundle_choose(context, tuple) != fallback || owners[0] != 10 || owners[2] != 2) return 57;
+    bundle_slots[4] = (word)p;
+    if (bundle_choose(context, tuple) != p || owners[0] != 11 || dropped != 10) return 58;
+    tuple[4] = 4;
+    if (bundle_choose(context, tuple) || failures != 14 || owners[0] != 11) return 59;
+    // The branch must guard the child read. The other handle is inaccessible.
+    word children[] = {2, 0, 2 << 8, (word)fallback, (word)p};
+    word links[] = {3, 0xffffffffUL, 3 << 8, (word)children, 1, 1};
+    if (pair_child(context, links) != p || pair_choose(context, links) != p ||
+        owners[0] != 13) return 60;
+    links[3] = 1;
+    links[4] = 0;
+    links[5] = (word)children;
+    if (pair_choose(context, links) != fallback || owners[2] != 3) return 61;
+    links[5] = 0;
+    if (pair_choose(context, links) || failures != 15 || owners[2] != 3 || dropped != 10) return 62;
     return 0;
 }

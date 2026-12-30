@@ -1,4 +1,4 @@
-use construct::{bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
+use construct::{Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -38,6 +38,7 @@ fn print_events(Vec<Event> events, Sample fallback) {
 
 shared class Holder {
     pub item: (Sample, int, float, bool, Sample),
+    pub links: (Pair, bool, Pair),
 }
 
 #[inline(never)]
@@ -46,6 +47,9 @@ fn print_bundle(Vec<Holder> items) {
     println(bundle_number(item).show())?;
     println(bundle_value(item).show())?;
     println(bundle_x(item).show())?;
+    println(bundle_choose(item).x.show())?;
+    println(pair_child(items[0].links).x.show())?;
+    println(pair_choose(items[0].links).x.show())?;
     println(bundle_first(item).x.show())?;
     println(bundle_last(item).active.show())?;
 }
@@ -79,9 +83,10 @@ fn main() {
         // ABI even when Coil can specialize immediate matches to $words.
         let events: Vec<Event> = [empty(), reading(n, -2.25, n < 0), saved(left, n + 4)];
         print_events(events, right)?;
-        let holder = new Holder(bundle(left, n + 4, -2.25, n < 0));
-        print_bundle([holder])?;
         let both = pair(left, left);
+        let other = new Pair(right, right);
+        let holder = new Holder(bundle(left, n + 4, -2.25, n < 0), (both, n < 0, other));
+        print_bundle([holder])?;
         let large = record(right, n + 20, n == 0);
         println(both.first.x.show())?;
         println(both.second.y.show())?;

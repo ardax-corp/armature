@@ -774,7 +774,10 @@ impl Reader {
     fn unpack_product(
         Source entry,
         RowBorrows rows,
-        bool allow_cross,
+        int blocks,
+        Vec<int> candidates,
+        Vec<int> tokens,
+        Vec<int> references,
         int count,
         bool scalar,
         string handler,
@@ -782,8 +785,6 @@ impl Reader {
     ) -> Result<(int, int), string> {
         let start = self.at;
         let object = -1;
-        let retained = -1;
-        let token = -1;
         let ids: Vec<int> = Vec::new();
         let used = 0;
         while used < count && ids.len() < 16 {
@@ -800,12 +801,13 @@ impl Reader {
             if used == 0 {
                 object = src;
             }
-            if src != object && scalar {
+            if src != object {
                 // A nested read belongs to the ordinary borrow checker.
                 self.at = before;
                 break;
             }
-            if src != object || slot != ids.len() {
+            if slot != ids.len() {
+                candidates.clear();
                 self.at = start;
                 return Ok((0, -1));
             }
@@ -819,37 +821,64 @@ impl Reader {
                self.at < self.data.len() &&
                self.data[self.at] as int == 52 {
                 self.at += 1;
-                token = self.value(Width::Bool)?;
-                if retained >= 0 || self.data[self.types + dst] as int != 3 || self.word()? != dst {
+                let token = self.value(Width::Bool)?;
+                if tokens.len() >= 2 ||
+                   position(tokens, token) >= 0 ||
+                   self.data[self.types + dst] as int != 3 ||
+                   self.word()? != dst {
                     raise "invalid MIR product retain";
                 }
                 self.expect(0)?;
-                retained = dst;
+                tokens.push(token);
+                candidates.push(dst);
                 used += 1;
             }
         }
-        if ids.len() < 2 || (!scalar && (used != count || retained < 0)) {
+        if ids.len() < 2 {
+            candidates.clear();
+            self.at = start;
+            return Ok((0, -1));
+        }
+        let expected = if candidates.len() == 2 {
+            3
+        } else {
+            1
+        };
+        if candidates.len() > 0 && (used != count || blocks != expected) {
+            raise "invalid MIR product selector";
+        }
+        if !scalar && candidates.len() == 0 && used == count && blocks == 1 {
             self.at = start;
             return Ok((0, -1));
         }
         if !self.is_borrowed_argument(entry, object) {
             raise "expected borrowed MIR product parameter";
         }
-        if token >= 0 && (position(ids, token) >= 0 || position(entry.inputs, token) >= 0) {
-            raise "duplicate MIR product retain token";
+        for token in tokens {
+            if position(ids, token) >= 0 || position(entry.inputs, token) >= 0 {
+                raise "duplicate MIR product retain token";
+            }
         }
-        // Checking the final slot covers every earlier offset. A scalar
-        // body may keep these references borrowed during further reads.
+        let retained = if candidates.len() == 1 {
+            candidates[0]
+        } else {
+            -1
+        };
+        // Checking the final slot covers every earlier offset. Further
+        // reads can borrow references while the caller roots the tuple.
         let last = ids.len() - 1;
         let address = self.field_address(entry, object, last, handler + "!field", ids[last], trace);
         for i in 0..ids.len() {
             let id = ids[i];
             if self.data[self.types + id] as int == 3 {
-                if scalar && (used < count || allow_cross) {
+                if candidates.len() == 0 && (used < count || blocks > 1) {
+                    if !scalar && blocks > 1 {
+                        references.push(id);
+                    }
                     rows.remember(id);
                     // The tuple owns all fields throughout the read region.
                     rows.fresh = false;
-                } else if id != retained {
+                } else if position(candidates, id) < 0 {
                     continue;
                 }
                 self.load_word(entry, Width::I64, address, (i - last) * 8);
@@ -3014,6 +3043,9 @@ impl Reader {
         let transfers: HashMap<int, int> = HashMap::new();
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
+        let candidates: Vec<int> = Vec::new();
+        let tokens: Vec<int> = Vec::new();
+        let references: Vec<int> = Vec::new();
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -3098,6 +3130,29 @@ impl Reader {
             let payload_start = -1;
             let payload_count = 0;
             let consumed = 0;
+            // Two references retained in the entry, one released on
+            // each return arm. The tuple keeps both live through the
+            // branch. Acquire only the surviving owner at return.
+            if candidates.len() == 2 {
+                if count != 1 || self.octet()? != 53 {
+                    raise "expected MIR product selector release";
+                }
+                let token = self.value(Width::Bool)?;
+                if position(tokens, token) >= 0 ||
+                   position(entry.inputs, token) >= 0 ||
+                   position(entry.outputs, token) >= 0 {
+                    raise "duplicate MIR product release token";
+                }
+                tokens.push(token);
+                let dropped = self.word()?;
+                self.expect(0)?;
+                let arm = position(candidates, dropped);
+                if arm < 0 {
+                    raise "wrong MIR product selector release";
+                }
+                retained = candidates[1 - arm];
+                consumed = 1;
+            }
             for i in 0..count {
                 if i < consumed {
                     continue;
@@ -3286,12 +3341,14 @@ impl Reader {
                    runtime &&
                    !owned &&
                    !niche &&
-                   !niche_result &&
-                   (scalar_return || n == 1) {
+                   !niche_result {
                     let (used, selected) = self.unpack_product(
                         block,
                         rows,
-                        allow_cross,
+                        n,
+                        candidates,
+                        tokens,
+                        references,
                         count,
                         scalar_return,
                         handler,
@@ -3309,7 +3366,11 @@ impl Reader {
                    (!owned || zero >= 0) &&
                    pending < 0 {
                     let dst = self.word()?;
-                    let (source, external) = self.vector_source(entry, rows, allow_cross)?;
+                    let nested = tag == 11 && references.len() > 0;
+                    let (source, external) = self.vector_source(entry, rows, allow_cross || nested)?;
+                    if external && nested && position(references, source) < 0 {
+                        raise "expected borrowed MIR product field";
+                    }
                     if external && source == field_value {
                         field_used = true;
                     } else {
@@ -3515,6 +3576,9 @@ impl Reader {
                 raise "missing MIR extern call";
             }
             let term = self.octet()?;
+            if candidates.len() == 2 && ((index == 0 && term != 1) || (index > 0 && term != 2)) {
+                raise "invalid MIR product selector exit";
+            }
             if rows.fresh && (!allow_cross || term == 2) {
                 raise "unused borrowed MIR vector";
             }
@@ -3560,6 +3624,12 @@ impl Reader {
                 block.operand = self.value(Width::Bool)?;
                 block.successors.push(self.word()?);
                 block.successors.push(self.word()?);
+                if candidates.len() == 2 &&
+                   (block.successors[0] == label ||
+                    block.successors[1] == label ||
+                    block.successors[0] == block.successors[1]) {
+                    raise "invalid MIR product selector branches";
+                }
             } else if term == 2 {
                 self.expect(1)?;
                 if scalar_return {

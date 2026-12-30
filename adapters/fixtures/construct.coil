@@ -76,6 +76,30 @@ fn bundle_x((Sample, int, float, bool, Sample) item) -> int {
     return a.x + b.x;
 }
 
+#[inline(never)]
+fn bundle_choose((Sample, int, float, bool, Sample) item) -> Sample {
+    let (a, n, f, flag, b) = item;
+    if flag {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn pair_child((Pair, bool, Pair) item) -> Sample {
+    let (a, flag, b) = item;
+    return a.second;
+}
+
+#[inline(never)]
+fn pair_choose((Pair, bool, Pair) item) -> Sample {
+    let (a, flag, b) = item;
+    if flag {
+        return a.second;
+    }
+    return b.first;
+}
+
 enum Event {
     Empty,
     Reading(int, float, bool),
@@ -239,6 +263,10 @@ fn main() {
     println(bundle_last(items[0]).x.show())?;
     println(bundle_value(items[0]).show())?;
     println(bundle_x(items[0]).show())?;
+    println(bundle_choose(items[0]).x.show())?;
+    let pairs = [(p, true, p)];
+    println(pair_child(pairs[0]).x.show())?;
+    println(pair_choose(pairs[0]).x.show())?;
     let r = record(a, 42, true);
     println(r.point.x.show())?;
     println(r.g.show())?;
