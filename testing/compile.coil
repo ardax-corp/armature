@@ -1,3 +1,5 @@
+use armature::dead::remove_dead_values;
+use armature::graph::transform_graph;
 use armature::ssa::scheduled_graph;
 use armature::loops::reorder;
 use armature::ssa::number_graph;
@@ -174,7 +176,7 @@ fn compile(Graph g, Native target) -> Result<Vec<byte>, Error> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 4 {
+    if argv.len() != 4 && (argv.len() != 5 || argv[4] != "--prune") {
         raise "expected architecture, test case and memory offset";
     }
     let raw = read_text(argv[2]).unwrap_or("");
@@ -184,6 +186,14 @@ fn main() {
     }
     let reader = new Reader(data, 0, parse_int(argv[3])?);
     let g = reader.graph();
+    if argv.len() == 5 {
+        g = match transform_graph(g, remove_dead_values) {
+            Ok(graph) => graph,
+            Err(_) => {
+                raise "invalid dead value rewrite";
+            },
+        };
+    }
     let target = linux_target(argv[1])?;
     if let Err(message) = check_case(target, g) {
         raise "symbolic check failed: " + message;

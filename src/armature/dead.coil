@@ -1,0 +1,138 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::passes::is_store;
+use armature::passes::remap_node;
+
+// -1 is dead. Reuse the mark table for local IDs when rebuilding blocks.
+class Marks {
+    pub ids: Vec<Vec<int>>,
+    pending: Vec<(int, int)>,
+}
+
+impl Marks {
+    pub fn keep(int b, int id) {
+        if id >= 0 && self.ids[b][id] < 0 {
+            self.ids[b][id] = 0;
+            self.pending.push((b, id));
+        }
+    }
+
+    pub fn trace(Graph g) -> bool {
+        let remaining = 0;
+        let incoming: Vec<Vec<(int, Edge)>> = Vec::with_capacity(g.blocks.len());
+        for block in g.blocks {
+            incoming.push(Vec::new());
+            let row: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
+            for i in 0..(block.params.len() + block.nodes.len()) {
+                row.push(-1);
+            }
+            remaining += row.len();
+            self.ids.push(row);
+        }
+        // Backedges to entry still have to supply the complete signature.
+        for i in 0..g.blocks[0].params.len() {
+            self.keep(0, i);
+        }
+        for b in 0..g.blocks.len() {
+            let block = g.blocks[b];
+            for i in 0..block.nodes.len() {
+                let node = block.nodes[i];
+                if is_store(node) || variable_inputs(node).is_some() {
+                    self.keep(b, block.params.len() + i);
+                }
+            }
+            match block.exit {
+                Exit::Return(id) => self.keep(b, id),
+                Exit::Trap(reason, site) => {
+                    self.keep(b, reason);
+                    self.keep(b, site);
+                },
+                Exit::Jump(e) => incoming[e.target].push((b, e)),
+                Exit::Branch(cond, yes, no) => {
+                    self.keep(b, cond);
+                    incoming[yes.target].push((b, yes));
+                    incoming[no.target].push((b, no));
+                },
+                Exit::Unset => {},
+            }
+        }
+        while let Some(item) = self.pending.pop() {
+            remaining -= 1;
+            let (b, id) = item;
+            let block = g.blocks[b];
+            if id < block.params.len() {
+                for pair in incoming[b] {
+                    let (source, edge) = pair;
+                    self.keep(source, edge.args[id]);
+                }
+                continue;
+            }
+            let node = block.nodes[id - block.params.len()];
+            if let Some(call) = variable_inputs(node) {
+                let (pointer, args) = call;
+                self.keep(b, pointer);
+                for arg in args {
+                    self.keep(b, arg);
+                }
+            } else {
+                let (a, c) = operands(node);
+                self.keep(b, a);
+                self.keep(b, c);
+            }
+        }
+        return remaining > 0;
+    }
+
+    pub fn edge(Vec<int> ids, Edge e) -> Edge {
+        let args: Vec<int> = Vec::new();
+        for i in 0..e.args.len() {
+            if self.ids[e.target][i] >= 0 {
+                args.push(ids[e.args[i]]);
+            }
+        }
+        return new Edge(e.target, args);
+    }
+}
+
+/// Use with transform_graph. Keep block indices and entry parameters stable.
+fn remove_dead_values(Graph g) -> Graph {
+    let marks = new Marks(Vec::with_capacity(g.blocks.len()), Vec::new());
+    if !marks.trace(g) {
+        return g;
+    }
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        let ids = marks.ids[blocks.len()];
+        let out = Block::new(Vec::new());
+        for i in 0..block.params.len() {
+            if ids[i] >= 0 {
+                ids[i] = out.params.len();
+                out.params.push(block.params[i]);
+            }
+        }
+        let id = block.params.len();
+        for node in block.nodes {
+            if ids[id] >= 0 {
+                ids[id] = out.push(remap_node(node, ids));
+            }
+            id += 1;
+        }
+        out.exit = match block.exit {
+            Exit::Return(v) => Exit::Return(ids[v]),
+            Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+            Exit::Jump(e) => Exit::Jump(marks.edge(ids, e)),
+            Exit::Branch(c, yes, no) => Exit::Branch(
+                ids[c],
+                marks.edge(ids, yes),
+                marks.edge(ids, no),
+            ),
+            Exit::Unset => Exit::Unset,
+        };
+        blocks.push(out);
+    }
+    return new Graph(blocks, g.result);
+}

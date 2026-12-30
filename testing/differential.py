@@ -119,9 +119,18 @@ def break_swap(arch, code):
 def check(arch, blocks, args, path, mutate=False):
     expected = interpret(blocks, *args)
     path.write_text(encode(blocks))
+    for flags in ([], ["--prune"]):
+        failure = check_variant(arch, path, args, expected, mutate, flags)
+        if failure:
+            kind, detail = failure
+            return kind, f"{flags}: {detail}"
+    return None
+
+
+def check_variant(arch, path, args, expected, mutate, flags):
     try:
         offset = DATA - args[0][2]
-        run = subprocess.run(["target/test-compile", arch, path, str(offset)],
+        run = subprocess.run(["target/test-compile", arch, path, str(offset), *flags],
                              capture_output=True, timeout=10)
     except subprocess.TimeoutExpired:
         return "timeout", "compiler exceeded 10 seconds"
@@ -286,6 +295,22 @@ def wide_loop(arch, path):
             raise RuntimeError(f"{arch} wide loop failed: {failure}")
 
 
+def dead_loop(arch, path):
+    # The accumulator keeps its own previous value live locally, but no
+    # observable operation ever consumes it, including after loop exit.
+    entry = Block(5)
+    count = entry.push("const", 64, 10)
+    entry.edges = [(1, [0, count, 1])]
+    body = Block(3)
+    remaining = body.push("sub", 64, 1, body.push("const", 64, 1))
+    acc = body.push("add", 64, 2, 0)
+    body.value = body.push("ne", 32, remaining, body.push("const", 64, 0))
+    body.edges = [(1, [0, remaining, acc]), (2, [0, acc])]
+    failure = check(arch, [entry, body, Block(2)], inputs(0), path)
+    if failure:
+        raise RuntimeError(f"{arch} dead accumulator failed: {failure}")
+
+
 def probe(arch, path):
     args = inputs(0)
     good = [Block(5, [("const", 64, (17,)), ("eq", 32, (0, 1))], 6,
@@ -315,6 +340,7 @@ def main():
         path = Path(tmp) / "case.txt"
         for arch in TARGETS:
             probe(arch, path)
+            dead_loop(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)
             constants(arch, path)

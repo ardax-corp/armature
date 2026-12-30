@@ -24,6 +24,16 @@ impl Inputs for PlainInputs {
     }
 }
 
+fn is_store(Node node) -> bool {
+    return match node {
+        Node::StoreAt(_, _, _) => true,
+        Node::StoreNarrowAt(_, _, _, _) => true,
+        Node::StoreNarrow(_, _, _) => true,
+        Node::Store(_, _) => true,
+        default => false,
+    };
+}
+
 fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     let count = params + nodes.len();
     let last: Vec<int> = Vec::with_capacity(count);
@@ -53,23 +63,10 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
             continue;
         }
         if last[id] < 0 {
-            match node {
-                Node::StoreAt(_, _, _) => {
-                    last[id] = id;
-                },
-                Node::StoreNarrowAt(_, _, _, _) => {
-                    last[id] = id;
-                },
-                Node::StoreNarrow(_, _, _) => {
-                    last[id] = id;
-                },
-                Node::Store(_, _) => {
-                    last[id] = id;
-                },
-                default => {
-                    continue;
-                },
+            if !is_store(node) {
+                continue;
             }
+            last[id] = id;
         }
         let (a, b) = policy.uses(nodes, params, node);
         if a >= 0 && last[a] < 0 {

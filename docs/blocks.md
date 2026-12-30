@@ -17,6 +17,7 @@ use armature::Target;
 use armature::ir::{Width, Node, Binary};
 use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
 use armature::reachability::remove_unreachable;
+use armature::dead::remove_dead_values;
 use armature::elf::graph_object;
 
 fn main() {
@@ -30,7 +31,8 @@ fn main() {
     diff.exit = Exit::Return(value);
 
     let graph = new Graph([entry, diff], w);
-    let compact = transform_graph(graph, remove_unreachable)?;
+    let reachable = transform_graph(graph, remove_unreachable)?;
+    let compact = transform_graph(reachable, remove_dead_values)?;
     let object = graph_object(Target::Aapcs64, "distance", compact)?;
 }
 ```
@@ -331,6 +333,21 @@ it reports the following errors from `armature::ir::Error`.
 sides, including signature preservation. The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,
 removes disconnected blocks and updates edge destinations.
+
+Use `transform_graph(g, remove_dead_values)?` from the [example](#example)
+to prune unused internal parameters and their incoming arguments. For
+example, a loop that carries a counter and an accumulator can drop the
+accumulator and its updates if nothing ever reads it outside those updates.
+The pass traces uses back from returns, branch conditions, trap metadata,
+calls, stores and vector kernels. It keeps the entry signature, including
+arguments on jumps back to entry. Ordinary loads with unused results can
+disappear. Represent observable reads with calls.
+
+Run this optional pass after inlining or removing unreachable blocks and
+before target lowering. Block indices stay stable, but local value IDs can
+change. Recompute liveness after the rewrite. The worklist visits each live
+value once, including values in loops. Skip this pass to avoid the extra
+graph traversal and storage when compilation latency matters most.
 
 `generate_graph(backend, g)` returns raw code. Use `new SystemV()` from
 `armature::x64` or `new Aapcs()` from `armature::a64` or

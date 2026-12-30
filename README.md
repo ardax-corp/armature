@@ -57,6 +57,8 @@ run once for the references still owned at failure.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.
+  An [optional optimization](docs/blocks.md#validation-passes-and-emission)
+  removes unused block arguments and computations across loops.
 - Use [function-wide IDs](docs/blocks.md#function-wide-value-ids) for
   direct references to dominating definitions, use counts and live inputs.
   [Loop-aware layout](docs/blocks.md#loop-aware-layout) keeps loop bodies
