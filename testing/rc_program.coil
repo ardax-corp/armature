@@ -110,11 +110,17 @@ fn main() {
         println(copies[4].size.show())?;
     }
     let group = batch(3, 5);
+    let indexed = index_buffers(3, group.first);
+    let copies = repeat_buffer(5, group.third);
+    let pairs = alternate(3, group.first, group.first);
     println(group.first.ids.len().show())?;
     println(group.second.bytes.len().show())?;
     println(group.third.size.show())?;
     println(group.count.show())?;
     println(group.offset.show())?;
+    println(indexed.items[2].size.show())?;
+    println(copies[4].size.show())?;
+    println(pairs[5].size.show())?;
     let n = -8;
     while n <= 8 {
         let left = sample(n, -1.25, n < 0);

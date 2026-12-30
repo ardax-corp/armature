@@ -412,11 +412,28 @@ fn byte_values(Vec<Source> blocks) -> HashSet<int> {
     return values;
 }
 
+// Consuming vector loops append one cleanup word per argument after
+// the builder slots. Keep the two sets separate so input handles can
+// never act as builder phi inputs, even when arguments alias.
+fn append_inputs(Vec<int> snapshot, Vec<int> owners, int released, int zero) {
+    for i in 0..owners.len() {
+        snapshot
+            .push(
+                if i < released {
+                    zero
+                } else {
+                    owners[i]
+                },
+            );
+    }
+}
+
 // Elements use compiler-assigned homes. Builders use stable owner slots
 // in construction order, independent of temporary homes. The same
 // instruction can run again only after every path has emptied the home.
 // Resolve uses after decoding so block order never acts as dominance.
 fn verify_elements(
+    Vec<int> owners,
     Vec<int> appends,
     bool builder,
     bool dual_builder,
@@ -458,6 +475,7 @@ fn verify_elements(
         for id in incoming[index] {
             live.push(id);
         }
+        let released = 0;
         let pushed = -1;
         let pending_slot = 0;
         let wrapper = -1;
@@ -480,6 +498,7 @@ fn verify_elements(
                     for id in live {
                         snapshot.push(id);
                     }
+                    append_inputs(snapshot, owners, released, zero);
                     nodes.push(Node::Direct("!owners", snapshot, Width::I64));
                     outputs.push(OWNER_SNAPSHOT);
                 }
@@ -509,7 +528,16 @@ fn verify_elements(
                     active = -1;
                     continue;
                 }
-                if builder && key.starts_with("!pair_owner") {
+                if key == "!drop_input" {
+                    if released >= owners.len() ||
+                       args[1] != owners[released] ||
+                       block.successors.len() > 0 ||
+                       block.split.is_some() {
+                        raise "invalid MIR builder input lifetime";
+                    }
+                    released += 1;
+                    block.nodes[j] = Node::Direct(handler + "!count", args, w);
+                } else if builder && key.starts_with("!pair_owner") {
                     if pair_slot >= homes {
                         raise "invalid MIR option cleanup slots";
                     }
@@ -746,6 +774,7 @@ fn verify_elements(
                         for id in live {
                             args.push(id);
                         }
+                        append_inputs(args, owners, released, zero);
                         block.nodes[j] = Node::Direct(key, args, w);
                         // A failed push leaves the prior owner live. Only
                         // the success edge can use the returned handle.
@@ -804,7 +833,9 @@ fn verify_elements(
                 raise "invalid split in MIR element loop";
             }
             if choice.power {
-                choice.owners = live;
+                let snapshot = live;
+                append_inputs(snapshot, owners, released, zero);
+                choice.owners = snapshot;
                 block.split = Some(choice);
             }
             blocks[index] = block;

@@ -83,3 +83,39 @@ for candidate in (data.replace(masked, reverse),
                   data.replace(struct.pack("<BQI", 0, 255, 14), struct.pack("<BQI", 0, 127, 14))):
     section.write_bytes(candidate)
     assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+
+# Each consuming input must have a distinct initial home, a matching
+# clear/release and a separate slot even when the caller passes aliases.
+section = Path(sys.argv[2])
+data = section.read_bytes()
+command[2] = ("index_buffers$own,alternate$own,repeat_buffer$own,"
+              "Vec::with_capacity$scalar,Vec::with_capacity$ptr")
+command[3] = section
+assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+missing = subprocess.run(command[:-2], capture_output=True)
+assert missing.returncode and not missing.stdout
+reject("BIII", (34, 32, 1, 31), (34, 32, 0, 31), "unexpected MIR cleanup word")
+reject("BIII", (34, 36, 1, 35), (34, 36, 0, 35), "wrong MIR builder input clear")
+reject("BIIB", (53, 28, 2, 0), (53, 28, 1, 0), "unexpected MIR cleanup word")
+reject("BIIB", (53, 38, 1, 0), (53, 38, 30, 0), "unexpected MIR cleanup word")
+reject("BIIB", (53, 28, 1, 0), (53, 28, 2, 0), "unexpected MIR cleanup word")
+reject("BIIBBBII", (53, 28, 2, 0, 2, 1, 21, 0), (53, 28, 2, 0, 2, 1, 1, 0), "wrong MIR lane builder return")
+
+# Move the complete, internally balanced release sequence from the exit
+# to the back edge. All counts and SSA IDs remain valid, but the next
+# iteration would use both inputs after their owners had been released.
+loop = struct.pack("<IIBIII", 2, 3, 17, 10, 21, 1)
+edge = struct.pack("<BIII", 0, 1, 3, 6)
+assert data.count(loop) == 1
+body = data.index(loop) + 8
+jump = body + 2 * struct.calcsize("<BIII") + struct.calcsize("<BBBIII")
+assert data[jump:jump + len(edge)] == edge
+start = jump + len(edge)
+end = start + 2 * struct.calcsize("<BQIBIIIBIIB")
+assert data[end:end + 6] == struct.pack("<BBI", 2, 1, 21)
+for move in (False, True):
+    drops = data[start:end] if move else b""
+    section.write_bytes(data[:body-4] + struct.pack("<I", 9 if move else 3)
+                        + data[body:jump] + drops + edge[:-4] + bytes(4) + data[end:])
+    run = subprocess.run(command, capture_output=True)
+    assert run.returncode and not run.stdout and b"incomplete MIR builder input release" in run.stderr, run

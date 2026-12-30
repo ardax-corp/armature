@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 739 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 744 allocation calls, 204 structural comparisons,
 153 string comparisons, 4529 length reads,
 102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 321 reservations, 2 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 325 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 186 appends, 34 reference stores, 2685 retains and 1600 release calls to the
+checks, 198 appends, 34 reference stores, 2691 retains and 1605 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1476,8 +1476,47 @@ count skips the fill. The scalar fallback uses the same storage check.
 If an append or bulk fill fails, cleanup receives the last successful vector handle,
 including all earlier entries. For `index_buffers`, the ID vector comes
 first and the pointer vector second. Never queue the borrowed arguments
-separately. These examples require borrowed inputs. Consuming `$own`
-variants of these loops are currently unsupported.
+separately.
+
+### Transfer input references to a vector builder
+
+The same archive also contains consuming variants. Quote the names to
+keep the shell from expanding `$own`.
+
+```bash
+scripts/archive-object.sh target/buffers.ccoil --closure \
+    'index_buffers$own,alternate$own,repeat_buffer$own' \
+    x86_64 target/owned-vectors.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+The signatures and results match the borrowed versions. The caller
+transfers **one owned reference per heap argument** at entry. For
+`alternate$own(context, 3, a, a)`, supply two owners of `a`. Retain
+another reference first if the caller needs to keep using `a`.
+The callee releases its inputs in parameter order after the loop,
+including when the loop executes zero times. Each stored occurrence
+still owns one reference. Release the returned object or vector once.
+
+On failure the builder queues its current vector handles first, followed
+by one word per transferred input in parameter order. Copy the words
+before returning from `queue_cleanup` and release every nonzero word
+once, including duplicates. A failed capacity constructor can also queue
+its own separate cleanup record before the builder's record.
+
+| Function | Cleanup words in order |
+| --- | --- |
+| `alternate$own` | items, first input, second input |
+| `repeat_buffer$own` | items, input |
+| `index_buffers$own` | IDs, items, input |
+
+A handle is zero until its constructor succeeds. The input slot is zero
+if final object allocation fails in `index_buffers$own`, since the
+function already released the input before that allocation. The importer
+requires the input homes at entry and a matching sequence of clears and
+releases immediately before return or final object construction. Early
+releases inside the loop and moving an input into a single append remain
+unsupported.
 
 ### Construct an object from several owned results
 

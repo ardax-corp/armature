@@ -4410,6 +4410,7 @@ impl Reader {
             let pending = -1;
 
             let clear = -1;
+            let released_inputs = 0;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
             let payload_start = -1;
@@ -4659,10 +4660,11 @@ impl Reader {
                    index == 0 &&
                    n > 1 &&
                    kind == 3 &&
-                   !owned &&
+                   (!owned || (zero >= 0 && !niche && owners.len() > 0)) &&
                    retention == Retention::Cleanup &&
-                   ((!builder && (i == 0 || (i == 1 && (capacity >= 0 || leading_integer)))) ||
-                    (vector_builder && i == 3 && self.homes.len() == 1)) {
+                   ((!builder &&
+                     (i == 0 || (!owned && i == 1 && (capacity >= 0 || leading_integer)))) ||
+                    (vector_builder && i == 3 && self.homes.len() == owners.len() + 1)) {
                     let (id, _, key) = self.managed_call(
                         true,
                         element_uses,
@@ -4681,6 +4683,45 @@ impl Reader {
                     vector_builder = true;
                     checked_helpers = true;
                     continue;
+                }
+                // An owning loop keeps every input until a contiguous
+                // clear/release suffix. Only final object construction
+                // may follow it, so no loop edge can reuse a dead input.
+                if vector_builder &&
+                   owned &&
+                   tag == 34 &&
+                   i + 1 < count &&
+                   self.at + 12 < self.data.len() &&
+                   self.data[self.at + 12] as int == 53 {
+                    let end = if dual_builder {
+                        6
+                    } else {
+                        0
+                    };
+                    if released_inputs >= owners.len() ||
+                       i + 2 + (owners.len() - released_inputs - 1) * 3 + end != count {
+                        raise "misplaced MIR builder input release";
+                    }
+                    self.builder_clear(block, released_inputs)?;
+                    self.expect(53)?;
+                    let token = self.value(Width::Bool)?;
+                    let source = owners[released_inputs];
+                    self.pad_word(source)?;
+                    self.expect(0)?;
+                    let _ = self.home_words.insert(token);
+                    let one = self.temporary(block, Node::Const(Width::I64, 1));
+                    let _ = self.temporary(
+                        block,
+                        Node::Direct("!drop_input", [context, source, one], Width::I64),
+                    );
+                    released_inputs += 1;
+                    consumed = i + 2;
+                    continue;
+                }
+                if released_inputs > 0 &&
+                   tag != 0 &&
+                   !(dual_builder && tag == 16 && released_inputs == owners.len()) {
+                    raise "use after MIR builder input release";
                 }
                 // Two builders finish with a copy, a move and a release.
                 // A single builder moves directly before its home clear.
@@ -5768,7 +5809,11 @@ impl Reader {
                     self.runtime_count(block, handler, context, source, 1);
                     continue;
                 }
-                if owned && tag > 2 && tag != 4 && !(zero >= 0 && (tag == 3 || tag == 5)) {
+                if owned &&
+                   !vector_builder &&
+                   tag > 2 &&
+                   tag != 4 &&
+                   !(zero >= 0 && (tag == 3 || tag == 5)) {
                     raise "unsupported owning MIR instruction";
                 }
                 if managed && !scalar_return && tag == 52 {
@@ -5829,7 +5874,7 @@ impl Reader {
                     flags,
                     handler,
                     wrapping,
-                    zero >= 0,
+                    zero >= 0 && !vector_builder,
                     symbols,
                     trace,
                 )?;
@@ -5872,6 +5917,12 @@ impl Reader {
             }
             if consuming_constructor && term != 2 {
                 raise "expected shared MIR constructor return";
+            }
+            if owned &&
+               vector_builder &&
+               ((term == 2 && (released_inputs != owners.len() || (dual_builder && !constructed))) ||
+                (term != 2 && released_inputs > 0)) {
+                raise "incomplete MIR builder input release";
             }
             if vector_builder && constructed && term != 2 {
                 raise "expected MIR builder object return";
@@ -6004,7 +6055,7 @@ impl Reader {
                         self.runtime_count(block, handler, context, retained, 0);
                     }
                     returned = true;
-                } else if owned {
+                } else if owned && !vector_builder {
                     block.operand = self.word()?;
                     if consuming_constructor && block.operand != retained {
                         raise "wrong shared MIR constructor result";
@@ -6219,7 +6270,11 @@ impl Reader {
             for key in constructors {
                 appends.push(0);
             }
+            if element_homes + owners.len() > 4080 / 8 {
+                raise "too many MIR builder cleanup words";
+            }
             blocks = verify_elements(
+                owners,
                 appends,
                 builder,
                 dual_builder,
@@ -6233,6 +6288,7 @@ impl Reader {
                 empty,
                 handler,
             )?;
+            element_homes += owners.len();
             for i in 0..constructors.len() {
                 self.vector_builders.push((constructors[i], appends[i]));
             }
@@ -6242,7 +6298,8 @@ impl Reader {
         }
         // shared_object already verifies the full straight-line lifetime
         // of the sole input, including its release before the child call.
-        if owned && !consuming_constructor {
+        // verify_elements handles the input release suffix for builders.
+        if owned && !consuming_constructor && !vector_builder {
             for cast in unwraps {
                 let _ = transfers.insert(cast.dst, cast.object);
             }

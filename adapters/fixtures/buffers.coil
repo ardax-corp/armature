@@ -81,6 +81,9 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    println(alternate(3, buffers(3), buffers(5))[2].size.show())?;
+    println(index_buffers(3, buffers(3)).items[1].size.show())?;
+    println(repeat_buffer(3, buffers(3))[2].size.show())?;
     let first = buffers(3);
     let second = buffers(5);
     println(repeat_buffer(3, first)[1].size.show())?;
