@@ -1,0 +1,74 @@
+// Format 35 $words bodies carry at most common::PACKED_KIND_WORDS
+// non-reference fields. Keep their source types until linkage is checked.
+use armature::ir::Width;
+use collections::map::HashMap;
+
+enum DoubleResults {
+    Unspecified,
+    Indirect,
+    Homogeneous,
+}
+
+class WordBinding {
+    pub label: int,
+    pub symbol: string,
+    pub params: Vec<Width>,
+    pub fields: Vec<Width>,
+}
+
+fn prepend<T>(T head, Vec<T> tail) -> Vec<T> {
+    let values: Vec<T> = Vec::with_capacity(tail.len() + 1);
+    values.push(head);
+    for value in tail {
+        values.push(value);
+    }
+    return values;
+}
+
+// IndirectResult erases the entire layout. A mismatch can write past
+// caller storage. Encode two bits per field with a leading length marker,
+// leaving 0..3 for two-word Boolean flags.
+fn result_width(
+    HashMap<int, int> shapes,
+    int label,
+    Vec<Width> fields,
+    DoubleResults abi,
+) -> Result<Width, string> {
+    let count = fields.len();
+    if count < 3 || count > 16 {
+        raise "expected 3 to 16 MIR result words";
+    }
+    let code = 1;
+    let doubles = true;
+    for w in fields {
+        code = code << 2;
+        if w == Width::F64 {
+            code += 1;
+        } else {
+            doubles = false;
+            if w == Width::Bool {
+                code += 2;
+            } else if w != Width::I64 {
+                raise "invalid MIR result field";
+            }
+        }
+    }
+    if label != 0xffffffff {
+        if shapes.get_or(label, code) != code {
+            raise "MIR call signature mismatch in result words";
+        }
+        let _ = shapes.insert(label, code);
+    }
+    if doubles && count <= 4 {
+        if abi == DoubleResults::Unspecified {
+            raise "select the target ABI for homogeneous double results";
+        }
+        if abi == DoubleResults::Homogeneous {
+            if count == 3 {
+                return Ok(Width::F64TripleResult);
+            }
+            return Ok(Width::F64QuadResult);
+        }
+    }
+    return Ok(Width::IndirectResult);
+}

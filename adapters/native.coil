@@ -1,9 +1,11 @@
+use coil::words::WordBinding;
+use coil::words::DoubleResults;
 use coil::externs::CBinding;
 use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_typed_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -96,6 +98,7 @@ fn main() {
     }
     let bindings: Vec<Binding> = Vec::new();
     let pairs: Vec<PairBinding> = Vec::new();
+    let words: Vec<WordBinding> = Vec::new();
     let externs: Vec<CBinding> = Vec::new();
     let slots: Vec<(int, Width)> = Vec::new();
     let globals: Vec<StaticBinding> = Vec::new();
@@ -225,7 +228,13 @@ fn main() {
             }
             let fields = parts[0].split("+");
             let params = parameters(parts)?;
-            if argv[at] == "--import" && fields.len() == 2 {
+            if argv[at] == "--import" && fields.len() > 2 {
+                let types: Vec<Width> = Vec::new();
+                for field in fields {
+                    types.push(width(field)?);
+                }
+                words.push(new WordBinding(id, symbol, params, types));
+            } else if argv[at] == "--import" && fields.len() == 2 {
                 pairs
                     .push(
                         new PairBinding(id, symbol, params, width(fields[0])?, width(fields[1])?),
@@ -279,7 +288,7 @@ fn main() {
     } else if retain != "" {
         import_retained(data, names, retain, handler, locations)?
     } else {
-        import_typed_group(
+        import_word_group(
             data,
             names,
             options,
@@ -289,6 +298,12 @@ fn main() {
             trace,
             externs,
             pairs,
+            words,
+            if spec.homogeneous_double_results() {
+                DoubleResults::Homogeneous
+            } else {
+                DoubleResults::Indirect
+            },
         )?
     };
     let dispatchers: HashSet<string> = HashSet::new();

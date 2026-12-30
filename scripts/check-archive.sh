@@ -23,6 +23,8 @@ roots=chosen,read_or,distance,difference,combine_pair,reversed
 "$driver" "$work/pairs.ccoil" values,swap_flags,flagged_number "$(uname -m)" "$work/pair-values.o"
 cc -O2 -Wall -Wextra -Werror tests/pairs.c "$work/pair-calls.o" "$work/pair-values.o" -o "$work/pairs"
 "$work/pairs"
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/words.coil -o "$work/words.ccoil"
+python3 testing/word_results.py "$work"
 input=$work/input.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/group.coil -o "$input"
 "$driver" "$input" --list > "$work/entries"

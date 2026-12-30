@@ -1,0 +1,59 @@
+use io::sync::println;
+
+#[inline(never)]
+fn triple(int a, float b, int c) -> (int, float, int) {
+    return (c, b, a);
+}
+
+#[inline(never)]
+fn word_mix(int x, int y) -> int {
+    let (a, b, c) = triple(x, 2.5, y);
+    let (d, e, f) = triple(y, b, x);
+    return a ^ d;
+}
+
+#[inline(never)]
+fn three_doubles(float a, float b, float c) -> (float, float, float) {
+    return (c, a, b);
+}
+
+#[inline(never)]
+fn shifted(float x, float y, float z) -> float {
+    let (a, b, c) = three_doubles(x, y, z);
+    return a - b + c;
+}
+
+#[inline(never)]
+fn four_doubles(float x, float y) -> (float, float, float, float) {
+    return (x, y, x + y, x - y);
+}
+
+#[inline(never)]
+fn diagonal(float x, float y) -> float {
+    let (a, b, c, d) = four_doubles(x, y);
+    return c * d;
+}
+
+#[inline(never)]
+fn packet(int key, float amount, bool active) -> (bool, int, float, bool, int) {
+    if active {
+        return (true, key, amount, false, 37);
+    }
+    return (false, 0, -amount, true, key);
+}
+
+#[inline(never)]
+fn amount_if(int key, float amount, bool active) -> float {
+    let (a, k, f, b, t) = packet(key, amount, active);
+    if a && !b {
+        return f;
+    }
+    return f + 1.0;
+}
+
+fn main() {
+    println(word_mix(64, 9).show())?;
+    println(shifted(1.0, 3.0, 4.0).show())?;
+    println(diagonal(5.0, 2.0).show())?;
+    println(amount_if(71, 3.25, false).show())?;
+}

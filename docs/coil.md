@@ -70,7 +70,8 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
     aarch64-macos target/group-apple.o --optimize --unwind-tables
 ```
 
-Use these new targets for standalone scalar functions and [two-word results](#return-two-scalar-words). The current Coil
+Use these new targets for standalone scalar functions, [two-word results](#return-two-scalar-words)
+and [larger flattened tuples](#return-three-to-sixteen-scalar-words). The current Coil
 runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
 requires Linux. [Atomic helpers](#link-atomic-word-operations) and archive `--debug-lines`
 support Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
@@ -441,7 +442,9 @@ runtime integration work.
 ## Compile selected functions from a Coil archive
 
 Use this optional Linux driver to compile selected functions from a trusted
-`.ccoil` file, including [two-word results](#return-two-scalar-words). It calls Coil's archive reader, checks the
+`.ccoil` file, including [two-word results](#return-two-scalar-words) and
+[larger flattened tuples](#return-three-to-sixteen-scalar-words).
+It calls Coil's archive reader, checks the
 memory strategy bindings and passes the selected bodies to the
 [binary MIR adapter](#binary-mir-from-a-compiler-driver). This avoids
 formatting and parsing diagnostic text. The selector reads the archive
@@ -1014,14 +1017,16 @@ A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
 optimized `NativeBody` values with their body ID map and inline scopes. Send
 the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with entry block zero,
-scalar arguments and one scalar result or [two scalar words](#return-two-scalar-words). The inner name must match the
+scalar arguments and a scalar, [two-word](#return-two-scalar-words) or
+[larger flattened result](#return-three-to-sixteen-scalar-words).
+The inner name must match the
 public key after removing an applicable owning suffix and any
 [fixed overload suffix](#compile-selected-functions-from-a-coil-archive).
 It supports the integer, floating-point, Boolean, phi and select operations
 described above, including the [numeric intrinsics](#numeric-intrinsics).
 [Explicit dispatchers](#dispatch-function-parameters)
 support indirect calls through incoming function parameters. General
-heap operations, cleanup pads and results wider than two words are unsupported.
+heap operations and cleanup pads need separate runtime support.
 For source-level diagnostics, opt into [trap locations](#report-source-locations-for-traps).
 
 To try the file-based driver on an actual compiler fixture, run from
@@ -1103,6 +1108,75 @@ the word and every producer return uses a literal zero or one. A typed
 import alone cannot establish that property.
 
 Use two-word results in standalone mode. Managed returns use [separate contracts](#use-one-word-options-and-results).
+
+### Return three to sixteen scalar words
+
+Coil sometimes specializes a function that returns a tuple. For example,
+the [fixture](../adapters/fixtures/words.coil) has a `triple` function
+that allocates a tuple and a `triple$words` entry that returns its fields
+directly. The binary adapter accepts the latter in standalone mode.
+Check `--list` on your archive. The compiler decides which entries to
+generate and may keep a tuple on the heap. Use `--closure` on a caller
+to follow the actual labels. Quote names containing `$` in shell commands.
+
+With the [archive tools](#compile-selected-functions-from-a-coil-archive)
+installed, try this on x86-64 Linux.
+
+```sh
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/words.coil -o target/words.ccoil
+scripts/archive-object.sh target/words.ccoil --list | grep '\$words'
+scripts/archive-object.sh target/words.ccoil --closure \
+    word_mix,shifted,diagonal,amount_if x86_64 target/words.o \
+    --optimize --unwind-tables --debug-lines
+cc -O2 tests/words.c target/words.o -o target/check-words
+target/check-words
+```
+
+Declare a naturally aligned C struct in the exact order of the flattened
+MIR fields. Use `int64_t` for integers and Boolean words (0 or 1) and
+`double` for F64. Ordinary Boolean parameters still use `_Bool`.
+The [C checks](../tests/words.c) use the GCC and Clang extension for
+`$` in identifiers. For example, the mixed triple has this signature.
+
+```c
+#include <stdint.h>
+struct triple_fields { int64_t left; double scale; int64_t right; };
+extern struct triple_fields triple$words(int64_t, double, int64_t);
+```
+
+For separate compilation, build the caller and provider from the same
+archive. Link both objects with your program.
+
+```sh
+scripts/archive-object.sh target/words.ccoil --closure word_mix x86_64 \
+    target/mix.o --import '@triple$words' 'triple$words' i64+f64+i64,i64,f64,i64
+scripts/archive-object.sh target/words.ccoil 'triple$words' x86_64 target/triple.o
+```
+
+Only visible arguments belong in the import signature. The driver
+checks every declared result field against each call before reducing
+the signature to the platform ABI. For external providers, ensure the
+implementation actually matches the declaration. An incorrect result
+size can overrun caller storage.
+
+On Linux AArch64 and Apple ARM64, three or four doubles return in
+floating-point registers. The other supported layouts use the target's
+[hidden result buffer](calls.md#indirect-struct-results). Armature
+loads each result before reusing one stack slot per caller, sized to
+its largest flattened call. No tuple allocation or runtime hook is
+needed. Format 35 limits these results to 16 words. Heap references
+and managed returns are outside this interface.
+
+Library users can call `coil::section::import_word_group` with the same
+arguments as `import_typed_group`, followed by a `Vec<WordBinding>` and
+a `DoubleResults` value from `coil::words`. Construct each binding as
+`new WordBinding(label, symbol, params, fields)` using vectors of scalar
+widths. Use `DoubleResults::Homogeneous` when
+`TargetSpec.homogeneous_double_results()` is true and
+`DoubleResults::Indirect` otherwise. The target-independent readers
+use `DoubleResults::Unspecified` and reject the three- and four-double
+cases until you select a convention.
 
 ### Return a retained parameter
 

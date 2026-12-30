@@ -1,3 +1,4 @@
+use coil::words::{DoubleResults, WordBinding, prepend, result_width};
 use armature::ir::{word_pair_width, two_fields};
 use coil::niche::Unwrap;
 use coil::niche::verify_unwraps;
@@ -382,7 +383,10 @@ class Reader {
     access: MemoryAccess,
     globals: HashMap<int, StaticBinding>,
     contracts: HashMap<int, Vec<byte>>,
-    pair_flags: HashMap<int, int>,
+    result_shapes: HashMap<int, int>,
+    doubles: DoubleResults,
+    word_slot: int,
+    word_bytes: int,
     next: int,
     has_copy: bool,
     has_capture: bool,
@@ -1091,12 +1095,12 @@ impl Reader {
         if second == Width::Bool {
             flags += 2;
         }
-        if let Some(prior) = self.pair_flags.get(label) {
+        if let Some(prior) = self.result_shapes.get(label) {
             if prior != flags {
                 raise "MIR call signature mismatch in Boolean pair";
             }
         } else {
-            let _ = self.pair_flags.insert(label, flags);
+            let _ = self.result_shapes.insert(label, flags);
         }
     }
 
@@ -1109,6 +1113,56 @@ impl Reader {
             block.nodes.push(field);
         }
         block.outputs.push(dst);
+    }
+
+    pub fn word_import(WordBinding item, DoubleResults abi) -> Result<Width, string> {
+        return result_width(self.result_shapes, item.label, item.fields, abi);
+    }
+
+    fn word_call(Source block, string key, int target, Vec<int> ids, Vec<int> args) {
+        let fields: Vec<Width> = Vec::with_capacity(ids.len());
+        for id in ids {
+            fields.push(self.width(id)?);
+        }
+        let result = result_width(self.result_shapes, target, fields, self.doubles)?;
+        // Load the complete value before another call can overwrite the
+        // buffer. One slot in the entry block serves every call and loop.
+        if self.word_slot < 0 {
+            self.word_slot = self.next;
+            self.next += 1;
+        }
+        if ids.len() * 8 > self.word_bytes {
+            self.word_bytes = ids.len() * 8;
+        }
+        let call = Node::Direct(key, prepend(self.word_slot, args), result);
+        let _ = self.temporary(block, call);
+        for i in 0..ids.len() {
+            let field = Node::LoadAt(pair_field(fields[i]), self.word_slot, i * 8);
+            if fields[i] == Width::Bool {
+                let raw = self.temporary(block, field);
+                block.nodes.push(Node::Convert(Conversion::ToBool, raw));
+            } else {
+                block.nodes.push(field);
+            }
+            block.outputs.push(ids[i]);
+        }
+    }
+
+    fn word_return(Source block, int destination, Vec<Width> fields) {
+        for i in 0..fields.len() {
+            if i == 1 {
+                self.expect(1)?;
+            }
+            if i == 2 && self.word()? != fields.len() - 2 {
+                raise "wrong MIR return word count";
+            }
+            let value = self.value(fields[i])?;
+            if fields[i] == Width::Bool {
+                value = self.scalar_word(block, value, Width::Bool);
+            }
+            let _ = self.temporary(block, Node::StoreAt(destination, i * 8, value));
+        }
+        block.operand = destination;
     }
 
     fn instruction(
@@ -1336,8 +1390,21 @@ impl Reader {
             } else if extra != 0 {
                 raise "invalid MIR call result layout";
             }
-            if self.word()? != 0 {
-                raise "more than two MIR call results unsupported";
+            let more = self.word()?;
+            if more > 0 {
+                if high < 0 || more > 14 {
+                    raise "invalid MIR call word count";
+                }
+                let ids: Vec<int> = [dst, high];
+                for i in 0..more {
+                    ids.push(self.word()?);
+                }
+                let target = self.word()?;
+                let count = self.word()?;
+                let args = self.arguments(count, target)?;
+                let key = trace.call_key(handler + "#" + target.show(), dst);
+                self.word_call(block, key, target, ids, args)?;
+                return;
             }
             let target = self.word()?;
             let count = self.word()?;
@@ -2672,6 +2739,8 @@ impl Reader {
         self.count = self.word()?;
         // Follow the type table and the four mul_fits slots per ID.
         self.next = 5 * self.count;
+        self.word_slot = -1;
+        self.word_bytes = 0;
         self.factory = self.factories.get(label_id);
         self.forward_to = self.wrappers.get_or(label_id, -1);
         self.has_copy = false;
@@ -2788,18 +2857,33 @@ impl Reader {
         };
         let first = result;
         let high = self.octet()?;
+        let more = self.word()?;
+        if more > 14 || (more > 0 && high == 255) {
+            raise "invalid MIR result word count";
+        }
+        let fields: Vec<Width> = Vec::new();
+        let destination = -1;
         if high != 255 {
             if managed || self.factory.is_some() {
                 raise "multiple managed MIR results unsupported";
             }
             let second = scalar(high)?;
-            if label_id != 0xffffffff {
-                self.pair_contract(label_id, first, second)?;
+            if more == 0 {
+                if label_id != 0xffffffff {
+                    self.pair_contract(label_id, first, second)?;
+                }
+                result = pair_result(pair_field(first), pair_field(second))?;
+            } else {
+                fields = [first, second];
+                for i in 0..more {
+                    fields.push(scalar(self.octet()?)?);
+                }
+                result = result_width(self.result_shapes, label_id, fields, self.doubles)?;
+                destination = self.next;
+                self.next += 1;
+                entry.params = prepend(Width::I64, entry.params);
+                entry.inputs = prepend(destination, entry.inputs);
             }
-            result = pair_result(pair_field(first), pair_field(second))?;
-        }
-        if self.word()? != 0 {
-            raise "more than two MIR results unsupported";
         }
         let layout = self.octet()?;
         if (high != 255 && layout != 1) ||
@@ -2817,7 +2901,7 @@ impl Reader {
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
-        let tags_only = high == 0;
+        let tags_only = high == 0 && more == 0;
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
         // matching the returned phi until every arm has been decoded.
@@ -3421,6 +3505,8 @@ impl Reader {
                     joins.push((blocks.len(), phi));
                     returned = true;
                     block.operand = id;
+                } else if more > 0 {
+                    self.word_return(block, destination, fields)?;
                 } else if high != 255 {
                     let x = self.value(first)?;
                     self.expect(1)?;
@@ -3441,7 +3527,7 @@ impl Reader {
                 if high == 255 {
                     self.expect(0)?;
                 }
-                if self.word()? != 0 {
+                if more == 0 && self.word()? != 0 {
                     raise "extra MIR return words unsupported";
                 }
             } else {
@@ -3456,6 +3542,10 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if self.word_slot >= 0 {
+            entry.nodes = prepend(Node::StackSlot(self.word_bytes), entry.nodes);
+            entry.outputs = prepend(self.word_slot, entry.outputs);
         }
         if tags_only {
             let _ = self.tag_producers.insert(name);
@@ -3766,6 +3856,8 @@ fn decode_group(
     Trace trace,
     Vec<CBinding> externs,
     Vec<PairBinding> pairs,
+    Vec<WordBinding> words,
+    DoubleResults doubles,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -3942,6 +4034,9 @@ fn decode_group(
         globals,
         HashMap::new(),
         HashMap::new(),
+        doubles,
+        -1,
+        0,
         0,
         false,
         false,
@@ -4049,8 +4144,8 @@ fn decode_group(
     // Append normalized declarations to a private list, so reusing the
     // caller's Imports across groups never accumulates bindings.
     let bindings = options.bindings;
-    if pairs.len() > 0 {
-        bindings = Vec::with_capacity(options.bindings.len() + pairs.len());
+    if pairs.len() > 0 || words.len() > 0 {
+        bindings = Vec::with_capacity(options.bindings.len() + pairs.len() + words.len());
         for item in options.bindings {
             bindings.push(item);
         }
@@ -4058,6 +4153,19 @@ fn decode_group(
             let w = pair_result(pair_field(item.first), pair_field(item.second))?;
             reader.pair_contract(item.label, item.first, item.second)?;
             bindings.push(new Binding(item.label, item.symbol, new Prototype(item.params, w)));
+        }
+        let layouts: HashMap<string, Vec<Width>> = HashMap::new();
+        for item in words {
+            if let Some(prior) = layouts.get(item.symbol) {
+                if prior != item.fields {
+                    raise "conflicting MIR result layouts for " + item.symbol;
+                }
+            } else {
+                let _ = layouts.insert(item.symbol, item.fields);
+            }
+            let w = reader.word_import(item, doubles)?;
+            let params = prepend(Width::I64, item.params);
+            bindings.push(new Binding(item.label, item.symbol, new Prototype(params, w)));
         }
     }
     for i in 0..bindings.len() {
@@ -4074,7 +4182,7 @@ fn decode_group(
         if generated.contains(item.symbol) {
             raise "MIR capture dispatcher aliases import";
         }
-        if two_fields(item.signature.result) {
+        if two_fields(item.signature.result) || i >= options.bindings.len() {
             // A plain pair binding declares two numeric fields.
             if i < options.bindings.len() {
                 reader.pair_contract(item.label, Width::I64, Width::I64)?;
@@ -4291,6 +4399,8 @@ fn import_group(
         Trace::new(false),
         Vec::new(),
         Vec::new(),
+        Vec::new(),
+        DoubleResults::Unspecified,
     );
 }
 
@@ -4446,6 +4556,8 @@ fn retained_group(
         trace,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
+        DoubleResults::Unspecified,
     )?;
     return Ok((graphs, trace.sites));
 }
@@ -4628,6 +4740,34 @@ fn import_typed_group(
     Vec<CBinding> externs,
     Vec<PairBinding> pairs,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_word_group(
+        section,
+        names,
+        options,
+        functions,
+        captures,
+        contracts,
+        trace,
+        externs,
+        pairs,
+        Vec::new(),
+        DoubleResults::Unspecified,
+    );
+}
+
+fn import_word_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    FactoryBindings contracts,
+    Trace trace,
+    Vec<CBinding> externs,
+    Vec<PairBinding> pairs,
+    Vec<WordBinding> words,
+    DoubleResults doubles,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let graphs = decode_group(
         section,
         names,
@@ -4639,6 +4779,8 @@ fn import_typed_group(
         trace,
         externs,
         pairs,
+        words,
+        doubles,
     )?;
     return Ok((graphs, trace.sites));
 }

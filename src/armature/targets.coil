@@ -229,6 +229,11 @@ impl TargetSpec {
         };
     }
 
+    /// Return three or four homogeneous doubles in FP registers.
+    pub fn homogeneous_double_results() -> bool {
+        return self.abi == PlatformAbi::LinuxAapcs64 || self.abi == PlatformAbi::AppleArm64;
+    }
+
     pub fn linux_abi() -> Option<Native> {
         return match self.abi {
             PlatformAbi::LinuxSystemV => Some(Native::SystemV64),

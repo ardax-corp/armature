@@ -88,6 +88,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    selects verified compiler output. Add an in-process handoff from Coil.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
+   and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)
    work across standalone objects on all six targets. [Fixed-arity overloads](docs/coil.md#compile-selected-functions-from-a-coil-archive)
    retain distinct signatures and linker names. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
    let the driver supply runtime functions. [Scalar statics](docs/coil.md#bind-scalar-statics)
