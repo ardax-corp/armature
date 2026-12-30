@@ -86,7 +86,8 @@ to run Armature’s optional optimization passes after MIR import.
   Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
-- Use [object modules](docs/modules.md) to export several functions in one object.
+- Use [object modules](docs/modules.md) to export several functions and
+  [static data](docs/modules.md#export-static-data) in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [named symbols or C function pointers](docs/calls.md) for outgoing calls.
   Pass [small integer structs](docs/calls.md#small-structs-by-value),

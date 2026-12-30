@@ -37,16 +37,30 @@ def inspect(data):
     size, text, align, reloc, count = struct.unpack_from("<Q4I", data, section + 40)
     assert align == 4 and text % 16 == 0 and count == 3
     sym, n, strings, length = struct.unpack_from("<4I", data, cmds[2] + 8)
-    assert n == 3 and strings + length == len(data)
-    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 2, 2, 1)
+    assert n == 7 and strings + length == len(data)
+    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 6, 6, 1)
     symbols = []
     for i in range(n):
         index, flags, address = struct.unpack_from("<IIQ", data, sym + 16 * i)
         name = data[strings + index:].split(b"\0", 1)[0]
-        assert flags == (0x10F if i < 2 else 1)
-        assert address % 16 == 0 and address < size
+        assert flags == [0x10F, 0x10F, 0x30F, 0x30F, 0x40F, 0x50F, 1][i]
+        if i < 2:
+            assert address % 16 == 0 and address < size
         symbols.append((name, address))
-    assert [name for name, _ in symbols] == [b"_combine", b"_add_words", b"_adjust"]
+    assert [name for name, _ in symbols] == [
+        b"_combine", b"_add_words", b"_seed", b"_large_lookup", b"_change_me", b"_zero_buffer", b"_adjust"]
+    assert symbols[3][1] == symbols[2][1] + 32
+    for i, label, segment, length, power, index in (
+            (2, b"__const", b"__TEXT", 33, 5, 2),
+            (3, b"__data", b"__DATA", 1, 0, 4),
+            (4, b"__bss", b"__DATA", 65536, 6, 5)):
+        name, group, addr, span, off, align, _, _, flags = struct.unpack_from(
+            "<16s16s2Q5I", data, section + i * 80)
+        assert (name.rstrip(b"\0"), group.rstrip(b"\0")) == (label, segment)
+        assert (addr, span, align) == (symbols[index][1], length, power)
+        assert addr % (1 << power) == 0
+        assert (off, flags) == ((0, 1) if i == 4 else (text + addr, 0))
+    assert len(data) < 4096
     # Verify both compact-unwind records, including section-relative
     # references, actual function lengths and the frame instructions.
     unwind = section + 80
@@ -67,7 +81,7 @@ def inspect(data):
             assert data[text + start:text + start + 4] == bytes.fromhex("55 48 89 e5")
             assert data[text + end - 2:text + end] == bytes.fromhex("5d c3")
     previous = symbols[1][1]
-    for i, target in enumerate([2, 1, 2]):
+    for i, target in enumerate([6, 1, 6]):
         offset, info = struct.unpack_from("<II", data, reloc + 8 * i)
         assert 0 <= offset <= previous - 4 and info == 0x2D000000 | target
         if ARM:
@@ -84,10 +98,11 @@ def execute(data):
     for tag, pos in commands(data, 2):
         if tag == 0x19:
             name, addr, length, offset, size = struct.unpack_from("<16s4Q", data, pos + 8)
-            if name.rstrip(b"\0") == b"__TEXT":
+            if name.rstrip(b"\0") in (b"__TEXT", b"__DATA", b"__DATA_CONST") and length:
                 cpu.mem_map(addr, (length + 4095) & -4096)
                 cpu.mem_write(addr, data[offset:offset + size])
-                base = addr - offset
+                if name.rstrip(b"\0") == b"__TEXT":
+                    base = addr - offset
         elif tag == 0x80000028:  # LC_MAIN
             entry, = struct.unpack_from("<Q", data, pos + 8)
     assert base is not None and entry is not None

@@ -42,6 +42,20 @@ def inspect(data):
         previous = site + 3
 
 
+def inspect_storage(data):
+    _, sections, _, symbols, count = struct.unpack_from("<HHIII", data)
+    assert sections == 6 and len(data) < 65536
+    for i, label, size, flags in [(3, b".rdata", 33, 0x40600040),
+                                  (4, b".bss", 65536, 0xC0700080),
+                                  (5, b".data", 1, 0xC0100040)]:
+        name, _, _, length, start, _, _, _, _, attr = struct.unpack_from("<8s6I2HI", data, 20 + i * 40)
+        assert (name.rstrip(b"\0"), length, attr) == (label, size, flags)
+        assert (start == 0) == (i == 4)
+    for i, (offset, section) in enumerate([(0, 4), (32, 4), (0, 5), (0, 6)]):
+        record = struct.unpack_from("<IhHBB", data, symbols + (count - 4 + i) * 18 + 8)
+        assert record == (offset, section, 0, 2, 0)
+
+
 def execute(data):
     pe, = struct.unpack_from("<I", data, 60)
     assert data[pe:pe + 4] == b"PE\0\0"
@@ -129,4 +143,5 @@ def execute(data):
 
 
 inspect(Path(sys.argv[1]).read_bytes())
+inspect_storage(Path(sys.argv[3]).read_bytes())
 execute(Path(sys.argv[2]).read_bytes())

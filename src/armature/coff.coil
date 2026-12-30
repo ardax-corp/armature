@@ -1,5 +1,8 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
+use armature::data::Segment;
+use armature::data::Storage;
+use armature::data::alignment_log;
 use armature::Code;
 use armature::Relocation;
 use armature::RelocKind;
@@ -36,6 +39,21 @@ impl Module {
         return new Module(Unit::new(1, AMD64, function_body, graph_body, patch_size), Vec::new());
     }
 
+    /// Define initialized storage, returning its section-relative byte offset.
+    pub fn data(string name, Vec<byte> bytes, int alignment, bool writable) -> Result<int, Error> {
+        let kind = if writable {
+            Storage::Writable
+        } else {
+            Storage::Constant
+        };
+        return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
+    }
+
+    /// Reserve zero-filled writable storage without materializing its bytes.
+    pub fn zeroed(string name, int size, int alignment) -> Result<int, Error> {
+        return self.unit.storage(name, Storage::Zero, alignment, size, Vec::new());
+    }
+
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.unit.define(name, body);
     }
@@ -61,7 +79,7 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return encode(self.unit.functions, self.framed);
+        return assemble(self.unit.functions, self.framed, self.unit.segments);
     }
 }
 
@@ -70,7 +88,7 @@ fn short(Code out, int value) {
     out.emit(value >> 8);
 }
 
-fn symbol(Code out, Vec<byte> name, int offset, int section, int strings) -> int {
+fn symbol(Code out, Vec<byte> name, int offset, int section, int strings, int kind) -> int {
     if name.len() <= 8 {
         for b in name {
             out.emit(b as int);
@@ -87,7 +105,7 @@ fn symbol(Code out, Vec<byte> name, int offset, int section, int strings) -> int
     }
     out.word(offset);
     short(out, section);
-    short(out, 0x20); // function
+    short(out, kind);
     short(out, 2); // external, no auxiliary records
     return strings;
 }
@@ -166,6 +184,30 @@ fn unwind(Code out, Vec<Definition> functions, Vec<int> framed, int index) {
 }
 
 fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error> {
+    return assemble(functions, framed, Vec::new());
+}
+
+fn storage_header(Code out, Segment segment, int offset) {
+    // IMAGE_SCN_ALIGN_* uses log2(alignment) + 1 in bits 20..23.
+    let align = (alignment_log(segment.alignment) + 1) << 20;
+    match segment.kind {
+        Storage::Constant => {
+            section(out, 0x6164722e, 0x6174, segment.size, offset, 0, 0x40000040 | align); // .rdata
+        },
+        Storage::Writable => {
+            section(out, 0x7461642e, 0x61, segment.size, offset, 0, 0xc0000040 | align); // .data
+        },
+        Storage::Zero => {
+            section(out, 0x7373622e, 0, segment.size, 0, 0, 0xc0000080 | align); // .bss
+        },
+    }
+}
+
+fn assemble(
+    Vec<Definition> functions,
+    Vec<int> framed,
+    Vec<Segment> segments,
+) -> Result<Vec<byte>, Error> {
     let text = text_layout(functions);
     let strings = 4;
     for f in functions {
@@ -184,6 +226,8 @@ fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error
     } else {
         1
     };
+    let first_storage = sections + 1;
+    sections += segments.len();
     let start = 20 + 40 * sections;
     let xdata = start + text.size + reloc_bytes(text.count);
     let pdata = xdata + 8;
@@ -192,6 +236,21 @@ fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error
     if n > 0 {
         symbols = pdata + 12 * n + reloc_bytes(3 * n);
         total = total + 1;
+    }
+    let storage_start = symbols;
+    for segment in segments {
+        if segment.size > 0xffffffff {
+            raise Error::Unsupported("COFF section exceeds format limits");
+        }
+        if segment.kind != Storage::Zero {
+            symbols += segment.size;
+        }
+        total += segment.items.len();
+        for item in segment.items {
+            if item.name.len() > 8 {
+                strings += item.name.len() + 1;
+            }
+        }
     }
     let end = symbols + 18 * total + strings;
     if end > 0xffffffff {
@@ -208,6 +267,13 @@ fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error
     if n > 0 {
         section(out, 0x6164782e, 0x6174, 8, xdata, 0, READ_DATA); // .xdata
         section(out, 0x6164702e, 0x6174, 12 * n, pdata, n * 3, READ_DATA); // .pdata
+    }
+    let raw = storage_start;
+    for segment in segments {
+        storage_header(out, segment, raw);
+        if segment.kind != Storage::Zero {
+            raw += segment.size;
+        }
     }
     let i = 0;
     for f in functions {
@@ -237,13 +303,26 @@ fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error
     if n > 0 {
         unwind(out, functions, framed, text.indices.len());
     }
+    for segment in segments {
+        if segment.kind != Storage::Zero {
+            let base = out.offset();
+            for item in segment.items {
+                while out.offset() < base + item.offset {
+                    out.emit(0);
+                }
+                for b in item.bytes {
+                    out.emit(b as int);
+                }
+            }
+        }
+    }
     let cursor = 4;
     for f in functions {
-        cursor = symbol(out, f.name, text.starts[i], 1, cursor);
+        cursor = symbol(out, f.name, text.starts[i], 1, cursor, 0x20);
         i = i + 1;
     }
     for name in text.imports {
-        cursor = symbol(out, name, 0, 0, cursor);
+        cursor = symbol(out, name, 0, 0, cursor, 0x20);
     }
     if n > 0 {
         out.word(0x6164782e);
@@ -253,12 +332,22 @@ fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error
         short(out, 0);
         short(out, 3); // section-local .xdata symbol
     }
+    for j in 0..segments.len() {
+        for item in segments[j].items {
+            cursor = symbol(out, item.name, item.offset, first_storage + j, cursor, 0);
+        }
+    }
     out.word(strings);
     for f in functions {
         long_name(out, f.name);
     }
     for name in text.imports {
         long_name(out, name);
+    }
+    for segment in segments {
+        for item in segment.items {
+            long_name(out, item.name);
+        }
     }
     return Ok(out.finish());
 }

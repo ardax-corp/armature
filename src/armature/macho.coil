@@ -8,6 +8,9 @@ use armature::darwin_unwind::x86_graph as framed_x86_graph;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
+use armature::data::Segment;
+use armature::data::Storage;
+use armature::data::alignment_log;
 use armature::Code;
 use armature::Relocation;
 use armature::RelocKind;
@@ -85,6 +88,21 @@ impl Module {
         );
     }
 
+    /// Define initialized storage, returning its section-relative byte offset.
+    pub fn data(string name, Vec<byte> bytes, int alignment, bool writable) -> Result<int, Error> {
+        let kind = if writable {
+            Storage::Writable
+        } else {
+            Storage::Constant
+        };
+        return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
+    }
+
+    /// Reserve zero-filled writable storage without materializing its bytes.
+    pub fn zeroed(string name, int size, int alignment) -> Result<int, Error> {
+        return self.unit.storage(name, Storage::Zero, alignment, size, Vec::new());
+    }
+
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.unit.define(name, body);
     }
@@ -114,7 +132,7 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return encode(self.cpu, self.unit.functions, self.framed);
+        return assemble(self.cpu, self.unit.functions, self.framed, self.unit.segments);
     }
 }
 
@@ -122,6 +140,82 @@ fn zeros(Code out, int end) {
     while out.offset() < end {
         out.emit(0);
     }
+}
+
+// Mach-O puts zero-fill sections last. Their addresses contribute to
+// vmsize but the file ends at the last initialized byte.
+class Payload {
+    pub sections: Vec<Segment>,
+    pub bases: Vec<int>,
+    pub file: int,
+    pub memory: int,
+    pub objects: int,
+}
+
+fn layout(Vec<Segment> segments, int used) -> Result<Payload, Error> {
+    let order: Vec<Segment> = Vec::new();
+    let bases: Vec<int> = Vec::new();
+    let file = used;
+    let objects = 0;
+    for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
+        for segment in segments {
+            if segment.kind == kind {
+                used = (used + segment.alignment - 1) & -segment.alignment;
+                if segment.size > 0xffffffff - used {
+                    raise Error::Unsupported("Mach-O storage exceeds format limits");
+                }
+                order.push(segment);
+                bases.push(used);
+                used += segment.size;
+                objects += segment.items.len();
+                if kind != Storage::Zero {
+                    file = used;
+                }
+            }
+        }
+    }
+    return Ok(new Payload(order, bases, file, used, objects));
+}
+
+fn storage_header(Code out, Segment segment, int address, int start) {
+    let base = out.offset();
+    let label = match segment.kind {
+        Storage::Constant => "__const",
+        Storage::Writable => "__data",
+        Storage::Zero => "__bss",
+    };
+    let group = if segment.kind == Storage::Constant {
+        "__TEXT"
+    } else {
+        "__DATA"
+    };
+    for b in to_bytes(label) {
+        out.emit(b as int);
+    }
+    zeros(out, base + 16);
+    for b in to_bytes(group) {
+        out.emit(b as int);
+    }
+    zeros(out, base + 32);
+    out.word(address);
+    out.word(0);
+    out.word(segment.size);
+    out.word(0);
+    let zero = segment.kind == Storage::Zero;
+    out.word(if zero {
+        0
+    } else {
+        start + address
+    });
+    out.word(alignment_log(segment.alignment));
+    out.word(0);
+    out.word(0);
+    out.word(if zero {
+        1
+    } else {
+        0
+    }); // S_ZEROFILL or S_REGULAR
+    zeros(out, base + 80);
 }
 
 fn header(
@@ -136,18 +230,15 @@ fn header(
     int strings,
     int length,
     int records,
+    Payload payload,
 ) {
     let extra = if records == 0 {
         0
     } else {
         80
     };
+    extra += 80 * payload.sections.len();
     let start = TEXT_OFFSET + extra;
-    let segment_size = if records == 0 {
-        size
-    } else {
-        reloc - start
-    };
     out.word(0xfeedfacf);
     out.word(cpu);
     out.word(if cpu == CPU_ARM64 {
@@ -164,19 +255,15 @@ fn header(
     out.word(0x19); // LC_SEGMENT_64
     out.word(152 + extra);
     zeros(out, 64); // unnamed segment at address zero
-    out.word(segment_size);
+    out.word(payload.memory);
     out.word(0);
     out.word(start);
     out.word(0);
-    out.word(segment_size);
+    out.word(payload.file);
     out.word(0);
     out.word(7);
     out.word(7);
-    out.word(if records == 0 {
-        1
-    } else {
-        2
-    });
+    out.word(1 + extra / 80);
     out.word(0);
     for b in to_bytes("__text") {
         out.emit(b as int);
@@ -216,6 +303,9 @@ fn header(
         zeros(out, 264);
     }
 
+    for i in 0..payload.sections.len() {
+        storage_header(out, payload.sections[i], payload.bases[i], start);
+    }
     out.word(2); // LC_SYMTAB
     out.word(24);
     out.word(symbols);
@@ -248,6 +338,15 @@ fn put_name(Code out, Vec<byte> name) {
 }
 
 fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error> {
+    return assemble(cpu, functions, framed, Vec::new());
+}
+
+fn assemble(
+    int cpu,
+    Vec<Definition> functions,
+    Vec<int> framed,
+    Vec<Segment> segments,
+) -> Result<Vec<byte>, Error> {
     let text = text_layout(functions);
     let indices = text.indices;
     let imports = text.imports;
@@ -267,12 +366,25 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
     } else {
         TEXT_OFFSET + 80
     };
+    start += 80 * segments.len();
     let compact = (start + size + 7) & -8;
-    let reloc = compact + records * 32;
+    let used = if records == 0 {
+        size
+    } else {
+        compact - start + records * 32
+    };
+    let payload = layout(segments, used)?;
+    for segment in payload.sections {
+        for item in segment.items {
+            names += item.name.len() + 2;
+        }
+    }
+    let reloc = (start + payload.file + 7) & -8;
     let symbols = reloc + (count + records) * 8;
-    let strings = symbols + indices.len() * 16;
+    let total = indices.len() + payload.objects;
+    let strings = symbols + total * 16;
     let end = (strings + names + 7) & -8;
-    if size > 0x7fffffff || indices.len() > 0x1000000 || end > 0xffffffff {
+    if size > 0x7fffffff || total > 0x1000000 || end > 0xffffffff {
         raise Error::Unsupported("Mach-O object exceeds format limits");
     }
     let out = Code::reserve(end);
@@ -283,11 +395,12 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
         reloc,
         count,
         symbols,
-        functions.len(),
+        functions.len() + payload.objects,
         imports.len(),
         strings,
         end - strings,
         records,
+        payload,
     );
     let i = 0;
     for f in functions {
@@ -303,7 +416,9 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
         }
         i = i + 1;
     }
-    zeros(out, compact);
+    if records > 0 {
+        zeros(out, compact);
+    }
     for id in framed {
         out.word(starts[id]);
         out.word(0);
@@ -318,6 +433,18 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
         );
         zeros(out, out.offset() + 16); // no personality or LSDA
     }
+    for j in 0..payload.sections.len() {
+        let segment = payload.sections[j];
+        if segment.kind != Storage::Zero {
+            for item in segment.items {
+                zeros(out, start + payload.bases[j] + item.offset);
+                for b in item.bytes {
+                    out.emit(b as int);
+                }
+            }
+        }
+    }
+    zeros(out, reloc);
     // Mach-O relocations descend by address. Clear each inline addend
     // in the output copy only, preserving the producer's raw artifact.
     while i > 0 {
@@ -339,7 +466,11 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
                 },
             );
             out.word(address);
-            out.word(0x2d000000 | indices.get_or(r.symbol, 0)); // branch, external, 4 bytes, PC relative
+            let index = indices.get_or(r.symbol, 0);
+            if index >= functions.len() {
+                index += payload.objects;
+            }
+            out.word(0x2d000000 | index); // branch, external, 4 bytes, PC relative
         }
     }
     i = records;
@@ -357,6 +488,20 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
         name = name + f.name.len() + 2;
         i = i + 1;
     }
+    let first = if records == 0 {
+        2
+    } else {
+        3
+    };
+    for j in 0..payload.sections.len() {
+        for item in payload.sections[j].items {
+            out.word(name);
+            out.word(((first + j) << 8) | 0x0f);
+            out.word(payload.bases[j] + item.offset);
+            out.word(0);
+            name += item.name.len() + 2;
+        }
+    }
     for imported in imports {
         out.word(name);
         out.word(1); // external undefined symbol
@@ -367,6 +512,11 @@ fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byt
     out.emit(0);
     for f in functions {
         put_name(out, f.name);
+    }
+    for segment in payload.sections {
+        for item in segment.items {
+            put_name(out, item.name);
+        }
     }
     for imported in imports {
         put_name(out, imported);

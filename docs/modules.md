@@ -63,9 +63,9 @@ The writer resolves names when finishing the module and emits one undefined
 symbol per remaining name in first-use order. The linker resolves those
 imports. Objects with no fixups omit `.rela.text`.
 
-## Export static data on Linux
+## Export static data
 
-An ELF module can define storage alongside its functions or on its own.
+ELF, Mach-O and COFF modules can define storage alongside functions or on their own.
 Choose the target byte order and encode the bytes before adding them.
 For example, the following module exports a four-byte counter initialized
 to 5, a constant byte table and a zero-filled 64 KiB buffer.
@@ -91,7 +91,21 @@ fn main() {
 | `data(name, bytes, alignment, false)` | Read-only `.rodata` | `extern const uint8_t lookup_table[3];` |
 | `zeroed(name, size, alignment)` | Writable `.bss` | `extern uint8_t workspace_bytes[65536];` |
 
-Both methods return the byte offset within that section. Each section
+For Windows or macOS choose the corresponding module constructor and
+use `m.finish()?` to handle format limits. The same calls produce the
+following native sections. Armature adds the Darwin C symbol prefix.
+
+| Storage | Mach-O | COFF |
+| --- | --- | --- |
+| Writable bytes | `__DATA,__data` | `.data` |
+| Constant bytes | `__TEXT,__const` | `.rdata` |
+| Zero-filled bytes | `__DATA,__bss` | `.bss` |
+
+COFF section lengths and this writer's Mach-O segment span must fit
+in 32 bits, including virtual storage. Both writers return
+`Error::Unsupported` at finish if those limits are exceeded.
+
+Both methods return the byte offset within their respective section. Each section
 starts at offset zero and uses the largest requested alignment. Supply a
 power of two from 1 through 4096 bytes. Invalid alignment returns
 `InvalidAlignment(index, alignment)`, where the index counts earlier
@@ -426,8 +440,8 @@ the pair and subsequent integer parameters go on the stack, with the
 pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
 X29 and X30 together in a frame record for non-leaf functions.
 
-Both macOS targets support non-variadic calls. Mach-O output
-omits data sections and source debug information. The Linux
+Both macOS targets support non-variadic calls and
+[static data](#export-static-data). Mach-O output omits source debug information. The Linux
 cross-link test runs both architectures in Unicorn, including
 [Apple-specific stack and wide argument cases](../tests/darwin.c).
 

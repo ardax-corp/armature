@@ -35,7 +35,10 @@ static double check(int a, double b, word c, double d, float e, _Bool f) {
            d == 1.5 && e == -2.75f && f ? 8.25 : 0;
 }
 
+#include "static_data.h"
+
 word run_win64(word a, word b) {
+    if (!check_storage()) return 5;
     if (call_mixed(check, 1.5, -7, -4.25, -2.75f, 0xfedcba9876543210ULL, 1) != 9.75)
         return 0;
     struct pair out = make_pair(b, -3.75);

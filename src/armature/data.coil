@@ -48,3 +48,12 @@ impl Segment {
         return Ok(start);
     }
 }
+
+fn alignment_log(int alignment) -> int {
+    let power = 0;
+    while alignment > 1 {
+        alignment = alignment >> 1;
+        power += 1;
+    }
+    return power;
+}

@@ -99,3 +99,9 @@ test("Win64 classifies C records by padded size and bounds copy expansion") {
     let _ = three.outgoing(f, 1)?;
     assert!(matches!(Node::AlignedSlot(3, 16), f.nodes[0]));
 }
+
+test("COFF rejects virtual section sizes that would truncate to 32 bits") {
+    let m = Module::x86_64();
+    let _ = m.zeroed("big", 1 << 32, 64)?;
+    assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
+}

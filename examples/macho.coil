@@ -13,6 +13,10 @@ use io::sync::write_all;
 
 // Export combine(a, b) = adjust(adjust(a, b) + b, a).
 fn build(Module m) -> Result<Vec<byte>, Error> {
+    let _ = m.data("seed", [42 as byte], 1, false)?;
+    let _ = m.data("large_lookup", [9 as byte], 32, false)?;
+    let _ = m.zeroed("zero_buffer", 65536, 64)?;
+    let _ = m.data("change_me", [3 as byte], 1, true)?;
     let w = Width::I64;
     let _ = m.declare("adjust", [w, w], w)?;
     let entry = Block::new([w, w]);

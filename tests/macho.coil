@@ -290,3 +290,9 @@ test("Darwin terminal faults preserve the frame described by compact unwind") {
         assert!(a[408 + i] == brk[i]);
     }
 }
+
+test("Mach-O rejects oversized storage without allocating virtual bytes") {
+    let m = Module::arm64();
+    let _ = m.zeroed("big", 1 << 32, 64)?;
+    assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
+}

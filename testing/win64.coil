@@ -56,6 +56,10 @@ fn relay(int n, Record record) -> Result<Function, PlanError> {
 
 fn build() -> Result<Vec<byte>, Error> {
     let m = Module::x86_64();
+    let _ = m.data("seed", [42 as byte], 1, false)?;
+    let _ = m.data("large_lookup", [9 as byte], 32, false)?;
+    let _ = m.zeroed("zero_buffer", 65536, 64)?;
+    let _ = m.data("change_me", [3 as byte], 1, true)?;
     let w = Width::I64;
     let i = Width::I32;
     let d = Width::F64;
