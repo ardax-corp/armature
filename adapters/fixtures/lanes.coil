@@ -153,11 +153,33 @@ fn row_value(Vec<Vec<Option<int>>> rows, int i, int j) -> int {
     return get_item(rows, i, j) ?? -33;
 }
 
+#[inline(never)]
+fn clear_entry(Vec<Vec<Option<int>>> rows, int i, int j) {
+    rows[i][j] = None;
+}
+
+#[inline(never)]
+fn fill_entry(Vec<Vec<Option<int>>> rows, int i, int j, int x) {
+    rows[i][j] = Some(x);
+}
+
+#[inline(never)]
+fn change_pair(Vec<Vec<(int, int)>> rows, int i, int j) {
+    rows[i][j] = (i, j);
+}
+
+#[inline(never)]
+fn clear_option(Vec<Option<int>> row, int i) {
+    row[i] = None;
+}
+
 fn main() {
     let nested: Vec<Vec<Option<int>>> = [];
     add_row(nested, [Some(12), None]);
     set_row(nested, 0, [Some(13)]);
     println(row_value(nested, 0, 0).show())?;
+    clear_entry(nested, 0, 0);
+    fill_entry(nested, 0, 0, 12);
     let options: Vec<Vec<Option<int>>> = [];
     options.push(select_choices([0, 1, 0], [Some(7), None]));
     options.push(gather_choices([-2, -1, 0], [Some(9)]));
@@ -166,6 +188,7 @@ fn main() {
     println(options[1].len().show())?;
     let rows: Vec<Vec<(int, int)>> = [];
     add_pairs(rows, [(4, 5)]);
+    change_pair(rows, 0, 0);
     rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));
     println(rows[0].len().show())?;
@@ -175,6 +198,7 @@ fn main() {
     println(sum_pair(v, 0).show())?;
     println(choice_or(make_options(7), 0).show())?;
     let opts: Vec<Option<int>> = [Some(9), None];
+    clear_option(opts, 0);
     println(choice_or(opts, 0).show())?;
     let pairs: Vec<(int, int)> = [(2, 3)];
     println(sum_pair(pairs, 0).show())?;

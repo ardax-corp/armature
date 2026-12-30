@@ -1258,12 +1258,12 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 442 allocation calls, 204 structural comparisons,
-153 string comparisons, 2575 length reads,
-102 word views, 51 packed single-precision views, 1351 indexed reads, 255 two-word reads,
-102 row conversion calls, 68 reservations, 374 two-word appends, 17 two-word stores,
-204 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 119 appends, 34 reference stores, 1571 retains and 868 release calls to the
-real runtime. Of these calls, 73 retains and 80 releases pass zero and have no effect. Of the 34 string stores,
+153 string comparisons, 2745 length reads,
+102 word views, 51 packed single-precision views, 1385 indexed reads, 323 two-word reads,
+102 row conversion calls, 68 reservations, 374 two-word appends, 85 two-word stores,
+204 indexed writes, 51 field uniqueness checks, 68 element uniqueness
+checks, 119 appends, 34 reference stores, 1724 retains and 970 release calls to the
+real runtime. Of these calls, 141 retains and 114 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2139,8 +2139,9 @@ Use the runtime's normal uniqueness rules before sharing or modifying it.
 Armature calls `coil_native_lane_push` or `coil_native_lane_store` and
 checks the panic flag. A negative or out-of-range index reports reason
 five before calling the store helper. Both fixture mutators return unit
-(an I64 zero). Indexed writes require borrowed vector parameters. Reads can also use
-a freshly borrowed row.
+(an I64 zero). Indexed writes accept a borrowed vector parameter or a
+[detached row](#store-and-read-rows-of-pairs-or-numeric-options).
+Reads can also use a freshly borrowed row.
 Wider elements and managed fields are unsupported. The borrowed tuple
 mutators require zero shape masks.
 
@@ -2236,7 +2237,7 @@ with the matching Coil runtime. The closure includes `get_item`, which
 returns both words of the selected option.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil --closure add_row,set_row,add_pairs,row_value \
+scripts/archive-object.sh target/lanes.ccoil --closure add_row,set_row,add_pairs,row_value,clear_entry,fill_entry,change_pair,clear_option \
     x86_64 target/rows.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2250,6 +2251,10 @@ after each call.
 | `set_row` | Same rows, I64 index, same row type | Replace the row and return unit |
 | `add_pairs` | `Vec<Vec<(int, int)>>` rows, `Vec<(int, int)>` row | Append the row and return unit |
 | `row_value` | Option rows, I64 row index, I64 column index | Selected integer or −33 for None |
+| `clear_option` | Writable option row, I64 column index | Store None and return unit |
+| `clear_entry` | Option rows, I64 row and column indices | Store None and return unit |
+| `fill_entry` | Option rows, I64 row and column indices, I64 value | Store Some(value) and return unit |
+| `change_pair` | Pair rows, I64 row and column indices | Store the two indices as a pair and return unit |
 
 Coil can convert packed rows into boxed elements in place. Do not retain
 a raw pointer into the old storage across these calls. The importer
@@ -2259,11 +2264,20 @@ copy a pinned row. The second conversion uses the handle returned by
 `coil_native_cow`. The outer vector acquires its own reference before
 the temporary reference is released.
 
-The cleanup hook receives one word on mutation failure. It is zero
+When adding or replacing a row, the cleanup hook receives one word on failure. It is zero
 before the temporary retain and the shared handle afterwards. The
 indexed store checks bounds after sharing. The nested read checks the
 outer index before borrowing the row, then checks the inner index before
-reading either word. Each bounds failure reports reason five.
+reading either word. Each of these bounds failures reports reason five.
+
+For a nested cell update, `coil_native_cow_index` checks the outer index
+and detaches a shared row. A runtime failure here reports reason zero
+and queues a zero word. Armature retains the returned row before checking
+the column. An invalid column reports reason five. A failing store helper
+reports reason zero. Both queue the retained row for cleanup. Success
+releases it once. A direct `clear_option` uses the caller's row and has
+no temporary owner. Numeric option stores require two I64 words with a
+literal one discriminator for Some or two literal zeros for None.
 
 ### Return a string or row from a vector
 

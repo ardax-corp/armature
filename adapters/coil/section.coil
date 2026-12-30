@@ -2559,6 +2559,7 @@ impl Reader {
         bool builder,
         int payload,
         int presence,
+        int detached,
     ) {
         let dst = self.word()?;
         if store {
@@ -2570,6 +2571,9 @@ impl Reader {
         }
         let source = if builder {
             self.builder_handle()?
+        } else if detached >= 0 {
+            self.pad_word(detached)?;
+            detached
         } else {
             let id = self.word()?;
             self.borrowed_argument(entry, id)?;
@@ -2580,29 +2584,41 @@ impl Reader {
             args.push(self.value(Width::I64)?);
             args.push(self.temporary(block, Node::Const(Width::I64, trace.record(dst))));
         }
+        let integers = true;
         for i in 0..2 {
             let value = self.word()?;
             let width = self.width(value)?;
+            integers = integers && width == Width::I64;
             if payload >= 0 &&
                (width != Width::I64 || (i == 0 && value != payload) || (i == 1 && value != presence)) {
                 raise "wrong MIR option push operands";
             }
             args.push(self.scalar_word(block, value, width));
         }
+        let option = payload >= 0;
         for i in 0..7 {
-            let expected = if payload >= 0 && i == 3 {
+            let word = self.word()?;
+            if store && i == 3 && word == 2 {
+                // In-place numeric option stores have no transferred pair.
+                // Require a canonical None or a proven Some discriminator.
+                if !integers ||
+                   !(literal(block, args[5], 1) ||
+                     (literal(block, args[4], 0) && literal(block, args[5], 0))) {
+                    raise "invalid MIR option store";
+                }
+                option = true;
+            } else if word != (if option && i == 3 {
                 2
             } else {
                 0
-            };
-            if self.word()? != expected {
+            }) {
                 raise "unsupported MIR lane write shape";
             }
         }
         let zero = self.temporary(block, Node::Const(Width::I64, 0));
         args.push(zero);
         args.push(
-            if payload >= 0 {
+            if option {
                 self.temporary(block, Node::Const(Width::I64, 2))
             } else {
                 zero
@@ -2616,7 +2632,7 @@ impl Reader {
             );
             block.nodes.push(Node::Convert(Conversion::ToBool, raw));
         } else {
-            let symbol = if payload >= 0 {
+            let symbol = if option {
                 "!option_push"
             } else {
                 "!lane_push"
@@ -3728,6 +3744,7 @@ impl Reader {
                 count -= 2 * owners.len();
             }
             let retained = -1;
+            let detached = -1;
             let lane_lo = -1;
             let lane_hi = -1;
             let forward_lo = -1;
@@ -3886,7 +3903,7 @@ impl Reader {
                         );
                     }
                     self.expect(47)?;
-                    self.lane_write(entry, block, handler, context, trace, false, true, lo, hi)?;
+                    self.lane_write(entry, block, handler, context, trace, false, true, lo, hi, -1)?;
                     let one = self.temporary(block, Node::Const(Width::I64, 1));
                     for word in [lo, hi] {
                         self.expect(53)?;
@@ -3904,7 +3921,7 @@ impl Reader {
                     continue;
                 }
                 if builder && tag == 47 {
-                    self.lane_write(entry, block, handler, context, trace, false, true, -1, -1)?;
+                    self.lane_write(entry, block, handler, context, trace, false, true, -1, -1, -1)?;
                     continue;
                 }
                 if builder && tag > 7 && tag != 10 {
@@ -3920,6 +3937,7 @@ impl Reader {
                         trace,
                         tag == 46,
                         false,
+                        -1,
                         -1,
                         -1,
                     )?;
@@ -3989,11 +4007,15 @@ impl Reader {
                     continue;
                 }
                 if retention == Retention::Cleanup && scalar_return && !owned {
-                    if tag == 52 && (rows.fresh || i + 3 <= count) {
+                    if tag == 52 && (detached >= 0 || rows.fresh || i + 3 <= count) {
                         let token = self.value(Width::Bool)?;
                         let element = self.word()?;
                         self.expect(0)?;
-                        if rows.fresh {
+                        if detached >= 0 {
+                            if element != detached || i + 4 > count {
+                                raise "expected retained MIR detached row";
+                            }
+                        } else if rows.fresh {
                             let j = block.outputs.len() - 1;
                             if j < 0 || block.outputs[j] != rows.latest || element != rows.latest {
                                 raise "expected immediately retained MIR element";
@@ -4044,6 +4066,24 @@ impl Reader {
                         rows.fresh = false;
                         rows.clear();
                         consumed = i + 3;
+                        if detached >= 0 {
+                            self.expect(46)?;
+                            self.lane_write(
+                                entry,
+                                block,
+                                handler,
+                                context,
+                                trace,
+                                true,
+                                false,
+                                -1,
+                                -1,
+                                detached,
+                            )?;
+                            lane_stores = true;
+                            detached = -1;
+                            consumed = i + 4;
+                        }
                         continue;
                     }
                     if tag == 34 && i + 2 <= count {
@@ -4194,6 +4234,13 @@ impl Reader {
                        self.data[self.at] as int == 15 {
                         self.safepoint(block, produced)?;
                         consumed = i + 2;
+                        if tag == 58 &&
+                           retention == Retention::Cleanup &&
+                           consumed < count &&
+                           self.at < self.data.len() &&
+                           self.data[self.at] as int == 52 {
+                            detached = produced;
+                        }
                     }
                     rows.fresh = false;
                     rows.clear();
@@ -5073,7 +5120,7 @@ impl Reader {
             graph = match inline_calls(
                 graph,
                 handler + "!lane_writing",
-                checked_index(handler, 0, "!lane_store"),
+                checked_index(handler, live_homes, "!lane_store"),
             ) {
                 Ok(expanded) => expanded,
                 Err(_) => {

@@ -161,7 +161,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    reference counting and never enter cleanup buffers.
    [Rows of pairs or options](docs/coil.md#store-and-read-rows-of-pairs-or-numeric-options)
    support conversion to boxed storage, sharing, append, replacement and
-   checked reads of a borrowed row.
+   checked reads of a borrowed row. Nested cell stores retain the
+   detached row through the column check and write.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

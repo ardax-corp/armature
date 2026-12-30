@@ -128,7 +128,7 @@ long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t,
 
 extern long __real_coil_native_lane_store(long, long, long, long, long, long, long, long);
 long __wrap_coil_native_lane_store(long ctx, long handle, long i, long x, long y, long t, long p, long u) {
-    if (!ctx || !handle || i || x != y || t || p || u) abort();
+    if (!ctx || !handle || i || t || u || (p == 2 ? (y != 1 && (x || y)) : (p || x != y))) abort();
     ++stores;
     return __real_coil_native_lane_store(ctx, handle, i, x, y, t, p, u);
 }

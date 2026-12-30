@@ -299,11 +299,7 @@ fn verify_elements(
                     }
                     live[pair_slot] = block.outputs[j];
                     pair_slot += 1;
-                } else if builder && key.starts_with("!pair_drop") {} else if builder &&
-                                                                              key ==
-                                                                              handler + "!runtime" {
-                    // Resolve after all callee definitions are available.
-
+                } else if builder && key == handler + "!runtime" {
                     if active < 0 || live[0] == zero {
                         raise "unrooted MIR lane reservation";
                     }
@@ -346,7 +342,14 @@ fn verify_elements(
                         block.nodes[j] = Node::Direct(handler + "!lane_push", args, w);
                     }
                     pushed = block.outputs[j];
-                } else if key == handler + "!checked" ||
+                } else if key == handler + "!detach" {
+                    if position(blocks[0].inputs, args[1]) < 0 ||
+                       elements.get_or(block.outputs[j], -1) < 0 {
+                        raise "expected rooted MIR row detachment";
+                    }
+                    fields.clear();
+                } else if key == handler + "!lane_writing" ||
+                          key == handler + "!checked" ||
                           key == handler + "!lanes" ||
                           key == handler + "!bail" ||
                           key == handler + "!field" ||
@@ -355,7 +358,9 @@ fn verify_elements(
                     // A borrowed callee may mutate an argument. Only the
                     // caller's roots and our own retained values survive.
                     if key != handler + "!bail" {
-                        let source = if key == handler + "!checked" || key == handler + "!lanes" {
+                        let source = if key == handler + "!lane_writing" ||
+                                        key == handler + "!checked" ||
+                                        key == handler + "!lanes" {
                             args[1]
                         } else {
                             args[0]
@@ -405,7 +410,8 @@ fn verify_elements(
                             raise "inactive MIR element";
                         }
                     }
-                } else if key != handler + "!alloc" &&
+                } else if !(builder && key.starts_with("!pair_drop")) &&
+                          key != handler + "!alloc" &&
                           key != handler + "!lane_keep" &&
                           key != handler + "!tag_drop" {
                     raise "unsupported call in MIR element loop";

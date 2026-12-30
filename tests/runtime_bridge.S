@@ -94,6 +94,17 @@ array_body ADD_ROW, add_row, lanes
 three_args SET_ROW, set_row, lanes
 array_body ADD_PAIRS, add_pairs, lanes
 three_args ROW_VALUE, row_value, lanes
+three_args CLEAR_ENTRY, clear_entry, lanes
+three_args CHANGE_PAIR, change_pair, lanes
+array_body CLEAR_OPTION, clear_option, lanes
+.globl FILL_ENTRY
+FILL_ENTRY:
+    mov %rcx, %r8
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "lanes::fill_entry"
 array_body COLLECT_OPTIONS, collect_options, lanes
 array_body GATHER_CHOICES, gather_choices, lanes
 array_body SELECT_CHOICES, select_choices, lanes
