@@ -17,12 +17,15 @@ group = root / "debug-group.o"
 deps = root / "debug-deps.o"
 twice = root / "debug-twice.o"
 callback = root / "debug-callback.o"
+clock = root / "debug-clock.o"
+inline = root / "debug-inline.o"
+copy = root / "debug-copy.o"
 image = root / "debug-linked"
 linker = shutil.which("ld.lld")
 if not linker:
     lib = Path(run("rustc", "--print", "target-libdir").strip())
     linker = lib.parent / "bin" / "gcc-ld" / "ld.lld"
-run(linker, "--entry=weighted_total", deps, group, twice, callback, "-o", image)
+run(linker, "--entry=weighted_total", deps, group, twice, callback, clock, inline, copy, "-o", image)
 symbols = {}
 for row in run("readelf", "-Ws", image).splitlines():
     fields = row.split()
@@ -56,12 +59,14 @@ assert run("readelf", "-x", ".text", twice) == run(
     "readelf", "-x", ".text", root / "plain-twice.o"
 )
 for obj, target, caller, source, lines in [
+    (clock, "bump_base", "read_elapsed", "clock_calls", [6, 7, 8]),
+    (copy, "move_range", "move_twice", "raw", [48, 49]),
     (twice, "shared_leaf", "twice", "dependencies", [28, 29]),
     (callback, "invoke_capture", "apply_twice", "captures", [5, 6]),
 ]:
     imports = run("readelf", "-Wr", obj)
     hits = re.findall(rf"^([0-9a-f]+)\s+.*\s{target} [+-]", imports, re.M)
-    assert len(hits) == 2, imports
+    assert len(hits) == len(lines), imports
     for hit, line in zip(hits, lines):
         offset = int(hit, 16) - int(arch == "x86_64")
         expect(symbols[caller] + offset, caller, source, line)

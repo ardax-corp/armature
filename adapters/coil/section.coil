@@ -460,7 +460,14 @@ impl Reader {
 
     // Keep host IDs in a separate namespace from body labels. A driver
     // must supply a scalar C shim for each non-intrinsic operation.
-    fn host_call(Source block, HashMap<int, bool> flags, HashSet<int> wrapping, string handler) {
+    fn host_call(
+        Source block,
+        HashMap<int, bool> flags,
+        HashSet<int> wrapping,
+        string handler,
+        HashMap<string, string> symbols,
+        Trace trace,
+    ) {
         let dst = self.word()?;
         self.expect(0)?; // No high result.
         let host = self.word()?;
@@ -474,13 +481,16 @@ impl Reader {
             self.memory_call(block, dst, host, count, w)?;
             return;
         }
-        if host == 280 && self.access != MemoryAccess::Disabled {
-            // Resolve this private key before any user symbol is substituted.
-            self.has_copy = true;
-        }
         if !intrinsic(host) {
             let args = self.arguments(count, -1)?;
-            block.nodes.push(Node::Direct(handler + "@" + host.show(), args, w));
+            let key = handler + "@" + host.show();
+            if symbols.contains(key) {
+                key = trace.call_key(key, dst);
+            } else if host == 280 && self.access != MemoryAccess::Disabled {
+                // Inlining matches this exact key and leaves no call opcode.
+                self.has_copy = true;
+            }
+            block.nodes.push(Node::Direct(key, args, w));
             block.outputs.push(dst);
             return;
         }
@@ -761,6 +771,7 @@ impl Reader {
         string handler,
         HashSet<int> wrapping,
         bool cleanup,
+        HashMap<string, string> symbols,
         Trace trace,
     ) {
         if tag <= 2 {
@@ -1024,7 +1035,7 @@ impl Reader {
             block.nodes.push(Node::Const(Width::Bool, 0));
             block.outputs.push(dst);
         } else if tag == 28 {
-            self.host_call(block, flags, wrapping, handler)?;
+            self.host_call(block, flags, wrapping, handler, symbols, trace)?;
         } else if tag == 30 {
             self.callback_call(block, handler, trace)?;
         } else if tag == 70 {
@@ -2096,7 +2107,7 @@ impl Reader {
                 if managed && tag > 6 && !scalar_choice {
                     raise "unsupported managed MIR instruction " + tag.show() + " in " + name;
                 }
-                self.instruction(tag, block, flags, handler, wrapping, zero >= 0, trace)?;
+                self.instruction(tag, block, flags, handler, wrapping, zero >= 0, symbols, trace)?;
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -2330,7 +2341,7 @@ impl Reader {
                 },
             };
         }
-        if self.has_copy && !symbols.contains(handler + "@280") {
+        if self.has_copy {
             let mode = if self.access == MemoryAccess::Native {
                 Access::UnalignedWords
             } else {

@@ -431,10 +431,14 @@ Type `continue` to finish. Use the same source revision and working
 directory as the archive producer, or configure GDB's source path.
 
 The driver maps a function entry to its earliest known outer source
-location. Each surviving direct call or callback invocation with a
-known MIR position gets its own row. This includes repeated calls to
-the same function and calls across an `--import` boundary.
-For example, you can set independent
+location. Each surviving direct call, callback invocation or `--host`
+call with a known MIR position gets its own row. This includes calls
+across an `--import` boundary and calls whose results are discarded.
+An intrinsic lowered to instructions or an inline loop has no call
+row. For example, `--allow-memory` inlines a memory copy unless you
+supply `--host 280`.
+
+You can set independent
 breakpoints on lines 28 and 29 of [dependencies.coil](../adapters/fixtures/dependencies.coil)
 when compiling `--closure twice`, even with `--optimize`. Inlined code
 uses the outer call site. Generated helper calls and calls without

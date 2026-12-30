@@ -23,6 +23,8 @@ deps=$work/deps.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/dependencies.coil -o "$deps"
 "$driver" "$deps" --list > "$work/entries"
 leaf=$(label shared_leaf)
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/clock_calls.coil -o "$work/clock.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-memory adapters/fixtures/raw.coil -o "$work/raw.ccoil"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
 "$driver" "$callbacks" --list > "$work/entries"
@@ -124,6 +126,13 @@ for arch in x86_64 aarch64 riscv64; do
         if [[ $mode == optimized ]]; then flags+=(--optimize); fi
         "$driver" "$captures" --closure apply_twice,captured "$arch" "$work/debug-callback.o" \
             "${flags[@]}" "${capture_args[@]}" --debug-lines
+        # Link against the fixture's zero-argument integer function.
+        "$driver" "$work/clock.ccoil" read_elapsed "$arch" "$work/debug-clock.o" \
+            "${flags[@]}" --host 122 bump_base i64 --debug-lines
+        "$driver" "$work/raw.ccoil" move_range "$arch" "$work/debug-inline.o" \
+            "${flags[@]}" --allow-memory --debug-lines
+        "$driver" "$work/raw.ccoil" move_twice "$arch" "$work/debug-copy.o" \
+            "${flags[@]}" --allow-memory --host 280 move_range i64,i64,i64,i64 --debug-lines
         flags+=(--import "$leaf" shared_leaf i64,i64)
         "$driver" "$deps" twice "$arch" "$work/debug-twice.o" "${flags[@]}" --debug-lines
         "$driver" "$deps" twice "$arch" "$work/plain-twice.o" "${flags[@]}"
@@ -208,6 +217,7 @@ reject() {
 coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtures/group.coil -o "$work/stripped.ccoil"
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
+reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
 reject "$deps" 'signature mismatch' twice x86_64 "$work/existing.o" --debug-lines --optimize \
     --import "$leaf" shared_leaf f64,i64
 reject "$input" 'missing function' weighted x86_64 "$work/existing.o"
