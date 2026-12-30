@@ -1,10 +1,17 @@
 // Three child objects, each with two owned vectors, then a spilled parent.
 typedef unsigned long word;
 typedef struct { word header[3], fields[3], refs, keeps, drops; } Object;
+extern Object *choose_batch(word *, _Bool, word, word);
 extern Object *batch(word *, word, word);
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
 static Object objects[10];
 static word ctx[5], spill[5], step, fail, allocated, reports, queues, seen;
+
+static word mode;
+static word size_for(word i) {
+    // The branch changes only the middle child. The final child uses b.
+    return mode && (i >= 6 || (i >= 3 && mode == 2)) ? 5 : 3;
+}
 
 static int failed(void) {
     if (++step != fail) return 0;
@@ -25,7 +32,7 @@ Object *coil_native_alloc(word *c, word kind, word data, word n, word tag) {
     return o;
 }
 word coil_native_host(word *c, word id, word layout, word *a, word n) {
-    CHECK(c == ctx && !*ctx && id == 113 && !layout && n == 2 && a[1] == 3);
+    CHECK(c == ctx && !*ctx && id == 113 && !layout && n == 2 && a[1] == size_for(allocated - 1));
     CHECK(allocated && a[0] == (word)&objects[allocated - 1] && objects[allocated - 1].refs == 1);
     failed();
     return 0;
@@ -60,7 +67,7 @@ static void release(Object *o) {
             release((Object *)spill[2 * j]);
         }
     } else if (i % 3 == 2) {
-        CHECK(o->fields[0] == 3 && o->fields[1] == (word)&objects[i - 2]);
+        CHECK(o->fields[0] == size_for(i) && o->fields[1] == (word)&objects[i - 2]);
         CHECK(o->fields[2] == (word)&objects[i - 1]);
         release(&objects[i - 2]);
         release(&objects[i - 1]);
@@ -85,7 +92,7 @@ word queue_cleanup(word *c, word *words, word n) {
     }
     return 0;
 }
-int main(void) {
+static void run(void) {
     for (fail = 0; fail <= 16; ++fail) {
         *ctx = step = allocated = reports = queues = seen = 0;
         for (word i = 0; i < 10; ++i) {
@@ -93,7 +100,7 @@ int main(void) {
             for (word j = 0; j < 3; ++j) objects[i].fields[j] = 0;
         }
         for (word j = 0; j < 5; ++j) spill[j] = 0;
-        Object *result = batch(ctx, 3, 5);
+        Object *result = mode ? choose_batch(ctx, mode == 2, 3, 5) : batch(ctx, 3, 5);
         if (!fail) {
             CHECK(result == &objects[9] && step == 16 && !reports && !queues);
             release(result);
@@ -107,5 +114,8 @@ int main(void) {
             CHECK(objects[i].keeps == objects[i].drops + ((seen >> i) & 1));
         }
     }
+}
+int main(void) {
+    for (mode = 0; mode < 3; ++mode) run();
     return 0;
 }

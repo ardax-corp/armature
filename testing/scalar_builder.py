@@ -38,3 +38,14 @@ reject("BIIII", (62, 13, 11, 2, 0), (62, 13, 11, 2, 1), "invalid MIR object init
 reject("IIIBIIB", (1, 0, 2, 52, 19, 11, 0), (1, 0, 1, 52, 19, 11, 0),
        "expected single MIR builder reference field")
 reject("BBII", (2, 1, 11, 0), (2, 1, 2, 0), "wrong MIR lane builder return")
+
+# Four blocks and three entry instructions can also describe an ordinary
+# loop. Add two unused constants to filled without changing its call label.
+start = struct.pack("<IIIBIBI", 4, 0, 1, 8, 2, 0, 0)
+assert data.count(start) == 1
+at = data.index(start) + 8
+end = at + 4 + 22
+constants = b"".join(struct.pack("<BQI", 0, value, value) for value in (13, 14))
+section.write_bytes(data[:at] + struct.pack("<I", 3) + data[at+4:end] + constants + data[end:])
+loop = subprocess.run(command, capture_output=True, check=True)
+assert loop.stdout.startswith(b"\x7fELF")

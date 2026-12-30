@@ -1,0 +1,131 @@
+// A constructor can choose one child on two paths. Remember the common
+// prefix separately so the join may precede either arm in archive order.
+use armature::ir::Node;
+use coil::mir::Source;
+use collections::map::HashMap;
+
+class ChildBranch {
+    pub prefix: Vec<int>,
+    pub defs: HashMap<int, int>,
+    pub arms: HashMap<int, int>,
+    pub join: int,
+    pub empty: int,
+}
+
+// Four-block vector loops may start with the same direct call. Only
+// select the conditional constructor reader for a sequence of calls,
+// handle aliases and home stores ending in a conditional branch.
+// The full decoder below this dispatch still validates every operand.
+fn child_prefix(Vec<byte> data, int at, int count) -> bool {
+    if count < 3 || count > 42 || count % 3 != 0 {
+        return false;
+    }
+    for i in 0..count / 3 {
+        if i != 0 {
+            if at >= data.len() || data[at] as int != 8 {
+                return false;
+            }
+            at += 1;
+        }
+        // Single-result call after the opcode, including the argument count.
+        if at + 17 > data.len() || data[at + 4] as int != 0 {
+            return false;
+        }
+        let arity = 0;
+        for j in 0..4 {
+            arity = arity | ((data[at + 13 + j] as int) << (j * 8));
+        }
+        at += 17 + 4 * arity;
+        if at + 24 > data.len() || data[at] as int != 6 || data[at + 11] as int != 34 {
+            return false;
+        }
+        at += 24;
+    }
+    return at < data.len() && data[at] as int == 1;
+}
+
+// The last child moves directly into its field. Include it in the parent
+// allocation guard even though it has no cleanup home in the archive.
+fn child_guards(
+    Source block,
+    string handler,
+    Vec<int> children,
+    int homes,
+    int completed,
+    int empty,
+    int expected,
+) -> Result<Source, string> {
+    for i in 0..block.nodes.len() {
+        if let Node::Direct(key, args, w) = block.nodes[i] {
+            if key == handler + "!bail" {
+                if completed > children.len() {
+                    raise "invalid MIR constructor guard count";
+                }
+                for slot in 0..homes {
+                    args.push(
+                        if slot < completed {
+                            children[slot]
+                        } else {
+                            empty
+                        },
+                    );
+                }
+                block.nodes[i] = Node::Direct(key, args, w);
+                completed += 1;
+            }
+        }
+    }
+    if completed != expected {
+        raise "invalid MIR constructor guard count";
+    }
+    return Ok(block);
+}
+
+fn verify_children(
+    ChildBranch plan,
+    Vec<Source> blocks,
+    int homes,
+    string handler,
+) -> Result<Vec<Source>, string> {
+    let entry = blocks[0];
+    if plan.join < 0 ||
+       plan.arms.len() != 2 ||
+       entry.successors.len() != 2 ||
+       entry.successors[0] == entry.successors[1] {
+        raise "invalid MIR child branches";
+    }
+    for target in entry.successors {
+        if !plan.arms.contains(target) {
+            raise "invalid MIR child branch target";
+        }
+    }
+    blocks[0] = child_guards(entry, handler, plan.prefix, homes, 0, plan.empty, plan.prefix.len())?;
+    for i in 1..blocks.len() {
+        let block = blocks[i];
+        if block.label == plan.join {
+            if block.successors.len() != 0 || block.phis.len() != 1 || block.phis[0].len() != 2 {
+                raise "invalid MIR child join";
+            }
+            for pair in block.phis[0] {
+                let (pred, id) = pair;
+                if plan.arms.get_or(pred, -1) != id {
+                    raise "wrong MIR child phi owner";
+                }
+            }
+        } else {
+            if block.successors.len() != 1 || block.successors[0] != plan.join {
+                raise "invalid MIR child successor";
+            }
+            blocks[i] = child_guards(
+                block,
+                handler,
+                plan.prefix,
+                homes,
+                plan.prefix.len(),
+                plan.empty,
+                plan.prefix.len() + 1,
+            )?;
+        }
+    }
+    return Ok(blocks);
+}

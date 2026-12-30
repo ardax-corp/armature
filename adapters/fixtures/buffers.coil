@@ -26,6 +26,18 @@ fn batch(int n, int offset) -> Batch {
     return new Batch(buffers(n), n, buffers(n), offset, buffers(n));
 }
 
+#[inline(never)]
+fn choose_batch(bool swap, int a, int b) -> Batch {
+    let first = buffers(a);
+    let second = if swap {
+        buffers(b)
+    } else {
+        buffers(a)
+    };
+    return new Batch(first, a, second, b, buffers(b));
+}
+
 fn main() {
+    println(choose_batch(true, 3, 5).second.size.show())?;
     println(batch(3, 5).third.size.show())?;
 }

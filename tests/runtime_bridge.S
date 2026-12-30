@@ -207,6 +207,7 @@ array_body SIZE_ROW, size_row, elements
 array_body READ_TEXT, read_text, elements
 array_body READ_ROW, read_row, elements
 array_body BATCH, batch, buffers
+three_args CHOOSE_BATCH, choose_batch, buffers
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets

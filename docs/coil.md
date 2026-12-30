@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 639 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 659 allocation calls, 204 structural comparisons,
 153 string comparisons, 4524 length reads,
 102 word views, 51 packed single-precision views, 2232 indexed reads, 679 two-word reads,
-221 row conversion calls, 260 reservations, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 272 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 136 appends, 34 reference stores, 2538 retains and 1553 release calls to the
+checks, 136 appends, 34 reference stores, 2568 retains and 1563 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1399,7 +1399,7 @@ with calls preserved. Select the outer function and include its callees.
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o target/buffers.ccoil
-scripts/archive-object.sh target/buffers.ccoil --closure batch \
+scripts/archive-object.sh target/buffers.ccoil --closure batch,choose_batch \
     x86_64 target/buffers.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 ```
@@ -1416,8 +1416,16 @@ children go to cleanup. If constructing the second child fails, the
 parent queues only the first handle and two zero words. The child frame
 handles its own partial construction.
 
-The importer accepts a single block of direct calls followed by a fresh
-object allocation and ordered field stores. Scalar fields can be
+For a conditional child, call `choose_batch(context, swap, 3, 5)`. The first
+child reserves three elements and the last reserves five. The middle child
+reserves five when `swap` is true and three otherwise. Only the selected
+call runs. Both paths use the same cleanup slot for its result.
+
+The importer accepts a sequence of direct calls followed by a fresh
+object allocation and ordered field stores. The calls can occupy a single
+block or include one two-way branch after a common prefix. Each arm must
+produce one child and jump to a common block that merges the two results,
+builds the remaining children and returns the parent. Scalar fields can be
 interleaved with the child references. The earlier references are
 retained for their fields and released as temporaries. The final reference
 moves into its field. All child results must appear exactly once and in

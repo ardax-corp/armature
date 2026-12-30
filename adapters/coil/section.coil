@@ -1,3 +1,7 @@
+use coil::children::ChildBranch;
+use coil::children::child_prefix;
+use coil::children::child_guards;
+use coil::children::verify_children;
 use coil::sites::CallOrigins;
 use coil::transfers::PairEntries;
 use coil::transfers::transfer_entries;
@@ -3533,9 +3537,8 @@ impl Reader {
         return Ok(dst);
     }
 
-    // A straight-line constructor roots each intermediate call result.
-    // The final child has no compiler home because the field store moves
-    // it. Keep a cleanup word for it until allocation succeeds as well.
+    // Decode the final sequence of child calls, optionally following
+    // a conditional child and its merge into a new compiler home.
     fn nested_object(
         Source entry,
         Source block,
@@ -3543,13 +3546,11 @@ impl Reader {
         int context,
         Trace trace,
         int count,
-    ) -> Result<(int, int), string> {
-        let defs: HashMap<int, int> = HashMap::new();
-        for id in entry.inputs {
-            let _ = defs.insert(id, 0);
-        }
-        let empty = self.temporary(block, Node::Const(Width::I64, 0));
-        let children: Vec<int> = Vec::new();
+        Vec<int> children,
+        HashMap<int, int> defs,
+        int empty,
+    ) -> Result<(int, int, Source), string> {
+        let initial = children.len();
         let uses: Vec<int> = Vec::new();
         let remaining = count;
         while true {
@@ -3588,30 +3589,16 @@ impl Reader {
             self.reference_count(defs, 53, children[slot])?;
             self.runtime_count(block, handler, context, children[slot], 1);
         }
-        // Every call guard sees only its already completed predecessors.
-        // The last guard belongs to the outer object allocation.
-        let completed = 0;
-        for i in 0..block.nodes.len() {
-            if let Node::Direct(key, args, w) = block.nodes[i] {
-                if key == handler + "!bail" {
-                    for slot in 0..children.len() {
-                        args.push(
-                            if slot < completed {
-                                children[slot]
-                            } else {
-                                empty
-                            },
-                        );
-                    }
-                    block.nodes[i] = Node::Direct(key, args, w);
-                    completed += 1;
-                }
-            }
-        }
-        if completed != children.len() + 1 {
-            raise "invalid MIR constructor guard count";
-        }
-        return Ok((dst, children.len()));
+        let guarded = child_guards(
+            block,
+            handler,
+            children,
+            children.len(),
+            initial,
+            empty,
+            children.len() + 1,
+        )?;
+        return Ok((dst, children.len(), guarded));
     }
 
     // Format 35 instance constructors finish with Alloc, one retain and
@@ -4113,6 +4100,7 @@ impl Reader {
         let builder = false;
         let scalar_builder = false;
         let child_homes = 0;
+        let child_branch: Option<ChildBranch> = None;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -4304,23 +4292,115 @@ impl Reader {
                 }
                 if tag == 8 &&
                    i == 0 &&
-                   n == 1 &&
-                   count > 1 &&
+                   index == 0 &&
                    kind == 3 &&
                    !owned &&
-                   retention == Retention::Cleanup {
-                    let (object, slots) = self.nested_object(
-                        entry,
-                        block,
-                        handler,
-                        context,
-                        trace,
-                        count,
-                    )?;
-                    retained = object;
-                    child_homes = slots;
+                   retention == Retention::Cleanup &&
+                   ((n == 1 && count > 1) || (n == 4 && child_prefix(self.data, self.at, count))) {
+                    let defs: HashMap<int, int> = HashMap::new();
+                    for id in entry.inputs {
+                        let _ = defs.insert(id, 0);
+                    }
+                    let empty = self.temporary(block, Node::Const(Width::I64, 0));
                     checked_helpers = true;
-                    constructed = true;
+                    if n == 1 {
+                        let (object, slots, guarded) = self.nested_object(
+                            entry,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            count,
+                            Vec::new(),
+                            defs,
+                            empty,
+                        )?;
+                        block = guarded;
+                        retained = object;
+                        child_homes = slots;
+                        constructed = true;
+                    } else {
+                        let prefix: Vec<int> = Vec::new();
+                        for slot in 0..count / 3 {
+                            if slot != 0 {
+                                self.expect(8)?;
+                            }
+                            let (id, _, _) = self.managed_call(
+                                true,
+                                element_uses,
+                                entry,
+                                block,
+                                context,
+                                handler,
+                                trace,
+                            )?;
+                            if !defs.insert(id, 0) {
+                                raise "duplicate MIR child";
+                            }
+                            self.reference_home(defs, slot, id)?;
+                            prefix.push(id);
+                        }
+                        child_branch = Some(
+                            new ChildBranch(prefix, defs, HashMap::new(), -1, empty),
+                        );
+                    }
+                    break;
+                }
+                if let Some(plan) = child_branch {
+                    if tag == 8 && count == 1 {
+                        let (id, _, _) = self.managed_call(
+                            true,
+                            element_uses,
+                            entry,
+                            block,
+                            context,
+                            handler,
+                            trace,
+                        )?;
+                        if !plan.defs.insert(id, 0) || !plan.arms.insert(label, id) {
+                            raise "duplicate MIR child arm";
+                        }
+                    } else if tag == 7 && count >= 7 && plan.join < 0 {
+                        self.instruction(
+                            true,
+                            tag,
+                            block,
+                            flags,
+                            handler,
+                            wrapping,
+                            false,
+                            symbols,
+                            trace,
+                        )?;
+                        let merged = block.inputs[0];
+                        if self.data[self.types + merged] as int != 3 ||
+                           !plan.defs.insert(merged, 0) {
+                            raise "invalid MIR child phi";
+                        }
+                        plan.join = label;
+                        let children = plan.prefix;
+                        self.reference_home(plan.defs, children.len(), merged)?;
+                        children.push(merged);
+                        self.expect(8)?;
+                        let (object, slots, guarded) = self.nested_object(
+                            entry,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            count - 3,
+                            children,
+                            plan.defs,
+                            plan.empty,
+                        )?;
+                        block = guarded;
+                        retained = object;
+                        child_homes = slots;
+                        constructed = true;
+                    } else {
+                        raise "invalid MIR child branch body";
+                    }
+                    child_branch = Some(plan);
                     break;
                 }
                 // A checked constructor transfers its owner on the success
@@ -5726,6 +5806,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if let Some(plan) = child_branch {
+            blocks = verify_children(plan, blocks, child_homes, handler)?;
         }
         if self.word_slot >= 0 {
             // Update the block that lower() will consume. The original

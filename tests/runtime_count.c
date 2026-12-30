@@ -39,7 +39,7 @@ static unsigned keeps, copies, reserves;
 extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
     if (id == 113) {
-        if (!ctx || layout || count != 2 || !args[0] || args[1] != 3) abort();
+        if (!ctx || layout || count != 2 || !args[0] || (args[1] != 3 && args[1] != 5)) abort();
         ++reserves;
         return __real_coil_native_host(ctx, id, layout, args, count);
     }
