@@ -192,6 +192,7 @@ fn verify_elements(
         if block.split.is_some() {
             raise "unsupported split in MIR element loop";
         }
+        let fields: Vec<int> = Vec::new();
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
         for j in 0..block.nodes.len() {
@@ -232,6 +233,7 @@ fn verify_elements(
                         raise "unbalanced MIR element ownership";
                     }
                 } else if key == handler + "!checked" ||
+                          key == handler + "!lanes" ||
                           key == handler + "!bail" ||
                           key == handler + "!field" ||
                           key == handler + "!tag" ||
@@ -239,7 +241,7 @@ fn verify_elements(
                     // A borrowed callee may mutate an argument. Only the
                     // caller's roots and our own retained values survive.
                     if key != handler + "!bail" {
-                        let source = if key == handler + "!checked" {
+                        let source = if key == handler + "!checked" || key == handler + "!lanes" {
                             args[1]
                         } else {
                             args[0]
@@ -249,7 +251,17 @@ fn verify_elements(
                             if live[slot] != source {
                                 raise "inactive MIR element";
                             }
-                        } else if position(blocks[0].inputs, source) < 0 {
+                        } else if position(blocks[0].inputs, source) >= 0 {
+                            // A field borrowed from an entry parameter is
+                            // stable within this block up to the next call.
+                            if key == handler + "!field" && j + 1 < block.nodes.len() {
+                                if let Node::LoadAt(Width::I64, addr, 0) = block.nodes[j + 1] {
+                                    if addr == block.outputs[j] {
+                                        fields.push(block.outputs[j + 1]);
+                                    }
+                                }
+                            }
+                        } else if position(fields, source) < 0 {
                             raise "expected rooted MIR element read";
                         }
                     }
@@ -262,13 +274,14 @@ fn verify_elements(
                 } else if key == handler + "!eq" ||
                           key == handler + "!str_eq" ||
                           key.starts_with(handler + "#") {
+                    fields.clear();
                     for id in args {
                         let slot = elements.get_or(id, -1);
                         if slot >= 0 && live[slot] != id {
                             raise "inactive MIR element";
                         }
                     }
-                } else if key != handler + "!alloc" {
+                } else if key != handler + "!alloc" && key != handler + "!lane_keep" {
                     raise "unsupported call in MIR element loop";
                 }
             }

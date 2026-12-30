@@ -761,6 +761,34 @@ def managed_calls():
                "point_words", "--coil-rc")
 
 
+def lane_reads():
+    header, bodies = fixture_bodies("lanes")
+    data = header + struct.pack("<I", 1) + bodies["choice"]
+    options = ("choice", "--coil-unwind", "panic")
+    read = struct.pack("<B5I3Q", 45, 2, 3, 0, 0, 1, 0, 0, 0)
+    assert data.count(read) == 1
+    for args, error in [
+        ((2, 2, 0, 0, 1), "two distinct MIR lane results"),
+        ((2, 3, 1, 0, 1), "two distinct MIR lane results"),
+        ((2, 3, 0, 1, 1), "borrowed MIR reference"),
+        ((2, 3, 0, 0, 0), "unsupported MIR type"),
+    ]:
+        reject(data.replace(read, struct.pack("<B5I3Q", 45, *args, 0, 0, 0)), error, *options)
+    for i in range(3):
+        shape = [0, 0, 0]
+        shape[i] = 1 << 63
+        reject(data.replace(read, read[:21] + struct.pack("<3Q", *shape)),
+               "unsupported MIR lane shape", *options)
+    keep = struct.pack("<BIIB", 52, 5, 3, 0)
+    ret = struct.pack("<BBIBII", 2, 1, 2, 1, 3, 0)
+    assert data.count(keep + ret) == 1
+    reject(data.replace(keep, struct.pack("<BIIB", 52, 5, 2, 0)),
+           "unexpected MIR cleanup word", *options)
+    reject(data.replace(ret, struct.pack("<BBIBII", 2, 1, 3, 1, 2, 0)),
+           "wrong retained MIR lane result", *options)
+    reject(data, "invalid MIR unwind symbol", "choice", "--coil-unwind", "coil_native_lane_index")
+
+
 def constructors():
     header, bodies = fixture_bodies("construct")
     prefix = header + struct.pack("<I", 1)
@@ -1950,6 +1978,7 @@ if __name__ == "__main__":
     owned_reads()
     owned_writes()
     managed_calls()
+    lane_reads()
     constructors()
     niche_checks()
     product_mutations()

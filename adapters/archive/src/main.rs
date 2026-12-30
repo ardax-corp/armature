@@ -456,6 +456,7 @@ const _: () = {
     assert!(common::WORD_SCALAR == 1 && common::WORD_POINTER == 2 && common::WORD_BYTE == 3);
     assert!(common::native_alloc::ALLOC_OBJECT == 3);
     assert!(common::rt_layout::NATIVE_CTX_BAIL == 0);
+    assert!(common::rt_layout::NATIVE_CTX_RET_HI == 32);
     assert!(p.kind_at == 0 && p.kind == 2 && p.enum_kind == 3);
     assert!(p.enum_tag_at == 8);
     assert!(p.storage_at == 16 && p.inline_tag == 0 && p.spill_tag == 1);

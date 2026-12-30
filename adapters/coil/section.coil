@@ -265,7 +265,7 @@ enum Retention {
 
 // Inline at each checked scalar access. An unsigned comparison also
 // rejects negative indices. Never consume a runtime bail sentinel as data.
-fn checked_index(string handler, int homes, bool writing) -> Graph {
+fn checked_index(string handler, int homes, string helper) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w, w, w]);
     let fail = if homes == 0 {
@@ -275,12 +275,11 @@ fn checked_index(string handler, int homes, bool writing) -> Graph {
     };
     let inputs: Vec<int> = [0, 1, 2];
     let access = Block::new([w, w, w]);
-    let symbol = handler + "!index";
+    let writing = helper == "!store";
     if writing {
         inputs.push(entry.params.len());
         entry.params.push(w);
         access.params.push(w);
-        symbol = handler + "!store";
     }
     let args: Vec<int> = [3];
     // Keep the site and the live ownership snapshot on the failure edge.
@@ -301,7 +300,7 @@ fn checked_index(string handler, int homes, bool writing) -> Graph {
     if writing {
         operands.push(3);
     }
-    let word = access.push(Node::Direct(symbol, operands, w));
+    let word = access.push(Node::Direct(handler + helper, operands, w));
     access.exit = Exit::Return(word);
     return new Graph([entry, access, fail], w);
 }
@@ -2352,6 +2351,54 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Format 35 LaneIndex returns the low word directly and deposits
+    // the high word in NATIVE_CTX_RET_HI. Read it only after the bail
+    // check, before any other helper can overwrite that context slot.
+    fn lane_index(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+    ) -> Result<(int, int), string> {
+        let lo = self.word()?;
+        let hi = self.word()?;
+        let first = self.width(lo)?;
+        let second = self.width(hi)?;
+        if lo == hi || self.word()? != 0 {
+            raise "expected two distinct MIR lane results";
+        }
+        let source = self.word()?;
+        self.borrowed_argument(entry, source)?;
+        let index = self.value(Width::I64)?;
+        for i in 0..6 {
+            if self.word()? != 0 {
+                raise "unsupported MIR lane shape";
+            }
+        }
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(lo)));
+        let read = Node::Direct(handler + "!lanes", [context, source, index, site], Width::I64);
+        if first == Width::I64 {
+            block.nodes.push(read);
+        } else {
+            let raw = self.temporary(block, read);
+            if first == Width::F64 {
+                block.nodes.push(Node::Convert(Conversion::Bitcast, raw));
+            } else {
+                // Both lane words use Coil's low-byte-equals-one rule.
+                let mask = self.temporary(block, Node::Const(Width::I64, 255));
+                let low = self.temporary(block, Node::Apply(Binary::And, raw, mask));
+                let one = self.temporary(block, Node::Const(Width::I64, 1));
+                block.nodes.push(Node::Apply(Binary::Eq, low, one));
+            }
+        }
+        block.outputs.push(lo);
+        self.check_bail(block, handler, context, trace, lo);
+        self.load_word(block, second, context, 32);
+        block.outputs.push(hi);
+        return Ok((lo, hi));
+    }
+
     fn runtime_index(
         int source,
         Source block,
@@ -3126,6 +3173,7 @@ impl Reader {
         let start = trace.sites.len();
         let statics = false;
         let indexed = false;
+        let lanes = false;
         let products = false;
         let field_stores = false;
         let mutations = 0;
@@ -3324,6 +3372,8 @@ impl Reader {
                 count -= 2 * owners.len();
             }
             let retained = -1;
+            let lane_lo = -1;
+            let lane_hi = -1;
             let constructed = false;
             let payload_return = false;
             // Allocations and borrowed element reads can produce a heap
@@ -3392,6 +3442,31 @@ impl Reader {
                     }
                     roots = Some(self.extern_roots()?);
                     consumed = i + 9;
+                    continue;
+                }
+                if tag == 45 && scalar_return && !owned && !rows.fresh && pending < 0 {
+                    rows.clear();
+                    let (lo, hi) = self.lane_index(entry, block, handler, context, trace)?;
+                    lanes = true;
+                    checked_helpers = true;
+                    // Some numeric option returns conservatively retain
+                    // both words. Require an exact terminal transfer.
+                    if i + 3 == count &&
+                       high == 0 &&
+                       kind == 0 &&
+                       self.at < self.data.len() &&
+                       self.data[self.at] as int == 52 {
+                        for value in [lo, hi] {
+                            self.expect(52)?;
+                            let token = self.value(Width::Bool)?;
+                            let _ = self.home_words.insert(token);
+                            self.pad_word(value)?;
+                            self.expect(0)?;
+                        }
+                        lane_lo = lo;
+                        lane_hi = hi;
+                        consumed = count;
+                    }
                     continue;
                 }
                 if retention == Retention::Cleanup && scalar_return && !owned {
@@ -3673,6 +3748,13 @@ impl Reader {
                    (!owned || zero >= 0) &&
                    pending < 0 {
                     let dst = self.word()?;
+                    // Consecutive field reads can borrow sibling vectors
+                    // from the same object before either is indexed.
+                    if tag == 11 && rows.fresh && block.nodes.len() > 0 {
+                        if let Node::LoadAt(_, _, _) = block.nodes[block.nodes.len() - 1] {
+                            rows.fresh = false;
+                        }
+                    }
                     let nested = tag == 11 && !scalar_return && !niche && !niche_result && n > 1;
                     let (source, external) = self.vector_source(entry, rows, allow_cross || nested)?;
                     if external && nested && position(references, source) < 0 {
@@ -3930,6 +4012,9 @@ impl Reader {
                 raise "missing MIR extern call";
             }
             let term = self.octet()?;
+            if lane_lo >= 0 && term != 2 {
+                raise "expected return after MIR lane retains";
+            }
             if candidates.len() == 2 && ((index == 0 && term != 1) || (index > 0 && term != 2)) {
                 raise "invalid MIR product selector exit";
             }
@@ -3999,6 +4084,22 @@ impl Reader {
                     let x = self.value(first)?;
                     self.expect(1)?;
                     let y = self.value(scalar(high)?)?;
+                    if lane_lo >= 0 {
+                        if x != lane_lo || y != lane_hi {
+                            raise "wrong retained MIR lane result";
+                        }
+                        let keep = self.temporary(block, Node::Const(Width::I64, 0));
+                        for word in [x, y] {
+                            let _ = self.temporary(
+                                block,
+                                Node::Direct(
+                                    handler + "!lane_keep",
+                                    [context, word, keep],
+                                    Width::I64,
+                                ),
+                            );
+                        }
+                    }
                     if tags_only && !literal(block, y, 0) && !literal(block, y, 1) {
                         tags_only = false;
                     }
@@ -4371,7 +4472,7 @@ impl Reader {
             graph = match inline_calls(
                 graph,
                 handler + "!writing",
-                checked_index(handler, live_homes, true),
+                checked_index(handler, live_homes, "!store"),
             ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
@@ -4379,11 +4480,23 @@ impl Reader {
                 },
             };
         }
+        if lanes {
+            graph = match inline_calls(
+                graph,
+                handler + "!lanes",
+                checked_index(handler, live_homes, "!lane_index"),
+            ) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR lane read";
+                },
+            };
+        }
         if indexed {
             return match inline_calls(
                 graph,
                 handler + "!checked",
-                checked_index(handler, live_homes, false),
+                checked_index(handler, live_homes, "!index"),
             ) {
                 Ok(expanded) => Ok(expanded),
                 Err(_) => {
@@ -4748,6 +4861,14 @@ fn decode_group(
                 signatures,
             )?;
         }
+        let _ = symbols.insert(handler + "!lane_keep", "coil_native_rc");
+        let _ = symbols.insert(handler + "!lane_index", "coil_native_lane_index");
+        declare_import(
+            "coil_native_lane_index",
+            new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!index", "coil_native_index");
         declare_import(
             "coil_native_index",
@@ -5096,6 +5217,7 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_set_field" ||
        symbol == "coil_native_cow_field" ||
        symbol == "coil_native_array_push" ||
+       symbol == "coil_native_lane_index" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_view" ||
        symbol == "coil_native_eq" ||

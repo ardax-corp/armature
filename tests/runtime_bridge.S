@@ -90,6 +90,9 @@ array_body CONTAINS_EVENT, contains_event, construct
 array_body OVERLAP, overlap, construct
 array_body ACTIVE_TOTAL, active_total, construct
 array_body ANY_POSITIVE, any_positive, construct
+array_body SUM_PAIR, sum_pair, lanes
+array_body WEIGHTED, weighted, lanes
+array_body FRACTION, fraction, lanes
 array_body SUM_HEADS, sum_heads, construct
 array_body HAS_PAYLOAD, has_payload, construct
 array_body SAME_TEXT, same_text, construct

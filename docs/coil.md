@@ -1258,8 +1258,8 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
-153 string comparisons, 1895 length reads,
-102 word views, 51 packed single-precision views, 1113 indexed reads,
+153 string comparisons, 1946 length reads,
+102 word views, 51 packed single-precision views, 1113 indexed reads, 51 two-word reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
 checks, 85 appends, 34 reference stores, 1129 retains and 545 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
@@ -1979,6 +1979,11 @@ against Clang encodings, patches branches and injects failures inside
 nested word calls. The [division prepass test](../tests/self_division.c)
 runs `wide_div::needs_loop` on all 27 binary operators and checks cleanup
 of the node, its operator payload and its operand width on failure.
+The [literal test](../tests/self_literal.c) runs `simplify::literal` on
+parameter facts and local constants, including signed I32 normalization.
+It reads two vector fields from one block before indexing either, and
+checks the lifetime of the borrowed fields across the intervening length
+query.
 Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
@@ -2058,6 +2063,44 @@ addition. Each operation has its own site.
 For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Owning reads require [deferred releases](#defer-releases-after-an-owning-read-fails).
 See also [retained elements](#return-a-string-or-row-from-a-vector) and
 [temporary vectors](#read-a-temporary-vector-without-a-heap-allocation).
+
+### Read a two-word vector element
+
+Use the [lane fixture](../adapters/fixtures/lanes.coil) with the matching
+Coil runtime. In format 35, `laneindex` reads one logical element with
+multiple result words. This adapter accepts two scalar words with zero
+tag, payload and unit masks. Check `coil dissect --mir` to see which
+representation the compiler selected.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/lanes.coil -o target/lanes.ccoil
+scripts/archive-object.sh target/lanes.ccoil choice,sum_pair,weighted,fraction \
+    x86_64 target/lanes.o --coil-unwind report_panic
+```
+
+Pass a live context, a borrowed vector of the indicated type and an I64
+index. Keep the vector alive until the call returns. Check the context
+for panic before using any result.
+
+| Function | Input | Result |
+| --- | --- | --- |
+| `choice` | `Vec<Option<int>>` | Two I64 words holding the value and presence tag (one for Some) |
+| `sum_pair` | `Vec<(int, int)>` | Checked I64 sum |
+| `weighted` | `Vec<(bool, float)>` | F64 weight when enabled, otherwise `-1.0` |
+| `fraction` | `Vec<(float, int)>` | F64 sum after converting the integer |
+
+A negative or out-of-range index reports reason five before reading.
+Armature calls `coil_native_lane_index(context, handle, index)` for
+both packed and boxed storage. The helper returns the first word and
+writes the second into the context. Armature checks the panic flag
+before reading that slot and saves both values before any subsequent
+runtime call. For `choice`, Coil emits a conservative retain for each
+word just before return. The importer preserves both calls and checks
+that the returned pair matches their order.
+
+Only borrowed vector parameters are supported as lane sources. Wider
+elements, managed fields and lane stores require separate lowering.
 
 ### Return a string or row from a vector
 

@@ -144,6 +144,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and [writes](docs/coil.md#write-a-scalar-vector-element) support standalone
    traps and runtime unwinding. [Retained element reads](docs/coil.md#return-a-string-or-row-from-a-vector)
    transfer one owner of the selected string or nested vector.
+   [Two-word vector reads](docs/coil.md#read-a-two-word-vector-element)
+   support scalar pairs and numeric options, including the parameter
+   facts consumed by Armature’s `simplify::literal` helper.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

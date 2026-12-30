@@ -101,6 +101,14 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
     return __real_coil_native_alloc(ctx, kind, words, n, storage);
 }
 
+static unsigned lanes;
+extern long __real_coil_native_lane_index(long, long, long);
+long __wrap_coil_native_lane_index(long ctx, long handle, long index) {
+    if (!ctx || !handle || index < 0 || index >= __real_coil_native_len(handle)) abort();
+    ++lanes;
+    return __real_coil_native_lane_index(ctx, handle, index);
+}
+
 static unsigned structural, strings;
 extern long __real_coil_native_eq(long, long, long);
 extern long __real_coil_native_str_eq(long, long, long);
@@ -129,7 +137,7 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
             "releases %u empty %u keeps %u copies %u views %u singles %u unique %u pushes %u "
-            "replacements %u detachments %u structural %u strings %u\n",
+            "replacements %u detachments %u structural %u strings %u lanes %u\n",
             allocations, lengths, reads, writes, retains, releases, empty_releases, keeps, copies,
-            views, singles, unique, pushes, replacements, detachments, structural, strings);
+            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes);
 }

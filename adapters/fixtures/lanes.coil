@@ -1,0 +1,38 @@
+use io::sync::println;
+
+#[inline(never)]
+fn choice(Vec<Option<int>> values, int index) -> Option<int> {
+    return values[index];
+}
+
+#[inline(never)]
+fn sum_pair(Vec<(int, int)> values, int index) -> int {
+    let (a, b) = values[index];
+    return a + b;
+}
+
+#[inline(never)]
+fn weighted(Vec<(bool, float)> values, int index) -> float {
+    let (used, weight) = values[index];
+    if used {
+        return weight;
+    }
+    return -1.0;
+}
+
+#[inline(never)]
+fn fraction(Vec<(float, int)> values, int index) -> float {
+    let (x, y) = values[index];
+    return x + (y as float);
+}
+
+fn main() {
+    let opts: Vec<Option<int>> = [Some(9), None];
+    println((choice(opts, 0) ?? -17).show())?;
+    let pairs: Vec<(int, int)> = [(2, 3)];
+    println(sum_pair(pairs, 0).show())?;
+    let weights: Vec<(bool, float)> = [(true, 0.125)];
+    println(weighted(weights, 0).show())?;
+    let parts: Vec<(float, int)> = [(0.5, 1)];
+    println(fraction(parts, 0).show())?;
+}
