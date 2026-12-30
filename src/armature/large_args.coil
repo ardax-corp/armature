@@ -1,6 +1,6 @@
-// Memory-class records use normal load/store IR. Keep target choices
+// Large records use normal load/store IR. Keep target choices
 // outside the optimizer and preserve every byte, including padding.
-use armature::ir::Binary;
+use armature::ir::{Binary, Conversion};
 pub use armature::chunks::{load_chunk, store_chunk, shift};
 use armature::ir::Node;
 use armature::ir::Width;
@@ -14,6 +14,7 @@ use armature::records::Sink;
 enum Passing {
     Stack,
     PrivateCopy,
+    HomogeneousDoubles,
 }
 
 class LargeArgument {
@@ -33,10 +34,16 @@ impl LargeArgument {
         if layout.size() <= 16 {
             raise LayoutError::RegisterArgument;
         }
+        if passing == Passing::HomogeneousDoubles && (layout.size() > 32 || !layout.all_doubles()) {
+            raise LayoutError::InvalidHomogeneousDoubles;
+        }
         return Ok(new LargeArgument(layout.size(), layout.alignment(), passing));
     }
 
     pub fn argument() -> Argument {
+        if self.passing == Passing::HomogeneousDoubles {
+            return Argument::HomogeneousDoubles(self.slots());
+        }
         if self.passing == Passing::Stack {
             return Argument::StackWords(self.slots());
         }
@@ -65,6 +72,9 @@ impl LargeArgument {
     pub fn word<T: Sink>(T sink, int first, int index) -> Result<int, PlanError> {
         if index < 0 || index > (self.bytes - 1) / 8 {
             raise PlanError::InvalidWord(index);
+        }
+        if self.passing == Passing::HomogeneousDoubles {
+            return Ok(sink.append_node(Node::Convert(Conversion::Bitcast, first + index)));
         }
         let offset = index * 8;
         if self.passing == Passing::Stack {
@@ -105,6 +115,11 @@ impl LargeArgument {
         };
         let offset = 0;
         while offset < self.bytes {
+            if self.passing == Passing::HomogeneousDoubles {
+                let _ = sink.append_node(Node::StoreAt(dst, offset, first + offset / 8));
+                offset = offset + 8;
+                continue;
+            }
             let word = first + offset / 8;
             let bits = shift(sink, Binary::ShrU, word, offset % 8);
             store_chunk(sink, dst, offset, self.alignment, bits);
@@ -144,7 +159,11 @@ impl LargeArgument {
         }
         let values: Vec<int> = Vec::new();
         while offset < self.bytes {
-            values.push(self.read_word(sink, source, offset));
+            if self.passing == Passing::HomogeneousDoubles {
+                values.push(sink.append_node(Node::LoadAt(Width::F64, source, offset)));
+            } else {
+                values.push(self.read_word(sink, source, offset));
+            }
             offset = offset + 8;
         }
         return Ok(values);

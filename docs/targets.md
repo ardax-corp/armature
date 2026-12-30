@@ -343,6 +343,13 @@ A target can reject these functions with `Error::Unsupported` or call
    consecutive stack slots and leaves free integer registers for
    later scalar and two-word arguments.
 
+   Use `Passing::HomogeneousDoubles` with `LastRegister::Skip` for
+   AAPCS64 records containing only three or four doubles. The planner
+   counts nested fields and array elements. It reserves the remaining
+   floating registers when the group cannot fit, leaving the integer
+   register sequence unchanged. Other passing modes continue to handle
+   the same layout on System V and LP64D.
+
 2. Build an `armature::fp::FloatTarget` with the convention, a volatile
    register mask including the argument and result registers, two distinct
    scratch registers outside the mask and the target stack pointer.

@@ -383,6 +383,49 @@ fn call_triple() -> Graph {
     return new Graph([entry, finish], result);
 }
 
+// Keep the aggregate between scalar arguments. Reverse the outer
+// fields in a writable copy, then pass the record back to C by value.
+fn relay_doubles(
+    Native native,
+    LargeArgument record,
+    int count,
+    int prefix,
+    string name,
+) -> Result<Function, PlanError> {
+    let d = Argument::Scalar(Width::F64);
+    let params: Vec<Argument> = Vec::new();
+    while params.len() < prefix {
+        params.push(d);
+    }
+    params.push(record.argument());
+    params.push(d);
+    params.push(Argument::Scalar(Width::I64));
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.parameters();
+    let first = ids[prefix];
+    let bits = record.word(f, first, 1)?;
+    let ptr = record.incoming(f, first, None)?;
+    let offset = (count - 1) * 8;
+    let x = f.push(Node::Load(Width::F64, ptr));
+    let y = f.push(Node::LoadAt(Width::F64, ptr, offset));
+    let _ = f.push(Node::Store(ptr, y));
+    let _ = f.push(Node::StoreAt(ptr, offset, x));
+    let args: Vec<int> = Vec::new();
+    while args.len() < prefix {
+        args.push(ids[args.len()]);
+    }
+    for field in record.outgoing(f, ptr, None)? {
+        args.push(field);
+    }
+    let tail = prefix + record.slots();
+    args.push(ids[tail]);
+    args.push(ids[tail + 1]);
+    let reply = f.push(Node::Direct("check_" + name, plan.arguments(f, args)?, Width::I64));
+    f.output = f.push(Node::Apply(Binary::Xor, reply, bits));
+    return Ok(f);
+}
+
 // Exchange a memory-class struct between C and Armature. Two scratch
 // buffers let the two calls keep their private copies independent.
 fn relay_large(
@@ -614,6 +657,26 @@ fn main() {
         raise "emission failed";
     }
     let native = linux_target(argv[1])?;
+    for count in [3, 4] {
+        let record = match packet(native, Layout::scalar(Width::F64), count) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid double aggregate";
+            },
+        };
+        for prefix in [0, 4, 5, 6, 7, 8] {
+            let name = "doubles_" + count.show() + "_" + prefix.show();
+            let body = match relay_doubles(native, record, count, prefix, name) {
+                Ok(value) => value,
+                Err(_) => {
+                    raise "invalid double aggregate signature";
+                },
+            };
+            if m.function(name, body).is_err() {
+                raise "double aggregate emission failed";
+            }
+        }
+    }
     let byte_layout = Layout::small(Narrow::Byte, Extension::Unsigned);
     let half_layout = Layout::small(Narrow::Half, Extension::Unsigned);
     for element in [

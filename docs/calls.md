@@ -327,14 +327,24 @@ Single-node constants, loads and stores reject `I64Pair`.
 For naturally aligned records larger than 16 bytes, use
 `builtins::large_argument(target, layout)?` with the complete C
 [layout](memory.md#c-structs-and-arrays). Use the same target for
-planning and emission. On AAPCS64, homogeneous aggregates of three or
-four doubles still use floating-point registers and return
-`LayoutError::RegisterArgument`. Use a C wrapper for those cases.
+planning and emission. The planner recognizes homogeneous aggregates
+of three or four doubles, including nested records and arrays.
 
 | Target | How the caller passes the value | Where the callee finds it |
 | --- | --- | --- |
 | System V | Inline stack words, low address first | Consecutive I64 parameter IDs |
-| AAPCS64 and LP64D | Pointer to a private copy | One I64 address parameter |
+| AAPCS64, three or four doubles only | Consecutive floating registers if all fields fit, otherwise the entire record on the stack | Consecutive F64 parameter IDs |
+| AAPCS64, other large records | Pointer to a private copy | One I64 address parameter |
+| LP64D | Pointer to a private copy | One I64 address parameter |
+
+When an AAPCS64 double aggregate spills to the stack, later floating
+arguments also use the stack. For example, after five double parameters,
+a three-double record occupies D5 through D7. A four-double record in
+that position goes on the stack and D5 through D7 remain unused.
+The planner includes any unused registers in `slots()` and supplies
+their placeholders in `arguments()`. Always use `parameters()` to
+find the first field. See [relay_doubles](../examples/records.coil)
+for a complete example that modifies and forwards a copy.
 
 For example, this builds the body of
 `uint64_t last(struct triple value)` where
@@ -391,14 +401,18 @@ System V stack arguments.
 - `record.word(builder, first, index)?` returns an I64 ID for a
   zero-based eight-byte chunk, clearing bits beyond the end of the
   object. Padding inside the object is unspecified. No scratch storage
-  is needed. Use this for read-only access.
+  is needed. Use this for read-only access. For a double field, convert
+  the returned bits with `Node::Convert(Conversion::Bitcast, bits)` to
+  obtain an F64 on any target.
 - `record.incoming(builder, first, scratch)?` returns an I64 address
-  for a writable copy. System V materializes the stack words.
-  AAPCS64 and LP64D return the private address directly.
+  for a writable copy. System V materializes the stack words and AAPCS64
+  materializes homogeneous double fields. Pointer arguments already
+  have private storage, so the helper returns that address directly.
 - `record.outgoing(builder, source_id, scratch)?` reads from an I64
   source pointer and returns the flattened IDs to append in source order.
-  Finish with `plan.arguments(builder, ids)?`. AAPCS64 and LP64D
-  prepare a private copy. System V reads the words directly.
+  Finish with `plan.arguments(builder, ids)?`. The helper prepares a
+  private copy for pointer arguments. It reads inline words or double
+  fields directly for the other cases.
 
 Pass `None` for automatic scratch storage. The helpers emit a
 [local stack slot](memory.md#local-stack-storage) only when a copy

@@ -15,6 +15,7 @@ enum LayoutError {
     ExpectedTwoWords(int),
     RegisterResult,
     RegisterArgument,
+    InvalidHomogeneousDoubles,
     FloatingMember,
     WideMember,
     FieldCount(int, int),

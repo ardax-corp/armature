@@ -224,7 +224,7 @@ fn large_argument(Native target, Layout layout) -> Result<LargeArgument, LayoutE
         raise LayoutError::ExpectedRecord;
     }
     if target == Native::Aapcs64 && layout.size() <= 32 && layout.all_doubles() {
-        raise LayoutError::RegisterArgument;
+        return LargeArgument::new(layout, Passing::HomogeneousDoubles);
     }
     let mode = if target == Native::SystemV64 {
         Passing::Stack

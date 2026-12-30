@@ -48,6 +48,45 @@ static int test_doubles(void) {
 #undef VALUES
 }
 
+struct doubles3 { double v[3]; };
+struct doubles4 { double v[4]; };
+
+#define D4 double a, double b, double c, double d,
+#define D5 D4 double e,
+#define FIRST4 (a == 1 && b == 2 && c == 3 && d == 4)
+#define HFA(N, P, PREFIX, OK) \
+    extern word doubles_##N##_##P(PREFIX struct doubles##N, double, word); \
+    word check_doubles_##N##_##P(PREFIX struct doubles##N p, double tail, word tag) { \
+        union { double d; word u; } zero = {p.v[1]}; \
+        return (OK) && p.v[0] == 3.25 && p.v[N-1] == -1.5 && \
+               zero.u == ((word)1 << 63) && (N == 3 || p.v[2] == 42.5) && \
+               tail == -7.25 && tag == 99; \
+    }
+#define HFA_CASES(N) \
+    HFA(N, 0, , 1) \
+    HFA(N, 4, D4, FIRST4) \
+    HFA(N, 5, D5, FIRST4 && e == 5) \
+    HFA(N, 6, D6, FIRST6) \
+    HFA(N, 7, D7, FIRST6 && g == 7) \
+    HFA(N, 8, D8, FIRST6 && g == 7 && h == 8)
+HFA_CASES(3)
+HFA_CASES(4)
+
+static int test_hfa(void) {
+    struct doubles3 three = {{-1.5, -0.0, 3.25}};
+    struct doubles4 four = {{-1.5, -0.0, 42.5, 3.25}};
+    const word expected = ((word)1 << 63) | 1;
+#define CHECK_HFA(N, X) \
+    (doubles_##N##_0(X,-7.25,99) == expected && \
+     doubles_##N##_4(1,2,3,4,X,-7.25,99) == expected && \
+     doubles_##N##_5(1,2,3,4,5,X,-7.25,99) == expected && \
+     doubles_##N##_6(1,2,3,4,5,6,X,-7.25,99) == expected && \
+     doubles_##N##_7(1,2,3,4,5,6,7,X,-7.25,99) == expected && \
+     doubles_##N##_8(1,2,3,4,5,6,7,8,X,-7.25,99) == expected)
+    return CHECK_HFA(3, three) && CHECK_HFA(4, four) &&
+           three.v[0] == -1.5 && four.v[0] == -1.5;
+}
+
 struct integer_double { word key; double value; };
 struct double_integer { double value; word key; };
 
@@ -463,6 +502,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!test_hfa()) return __LINE__;
     struct double_integer reordered = reorder_item(42, -1.75);
     if (reordered.key != ~(word)42 || reordered.value != -1.75) return __LINE__;
     if (!test_mixed_results(0) || !test_mixed_results(1)) return __LINE__;

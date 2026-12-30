@@ -464,7 +464,7 @@ test("large argument plans validate scratch space, word indices and ABI classes"
     for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         assert!(large_argument(target, w).is_err());
         assert!(large_argument(target, small).is_err());
-        assert!(large_argument(target, doubles).is_err() == (target == Native::Aapcs64));
+        assert!(large_argument(target, doubles).is_ok());
         let arg = large_argument(target, packet)?;
         let f = Function::new([Width::I64, Width::I64, Width::I64], Width::I64);
         assert!(arg.word(f, 0, -1).is_err());
@@ -648,4 +648,59 @@ test("mixed 64-bit fields keep their declared types and order") {
         }
         assert!(verify(Function::new([pair], pair)).is_err());
     }
+}
+
+test("nested double aggregates use consecutive AAPCS64 registers or stack slots") {
+    let d = Layout::scalar(Width::F64);
+    let pair = Layout::record([d, d])?;
+    let triple = Layout::record([pair, d])?;
+    let four = Layout::record([pair.array(2)?])?;
+    let a = Native::Aapcs64;
+    for layout in [triple, four] {
+        let record = large_argument(a, layout)?;
+        let count = layout.size() / 8;
+        assert!(record.slots() == count);
+        assert!((large_argument(Native::SystemV64, layout)?).slots() == count);
+        assert!((large_argument(Native::Lp64d, layout)?).slots() == 1);
+        assert!(matches!(Argument::HomogeneousDoubles(_), record.argument()));
+    }
+    let five = Layout::record([d.array(5)?])?;
+    assert!((large_argument(a, five)?).slots() == 1);
+}
+
+test("AAPCS64 double aggregates reserve the entire remaining floating bank on overflow") {
+    let a = Native::Aapcs64;
+    let scalar = Argument::Scalar(Width::F64);
+    for count in [3, 4] {
+        for prefix in [4, 5, 6, 7, 8] {
+            let args: Vec<Argument> = Vec::new();
+            while args.len() < prefix {
+                args.push(scalar);
+            }
+            args.push(Argument::HomogeneousDoubles(count));
+            args.push(scalar);
+            let plan = word_plan(a, args)?;
+            let ids = plan.parameters();
+            let first = if prefix + count > 8 {
+                8
+            } else {
+                prefix
+            };
+            assert!(ids[prefix] == first && ids[prefix + count] == first + count);
+            let f = Function::new(plan.slots(), Width::I64);
+            let actual = plan.arguments(f, ids)?;
+            assert!(actual.len() == first + count + 1);
+            let pos = prefix;
+            while pos < first {
+                assert!(actual[pos] == f.params.len());
+                pos = pos + 1;
+            }
+            f.output = f.push(Node::Direct("relay", actual, Width::I64));
+            assert!(verify(f).is_ok());
+        }
+    }
+
+    assert!(word_plan(a, [Argument::HomogeneousDoubles(5)]).is_err());
+    assert!(word_plan(Native::Lp64d, [Argument::HomogeneousDoubles(3)]).is_err());
+    assert!(word_plan(Native::SystemV64, [Argument::HomogeneousDoubles(4)]).is_err());
 }
