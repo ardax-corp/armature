@@ -1107,7 +1107,8 @@ word. The importer can discard that operation when a direct call in the same blo
 the word and every producer return uses a literal zero or one. A typed
 import alone cannot establish that property.
 
-Use two-word results in standalone mode. Managed returns use [separate contracts](#use-one-word-options-and-results).
+Functions with borrowed handles can also [return two scalar fields](#return-two-scalars-from-a-borrowed-object).
+Managed reference returns use [separate contracts](#use-one-word-options-and-results).
 
 ### Return three to sixteen scalar words
 
@@ -1487,6 +1488,12 @@ arm can read the prototype. The parent stays borrowed, and the caller owns
 one reference to the selected width. On a non-call node the helper returns
 the frozen `Width::I64` variant.
 
+In an exhaustive match, Coil can omit the last tag test and read
+the remaining variant’s fields directly. The adapter accepts consecutive
+fields starting at slot zero at the beginning of a scalar return block,
+followed by scalar calculations. It checks storage before reading and
+relies on the compiler’s exhaustiveness guarantee to identify the variant.
+
 Cross-block payload borrows require that the function leave existing
 objects unchanged. A return arm may initialize fresh storage or obtain
 a frozen variant, since neither changes the borrowed input. The adapter
@@ -1664,6 +1671,56 @@ the `product_bail` contract. The runtime must provide valid, live
 storage for every nonzero handle. The archive selector checks field
 offsets and tags at build time against the selected Coil checkout.
 
+### Return two scalars from a borrowed object
+
+Use the [product example](#read-fields-from-borrowed-objects) to emit a
+group that passes pairs between functions. Include the direct callees.
+
+```bash
+scripts/archive-object.sh target/products.ccoil --closure point_sum,active_or \
+    x86_64 target/point-pairs.o --coil-unwind product_bail --optimize --unwind-tables
+```
+
+All six functions take the runtime context first. Keep the point or series
+alive through the call. For a C caller, declare the actual two-field
+structure as the return type. The following declarations use `uint64_t`
+for a native handle and for a Boolean field, including the high word
+of `active_words`.
+
+```c
+#include <stdint.h>
+typedef struct { int64_t x; double y; } Coordinates;
+typedef struct { double y; int64_t x; } Reversed;
+typedef struct { double y, x; } Doubles;
+typedef struct { int64_t value; uint64_t active; } Flagged;
+
+Coordinates point_words(void *context, uint64_t point);
+Reversed flipped_words(void *context, uint64_t point);
+Doubles both_scaled(void *context, uint64_t point);
+double point_sum(void *context, uint64_t point);
+Flagged active_words(void *context, uint64_t series);
+int64_t active_or(void *context, uint64_t series, int64_t fallback);
+```
+
+`point_words` reads the coordinates. `flipped_words` reverses their order,
+`both_scaled` converts the integer coordinate to a double, and `point_sum`
+adds the doubles. `active_words` returns the series’ `a` field and its
+active flag. `active_or` returns that field when active and the supplied
+fallback otherwise.
+
+Both `--coil-rc` and `--coil-unwind` accept two scalar results in
+borrowed functions. The caller and callee must agree on both source
+types. A Boolean and an integer have distinct contracts even though
+both occupy an entire word. There is no tuple allocation or reference
+transfer. Pairs containing references, consuming entries and wider
+results with a runtime context are still unsupported.
+
+With `--coil-unwind`, a failed pair call returns two zeros in the
+declared register classes. Each Armature caller checks the panic flag
+before using either field. Check the context before using the result
+from C too. See the [failure tests](../tests/products.c) for an example
+that propagates through three frames.
+
 ### Write scalar fields
 
 Use the [product example](#read-fields-from-borrowed-objects) to build
@@ -1750,7 +1807,7 @@ If true, it returns the F64 from `ordinate(series)`. Otherwise it calls
 
 The adapter forwards the context as the first argument of each call.
 Both `--coil-rc` and `--coil-unwind` accept same-group calls between
-borrowed functions with scalar results. Supply scalar arguments and
+borrowed functions returning one or two scalars. Supply scalar arguments and
 borrowed heap parameters only. The adapter checks the original MIR
 parameter and result types, including the distinction between heap
 handles and I64. It rejects missing callees, owning twins, and handles
@@ -1806,7 +1863,9 @@ It checks nested reads, retain counts and failed allocations. The
 in `armature::ir::result_value`, including short-circuit comparisons and
 failures at each helper call. It also checks eight width queries against
 an independent table of byte sizes, register classes, aggregate shapes
-and return conventions. The test links
+and return conventions. The [operand test](../tests/self_operands.c)
+checks the two operand IDs returned by `ir::operands` and
+`ir::vector_operands` for all node and vector step variants. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to

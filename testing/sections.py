@@ -725,6 +725,41 @@ def managed_calls():
         reject(data.replace(call, swapped), "managed MIR call signature mismatch",
                ",".join(order), "--coil-rc")
 
+    # A Boolean in a returned pair occupies an I64 word. Its source
+    # type still has to agree in both archive orders.
+    label, = struct.unpack_from("<I", bodies["active_words"], 8 + len("active_words"))
+    pair = struct.pack("<BIB5I", 8, 2, 1, 3, 0, label, 1, 0)
+    for order in (["active_words", "active_or"], ["active_or", "active_words"]):
+        data = header + struct.pack("<I", 2) + b"".join(bodies[n] for n in order)
+        assert data.count(pair) == 1
+        # Change the producer's second result and its load to I64. Both
+        # bodies are independently valid, only the contract is wrong.
+        def shape(high):
+            return struct.pack("<I3BII2BIB", 3, 3, 0, high, 1, 0, 0, high, 0, 1)
+        assert data.count(shape(2)) == 1
+        reject(data.replace(shape(2), shape(0)), "managed MIR call signature mismatch",
+               ",".join(order), "--coil-rc")
+        for extra, high, more, message in [
+            (1, 0, 0, "unsupported MIR type 3"),
+            (1, 3, 1, "more than two managed MIR call results"),
+            (2, 3, 0, "invalid managed MIR call result layout"),
+        ]:
+            bad = struct.pack("<BIB5I", 8, 2, extra, high, more, label, 1, 0)
+            reject(data.replace(pair, bad), message, ",".join(order), "--coil-rc")
+
+    # Final exhaustive arms use the same fixed-size fields as checked
+    # product reads but can only bind a consecutive prefix of one input.
+    def fields(tag, dst=2, source=0, slot=1):
+        return struct.pack("<B3IB3I", tag, 1, 0, 0, tag, dst, source, slot)
+    data = header + struct.pack("<I", 1) + bodies["point_words"]
+    assert data.count(fields(11)) == 1
+    path = Path("target/final-payload.cnmir")
+    path.write_bytes(data.replace(fields(11), fields(18)))
+    subprocess.check_output(["target/test-section", "x86_64", "point_words", path, "--coil-rc"])
+    for bad in (fields(18, dst=1), fields(18, source=1), fields(18, slot=2)):
+        reject(data.replace(fields(11), bad), "invalid MIR match payload binding",
+               "point_words", "--coil-rc")
+
 
 def constructors():
     header, bodies = fixture_bodies("construct")

@@ -17,7 +17,7 @@ for arch in "${targets[@]}"; do
     for mode in normal optimized; do
         flags=()
         if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-        scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick,set_x,set_y,set_active,set_origin_x "$arch" \
+        scripts/archive-object.sh "$work/products.ccoil" coordinate,ordinate,enabled,element,pick,set_x,set_y,set_active,set_origin_x,point_words,flipped_words,both_scaled,point_sum,active_words,active_or "$arch" \
             "$work/products.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
             2>"$work/$mode-products" || { cat "$work/$mode-products" >&2; exit 1; }
         scripts/run-linux-fixture.sh "$arch" "$work/products" tests/products.c "$work/products.o"
@@ -60,17 +60,20 @@ names=("${selected[@]/#/construct::}"
        reduce::sum_float reduce::product_float reduce::sum_single reduce::product_single
        extrema::max_first_int extrema::min_last_float extrema::max_last_single
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
-       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point)
+       products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point products::point_sum products::active_or)
 macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_STATUS
         CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
         MAX_FIRST_INT MIN_LAST_FLOAT MAX_LAST_SINGLE ADVANCE SWAP_SCALE FLIP_FLAG
-        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT)
+        COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT POINT_SUM ACTIVE_OR)
+# Only bridge single-word entries. Pair calls stay inside the Armature group,
+# independent of the toolkit's private register convention.
+group=("${names[@]}" products::point_words products::flipped_words products::both_scaled products::active_words)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
-scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
+scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${group[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
-scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
+scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${group[*]}")" \
     x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup "${slots[@]}" --optimize --unwind-tables 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
 cmp "$work/normal-sites" "$work/optimized-sites"
 

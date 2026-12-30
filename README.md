@@ -48,6 +48,7 @@ runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return
 [matching](docs/coil.md#match-a-borrowed-enum),
 [one-word options and results](docs/coil.md#use-one-word-options-and-results),
 [borrowed object fields](docs/coil.md#read-fields-from-borrowed-objects),
+[two scalar results from borrowed objects](docs/coil.md#return-two-scalars-from-a-borrowed-object),
 [scalar field writes](docs/coil.md#write-scalar-fields),
 [borrowed reference stores](docs/coil.md#store-a-borrowed-reference),
 [direct managed calls](docs/coil.md#call-another-managed-function),

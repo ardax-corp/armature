@@ -10,6 +10,17 @@ extern _Bool set_active(word, word *, _Bool);
 extern word set_origin_x(word, word *, word);
 extern double pick(word *, const word *, word);
 
+typedef struct { word x; double y; } IF;
+typedef struct { double y; word x; } FI;
+typedef struct { double a, b; } FF;
+typedef struct { word value, active; } IB;
+extern IF point_words(word *, const word *);
+extern FI flipped_words(word *, const word *);
+extern FF both_scaled(word *, const word *);
+extern double point_sum(word *, const word *);
+extern IB active_words(word *, const word *);
+extern word active_or(word *, const word *, word);
+
 static word failures, last, context[1], cause, inner;
 word coil_native_len(word array) {
     if (array != 123) __builtin_trap();
@@ -83,5 +94,36 @@ int main(void) {
         failures != 11 || last != 16) return 17;
     slots[0] = 0;
     if (set_origin_x(42, series, 1) || failures != 12 || last != 16) return 18;
+    *context = 0;
+    point[2] = 2 << 8;
+    point[3] = (word)-7;
+    point[4] = 0x3fc0000000000000UL;
+    IF pair = point_words(context, point);
+    FI reverse = flipped_words(context, point);
+    FF scaled = both_scaled(context, point);
+    if (pair.x != (word)-7 || pair.y != 0.125 || reverse.x != pair.x ||
+        reverse.y != pair.y || scaled.a != pair.y || scaled.b != -7.0 ||
+        point_sum(context, point) != -6.875) return 19;
+    slots[2] = 37;
+    slots[8] = 257;
+    IB flags = active_words(context, series);
+    if (flags.value != 37 || flags.active != 1 || active_or(context, series, 91) != 37) return 20;
+    slots[8] = 3;
+    if (active_words(context, series).active || active_or(context, series, 91) != 91) return 21;
+
+    // A short object fails before either field escapes. Every caller
+    // must recheck the context before it consumes a placeholder.
+    point[2] = 1 << 8;
+    pair = point_words(context, point);
+    if (pair.x || pair.y != 0 || failures != 13 || !*context) return 22;
+    *context = 0;
+    reverse = flipped_words(context, point);
+    if (reverse.x || reverse.y != 0 || failures != 15 || inner == last) return 23;
+    *context = 0;
+    scaled = both_scaled(context, point);
+    if (scaled.a != 0 || scaled.b != 0 || failures != 18 || inner == last) return 24;
+    *context = 0;
+    series[4] = 8;
+    if (active_or(context, series, 91) || failures != 20 || inner == last) return 25;
     return 0;
 }

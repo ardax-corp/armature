@@ -120,9 +120,51 @@ fn append_point(Vec<Page> pages, int index, Point point) {
     pages[index].points.push(point);
 }
 
+#[inline(never)]
+fn point_words(Point point) -> (int, float) {
+    return (point.x, point.y);
+}
+
+#[inline(never)]
+fn flipped_words(Point point) -> (float, int) {
+    let (x, y) = point_words(point);
+    return (y, x);
+}
+
+#[inline(never)]
+fn both_scaled(Point point) -> (float, float) {
+    let (y, x) = flipped_words(point);
+    return (y, x as float);
+}
+
+#[inline(never)]
+fn point_sum(Point point) -> float {
+    let (a, b) = both_scaled(point);
+    return a + b;
+}
+
+#[inline(never)]
+fn active_words(Series series) -> (int, bool) {
+    return (series.a, series.active);
+}
+
+#[inline(never)]
+fn active_or(Series series, int fallback) -> int {
+    let (value, active) = active_words(series);
+    if active {
+        return value;
+    }
+    return fallback;
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
+    let (f, g) = both_scaled(point);
+    println(f.show())?;
+    println(g.show())?;
+    println(point_sum(point).show())?;
+    println(active_or(series, 19).show())?;
     println(set_x(point, 100).show())?;
     println(set_y(point, -2.25).show())?;
     println(set_active(series, false).show())?;

@@ -7,6 +7,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Width;
 use armature::ir::Node;
+use armature::ir::two_fields;
 use armature::ssa::number_graph;
 use armature::ssa::localize;
 
@@ -69,8 +70,31 @@ fn route_unwind(Graph graph, string symbol, string queue) -> Result<Graph, strin
         let count = base + fail.push(Node::Const(Width::I64, homes));
         let _ = fail.push(Node::Direct(queue, [0, ptr, count], Width::I64));
     }
-    let result = base + fail.push(Node::Const(graph.result, 0));
-    fail.exit = Exit::Return(result);
+    // Pair constants are not IR scalars. Build the same typed aggregate
+    // as the success path, including mixed integer and FP register banks.
+    let w = graph.result;
+    let zero = if two_fields(w) {
+        let first = if w == Width::F64Pair || w == Width::F64I64 {
+            Width::F64
+        } else {
+            Width::I64
+        };
+        let second = if w == Width::F64Pair || w == Width::I64F64 {
+            Width::F64
+        } else {
+            Width::I64
+        };
+        let x = base + fail.push(Node::Const(first, 0));
+        let y = if first == second {
+            x
+        } else {
+            base + fail.push(Node::Const(second, 0))
+        };
+        Node::Words(x, y)
+    } else {
+        Node::Const(w, 0)
+    };
+    fail.exit = Exit::Return(base + fail.push(zero));
     p.blocks.push(fail);
     return match localize(p) {
         Ok(g) => Ok(g),

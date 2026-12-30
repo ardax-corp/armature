@@ -16,7 +16,7 @@ coil compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block call result; do
+    for fixture in emit builder block call result operands; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
@@ -24,6 +24,7 @@ for arch in "${targets[@]}"; do
             block) names=insert; archive=$work/block.ccoil ;;
             call) names=armature::ir::call_result ;;
             result) names=armature::ir::result_value,$widths ;;
+            operands) names=armature::ir::operands,armature::ir::vector_operands ;;
         esac
         for mode in normal optimized; do
             flags=()
@@ -35,5 +36,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection, width normalization and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection, width normalization, operand queries and helper failures"
 done

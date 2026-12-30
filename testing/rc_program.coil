@@ -1,5 +1,5 @@
 use construct::{same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
-use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
+use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
@@ -106,6 +106,8 @@ fn main() {
         println(ordinate(series).show())?;
         println(pick(series, 1).show())?;
         println(enabled(series).show())?;
+        println(active_or(series, 99).show())?;
+        println(point_sum(point).show())?;
         println(element(series, 1).show())?;
         println(width(series).show())?;
         println(origin(series).x.show())?;

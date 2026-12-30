@@ -48,6 +48,8 @@ array_body READ_INT, read_int
 array_body COORDINATE, coordinate, products
 array_body ORDINATE, ordinate, products
 array_body ENABLED, enabled, products
+array_body POINT_SUM, point_sum, products
+array_body ACTIVE_OR, active_or, products
 array_body ELEMENT, element, products
 array_body WIDTH, width, products
 array_body ORIGIN, origin, products
