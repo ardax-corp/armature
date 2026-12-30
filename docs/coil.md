@@ -1124,7 +1124,7 @@ It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 68 allocations, 1291 length reads,
 102 word views, 51 packed single-precision views, 730 indexed reads,
-153 indexed writes, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
+153 indexed writes, 17 field uniqueness checks, 68 appends, 306 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1205,6 +1205,42 @@ read's site. See [panic propagation](#propagate-a-panic-to-coil) for
 the `product_bail` contract. The runtime must provide valid, live
 storage for every nonzero handle. The archive selector checks field
 offsets and tags at build time against the selected Coil checkout.
+
+### Append scalar values to vectors
+
+The [product example](../adapters/fixtures/products.coil) also appends
+to a vector field and two standalone vectors. Use the archive from
+[the field example](#read-fields-from-borrowed-objects).
+
+```bash
+scripts/archive-object.sh target/products.ccoil extend,add_float,add_flag \
+    x86_64 target/append.o --coil-unwind product_bail --optimize
+```
+
+- `extend(context, series, n)` appends the I64 values `n` and `n + 1`.
+  Coil first makes the field unique so an earlier copy of
+  `series.values` retains its original contents. If addition overflows,
+  the first append has already happened.
+- `add_float(context, xs, v)` appends an F64.
+- `add_flag(context, xs, v)` appends a Bool.
+
+These functions return Coil's unit word (I64 zero). The caller keeps
+the arguments live. Link the matching native Coil runtime. For
+`cow.unique_field` the adapter calls `coil_native_cow_field(context,
+object, slot)` before reloading the field. For `arraypush` it calls
+`coil_native_array_push(context, array, value_word)`. The runtime
+handles resizing and packed storage. After each helper, a nonzero
+context bail flag stops execution at that instruction with reason
+zero. Earlier writes remain visible. Appending a heap reference and
+transferring ownership into a vector are still unsupported.
+
+With the archive driver built on x86-64 Linux, run
+`scripts/check-self-emit.sh` to compile the driver itself and extract
+its `Code::emit`, `Code::word` and `Code::offset` methods. The test links
+a small runtime double, checks little-endian bytes and injects helper
+failures. Add `--cross` with Clang, LLD and QEMU user mode installed to
+run the same checks on AArch64 and RV64. This is a partial bootstrap.
+Building the complete driver still requires Coil's existing backend.
 
 ### Read a vector length
 

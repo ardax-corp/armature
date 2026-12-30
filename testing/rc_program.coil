@@ -1,4 +1,4 @@
-use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin};
+use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
 use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
@@ -22,6 +22,16 @@ fn main() {
         println(element(series, 1).show())?;
         println(width(series).show())?;
         println(origin(series).x.show())?;
+        let saved_values = series.values;
+        extend(series, n);
+        println(saved_values.len().show())?;
+        println(series.values[3].show())?;
+        let added_floats: Vec<float> = [];
+        let added_flags: Vec<bool> = [];
+        add_float(added_floats, -1.25);
+        add_flag(added_flags, n < 0);
+        println(added_floats[0].show())?;
+        println(added_flags[0].show())?;
         println(advance_counter(n).show())?;
         println(swap_scale(2.5).show())?;
         println(flip_flag().show())?;

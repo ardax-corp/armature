@@ -51,6 +51,9 @@ array_body ENABLED, enabled, products
 array_body ELEMENT, element, products
 array_body WIDTH, width, products
 array_body ORIGIN, origin, products
+array_body EXTEND, extend, products
+array_body ADD_FLOAT, add_float, products
+array_body ADD_FLAG, add_flag, products
 #endif
 #endif
 #ifndef ONLY_PANIC

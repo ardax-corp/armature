@@ -638,6 +638,22 @@ def text_writes():
            "unexpected MIR cleanup word", "write_text", *opts)
 
 
+def product_mutations():
+    header, bodies = fixture_bodies("products")
+    data = header + struct.pack("<I", 1) + bodies["extend"]
+    cow = struct.pack("<BIIBI", 14, 2, 0, 1, 1)
+    push = struct.pack("<BIII", 17, 5, 4, 1)
+    assert data.count(cow) == data.count(push) == 1
+    for original, replacement, message in [
+        (cow, cow[:-4] + bytes([255]) * 4, "expected MIR unique field slot"),
+        (cow, struct.pack("<BIIBI", 14, 2, 0, 0, 1), "non-unique sharing"),
+        (push, struct.pack("<BIII", 17, 1, 4, 1), "expected MIR mutation handle"),
+        (push, struct.pack("<BIII", 17, 5, 4, 0), "unsupported MIR type"),
+        (push, struct.pack("<BIII", 17, 5, 0, 1), "expected immediately borrowed"),
+    ]:
+        reject(data.replace(original, replacement), message, "extend", "--coil-rc")
+
+
 def nested_writes():
     header, bodies = fixture_bodies("nested")
     name, owned = owned_section("nested", "replace")
@@ -1436,6 +1452,7 @@ if __name__ == "__main__":
     owned_arithmetic()
     owned_reads()
     owned_writes()
+    product_mutations()
     nested_writes()
     text_writes()
     indexed()

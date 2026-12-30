@@ -1,4 +1,5 @@
 use coil::product::product_address;
+use coil::product::checked_handle;
 use coil::externs::CBinding;
 use coil::externs::carrier;
 use coil::externs::argument;
@@ -1850,6 +1851,56 @@ impl Reader {
         return Ok(fold);
     }
 
+    fn scalar_word(Source block, int value, Width width) -> int {
+        if width == Width::F64 {
+            return self.temporary(block, Node::Convert(Conversion::Bitcast, value));
+        }
+        if width == Width::Bool {
+            let bit = self.temporary(block, Node::Convert(Conversion::BoolToI32, value));
+            return self.temporary(block, Node::Convert(Conversion::ZeroExtend, bit));
+        }
+        return value;
+    }
+
+    fn mutate(
+        Source entry,
+        Source block,
+        RowBorrows rows,
+        int context,
+        string handler,
+        Trace trace,
+        bool append,
+    ) {
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 3 {
+            raise "expected MIR mutation handle";
+        }
+        let (source, _) = self.vector_source(entry, rows, false)?;
+        let argument = -1;
+        let symbol = handler + "!unique";
+        if append {
+            let value = self.word()?;
+            argument = self.scalar_word(block, value, self.width(value)?);
+            symbol = handler + "!push";
+        } else {
+            if self.octet()? != 1 {
+                raise "unsupported managed MIR instruction for non-unique sharing";
+            }
+            let slot = self.word()?;
+            if slot == 0xffffffff {
+                raise "expected MIR unique field slot";
+            }
+            argument = self.temporary(block, Node::Const(Width::I64, slot));
+        }
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+        let handle = self.temporary(
+            block,
+            Node::Direct(symbol, [context, source, argument], Width::I64),
+        );
+        block.nodes.push(Node::Direct(handler + "!bail", [context, handle, site], Width::I64));
+        block.outputs.push(dst);
+    }
+
     fn runtime_index(
         int source,
         Source block,
@@ -1863,13 +1914,7 @@ impl Reader {
         let index = self.value(Width::I64)?;
         let value = -1;
         if writing {
-            value = self.value(width)?;
-            if width == Width::F64 {
-                value = self.temporary(block, Node::Convert(Conversion::Bitcast, value));
-            } else if width == Width::Bool {
-                let bit = self.temporary(block, Node::Convert(Conversion::BoolToI32, value));
-                value = self.temporary(block, Node::Convert(Conversion::ZeroExtend, bit));
-            }
+            value = self.scalar_word(block, self.value(width)?, width);
         }
         // Keep checks even when an upstream pass marked the access safe.
         if self.octet()? > 1 {
@@ -2075,6 +2120,7 @@ impl Reader {
         let statics = false;
         let indexed = false;
         let products = false;
+        let mutations = false;
         let writes = false;
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
@@ -2147,7 +2193,11 @@ impl Reader {
                scalar_return &&
                self.at < self.data.len() &&
                ((!owned && count == 8 && self.data[self.at] as int == 52) ||
-                (!owned && count == 9 && self.data[self.at] as int == 14) ||
+                (!owned &&
+                 count == 9 &&
+                 self.data[self.at] as int == 14 &&
+                 self.at + 9 < self.data.len() &&
+                 self.data[self.at + 9] as int == 0) ||
                 (owned &&
                  count == 15 &&
                  self.data[self.at] as int == 6 &&
@@ -2236,8 +2286,9 @@ impl Reader {
                     continue;
                 }
                 // Constants and scalar operations (0..6), index, field and length
-                // preserve borrows. End the region before any other operation.
-                if tag > 6 && tag != 9 && tag != 10 && tag != 11 {
+                // preserve borrows. An append can consume a borrow and
+                // ends the region immediately after the helper call.
+                if tag > 6 && tag != 9 && tag != 10 && tag != 11 && tag != 17 {
                     if rows.fresh {
                         raise "expected MIR index or length after borrowed element";
                     }
@@ -2280,6 +2331,13 @@ impl Reader {
                     retained = self.value(Width::I64)?;
                     self.expect(0)?;
                     count_result = true;
+                    continue;
+                }
+                if (tag == 14 || tag == 17) && scalar_return && !owned {
+                    self.mutate(entry, block, rows, context, handler, trace, tag == 17)?;
+                    rows.fresh = false;
+                    rows.clear();
+                    mutations = true;
                     continue;
                 }
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
@@ -2557,7 +2615,7 @@ impl Reader {
         }
         // A store on another path or a loop backedge can invalidate
         // the borrow, even when it occurs later in the byte stream.
-        if cross_read && writes {
+        if cross_read && (writes || mutations) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
@@ -2638,6 +2696,14 @@ impl Reader {
         } else {
             0
         };
+        if mutations {
+            graph = match inline_calls(graph, handler + "!bail", checked_handle(handler)) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR mutation";
+                },
+            };
+        }
         if products {
             graph = match inline_calls(graph, handler + "!field", product_address(handler)) {
                 Ok(expanded) => expanded,
@@ -2986,6 +3052,16 @@ fn decode_group(
             handler,
             signatures,
         )?;
+        let _ = symbols.insert(handler + "!unique", "coil_native_cow_field");
+        let _ = symbols.insert(handler + "!push", "coil_native_array_push");
+        for symbol in ["coil_native_cow_field", "coil_native_array_push"] {
+            declare_import(
+                symbol,
+                new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+                handler,
+                signatures,
+            )?;
+        }
         let _ = symbols.insert(handler + "!cow", "coil_native_cow");
         declare_import(
             "coil_native_cow",
@@ -3306,6 +3382,8 @@ fn check_hook(Vec<string> names, string symbol) {
     if symbol == "" ||
        symbol == "coil_native_unwind" ||
        symbol == "coil_native_defer" ||
+       symbol == "coil_native_cow_field" ||
+       symbol == "coil_native_array_push" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_view" ||
        symbol == "coil_native_len" ||

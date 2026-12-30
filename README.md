@@ -40,6 +40,7 @@ selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal),
 [borrowed object fields](docs/coil.md#read-fields-from-borrowed-objects),
+[scalar vector appends](docs/coil.md#append-scalar-values-to-vectors),
 checked [scalar](docs/coil.md#read-a-vector-element) and [nested reads](docs/coil.md#read-nested-vectors),
 [retained string and row results](docs/coil.md#return-a-string-or-row-from-a-vector), [writes](docs/coil.md#write-a-scalar-vector-element),
 [nested vector replacements](docs/coil.md#replace-a-nested-vector),

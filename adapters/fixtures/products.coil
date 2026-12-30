@@ -47,6 +47,22 @@ fn origin(Series series) -> Point {
     return series.origin;
 }
 
+#[inline(never)]
+fn extend(Series series, int n) {
+    series.values.push(n);
+    series.values.push(n + 1);
+}
+
+#[inline(never)]
+fn add_float(Vec<float> xs, float v) {
+    xs.push(v);
+}
+
+#[inline(never)]
+fn add_flag(Vec<bool> xs, bool v) {
+    xs.push(v);
+}
+
 fn main() {
     let point = new Point(-7, 0.125);
     let series = new Series(point, [10, 20], 0, 1, 2, 3, 4, 5, true);
@@ -56,4 +72,14 @@ fn main() {
     println(element(series, 1).show())?;
     println(width(series).show())?;
     println(origin(series).x.show())?;
+    let saved_values = series.values;
+    extend(series, 7);
+    println(saved_values.len().show())?;
+    println(series.values[3].show())?;
+    let doubles: Vec<float> = [];
+    let flags: Vec<bool> = [];
+    add_float(doubles, -1.25);
+    add_flag(flags, 7 < 0);
+    println(doubles[0].show())?;
+    println(flags[0].show())?;
 }

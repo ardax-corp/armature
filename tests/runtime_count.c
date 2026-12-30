@@ -6,6 +6,21 @@
 long unexpected_panic(long ctx, long reason, long site) { abort(); }
 long unexpected_cleanup(long ctx, long *words, long count) { abort(); }
 
+static unsigned unique, pushes;
+extern long __real_coil_native_cow_field(long, long, long);
+long __wrap_coil_native_cow_field(long ctx, long object, long slot) {
+    if (!ctx || !object || slot != 1) abort();
+    ++unique;
+    return __real_coil_native_cow_field(ctx, object, slot);
+}
+
+extern long __real_coil_native_array_push(long, long, long);
+long __wrap_coil_native_array_push(long ctx, long array, long value) {
+    if (!ctx || !array) abort();
+    ++pushes;
+    return __real_coil_native_array_push(ctx, array, value);
+}
+
 static unsigned keeps, copies;
 extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
@@ -69,5 +84,5 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 }
 
 __attribute__((destructor)) static void report(void) {
-    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u keeps %u copies %u views %u singles %u\n", allocations, lengths, reads, writes, retains, releases, keeps, copies, views, singles);
+    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u keeps %u copies %u views %u singles %u unique %u pushes %u\n", allocations, lengths, reads, writes, retains, releases, keeps, copies, views, singles, unique, pushes);
 }
