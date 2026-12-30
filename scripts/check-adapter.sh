@@ -60,6 +60,30 @@ for arch in x86_64 aarch64 riscv64; do
     target/test-import "$arch" folded target/overflow.mir report --optimize >target/overflow.o
     nm -u target/overflow.o | grep -q ' U report$'
 done
+# Retain literal divisors in MIR so the adapter itself sees each guard.
+division=()
+while read -r name op divisor; do
+    cat >"target/$name.mir" <<MIR
+=== mir ===
+;; fn $name
+func @$name(v0: i64) -> i64 {
+bb0:
+    v1 = iconst.i64 $divisor
+    v2 = $op v0, v1
+    return v2
+}
+MIR
+    target/test-import "$(uname -m)" "$name" "target/$name.mir" report --optimize >"target/$name.o"
+    division+=("target/$name.o")
+done <<'DIVISORS'
+by_zero idiv 0
+by_negative_one idiv -1
+mod_negative_one irem -1
+by_eight idiv 8
+mod_eight irem 8
+DIVISORS
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/division.c "${division[@]}" -o target/division
+target/division
 # Exercise the public wrapper and its optional runtime dependency too.
 scripts/coil-object.sh "$fixture" divide x86_64 target/divide-handler.o report
 readelf -r target/divide-handler.o | grep ' report '

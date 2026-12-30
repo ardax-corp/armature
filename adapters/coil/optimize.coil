@@ -6,6 +6,7 @@ use armature::fold::fold_graph_constants;
 use armature::simplify::propagate_branches;
 use armature::jumps::bypass_jumps;
 use armature::merge::merge_blocks;
+use armature::division::reduce_graph_divisions;
 use armature::dead::remove_dead_values;
 use armature::loops::reorder;
 
@@ -18,6 +19,7 @@ fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
         propagate_branches,
         bypass_jumps,
         merge_blocks,
+        reduce_graph_divisions,
         remove_dead_values,
     ];
     return match transform_graph_many(graph, passes) {

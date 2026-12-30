@@ -12,8 +12,8 @@ use armature::ir::is_division;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
+use armature::graph::remap_exit;
 use armature::graph::Graph;
-use armature::passes::remap_args;
 use armature::passes::live_until;
 use armature::graph::verify_graph;
 use armature::reachability::mapped;
@@ -179,10 +179,6 @@ fn divide(Builder out, int loop_id, int x, int y, bool signed) -> (int, int) {
     return (result, result + 1);
 }
 
-fn edge(Edge e, Vec<int> ids) -> Edge {
-    return new Edge(e.target, remap_args(e.args, ids));
-}
-
 fn signed_op(Binary op) -> bool {
     return op == Binary::DivS || op == Binary::RemS;
 }
@@ -279,14 +275,7 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
             }
             ids.push(out.push(remap_node(node, ids)));
         }
-        let exit = match block.exit {
-            Exit::Return(v) => Exit::Return(ids[v]),
-            Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
-            Exit::Jump(e) => Exit::Jump(edge(e, ids)),
-            Exit::Branch(c, yes, no) => Exit::Branch(ids[c], edge(yes, ids), edge(no, ids)),
-            Exit::Unset => Exit::Unset,
-        };
-        out.end(exit);
+        out.end(remap_exit(block.exit, ids));
         total = loop_id;
         index = index + 1;
     }

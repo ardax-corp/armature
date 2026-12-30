@@ -335,6 +335,46 @@ def folded_arithmetic(arch, path):
                 raise RuntimeError(f"{arch} folded {width} {x} {y}: {failure}")
 
 
+def literal_divisions(arch, path):
+    # Compile a group once and observe each quotient and remainder through
+    # stores. Every bit position is exercised, including the sign bit.
+    decoder = {
+        "x86_64": cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64),
+        "aarch64": cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM),
+        "riscv64": cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64),
+    }[arch]
+    for width in (32, 64):
+        sign = 1 << (width - 1)
+        for start in range(0, width, 8):
+            b = Block(5)
+            x = b.push("trunc", 32, 0) if width == 32 else 0
+            values = [0, -1, 1, -sign, sign - 1, -sign + 1, inputs(start)[0][0]]
+            for bit in range(start, start + 8):
+                power = 1 << bit
+                values.extend((power - 1, -power + 1, -power - 1))
+                for d in (power if power < sign else -sign, -power, 0):
+                    # Exercise I32 constants with nonzero unused upper bits.
+                    raw = d + (1 << 32) if width == 32 else d
+                    rhs = b.push("const", width, raw)
+                    for op in DIVISIONS:
+                        if op.endswith("u") and -sign < d < 0:
+                            continue
+                        result = b.push(op, width, x, rhs)
+                        b.push("store", width, result)
+            b.value = b.push("sext", 64, result) if width == 32 else result
+            path.write_text(encode([b]))
+            code = subprocess.check_output(["target/test-compile", arch, path, "0", "--prune"])
+            insns = list(decoder.disasm(code, 0))
+            assert sum(i.size for i in insns) == len(code)
+            assert not any("div" in i.mnemonic or i.mnemonic.startswith("rem") for i in insns)
+            for value in values:
+                args, memory = inputs(0)
+                args[0] = value & ((1 << 64) - 1)
+                expected = interpret([b], args, memory)
+                actual = execute(arch, code, args, memory)
+                assert actual == expected, (arch, width, start, value, actual, expected)
+
+
 def constant_branches(arch, path):
     # Compare both target execution paths to the independent interpreter.
     # Both edges land in the same block but carry different values.
@@ -472,6 +512,7 @@ def main():
             probe(arch, path)
             constant_chain(arch, path)
             folded_arithmetic(arch, path)
+            literal_divisions(arch, path)
             constant_branches(arch, path)
             propagated_conditions(arch, path)
             forwarded_diamond(arch, path)

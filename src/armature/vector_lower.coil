@@ -7,8 +7,8 @@ use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::verify;
 use armature::graph::Block;
-use armature::graph::Edge;
 use armature::graph::Exit;
+use armature::graph::remap_exit;
 use armature::graph::Graph;
 use armature::graph::validate_graph;
 use armature::passes::remap_node;
@@ -69,10 +69,6 @@ fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
     return change;
 }
 
-fn edge(Edge e, Vec<int> ids) -> Edge {
-    return new Edge(e.target, remap_args(e.args, ids));
-}
-
 fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
     // IDs are block-local. Keep the original block when no region changes.
     let first = 0;
@@ -112,13 +108,7 @@ fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
             ids.push(out.push(remap_node(node, ids)));
         }
     }
-    out.exit = match b.exit {
-        Exit::Return(v) => Exit::Return(ids[v]),
-        Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
-        Exit::Jump(e) => Exit::Jump(edge(e, ids)),
-        Exit::Branch(c, y, n) => Exit::Branch(ids[c], edge(y, ids), edge(n, ids)),
-        Exit::Unset => Exit::Unset,
-    };
+    out.exit = remap_exit(b.exit, ids);
     return Ok(out);
 }
 

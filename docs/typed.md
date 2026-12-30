@@ -462,6 +462,41 @@ If the source language requires an error, test the operands before the
 operation. The result alone cannot distinguish division by zero from a
 valid quotient. See [Coil's arithmetic guards](coil.md#integer-traps).
 
+### Reducing scalar division by constants
+
+To replace I32 and I64 division or remainder by a literal power of two,
+run `armature::division::reduce_divisions` on a function. Unsigned operations
+use a logical shift or mask. Signed operations also support negative powers
+of two and adjust negative dividends to round toward zero. For example,
+−9 divided by 8 returns −1 with remainder −1.
+
+```coil
+use armature::division::reduce_divisions;
+use armature::ir::{Binary, Function, Node, Width, transform_many};
+use armature::passes::remove_unused;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let eight = f.push(Node::Const(w, 8));
+    f.output = f.push(Node::Apply(Binary::DivS, 0, eight));
+    let optimized = transform_many(f, [reduce_divisions, remove_unused])?;
+}
+```
+
+For graphs, use `reduce_graph_divisions` from the same module after
+[merging blocks](blocks.md#merging-blocks-and-removing-dead-values) and before `remove_dead_values`.
+The divisor must be a `Node::Const` in the same block. Run
+[constant folding](#integer-constant-folding) first to expose more literals.
+The pass also handles zero and ±1 with the total arithmetic rules above.
+It preserves explicit trap paths and remaps value IDs, including arguments
+to calls and outgoing edges.
+
+This pass is optional. Replacing a signed divide can increase code size,
+especially on AArch64 and RV64, where the CPU can compute a quotient
+with a single instruction. Measure your workload before enabling it
+for size-sensitive code.
+
 ### I128 division
 
 For a literal power of two in the same block, the built-in targets use

@@ -1,0 +1,66 @@
+use tests::assert;
+use armature::division::reduce_divisions;
+use armature::division::reduce_graph_divisions;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform_many;
+use armature::passes::remove_unused;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+
+test("literal scalar division rewrites only powers of two and zero") {
+    for w in [Width::I32, Width::I64] {
+        let f = Function::new([w], w);
+        let y = f.push(Node::Const(w, 8));
+        f.output = f.push(Node::Apply(Binary::DivU, 0, y));
+        let out = transform_many(f, [reduce_divisions, remove_unused])?;
+        assert!(out.nodes[0] == Node::Const(w, 3));
+        assert!(out.nodes[1] == Node::Apply(Binary::ShrU, 0, 1));
+        assert!(f.nodes[0] == Node::Const(w, 8));
+        for d in [3, -1, -8, 193] {
+            f.nodes[0] = Node::Const(w, d);
+            assert!(reduce_divisions(f).nodes == f.nodes);
+        }
+        f.nodes[0] = Node::Const(w, 0);
+        f.nodes[1] = Node::Apply(Binary::RemS, 0, y);
+        let identity = transform_many(f, [reduce_divisions, remove_unused])?;
+        assert!(identity.output == 0 && identity.nodes.len() == 0);
+    }
+    let wide = Function::new([Width::I128], Width::I128);
+    let literal = wide.push(Node::Const(Width::I128, 8));
+    wide.output = wide.push(Node::Apply(Binary::DivS, 0, literal));
+    assert!(reduce_divisions(wide).nodes == wide.nodes);
+}
+
+test("division remaps calls, branch arguments and trap sites without changing the source") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let divisor = entry.push(Node::Const(w, -8));
+    let q = entry.push(Node::Apply(Binary::DivS, 0, divisor));
+    let call = entry.push(Node::Direct("check", [q, 0], Width::I32));
+    entry.exit = Exit::Branch(call, new Edge(1, [q]), new Edge(2, [q]));
+    let success = Block::new([w]);
+    success.exit = Exit::Return(0);
+    let fail = Block::new([w]);
+    let two = fail.push(Node::Const(w, 2));
+    let site = fail.push(Node::Apply(Binary::RemS, 0, two));
+    fail.exit = Exit::Trap(two, site);
+    let g = new Graph([entry, success, fail], w);
+    let out = transform_graph(g, reduce_graph_divisions)?;
+    assert!(g.blocks[0].nodes.len() == 3 && g.blocks[2].exit == Exit::Trap(two, site));
+    let last = out.blocks[0].nodes.len();
+    assert!(out.blocks[0].nodes[last - 1] == Node::Direct("check", [last - 1, 0], Width::I32));
+    if let Exit::Branch(cond, yes, no) = out.blocks[0].exit {
+        assert!(cond == last);
+        assert!(yes.target == 1 && yes.args.len() == 1 && yes.args[0] == last - 1);
+        assert!(no.target == 2 && no.args.len() == 1 && no.args[0] == last - 1);
+    } else {
+        assert!(false);
+    }
+    assert!(out.blocks[2].exit == Exit::Trap(two, out.blocks[2].nodes.len()));
+}

@@ -1,3 +1,4 @@
+use armature::passes::remap_args;
 use armature::ir::check_signature;
 use armature::ir::result_value;
 use armature::Artifact;
@@ -19,6 +20,21 @@ enum Exit {
     Trap(int, int),
     Jump(Edge),
     Branch(int, Edge, Edge),
+}
+
+fn remap_edge(Edge e, Vec<int> ids) -> Edge {
+    return new Edge(e.target, remap_args(e.args, ids));
+}
+
+/// Rewrite local value IDs while retaining all block destinations.
+fn remap_exit(Exit exit, Vec<int> ids) -> Exit {
+    return match exit {
+        Exit::Return(v) => Exit::Return(ids[v]),
+        Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
+        Exit::Jump(e) => Exit::Jump(remap_edge(e, ids)),
+        Exit::Branch(c, y, n) => Exit::Branch(ids[c], remap_edge(y, ids), remap_edge(n, ids)),
+        Exit::Unset => Exit::Unset,
+    };
 }
 
 class Block {
