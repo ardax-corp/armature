@@ -102,6 +102,30 @@ single-precision rounding. These synthetic inputs exercise the typed IR
 independently of format 35.
 Function size alone cannot establish compile time or peak stack use.
 
+The [field call experiment](blocks.md#passing-private-fields-to-a-fixed-callee)
+in the same fixture compares one pair and eight pairs. The eight-pair
+caller starts with two scalar floats and an input address. The pointer
+version copies 64 bytes into a stack slot. The specialized version
+passes the two floats followed by 16 scalar fields. These local ELF
+measurements used `scripts/check-precision.sh --cross` with the Coil edge
+toolkit and only the field call and slot promotion passes.
+
+| Linux target | Caller bytes, pointer / fields | Callee bytes, pointer / fields | Caller stack bytes, pointer / fields | Argument register moves, pointer / fields | Caller spill stores, pointer / fields |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 184 / 160 | 236 / 171 | 64 / 48 | 1 / 4 | 0 / 2 |
+| AArch64 | 164 / 132 | 180 / 124 | 64 / 16 | 1 / 8 | 0 / 0 |
+| RV64 | 184 / 152 | 196 / 144 | 64 / 16 | 1 / 8 | 0 / 0 |
+
+Use `llvm-objdump -d target/x86_64-precision.o` or substitute the target.
+Compare `stack_call8` with `ssa_call8`, and `read_pairs8` with `read_fields8`.
+Caller stack bytes include locals and outgoing arguments at the call,
+excluding the saved frame record. Register moves include cycle breaking
+and transfers between register banks, excluding address formation.
+Spill stores exclude outgoing arguments and explicit record stores.
+The x86-64 caller needs two extra spill slots. Retaining both callee
+versions costs more code for a single call site on every target here.
+These static observations do not predict execution time.
+
 For [issue #32](https://github.com/ardax-corp/armature/issues/32), compare
 identical inputs with each analysis on and off. Verify outputs and cleanup
 first. Record target, revisions, flags, warmups, samples and variability.

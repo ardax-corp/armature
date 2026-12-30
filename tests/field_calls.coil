@@ -1,0 +1,105 @@
+use tests::{assert, matches};
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::FloatOp;
+use armature::field_calls::FieldCall;
+use armature::scalarize::promote_graph_slots;
+
+fn reader() -> Graph {
+    let b = Block::new([Width::F32, Width::I64, Width::F32]);
+    let tag = b.push(Node::Load(Width::I32, 1));
+    let value = b.push(Node::LoadAt(Width::F32, 1, 4));
+    let sum = b.push(Node::Float(FloatOp::Add, 0, value));
+    b.exit = Exit::Branch(tag, new Edge(1, [sum]), new Edge(1, [2]));
+    let end = Block::new([Width::F32]);
+    end.exit = Exit::Return(0);
+    return new Graph([b, end], Width::F32);
+}
+
+test("specialization expands the middle argument at both ends and preserves the original") {
+    let s = Width::F32;
+    let i = Width::I32;
+    let original = reader();
+    let plan = FieldCall::new("pick", original, 1, "pick_fields")?;
+    let entry = plan.body().blocks[0];
+    let params: Vec<Width> = [s, s, i, s];
+    assert!(entry.params == params && entry.nodes.len() == 1);
+    assert!(entry.nodes[0] == Node::Float(FloatOp::Add, 0, 3));
+    assert!(original.blocks[0].params.len() == 3 && original.blocks[0].nodes.len() == 3);
+    let b = Block::new([s, i, s, Width::I64]);
+    let p = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(p, 1));
+    let _ = b.push(Node::StoreAt(p, 4, 2));
+    let first = b.push(Node::Direct("pick", [0, p, 2], s));
+    let second = b.push(Node::Direct("pick", [first, 3, 0], s));
+    let _ = b.push(Node::StoreAt(p, 4, first));
+    b.exit = Exit::Return(b.push(Node::Direct("pick", [second, p, 0], s)));
+    let input = new Graph([b], s);
+    let (expanded, count) = plan.rewrite(input)?;
+    assert!(count == 2 && input.blocks[0].nodes.len() == 7);
+    let g = transform_graph(expanded, promote_graph_slots)?;
+    let calls = g.blocks[0].nodes;
+    assert!(calls.len() == 3);
+    assert!(calls[0] == Node::Direct("pick_fields", [0, 2, 1, 2], s));
+    assert!(calls[1] == Node::Direct("pick", [4, 3, 0], s));
+    assert!(calls[2] == Node::Direct("pick_fields", [5, 0, 1, 4], s));
+    assert!(g.blocks[0].exit == Exit::Return(6));
+}
+
+test("reject non-prefix accesses, writes, pointer escapes and entry backedges") {
+    let w = Width::I64;
+    let original = Block::new([w, w]);
+    let v = original.push(Node::Load(w, 0));
+    original.exit = Exit::Return(v);
+    for node in [
+        Node::Direct("work", [0], w),
+        Node::Call(0, [1], w),
+        Node::Store(0, 1),
+        Node::Store(1, 0),
+        Node::LoadAt(w, 0, 8),
+    ] {
+        let b = original;
+        let _ = b.push(Node::Store(1, v));
+        let _ = b.push(node);
+        assert!(FieldCall::new("f", new Graph([b], w), 0, "private_f").is_err());
+    }
+    let exposes = original;
+    exposes.exit = Exit::Return(0);
+    assert!(FieldCall::new("f", new Graph([exposes], w), 0, "private_f").is_err());
+    let loop_body = original;
+    loop_body.exit = Exit::Jump(new Edge(0, [1, v]));
+    assert!(FieldCall::new("f", new Graph([loop_body], w), 0, "private_f").is_err());
+    let indirect = new Graph([original], Width::IndirectResult);
+    assert!(FieldCall::new("f", indirect, 0, "private_f").is_err());
+}
+
+test("unrelated names and small slots are skipped while mismatched signatures fail") {
+    let s = Width::F32;
+    let w = Width::I64;
+    let b = Block::new([s, w]);
+    let p = b.push(Node::StackSlot(4));
+    let _ = b.push(Node::Direct("pick", [0, p, 0], s));
+    let _ = b.push(Node::Call(1, [0, 1, 0], s));
+    b.exit = Exit::Return(b.push(Node::Direct("other", [0, p, 0], s)));
+    let plan = FieldCall::new("pick", reader(), 1, "fields")?;
+    let (unchanged, count) = plan.rewrite(new Graph([b], s))?;
+    assert!(count == 0 && unchanged.blocks[0].nodes == b.nodes);
+    for bad in [
+        Node::Direct("pick", [0, p, 0], w),
+        Node::Direct("pick", [0, p], s),
+        Node::Direct("pick", [0, p, 1], s),
+    ] {
+        let copy = b;
+        let _ = copy.push(bad);
+        assert!(matches!(Err(Error::SignatureMismatch(_)), plan.rewrite(new Graph([copy], s))));
+    }
+    assert!(FieldCall::new("pick", reader(), 1, "pick").is_err());
+    assert!(FieldCall::new("pick", reader(), 0, "variant").is_err());
+    assert!(FieldCall::new("pick", reader(), 3, "variant").is_err());
+}

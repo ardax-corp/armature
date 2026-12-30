@@ -1,0 +1,241 @@
+// Specialize fixed direct calls without changing the externally callable
+// definition. Both signatures still use the target's normal calling convention.
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::graph::validate_graph;
+use armature::graph::check_entry;
+use armature::graph::verify_exit;
+use armature::ir::infer_into;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::buffer_result;
+use armature::ir::check_symbol;
+use armature::ir::local_slot;
+use armature::ir::operands;
+use armature::ir::record_width;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::passes::remap_node;
+
+fn reads(Node node, int param) -> bool {
+    if let Some(inputs) = variable_inputs(node) {
+        let (pointer, args) = inputs;
+        if pointer == param {
+            return true;
+        }
+        for arg in args {
+            if arg == param {
+                return true;
+            }
+        }
+        return false;
+    }
+    let (a, b) = operands(node);
+    return a == param || b == param;
+}
+
+// Only move a contiguous prefix of unconditional reads. Later operations
+// may mutate memory, trap or take a path on which a read is unnecessary.
+fn prefix(Block entry, int param) -> Result<Vec<(Width, int)>, Error> {
+    let fields: Vec<(Width, int)> = Vec::new();
+    for node in entry.nodes {
+        let (w, p, off) = match node {
+            Node::Load(w, p) => (w, p, 0),
+            Node::LoadAt(w, p, offset) => (w, p, offset),
+            default => (Width::Void, -1, 0),
+        };
+        if p != param {
+            break;
+        }
+        if off < 0 || record_width(w) || w == Width::I128 || fields.len() >= 16 {
+            raise Error::Unsupported("expected up to 16 ordinary scalar fields");
+        }
+        fields.push((w, off));
+    }
+    if fields.len() == 0 || entry.params.len() - 1 + fields.len() > MAX_ARGUMENTS {
+        raise Error::Unsupported("missing fields or too many arguments");
+    }
+    return Ok(fields);
+}
+
+fn expand(Block entry, int param, Vec<(Width, int)> fields) -> Result<Block, Error> {
+    let out = Block::new(Vec::new());
+    let ids: Vec<int> = Vec::with_capacity(entry.params.len() + entry.nodes.len());
+    for i in 0..entry.params.len() {
+        if i == param {
+            ids.push(-1);
+        } else {
+            ids.push(out.params.len());
+            out.params.push(entry.params[i]);
+        }
+    }
+    // Append fields so other arguments can keep their register assignments.
+    for field in fields {
+        let (w, _) = field;
+        ids.push(out.params.len());
+        out.params.push(w);
+    }
+    for i in fields.len()..entry.nodes.len() {
+        let node = entry.nodes[i];
+        if reads(node, param) {
+            raise Error::Unsupported("later use of field pointer");
+        }
+        ids.push(out.push(remap_node(node, ids)));
+    }
+    for v in exit_inputs(entry.exit) {
+        if v == param {
+            raise Error::Unsupported("field pointer reaches terminator");
+        }
+    }
+    out.exit = remap_exit(entry.exit, ids);
+    return Ok(out);
+}
+
+class FieldCall {
+    original: string,
+    variant: string,
+    params: Vec<Width>,
+    param: int,
+    fields: Vec<(Width, int)>,
+    bytes: int,
+    specialized: Graph,
+}
+
+impl FieldCall {
+    /// The driver reserves a fresh symbol and guarantees a fixed definition.
+    pub static fn new(
+        string name,
+        Graph body,
+        int param,
+        string variant,
+    ) -> Result<FieldCall, Error> {
+        check_symbol(name)?;
+        check_symbol(variant)?;
+        if name == variant {
+            raise Error::DuplicateSymbol;
+        }
+        validate_graph(body)?;
+        let entry = body.blocks[0];
+        if param < 0 ||
+           param >= entry.params.len() ||
+           entry.params[param] != Width::I64 ||
+           (param == 0 && buffer_result(body.result)) {
+            raise Error::Unsupported("expected an ordinary pointer parameter");
+        }
+        for block in body.blocks {
+            let (yes, no) = successors(block.exit);
+            if yes == 0 || no == 0 {
+                raise Error::Unsupported("callee branches back to its entry");
+            }
+        }
+        let fields = prefix(entry, param)?;
+        let bytes = 0;
+        for field in fields {
+            let (w, offset) = field;
+            if offset + width_bytes(w) > bytes {
+                bytes = offset + width_bytes(w);
+            }
+        }
+        let blocks: Vec<Block> = Vec::with_capacity(body.blocks.len());
+        blocks.push(expand(entry, param, fields)?);
+        for i in 1..body.blocks.len() {
+            blocks.push(body.blocks[i]);
+        }
+        let specialized = new Graph(blocks, body.result);
+        validate_graph(specialized)?;
+        return Ok(new FieldCall(name, variant, entry.params, param, fields, bytes, specialized));
+    }
+
+    pub fn body() -> Graph {
+        return self.specialized;
+    }
+
+    fn eligible(Block b, Vec<Width> types, Node node) -> Result<bool, Error> {
+        if let Node::Direct(name, args, result) = node {
+            if name == self.original {
+                if args.len() != self.params.len() || result != self.specialized.result {
+                    raise Error::SignatureMismatch(name);
+                }
+                for i in 0..args.len() {
+                    if types[args[i]] != self.params[i] {
+                        raise Error::SignatureMismatch(name);
+                    }
+                }
+                let index = args[self.param] - b.params.len();
+                if index >= 0 {
+                    if let Some(pair) = local_slot(b.nodes[index]) {
+                        let (bytes, _) = pair;
+                        return Ok(bytes >= self.bytes);
+                    }
+                }
+            }
+        }
+        return Ok(false);
+    }
+
+    /// Return the caller and number of changed call sites. Run
+    /// promote_graph_slots afterwards to remove private materializations.
+    pub fn rewrite(Graph caller) -> Result<(Graph, int), Error> {
+        check_entry(caller)?;
+        let widths: Vec<Width> = Vec::new();
+        let changed = 0;
+        let blocks: Vec<Block> = Vec::with_capacity(caller.blocks.len());
+        for i in 0..caller.blocks.len() {
+            let b = caller.blocks[i];
+            widths = infer_into(widths, b.params, b.nodes)?;
+            verify_exit(caller, i, widths, b.exit)?;
+            let out = Block::new(b.params);
+            let ids: Vec<int> = Vec::new();
+            for j in 0..b.nodes.len() {
+                let node = b.nodes[j];
+                if self.eligible(b, widths, node)? {
+                    if ids.len() == 0 {
+                        ids = Vec::with_capacity(widths.len());
+                        for v in 0..(b.params.len() + j) {
+                            ids.push(v);
+                        }
+                        for k in 0..j {
+                            out.nodes.push(b.nodes[k]);
+                        }
+                    }
+                    if let Node::Direct(_, args, result) = node {
+                        let actual: Vec<int> = Vec::with_capacity(
+                            args.len() - 1 + self.fields.len(),
+                        );
+                        for k in 0..args.len() {
+                            if k != self.param {
+                                actual.push(ids[args[k]]);
+                            }
+                        }
+                        let pointer = ids[args[self.param]];
+                        for field in self.fields {
+                            let (w, offset) = field;
+                            actual.push(out.push(Node::LoadAt(w, pointer, offset)));
+                        }
+                        ids.push(out.push(Node::Direct(self.variant, actual, result)));
+                        changed += 1;
+                    }
+                } else if ids.len() > 0 {
+                    ids.push(out.push(remap_node(node, ids)));
+                }
+            }
+            if ids.len() > 0 {
+                out.exit = remap_exit(b.exit, ids);
+                blocks.push(out);
+            } else {
+                blocks.push(b);
+            }
+        }
+        if changed > 0 {
+            let rewritten = new Graph(blocks, caller.result);
+            validate_graph(rewritten)?;
+            return Ok((rewritten, changed));
+        }
+        return Ok((caller, changed));
+    }
+}

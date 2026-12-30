@@ -9,6 +9,9 @@ extern reduction stack_single, ssa_single, stack_wide, ssa_wide;
 extern float stack_carried(int, float, float);
 extern float ssa_carried(int, float, float);
 
+typedef float fields(float, const struct pair *, float);
+extern fields read_pairs1, stack_call1, ssa_call1, read_pairs8, stack_call8, ssa_call8;
+
 static unsigned calls;
 float reset_pairs(struct pair *p, float seed) {
     ++calls;
@@ -67,6 +70,24 @@ int main(void) {
         }
         if (stack_carried(n, seed, delta) != expected) return 11;
         if (ssa_carried(n, seed, delta) != expected) return 12;
+    }
+    for (int n = 0; n < 128; ++n) {
+        struct pair p[8];
+        float start = n - 45.0f, end = n * -0.75f;
+        volatile float expected = start;
+        for (int i = 0; i < 8; ++i) {
+            p[i].scale = n * i - 21;
+            p[i].value = (i - 3) * 0.1f;
+            volatile float term = p[i].scale * p[i].value;
+            expected += term;
+            volatile float result = expected + end;
+            if (i == 0 && (read_pairs1(start, p, end) != result ||
+                           stack_call1(start, p, end) != result ||
+                           ssa_call1(start, p, end) != result)) return 13;
+            if (i == 7 && (read_pairs8(start, p, end) != result ||
+                           stack_call8(start, p, end) != result ||
+                           ssa_call8(start, p, end) != result)) return 14;
+        }
     }
     return calls == 256 && distinguished ? 0 : 10;
 }

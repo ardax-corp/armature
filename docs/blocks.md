@@ -543,6 +543,75 @@ Each site duplicates the body. Prefer a shared definition for large or
 frequently repeated routines when code size matters. Keep the original
 caller available if you want to fall back to a normal call.
 
+## Passing private fields to a fixed callee
+
+Use `armature::field_calls::FieldCall` when you control both ends of a
+direct call and the definition cannot be interposed. This optional
+transformation keeps a shared callee body for specialized calls. It can
+remove the need to build a temporary record even if you choose to keep
+the call. The original definition remains available for C, indirect
+calls, recursion and callers that still pass an address.
+
+```coil
+use armature::field_calls::FieldCall;
+use armature::graph::{Block, Exit, Graph, transform_graph};
+use armature::ir::{Error, Node, Width, FloatOp};
+use armature::scalarize::promote_graph_slots;
+use armature::targets::open_target;
+
+fn main() {
+    let s = Width::F32;
+    let read = Block::new([Width::I64]);
+    let x = read.push(Node::Load(s, 0));
+    let y = read.push(Node::LoadAt(s, 0, 4));
+    read.exit = Exit::Return(read.push(Node::Float(FloatOp::Sub, x, y)));
+    let body = new Graph([read], s);
+    let plan = FieldCall::new("difference", body, 0, "difference_fields")?;
+
+    let b = Block::new([s, s]);
+    let pair = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(pair, 0));
+    let _ = b.push(Node::StoreAt(pair, 4, 1));
+    b.exit = Exit::Return(b.push(Node::Direct("difference", [pair], s)));
+    let (caller, changed) = plan.rewrite(new Graph([b], s))?;
+    let compact = transform_graph(caller, promote_graph_slots)?;
+    let module = match open_target("x86_64", false) {
+        Ok(writer) => writer,
+        Err(message) => { raise Error::Unsupported(message); },
+    };
+    let _ = module.graph("difference", body)?;
+    if changed > 0 {
+        let _ = module.graph("difference_fields", plan.body())?;
+    }
+    let _ = module.graph("run", compact)?;
+    let bytes = module.finish()?;
+}
+```
+
+Pass the original name and graph, the zero-based pointer parameter and
+a fresh symbol reserved by the driver. The writer emits ordinary symbols,
+so use your project's naming and link visibility rules. The variant drops
+that I64 parameter and appends the loaded fields in instruction order
+after the remaining parameters. The target classifies both signatures
+using its normal ABI. Keep the same plan for all callers and emit the
+variant once if any calls changed.
+
+The callee must begin with one to sixteen unconditional `Load` or
+`LoadAt` operations through the selected parameter at nonnegative
+offsets. Supported fields are Bool, I32, I64, F32 and F64. The pointer
+cannot be the hidden result buffer, have later uses or reach a terminator.
+No edge may branch back to the callee entry. Unsupported bodies return
+an error so a driver can keep the original calls.
+
+`rewrite` checks matching signatures and rewrites direct calls only when
+the argument is a sufficiently large stack slot defined in the same
+block. The driver must provide initialized, correctly aligned storage
+as for the original call. Each rewritten call reads the fields immediately
+before the call. Follow with [slot promotion](typed.md#promoting-stack-fields-to-ssa)
+to replace eligible loads with SSA values. Measure both code size and
+argument traffic before applying this to large records. Keeping both
+definitions can increase total object size.
+
 ## Comparison branches
 
 Use any [integer comparison](typed.md#integer-comparisons) and pass its result to

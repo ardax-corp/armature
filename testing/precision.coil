@@ -1,5 +1,6 @@
 // The callback destroys the input. All 24 mixed pairs must survive it.
 // Send fields across an edge in either forward or reverse order.
+use armature::field_calls::FieldCall;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -103,6 +104,52 @@ fn carried() -> Graph {
     return new Graph([start, header, body, finish], s);
 }
 
+// Keep the public pointer entry as well as a variant using separate
+// integer and float arguments. Eight pairs exceed register capacity.
+fn field_example(Emitter m, int pairs) -> Result<int, Error> {
+    let i = Width::I32;
+    let s = Width::F32;
+    let p = Width::I64;
+    let name = "read_pairs" + pairs.show();
+    let variant = "read_fields" + pairs.show();
+    let body = Block::new([s, p, s]);
+    let caller = Block::new([s, p, s]);
+    let slot = caller.push(Node::StackSlot(pairs * 8));
+    for j in 0..pairs {
+        for k in 0..2 {
+            let w = if k == 0 {
+                i
+            } else {
+                s
+            };
+            let off = j * 8 + k * 4;
+            let _ = body.push(Node::LoadAt(w, 1, off));
+            let x = caller.push(Node::LoadAt(w, 1, off));
+            let _ = caller.push(Node::StoreAt(slot, off, x));
+        }
+    }
+    let sum = 0;
+    for j in 0..pairs {
+        let scale = body.push(Node::Convert(Conversion::ToF32(Extension::Signed), 3 + j * 2));
+        let term = body.push(Node::Float(FloatOp::Mul, scale, 4 + j * 2));
+        sum = body.push(Node::Float(FloatOp::Add, sum, term));
+    }
+    body.exit = Exit::Return(body.push(Node::Float(FloatOp::Add, sum, 2)));
+    caller.exit = Exit::Return(caller.push(Node::Direct(name, [0, slot, 2], s)));
+    let callee = new Graph([body], s);
+    let g = new Graph([caller], s);
+    let plan = FieldCall::new(name, callee, 1, variant)?;
+    let (expanded, count) = plan.rewrite(g)?;
+    let compact = transform_graph(expanded, promote_graph_slots)?;
+    if count != 1 || compact.blocks[0].nodes.len() != 2 * pairs + 1 {
+        raise Error::BadBody;
+    }
+    let _ = m.graph(name, callee)?;
+    let _ = m.graph(variant, plan.body())?;
+    let _ = m.graph("stack_call" + pairs.show(), g)?;
+    return m.graph("ssa_call" + pairs.show(), compact);
+}
+
 fn build(Emitter m) -> Result<Vec<byte>, Error> {
     let _ = m.declare("reset_pairs", [Width::I64, Width::F32], Width::F32)?;
     for wide in [false, true] {
@@ -126,6 +173,8 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
         raise Error::BadBody;
     }
     let _ = m.graph("ssa_carried", compact)?;
+    let _ = field_example(m, 1)?;
+    let _ = field_example(m, 8)?;
     return m.finish();
 }
 
