@@ -81,6 +81,9 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    let words = encode_words([123, 456, -1]);
+    println((words[1] as int).show())?;
+    println(pack_buffers(3).ids[1].show())?;
     println(fill_buffers(3).ids[1].show())?;
     println(workspace([7, 9]).ids[1].show())?;
     println(last_batch(false, 3, 5).third.size.show())?;
@@ -106,4 +109,27 @@ shared class Columns {
     pub size: int,
     pub ids: Vec<int>,
     pub squares: Vec<int>,
+}
+
+#[inline(never)]
+fn pack_buffers(int n) -> Buffers {
+    let ids: Vec<int> = Vec::with_capacity(n);
+    let bytes: Vec<byte> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        ids.push(i);
+        bytes.push((i + 254) as byte);
+        i += 1;
+    }
+    return new Buffers(n, ids, bytes);
+}
+
+#[inline(never)]
+fn encode_words(Vec<int> words) -> Vec<byte> {
+    let output: Vec<byte> = Vec::with_capacity(words.len());
+    for w in words {
+        output.push(w as byte);
+        output.push((w >> 8) as byte);
+    }
+    return output;
 }

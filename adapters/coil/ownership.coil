@@ -369,11 +369,38 @@ fn verify_owned(
     return Ok(blocks);
 }
 
+// Storage is resolved after the group is decoded. Collect direct proofs
+// of byte range once per scalar builder, independent of block order.
+// SSA validation checks uniqueness and dominance before emission.
+fn byte_values(Vec<Source> blocks) -> HashSet<int> {
+    let values: HashSet<int> = HashSet::new();
+    for block in blocks {
+        for j in 0..block.nodes.len() {
+            if let Node::Const(Width::I64, value) = block.nodes[j] {
+                if value >= 0 && value <= 255 {
+                    let _ = values.insert(block.outputs[j]);
+                }
+            }
+        }
+    }
+    for block in blocks {
+        for j in 0..block.nodes.len() {
+            if let Node::Apply(Binary::And, a, b) = block.nodes[j] {
+                if values.contains(a) || values.contains(b) {
+                    let _ = values.insert(block.outputs[j]);
+                }
+            }
+        }
+    }
+    return values;
+}
+
 // Elements use compiler-assigned homes. Builders use stable owner slots
 // in construction order, independent of temporary homes. The same
 // instruction can run again only after every path has emptied the home.
 // Resolve uses after decoding so block order never acts as dominance.
 fn verify_elements(
+    Vec<int> appends,
     bool builder,
     bool dual_builder,
     bool returns_builder,
@@ -386,6 +413,11 @@ fn verify_elements(
     int zero,
     string handler,
 ) -> Result<Vec<Source>, string> {
+    let bytes = if appends.len() == 0 {
+        HashSet::new()
+    } else {
+        byte_values(blocks)
+    };
     let incoming: Vec<Vec<int>> = Vec::with_capacity(blocks.len());
     let slots: Vec<int> = [];
     for block in blocks {
@@ -595,6 +627,16 @@ fn verify_elements(
                     if key == handler + "!scalar_push" {
                         if (!dual_builder && active < 0) || (dual_builder && active >= 0) {
                             raise "unrooted MIR scalar append";
+                        }
+                        // Bit zero records a proven append. Bit one
+                        // rules out packed storage on any incoming path.
+                        if pending_slot >= appends.len() {
+                            raise "missing MIR builder constructor";
+                        }
+                        if bytes.contains(args[2]) {
+                            appends[pending_slot] |= 1;
+                        } else {
+                            appends[pending_slot] |= 2;
                         }
                         block.nodes[j] = Node::Direct(handler + "!push", args, w);
                     } else if key == handler + "!option_push" {

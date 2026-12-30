@@ -19,7 +19,7 @@ target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
     batch,choose_batch,select_batch,last_batch "$work/buffers.cnmir" >/dev/null
 python3 -B testing/buffers.py "$work/buffers.cnmir"
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
-    fill_buffers "$work/columns.cnmir" >/dev/null
+    fill_buffers,pack_buffers,encode_words "$work/columns.cnmir" >/dev/null
 python3 -B testing/columns.py "$work/columns.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
@@ -35,13 +35,14 @@ python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns; do
+    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
             builder) names=armature::ssa::Builder::push ;;
             buffers) names=batch,choose_batch,select_batch,last_batch; archive=$work/buffers.ccoil ;;
-            columns) names=fill_buffers; archive=$work/buffers.ccoil ;;
+            columns) names=fill_buffers,pack_buffers; archive=$work/buffers.ccoil ;;
+            encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;
             call) names=armature::ir::call_result ;;
@@ -60,7 +61,10 @@ for arch in "${targets[@]}"; do
             # This group consists entirely of stdlib bodies without source lines.
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
-            if [[ $fixture == new || $fixture == scan || $fixture == division || $fixture == literal || $fixture == value || $fixture == reserve || $fixture == fill || $fixture == buffers || $fixture == columns ]]; then flags+=(--defer queue_cleanup); fi
+            case "$fixture" in
+                new|scan|division|literal|value|reserve|fill|buffers|columns|encode)
+                    flags+=(--defer queue_cleanup) ;;
+            esac
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi
             scripts/archive-object.sh "$archive" --closure "$names" "$arch" \
                 "$work/code.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
@@ -69,5 +73,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual scalar builder loops, nested constructors and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual scalar builder loops, packed bytes, nested constructors and helper failures"
 done

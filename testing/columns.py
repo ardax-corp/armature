@@ -6,7 +6,8 @@ import sys
 
 section = Path(sys.argv[1])
 data = section.read_bytes()
-command = ["target/armature-emit", "x86_64", "fill_buffers,Vec::with_capacity$scalar",
+names = "fill_buffers,pack_buffers,encode_words,Vec::with_capacity$scalar,Vec::with_capacity$bytes"
+command = ["target/armature-emit", "x86_64", names,
            section, "--coil-unwind", "panic", "--defer", "queue_cleanup"]
 valid = subprocess.run(command, capture_output=True, check=True)
 assert valid.stdout.startswith(b"\x7fELF")
@@ -38,3 +39,25 @@ reject("BBIIIIIIBBIIIIII", first + phi, (*first[:-1], 13, *phi[:-1], 9),
 reject("BIII", (34, 34, 0, 33), (34, 34, 1, 33), "wrong MIR builder home clear")
 reject("IIIBIIB", (3, 0, 41, 52, 35, 20, 0), (3, 0, 37, 52, 35, 20, 0),
        "expected scalar and two MIR builder fields")
+
+# The packed constructor permits only byte-sized appends. Neither an
+# arbitrary integer nor a mask that preserves a ninth bit is sufficient.
+error = "unproven MIR scalar vector constructor"
+# A valid append cannot hide an unmasked value at the other push site.
+reject("BIII", (17, 12, 23, 11), (17, 12, 23, 8), error)
+reject("BIII", (17, 18, 12, 17), (17, 18, 12, 15), error)
+reject("BIII", (17, 16, 32, 15), (17, 16, 32, 13), error)
+for bad in (256, 511, (1 << 64) - 1):
+    reject("BQI", (0, 255, 14), (0, bad, 14), error)
+reject("BBBIII", (3, 5, 0, 15, 13, 14), (3, 6, 0, 15, 13, 14), error)
+reject("BIBII", (16, 1, 0, 0, 3), (16, 1, 0, 0, 2), error)
+reject("BIBII", (16, 1, 0, 0, 1), (16, 1, 0, 0, 3), error)
+
+# Operand order does not matter. A smaller mask and a literal fit too.
+masked = struct.pack("<BBBIII", 3, 5, 0, 15, 13, 14)
+reverse = struct.pack("<BBBIII", 3, 5, 0, 15, 14, 13)
+for candidate in (data.replace(masked, reverse),
+                  data.replace(struct.pack("<BIII", 17, 16, 32, 15), struct.pack("<BIII", 17, 16, 32, 12)),
+                  data.replace(struct.pack("<BQI", 0, 255, 14), struct.pack("<BQI", 0, 127, 14))):
+    section.write_bytes(candidate)
+    assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")

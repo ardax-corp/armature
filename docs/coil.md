@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 725 allocation calls, 204 structural comparisons,
-153 string comparisons, 4524 length reads,
-102 word views, 51 packed single-precision views, 2232 indexed reads, 679 two-word reads,
-221 row conversion calls, 310 reservations, 932 two-word appends, 119 two-word stores,
+elements. Link-time wrappers forward 729 allocation calls, 204 structural comparisons,
+153 string comparisons, 4529 length reads,
+102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
+221 row conversion calls, 313 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 146 appends, 34 reference stores, 2668 retains and 1597 release calls to the
+checks, 162 appends, 34 reference stores, 2673 retains and 1598 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1362,11 +1362,12 @@ after checking the context. On an append or bounds failure the cleanup hook
 receives the last successful handle. If construction fails the constructor
 reports its cleanup word first and the caller reports zero.
 
-A loop returning a vector carries one fresh scalar vector. Its entry call must
-use a verified scalar capacity constructor. The importer checks storage
-in the callee and the current handle on each incoming loop edge, append,
-length read and return. Pointer and byte constructors cannot substitute for
-the scalar constructor even though their machine signatures match.
+A loop returning a vector carries one fresh vector. Its entry call must
+use a verified capacity constructor. The importer checks storage in the
+callee and the current handle on each incoming loop edge, append, length
+read and return. Word storage accepts scalar values. Packed byte storage
+requires a range proof for every append. Pointer storage requires separate
+element ownership checks and is unsupported in these loops.
 
 ### Move a completed vector into a new object
 
@@ -1393,13 +1394,15 @@ An earlier append failure queues the last successful vector handle.
 
 ### Fill two vectors in one loop
 
-The [buffer example](../adapters/fixtures/buffers.coil) also builds two
-integer vectors side by side. Compile it with direct calls preserved.
+The [buffer example](../adapters/fixtures/buffers.coil) builds two
+integer vectors in `fill_buffers` and an integer vector alongside packed
+bytes in `pack_buffers`. It also encodes a borrowed vector of words into
+a fresh byte vector. Compile all three with direct calls preserved.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o target/buffers.ccoil
-scripts/archive-object.sh target/buffers.ccoil --closure fill_buffers \
+scripts/archive-object.sh target/buffers.ccoil --closure fill_buffers,pack_buffers,encode_words \
     x86_64 target/columns.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 ```
@@ -1408,12 +1411,27 @@ With the matching runtime and archive type table, call
 `fill_buffers(context, 5)`. The instance stores the size and owns the IDs
 `[0, 1, 2, 3, 4]` and squares `[0, 1, 4, 9, 16]`. Release the instance once.
 
-This path accepts two consecutive scalar capacity constructors at entry,
+Call `pack_buffers(context, 5)` for the same IDs and the byte sequence
+`[254, 255, 0, 1, 2]`. The example casts `i + 254` to `byte`. Coil emits
+an integer AND with 255 for that cast. Armature preserves the mask and
+checks the value before accepting the packed constructor. Each append to
+that vector must supply an integer literal from 0 through 255 or a value
+masked with such a literal. The check is per vector, so the IDs can still
+use the full integer range. The importer rejects unproven byte values
+even when the caller expects them to fit at runtime.
+
+For a packed vector result, `encode_words(context, words)` writes the
+low two bytes of each input word in little-endian order. For example,
+`[4660, -1, 65536]` gives `[52, 18, 255, 255, 0, 0]`. Both appends are
+checked independently. The input stays with the caller. Release the
+returned vector once.
+
+The two-vector path accepts consecutive capacity constructors at entry,
 with a cleanup home for the first result while the second call runs.
 The final instance must have one scalar field followed by both vectors in
 construction order. Coil copies the first reference, moves the second
-and releases the first local owner. Mixed storage and arbitrary object
-layouts remain unsupported for this loop shape.
+and releases the first local owner. Other object layouts remain
+unsupported for this loop shape.
 
 On failure the caller queues two words in construction order. Each holds
 the latest successful handle or zero if construction has yet to complete.

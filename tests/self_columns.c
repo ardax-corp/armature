@@ -2,9 +2,10 @@
 // a bogus new handle and leaves the previous owner intact.
 typedef unsigned long word;
 extern word *fill_buffers(word *, word);
+extern word *pack_buffers(word *, word);
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
 static word ctx[5], handles[2][8], object[6], count[2], refs[3];
-static word size, allocated, fail, step, reports, queues;
+static word packed, size, allocated, fail, step, reports, queues;
 
 static int failed(void) {
     if (++step != fail) return 0;
@@ -16,7 +17,7 @@ word *coil_native_alloc(word *c, word kind, word data, word n, word tag) {
     word i = allocated++;
     failed();
     if (i < 2) {
-        CHECK(!kind && !n && tag == 1);
+        CHECK(!kind && !n && tag == (packed && i ? 3 : 1));
         return handles[i];
     }
     CHECK(kind == 3 && n == 3 && (tag >> 32) == 41);
@@ -45,7 +46,8 @@ word coil_native_host(word *c, word id, word layout, word *a, word n) {
 word *coil_native_array_push(word *c, word *v, word value) {
     word i = count[0] != count[1], j = count[i];
     CHECK(c == ctx && !*ctx && allocated == 2 && j < size && refs[i] == 1);
-    CHECK(v == handles[i] + j && value == (i ? j * j : j));
+    word expected = packed ? (j + 254) & 255 : j * j;
+    CHECK(v == handles[i] + j && value == (i ? expected : j));
     if (!failed()) ++count[i];
     return v + 1;
 }
@@ -70,12 +72,12 @@ word queue_cleanup(word *c, word *words, word n) {
     }
     return 0;
 }
-int main(void) {
+static void run(void) {
     for (size = 0; size <= 7; ++size) {
         for (fail = 0; fail <= 5 + 2 * size; ++fail) {
             *ctx = allocated = step = reports = queues = count[0] = count[1] = 0;
             refs[0] = refs[1] = refs[2] = object[3] = object[4] = object[5] = 0;
-            word *v = fill_buffers(ctx, size);
+            word *v = packed ? pack_buffers(ctx, size) : fill_buffers(ctx, size);
             if (fail) {
                 CHECK(!v && reports == (fail <= 4 ? 2 : 1) && reports == queues);
                 CHECK(!refs[0] && !refs[1] && !refs[2] && !object[4] && !object[5]);
@@ -86,5 +88,9 @@ int main(void) {
             }
         }
     }
+}
+
+int main(void) {
+    for (packed = 0; packed <= 1; ++packed) run();
     return 0;
 }

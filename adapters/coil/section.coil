@@ -450,8 +450,8 @@ class Reader {
     pair_modes: HashMap<string, int>,
     pair_releases: Vec<string>,
     // HeapRef alone cannot prove storage or exclusive ownership.
-    scalar_constructors: HashSet<string>,
-    scalar_builders: Vec<string>,
+    scalar_constructors: HashMap<string, int>,
+    scalar_builders: Vec<(string, bool)>,
 }
 
 impl Reader {
@@ -1242,8 +1242,10 @@ impl Reader {
         if self.pair_releases.len() > 0 {
             resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases, plan)?;
         }
-        for key in self.scalar_builders {
-            if !self.scalar_constructors.contains(symbols.get_or(key, "")) {
+        for binding in self.scalar_builders {
+            let (key, byte_safe) = binding;
+            let storage = self.scalar_constructors.get_or(symbols.get_or(key, ""), 0);
+            if storage != 1 && !(storage == 3 && byte_safe) {
                 raise "unproven MIR scalar vector constructor";
             }
         }
@@ -4244,6 +4246,7 @@ impl Reader {
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
         let scalar_builder = false;
+        let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
         let child_homes = 0;
         let consuming_constructor = false;
@@ -4633,7 +4636,7 @@ impl Reader {
                         handler,
                         trace,
                     )?;
-                    self.scalar_builders.push(key);
+                    constructors.push(key);
                     dual_builder = scalar_builder;
                     if !elements.insert(id, 0) {
                         raise "duplicate MIR scalar constructor";
@@ -4725,9 +4728,7 @@ impl Reader {
                         raise "expected MIR integer capacity";
                     }
                     let (id, storage) = self.runtime_array(block, handler, context, true)?;
-                    if storage == 1 {
-                        let _ = self.scalar_constructors.insert(name);
-                    }
+                    let _ = self.scalar_constructors.insert(name, storage);
                     self.check_bail(block, handler, context, trace, id);
                     self.expect(52)?;
                     let token = self.value(Width::Bool)?;
@@ -6169,7 +6170,12 @@ impl Reader {
             initial.nodes = prepend(Node::Const(Width::I64, 0), initial.nodes);
             initial.outputs = prepend(empty, initial.outputs);
             blocks[0] = initial;
+            let appends: Vec<int> = Vec::with_capacity(constructors.len());
+            for key in constructors {
+                appends.push(0);
+            }
             blocks = verify_elements(
+                appends,
                 builder,
                 dual_builder,
                 builder && !scalar_return,
@@ -6182,6 +6188,9 @@ impl Reader {
                 empty,
                 handler,
             )?;
+            for i in 0..constructors.len() {
+                self.scalar_builders.push((constructors[i], appends[i] == 1));
+            }
         }
         if elements.len() == 0 && cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
@@ -6702,7 +6711,7 @@ fn decode_group(
         HashMap::new(),
         HashMap::new(),
         Vec::new(),
-        HashSet::new(),
+        HashMap::new(),
         Vec::new(),
     );
     reader.header(names.len())?;
