@@ -229,7 +229,7 @@ impl GraphBody for ScalarBody {
         );
     }
     pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
-        scalar_result(code, m, body.target, body.plans[index], id, w);
+        scalar_result(code, m, body.target, body.plans[index], id, w, body.entry.result);
     }
     pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
         let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));

@@ -2,6 +2,7 @@ use armature::ir::check_signature;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::floating;
+use armature::ir::mixed64;
 use armature::machine::Abi;
 use armature::registers::MAX_ARGUMENTS;
 
@@ -12,7 +13,14 @@ enum Location {
     IntegerPair(int, int),
     Float(int),
     FloatPair(int, int),
+    Mixed(int, int), // Integer register, floating register, in either field order.
     Stack(int),
+}
+
+enum MixedReturn {
+    Separate,
+    IntegerPair,
+    Unsupported,
 }
 
 // How the caller supplies the storage for an indirect result.
@@ -39,6 +47,7 @@ class Convention {
     pub second_integer_result: int,
     pub second_float_result: int,
     pub buffer: Buffer,
+    pub mixed_return: MixedReturn,
 }
 
 impl Convention {
@@ -96,7 +105,13 @@ impl Convention {
                 bytes = bytes + 8;
             }
         }
-        let output = if result == Width::I64Pair || result == Width::I128 {
+        let mixed = mixed64(result);
+        if mixed && self.mixed_return == MixedReturn::Unsupported {
+            raise Error::Unsupported("mixed 64-bit result");
+        }
+        let output = if mixed && self.mixed_return == MixedReturn::Separate {
+            Location::Mixed(self.integer.result, self.float_result)
+        } else if mixed || result == Width::I64Pair || result == Width::I128 {
             let second = self.second_integer_result;
             if second < 0 || second >= 32 || second == self.integer.result {
                 raise Error::Unsupported("two integer result registers required");

@@ -65,6 +65,16 @@ impl Layout {
         if w == Width::F32Pair {
             return new Layout(8, 4, Shape::Array(Layout::scalar(Width::F32), 2));
         }
+        if w == Width::I64F64 || w == Width::F64I64 {
+            let i = Layout::scalar(Width::I64);
+            let f = Layout::scalar(Width::F64);
+            let fields: Vec<Layout> = if w == Width::I64F64 {
+                [i, f]
+            } else {
+                [f, i]
+            };
+            return new Layout(16, 8, Shape::Record(fields, [0, 8]));
+        }
         if w == Width::I32F32 || w == Width::F32I32 {
             let i = Layout::scalar(Width::I32);
             let f = Layout::scalar(Width::F32);

@@ -150,7 +150,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Mixed struct arguments](docs/calls.md#mixed-struct-arguments) and
    [results](docs/calls.md#mixed-struct-results) support one 32-bit integer
    and one float in either order. [Mixed 64-bit arguments](docs/calls.md#mixed-64-bit-struct-arguments)
-   support an integer and a double in either order. Add mixed 64-bit results. [Indirect struct results](docs/calls.md#indirect-struct-results)
+   and [results](docs/calls.md#mixed-64-bit-struct-results) support an integer
+   and a double in either order. [Indirect struct results](docs/calls.md#indirect-struct-results)
    use caller-owned memory. [Large struct arguments](docs/calls.md#large-struct-arguments)
    use inline stack words or a private copy with optional automatic
    [stack storage](docs/memory.md#local-stack-storage). Add remaining

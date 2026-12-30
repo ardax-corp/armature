@@ -86,6 +86,56 @@ static int test_mixed64(void) {
 #undef VALUES
 }
 
+struct integer_double make_id(word key, double value) {
+    return (struct integer_double){~key, value};
+}
+
+struct double_integer make_di(double value, word key) {
+    return (struct double_integer){value, ~key};
+}
+
+static struct integer_double keep_id(word key, double value) {
+    return (struct integer_double){key, value};
+}
+
+static struct double_integer keep_di(double value, word key) {
+    return (struct double_integer){value, key};
+}
+
+extern struct double_integer reorder_item(word, double);
+extern struct integer_double reverse_id(word *, struct integer_double (*)(word, double));
+extern struct double_integer reverse_di(word *, struct double_integer (*)(double, word));
+
+static int test_mixed_results(unsigned float_first) {
+    const word key = 0x8000000000000042ULL;
+    const word nan = 0x7ff8000000001234ULL;
+    const word zero = (word)1 << 63;
+    const unsigned k = float_first, v = 1 - k;
+    word bits[68];
+    for (unsigned i = 0; i < 32; ++i) {
+        bits[2*i + k] = key + i;
+        bits[2*i + v] = i ? nan + i : zero;
+    }
+    union { double d; word u; } weight;
+    if (float_first) {
+        struct double_integer answer = reverse_di(bits, keep_di);
+        if (answer.key != key) return 0;
+        weight.d = answer.value;
+    } else {
+        struct integer_double answer = reverse_id(bits, keep_id);
+        if (answer.key != key) return 0;
+        weight.d = answer.value;
+    }
+    if (weight.u != zero) return 0;
+    if (bits[k] != key + 31 || bits[2 + k] != ~(key + 31)) return 0;
+    if (bits[v] != nan + 31 || bits[2 + v] != nan + 31) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        unsigned pos = 66 - 2*i;
+        if (bits[pos + k] != key + i || bits[pos + v] != (i ? nan + i : zero)) return 0;
+    }
+    return 1;
+}
+
 struct doubles make_doubles(double x, double y) {
     return (struct doubles){y, x};
 }
@@ -413,6 +463,9 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    struct double_integer reordered = reorder_item(42, -1.75);
+    if (reordered.key != ~(word)42 || reordered.value != -1.75) return __LINE__;
+    if (!test_mixed_results(0) || !test_mixed_results(1)) return __LINE__;
     if (!test_mixed64()) return __LINE__;
     if (!test_double_results()) return __LINE__;
     if (!test_doubles()) return __LINE__;

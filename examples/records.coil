@@ -307,14 +307,14 @@ fn swap_ends() -> Function {
 
 // Keep 32 two-word results live across a callback, then reverse all
 // 34 values in one parallel transfer through registers and spill slots.
-fn reverse_results(Width w, Width pair, string make) -> Graph {
+fn reverse_results(Width w, Width other, Width pair, string make) -> Graph {
     let entry = Block::new([Width::I64, Width::I64]);
     let params: Vec<Width> = [Width::I64];
     let ids: Vec<int> = Vec::new();
     while ids.len() < 32 {
         let off = ids.len() * 16;
         let lo = entry.push(Node::LoadAt(w, 0, off));
-        let hi = entry.push(Node::LoadAt(w, 0, off + 8));
+        let hi = entry.push(Node::LoadAt(other, 0, off + 8));
         ids.push(entry.push(Node::Words(lo, hi)));
         params.push(pair);
     }
@@ -325,7 +325,7 @@ fn reverse_results(Width w, Width pair, string make) -> Graph {
     let _ = entry.push(Node::Store(saved, a));
     ids.push(entry.push(Node::Direct(make, [a, b], pair)));
     let restored = entry.push(Node::Load(w, saved));
-    ids.push(entry.push(Node::Indirect(1, [restored, b], new Prototype([w, w], pair))));
+    ids.push(entry.push(Node::Indirect(1, [restored, b], new Prototype([w, other], pair))));
     params.push(pair);
     params.push(pair);
     let args: Vec<int> = [0];
@@ -751,13 +751,26 @@ fn main() {
     if m.function("swap_ends", swap_ends()).is_err() {
         raise "nine-byte return emission failed";
     }
-    let words = reverse_results(Width::I64, Width::I64Pair, "make_words");
+    let f = Function::new([Width::I64, Width::F64], Width::F64I64);
+    let item = f.push(Node::Direct("make_id", [0, 1], Width::I64F64));
+    let key = f.push(Node::Word(item, 0));
+    let weight = f.push(Node::Word(item, 1));
+    f.output = f.push(Node::Words(weight, key));
+    if m.function("reorder_item", f).is_err() {
+        raise "mixed 64-bit field reorder failed";
+    }
+    let id = reverse_results(Width::I64, Width::F64, Width::I64F64, "make_id");
+    let di = reverse_results(Width::F64, Width::I64, Width::F64I64, "make_di");
+    if m.graph("reverse_id", id).is_err() || m.graph("reverse_di", di).is_err() {
+        raise "mixed 64-bit result emission failed";
+    }
+    let words = reverse_results(Width::I64, Width::I64, Width::I64Pair, "make_words");
     let flip = Function::new([Width::F64, Width::F64], Width::F64Pair);
     flip.output = flip.push(Node::Words(1, 0));
     if m.function("flip_doubles", flip).is_err() {
         raise "double construction failed";
     }
-    let doubles = reverse_results(Width::F64, Width::F64Pair, "make_doubles");
+    let doubles = reverse_results(Width::F64, Width::F64, Width::F64Pair, "make_doubles");
     if m.graph("reverse_doubles", doubles).is_err() {
         raise "double result emission failed";
     }

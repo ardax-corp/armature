@@ -276,8 +276,9 @@ A target can reject these functions with `Error::Unsupported` or call
    register numbers. `Location::Stack` counts bytes from the caller's
    SP before the call. `stack_bytes` excludes final alignment padding.
 
-   The last three constructor arguments of `Convention` are
-   `second_integer_result`, `second_float_result` and `buffer`. Provide the second integer return register
+   The last four constructor arguments of `Convention` are
+   `second_integer_result`, `second_float_result`, `buffer` and
+   `mixed_return`. Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps
@@ -292,8 +293,17 @@ A target can reject these functions with `Error::Unsupported` or call
    registers must be distinct. The shared emitter transfers the first
    field through the integer bank and keeps the second in the floating
    bank. These moves use the same bit-preserving callbacks as integer
-   pairs. Existing target constructors need this new argument before
-   `buffer`.
+   pairs.
+
+   For [mixed 64-bit results](calls.md#mixed-64-bit-struct-results), append
+   a `convention::MixedReturn` policy after `buffer`. Use `Separate` for
+   `Location::Mixed(integer, float)`, which identifies registers by type
+   for either field order. Use `IntegerPair` for two integer registers in
+   declaration order. This requires a valid `second_integer_result`.
+   Use `Unsupported` to reject these signatures during classification.
+   If calling `fp::scalar_result` directly, pass the classified
+   `Signature.result` as its final argument. The shared function and graph
+   emitters do this automatically.
 
    For [indirect results](calls.md#indirect-struct-results), supply
    `Buffer::FirstAndReturn` for a leading integer argument returned

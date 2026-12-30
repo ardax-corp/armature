@@ -16,6 +16,8 @@ enum Width {
     // Two 64-bit fields, one in each register bank internally.
     I64Pair,
     F64Pair,
+    I64F64,
+    F64I64,
     // Signature only. The first I64 argument points to caller-owned storage.
     IndirectResult,
 }
@@ -24,8 +26,12 @@ fn mixed_record(Width w) -> bool {
     return w == Width::I32F32 || w == Width::F32I32;
 }
 
+fn mixed64(Width w) -> bool {
+    return w == Width::I64F64 || w == Width::F64I64;
+}
+
 fn two_fields(Width w) -> bool {
-    return w == Width::I64Pair || w == Width::F64Pair;
+    return w == Width::I64Pair || w == Width::F64Pair || mixed64(w);
 }
 
 fn record_width(Width w) -> bool {
@@ -362,7 +368,7 @@ enum Node {
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
     CompareFloat(FloatCmp, int, int),
-    Words(int, int), // Two I64 or two F64 fields in declaration order.
+    Words(int, int), // Two I64 or F64 fields in declaration order.
     Word(int, int), // Pair ID, then literal index 0 or 1.
     Load(Width, int),
     Store(int, int),
@@ -673,11 +679,24 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(Width::I128);
         },
         Node::Words(a, b) => {
-            if a >= 0 && a < widths.len() && widths[a] == Width::F64 {
-                let _ = binary_width(widths, id, a, b, true)?;
+            if a < 0 || a >= widths.len() {
+                raise Error::InvalidOperand(id, a);
+            }
+            if b < 0 || b >= widths.len() {
+                raise Error::InvalidOperand(id, b);
+            }
+            let x = widths[a];
+            let y = widths[b];
+            if x == Width::F64 && y == Width::I64 {
+                return Ok(Width::F64I64);
+            }
+            if x == Width::I64 && y == Width::F64 {
+                return Ok(Width::I64F64);
+            }
+            if x == Width::F64 && y == Width::F64 {
                 return Ok(Width::F64Pair);
             }
-            if binary_width(widths, id, a, b, false)? != Width::I64 {
+            if x != Width::I64 || y != Width::I64 {
                 raise Error::MixedWidths(id);
             }
             return Ok(Width::I64Pair);
@@ -689,7 +708,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if (!two_fields(widths[v]) && widths[v] != Width::I128) || index < 0 || index > 1 {
                 raise Error::InvalidConversion(id);
             }
-            if widths[v] == Width::F64Pair {
+            if widths[v] == Width::F64Pair ||
+               (widths[v] == Width::F64I64 && index == 0) ||
+               (widths[v] == Width::I64F64 && index == 1) {
                 return Ok(Width::F64);
             }
             return Ok(Width::I64);
@@ -924,6 +945,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::F32I32 => Err(Error::InvalidConversion(id)),
                         Width::IndirectResult => Err(Error::InvalidConversion(id)),
                         Width::I128 => Err(Error::InvalidConversion(id)),
+                        Width::I64F64 => Err(Error::InvalidConversion(id)),
+                        Width::F64I64 => Err(Error::InvalidConversion(id)),
                         Width::F64Pair => Err(Error::InvalidConversion(id)),
                         Width::I64Pair => Err(Error::InvalidConversion(id)),
                         Width::F32Pair => Err(Error::InvalidConversion(id)),

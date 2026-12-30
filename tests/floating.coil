@@ -1,3 +1,4 @@
+use armature::convention::MixedReturn;
 use armature::ssa::Builder;
 use armature::ssa::scheduled_graph;
 use armature::graph::Edge;
@@ -337,4 +338,20 @@ test("double pairs require two distinct floating result registers") {
     assert!(x.classify(params, pair).is_err());
     r.second_float_result = 10;
     assert!(r.classify(params, pair).is_err());
+}
+
+test("mixed 64-bit results follow the selected target convention") {
+    let params: Vec<Width> = Vec::new();
+    let x = x86(native_machine(Native::SystemV64)).abi;
+    let a = arm(native_machine(Native::Aapcs64)).abi;
+    let r = rv(native_machine(Native::Lp64d)).abi;
+    for pair in [Width::I64F64, Width::F64I64] {
+        assert!(matches!(Location::Mixed(0, 0), (x.classify(params, pair)?).result));
+        assert!(matches!(Location::IntegerPair(0, 1), (a.classify(params, pair)?).result));
+        assert!(matches!(Location::Mixed(10, 10), (r.classify(params, pair)?).result));
+    }
+    x.mixed_return = MixedReturn::Unsupported;
+    assert!(x.classify(params, Width::I64F64).is_err());
+    a.second_integer_result = -1;
+    assert!(a.classify(params, Width::F64I64).is_err());
 }

@@ -738,7 +738,41 @@ through an integer register or stack word.
 
 For multiple records, build one plan covering all arguments. See
 [`exchange_mixed64`](../examples/records.coil) for both field orders
-in one signature. Mixed 64-bit results by value remain unsupported.
+in one signature.
+
+### Mixed 64-bit struct results
+
+Use `Width::I64F64` for a C result such as
+`struct integer_double { uint64_t key; double value; }` and
+`Width::F64I64` for `struct double_integer { double value; uint64_t key; }`.
+The integer can also be signed. Use the matching width in the definition,
+declaration, call node and any callback prototype.
+
+This wrapper calls `struct integer_double make_id(uint64_t, double)` and
+returns its fields in the opposite order. Emit the wrapper in a
+[module](modules.md) and link it with the C definition of `make_id`.
+
+```coil
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let f = Function::new([Width::I64, Width::F64], Width::F64I64);
+    let item = f.push(Node::Direct("make_id", [0, 1], Width::I64F64));
+    let key = f.push(Node::Word(item, 0));
+    let weight = f.push(Node::Word(item, 1));
+    f.output = f.push(Node::Words(weight, key));
+}
+```
+
+`Node::Words` infers the result from the two field types in declaration
+order. `Node::Word(item, 0)` retrieves the first declared field and
+`Node::Word(item, 1)` retrieves the second. A pair can also flow unchanged
+through a block parameter or return. For C arguments, extract the fields
+and use [the signature planner](#mixed-64-bit-struct-arguments).
+
+System V returns the integer in RAX and the double in XMM0. LP64D uses
+A0 and FA0. AAPCS64 returns the first field in X0 and the second in X1,
+preserving the double's bits. The same wrapper works on all three targets.
 
 ### Mixed struct results
 

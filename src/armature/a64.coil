@@ -4,6 +4,7 @@ use armature::vector_packed::Packing;
 use armature::vector_lower::needs_expansion;
 use armature::vector_lower::expand_function;
 use armature::convention::Buffer;
+use armature::convention::MixedReturn;
 use armature::wide::has_wide;
 use armature::wide_div::needs_loop;
 use armature::wide_div::as_graph;
@@ -923,7 +924,16 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 
 // Skip V8-V15 (callee-saved low halves) and V16 (integer PopCount).
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 1, 1, Buffer::Dedicated(8));
+    let abi = new Convention(
+        m.abi,
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        0,
+        false,
+        1,
+        1,
+        Buffer::Dedicated(8),
+        MixedReturn::IntegerPair,
+    );
     return new FloatTarget(
         abi,
         0x3ffe00ff,

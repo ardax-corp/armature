@@ -553,8 +553,6 @@ test("double pairs keep typed fields and reject scalar storage and argument slot
     let _ = f.push(Node::Word(first, 0));
     for bad in [
         Node::Word(first, 2),
-        Node::Words(0, 1),
-        Node::Words(1, 0),
         Node::Store(0, first),
         Node::Load(pair, 0),
         Node::Const(pair, 0),
@@ -610,5 +608,44 @@ test("mixed 64-bit records expose double fields in declaration order") {
         assert!(f.params[1] == w && f.params[2] == w);
         f.output = f.push(Node::Direct("relay", actual, Width::I64));
         assert!(verify(f).is_ok());
+    }
+}
+
+test("mixed 64-bit fields keep their declared types and order") {
+    let d = Width::F64;
+    let w = Width::I64;
+    for pair in [Width::I64F64, Width::F64I64] {
+        let layout = Layout::scalar(pair);
+        assert!(layout.size() == 16 && layout.alignment() == 8 && layout.is_record());
+        let f = Function::new([w, d], pair);
+        let first = if pair == Width::I64F64 {
+            0
+        } else {
+            1
+        };
+        let p = f.push(Node::Words(first, 1 - first));
+        let a = f.push(Node::Word(p, 0));
+        let b = f.push(Node::Word(p, 1));
+        f.output = f.push(Node::Words(a, b));
+        let clean = transform(f, remove_unused)?;
+        assert!(generate(new SystemV(), clean).is_ok());
+        assert!(generate(new Aapcs(), clean).is_ok());
+        assert!(generate(new Lp64d(), clean).is_ok());
+        f.nodes[3] = Node::Words(b, a);
+        assert!(verify(f).is_err());
+        f.nodes[3] = Node::Words(a, b);
+        let _ = f.push(Node::Word(p, 0));
+        for bad in [
+            Node::Word(p, 2),
+            Node::Store(0, p),
+            Node::Load(pair, 0),
+            Node::Const(pair, 0),
+            Node::Words(p, 1),
+            Node::Direct("bad", [p], d),
+        ] {
+            f.nodes[4] = bad;
+            assert!(verify(f).is_err());
+        }
+        assert!(verify(Function::new([pair], pair)).is_err());
     }
 }
