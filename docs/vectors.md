@@ -463,17 +463,8 @@ observable even when the result ID is unused. A kernel reads its inputs
 before writing its destination. A subsequent operation sees the updated
 memory. No kernel symbol or runtime helper is required.
 
-For a complete loop with a scalar tail, see `array_add` in
-[examples/vector.coil](../examples/vector.coil). Its C signature is
-
-```c
-uint32_t *array_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint64_t n);
-```
-
-Pass a count of **elements**. The function returns `dst + n`. It processes
-four elements at a time, then adds the final zero to three elements one
-at a time. Use disjoint buffers or reuse an input exactly. Partial overlap
-between iterations can overwrite data needed by the next iteration.
+For complete loops with scalar tails, see
+[automatic loop vectorization](#automatic-loop-vectorization).
 
 Inline operations use automatic lowering. Their pointers can come from
 registers or stack slots, so the standalone packed input limits above
@@ -523,6 +514,107 @@ accumulator. Each input must contain `2 * pairs` doubles. Passing zero
 pairs returns positive zero without reading either input. The packed
 multiply preserves the separate rounding of each product and addition.
 
+## Automatic loop vectorization
+
+Use `armature::vector_loops::vectorize_loops` to optimize a counted
+forward loop over two input arrays. The pass generates a one-time
+overlap check, a loop over 16-byte groups and a scalar path for the
+remainder. It does not need pointer alias annotations. Run it before
+block layout, for example with the following pipeline.
+
+```coil
+use armature::graph::{Graph, transform_graph_many};
+use armature::ir::Error;
+use armature::loops::reorder;
+use armature::vector_loops::vectorize_loops;
+
+fn prepare(Graph g) -> Result<Graph, Error> {
+    return transform_graph_many(g, [vectorize_loops, reorder]);
+}
+
+fn main() {}
+```
+
+See `array_loop` in [examples/vector.coil](../examples/vector.coil)
+for the full scalar input graph. It generates these C functions.
+
+```c
+uint32_t *array_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint64_t n);
+double *array_delta(double *dst, const double *a, const double *b, uint64_t n);
+```
+
+Pass a count of **elements**. Both functions return the advanced pointer
+`dst + n`. The first computes a wrapping sum, the second computes
+`a[i] - b[i]`. A zero count touches no array memory. Each buffer must
+otherwise cover at least `n` naturally aligned elements. Use ordinary
+memory and the default floating-point environment.
+
+Overlapping arrays behave like the original scalar loop, which reads
+both elements and then writes one result, in increasing index order.
+If `dst` starts one element after `a`, iteration 1 must read the
+value written by iteration 0. The guard keeps the whole loop scalar
+when the destination starts 1 to 15 bytes ahead of either input.
+Exact aliasing, writes behind an input, and forward distances of at
+least 16 bytes are safe within a group. Later groups still observe all
+previous writes. There is no temporary array or read past the last
+element.
+
+### Recognized loop form
+
+- Use two blocks with the same four I64 parameters in any order.
+  Three are destination and input pointers and the fourth is an unsigned
+  remaining count. The header defines an I64 zero followed by an
+  `Eq` or `Ne` comparison against the count. Branch to the body for a
+  nonzero count, passing the four parameters unchanged. The other
+  edge exits the loop.
+- The body loads one element from each input, computes a single
+  [supported binary operation](#automatic-straight-line-vectorization)
+  and stores it at the destination. Use `Load` and `Store` or their
+  zero-offset `At` forms. Each pointer has a distinct parameter even
+  if the runtime addresses are identical.
+- Define one shared I64 byte stride of 4 or 8 and an I64 one. Add the
+  stride to each pointer, subtract one from the count, then jump back
+  with the four updated values in the original order. Put the constant
+  on the right of each arithmetic operation.
+
+Additional instructions, calls, checks, reductions, unequal strides and
+other loop forms stay unchanged. This optional pass trades a larger
+function and an entry check for fewer loop iterations. For short arrays
+or targets that scalarize the kernel, measure both versions before
+enabling it.
+
+### Selecting loops by target
+
+`vectorize_loops_if(g, select)` calls a `Kernel -> bool` policy once for
+each legal loop. Return false to keep the original scalar loop.
+For instance, this policy only allows four-lane I32 kernels. A frontend
+can instead use its target's instruction support or code size budget.
+The default `vectorize_loops` accepts all recognized loops.
+
+```coil
+use armature::graph::{Graph, transform_graph};
+use armature::ir::Error;
+use armature::vector::{Kernel, Shape};
+use armature::vector_loops::vectorize_loops_if;
+
+fn prefer_words(Kernel k) -> bool {
+    return k.shape == Shape::I32x4;
+}
+
+fn select_loops(Graph g) -> Graph {
+    return vectorize_loops_if(g, prefer_words);
+}
+
+fn prepare(Graph g) -> Result<Graph, Error> {
+    return transform_graph(g, select_loops);
+}
+
+fn main() {}
+```
+
+See [guarded array loop measurements](design.md#guarded-array-loops)
+for code sizes and a reproducible benchmark.
+
 ## Optimization and new targets
 
 `vector::transform(k, pass)?` accepts a `Kernel -> Kernel` rewrite.
@@ -563,5 +655,4 @@ allow only the same or fewer kernels in that mode. A target with independent
 vector registers can ignore the flag, as in
 [the RISC-V implementation](../src/armature/rvv.coil).
 
-First-class vector types in the IR and automatic loop vectorization remain
-future work.
+First-class vector types in the IR remain future work.

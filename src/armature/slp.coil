@@ -103,30 +103,31 @@ fn operation(Node node) -> Option<Step> {
     return None;
 }
 
+fn lane_shape(Width w) -> Option<(Shape, Width)> {
+    return match w {
+        Width::I32 => Some((Shape::I32x4, w)),
+        Width::I64 => Some((Shape::I64x2, w)),
+        Width::F32 => Some((Shape::F32x4, w)),
+        Width::F64 => Some((Shape::F64x2, w)),
+        default => None,
+    };
+}
+
+fn load_shape(Node node) -> Option<(Shape, Width)> {
+    return match node {
+        Node::Load(w, _) => lane_shape(w),
+        Node::LoadAt(w, _, _) => lane_shape(w),
+        default => None,
+    };
+}
+
 // Follow each store back through its operation to two loads. All three
 // IDs must be distinct across lanes and inside the prefix. This accounts
 // for every node, ruling out intervening writes, calls and dependencies.
 fn candidate(Block b, int start) -> Option<(int, Node)> {
-    let w = match b.nodes[start] {
-        Node::Load(width, _) => width,
-        Node::LoadAt(width, _, _) => width,
-        default => Width::Void,
-    };
-    let shape = Shape::I32x4;
-    match w {
-        Width::I32 => {},
-        Width::I64 => {
-            shape = Shape::I64x2;
-        },
-        Width::F32 => {
-            shape = Shape::F32x4;
-        },
-        Width::F64 => {
-            shape = Shape::F64x2;
-        },
-        default => {
-            return None;
-        },
+    let (shape, w) = load_shape(b.nodes[start]) ?? (Shape::I32x4, Width::Void);
+    if w == Width::Void {
+        return None;
     }
     let n = lanes(shape);
     if start + 4 * n > b.nodes.len() {

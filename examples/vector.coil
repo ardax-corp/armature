@@ -1,3 +1,7 @@
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::vector_loops::vectorize_loops;
+use armature::loops::reorder;
 use armature::slp::vectorize;
 use armature::ir::transform;
 use armature::rv64::Rv64;
@@ -42,45 +46,53 @@ fn export(Module m, Native target, bool rvv, string name, Kernel k) -> Result<un
     return Ok(());
 }
 
-// Add n unsigned 32-bit elements. Keep the scalar tail outside the
-// vector loop so even the final load stays within the input arrays.
-fn array_add() -> Graph {
+// A scalar, forward loop. The optional pass adds guarded SIMD and
+// keeps the original iteration order for short forward overlaps.
+fn array_loop(Width lane) -> Graph {
     let w = Width::I64;
-    let k = Kernel::new(Shape::I32x4, 2);
-    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
-    let entry = Block::new([w, w, w, w]);
-    let four = entry.push(Node::Const(w, 4));
-    let full = entry.push(Node::Apply(Binary::GeU, 3, four));
-    entry.exit = Exit::Branch(full, new Edge(1, [0, 1, 2, 3]), new Edge(2, [0, 1, 2, 3]));
-    let body = Block::new([w, w, w, w]);
-    let ptr = body.push(Node::Vector(k, [0, 1, 2]));
-    let stride = body.push(Node::Const(w, 16));
-    let count = body.push(Node::Const(w, 4));
-    let dst = body.push(Node::Apply(Binary::Add, ptr, stride));
-    let lhs = body.push(Node::Apply(Binary::Add, 1, stride));
-    let rhs = body.push(Node::Apply(Binary::Add, 2, stride));
-    let left = body.push(Node::Apply(Binary::Sub, 3, count));
-    body.exit = Exit::Jump(new Edge(0, [dst, lhs, rhs, left]));
-
-    let tail = Block::new([w, w, w, w]);
-    let zero = tail.push(Node::Const(w, 0));
-    let more = tail.push(Node::Apply(Binary::Ne, 3, zero));
-    tail.exit = Exit::Branch(more, new Edge(3, [0, 1, 2, 3]), new Edge(4, [0]));
+    let head = Block::new([w, w, w, w]);
+    let zero = head.push(Node::Const(w, 0));
+    let enter = new Edge(1, [0, 1, 2, 3]);
+    let exit = new Edge(2, [0]);
+    if lane == Width::F64 {
+        let empty = head.push(Node::Apply(Binary::Eq, zero, 3));
+        head.exit = Exit::Branch(empty, exit, enter);
+    } else {
+        let more = head.push(Node::Apply(Binary::Ne, 3, zero));
+        head.exit = Exit::Branch(more, enter, exit);
+    }
     let single = Block::new([w, w, w, w]);
-    let x = single.push(Node::Load(Width::I32, 1));
-    let y = single.push(Node::Load(Width::I32, 2));
-    let sum = single.push(Node::Apply(Binary::Add, x, y));
-    let _ = single.push(Node::Store(0, sum));
-    let step = single.push(Node::Const(w, 4));
+    let x = single.push(Node::Load(lane, 1));
+    let y = single.push(Node::Load(lane, 2));
+    let value = single
+        .push(
+            if lane == Width::F64 {
+                Node::Float(FloatOp::Sub, x, y)
+            } else {
+                Node::Apply(Binary::Add, x, y)
+            },
+        );
+    let _ = single.push(Node::Store(0, value));
+    let step = single
+        .push(
+            Node::Const(
+                w,
+                if lane == Width::F64 {
+                    8
+                } else {
+                    4
+                },
+            ),
+        );
     let one = single.push(Node::Const(w, 1));
     let out = single.push(Node::Apply(Binary::Add, 0, step));
     let a = single.push(Node::Apply(Binary::Add, 1, step));
     let b = single.push(Node::Apply(Binary::Add, 2, step));
     let n = single.push(Node::Apply(Binary::Sub, 3, one));
-    single.exit = Exit::Jump(new Edge(2, [out, a, b, n]));
+    single.exit = Exit::Jump(new Edge(0, [out, a, b, n]));
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
-    return new Graph([entry, body, tail, single, done], w);
+    return new Graph([head, single, done], w);
 }
 
 // Dot product over count pairs of doubles. Round each product and
@@ -113,7 +125,11 @@ fn dot_pairs(Kernel multiply) -> Graph {
 }
 
 fn inline_examples(Module m) -> Result<unit, Error> {
-    let _ = m.graph("array_add", array_add())?;
+    let add_loop = array_loop(Width::I32);
+    let passes: Vec<Graph -> Graph> = [vectorize_loops, reorder];
+    let _ = m.graph("array_add_scalar", transform_graph(add_loop, reorder)?)?;
+    let _ = m.graph("array_add", transform_graph_many(add_loop, passes)?)?;
+    let _ = m.graph("array_delta", transform_graph_many(array_loop(Width::F64), passes)?)?;
     let w = Width::I64;
     let k = Kernel::new(Shape::F64x2, 2);
     k.output = k.push(Step::Float(FloatOp::Mul, 0, 1));

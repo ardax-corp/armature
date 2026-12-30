@@ -1,0 +1,242 @@
+// Vectorize a counted, forward, two-input map. The header and body
+// carry three pointers and one unsigned element count in any order.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_edge;
+use armature::ir::Binary;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::slp::load_shape;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::ir::operands;
+use armature::slp::operation;
+use armature::slp::source;
+
+class MapLoop {
+    pub kernel: Kernel,
+    pub dst: int,
+    pub x: int,
+    pub y: int,
+    pub count: int,
+}
+
+fn update(Block body, int id, int param, Binary op, int amount) -> bool {
+    if id < 4 {
+        return false;
+    }
+    if let Node::Apply(kind, left, right) = body.nodes[id - 4] {
+        return kind == op &&
+               left == param &&
+               right >= 4 &&
+               body.nodes[right - 4] == Node::Const(Width::I64, amount);
+    }
+    return false;
+}
+
+// Ten distinct instructions must be accounted for. The three
+// increments share one stride. No unrelated effect can disappear.
+fn recognize(Block body, int count, Edge back) -> Option<MapLoop> {
+    if body.nodes.len() != 10 {
+        return None;
+    }
+    let dst = -1;
+    let value = -1;
+    for node in body.nodes {
+        if let Node::Store(p, id) = node {
+            dst = p;
+            value = id;
+        } else if let Node::StoreAt(p, offset, id) = node {
+            if offset != 0 {
+                return None;
+            }
+            dst = p;
+            value = id;
+        }
+    }
+    if dst < 0 || dst >= 4 || dst == count || value < 4 {
+        return None;
+    }
+    let op = body.nodes[value - 4];
+    let (a, b) = operands(op);
+    if a < 4 || b < 4 {
+        return None;
+    }
+    let first = body.nodes[a - 4];
+    if let Some(pair) = load_shape(first) {
+        let (kind, width) = pair;
+        let x = source(first, width, 0);
+        let y = source(body.nodes[b - 4], width, 0);
+        if x < 0 ||
+           x >= 4 ||
+           y < 0 ||
+           y >= 4 ||
+           x == y ||
+           x == count ||
+           y == count ||
+           x == dst ||
+           y == dst {
+            return None;
+        }
+        let stride = 16 / lanes(kind);
+        for i in 0..4 {
+            if i == count {
+                if !update(body, back.args[i], i, Binary::Sub, 1) {
+                    return None;
+                }
+            } else if !update(body, back.args[i], i, Binary::Add, stride) {
+                return None;
+            }
+        }
+        if let Some(step) = operation(op) {
+            let k = Kernel::new(kind, 2);
+            k.output = k.push(step);
+            return Some(new MapLoop(k, dst, x, y, count));
+        }
+    }
+    return None;
+}
+
+// Only a write 1..15 bytes ahead can change a later input in the
+// same group. Exact aliasing is safe. Equal strides keep the distance
+// invariant, so check it only once. The subtraction wraps modulo 2^64.
+fn guard(MapLoop m, Edge enter, int packed, int tail) -> Block {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w]);
+    let one = b.push(Node::Const(w, 1));
+    let limit = b.push(Node::Const(w, 15));
+    let group = b.push(Node::Const(w, lanes(m.kernel.shape)));
+    let ok = b.push(Node::Apply(Binary::GeU, m.count, group));
+    let before = b.push(Node::Apply(Binary::Sub, m.dst, one));
+    for src in [m.x, m.y] {
+        let distance = b.push(Node::Apply(Binary::Sub, before, src));
+        let safe = b.push(Node::Apply(Binary::GeU, distance, limit));
+        ok = b.push(Node::Apply(Binary::And, ok, safe));
+    }
+    b.exit = Exit::Branch(ok, new Edge(packed, enter.args), new Edge(tail, enter.args));
+    return b;
+}
+
+fn vector_body(MapLoop m, int packed, int tail) -> Block {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w]);
+    let dst = b.push(Node::Vector(m.kernel, [m.dst, m.x, m.y]));
+    let stride = b.push(Node::Const(w, 16));
+    let group = b.push(Node::Const(w, lanes(m.kernel.shape)));
+    let args: Vec<int> = [0, 1, 2, 3];
+    args[m.dst] = b.push(Node::Apply(Binary::Add, dst, stride));
+    args[m.x] = b.push(Node::Apply(Binary::Add, m.x, stride));
+    args[m.y] = b.push(Node::Apply(Binary::Add, m.y, stride));
+    args[m.count] = b.push(Node::Apply(Binary::Sub, m.count, group));
+    let more = b.push(Node::Apply(Binary::GeU, args[m.count], group));
+    b.exit = Exit::Branch(more, new Edge(packed, args), new Edge(tail, args));
+    return b;
+}
+
+// Close the scalar loop at its latch. Rebuild the header's final zero
+// and comparison in case the exit passes either value to a successor.
+fn scalar_body(Block body, Edge back, int index, int count, Edge done, bool inverted) -> Block {
+    let b = new Block(body.params, body.nodes, Exit::Unset);
+    let zero = b.push(Node::Const(Width::I64, 0));
+    let compare = if inverted {
+        Binary::Eq
+    } else {
+        Binary::Ne
+    };
+    let test = b.push(Node::Apply(compare, back.args[count], zero));
+    let ids = back.args;
+    ids.push(zero);
+    ids.push(test);
+    let next = new Edge(index, back.args);
+    let exit = remap_edge(done, ids);
+    b.exit = if inverted {
+        Exit::Branch(test, exit, next)
+    } else {
+        Exit::Branch(test, next, exit)
+    };
+    return b;
+}
+
+fn accept(Kernel k) -> bool {
+    return true;
+}
+
+/// Optional pass for transform_graph on verified graphs.
+fn vectorize_loops(Graph g) -> Graph {
+    return vectorize_loops_if(g, accept);
+}
+
+/// Let callers apply a target-specific cost policy after proving legality.
+fn vectorize_loops_if(Graph g, Kernel -> bool select) -> Graph {
+    let n = g.blocks.len();
+    for h in 0..n {
+        let head = g.blocks[h];
+        if head.params.len() != 4 ||
+           head.nodes.len() != 2 ||
+           head.nodes[0] != Node::Const(Width::I64, 0) {
+            continue;
+        }
+        let count = -1;
+        let inverted = false;
+        if let Node::Apply(op, a, b) = head.nodes[1] {
+            if op != Binary::Ne && op != Binary::Eq {
+                continue;
+            }
+            inverted = op == Binary::Eq;
+            if a == 4 {
+                count = b;
+            } else if b == 4 {
+                count = a;
+            }
+        }
+        if count < 0 || count >= 4 {
+            continue;
+        }
+        if let Exit::Branch(5, yes, no) = head.exit {
+            let enter = if inverted {
+                no
+            } else {
+                yes
+            };
+            let done = if inverted {
+                yes
+            } else {
+                no
+            };
+            if enter.args.len() != 4 ||
+               enter.args[0] != 0 ||
+               enter.args[1] != 1 ||
+               enter.args[2] != 2 ||
+               enter.args[3] != 3 {
+                continue;
+            }
+            let body = g.blocks[enter.target];
+            if let Exit::Jump(back) = body.exit {
+                if back.target != h {
+                    continue;
+                }
+                if let Some(m) = recognize(body, count, back) {
+                    if !select(m.kernel) {
+                        continue;
+                    }
+                    let packed = g.blocks.len();
+                    let tail = packed + 1;
+                    g.blocks[h] = guard(m, enter, packed, tail);
+                    g.blocks[enter.target] = scalar_body(
+                        body,
+                        back,
+                        enter.target,
+                        count,
+                        done,
+                        inverted,
+                    );
+                    g.blocks.push(vector_body(m, packed, tail));
+                    g.blocks.push(head);
+                }
+            }
+        }
+    }
+    return g;
+}

@@ -7,6 +7,8 @@ typedef float singles __attribute__((vector_size(16)));
 typedef double doubles __attribute__((vector_size(16)));
 
 typedef unsigned __int128 bits;
+extern unsigned *array_add(unsigned *, const unsigned *, const unsigned *, unsigned long);
+extern double *array_delta(double *, const double *, const double *, unsigned long);
 extern unsigned *packed_differences(unsigned *, const unsigned *, const unsigned *);
 extern bits integer_products(bits, bits, bits, bits);
 extern bits integer_products_blocks(bits, bits, bits, bits);
@@ -27,6 +29,20 @@ extern words poly32(words, words);
 extern longs poly64(longs, longs);
 
 unsigned long long run_vector_value(void) {
+    // A short forward overlap must observe each preceding write.
+    unsigned sums[] = {7, 9, 0, 0xffffffffu, 42, 3, 5, 6, 2, 1, 0};
+    unsigned ones[] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+    if (array_add(sums+1, ones, sums, 9) != sums+10 || sums[10]) return __LINE__;
+    for (unsigned i = 0; i < 10; ++i)
+        if (sums[i] != 7+i) return __LINE__;
+    double values[] = {1.5, 2.25, 3.75, 4, -5, 6};
+    double offsets[] = {1, 2, -3, -4, 5};
+    if (array_delta(values, values, offsets, 5) != values+5) return __LINE__;
+    if (values[0] != 0.5 || values[1] != 0.25 || values[2] != 6.75 ||
+        values[3] != 8 || values[4] != -10 || values[5] != 6) return __LINE__;
+    if (array_delta(values+1, values, offsets, 5) != values+6) return __LINE__;
+    if (values[1] != -0.5 || values[2] != -2.5 || values[3] != 0.5 ||
+        values[4] != 4.5 || values[5] != -0.5) return __LINE__;
     // A borrow must stop at each byte boundary. Keep both halves of
     // the mask live across the generated function-to-function call.
     bits x = ((bits)0x4001000200030004ULL << 64) | 0x9000000000000010ULL;

@@ -745,7 +745,8 @@ def check_vectors(arch):
         return cpu.reg_read(result)
 
     if arch != "riscv64":
-        for name, xop, aop in (("array_add", "paddd", "add"), ("double_product", "mulpd", "fmul"),
+        for name, xop, aop in (("array_add", "paddd", "add"), ("array_delta", "subpd", "fsub"),
+                               ("double_product", "mulpd", "fmul"),
                                ("product_delta", "mulpd", "fmul"), ("dot_pairs", "mulpd", "fmul"),
                                ("mul_then_add", "paddq", "add"), ("mul_then_add_blocks", "paddq", "add")):
             ops = []
@@ -789,6 +790,28 @@ def check_vectors(arch):
             assert invoke("array_add", out, left, right, n) == out + 4*n
             assert cpu.mem_read(out, 4*n + 4) == expected + b"tail", (arch, n)
             count += 1
+    # Use a scalar forward loop as oracle, including loop-carried
+    # dependencies at each short distance and across vector groups.
+    for name, fmt, size in (("array_add", "I", 4), ("array_delta", "d", 8)):
+        assert invoke(name, 0, 0, 0, 0) == 0
+        data = struct.Struct(f"<40{fmt}")
+        base = TOP + 256
+        for n in (1, 2, 3, 4, 5, 8, 13, 17):
+            for gap in range(-5, 6):
+                for left, right in ((6, 22), (22, 6), (6, 7)):
+                    dst = 6 + gap
+                    want = [rng.getrandbits(32) if size == 4 else rng.randrange(-128, 128) / 8
+                            for _ in range(40)]
+                    cpu.mem_write(base, data.pack(*want))
+                    for i in range(n):
+                        x, y = want[left+i], want[right+i]
+                        want[dst+i] = (x+y) & 0xffffffff if size == 4 else x-y
+                    result_ptr = invoke(name, base + dst*size, base + left*size,
+                                        base + right*size, n)
+                    assert result_ptr == base + (dst+n)*size, (arch, name, gap, n)
+                    assert cpu.mem_read(base, data.size) == data.pack(*want), (
+                        arch, name, gap, n, left, right)
+                    count += 1
     p, q = TOP + 256, TOP + 288
     cpu.mem_write(p, struct.pack("<dd", 1.5, 6.0))
     cpu.mem_write(q, struct.pack("<dd", 4.0, -0.5))

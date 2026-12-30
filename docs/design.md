@@ -711,6 +711,44 @@ shuffles to the dependency chain. Byte lanes took 21.99 ns scalar and
 processor before overriding the default. The AArch64 decision uses
 code size only. No timing is inferred from emulation.
 
+## Guarded array loops
+
+[Loop vectorization](vectors.md#automatic-loop-vectorization) adds
+a one-time dependence check and a scalar tail. Compare the same I32
+addition graph with and without this pass on a Linux host. Both
+versions use the same block layout pass.
+
+```sh
+mkdir -p target
+host=$(uname -m)
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil \
+    -- "$host" > "target/$host-vector.o"
+cc -std=c11 -O2 benchmarks/vector_loops.c "target/$host-vector.o" -o target/vector-loops
+target/vector-loops
+readelf -sW "target/$host-vector.o" | grep -E ' array_add(_scalar)?$'
+```
+
+The benchmark alternates modes and reports the median of seven samples
+of process CPU time per call. It uses disjoint arrays, includes call
+overhead and checks the output after each sample. In two runs on an AMD
+EPYC 9V74, a three-element call took 4.0 ns scalar and 4.3–5.6 ns guarded.
+For 64 elements, the ranges were 56.7–57.8 ns scalar and 12.6–15.8 ns
+guarded. These are local observations on warm data. The break-even
+length depends on the processor and workload.
+
+| ELF target | Scalar bytes | Guarded bytes |
+| --- | ---: | ---: |
+| x86-64 | 46 | 156 |
+| AArch64 | 44 | 132 |
+| RV64 baseline | 44 | 180 |
+| RV64 with V | 44 | 136 |
+
+Sizes exclude padding. Baseline RV64 expands the kernel back to individual
+lane operations while retaining the guards. Skip this pass for a target
+without suitable SIMD unless measurements justify the larger code.
+The cross-target tests check results and memory accesses independently
+of these measurements.
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

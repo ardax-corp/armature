@@ -1,0 +1,135 @@
+use armature::ir::Kernel;
+use armature::vector_loops::vectorize_loops_if;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::vector_loops::vectorize_loops;
+use tests::assert;
+
+// Parameter order differs from the C examples. Pass the count, final
+// destination, zero literal and comparison out of the loop.
+fn fixture(Width lane, bool inverted) -> Graph {
+    let w = Width::I64;
+    let h = Block::new([w, w, w, w]);
+    let zero = h.push(Node::Const(w, 0));
+    let full = new Edge(1, [0, 1, 2, 3]);
+    let exit = new Edge(2, [0, 2, 4, 5]);
+    if inverted {
+        let empty = h.push(Node::Apply(Binary::Eq, 0, zero));
+        h.exit = Exit::Branch(empty, exit, full);
+    } else {
+        let more = h.push(Node::Apply(Binary::Ne, zero, 0));
+        h.exit = Exit::Branch(more, full, exit);
+    }
+    let b = Block::new(h.params);
+    let stride = b.push(
+        Node::Const(
+            w,
+            if lane == Width::I64 || lane == Width::F64 {
+                8
+            } else {
+                4
+            },
+        ),
+    );
+    let one = b.push(Node::Const(w, 1));
+    let x = b.push(Node::LoadAt(lane, 3, 0));
+    let y = b.push(Node::LoadAt(lane, 1, 0));
+    let step = if lane == Width::F32 || lane == Width::F64 {
+        Node::Float(FloatOp::Mul, x, y)
+    } else {
+        Node::Apply(Binary::Sub, x, y)
+    };
+    let value = b.push(step);
+    let _ = b.push(Node::StoreAt(2, 0, value));
+    let n = b.push(Node::Apply(Binary::Sub, 0, one));
+    let a = b.push(Node::Apply(Binary::Add, 1, stride));
+    let dst = b.push(Node::Apply(Binary::Add, 2, stride));
+    let c = b.push(Node::Apply(Binary::Add, 3, stride));
+    b.exit = Exit::Jump(new Edge(0, [n, a, dst, c]));
+    let done = new Block([w, w, w, Width::I32], Vec::new(), Exit::Return(1));
+    return new Graph([h, b, done], w);
+}
+
+test("guarded loops preserve argument roles, comparison polarity and exit values") {
+    for pair in [
+        (Width::I32, Shape::I32x4),
+        (Width::I64, Shape::I64x2),
+        (Width::F32, Shape::F32x4),
+        (Width::F64, Shape::F64x2),
+    ] {
+        let (w, shape) = pair;
+        for inverted in [true, false] {
+            let g = transform_graph(fixture(w, inverted), vectorize_loops)?;
+            assert!(g.blocks.len() == 5);
+            if let Node::Vector(k, args) = g.blocks[3].nodes[0] {
+                assert!(k.shape == shape && args[0] == 2 && args[1] == 3 && args[2] == 1);
+            } else {
+                assert!(false);
+            }
+            if let Exit::Branch(cond, yes, no) = g.blocks[1].exit {
+                let edge = if inverted {
+                    yes
+                } else {
+                    no
+                };
+                assert!(edge.target == 2 && edge.args[0] == 10 && edge.args[1] == 12);
+                assert!(edge.args[2] == 14 && edge.args[3] == cond);
+            } else {
+                assert!(false);
+            }
+            let again = transform_graph(g, vectorize_loops)?;
+            assert!(again.blocks.len() == 5);
+        }
+    }
+}
+
+test("skip loops with nonuniform strides, changed roles, extra effects or unsupported arithmetic") {
+    let w = Width::I64;
+    for change in [
+        (0, Node::Const(w, 4)),
+        (1, Node::Const(w, 2)),
+        (2, Node::LoadAt(w, 3, 8)),
+        (2, Node::Load(w, 2)),
+        (3, Node::Load(w, 3)),
+        (4, Node::Apply(Binary::DivU, 6, 7)),
+        (5, Node::StoreAt(2, 8, 8)),
+        (6, Node::Apply(Binary::Add, 0, 5)),
+        (8, Node::Apply(Binary::Add, 1, 4)),
+    ] {
+        let (index, node) = change;
+        let g = fixture(w, false);
+        g.blocks[1].nodes[index] = node;
+        let out = transform_graph(g, vectorize_loops)?;
+        assert!(out.blocks.len() == 3);
+    }
+    let g = fixture(w, false);
+    g.blocks[1].nodes.push(Node::Direct("tick", [], Width::Void));
+    let extra = transform_graph(g, vectorize_loops)?;
+    assert!(extra.blocks.len() == 3);
+    let other = fixture(w, false);
+    other.blocks[0].exit = Exit::Branch(5, new Edge(1, [0, 3, 2, 1]), new Edge(2, [0, 2, 4, 5]));
+    let swapped = transform_graph(other, vectorize_loops)?;
+    assert!(swapped.blocks.len() == 3);
+}
+
+fn prefer_words(Kernel k) -> bool {
+    return k.shape == Shape::I32x4;
+}
+
+fn select_loops(Graph g) -> Graph {
+    return vectorize_loops_if(g, prefer_words);
+}
+
+test("a caller can reject legal loops based on the proposed kernel") {
+    let words = transform_graph(fixture(Width::I32, false), select_loops)?;
+    let doubles = transform_graph(fixture(Width::F64, true), select_loops)?;
+    assert!(words.blocks.len() == 5 && doubles.blocks.len() == 3);
+}
