@@ -1,3 +1,7 @@
+use coil::externs::CBinding;
+use coil::externs::carrier;
+use coil::externs::argument;
+use coil::externs::emit_extern;
 use coil::reduction::ROUND_ACC;
 use coil::reduction::ROUND_INPUT;
 use coil::reduction::reduction;
@@ -301,54 +305,6 @@ class ExternBinding {
     pub name: string,
     pub symbol: string,
     pub signature: Prototype,
-}
-
-// Coil common/src/ffi.rs. Accept only bare scalar tags.
-fn extern_width(int tag) -> Result<Width, string> {
-    if tag == 0 {
-        return Ok(Width::I64);
-    }
-    if tag == 1 {
-        return Ok(Width::F64);
-    }
-    if tag == 3 {
-        return Ok(Width::Void);
-    }
-    if tag == 4 {
-        return Ok(Width::Bool);
-    }
-    if tag == 7 {
-        return Ok(Width::I32);
-    }
-    if tag == 17 {
-        return Ok(Width::F32);
-    }
-    raise "unsupported MIR extern type " + tag.show();
-}
-
-// The C signature uses native widths. Coil MIR carries both integer
-// sizes in a word and both floating-point sizes in a double.
-fn extern_carrier(Width w) -> Width {
-    if w == Width::Void {
-        return Width::I64;
-    }
-    if w == Width::F32 {
-        return Width::F64;
-    }
-    if w == Width::I32 {
-        return Width::I64;
-    }
-    return w;
-}
-
-// Coil tests all eight bits of a foreign boolean result. The ordinary
-// Bool call ABI keeps only bit zero, so read the integer return register
-// and explicitly discard every bit above the low byte.
-fn extern_result(Width w) -> Width {
-    if w == Width::Bool {
-        return Width::I32;
-    }
-    return w;
 }
 
 class ExternRoots {
@@ -713,7 +669,7 @@ impl Reader {
     fn extern_call(
         Source block,
         string handler,
-        Vec<ExternBinding> externs,
+        Vec<CBinding> externs,
         Trace trace,
         ExternRoots roots,
     ) {
@@ -739,34 +695,29 @@ impl Reader {
         if binding < 0 {
             raise "unbound MIR extern";
         }
-        let sig = externs[binding].signature;
-        if self.word()? != sig.params.len() {
+        let tags = externs[binding].tags;
+        if self.word()? != tags.len() - 1 {
             raise "MIR extern arity mismatch";
         }
-        for w in sig.params {
-            if extern_width(self.word()?)? != w {
+        for i in 1..tags.len() {
+            if self.word()? != tags[i] {
                 raise "MIR extern parameter mismatch";
             }
         }
-        if extern_width(self.word()?)? != sig.result ||
-           self.width(dst)? != extern_carrier(sig.result) {
+        if self.word()? != tags[0] || self.width(dst)? != carrier(tags[0]) {
             raise "MIR extern result mismatch";
         }
         self.expect(0)?; // Nonvariadic
         self.pad_word(0)?; // No struct layouts
-        self.pad_word(3 + sig.params.len())?;
+        self.pad_word(3 + tags.len() - 1)?;
         for handle in handles {
             self.pad_word(handle)?;
         }
-        let args: Vec<int> = Vec::new();
-        for w in sig.params {
-            let src = self.value(extern_carrier(w))?;
-            if w == Width::F32 {
-                src = self.temporary(block, Node::Convert(Conversion::Demote, src));
-            } else if w == Width::I32 {
-                src = self.temporary(block, Node::Convert(Conversion::Truncate, src));
-            }
-            args.push(src);
+        block.temporary = self.next;
+        let args: Vec<int> = Vec::with_capacity(tags.len() - 1);
+        for i in 1..tags.len() {
+            let src = self.value(carrier(tags[i]))?;
+            args.push(argument(block, tags[i], src));
         }
         for j in 0..3 {
             self.expect(0)?;
@@ -783,22 +734,9 @@ impl Reader {
             self.expect(0)?;
         }
         let key = trace.call_key(handler + "&" + binding.show(), dst);
-        let call = Node::Direct(key, args, extern_result(sig.result));
-        if sig.result == Width::Bool {
-            let result = self.temporary(block, call);
-            let mask = self.temporary(block, Node::Const(Width::I32, 255));
-            let low = self.temporary(block, Node::Apply(Binary::And, result, mask));
-            block.nodes.push(Node::Convert(Conversion::ToBool, low));
-        } else if sig.result == Width::F32 {
-            let result = self.temporary(block, call);
-            block.nodes.push(Node::Convert(Conversion::Promote, result));
-        } else if sig.result == Width::I32 {
-            let result = self.temporary(block, call);
-            block.nodes.push(Node::Convert(Conversion::SignExtend, result));
-        } else {
-            block.nodes.push(call);
-        }
-        block.outputs.push(dst);
+        emit_extern(block, tags[0], key, args)?;
+        self.next = block.temporary;
+        block.outputs[block.outputs.len() - 1] = dst;
     }
 
     fn callback_call(Source block, string handler, Trace trace) {
@@ -1914,7 +1852,7 @@ impl Reader {
         HashMap<string, string> symbols,
         Retention retention,
         Trace trace,
-        Vec<ExternBinding> externs,
+        Vec<CBinding> externs,
     ) -> Result<Graph, string> {
         let bytes = to_bytes(name);
         for b in bytes {
@@ -2601,10 +2539,6 @@ fn intrinsic(int id) -> bool {
     return id == 230 || id == 231 || (id >= 261 && id <= 266);
 }
 
-fn extern_scalar(Width w) -> bool {
-    return scalar_width(w) || w == Width::I32 || w == Width::F32;
-}
-
 fn scalar_width(Width w) -> bool {
     return w == Width::I64 || w == Width::Bool || w == Width::F64;
 }
@@ -2647,7 +2581,7 @@ fn decode_group(
     FactoryBindings contracts,
     Retention retention,
     Trace trace,
-    Vec<ExternBinding> externs,
+    Vec<CBinding> externs,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -2901,8 +2835,8 @@ fn decode_group(
         declare_import(item.symbol, item.signature, handler, signatures)?;
     }
     if externs.len() > 0 {
-        // Check the source prototypes before bool and i32 share a return register.
-        let prototypes = Signatures::new();
+        // Compare declarations before ABI lowering merges narrow integers.
+        let prototypes: HashMap<string, Vec<int>> = HashMap::new();
         let seen: HashSet<string> = HashSet::new();
         for i in 0..externs.len() {
             let item = externs[i];
@@ -2912,19 +2846,14 @@ fn decode_group(
             if generated.contains(item.symbol) {
                 raise "MIR capture dispatcher aliases extern";
             }
-            for w in item.signature.params {
-                if !extern_scalar(w) {
-                    raise "invalid MIR extern parameter";
+            let lowered = item.prototype()?;
+            if let Some(previous) = prototypes.get(item.symbol) {
+                if previous != item.tags {
+                    raise "conflicting MIR extern signatures for " + item.symbol;
                 }
+            } else {
+                let _ = prototypes.insert(item.symbol, item.tags);
             }
-            if item.signature.result != Width::Void && !extern_scalar(item.signature.result) {
-                raise "invalid MIR extern result";
-            }
-            let sig = item.signature;
-            if prototypes.declare(item.symbol, sig.params, sig.result).is_err() {
-                raise "conflicting MIR extern signatures for " + item.symbol;
-            }
-            let lowered = new Prototype(sig.params, extern_result(sig.result));
             declare_symbol(item.symbol, lowered, handler, signatures)?;
             let _ = symbols.insert(handler + "&" + i.show(), item.symbol);
         }
@@ -3356,6 +3285,23 @@ fn import_traced_group(
     FactoryBindings contracts,
     Trace trace,
     Vec<ExternBinding> externs,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let bindings: Vec<CBinding> = Vec::new();
+    for item in externs {
+        bindings.push(CBinding::from_prototype(item.name, item.symbol, item.signature)?);
+    }
+    return import_c_group(section, names, options, functions, captures, contracts, trace, bindings);
+}
+
+fn import_c_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    FactoryBindings contracts,
+    Trace trace,
+    Vec<CBinding> externs,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let graphs = decode_group(
         section,

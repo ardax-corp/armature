@@ -1,0 +1,219 @@
+// Format 35 uses the tags in Coil common/src/ffi.rs. Keep the exact
+// declaration until after validation, including signedness and byte width.
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::Conversion;
+use armature::records::Sink;
+use armature::chunks::extend_narrow;
+use text::Searchable;
+
+const I64 = 0;
+
+const F64 = 1;
+
+const VOID = 3;
+
+const BOOL = 4;
+
+const I8 = 5;
+
+const I16 = 6;
+
+const I32 = 7;
+
+const U8 = 8;
+
+const U16 = 9;
+
+const U32 = 10;
+
+const U64 = 11;
+
+const F32 = 17;
+
+class CBinding {
+    pub name: string,
+    pub symbol: string,
+    // Result first, then the parameters in declaration order.
+    pub tags: Vec<int>,
+}
+
+fn tag_name(string name) -> Result<int, string> {
+    if name == "i8" {
+        return Ok(I8);
+    }
+    if name == "i16" {
+        return Ok(I16);
+    }
+    if name == "i32" {
+        return Ok(I32);
+    }
+    if name == "i64" {
+        return Ok(I64);
+    }
+    if name == "u8" {
+        return Ok(U8);
+    }
+    if name == "u16" {
+        return Ok(U16);
+    }
+    if name == "u32" {
+        return Ok(U32);
+    }
+    if name == "u64" {
+        return Ok(U64);
+    }
+    if name == "f32" {
+        return Ok(F32);
+    }
+    if name == "f64" {
+        return Ok(F64);
+    }
+    if name == "bool" {
+        return Ok(BOOL);
+    }
+    raise "expected an integer, f32, f64 or bool for extern";
+}
+
+fn width_tag(Width w) -> Result<int, string> {
+    return match w {
+        Width::Void => Ok(VOID),
+        Width::I64 => Ok(I64),
+        Width::I32 => Ok(I32),
+        Width::F32 => Ok(F32),
+        Width::F64 => Ok(F64),
+        Width::Bool => Ok(BOOL),
+        default => Err("invalid MIR extern width"),
+    };
+}
+
+// Coil MIR keeps both floating types in doubles and integers in words.
+fn carrier(int tag) -> Width {
+    if tag == BOOL {
+        return Width::Bool;
+    }
+    if tag == F32 || tag == F64 {
+        return Width::F64;
+    }
+    return Width::I64;
+}
+
+fn abi_width(int tag) -> Result<Width, string> {
+    if tag == F32 {
+        return Ok(Width::F32);
+    }
+    if tag == F64 {
+        return Ok(Width::F64);
+    }
+    if tag == BOOL {
+        return Ok(Width::Bool);
+    }
+    if tag == I64 || tag == U64 {
+        return Ok(Width::I64);
+    }
+    if tag >= I8 && tag <= U32 {
+        return Ok(Width::I32);
+    }
+    raise "unsupported MIR extern type " + tag.show();
+}
+
+// A foreign boolean tests the entire returned byte. Keep all its bits
+// until normalization instead of using the ordinary low-bit Bool ABI.
+fn result_width(int tag) -> Result<Width, string> {
+    if tag == VOID {
+        return Ok(Width::Void);
+    }
+    if tag == BOOL {
+        return Ok(Width::I32);
+    }
+    return abi_width(tag);
+}
+
+impl CBinding {
+    pub static fn parse(string name, string symbol, string types) -> Result<CBinding, string> {
+        let tags: Vec<int> = Vec::new();
+        for part in types.split(",") {
+            if tags.len() == 0 && part == "void" {
+                tags.push(VOID);
+            } else {
+                tags.push(tag_name(part)?);
+            }
+        }
+        return Ok(new CBinding(name, symbol, tags));
+    }
+
+    pub static fn from_prototype(
+        string name,
+        string symbol,
+        Prototype sig,
+    ) -> Result<CBinding, string> {
+        let tags: Vec<int> = [width_tag(sig.result)?];
+        for w in sig.params {
+            tags.push(width_tag(w)?);
+        }
+        return Ok(new CBinding(name, symbol, tags));
+    }
+
+    pub fn prototype() -> Result<Prototype, string> {
+        if self.tags.len() == 0 {
+            raise "missing MIR extern signature";
+        }
+        let params: Vec<Width> = Vec::new();
+        for i in 1..self.tags.len() {
+            params.push(abi_width(self.tags[i])?);
+        }
+        return Ok(new Prototype(params, result_width(self.tags[0])?));
+    }
+}
+
+fn normalized<T: Sink>(T sink, int tag, int value) -> int {
+    if tag == I8 || tag == I16 {
+        let size = if tag == I8 {
+            Narrow::Byte
+        } else {
+            Narrow::Half
+        };
+        return extend_narrow(sink, value, size, Extension::Signed);
+    }
+    if tag == U8 || tag == U16 || tag == BOOL {
+        let size = if tag == U16 {
+            Narrow::Half
+        } else {
+            Narrow::Byte
+        };
+        return extend_narrow(sink, value, size, Extension::Unsigned);
+    }
+    return value;
+}
+
+fn argument<T: Sink>(T sink, int tag, int src) -> int {
+    if tag == F32 {
+        return sink.append_node(Node::Convert(Conversion::Demote, src));
+    }
+    if tag >= I8 && tag <= U32 {
+        let value = sink.append_node(Node::Convert(Conversion::Truncate, src));
+        return normalized(sink, tag, value);
+    }
+    return src;
+}
+
+fn emit_extern<T: Sink>(T sink, int tag, string key, Vec<int> args) {
+    let result = sink.append_node(Node::Direct(key, args, result_width(tag)?));
+    if tag == F32 {
+        let _ = sink.append_node(Node::Convert(Conversion::Promote, result));
+    } else if tag == BOOL {
+        let low = normalized(sink, tag, result);
+        let _ = sink.append_node(Node::Convert(Conversion::ToBool, low));
+    } else if tag >= I8 && tag <= U32 {
+        let low = normalized(sink, tag, result);
+        let mode = if tag <= I32 {
+            Conversion::SignExtend
+        } else {
+            Conversion::ZeroExtend
+        };
+        let _ = sink.append_node(Node::Convert(mode, low));
+    }
+}

@@ -435,11 +435,30 @@ Coil-facing entry points keep their usual scalar representations.
 | Coil extern type | Binding | C type | Conversion at the call |
 | --- | --- | --- | --- |
 | `int` | `i64` | `int64_t` | Passed directly |
+| `int8` | `i8` | `int8_t` | Pass the low 8 bits and sign-extend the result |
+| `int16` | `i16` | `int16_t` | Pass the low 16 bits and sign-extend the result |
 | `int32` | `i32` | `int32_t` | Pass the low 32 bits and sign-extend the result |
+| `uint8` | `u8` | `uint8_t` | Pass the low 8 bits and zero-extend the result |
+| `uint16` | `u16` | `uint16_t` | Pass the low 16 bits and zero-extend the result |
+| `uint32` | `u32` | `uint32_t` | Pass the low 32 bits and zero-extend the result |
+| `uint64` | `u64` | `uint64_t` | Preserve all 64 bits in both directions |
 | `float` | `f64` | `double` | Passed directly |
 | `float32` | `f32` | `float` | Narrow the argument and widen the result to double |
 | `bool` | `bool` | `uint8_t` | Pass 0 or 1 and test the returned byte for nonzero |
 | No result | `void` | `void` | Call for effects only |
+
+For example, bind [wrap_uint16](../adapters/fixtures/extern_integers.coil)'s
+callee with `--extern step_uint16 step_uint16 u16,u16`. Passing -1 to
+the wrapper passes 65535 to C. A returned 0xffff becomes 65535 with
+`u16` and -1 with `i16`. The importer checks signedness against the
+archive and rejects conflicting declarations for a single C symbol.
+
+Library users can construct each binding with
+`coil::externs::CBinding::parse(name, symbol, types)?` using the same
+comma-separated list. Pass the vector to
+`coil::section::import_c_group(section, names, options, functions, captures, contracts, trace, bindings)?`.
+Use `coil::sites::Trace::new(options.locations)` for ordinary imports.
+The result holds the graphs and their trap sites.
 
 Use `void` only in the first position. For instance, the
 [event fixture](../adapters/fixtures/extern_void.coil) calls two C

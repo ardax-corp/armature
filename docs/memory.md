@@ -306,6 +306,12 @@ are little endian. Choose `Width::I32` or `Width::I64` for the result.
 `Extension::Unsigned` fills them with zeros. For example, reading byte
 0xff yields -1 with signed extension and 255 with unsigned extension.
 
+For a value already in an I32 register, use
+`armature::chunks::extend_narrow(sink, value, size, extension)`.
+It appends integer operations to a function, block or SSA builder and
+returns an I32 value ID. For example, `Narrow::Half` and
+`Extension::Signed` turn 0x1234ffff into -1 without accessing memory.
+
 `Node::StoreNarrow(size, address, value)` writes the low 8 or 16 bits
 of an I32 or I64 value. The node returns the **original value** at its
 original width. To use the truncated result, load the field again with

@@ -1,0 +1,49 @@
+use io::sync::println;
+
+extern "c" {
+    fn step_int8(int8 x) -> int8;
+    fn step_int16(int16 x) -> int16;
+    fn step_uint8(uint8 x) -> uint8;
+    fn step_uint16(uint16 x) -> uint16;
+    fn step_uint32(uint32 x) -> uint32;
+    fn step_uint64(uint64 x) -> uint64;
+}
+
+#[inline(never)]
+fn wrap_int8(int x) -> int {
+    return step_int8(x);
+}
+
+#[inline(never)]
+fn wrap_int16(int x) -> int {
+    return step_int16(x);
+}
+
+#[inline(never)]
+fn wrap_uint8(int x) -> int {
+    return step_uint8(x);
+}
+
+#[inline(never)]
+fn wrap_uint16(int x) -> int {
+    return step_uint16(x);
+}
+
+#[inline(never)]
+fn wrap_uint32(int x) -> int {
+    return step_uint32(x);
+}
+
+#[inline(never)]
+fn wrap_uint64(int x) -> int {
+    return step_uint64(x);
+}
+
+fn main() {
+    println(wrap_int8(-1).show())?;
+    println(wrap_int16(-1).show())?;
+    println(wrap_uint8(-1).show())?;
+    println(wrap_uint16(-1).show())?;
+    println(wrap_uint32(-1).show())?;
+    println(wrap_uint64(-1).show())?;
+}

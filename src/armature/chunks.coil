@@ -68,3 +68,20 @@ fn copy_chunks<T: Sink>(T sink, int dst, int src, int bytes, int width) {
         offset = offset + size;
     }
 }
+
+/// Retain the low byte or halfword of an I32 value, extending it to I32.
+/// Use this for narrow C arguments and results without a memory round trip.
+fn extend_narrow<T: Sink>(T sink, int value, Narrow size, Extension mode) -> int {
+    let bits = if size == Narrow::Byte {
+        8
+    } else {
+        16
+    };
+    if mode == Extension::Unsigned {
+        let mask = sink.append_node(Node::Const(Width::I32, (1 << bits) - 1));
+        return sink.append_node(Node::Apply(Binary::And, value, mask));
+    }
+    let count = sink.append_node(Node::Const(Width::I32, 32 - bits));
+    let high = sink.append_node(Node::Apply(Binary::Shl, value, count));
+    return sink.append_node(Node::Apply(Binary::ShrS, high, count));
+}

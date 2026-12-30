@@ -29,6 +29,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapt
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern32.coil -o "$work/extern32.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_bool.coil -o "$work/extern-bool.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_void.coil -o "$work/extern-void.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_integers.coil -o "$work/extern-integers.ccoil"
 python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
@@ -151,6 +152,11 @@ for arch in x86_64 aarch64 riscv64; do
         for symbol in copysignf ldexpf ilogbf; do
             grep -q " $symbol " "$work/extern-relocs"
         done
+        "$driver" "$work/extern-integers.ccoil" wrap_int8,wrap_int16,wrap_uint8,wrap_uint16,wrap_uint32,wrap_uint64 \
+            "$arch" "$work/extern-integers.o" "${flags[@]}" --debug-lines --unwind-tables \
+            --extern step_int8 step_int8 i8,i8 --extern step_int16 step_int16 i16,i16 \
+            --extern step_uint8 step_uint8 u8,u8 --extern step_uint16 step_uint16 u16,u16 \
+            --extern step_uint32 step_uint32 u32,u32 --extern step_uint64 step_uint64 u64,u64
         "$driver" "$work/extern-bool.ccoil" flag,word,negative "$arch" "$work/extern-bool.o" \
             "${flags[@]}" --extern choose_flag read_byte bool,bool,i64 --extern choose_word read_word i32,bool,i64 \
             --extern test_double below_zero bool,f64 --debug-lines --unwind-tables
@@ -158,6 +164,8 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" --extern observe observe void,i64,f64 --extern signal_done signal_done void \
             --debug-lines --unwind-tables
         if [[ $arch == "$(uname -m)" ]]; then
+            cc -O2 tests/extern_integers.c "$work/extern-integers.o" -o "$work/extern-integers"
+            "$work/extern-integers"
             cc tests/extern_void.c "$work/extern-void.o" -o "$work/extern-void"
             "$work/extern-void"
             cc tests/extern_bool.c "$work/extern-bool.o" -o "$work/extern-bool"
@@ -252,9 +260,15 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/extern-integers.ccoil" 'conflicting MIR extern signatures' wrap_int8,wrap_uint8 x86_64 "$work/existing.o" \
+    --extern step_int8 same i8,i8 --extern step_uint8 same u8,u8
+reject "$work/extern-integers.ccoil" 'extern parameter mismatch' wrap_int16 x86_64 "$work/existing.o" \
+    --extern step_int16 step_int16 i16,u16
+reject "$work/extern-integers.ccoil" 'extern result mismatch' wrap_uint64 x86_64 "$work/existing.o" \
+    --extern step_uint64 step_uint64 i64,u64
 reject "$work/extern-void.ccoil" 'extern result mismatch' send_event x86_64 "$work/existing.o" \
     --extern observe observe i64,i64,f64
-reject "$work/extern-void.ccoil" 'expected i32' send_event x86_64 "$work/existing.o" \
+reject "$work/extern-void.ccoil" 'expected an integer' send_event x86_64 "$work/existing.o" \
     --extern observe observe void,void,f64
 reject "$work/extern-bool.ccoil" 'conflicting MIR extern signatures' flag,word x86_64 "$work/existing.o" \
     --extern choose_flag same bool,bool,i64 --extern choose_word same i32,bool,i64
