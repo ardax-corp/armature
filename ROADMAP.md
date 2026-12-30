@@ -159,7 +159,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    A completed vector can [move into a new object](docs/coil.md#move-a-completed-vector-into-a-new-object)
    without a second retain.
    [Nested constructors](docs/coil.md#construct-an-object-from-several-owned-results)
-   track multiple owned call results through a conditional child, allocation
+   track multiple owned call results through consecutive branches, allocation
    and field stores.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
    can allocate in separate branches, reserve capacity from a borrowed

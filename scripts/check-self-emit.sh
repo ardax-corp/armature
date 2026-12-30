@@ -16,7 +16,7 @@ coil compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
 coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o "$work/buffers.ccoil"
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
-    batch,choose_batch "$work/buffers.cnmir" >/dev/null
+    batch,choose_batch,select_batch,last_batch "$work/buffers.cnmir" >/dev/null
 python3 -B testing/buffers.py "$work/buffers.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
@@ -32,7 +32,7 @@ for arch in "${targets[@]}"; do
         case "$fixture" in
             emit) names=$emit ;;
             builder) names=armature::ssa::Builder::push ;;
-            buffers) names=batch,choose_batch; archive=$work/buffers.ccoil ;;
+            buffers) names=batch,choose_batch,select_batch,last_batch; archive=$work/buffers.ccoil ;;
             block) names=insert; archive=$work/block.ccoil ;;
             call) names=armature::ir::call_result ;;
             result) names=armature::ir::result_value,$widths ;;

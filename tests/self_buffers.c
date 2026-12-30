@@ -1,6 +1,8 @@
 // Three child objects, each with two owned vectors, then a spilled parent.
 typedef unsigned long word;
 typedef struct { word header[3], fields[3], refs, keeps, drops; } Object;
+extern Object *select_batch(word *, _Bool, _Bool, word, word);
+extern Object *last_batch(word *, _Bool, word, word);
 extern Object *choose_batch(word *, _Bool, word, word);
 extern Object *batch(word *, word, word);
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
@@ -9,7 +11,17 @@ static word ctx[5], spill[5], step, fail, allocated, reports, queues, seen;
 
 static word mode;
 static word size_for(word i) {
-    // The branch changes only the middle child. The final child uses b.
+    if (mode >= 7) {
+        if (i < 3) return 3;
+        if (i < 6) return 5;
+        return mode == 8 ? 3 : 5;
+    }
+    if (mode >= 3) {
+        word choices = mode - 3;
+        if (i < 3) return (choices & 1) ? 3 : 5;
+        if (i < 6) return (choices & 2) ? 5 : 3;
+        return 5;
+    }
     return mode && (i >= 6 || (i >= 3 && mode == 2)) ? 5 : 3;
 }
 
@@ -100,7 +112,10 @@ static void run(void) {
             for (word j = 0; j < 3; ++j) objects[i].fields[j] = 0;
         }
         for (word j = 0; j < 5; ++j) spill[j] = 0;
-        Object *result = mode ? choose_batch(ctx, mode == 2, 3, 5) : batch(ctx, 3, 5);
+        Object *result;
+        if (mode >= 7) result = last_batch(ctx, mode == 8, 3, 5);
+        else if (mode >= 3) result = select_batch(ctx, (mode - 3) & 1, (mode - 3) & 2, 3, 5);
+        else result = mode ? choose_batch(ctx, mode == 2, 3, 5) : batch(ctx, 3, 5);
         if (!fail) {
             CHECK(result == &objects[9] && step == 16 && !reports && !queues);
             release(result);
@@ -116,6 +131,6 @@ static void run(void) {
     }
 }
 int main(void) {
-    for (mode = 0; mode < 3; ++mode) run();
+    for (mode = 0; mode < 9; ++mode) run();
     return 0;
 }

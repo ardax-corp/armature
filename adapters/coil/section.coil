@@ -3553,7 +3553,17 @@ impl Reader {
         let initial = children.len();
         let uses: Vec<int> = Vec::new();
         let remaining = count;
-        while true {
+        // The entry call opcode was consumed by the main decoder.
+        // After a merge the next opcode can instead allocate the parent.
+        let calls = initial == 0;
+        if initial > 0 {
+            let tag = self.octet()?;
+            if tag != 8 && tag != 16 {
+                raise "expected MIR child call or allocation";
+            }
+            calls = tag == 8;
+        }
+        while calls {
             // The object tracing mask describes at most sixteen fields.
             if children.len() >= 16 || remaining < 4 {
                 raise "invalid MIR child constructor count";
@@ -4296,7 +4306,8 @@ impl Reader {
                    kind == 3 &&
                    !owned &&
                    retention == Retention::Cleanup &&
-                   ((n == 1 && count > 1) || (n == 4 && child_prefix(self.data, self.at, count))) {
+                   ((n == 1 && count > 1) ||
+                    (n >= 4 && n % 3 == 1 && child_prefix(self.data, self.at, count))) {
                     let defs: HashMap<int, int> = HashMap::new();
                     for id in entry.inputs {
                         let _ = defs.insert(id, 0);
@@ -4341,10 +4352,35 @@ impl Reader {
                             prefix.push(id);
                         }
                         child_branch = Some(
-                            new ChildBranch(prefix, defs, HashMap::new(), -1, empty),
+                            new ChildBranch(prefix, defs, HashMap::new(), Vec::new(), empty),
                         );
                     }
                     break;
+                }
+                // A conditional first child has no earlier owner. Install
+                // the shared zero in the entry so it dominates both arms.
+                if index == 1 &&
+                   tag == 8 &&
+                   count == 1 &&
+                   n >= 4 &&
+                   n % 3 == 1 &&
+                   kind == 3 &&
+                   !owned &&
+                   retention == Retention::Cleanup &&
+                   child_branch.is_none() &&
+                   blocks[0].nodes.len() == 0 &&
+                   blocks[0].successors.len() == 2 {
+                    let defs: HashMap<int, int> = HashMap::new();
+                    for id in entry.inputs {
+                        let _ = defs.insert(id, 0);
+                    }
+                    let initial = blocks[0];
+                    let empty = self.temporary(initial, Node::Const(Width::I64, 0));
+                    blocks[0] = initial;
+                    checked_helpers = true;
+                    child_branch = Some(
+                        new ChildBranch(Vec::new(), defs, HashMap::new(), Vec::new(), empty),
+                    );
                 }
                 if let Some(plan) = child_branch {
                     if tag == 8 && count == 1 {
@@ -4360,7 +4396,7 @@ impl Reader {
                         if !plan.defs.insert(id, 0) || !plan.arms.insert(label, id) {
                             raise "duplicate MIR child arm";
                         }
-                    } else if tag == 7 && count >= 7 && plan.join < 0 {
+                    } else if tag == 7 && count >= 3 && child_homes == 0 && plan.prefix.len() < 16 {
                         self.instruction(
                             true,
                             tag,
@@ -4377,18 +4413,32 @@ impl Reader {
                            !plan.defs.insert(merged, 0) {
                             raise "invalid MIR child phi";
                         }
-                        plan.join = label;
+                        // The final child moves directly into its field. All
+                        // other children must have a home across later calls.
+                        let moved = self.at < self.data.len() && self.data[self.at] as int == 16;
+                        if !moved {
+                            self.reference_home(plan.defs, plan.prefix.len(), merged)?;
+                        }
+                        plan.joins.push(label);
+                        plan.prefix.push(merged);
+                        if count == 3 && !moved {
+                            child_branch = Some(plan);
+                            break;
+                        }
+                        // nested_object appends the remaining children. Pass
+                        // a local copy so the plan ends at the last merge.
                         let children = plan.prefix;
-                        self.reference_home(plan.defs, children.len(), merged)?;
-                        children.push(merged);
-                        self.expect(8)?;
                         let (object, slots, guarded) = self.nested_object(
                             entry,
                             block,
                             handler,
                             context,
                             trace,
-                            count - 3,
+                            count - (if moved {
+                                1
+                            } else {
+                                3
+                            }),
                             children,
                             plan.defs,
                             plan.empty,
@@ -5808,7 +5858,7 @@ impl Reader {
             blocks.push(block);
         }
         if let Some(plan) = child_branch {
-            blocks = verify_children(plan, blocks, child_homes, handler)?;
+            blocks = verify_children(plan, blocks, starts, child_homes, handler)?;
         }
         if self.word_slot >= 0 {
             // Update the block that lower() will consume. The original

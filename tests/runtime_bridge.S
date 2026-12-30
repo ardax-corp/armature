@@ -208,6 +208,15 @@ array_body READ_TEXT, read_text, elements
 array_body READ_ROW, read_row, elements
 array_body BATCH, batch, buffers
 three_args CHOOSE_BATCH, choose_batch, buffers
+three_args LAST_BATCH, last_batch, buffers
+.globl SELECT_BATCH
+SELECT_BATCH:
+    mov %rcx, %r8
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "buffers::select_batch"
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets

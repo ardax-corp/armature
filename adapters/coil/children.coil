@@ -1,5 +1,5 @@
-// A constructor can choose one child on two paths. Remember the common
-// prefix separately so the join may precede either arm in archive order.
+// A conditional constructor builds a common prefix, then selects children
+// in order. The arms may appear before or after their join in the archive.
 use armature::ir::Node;
 use coil::mir::Source;
 use collections::map::HashMap;
@@ -8,7 +8,7 @@ class ChildBranch {
     pub prefix: Vec<int>,
     pub defs: HashMap<int, int>,
     pub arms: HashMap<int, int>,
-    pub join: int,
+    pub joins: Vec<int>,
     pub empty: int,
 }
 
@@ -17,7 +17,7 @@ class ChildBranch {
 // handle aliases and home stores ending in a conditional branch.
 // The full decoder below this dispatch still validates every operand.
 fn child_prefix(Vec<byte> data, int at, int count) -> bool {
-    if count < 3 || count > 42 || count % 3 != 0 {
+    if count < 3 || count > 45 || count % 3 != 0 {
         return false;
     }
     for i in 0..count / 3 {
@@ -81,51 +81,64 @@ fn child_guards(
     return Ok(block);
 }
 
+// Follow the actual edges from each branch to its two calls and back
+// to the corresponding join. Only earlier children are live on either
+// failure path. The selected owner becomes available at the join.
 fn verify_children(
     ChildBranch plan,
     Vec<Source> blocks,
+    HashMap<int, int> starts,
     int homes,
     string handler,
 ) -> Result<Vec<Source>, string> {
-    let entry = blocks[0];
-    if plan.join < 0 ||
-       plan.arms.len() != 2 ||
-       entry.successors.len() != 2 ||
-       entry.successors[0] == entry.successors[1] {
+    let n = plan.joins.len();
+    let common = plan.prefix.len() - n;
+    if n == 0 ||
+       common < 0 ||
+       homes < plan.prefix.len() ||
+       blocks.len() != 1 + 3 * n ||
+       plan.arms.len() != 2 * n {
         raise "invalid MIR child branches";
     }
-    for target in entry.successors {
-        if !plan.arms.contains(target) {
-            raise "invalid MIR child branch target";
+    blocks[0] = child_guards(blocks[0], handler, plan.prefix, homes, 0, plan.empty, common)?;
+    let branch = blocks[0];
+    for i in 0..n {
+        let join = plan.joins[i];
+        let merged = blocks[starts.get_or(join, 0)];
+        let live = common + i;
+        if branch.successors.len() != 2 ||
+           branch.successors[0] == branch.successors[1] ||
+           merged.phis.len() != 1 ||
+           merged.phis[0].len() != 2 ||
+           merged.inputs[0] != plan.prefix[live] {
+            raise "invalid MIR child join";
         }
-    }
-    blocks[0] = child_guards(entry, handler, plan.prefix, homes, 0, plan.empty, plan.prefix.len())?;
-    for i in 1..blocks.len() {
-        let block = blocks[i];
-        if block.label == plan.join {
-            if block.successors.len() != 0 || block.phis.len() != 1 || block.phis[0].len() != 2 {
-                raise "invalid MIR child join";
+        for pair in merged.phis[0] {
+            let (pred, id) = pair;
+            if (pred != branch.successors[0] && pred != branch.successors[1]) ||
+               plan.arms.get_or(pred, -1) != id {
+                raise "wrong MIR child phi owner";
             }
-            for pair in block.phis[0] {
-                let (pred, id) = pair;
-                if plan.arms.get_or(pred, -1) != id {
-                    raise "wrong MIR child phi owner";
-                }
-            }
-        } else {
-            if block.successors.len() != 1 || block.successors[0] != plan.join {
+            let index = starts.get_or(pred, -1);
+            if index < 0 ||
+               blocks[index].successors.len() != 1 ||
+               blocks[index].successors[0] != join {
                 raise "invalid MIR child successor";
             }
-            blocks[i] = child_guards(
-                block,
+            blocks[index] = child_guards(
+                blocks[index],
                 handler,
                 plan.prefix,
                 homes,
-                plan.prefix.len(),
+                live,
                 plan.empty,
-                plan.prefix.len() + 1,
+                live + 1,
             )?;
         }
+        branch = merged;
+    }
+    if branch.successors.len() != 0 {
+        raise "expected final MIR child join";
     }
     return Ok(blocks);
 }
