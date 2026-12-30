@@ -60,8 +60,18 @@ fn build_pairs(int n) -> Vec<(int, int)> {
     return v;
 }
 
+#[inline(never)]
+fn collect_pairs(Vec<int> xs) -> Vec<(int, int)> {
+    let v: Vec<(int, int)> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push((x, x));
+    }
+    return v;
+}
+
 fn main() {
     let rows: Vec<Vec<(int, int)>> = [];
+    rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));
     println(rows[0].len().show())?;
     let v = make_pairs(3, 4);

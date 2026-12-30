@@ -14,7 +14,22 @@ extern word *make_options(word *, word);
 extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
+extern word *collect_pairs(word *, word *);
 static word result[4], writes, owners, built, cleaned, queued;
+static word input[3] = {23, (word)-7, 42}, reserves, reads;
+word coil_native_host(word *context, word id, word layout, word *args, word count) {
+    if (context != ctx || *ctx || id != 113 || layout || count != 2 ||
+        args[0] != (word)result || args[1] != 3 || built) __builtin_trap();
+    ++reserves;
+    if (fail == 3) *ctx = 2;
+    return 0;
+}
+word coil_native_index(word *context, word *array, word index) {
+    if (context != ctx || *ctx || array != input || index != built || index >= 3 || !reserves)
+        __builtin_trap();
+    ++reads;
+    return input[index];
+}
 word queue_cleanup(word *context, word *words, word count) {
     if (context != ctx || !*ctx || !reports || count != 1 || cleaned++) __builtin_trap();
     queued = words[0];
@@ -37,7 +52,8 @@ word coil_native_lane_push(word *context, word *array, word x, word y, word t, w
     if (context != ctx || *ctx || t || p || u) __builtin_trap();
     if (array != data) {
         // Move the handle on each success to expose stale loop inputs.
-        if (array != result + built || x != built || y != 3 || built >= 3) __builtin_trap();
+        if (array != result + built || built >= 3) __builtin_trap();
+        if (reserves ? (x != input[built] || y != x) : (x != built || y != 3)) __builtin_trap();
         if (fail == 2 && built == 1) {
             *ctx = 2;
             return 0;
@@ -56,6 +72,7 @@ word coil_native_lane_store(word *context, word *array, word i, word x, word y, 
 }
 
 word coil_native_len(word *array) {
+    if (!*ctx && array == input) return fail == 4 && reads == 1 ? 1 : 3;
     if (*ctx || array != data) __builtin_trap();
     return 1;
 }
@@ -133,5 +150,16 @@ int main(void) {
     fail = 2;
     if (build_pairs(ctx, 3) || reports != 1 || cause || owners != 5 || cleaned != 1 ||
         queued != (word)(result + 1)) return 20;
+    *ctx = reports = cleaned = 0;
+    fail = 3;
+    if (collect_pairs(ctx, input) || reports != 1 || cause || reserves != 1 || reads ||
+        cleaned != 1 || queued != (word)result) return 21;
+    *ctx = reports = cleaned = 0;
+    fail = 4;
+    if (collect_pairs(ctx, input) || reports != 1 || cause != 5 || reserves != 2 || reads != 1 ||
+        cleaned != 1 || queued != (word)(result + 1)) return 22;
+    *ctx = reports = cleaned = fail = 0;
+    if (collect_pairs(ctx, input) != result + 3 || reserves != 3 || reads != 4 ||
+        owners != 8 || reports || cleaned) return 23;
     return 0;
 }

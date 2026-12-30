@@ -85,7 +85,8 @@ The fixtures cover scalar selections, branches,
 loops and arithmetic across both Coil engines and all three Armature targets.
 
 1. **Compiler interface.** The optional [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
-   selects verified compiler output. Add an in-process handoff from Coil.
+   selects verified compiler output. The [in-process handoff](docs/design.md#direct-coil-handoff)
+   is still a proposal.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)
@@ -152,6 +153,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
+   reserve capacity from a borrowed input length, validate cleanup slots,
    transfer a single owner through loop joins and queue it on failure.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and

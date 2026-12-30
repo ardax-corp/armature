@@ -769,6 +769,23 @@ def managed_calls():
 def lane_writes(header, bodies):
     prefix = header + struct.pack("<I", 1)
     args = ("--coil-unwind", "panic")
+    data = prefix + bodies["collect_pairs"]
+    opts = ("collect_pairs", *args, "--defer", "queue_cleanup")
+    home = struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 1, 23)
+    clear = struct.pack("<B3I", 34, 26, 1, 25)
+    reserve = struct.pack("<BIBIB3I", 28, 4, 0, 113, 0, 2, 2, 1)
+    assert data.count(home) == data.count(clear) == data.count(reserve) == 1
+    reject(data.replace(home, struct.pack("<BBB2IB3I", 6, 2, 0, 23, 2, 34, 24, 1, 23)),
+           "wrong MIR builder home owner", *opts)
+    reject(data.replace(home, struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 0, 23)),
+           "invalid MIR builder home", *opts)
+    reject(data.replace(clear, struct.pack("<B3I", 34, 26, 0, 25)),
+           "wrong MIR builder home clear", *opts)
+    reject(data.replace(clear, struct.pack("<B3I", 34, 26, 1, 14)),
+           "invalid MIR builder clear", *opts)
+    for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
+        bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
+        reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
     data = prefix + bodies["build_pairs"]
     opts = ("build_pairs", *args, "--defer", "queue_cleanup")
     phi = struct.pack("<BB6I", 7, 3, 14, 2, 0, 1, 2, 9)

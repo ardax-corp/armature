@@ -35,9 +35,14 @@ long __wrap_coil_native_array_push(long ctx, long array, long value) {
     return __real_coil_native_array_push(ctx, array, value);
 }
 
-static unsigned keeps, copies;
+static unsigned keeps, copies, reserves;
 extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
+    if (id == 113) {
+        if (!ctx || layout || count != 2 || !args[0] || args[1] != 3) abort();
+        ++reserves;
+        return __real_coil_native_host(ctx, id, layout, args, count);
+    }
     if (!ctx || id != 245 || layout || count != 1 || !args[0]) abort();
     ++keeps;
     long result = __real_coil_native_host(ctx, id, layout, args, count);
@@ -106,7 +111,7 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
 static unsigned lanes, appends, stores;
 extern long __real_coil_native_lane_push(long, long, long, long, long, long, long);
 long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t, long p, long u) {
-    if (!ctx || !handle || (y != -5 && (x < 0 || x >= y || y > 17)) || t || p || u) abort();
+    if (!ctx || !handle || (y != -5 && x != y && (x < 0 || x >= y || y > 17)) || t || p || u) abort();
     ++appends;
     return __real_coil_native_lane_push(ctx, handle, x, y, t, p, u);
 }
@@ -154,7 +159,7 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
             "releases %u empty %u zero_retains %u keeps %u copies %u views %u singles %u unique %u pushes %u "
-            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u\n",
+            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u reserves %u\n",
             allocations, lengths, reads, writes, retains, releases, empty_releases, zero_retains, keeps, copies,
-            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores);
+            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores, reserves);
 }

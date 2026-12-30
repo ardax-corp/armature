@@ -27,6 +27,73 @@ particular frontend. The following rules guide new APIs.
   operation semantics, including NaNs and signed zeros. Reassociation and
   contraction require a defined rounding contract.
 
+## Direct Coil handoff
+
+[Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
+in-process interface. The following is a **version 1 proposal** for adapter
+fixtures. The driver still uses the [archive interface](coil.md).
+Compiling an archive does not enable direct integration. Keep format 35
+and its existing rounding, ownership and calling conventions intact.
+
+### Required input
+
+Before lowering a function, verify the following information against the
+selected target and the module's declarations. The adapter owns these
+checks and translates accepted operations to typed Armature IR.
+
+| Record | Required semantics |
+| --- | --- |
+| Module | Interface major and minor, required feature IDs, target and ABI, runtime layout identity for managed operations |
+| Value | Unique function-local ID, logical type and representation, definition, typed incoming arguments at joins |
+| Aggregate | Ordered fields with types and reference kinds, tag encoding and valid payloads, size, alignment and offsets when materialized |
+| Call | Callee or indirect signature, convention, argument and result representations, ownership changes on success and failure, effects and failure continuation |
+| Cleanup | Live owners on each failure edge in release order, including transfers already committed, and the action to resume unwinding |
+| Location | Function origin and an origin per call, guard and trapping operation, with file, span and inline parent or an explicit unknown origin |
+
+Start at version 1.0. Reject a different major, an unknown required
+feature or an incompatible runtime layout before generating code. A newer
+minor may add optional facts. Require the producer to mark any semantic
+extension as required. Report the expected and received contract, function
+and offending value or edge where available. Never infer a new encoding
+from a value's size.
+
+A borrow needs a live owner through the last use. A transfer consumes its
+source on the declared edge. An operation that may invalidate storage ends
+all dependent interior borrows, including pointers into vector buffers.
+Reload through the surviving handle after that operation. Missing effect
+precision permits mutation, allocation, escape and failure. Missing
+ownership or failure semantics is an error. When uniqueness, last-use or
+non-escape proofs are absent, keep the copy-on-write check, reference
+operations and materialized storage required by the original program.
+
+For example, the [pair builder](coil.md#build-a-pair-vector-in-a-loop)
+holds one owner. Reservation borrows the handle. A successful append
+transfers the owner to its result and a failed append leaves the input
+for cleanup. A loop join renames that owner once. The normal return
+transfers it to the caller. Test both outcomes with changing handle
+addresses so a stale reference cannot pass by coincidence.
+
+### Representation and measurement
+
+[Issue #31](https://github.com/ardax-corp/armature/issues/31) requires a
+distinction between native F32 arithmetic and F64 arithmetic with explicit
+rounding points. Carry native F32 through SSA, spills and typed calls.
+Preserve every explicit conversion in the latter contract unless proven
+redundant. Keep scalar aggregate fields separate until a consumer requires
+an address or object identity. Require agreement at both ends before
+using a private convention. Preserve public C, foreign and indirect ABIs.
+
+For [issue #32](https://github.com/ardax-corp/armature/issues/32), compare
+identical inputs with each analysis on and off. Verify outputs and cleanup
+first. Record target, revisions, flags, warmups, samples and variability.
+Report compiler time and peak RSS separately from program time and peak
+memory. Distinguish static code and stack bytes from dynamic allocation
+counts, allocated bytes, retains, releases and copies. Mark missing data
+as unavailable. The [runtime fixture](coil.md) counts selected dynamic
+calls through link-time wrappers. It cannot establish total allocated
+bytes or the cost of an analysis. Keep timing studies opt-in and treat
+the proposed 5% development and 15% release budgets as hypotheses.
+
 ## Runtime traps
 
 [Issue #28](https://github.com/ardax-corp/armature/issues/28) tracks checks

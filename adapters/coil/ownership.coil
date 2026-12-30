@@ -172,8 +172,12 @@ fn verify_elements(
     string handler,
 ) -> Result<Vec<Source>, string> {
     let incoming: Vec<Vec<int>> = Vec::with_capacity(blocks.len());
+    let slots: Vec<int> = [];
     for block in blocks {
         incoming.push(Vec::new());
+        if builder {
+            slots.push(-1);
+        }
     }
     let empty: Vec<int> = Vec::with_capacity(homes);
     for i in 0..homes {
@@ -191,6 +195,11 @@ fn verify_elements(
             live.push(id);
         }
         let pushed = -1;
+        let active = if builder {
+            slots[index]
+        } else {
+            -1
+        };
         let fields: Vec<int> = Vec::new();
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
@@ -207,7 +216,28 @@ fn verify_elements(
                 }
             }
             if let Node::Direct(key, args, w) = block.nodes[j] {
-                if key == handler + "!count" {
+                // Compiler homes can change when a phi renames the
+                // builder. Validate their lifetime independently from
+                // the one logical owner passed to the cleanup queue.
+                if builder && key == "!builder_home" {
+                    if active >= 0 || live[0] == zero || args[1] != live[0] {
+                        raise "wrong MIR builder home owner";
+                    }
+                    active = args[0];
+                    continue;
+                }
+                if builder && key == "!builder_clear" {
+                    if active != args[0] {
+                        raise "wrong MIR builder home clear";
+                    }
+                    active = -1;
+                    continue;
+                }
+                if builder && key == handler + "!runtime" {
+                    if active < 0 || live[0] == zero {
+                        raise "unrooted MIR lane reservation";
+                    }
+                } else if key == handler + "!count" {
                     if args.len() != 3 ||
                        elements.get_or(args[1], -1) < 0 ||
                        j == 0 ||
@@ -313,6 +343,9 @@ fn verify_elements(
                 block.split = Some(choice);
             }
             blocks[index] = block;
+            if builder {
+                slots[index + 1] = active;
+            }
             incoming[index + 1] = live;
             work.push(index + 1);
             continue;
@@ -359,9 +392,12 @@ fn verify_elements(
                 }
             }
             if incoming[next].len() == 0 {
+                if builder {
+                    slots[next] = active;
+                }
                 incoming[next] = carried;
                 work.push(next);
-            } else if incoming[next] != carried {
+            } else if incoming[next] != carried || (builder && slots[next] != active) {
                 raise "inconsistent MIR element ownership at join";
             }
         }

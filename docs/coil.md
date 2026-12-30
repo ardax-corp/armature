@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 374 allocation calls, 204 structural comparisons,
-153 string comparisons, 2048 length reads,
-102 word views, 51 packed single-precision views, 1113 indexed reads, 136 two-word reads,
-170 two-word appends, 17 two-word stores,
+elements. Link-time wrappers forward 391 allocation calls, 204 structural comparisons,
+153 string comparisons, 2150 length reads,
+102 word views, 51 packed single-precision views, 1164 indexed reads, 153 two-word reads,
+17 reservations, 221 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1248 retains and 579 release calls to the
+checks, 85 appends, 34 reference stores, 1265 retains and 579 release calls to the
 real runtime. Of these calls, 35 retains and 26 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2148,7 +2148,7 @@ Use the same archive with a cleanup hook for a function that keeps a
 fresh vector alive while appending elements.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil build_pairs x86_64 target/builder.o \
+scripts/archive-object.sh target/lanes.ccoil build_pairs,collect_pairs x86_64 target/builder.o \
     --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2157,15 +2157,26 @@ one reference and contains (i, n) for each i from zero through n minus
 one. A nonpositive count gives an empty vector. Check the context before
 using the result and release it once when finished.
 
+Call `collect_pairs(context, xs)` with a borrowed `Vec<int>` to build
+one pair (x, x) per input element. Keep the input alive throughout the
+call. The constructor uses `Vec::with_capacity(xs.len())`. Armature
+passes the input length in elements to `coil_native_host` (host 113,
+`vec_reserve`) and checks the panic flag before reading the input.
+Each indexed read checks bounds even for MIR marked unchecked.
+
 The importer accepts an initial pair allocation and retain, scalar
-computations, branches, joins and scalar tuple appends. Each append must
+computations, borrowed scalar vector reads, branches, joins and scalar
+tuple appends. Each append must
 use the latest handle. Each incoming edge to a vector phi must carry
 that edge's live handle. The return transfers the single owner without
 an extra retain. On failure, the cleanup hook receives one word, zero
-if allocation failed or the last successful handle if an append failed.
-The hook must copy that word before returning. Explicit reservation,
-compiler-generated home stores and multiple simultaneous builders
-aren't supported by this path yet.
+if allocation failed or the last successful handle if reservation,
+indexing or an append failed. The hook must copy that word before
+returning. Coil can assign separate cleanup slots to the initial
+vector and its loop parameter. The importer validates slot assignments,
+clears and the release-only cleanup pad, then tracks one owner across
+those slots. Multiple simultaneous builders and arbitrary capacity
+expressions remain unsupported.
 
 ### Return a string or row from a vector
 

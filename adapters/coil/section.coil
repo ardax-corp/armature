@@ -1294,6 +1294,72 @@ impl Reader {
         block.operand = destination;
     }
 
+    // A home records the current builder for unwind. Consume the pair
+    // together so a raw word alias can never escape into scalar code.
+    fn builder_home(Source block) {
+        self.expect(2)?;
+        self.expect(0)?;
+        let alias = self.value(Width::I64)?;
+        let source = self.builder_handle()?;
+        self.expect(34)?;
+        let token = self.value(Width::Bool)?;
+        let slot = self.word()?;
+        self.pad_word(alias)?;
+        if slot >= 4080 / 8 || !self.homes.insert(slot) {
+            raise "invalid MIR builder home";
+        }
+        if slot >= self.home_limit {
+            self.home_limit = slot + 1;
+        }
+        let _ = self.home_words.insert(alias);
+        let _ = self.home_words.insert(token);
+        // verify_elements consumes both markers before SSA lowering.
+        block.nodes.push(Node::Direct("!builder_home", [slot, source], Width::I64));
+        block.outputs.push(token);
+    }
+
+    fn builder_clear(Source block) {
+        let token = self.value(Width::Bool)?;
+        let slot = self.word()?;
+        let zero = self.value(Width::I64)?;
+        let j = block.outputs.len() - 1;
+        if j < 0 || block.outputs[j] != zero || block.nodes[j] != Node::Const(Width::I64, 0) {
+            raise "invalid MIR builder clear";
+        }
+        let _ = self.home_words.insert(token);
+        block.nodes.push(Node::Direct("!builder_clear", [slot], Width::I64));
+        block.outputs.push(token);
+    }
+
+    fn reserve_lanes(
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int vector,
+        int capacity,
+    ) {
+        let dst = self.value(Width::I64)?;
+        self.expect(0)?;
+        self.pad_word(113)?; // vec_reserve
+        self.expect(0)?;
+        self.pad_word(2)?;
+        self.pad_word(vector)?;
+        self.pad_word(capacity)?;
+        let w = Width::I64;
+        let words = self.temporary(block, Node::StackSlot(16));
+        let _ = self.temporary(block, Node::StoreAt(words, 0, vector));
+        let _ = self.temporary(block, Node::StoreAt(words, 8, capacity));
+        let host = self.temporary(block, Node::Const(w, 113));
+        let layout = self.temporary(block, Node::Const(w, 0));
+        let count = self.temporary(block, Node::Const(w, 2));
+        block
+            .nodes
+            .push(Node::Direct(handler + "!runtime", [context, host, layout, words, count], w));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+    }
+
     fn builder_handle() -> Result<int, string> {
         let id = self.word()?;
         if id >= self.count || self.data[self.types + id] as int != 3 {
@@ -3417,6 +3483,8 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
+        let capacity = -1;
+        let initial_vector = -1;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -3586,9 +3654,9 @@ impl Reader {
                 // initial retain through every append to the final return.
                 if tag == 16 &&
                    index == 0 &&
-                   i == 0 &&
-                   (count > 2 || n > 1) &&
-                   count >= 2 &&
+                   (i == 0 || (i == 1 && capacity >= 0)) &&
+                   (count > i + 2 || n > 1) &&
+                   count >= i + 2 &&
                    retention == Retention::Cleanup &&
                    !owned &&
                    kind == 3 &&
@@ -3603,15 +3671,50 @@ impl Reader {
                     self.runtime_count(block, handler, context, id, 0);
                     let _ = elements.insert(id, 0);
                     builder = true;
+                    initial_vector = id;
                     checked_helpers = true;
-                    consumed = 2;
+                    consumed = i + 2;
+                    continue;
+                }
+                if builder &&
+                   tag == 6 &&
+                   i + 1 < count &&
+                   self.at + 1 < self.data.len() &&
+                   self.data[self.at] as int == 2 &&
+                   self.data[self.at + 1] as int == 0 {
+                    self.builder_home(block)?;
+                    consumed = i + 2;
+                    continue;
+                }
+                if builder && tag == 34 {
+                    self.builder_clear(block)?;
+                    continue;
+                }
+                // A leading arraylen followed by allocation, retain and
+                // home is the with_capacity(input.len()) prologue.
+                if builder &&
+                   tag == 28 &&
+                   index == 0 &&
+                   i == 5 &&
+                   capacity >= 0 &&
+                   self.homes.len() == 1 {
+                    self.reserve_lanes(block, handler, context, trace, initial_vector, capacity)?;
+                    continue;
+                }
+                if builder && tag == 9 {
+                    let dst = self.word()?;
+                    let width = self.width(dst)?;
+                    let source = self.word()?;
+                    self.borrowed_argument(entry, source)?;
+                    self.runtime_index(source, block, handler, context, trace, false, dst, width)?;
+                    indexed = true;
                     continue;
                 }
                 if builder && tag == 47 {
                     self.lane_write(entry, block, handler, context, trace, false, true)?;
                     continue;
                 }
-                if builder && tag > 7 {
+                if builder && tag > 7 && tag != 10 {
                     raise "unsupported MIR lane builder effect";
                 }
                 if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
@@ -4016,6 +4119,9 @@ impl Reader {
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
+                    if index == 0 && i == 0 {
+                        capacity = dst;
+                    }
                     if external && source == field_value {
                         field_used = true;
                     } else {
