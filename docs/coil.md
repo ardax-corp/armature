@@ -429,10 +429,34 @@ libraries exporting the same name. The caller is responsible for matching
 the C ABI and library behavior. Cross builds need target libraries at
 link time only.
 
-The importer accepts fixed signatures with Coil `int` (signed 64-bit,
-`i64`) and `float` (C double, `f64`). It recognizes the format 35 sequence
-that loads, retains and roots the three loader handles immediately
-before the call and clears and releases them immediately afterwards.
+Use the C function's argument and result widths in `--extern`.
+Coil-facing entry points keep their usual 64-bit scalar representations.
+
+| Coil extern type | Binding | C type | Conversion at the call |
+| --- | --- | --- | --- |
+| `int` | `i64` | `int64_t` | Passed directly |
+| `int32` | `i32` | `int32_t` | Pass the low 32 bits and sign-extend the result |
+| `float` | `f64` | `double` | Passed directly |
+| `float32` | `f32` | `float` | Narrow the argument and widen the result to double |
+
+For example, [scale_two](../adapters/fixtures/extern32.coil) has the
+C-callable entry point `double scale_two(double x, int64_t n)`. It calls
+`float ldexpf(float x, int n)` on the supported Linux targets. Bind the
+latter with `--extern ldexpf ldexpf f32,f32,i32`.
+
+```sh
+coil compile --root ../coil-stdlib/src --allow-libc --fold-calls off --auto-par off \
+    adapters/fixtures/extern32.coil -o target/extern32.ccoil
+scripts/archive-object.sh target/extern32.ccoil copy_sign,scale_two,exponent x86_64 target/extern32.o \
+    --extern copysignf copysignf f32,f32,f32 --extern ldexpf ldexpf f32,f32,i32 \
+    --extern ilogbf ilogbf i32,f32 --optimize
+cc tests/extern32.c target/extern32.o -lm -o target/check-extern32
+target/check-extern32
+```
+
+The importer recognizes the format 35 sequence that loads, retains and
+roots three loader handles. Scalar argument calculations can follow in
+the same block. The call must immediately clear and release those roots.
 Other handle lifetimes, variadic calls, void results, pointers, strings,
 structs and callbacks through C extern declarations remain unsupported.
 

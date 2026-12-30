@@ -17,12 +17,21 @@ use io::file::read_bytes;
 use io::sync::write_all;
 use io::stdout;
 
-fn width(string tag) -> Result<Width, string> {
+fn width(string tag, bool foreign) -> Result<Width, string> {
+    if foreign && tag == "f32" {
+        return Ok(Width::F32);
+    }
+    if foreign && tag == "i32" {
+        return Ok(Width::I32);
+    }
     if tag == "i64" {
         return Ok(Width::I64);
     }
     if tag == "f64" {
         return Ok(Width::F64);
+    }
+    if foreign {
+        raise "expected i32, i64, f32 or f64 for extern";
     }
     if tag == "bool" {
         return Ok(Width::Bool);
@@ -30,17 +39,21 @@ fn width(string tag) -> Result<Width, string> {
     raise "expected i64, f64 or bool";
 }
 
-fn signature(string types) -> Result<Prototype, string> {
+fn parse_signature(string types, bool foreign) -> Result<Prototype, string> {
     let parts = types.split(",");
     if parts.len() == 0 {
         raise "missing MIR import signature";
     }
-    let result = width(parts[0])?;
+    let result = width(parts[0], foreign)?;
     let params: Vec<Width> = Vec::new();
     for i in 1..parts.len() {
-        params.push(width(parts[i])?);
+        params.push(width(parts[i], foreign)?);
     }
     return Ok(new Prototype(params, result));
+}
+
+fn signature(string types) -> Result<Prototype, string> {
+    return parse_signature(types, false);
 }
 
 fn main() {
@@ -123,7 +136,14 @@ fn main() {
         } else if runtime || retain != "" || unwind != "" {
             raise "retained returns only support --sites, --unwind-tables and --optimize";
         } else if argv[at] == "--extern" && at + 3 < argv.len() {
-            externs.push(new ExternBinding(argv[at + 1], argv[at + 2], signature(argv[at + 3])?));
+            externs
+                .push(
+                    new ExternBinding(
+                        argv[at + 1],
+                        argv[at + 2],
+                        parse_signature(argv[at + 3], true)?,
+                    ),
+                );
             at += 4;
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
             access = if argv[1] == "x86_64" || argv[1] == "aarch64" {

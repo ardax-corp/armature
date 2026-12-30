@@ -1,0 +1,28 @@
+use io::sync::println;
+
+extern "c" {
+    fn copysignf(float32 x, float32 y) -> float32;
+    fn ldexpf(float32 x, int32 n) -> float32;
+    fn ilogbf(float32 x) -> int32;
+}
+
+#[inline(never)]
+fn copy_sign(float x, float y) -> float {
+    return copysignf(x as float32, y as float32) as float;
+}
+
+#[inline(never)]
+fn scale_two(float x, int n) -> float {
+    return ldexpf(x as float32, n) as float;
+}
+
+#[inline(never)]
+fn exponent(float x) -> int {
+    return ilogbf(x as float32) as int;
+}
+
+fn main() {
+    println(copy_sign(2.5, -1.0).show())?;
+    println(scale_two(2.5, -1).show())?;
+    println(exponent(0.5).show())?;
+}

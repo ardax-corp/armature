@@ -303,8 +303,7 @@ class ExternBinding {
     pub signature: Prototype,
 }
 
-// Coil common/src/ffi.rs. Only accept bare tags whose ABI and MIR
-// representations agree. In particular a pointer is not a scalar int.
+// Coil common/src/ffi.rs. Accept only bare scalar tags.
 fn extern_width(int tag) -> Result<Width, string> {
     if tag == 0 {
         return Ok(Width::I64);
@@ -312,7 +311,30 @@ fn extern_width(int tag) -> Result<Width, string> {
     if tag == 1 {
         return Ok(Width::F64);
     }
+    if tag == 7 {
+        return Ok(Width::I32);
+    }
+    if tag == 17 {
+        return Ok(Width::F32);
+    }
     raise "unsupported MIR extern type " + tag.show();
+}
+
+// The C signature uses native widths. Coil MIR carries both integer
+// sizes in a word and both floating-point sizes in a double.
+fn extern_carrier(Width w) -> Width {
+    if w == Width::F32 {
+        return Width::F64;
+    }
+    if w == Width::I32 {
+        return Width::I64;
+    }
+    return w;
+}
+
+class ExternRoots {
+    pub handles: Vec<int>,
+    pub homes: Vec<int>,
 }
 
 class Reader {
@@ -626,10 +648,18 @@ impl Reader {
         }
     }
 
+    fn temporary(Source block, Node node) -> int {
+        let id = self.next;
+        self.next = self.next + 1;
+        block.nodes.push(node);
+        block.outputs.push(id);
+        return id;
+    }
+
     // A linked extern has no loader handles. Accept only the complete
     // load/retain/root, call, clear/release sequence emitted by format 35.
     // Suppressed definitions never enter SSA, so they cannot escape.
-    fn extern_call(Source block, string handler, Vec<ExternBinding> externs, Trace trace) {
+    fn extern_roots() -> Result<ExternRoots, string> {
         let handles: Vec<int> = Vec::new();
         let homes: Vec<int> = Vec::new();
         for j in 0..3 {
@@ -658,7 +688,18 @@ impl Reader {
             homes.push(home);
             self.pad_word(handle)?;
         }
-        self.expect(51)?; // ExternCall
+        return Ok(new ExternRoots(handles, homes));
+    }
+
+    fn extern_call(
+        Source block,
+        string handler,
+        Vec<ExternBinding> externs,
+        Trace trace,
+        ExternRoots roots,
+    ) {
+        let handles = roots.handles;
+        let homes = roots.homes;
         let dst = self.word()?;
         let size = self.word()?;
         let start = self.take(size)?;
@@ -688,7 +729,8 @@ impl Reader {
                 raise "MIR extern parameter mismatch";
             }
         }
-        if extern_width(self.word()?)? != sig.result || self.width(dst)? != sig.result {
+        if extern_width(self.word()?)? != sig.result ||
+           self.width(dst)? != extern_carrier(sig.result) {
             raise "MIR extern result mismatch";
         }
         self.expect(0)?; // Nonvariadic
@@ -699,7 +741,13 @@ impl Reader {
         }
         let args: Vec<int> = Vec::new();
         for w in sig.params {
-            args.push(self.value(w)?);
+            let src = self.value(extern_carrier(w))?;
+            if w == Width::F32 {
+                src = self.temporary(block, Node::Convert(Conversion::Demote, src));
+            } else if w == Width::I32 {
+                src = self.temporary(block, Node::Convert(Conversion::Truncate, src));
+            }
+            args.push(src);
         }
         for j in 0..3 {
             self.expect(0)?;
@@ -716,7 +764,16 @@ impl Reader {
             self.expect(0)?;
         }
         let key = trace.call_key(handler + "&" + binding.show(), dst);
-        block.nodes.push(Node::Direct(key, args, sig.result));
+        let call = Node::Direct(key, args, sig.result);
+        if sig.result == Width::F32 {
+            let result = self.temporary(block, call);
+            block.nodes.push(Node::Convert(Conversion::Promote, result));
+        } else if sig.result == Width::I32 {
+            let result = self.temporary(block, call);
+            block.nodes.push(Node::Convert(Conversion::SignExtend, result));
+        } else {
+            block.nodes.push(call);
+        }
         block.outputs.push(dst);
     }
 
@@ -1381,14 +1438,6 @@ impl Reader {
         return phi;
     }
 
-    fn temporary(Source block, Node node) -> int {
-        let id = self.next;
-        self.next = self.next + 1;
-        block.nodes.push(node);
-        block.outputs.push(id);
-        return id;
-    }
-
     fn vector_source(
         Source entry,
         RowBorrows rows,
@@ -2046,18 +2095,36 @@ impl Reader {
             let pending = -1;
 
             let clear = -1;
+            let roots: Option<ExternRoots> = None;
             let consumed = 0;
             for i in 0..count {
                 if i < consumed {
                     continue;
                 }
                 let tag = self.octet()?;
-                if tag == 25 && externs.len() > 0 {
+                // Argument expressions may follow the loader prologue.
+                // Keep scalar MIR in place and require the matching extern
+                // before another effect or the end of this block.
+                if let Some(active) = roots {
+                    if tag == 51 {
+                        consumed = i + 10;
+                        if consumed > count {
+                            raise "incomplete MIR extern cleanup";
+                        }
+                        self.extern_call(block, handler, externs, trace, active)?;
+                        roots = None;
+                        continue;
+                    }
+                    if tag > 6 {
+                        raise "expected MIR extern or scalar argument";
+                    }
+                } else if tag == 25 && externs.len() > 0 {
                     consumed = i + 19;
                     if consumed > count {
                         raise "incomplete MIR extern call";
                     }
-                    self.extern_call(block, handler, externs, trace)?;
+                    roots = Some(self.extern_roots()?);
+                    consumed = i + 9;
                     continue;
                 }
                 // Constants and scalar operations (0..6), index and length
@@ -2242,6 +2309,9 @@ impl Reader {
                     block.params.push(choice.width);
                     block.inputs.push(choice.dst);
                 }
+            }
+            if roots.is_some() {
+                raise "missing MIR extern call";
             }
             let term = self.octet()?;
             if rows.fresh && (!allow_cross || term == 2) {
@@ -2508,6 +2578,10 @@ fn intrinsic(int id) -> bool {
     return id == 230 || id == 231 || (id >= 261 && id <= 266);
 }
 
+fn extern_scalar(Width w) -> bool {
+    return w == Width::I64 || w == Width::I32 || w == Width::F32 || w == Width::F64;
+}
+
 fn scalar_width(Width w) -> bool {
     return w == Width::I64 || w == Width::Bool || w == Width::F64;
 }
@@ -2515,20 +2589,24 @@ fn scalar_width(Width w) -> bool {
 // Register all external declarations before definitions so a local body
 // cannot silently capture a binding, even with an identical signature.
 fn declare_import(string symbol, Prototype sig, string handler, Signatures signatures) {
-    if symbol == "" || symbol == handler {
-        raise "invalid MIR import symbol";
-    }
-    for b in to_bytes(symbol) {
-        if b == 0 as byte {
-            raise "invalid MIR import symbol";
-        }
-    }
     if !scalar_width(sig.result) {
         raise "invalid MIR import result";
     }
     for w in sig.params {
         if !scalar_width(w) {
             raise "invalid MIR import parameter";
+        }
+    }
+    declare_symbol(symbol, sig, handler, signatures)?;
+}
+
+fn declare_symbol(string symbol, Prototype sig, string handler, Signatures signatures) {
+    if symbol == "" || symbol == handler {
+        raise "invalid MIR import symbol";
+    }
+    for b in to_bytes(symbol) {
+        if b == 0 as byte {
+            raise "invalid MIR import symbol";
         }
     }
     if signatures.declare(symbol, sig.params, sig.result).is_err() {
@@ -2809,7 +2887,15 @@ fn decode_group(
             if generated.contains(item.symbol) {
                 raise "MIR capture dispatcher aliases extern";
             }
-            declare_import(item.symbol, item.signature, handler, signatures)?;
+            for w in item.signature.params {
+                if !extern_scalar(w) {
+                    raise "invalid MIR extern parameter";
+                }
+            }
+            if !extern_scalar(item.signature.result) {
+                raise "invalid MIR extern result";
+            }
+            declare_symbol(item.symbol, item.signature, handler, signatures)?;
             let _ = symbols.insert(handler + "&" + i.show(), item.symbol);
         }
     }
