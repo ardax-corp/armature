@@ -1,3 +1,4 @@
+use armature::ir::Conversion;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -83,4 +84,23 @@ fn checked_bail(string handler) -> Graph {
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
     return new Graph([entry, done, failure(handler, 0)], w);
+}
+
+// A tag miss is a normal branch. Invalid handles follow the runtime
+// helper failure path before any payload address is read.
+fn checked_enum_tag(string handler) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let live = entry.push(Node::Apply(Binary::Ne, 0, zero));
+    entry.exit = Exit::Branch(live, new Edge(1, [0, 1, zero]), new Edge(3, [zero, 1]));
+    let header = Block::new([w, w, w]);
+    let kind = octet(header, 0);
+    let expected = header.push(Node::Const(w, 3));
+    let valid = header.push(Node::Apply(Binary::Eq, kind, expected));
+    header.exit = Exit::Branch(valid, new Edge(2, [0]), new Edge(3, [2, 1]));
+    let read = Block::new([w]);
+    let tag = read.push(Node::LoadAt(Width::I32, 0, 8));
+    read.exit = Exit::Return(read.push(Node::Convert(Conversion::ZeroExtend, tag)));
+    return new Graph([entry, header, read, failure(handler, 0)], w);
 }

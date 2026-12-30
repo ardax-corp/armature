@@ -27,7 +27,7 @@ coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto
 for mode in normal optimized; do
     flags=()
     if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-    scripts/archive-object.sh "$work/construct.ccoil" sample,pair,record,empty,reading,saved x86_64 \
+    scripts/archive-object.sh "$work/construct.ccoil" sample,pair,record,empty,reading,saved,is_empty,reading_value,reading_float x86_64 \
         "$work/construct.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
         2>"$work/$mode-construct" || { cat "$work/$mode-construct" >&2; exit 1; }
     cc -Wall -Wextra -Werror -O2 tests/construct.c "$work/construct.o" -o "$work/construct"
@@ -40,7 +40,7 @@ args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
       --fold-calls off --auto-par off testing/rc_program.coil)
 coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
-names=(construct::sample construct::pair construct::record construct::empty construct::reading construct::saved
+names=(construct::sample construct::pair construct::record construct::empty construct::reading construct::saved construct::is_empty construct::reading_value construct::reading_float
        retained::choose_text retained::sign_text 'retained::sign_text$own'
        samples::numbers samples::doubles samples::flags samples::octets samples::size samples::fits
        samples::read_int samples::read_float samples::read_bool samples::read_byte
@@ -51,7 +51,7 @@ names=(construct::sample construct::pair construct::record construct::empty cons
        extrema::max_first_int extrema::min_last_float extrema::max_last_single
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point)
-macros=(SAMPLE PAIR RECORD EMPTY READING SAVED
+macros=(SAMPLE PAIR RECORD EMPTY READING SAVED IS_EMPTY READING_VALUE READING_FLOAT
         CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE

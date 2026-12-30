@@ -40,7 +40,8 @@ selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal),
 [class constructors](docs/coil.md#return-a-new-class-instance),
-[enum variants](docs/coil.md#return-an-enum-variant),
+[enum construction](docs/coil.md#return-an-enum-variant) and
+[matching](docs/coil.md#match-a-borrowed-enum),
 [borrowed object fields](docs/coil.md#read-fields-from-borrowed-objects),
 [scalar field writes](docs/coil.md#write-scalar-fields),
 [borrowed reference stores](docs/coil.md#store-a-borrowed-reference),

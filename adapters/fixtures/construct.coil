@@ -59,9 +59,38 @@ fn saved(Sample point, int n) -> Event {
     return Event::Saved(point, n);
 }
 
+#[inline(never)]
+fn is_empty(Event item) -> bool {
+    if let Event::Empty = item {
+        return true;
+    }
+    return false;
+}
+
+#[inline(never)]
+fn reading_value(Event item, int fallback) -> int {
+    if let Event::Reading(x, _, active) = item {
+        if active {
+            return x;
+        }
+    }
+    return fallback;
+}
+
+#[inline(never)]
+fn reading_float(Event item) -> float {
+    if let Event::Reading(_, y, _) = item {
+        return y;
+    }
+    return -1.0;
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
     let events = [empty(), reading(1, 1.5, true), saved(a, 2)];
+    println(is_empty(events[0]).show())?;
+    println(reading_value(events[1], 42).show())?;
+    println(reading_float(events[1]).show())?;
     println(events.len().show())?;
     let b = sample(12, 0.125, false);
     let p = pair(a, b);

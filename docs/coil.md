@@ -1239,6 +1239,36 @@ drop handlers and specialized multi-result `$words` calls are unsupported.
 To confirm which body a caller uses, check `coil dissect --mir` for a
 single `call.heapref` result and match the label to the constructor.
 
+### Match a borrowed enum
+
+Compile the match functions from the [same archive](#return-a-new-class-instance).
+They take the runtime context and a borrowed `Event` handle. Keep the
+handle live for the duration of the call.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil is_empty,reading_value,reading_float \
+    x86_64 target/matches.o --coil-unwind product_bail --optimize
+```
+
+| Call | Result |
+| --- | --- |
+| `is_empty(context, item)` | Bool indicating whether the item is `Event::Empty` |
+| `reading_value(context, item, fallback)` | The I64 from an active reading, otherwise the I64 fallback |
+| `reading_float(context, item)` | The F64 from any reading, otherwise `-1.0` |
+
+A different tag takes the ordinary miss branch without inspecting storage.
+On a hit, the adapter checks the last requested slot before loading the
+payload from inline or spilled storage. Null handles, wrong object kinds
+and missing slots take the helper failure path with reason zero.
+As with other managed calls, pass a valid Coil object of the declared
+type. The runtime cannot validate an arbitrary pointer.
+
+The adapter accepts scalar-returning functions that match a boxed
+parameter. It supports unit variants and up to 16 consecutive scalar
+payload bindings (I64, F64 or Bool) immediately before the match branch.
+Reference bindings, niche-encoded options and results, and owning
+match parameters are still unsupported.
+
 ### Read fields from borrowed objects
 
 With the archive driver built, compile the [product example](../adapters/fixtures/products.coil).

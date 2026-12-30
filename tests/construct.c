@@ -9,6 +9,10 @@ extern word *empty(word *);
 extern word *reading(word *, word, double, _Bool);
 extern word *saved(word *, word *, word);
 
+extern _Bool is_empty(word *, word *);
+extern word reading_value(word *, word *, word);
+extern double reading_float(word *, word *);
+
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
@@ -45,7 +49,8 @@ word coil_native_rc(word *ctx, word *object, word action) {
     __builtin_trap();
 }
 word product_bail(word *ctx, word reason, word location) {
-    if (ctx != context || !*ctx || reason) __builtin_trap();
+    if (ctx != context || reason) __builtin_trap();
+    if (location < 6 && !*ctx) __builtin_trap();
     ++failures;
     site = location;
     return 0;
@@ -65,6 +70,25 @@ int main(void) {
     if (reading(context, ~0UL, -0.0, 1) != objects[4] || owners[4] != 1) return 7;
     // The allocator owns payload retention. No extra retain of p here.
     if (saved(context, p, 42) != objects[5] || owners[5] != 1 || owners[0] != 4) return 8;
+    // A miss must not even inspect storage. This variant has a
+    // deliberately inaccessible spill pointer.
+    word event[] = {3, 0, 1, 1, 3, 0};
+    if (!is_empty(context, event) || reading_value(context, event, 7) != 7 ||
+        reading_float(context, event) != -1.0 || failures) return 11;
+    event[1] = (1UL << 32) | 1;
+    event[2] = 3 << 8;
+    event[3] = 84;
+    event[4] = 0x4004000000000000UL;
+    event[5] = 1;
+    if (is_empty(context, event) || reading_value(context, event, 7) != 84 ||
+        reading_float(context, event) != 2.5) return 12;
+    event[5] = 0;
+    if (reading_value(context, event, 7) != 7) return 13;
+    word values[] = {42, 0, 1};
+    event[2] = 1;
+    event[3] = (word)values;
+    event[4] = 3;
+    if (reading_value(context, event, 7) != 42 || failures) return 14;
     stop = 1;
     if (pair(context, p, p) || failures != 1 || site != 1 ||
         owners[0] != 4 || owners[1] != 1) return 5;
@@ -73,5 +97,12 @@ int main(void) {
         owners[0] != 4 || owners[5] != 1) return 9;
     *context = 0;
     if (empty(context) || failures != 3 || site != 3 || owners[3]) return 10;
+    *context = 0;
+    if (is_empty(context, 0) || failures != 4 || site != 6) return 15;
+    event[0] = 2;
+    if (reading_value(context, event, 7) || failures != 5 || site != 7) return 16;
+    event[0] = 3;
+    event[4] = 2;
+    if (reading_float(context, event) != 0.0 || failures != 6 || site != 8) return 17;
     return 0;
 }

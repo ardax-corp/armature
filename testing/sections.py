@@ -706,6 +706,34 @@ def constructors():
                                         path, "--coil-rc"])
     assert emit(data) == emit(data.replace(alloc, alloc[:-4] + bytes(4)))
 
+    data = prefix + bodies["reading_value"]
+    payload = struct.pack("<B3I", 18, 3, 0, 1)
+    branch = struct.pack("<B8I", 4, 0, 1, 3, 2, 3, 4, 1, 2)
+    assert data.count(payload) == data.count(branch) == 1
+    for old, new, error in [
+        (payload, struct.pack("<B3I", 18, 2, 0, 1), "match payload binding"),
+        (payload, struct.pack("<B3I", 18, 3, 1, 1), "match payload binding"),
+        (payload, struct.pack("<B3I", 18, 3, 0, 2), "match payload binding"),
+        (branch, bytes([1]) + branch[1:], "missing MIR match terminator"),
+        (branch, struct.pack("<B8I", 4, 1, 1, 3, 2, 3, 4, 1, 2), "borrowed MIR reference"),
+        (branch, struct.pack("<B8I", 4, 0, 1, 2, 2, 3, 4, 1, 2), "match payload count"),
+        (branch, struct.pack("<B8I", 4, 0, 1, 3, 2, 3, 4, 2, 2), "ambiguous MIR match"),
+        (branch, struct.pack("<B8I", 4, 0, 1, 3, 2, 3, 4, 7, 2), "match destination"),
+    ]:
+        reject(data.replace(old, new), error, "reading_value", "--coil-rc")
+
+    # A payload can flow into a phi on the hit edge, but it cannot
+    # dominate a return reachable directly from the miss edge.
+    start = data.index(branch) + len(branch)
+    assert data[start:start + 8] == struct.pack("<II", 1, 0)
+    phi = struct.pack("<IBBIIII", 1, 7, 0, 5, 1, 0, 2)
+    path = Path("target/match-phi.cnmir")
+    path.write_bytes(data[:start + 4] + phi + data[start + 8:])
+    subprocess.check_output(["target/test-section", "x86_64", "reading_value", path, "--coil-rc"])
+    miss = struct.pack("<IIBBIBI", 2, 0, 2, 1, 1, 0, 0)
+    assert data.count(miss) == 1
+    reject(data.replace(miss, struct.pack("<IIBBIBI", 2, 0, 2, 1, 2, 0, 0)),
+           "does not dominate", "reading_value", "--coil-rc")
 
 
 def product_mutations():

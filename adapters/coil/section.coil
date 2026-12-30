@@ -1,5 +1,6 @@
 use coil::product::product_address;
 use coil::product::checked_bail;
+use coil::product::checked_enum_tag;
 use coil::externs::CBinding;
 use coil::externs::carrier;
 use coil::externs::argument;
@@ -701,7 +702,7 @@ impl Reader {
             if self.width(dst)? != w {
                 raise "MIR static load type mismatch";
             }
-            self.load_word(block, w, address);
+            self.load_word(block, w, address, 0);
         }
         block.outputs.push(dst);
     }
@@ -739,19 +740,19 @@ impl Reader {
         block.outputs.push(dst);
     }
 
-    fn load_word(Source block, Width w, int address) {
+    fn load_word(Source block, Width w, int address, int offset) {
         if w == Width::Bool {
             // Coil interprets the low byte of a word as true
             // only when it equals one.
             let byte_value = self.temporary(
                 block,
-                Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, address, 0),
+                Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, address, offset),
             );
             let one = self.temporary(block, Node::Const(Width::I32, 1));
             let flag = self.temporary(block, Node::Apply(Binary::Eq, byte_value, one));
             block.nodes.push(Node::Convert(Conversion::ToBool, flag));
         } else {
-            block.nodes.push(Node::LoadAt(w, address, 0));
+            block.nodes.push(Node::LoadAt(w, address, offset));
         }
     }
 
@@ -2061,6 +2062,78 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // MatchPayload declares definitions on the taken edge. Keep its
+    // loads there so a different variant never exposes a payload word.
+    fn enum_branch(
+        Source entry,
+        Source block,
+        Vec<Source> blocks,
+        Vec<int> labels,
+        string handler,
+        Trace trace,
+        int start,
+        int count,
+    ) -> Result<Source, string> {
+        let object = self.word()?;
+        self.borrowed_argument(entry, object)?;
+        let tag = self.word()?;
+        if self.word()? != count {
+            raise "wrong MIR match payload count";
+        }
+        let ids: Vec<int> = Vec::new();
+        for i in 0..count {
+            let id = self.word()?;
+            let _ = self.width(id)?;
+            ids.push(id);
+        }
+        let taken = self.word()?;
+        let miss = self.word()?;
+        if count > 0 {
+            let end = self.at;
+            self.at = start;
+            for i in 0..count {
+                self.expect(18)?;
+                if self.word()? != ids[i] || self.word()? != object || self.word()? != i {
+                    raise "invalid MIR match payload binding";
+                }
+            }
+            self.at = end;
+        }
+        let key = if count == 0 {
+            object
+        } else {
+            ids[0]
+        };
+        let w = Width::I64;
+        let site = self.temporary(block, Node::Const(w, trace.record(key)));
+        let actual = self.temporary(block, Node::Direct(handler + "!tag", [object, site], w));
+        let expected = self.temporary(block, Node::Const(w, tag));
+        block.operand = self.temporary(block, Node::Apply(Binary::Eq, actual, expected));
+        if count == 0 {
+            block.successors.push(taken);
+            block.successors.push(miss);
+            return Ok(block);
+        }
+        if taken == miss {
+            raise "ambiguous MIR match payload edge";
+        }
+        // Archive labels are u32. Use a disjoint label for the taken
+        // edge and update its destination's phi inputs after decoding.
+        let edge = Source::new(4294967296 + block.label);
+        block.successors.push(edge.label);
+        block.successors.push(miss);
+        block.ended = true;
+        blocks.push(block);
+        labels.push(edge.label);
+        let last = self.field_address(edge, object, count - 1, handler + "!field", key, trace);
+        for i in 0..count {
+            self.load_word(edge, self.width(ids[i])?, last, 8 * (i + 1 - count));
+            edge.outputs.push(ids[i]);
+        }
+        edge.successors.push(taken);
+        return Ok(edge);
+    }
+
     // Enum payloads use the allocation helper's copy and retain path.
     // The first sixteen words carry two bits each of tracing metadata.
     fn runtime_enum(
@@ -2477,6 +2550,7 @@ impl Reader {
         let cross_read = false;
         let folds = 0;
         let count_result = false;
+        let matches = false;
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -2557,6 +2631,8 @@ impl Reader {
 
             let clear = -1;
             let roots: Option<ExternRoots> = None;
+            let payload_start = -1;
+            let payload_count = 0;
             let consumed = 0;
             for i in 0..count {
                 if i < consumed {
@@ -2754,7 +2830,7 @@ impl Reader {
                             dst,
                             trace,
                         );
-                        self.load_word(block, width, address);
+                        self.load_word(block, width, address, 0);
                         block.outputs.push(dst);
                         products = true;
                     } else {
@@ -2883,6 +2959,15 @@ impl Reader {
                     }
                     continue;
                 }
+                if tag == 18 && runtime && scalar_return && !owned {
+                    payload_start = self.at - 1;
+                    payload_count = count - i;
+                    if payload_count > 16 {
+                        raise "too many MIR match payloads";
+                    }
+                    let _ = self.take(13 * payload_count - 1)?;
+                    break;
+                }
                 let scalar_choice = (tag == 7 || tag == 70) &&
                                     scalar_return &&
                                     !owned &&
@@ -2917,7 +3002,23 @@ impl Reader {
             if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
-            if term == 0 {
+            if payload_count > 0 && term != 4 {
+                raise "missing MIR match terminator";
+            }
+            if term == 4 && runtime && scalar_return && !owned {
+                block = self.enum_branch(
+                    entry,
+                    block,
+                    blocks,
+                    labels,
+                    handler,
+                    trace,
+                    payload_start,
+                    payload_count,
+                )?;
+                matches = true;
+                products = products || payload_count > 0;
+            } else if term == 0 {
                 block.successors.push(self.word()?);
                 if self.output >= 0 {
                     let _ = arms.insert(label, self.output);
@@ -3003,6 +3104,27 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if matches {
+            for edge in blocks {
+                if edge.label < 4294967296 {
+                    continue;
+                }
+                let target = starts.get_or(edge.successors[0], -1);
+                if target < 0 {
+                    raise "unknown MIR match destination";
+                }
+                for i in 0..blocks[target].phis.len() {
+                    let phi = blocks[target].phis[i];
+                    for j in 0..phi.len() {
+                        let (pred, id) = phi[j];
+                        if pred == edge.label - 4294967296 {
+                            phi[j] = (edge.label, id);
+                        }
+                    }
+                    blocks[target].phis[i] = phi;
+                }
+            }
         }
         if count_result && folds == 0 {
             raise "unexpected MIR scalar retain";
@@ -3106,6 +3228,14 @@ impl Reader {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR product write";
+                },
+            };
+        }
+        if matches {
+            graph = match inline_calls(graph, handler + "!tag", checked_enum_tag(handler)) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR enum match";
                 },
             };
         }

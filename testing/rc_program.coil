@@ -1,4 +1,4 @@
-use construct::{sample, pair, record, Event, empty, reading, saved};
+use construct::{sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -14,6 +14,11 @@ use retained::{choose_text, sign_text};
 
 #[inline(never)]
 fn print_events(Vec<Event> events) {
+    for event in events {
+        println(is_empty(event).show())?;
+        println(reading_value(event, 99).show())?;
+        println(reading_float(event).show())?;
+    }
     if let Event::Empty = events[0] {
         println("empty")?;
     }
