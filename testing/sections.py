@@ -807,10 +807,10 @@ def niche_checks():
         assert data.count(old) == 1
         reject(data.replace(old, new), error, "outcome", "--coil-rc")
 
-    # The consuming selectors have no cleanup pad. Bound each at its
+    # The consuming variants have no cleanup pad. Bound each at its
     # absent paired body after the fixed-width type and label header.
     archive = Path("target/construct.ccoil").read_bytes()
-    for name, token, result in [("optional_value$own", 6, 3), ("result_error$own", 10, 8)]:
+    def consuming(name):
         key = struct.pack("<I", len(name)) + name.encode()
         start = archive.index(key, archive.index(b"CNMIR"))
         end = archive.index(b"\xff" * 4, start + len(key) + 8) + 4
@@ -818,6 +818,10 @@ def niche_checks():
         path = Path("target/niche-owned.cnmir")
         path.write_bytes(data)
         subprocess.check_output(["target/test-section", "x86_64", name, path, "--coil-rc"])
+        return data
+
+    for name, token, result in [("optional_value$own", 6, 3), ("result_error$own", 10, 8)]:
+        data = consuming(name)
         release = struct.pack("<BIIB", 53, token, 1, 0)
         ret = struct.pack("<BBIBI", 2, 1, result, 0, 0)
         assert data.count(release) == data.count(ret) == 1
@@ -827,6 +831,23 @@ def niche_checks():
                "already consumed", name, "--coil-rc")
         reject(data.replace(ret, struct.pack("<BBIBI", 2, 1, 0, 0, 0)),
                "unwrapped MIR owner return", name, "--coil-rc")
+
+    for name, label in [("maybe_sample$own", 1), ("status$own", 2)]:
+        data = consuming(name)
+        empty = struct.pack("<IIBIIB", label, 3, 53, 6, 0, 0)
+        assert data.count(empty) == 1
+        reject(data.replace(empty, struct.pack("<II", label, 2)),
+               "unreleased MIR parameter", name, "--coil-rc")
+
+    name = "outcome$own"
+    data = consuming(name)
+    release = struct.pack("<BIIB", 53, 9, 0, 0)
+    ret = struct.pack("<BBIBI", 2, 1, 7, 0, 0)
+    assert data.count(release) == data.count(ret) == 1
+    reject(data.replace(release, struct.pack("<BIIB", 53, 9, 1, 0)),
+           "already consumed", name, "--coil-rc")
+    reject(data.replace(ret, struct.pack("<BBIBI", 2, 1, 1, 0, 0)),
+           "wrong MIR niche transfer result", name, "--coil-rc")
 
 
 def product_mutations():

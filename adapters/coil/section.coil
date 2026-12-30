@@ -2141,15 +2141,17 @@ impl Reader {
         return Ok(false);
     }
 
-    // A one-word result wraps a borrowed argument, optionally setting
-    // the error bit. Coil's reference counter accepts that tagged word.
+    // A one-word result wraps an argument, optionally setting the error
+    // bit. Return the source owner separately from the encoded word.
+    // A zero result carries no owner.
     fn niche_return(
         Source entry,
         Source block,
         int remaining,
         int kind,
         bool error,
-    ) -> Result<(int, bool), string> {
+        bool owned,
+    ) -> Result<(int, int), string> {
         self.expect(if error {
             6
         } else {
@@ -2173,6 +2175,12 @@ impl Reader {
             if remaining != 1 || !literal(block, src, 0) {
                 raise "expected zero MIR option result";
             }
+        } else if owned {
+            if remaining != 1 ||
+               self.data[self.types + src] as int != 3 ||
+               position(entry.inputs, src) < 0 {
+                raise "expected transferred MIR niche parameter";
+            }
         } else {
             self.borrowed_argument(entry, src)?;
             if remaining != 2 {
@@ -2185,7 +2193,11 @@ impl Reader {
         }
         block.nodes.push(Node::Apply(Binary::Or, src, other));
         block.outputs.push(dst);
-        return Ok((dst, absent));
+        return Ok((dst, if absent {
+            -1
+        } else {
+            src
+        }));
     }
 
     // MatchPayload declares definitions on the taken edge. Keep its
@@ -2635,7 +2647,7 @@ impl Reader {
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
-        let niche_result = runtime && !owned && (kind == 4 || kind == 5);
+        let niche_result = runtime && (kind == 4 || kind == 5);
         let scalar_return = runtime && kind != 3 && !niche_result;
         if runtime && label_id != 0xffffffff {
             // Owning twins consume their arguments. A borrowed call must
@@ -2702,6 +2714,7 @@ impl Reader {
         let count_result = false;
         let matches = false;
         let unwraps: Vec<Unwrap> = Vec::new();
+        let transfers: HashMap<int, int> = HashMap::new();
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
         for index in 0..n {
@@ -2847,12 +2860,22 @@ impl Reader {
                      tag == 3 &&
                      self.at + 1 < self.data.len() &&
                      self.data[self.at + 1] as int == 5)) {
-                    let (id, absent) = self.niche_return(entry, block, count - i, kind, tag == 3)?;
+                    let (id, source) = self.niche_return(
+                        entry,
+                        block,
+                        count - i,
+                        kind,
+                        tag == 3,
+                        owned,
+                    )?;
+                    if owned {
+                        let _ = transfers.insert(id, source);
+                    }
                     retained = id;
-                    constructed = absent;
+                    constructed = source < 0;
                     break;
                 }
-                if niche_result && tag > 5 {
+                if niche_result && tag > 5 && !(owned && tag == 53) {
                     raise "unsupported MIR niche producer";
                 }
                 if niche &&
@@ -3180,6 +3203,9 @@ impl Reader {
             if scalar_return && retained >= 0 && term != 2 {
                 raise "expected MIR return after reduction retain";
             }
+            if owned && niche_result && ((term == 2) != (retained >= 0)) {
+                raise "expected MIR niche transfer at return";
+            }
             if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
@@ -3225,7 +3251,11 @@ impl Reader {
                     returned = true;
                 } else if owned {
                     block.operand = self.word()?;
-                    if niche &&
+                    if niche_result && block.operand != retained {
+                        raise "wrong MIR niche transfer result";
+                    }
+                    if !niche_result &&
+                       niche &&
                        (block.operand >= self.count ||
                         self.data[self.types + block.operand] as int != 3) {
                         raise "expected unwrapped MIR owner return";
@@ -3338,6 +3368,9 @@ impl Reader {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
+            for cast in unwraps {
+                let _ = transfers.insert(cast.dst, cast.object);
+            }
             blocks = verify_owned(
                 blocks,
                 starts,
@@ -3346,7 +3379,7 @@ impl Reader {
                 handler,
                 zero,
                 niche,
-                unwraps,
+                transfers,
             )?;
         }
         if managed && !returned {

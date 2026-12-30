@@ -3,7 +3,6 @@
 use armature::ir::{Node, Width};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::mir::Source;
-use coil::niche::Unwrap;
 use coil::mir::position;
 use collections::map::HashMap;
 
@@ -47,7 +46,7 @@ fn verify_owned(
     string handler,
     int zero,
     bool niche,
-    Vec<Unwrap> unwraps,
+    HashMap<int, int> transfers,
 ) -> Result<Vec<Source>, string> {
     let checked = handler + "!checked";
     let writing = handler + "!writing";
@@ -128,16 +127,12 @@ fn verify_owned(
         blocks[index] = block;
         if block.successors.len() == 0 {
             if transfer {
-                // Transfer the original argument's owner even if the
-                // returned pointer has had its error bit removed.
-                let owner = block.operand;
-                for cast in unwraps {
-                    if cast.dst == block.operand {
-                        owner = cast.object;
-                        break;
-                    }
+                // Setting or clearing a tag transfers the source argument's
+                // owner. A verified empty result has no owner to transfer.
+                let owner = transfers.get_or(block.operand, block.operand);
+                if owner >= 0 {
+                    access_owner(live, params, owner, true)?;
                 }
-                access_owner(live, params, owner, true)?;
             }
             for word in live {
                 if word != 0 {

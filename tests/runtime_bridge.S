@@ -93,6 +93,9 @@ three_args OUTCOME, outcome, construct
 array_body STATUS, status, construct
 array_body OWN_OPTION, optional_value$own, construct
 array_body OWN_ERROR, result_error$own, construct
+array_body OWN_MAYBE, maybe_sample$own, construct
+three_args OWN_OUTCOME, outcome$own, construct
+array_body OWN_STATUS, status$own, construct
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

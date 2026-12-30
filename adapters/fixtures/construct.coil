@@ -171,6 +171,11 @@ fn main() {
     if let Err(failed) = status(a, false) {
         println(failed.x.show())?;
     }
+    println(optional_x(maybe_sample(sample(7, 0.125, true), a.active)).show())?;
+    println(result_x(outcome(sample(8, 0.125, true), sample(9, 0.5, false), a.active)).show())?;
+    if let Err(failed) = status(sample(10, 0.25, false), a.active) {
+        println(failed.x.show())?;
+    }
     let opt = maybe_sample(a, true);
     println(optional_x(opt).show())?;
     println(optional_value(opt, a).x.show())?;

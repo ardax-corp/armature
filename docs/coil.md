@@ -1122,10 +1122,10 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 187 allocations, 1334 length reads,
+elements. Link-time wrappers forward 255 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 602 retains and 153 release calls to the
+checks, 85 appends, 34 reference stores, 670 retains and 188 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1346,7 +1346,27 @@ the pointer conversion. A release consumes that owner, so a later
 return of the converted pointer is rejected. Follow the
 [ownership rules](#transfer-owned-parameters) for caller cleanup.
 These selectors accept one-word inputs and return plain references.
-Producing a new tagged result from a consumed input remains unsupported.
+
+#### Move a reference into an option or result
+
+Use the consuming constructors when the caller can transfer ownership
+of each input sample. The arguments and return encodings match the
+[borrowed constructors](#use-one-word-options-and-results).
+
+```bash
+scripts/archive-object.sh target/construct.ccoil 'maybe_sample$own,outcome$own,status$own' \
+    x86_64 target/move.o --coil-rc
+```
+
+| Call | When the flag is true | When the flag is false |
+| --- | --- | --- |
+| `maybe_sample$own(context, point, take)` | Transfer `point` as `Some` | Release `point` and return zero |
+| `outcome$own(context, good, bad, success)` | Release `bad` and transfer `good` | Release `good` and transfer `bad` with its error bit set |
+| `status$own(context, bad, success)` | Release `bad` and return zero | Transfer `bad` as an untagged error |
+
+These calls add no retain. Release a nonzero returned word once when
+finished with it. The verifier checks the source owner separately from
+the encoded result and rejects an empty return with a live owner.
 
 ### Read fields from borrowed objects
 

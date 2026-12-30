@@ -29,6 +29,10 @@ extern word *status(word *, word *, _Bool);
 extern word *own_option(word *, word *, word *) __asm__("optional_value$own");
 extern word *own_error(word *, word, word *) __asm__("result_error$own");
 
+extern word *own_maybe(word *, word *, _Bool) __asm__("maybe_sample$own");
+extern word own_outcome(word *, word *, word *, _Bool) __asm__("outcome$own");
+extern word *own_status(word *, word *, _Bool) __asm__("status$own");
+
 static word dropped, empty_drops;
 static word tagged;
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
@@ -176,5 +180,15 @@ int main(void) {
     // Aliased arguments carry two owners. Only one survives the call.
     if (own_error(context, err, p) != p || owners[0] != 9 || dropped != 5 ||
         empty_drops != 1 || tagged != 1) return 37;
+    if (own_maybe(context, p, 1) != p || owners[0] != 9) return 38;
+    if (own_maybe(context, p, 0) || owners[0] != 8) return 39;
+    if (own_status(context, p, 0) != p || owners[0] != 8) return 40;
+    if (own_status(context, p, 1) || owners[0] != 7) return 41;
+    if (own_outcome(context, p, fallback, 1) != ok || owners[0] != 7 ||
+        owners[2] != 1) return 42;
+    if (own_outcome(context, fallback, p, 0) != err || owners[0] != 7 ||
+        owners[2] || tagged != 1) return 43;
+    if (own_outcome(context, p, p, 0) != err || owners[0] != 6 ||
+        dropped != 10 || empty_drops != 1 || tagged != 1) return 44;
     return 0;
 }
