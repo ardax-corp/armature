@@ -323,6 +323,59 @@ in a graph. Both compute `x*y + z*w` modulo 2³² per lane. On x86-64
 System V the fourth I128 arrives on the stack. On AArch64 Linux the
 eight argument words arrive in registers.
 
+## Automatic straight-line vectorization
+
+If your frontend emits independent scalar operations on adjacent elements,
+use `armature::slp::vectorize` on a function or `vectorize_graph` on a
+graph. This optional pass recognizes groups of operations within a block
+and replaces each matching group with one `Node::Vector`. For example,
+the following code subtracts two arrays of four I32 values into a third
+and returns the destination pointer.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, transform};
+use armature::slp::vectorize;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let differences: Vec<int> = Vec::new();
+    for i in 0..4 {
+        let x = f.push(Node::LoadAt(Width::I32, 1, i * 4));
+        let y = f.push(Node::LoadAt(Width::I32, 2, i * 4));
+        differences.push(f.push(Node::Apply(Binary::Sub, x, y)));
+    }
+    for i in 0..4 {
+        let _ = f.push(Node::StoreAt(0, i * 4, differences[i]));
+    }
+    f.output = 0;
+    let packed = transform(f, vectorize)?;
+}
+```
+
+For a graph use `transform_graph(g, vectorize_graph)?` from
+`armature::graph`. Run the pass after removing dead calculations and
+before lowering to a target. It operates on verified IR and uses the
+same [target fallback rules](#inline-operations-in-functions-and-graphs)
+as handwritten kernels. It does not unroll loops.
+
+The pass looks for two 16-byte input regions and one 16-byte result.
+All three pointers must be available before the group. Each lane needs
+two loads and the same binary operation with the same operand order.
+Use I32 or I64 for wrapping add, subtract, multiply, AND, OR or XOR.
+Use F32 or F64 for add, subtract, multiply or divide. The pass does
+not reassociate expressions. Use ordinary memory and the default
+floating-point environment.
+
+The stores must come last in increasing lane order starting at offset
+zero. This preserves the snapshot even when buffers partially overlap.
+Interleaved reads and writes stay scalar. A later use of any individual
+load, calculation or store result also keeps the group scalar, including
+uses in calls, returns and outgoing edges. The pass scans each block
+in linear time and allocates one last-use and remapping table only
+after finding a candidate. See [the full example](../examples/vector.coil)
+and [its C caller](../tests/vector_value.c).
+
 ## Selecting a lowering
 
 `Mode::Auto` uses the requested target's baseline, independent of the host.

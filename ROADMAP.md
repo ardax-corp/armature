@@ -271,7 +271,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    per-kernel scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
    Standalone kernels support [by-value vector parameters and results](docs/vectors.md#passing-vectors-by-value)
    on all six [platform ABIs](docs/vectors.md#selecting-the-platform-vector-abi) and [I128 calls](docs/vectors.md#calling-a-kernel-with-i128-values)
-   in typed IR. Add first-class vector types, automatic vectorization and
+   in typed IR. [Straight-line vectorization](docs/vectors.md#automatic-straight-line-vectorization)
+   packs independent scalar lanes within a block. Add first-class vector types, loop vectorization and
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.

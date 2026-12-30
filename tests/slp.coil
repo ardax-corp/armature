@@ -1,0 +1,160 @@
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::FloatOp;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::scalarize;
+use armature::slp::vectorize;
+use armature::slp::vectorize_graph;
+use tests::assert;
+
+fn add() -> Result<Function, Error> {
+    let k = Kernel::new(Shape::I64x2, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    return scalarize(k);
+}
+
+test("vectorize scalar snapshots without changing lane order") {
+    for shape in [Shape::I32x4, Shape::I64x2, Shape::F32x4, Shape::F64x2] {
+        let k = Kernel::new(shape, 2);
+        if shape == Shape::F32x4 || shape == Shape::F64x2 {
+            k.output = k.push(Step::Float(FloatOp::Div, 0, 1));
+        } else {
+            k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+        }
+        let f = transform(scalarize(k)?, vectorize)?;
+        assert!(f.nodes.len() == 1);
+        if let Node::Vector(got, args) = f.nodes[0] {
+            assert!(got.shape == shape && got.steps[0] == k.steps[0]);
+            assert!(args[0] == 0 && args[1] == 1 && args[2] == 2);
+        } else {
+            assert!(false);
+        }
+        let again = transform(f, vectorize)?;
+        assert!(again.nodes.len() == 1);
+    }
+}
+
+test("do not remove values referenced by a result, dead node, call or edge") {
+    let w = Width::I64;
+    let f = add()?;
+    for id in 3..11 {
+        f.output = id;
+        let kept = transform(f, vectorize)?;
+        assert!(kept.nodes.len() == 8);
+    }
+    f.output = 0;
+    let _ = f.push(Node::Apply(Binary::Sub, 3, 5));
+    let dead = transform(f, vectorize)?;
+    assert!(dead.nodes.len() == 9);
+    f.nodes[8] = Node::Direct("consume", [10], Width::Void);
+    let call = transform(f, vectorize)?;
+    assert!(call.nodes.len() == 9);
+    let body = add()?;
+    let b = new Block(body.params, body.nodes, Exit::Jump(new Edge(1, [7])));
+    let done = new Block([w], Vec::new(), Exit::Return(0));
+    let g = transform_graph(new Graph([b, done], w), vectorize_graph)?;
+    assert!(g.blocks[0].nodes.len() == 8);
+}
+
+test("reject nonuniform operations, overlapping reads after writes and missing lanes") {
+    let f = add()?;
+    f.nodes[5] = Node::Apply(Binary::Sub, 4, 6);
+    let mixed = transform(f, vectorize)?;
+    assert!(mixed.nodes.len() == 8);
+    f.nodes[5] = Node::Apply(Binary::Add, 4, 6);
+    f.nodes[7] = Node::StoreAt(0, 0, 8);
+    let repeated = transform(f, vectorize)?;
+    assert!(repeated.nodes.len() == 8);
+    f.nodes[7] = Node::StoreAt(0, 8, 8);
+    f.nodes[0] = Node::Load(Width::I64, 1);
+    f.nodes[6] = Node::Store(0, 7);
+    let simple = transform(f, vectorize)?;
+    assert!(simple.nodes.len() == 1);
+    f.nodes[2] = Node::Store(0, 3);
+    f.nodes[4] = Node::Apply(Binary::Add, 3, 3);
+    let side = transform(f, vectorize)?;
+    assert!(side.nodes.len() == 8);
+    let stream = Function::new(f.params, Width::I64);
+    for i in 0..2 {
+        let a = stream.push(Node::LoadAt(Width::I64, 1, i * 8));
+        let b = stream.push(Node::LoadAt(Width::I64, 2, i * 8));
+        let v = stream.push(Node::Apply(Binary::Add, a, b));
+        let _ = stream.push(Node::StoreAt(0, i * 8, v));
+    }
+    stream.output = 0;
+    let ordered = transform(stream, vectorize)?;
+    assert!(ordered.nodes.len() == 8);
+}
+
+test("rewrite multiple snapshots and remap later addresses and block exits") {
+    let w = Width::I64;
+    let f = add()?;
+    let base = f.push(Node::Apply(Binary::Add, 1, 2));
+    for i in 0..2 {
+        let _ = f.push(Node::LoadAt(w, base, i * 8));
+    }
+    for i in 0..2 {
+        let _ = f.push(Node::LoadAt(w, 2, i * 8));
+    }
+    let x = f.push(Node::Apply(Binary::Xor, 12, 14));
+    let y = f.push(Node::Apply(Binary::Xor, 13, 15));
+    let _ = f.push(Node::StoreAt(0, 0, x));
+    let _ = f.push(Node::StoreAt(0, 8, y));
+    let result = f.push(Node::Load(w, base));
+    let b = new Block(f.params, f.nodes, Exit::Jump(new Edge(1, [result])));
+    let done = new Block([w], Vec::new(), Exit::Return(0));
+    let g = transform_graph(new Graph([b, done], w), vectorize_graph)?;
+    let first = g.blocks[0];
+    assert!(first.nodes.len() == 4 && first.nodes[3] == Node::Load(w, 4));
+    if let Node::Vector(_, args) = first.nodes[2] {
+        assert!(args[1] == 4);
+    } else {
+        assert!(false);
+    }
+    if let Exit::Jump(edge) = first.exit {
+        assert!(edge.args[0] == 6);
+    } else {
+        assert!(false);
+    }
+}
+
+test("only pack operations with matching vector semantics") {
+    for shape in [Shape::I32x4, Shape::I64x2] {
+        for op in [Binary::Add, Binary::Sub, Binary::Mul, Binary::And, Binary::Or, Binary::Xor] {
+            let k = Kernel::new(shape, 2);
+            k.output = k.push(Step::Apply(op, 0, 1));
+            let out = transform(scalarize(k)?, vectorize)?;
+            assert!(out.nodes.len() == 1);
+            if let Node::Vector(got, _) = out.nodes[0] {
+                assert!(got.steps[0] == k.steps[0]);
+            } else {
+                assert!(false);
+            }
+        }
+    }
+    for op in [Binary::DivS, Binary::MulHighU, Binary::RemU, Binary::RotR] {
+        let f = add()?;
+        f.nodes[4] = Node::Apply(op, 3, 5);
+        f.nodes[5] = Node::Apply(op, 4, 6);
+        let kept = transform(f, vectorize)?;
+        assert!(kept.nodes.len() == 8);
+    }
+    let f = add()?;
+    f.nodes[3] = Node::LoadAt(Width::I64, 1, 8);
+    let bases = transform(f, vectorize)?;
+    assert!(bases.nodes.len() == 8);
+    f.nodes[3] = Node::LoadAt(Width::I64, 2, 0);
+    let offset = transform(f, vectorize)?;
+    assert!(offset.nodes.len() == 8);
+}

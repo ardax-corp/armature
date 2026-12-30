@@ -7,6 +7,7 @@ typedef float singles __attribute__((vector_size(16)));
 typedef double doubles __attribute__((vector_size(16)));
 
 typedef unsigned __int128 bits;
+extern unsigned *packed_differences(unsigned *, const unsigned *, const unsigned *);
 extern bits integer_products(bits, bits, bits, bits);
 extern bits integer_products_blocks(bits, bits, bits, bits);
 extern bits integer_mix(bits, bits);
@@ -46,6 +47,11 @@ unsigned long long run_vector_value(void) {
     bits mask = ((bits)0xaabbccddeeff1234ULL << 64) | 0x56789abcdef01234ULL;
     bits expected = ((bits)0x3f01000100010001ULL << 64) | 0x8f000000000000ffULL;
     if (masked_bytes(x, y, mask) != (expected ^ mask)) return __LINE__;
+    // A one-lane overlap would corrupt the next load in a streaming loop.
+    unsigned data[] = {7, 9, 0, 0xffffffffu, 42, 3};
+    if (packed_differences(data + 1, data, data + 2) != data + 1) return __LINE__;
+    if (data[0] != 7 || data[1] != 7 || data[2] != 10 || data[3] != 0u - 42 ||
+        data[4] != 0xfffffffcu || data[5] != 3) return __LINE__;
     bits products = 0;
     for (unsigned shift = 0; shift < 128; shift += 32) {
         unsigned int a = x >> shift, b = y >> shift;

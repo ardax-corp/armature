@@ -1,3 +1,5 @@
+use armature::slp::vectorize;
+use armature::ir::transform;
 use armature::rv64::Rv64;
 use armature::builtins::riscv64_elf;
 use armature::ir::Node;
@@ -168,7 +170,26 @@ fn export_value(Module m, Native target, string name, Kernel k) -> Result<unit, 
     return Ok(());
 }
 
+// Four independent wrapping differences. Read all inputs before
+// writing the result so the destination can overlap either source.
+fn differences() -> Result<Function, Error> {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let values: Vec<int> = Vec::new();
+    for i in 0..4 {
+        let x = f.push(Node::LoadAt(Width::I32, 1, i * 4));
+        let y = f.push(Node::LoadAt(Width::I32, 2, i * 4));
+        values.push(f.push(Node::Apply(Binary::Sub, x, y)));
+    }
+    for i in 0..4 {
+        let _ = f.push(Node::StoreAt(0, i * 4, values[i]));
+    }
+    f.output = 0;
+    return transform(f, vectorize);
+}
+
 fn value_examples(Module m, Native target) -> Result<unit, Error> {
+    let _ = m.function("packed_differences", differences()?)?;
     let sum = Kernel::new(Shape::I32x4, 17);
     sum.output = 0;
     for i in 1..9 {

@@ -1,0 +1,267 @@
+// Optional straight-line vectorization for verified scalar IR. Each
+// candidate consumes exactly 8 or 16 nodes, all in one basic block.
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::passes::remap_node;
+use armature::flow::filled;
+
+// Count even uses by dead instructions. Rewriting must leave their
+// operands valid if the caller runs dead code elimination separately.
+fn last_references(Block b) -> Vec<int> {
+    let p = b.params.len();
+    let end = p + b.nodes.len();
+    let last = filled(end, -1);
+    for i in 0..b.nodes.len() {
+        let node = b.nodes[i];
+        if let Some(call) = variable_inputs(node) {
+            let (pointer, args) = call;
+            if pointer >= 0 {
+                last[pointer] = p + i;
+            }
+            for arg in args {
+                last[arg] = p + i;
+            }
+        } else {
+            let (a, c) = operands(node);
+            if a >= 0 {
+                last[a] = p + i;
+            }
+            if c >= 0 {
+                last[c] = p + i;
+            }
+        }
+    }
+    match b.exit {
+        Exit::Return(id) => {
+            last[id] = end;
+        },
+        Exit::Trap(reason, site) => {
+            last[reason] = end;
+            last[site] = end;
+        },
+        Exit::Jump(e) => {
+            for id in e.args {
+                last[id] = end;
+            }
+        },
+        Exit::Branch(cond, yes, no) => {
+            last[cond] = end;
+            for id in yes.args {
+                last[id] = end;
+            }
+            for id in no.args {
+                last[id] = end;
+            }
+        },
+        Exit::Unset => {},
+    }
+    return last;
+}
+
+fn source(Node node, Width w, int offset) -> int {
+    if let Node::LoadAt(width, base, disp) = node {
+        if width == w && disp == offset {
+            return base;
+        }
+    }
+    if offset == 0 {
+        if let Node::Load(width, base) = node {
+            if width == w {
+                return base;
+            }
+        }
+    }
+    return -1;
+}
+
+fn operation(Node node) -> Option<Step> {
+    if let Node::Float(op, _, _) = node {
+        return Some(Step::Float(op, 0, 1));
+    }
+    if let Node::Apply(op, _, _) = node {
+        if op == Binary::Add ||
+           op == Binary::Sub ||
+           op == Binary::Mul ||
+           op == Binary::And ||
+           op == Binary::Or ||
+           op == Binary::Xor {
+            return Some(Step::Apply(op, 0, 1));
+        }
+    }
+    return None;
+}
+
+// Follow each store back through its operation to two loads. All three
+// IDs must be distinct across lanes and inside the prefix. This accounts
+// for every node, ruling out intervening writes, calls and dependencies.
+fn candidate(Block b, int start) -> Option<(int, Node)> {
+    let w = match b.nodes[start] {
+        Node::Load(width, _) => width,
+        Node::LoadAt(width, _, _) => width,
+        default => Width::Void,
+    };
+    let shape = Shape::I32x4;
+    match w {
+        Width::I32 => {},
+        Width::I64 => {
+            shape = Shape::I64x2;
+        },
+        Width::F32 => {
+            shape = Shape::F32x4;
+        },
+        Width::F64 => {
+            shape = Shape::F64x2;
+        },
+        default => {
+            return None;
+        },
+    }
+    let n = lanes(shape);
+    if start + 4 * n > b.nodes.len() {
+        return None;
+    }
+    let p = b.params.len();
+    let first = p + start;
+    let limit = first + 3 * n;
+    let seen = 0;
+    let dest = -1;
+    let left = -1;
+    let right = -1;
+    let step: Option<Step> = None;
+    for i in 0..n {
+        let store = b.nodes[start + 3 * n + i];
+        let offset = i * (16 / n);
+        if let Node::StoreAt(_, disp, _) = store {
+            if disp != offset {
+                return None;
+            }
+        } else if i != 0 || !is_plain_store(store) {
+            return None;
+        }
+        let (id, out) = operands(store);
+        if id < first || id >= limit || out >= first {
+            return None;
+        }
+        let op = b.nodes[id - p];
+        let current = operation(op);
+        if current.is_none() {
+            return None;
+        }
+        let (a, c) = operands(op);
+        if a < first || c < first {
+            return None;
+        }
+        let x = source(b.nodes[a - p], w, offset);
+        let y = source(b.nodes[c - p], w, offset);
+        if x < 0 || y < 0 || x >= first || y >= first {
+            return None;
+        }
+        seen = seen | (1 << (id - first)) | (1 << (a - first)) | (1 << (c - first));
+        if i == 0 {
+            dest = out;
+            left = x;
+            right = y;
+            step = current;
+        } else if out != dest || left != x || right != y || current != step {
+            return None;
+        }
+    }
+    if seen != (1 << (3 * n)) - 1 {
+        return None;
+    }
+    if let Some(s) = step {
+        let k = Kernel::new(shape, 2);
+        k.output = k.push(s);
+        return Some((first + 4 * n, Node::Vector(k, [dest, left, right])));
+    }
+    return None;
+}
+
+fn is_plain_store(Node node) -> bool {
+    if let Node::Store(_, _) = node {
+        return true;
+    }
+    return false;
+}
+
+fn escapes(Vec<int> last, int start, int end) -> bool {
+    for id in start..end {
+        if last[id] >= end {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn rewrite(Block b) -> Option<Block> {
+    if b.nodes.len() < 8 {
+        return None;
+    }
+    let p = b.params.len();
+    let ids: Vec<int> = Vec::new();
+    let out = Block::new(b.params);
+    let i = 0;
+    while i < b.nodes.len() {
+        if i + 8 <= b.nodes.len() {
+            if let Some(region) = candidate(b, i) {
+                let (end, node) = region;
+                if ids.len() == 0 {
+                    ids = last_references(b);
+                }
+                if !escapes(ids, p + i, end) {
+                    // Once consumed, the same table maps old IDs to new ones.
+                    if out.nodes.len() == 0 {
+                        for id in 0..(p + i) {
+                            ids[id] = id;
+                        }
+                        for j in 0..i {
+                            out.nodes.push(b.nodes[j]);
+                        }
+                    }
+                    let _ = out.push(remap_node(node, ids));
+                    i = end - p;
+                    continue;
+                }
+            }
+        }
+        if out.nodes.len() != 0 {
+            ids[p + i] = out.push(remap_node(b.nodes[i], ids));
+        }
+        i += 1;
+    }
+    if out.nodes.len() == 0 {
+        return None;
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return Some(out);
+}
+
+fn vectorize(Function f) -> Function {
+    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output))) {
+        if let Exit::Return(id) = b.exit {
+            return new Function(f.params, f.result, b.nodes, id);
+        }
+    }
+    return f;
+}
+
+fn vectorize_graph(Graph g) -> Graph {
+    for i in 0..g.blocks.len() {
+        if let Some(b) = rewrite(g.blocks[i]) {
+            g.blocks[i] = b;
+        }
+    }
+    return g;
+}
