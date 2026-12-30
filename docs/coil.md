@@ -1011,8 +1011,10 @@ A compiler host can keep one Armature runtime attached to its thread
 and compile several independent modules without spawning the emitter or
 writing intermediate MIR files. This is an experimental bridge for
 **trusted format 35 sections**. The C interface version and the MIR
-format version are independent. The [proposed typed handoff](design.md#direct-coil-handoff)
-will also need explicit ownership and representation information.
+format version are independent. For a producer with native F32 and
+explicit precision changes, the [typed C interface](handoff.md)
+accepts standalone functions directly. Managed values still require
+the [archive driver](#compile-selected-functions-from-a-coil-archive).
 
 ### Build and try the Rust host
 

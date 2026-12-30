@@ -30,10 +30,13 @@ particular frontend. The following rules guide new APIs.
 ## Direct Coil handoff
 
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
-in-process interface. The following is a **version 1 proposal** for adapter
-fixtures. The [Linux shared library](coil.md#compile-in-process-on-linux)
-can receive an encoded section in memory. Its versioned C exports
-still use format 35 and do not implement the proposed typed records.
+in-process interface. The [typed scalar profile](handoff.md) implements
+the standalone subset of version 1.0 in the Linux shared library.
+It receives a borrowed word array, verifies signatures before lowering
+bodies, and emits one function at a time. The managed records, materialized
+layouts and explicit source origins below remain a proposal. The
+[archive and source bridge](coil.md#compile-in-process-on-linux) still
+uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
 

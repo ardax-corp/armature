@@ -1,0 +1,326 @@
+// Experimental standalone profile of the typed handoff. The host owns
+// aligned int64_t words for the duration of one synchronous call.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_exit;
+use armature::ir::infer_into;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::FloatCmp;
+use armature::ir::Conversion;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::node_width;
+use armature::targets::TargetSpec;
+use coil::objects::finish_object;
+use coil::optimize::prepare;
+use collections::set::HashSet;
+use text::Searchable;
+
+shared class Input {
+    data: ptr<int>,
+    size: int,
+    pub at: int,
+    names: Vec<string>,
+    signatures: Vec<Prototype>,
+    pub function: string,
+    pub block: int,
+    pub value: int,
+}
+
+impl Input {
+    fn word() -> Result<int, string> {
+        if self.at >= self.size {
+            raise "truncated typed input";
+        }
+        let v = self.data.at(self.at).read();
+        self.at += 1;
+        return Ok(v);
+    }
+
+    fn count(int maximum) -> Result<int, string> {
+        let n = self.word()?;
+        if n < 0 || n > maximum || n > self.size - self.at {
+            raise "invalid count " + n.show();
+        }
+        return Ok(n);
+    }
+
+    fn scalar() -> Result<Width, string> {
+        let tag = self.word()?;
+        return match tag {
+            1 => Ok(Width::Bool),
+            2 => Ok(Width::I32),
+            3 => Ok(Width::I64),
+            4 => Ok(Width::F32),
+            5 => Ok(Width::F64),
+            default => Err("unknown scalar type " + tag.show()),
+        };
+    }
+
+    fn params() -> Result<Vec<Width>, string> {
+        let n = self.count(MAX_ARGUMENTS)?;
+        let result: Vec<Width> = Vec::with_capacity(n);
+        for i in 0..n {
+            result.push(self.scalar()?);
+        }
+        return Ok(result);
+    }
+
+    fn args() -> Result<Vec<int>, string> {
+        let n = self.count(MAX_ARGUMENTS)?;
+        let ids: Vec<int> = Vec::with_capacity(n);
+        for i in 0..n {
+            ids.push(self.word()?);
+        }
+        return Ok(ids);
+    }
+
+    fn header() {
+        if self.word()? != 0x41524d54 {
+            raise "expected ARMT typed input";
+        }
+        let major = self.word()?;
+        let minor = self.word()?;
+        if major != 1 || minor < 0 {
+            raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
+        }
+        let features = self.word()?;
+        if features != 0 {
+            raise "unsupported required feature bits " + features.show();
+        }
+        let runtime = self.word()?;
+        if runtime != 0 {
+            raise "expected standalone runtime 0, received " + runtime.show();
+        }
+        let n = self.count(self.size)?;
+        if n == 0 || n != self.names.len() {
+            raise "function count does not match symbol list";
+        }
+        let seen: HashSet<string> = HashSet::new();
+        for name in self.names {
+            if name == "" || seen.contains(name) {
+                raise "empty or duplicate function name " + name;
+            }
+            let _ = seen.insert(name);
+            self.function = name;
+            let result = self.scalar()?;
+            let params = self.params()?;
+            self.signatures.push(new Prototype(params, result));
+        }
+    }
+
+    fn call(Vec<Width> widths) -> Result<Node, string> {
+        let index = self.word()?;
+        if index < 0 || index >= self.names.len() {
+            raise "unknown callee " + index.show();
+        }
+        let sig = self.signatures[index];
+        let args = self.args()?;
+        if args.len() != sig.params.len() {
+            raise "wrong argument count for " + self.names[index];
+        }
+        for i in 0..args.len() {
+            let v = args[i];
+            if v < 0 || v >= widths.len() || widths[v] != sig.params[i] {
+                raise "invalid argument " + i.show() + " for " + self.names[index];
+            }
+        }
+        return Ok(Node::Direct(self.names[index], args, sig.result));
+    }
+
+    fn instruction(Vec<Width> widths) -> Result<Node, string> {
+        let op = self.word()?;
+        if op == 1 {
+            let w = self.scalar()?;
+            let bits = self.word()?;
+            return Ok(Node::Const(w, bits));
+        }
+        if op == 2 {
+            return self.call(widths);
+        }
+        if op == 3 || op == 4 {
+            let kind = if op == 3 {
+                Conversion::Promote
+            } else {
+                Conversion::Demote
+            };
+            return Ok(Node::Convert(kind, self.word()?));
+        }
+        if (op < 10 || op > 15) && (op < 20 || op > 24) {
+            raise "unknown instruction " + op.show();
+        }
+        let x = self.word()?;
+        let y = self.word()?;
+        return match op {
+            10 => Ok(Node::Float(FloatOp::Add, x, y)),
+            11 => Ok(Node::Float(FloatOp::Sub, x, y)),
+            12 => Ok(Node::Float(FloatOp::Mul, x, y)),
+            13 => Ok(Node::Float(FloatOp::Div, x, y)),
+            14 => Ok(Node::CompareFloat(FloatCmp::Eq, x, y)),
+            15 => Ok(Node::CompareFloat(FloatCmp::Lt, x, y)),
+            20 => Ok(Node::Apply(Binary::Add, x, y)),
+            21 => Ok(Node::Apply(Binary::Sub, x, y)),
+            22 => Ok(Node::Apply(Binary::Mul, x, y)),
+            23 => Ok(Node::Apply(Binary::Eq, x, y)),
+            24 => Ok(Node::Apply(Binary::LtS, x, y)),
+            default => Err("unknown instruction " + op.show()),
+        };
+    }
+
+    fn edge() -> Result<Edge, string> {
+        let target = self.word()?;
+        let args = self.args()?;
+        return Ok(new Edge(target, args));
+    }
+
+    fn terminator() -> Result<Exit, string> {
+        let tag = self.word()?;
+        if tag == 1 {
+            return Ok(Exit::Return(self.word()?));
+        }
+        if tag == 2 {
+            return Ok(Exit::Jump(self.edge()?));
+        }
+        if tag == 3 {
+            let cond = self.word()?;
+            let yes = self.edge()?;
+            let no = self.edge()?;
+            return Ok(Exit::Branch(cond, yes, no));
+        }
+        if tag == 4 {
+            let reason = self.word()?;
+            let site = self.word()?;
+            return Ok(Exit::Trap(reason, site));
+        }
+        raise "unknown terminator " + tag.show();
+    }
+
+    fn body(int index) -> Result<Graph, string> {
+        let sig = self.signatures[index];
+        let n = self.count(self.size)?;
+        if n == 0 {
+            raise "expected an entry block";
+        }
+        let blocks: Vec<Block> = Vec::new();
+        let widths: Vec<Width> = Vec::new();
+        for i in 0..n {
+            self.block = i;
+            self.value = -1;
+            let params = if i == 0 {
+                sig.params
+            } else {
+                self.params()?
+            };
+            let b = Block::new(params);
+            widths.clear();
+            for w in params {
+                widths.push(w);
+            }
+            let count = self.count(self.size)?;
+            for j in 0..count {
+                self.value = widths.len();
+                let node = self.instruction(widths)?;
+                let width = match node_width(widths, widths.len(), node) {
+                    Ok(w) => w,
+                    Err(_) => {
+                        raise "invalid operand or scalar width";
+                    },
+                };
+                widths.push(width);
+                b.nodes.push(node);
+            }
+            self.value = -1;
+            b.exit = self.terminator()?;
+            blocks.push(b);
+        }
+        let graph = new Graph(blocks, sig.result);
+        // Forward edges need the destination declarations. Reuse one
+        // width row rather than retaining all value types across blocks.
+        for i in 0..n {
+            self.block = i;
+            let b = blocks[i];
+            widths = match infer_into(widths, b.params, b.nodes) {
+                Ok(row) => row,
+                Err(_) => {
+                    raise "invalid scalar body";
+                },
+            };
+            if let Err(error) = verify_exit(graph, i, widths, b.exit) {
+                let reason = match error {
+                    Error::EdgeWidth(_, to, arg) => "wrong type at edge to block " + to.show() +
+                                                    " argument " + arg.show(),
+                    Error::EdgeArity(_, to) => "wrong argument count at edge to block " + to.show(),
+                    Error::InvalidTarget(_, to) => "unknown target block " + to.show(),
+                    Error::InvalidLocal(_, v) => "unknown terminator value " + v.show(),
+                    Error::WrongResult => "wrong return type",
+                    Error::InvalidCondition(_) => "expected Bool or I32 condition",
+                    Error::InvalidTrapOperand(_, v) => "expected I64 trap operand at value " +
+                                                       v.show(),
+                    default => "invalid terminator",
+                };
+                raise reason;
+            }
+        }
+        self.block = -1;
+        return Ok(graph);
+    }
+
+    pub fn emit(TargetSpec spec, bool optimize, bool tables) -> Result<Vec<byte>, string> {
+        self.header()?;
+        let module = spec.open(tables)?;
+        for i in 0..self.names.len() {
+            self.function = self.names[i];
+            self.block = -1;
+            self.value = -1;
+            let graph = self.body(i)?;
+            let ready = prepare(graph, optimize)?;
+            if module.graph(self.function, ready).is_err() {
+                raise "target cannot emit typed function";
+            }
+        }
+        if self.at != self.size {
+            raise "trailing typed input";
+        }
+        return finish_object(module);
+    }
+}
+
+fn compile_typed(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Result<Vec<byte>, string> {
+    let spec = TargetSpec::parse(target)?;
+    if (flags & ~3) != 0 {
+        raise "unknown Armature v1 flags " + flags.show();
+    }
+    let data = input as ptr<int>;
+    if data.is_null() || count <= 0 {
+        raise "expected a nonempty typed word array";
+    }
+    let reader = new Input(data, count, 0, symbols.split(","), Vec::new(), "", -1, -1);
+    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0) {
+        Ok(bytes) => Ok(bytes),
+        Err(message) => {
+            let context = "typed input at word " + reader.at.show();
+            if reader.function != "" {
+                context += " in " + reader.function;
+            }
+            if reader.block >= 0 {
+                context += " block " + reader.block.show();
+            }
+            if reader.value >= 0 {
+                context += " value " + reader.value.show();
+            }
+            Err(context + ": " + message)
+        },
+    };
+}

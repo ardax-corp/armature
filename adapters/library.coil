@@ -1,5 +1,5 @@
-// Versioned C entry points for an in-process host. The request payload
-// is still Coil's native MIR section. No pointers survive an export.
+// Versioned synchronous C entry points. No pointers survive an export.
+use coil::handoff::compile_typed;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
 use coil::objects::finish_object;
@@ -149,4 +149,14 @@ extern fn armature_copy_v1(Compilation result, ptr output, int capacity) -> int 
         p.at(i).write(result.object[i]);
     }
     return n;
+}
+
+extern fn armature_compile_typed_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return compilation(compile_typed(target, symbols, input, count, flags));
 }
