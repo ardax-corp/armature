@@ -84,6 +84,10 @@ mod_eight irem 8
 DIVISORS
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/division.c "${division[@]}" -o target/division
 target/division
+# The binary reader compares these with the corresponding archive bodies.
+for name in wrap_mix fits_product guarded_wrap square_root; do
+    coil dissect --fold-calls off --root "$stdlib" --fn "$name" adapters/fixtures/numeric.coil >"target/$name.mir"
+done
 math=()
 for name in power_of remainder_of power_mod; do
     coil dissect --fold-calls off --root "$stdlib" --fn "$name" adapters/fixtures/math_ops.coil >"target/$name.mir"

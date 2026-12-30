@@ -585,49 +585,19 @@ impl Reader {
         if count != arity || w != expected {
             raise "invalid numeric MIR signature";
         }
-        if host == 261 {
-            block.nodes.push(Node::Unary(Unary::Sqrt, self.value(w)?));
-            block.outputs.push(dst);
-            return;
-        }
-        let x = self.value(Width::I64)?;
-        if host == 265 {
-            if position(block.outputs, -1) < 0 {
-                block.nodes.push(Node::Const(Width::I64, 0));
-                block.outputs.push(-1);
-            }
-            block.nodes.push(Node::Apply(Binary::Sub, -1, x));
-        } else {
-            let y = self.value(Width::I64)?;
-            if host == 266 {
-                // IDs above the type table are private to the expansion.
-                // Compare the signed high half against the low half's sign.
-                let lo = self.count + 4 * dst;
-                let _ = wrapping.insert(lo);
-                block.nodes.push(Node::Apply(Binary::Mul, x, y));
-                block.outputs.push(lo);
-                block.nodes.push(Node::Apply(Binary::MulHighS, x, y));
-                block.outputs.push(lo + 1);
-                block.nodes.push(Node::Const(Width::I64, 63));
-                block.outputs.push(lo + 2);
-                block.nodes.push(Node::Apply(Binary::ShrS, lo, lo + 2));
-                block.outputs.push(lo + 3);
-                block.nodes.push(Node::Apply(Binary::Eq, lo + 1, lo + 3));
-                block.outputs.push(dst);
-                let _ = flags.insert(dst, false);
-                return;
-            }
-            let op = if host == 262 {
-                Binary::Add
-            } else if host == 263 {
-                Binary::Sub
+        let x = self.value(
+            if host == 261 {
+                Width::F64
             } else {
-                Binary::Mul
-            };
-            block.nodes.push(Node::Apply(op, x, y));
-        }
-        block.outputs.push(dst);
-        let _ = wrapping.insert(dst);
+                Width::I64
+            },
+        )?;
+        let y = if arity == 2 {
+            self.value(Width::I64)?
+        } else {
+            -1
+        };
+        block.numeric(host, dst, x, y, self.count, flags, wrapping);
     }
 
     // Only the entry table and these merge operands admit a HeapRef.

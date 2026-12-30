@@ -39,7 +39,8 @@ fn position(Vec<int> ids, int needle) -> int {
 
 fn number(string token, string prefix) -> Result<int, string> {
     let n = parse_int(token.replace_first(prefix, ""))?;
-    if n < 0 || token != prefix + n.show() {
+    // Coil ValueId and BlockId are u32. Keep expansion IDs outside this range.
+    if n < 0 || n > 4294967295 || token != prefix + n.show() {
         raise "invalid MIR ID " + token;
     }
     return Ok(n);
@@ -300,12 +301,67 @@ impl Source {
         raise "missing phi input from bb" + from.show();
     }
 
+    // Frozen prelude::num hosts 261..266. Both readers reserve four
+    // private IDs per destination above their source value range.
+    pub fn numeric(
+        int host,
+        int dst,
+        int x,
+        int y,
+        int limit,
+        HashMap<int, bool> flags,
+        HashSet<int> wrapping,
+    ) {
+        if host == 261 {
+            self.nodes.push(Node::Unary(Unary::Sqrt, x));
+            self.outputs.push(dst);
+            return;
+        }
+        if host == 265 {
+            if position(self.outputs, -1) < 0 {
+                self.nodes.push(Node::Const(Width::I64, 0));
+                self.outputs.push(-1);
+            }
+            self.nodes.push(Node::Apply(Binary::Sub, -1, x));
+        } else {
+            if host == 266 {
+                // IDs above the type table are private to the expansion.
+                // Compare the signed high half against the low half's sign.
+                let lo = limit + 4 * dst;
+                let _ = wrapping.insert(lo);
+                self.nodes.push(Node::Apply(Binary::Mul, x, y));
+                self.outputs.push(lo);
+                self.nodes.push(Node::Apply(Binary::MulHighS, x, y));
+                self.outputs.push(lo + 1);
+                self.nodes.push(Node::Const(Width::I64, 63));
+                self.outputs.push(lo + 2);
+                self.nodes.push(Node::Apply(Binary::ShrS, lo, lo + 2));
+                self.outputs.push(lo + 3);
+                self.nodes.push(Node::Apply(Binary::Eq, lo + 1, lo + 3));
+                self.outputs.push(dst);
+                let _ = flags.insert(dst, false);
+                return;
+            }
+            let op = if host == 262 {
+                Binary::Add
+            } else if host == 263 {
+                Binary::Sub
+            } else {
+                Binary::Mul
+            };
+            self.nodes.push(Node::Apply(op, x, y));
+        }
+        self.outputs.push(dst);
+        let _ = wrapping.insert(dst);
+    }
+
     pub fn instruction(
         string line,
         HashMap<int, bool> flags,
         string name,
         int self_label,
         bool libm,
+        HashSet<int> wrapping,
     ) {
         if self.ended {
             raise "instruction after terminator";
@@ -386,6 +442,39 @@ impl Source {
                 let no = number(words[5], "v")?;
                 self.split = Some(new Split(false, dst, width, yes, no, Vec::new()));
                 self.ended = true;
+                return;
+            }
+            if op.starts_with("host.num_") {
+                let host = if op == "host.num_sqrt" {
+                    261
+                } else if op == "host.num_wrapping_add" {
+                    262
+                } else if op == "host.num_wrapping_sub" {
+                    263
+                } else if op == "host.num_wrapping_mul" {
+                    264
+                } else if op == "host.num_wrapping_neg" {
+                    265
+                } else if op == "host.num_mul_fits" {
+                    266
+                } else {
+                    raise "unsupported numeric MIR operation";
+                };
+                let x = -1;
+                let y = -1;
+                if host == 261 || host == 265 {
+                    if words.len() != 4 {
+                        raise "expected one numeric operand";
+                    }
+                    x = number(words[3], "v")?;
+                } else {
+                    if words.len() != 5 || !words[3].ends_with(",") {
+                        raise "expected two numeric operands";
+                    }
+                    x = number(words[3].replace_first(",", ""), "v")?;
+                    y = number(words[4], "v")?;
+                }
+                self.numeric(host, dst, x, y, 4294967296, flags, wrapping);
                 return;
             }
             if op == "ineg" && words.len() == 4 {
@@ -803,6 +892,7 @@ fn parse_body(
     let signature: Vec<Width> = Vec::new();
     let result_type = Width::I64;
     let flags: HashMap<int, bool> = HashMap::new();
+    let wrapping: HashSet<int> = HashSet::new();
     let arity = -1;
     let closed = false;
     for raw in dump.split("\n") {
@@ -880,7 +970,7 @@ fn parse_body(
                 raise "missing block";
             }
             let last = blocks.len() - 1;
-            blocks[last].instruction(line, flags, name, self_label, libm)?;
+            blocks[last].instruction(line, flags, name, self_label, libm, wrapping)?;
             if let Some(choice) = blocks[last].split {
                 // Keep the MIR label for outgoing phi inputs. A negative
                 // label prevents MIR jumps into the middle of a block.
@@ -902,7 +992,7 @@ fn parse_body(
         flags,
         handler,
         self_label >= 0 || libm,
-        HashSet::new(),
+        wrapping,
         Trace::new(false),
     );
 }

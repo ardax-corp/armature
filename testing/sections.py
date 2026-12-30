@@ -212,6 +212,19 @@ def numeric():
             ["target/test-section", arch, names, path, "numeric_trap"]))
         relocations = subprocess.check_output(["readelf", "-rW", obj], text=True)
         assert relocations.count("numeric_trap") == 1, relocations
+    # Same fixture through both readers. Include the trap relocation and
+    # exercise both pipelines on every built-in object target.
+    for name, body in bodies.items():
+        one = Path(f"target/{name}.cnmir")
+        one.write_bytes(header + struct.pack("<I", 1) + body)
+        for arch in ("x86_64", "aarch64", "riscv64", "riscv64+v",
+                     "x86_64-macos", "aarch64-macos", "x86_64-windows"):
+            for flags in ([], ["--optimize"]):
+                section = subprocess.check_output(
+                    ["target/test-section", arch, name, one, "numeric_trap", *flags])
+                text = subprocess.check_output(
+                    ["target/test-import", arch, name, f"target/{name}.mir", "numeric_trap", *flags])
+                assert section == text, (name, arch, flags)
     # tag, destination, no high result, native ID, plain layout, arity, argument
     sqrt = struct.pack("<BIBIBII", 28, 1, 0, 261, 0, 1, 0)
     assert data.count(sqrt) == 1

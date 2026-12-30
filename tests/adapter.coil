@@ -285,3 +285,21 @@ test("text math calls need explicit binding and binary64 operands") {
     let bad = "func @f(v0: i64, v1: f64) -> f64 {\nbb0:\nv2 = frem v0, v1\nreturn v2\n}";
     assert!(import_with_libm(bad, "f", "").is_err());
 }
+
+test("numeric host signatures and private product IDs") {
+    assert!(rejected("v1 = host.num_wrapping_add v0\nreturn v1"));
+    assert!(rejected("v1 = host.num_wrapping_neg v0, v0\nreturn v1"));
+    assert!(rejected("v1 = host.num_bad v0\nreturn v1"));
+    assert!(rejected("v1 = host.num_sqrt v0\nreturn v1"));
+    assert!(rejected("v1 = host.num_mul_fits v0, v0\nreturn v4294967300"));
+    let source = "func @f(v0: i64, v1: i64) -> i64 {\nbb0:\nv4294967295 = host.num_mul_fits v0, v1\nbrif v4294967295, bb1, bb2\nbb1:\nv2 = host.num_wrapping_mul v0, v1\nreturn v2\nbb2:\nreturn v0\n}";
+    let graph = import_with_handler(source, "f", "report")?;
+    assert!(graph.blocks.len() == 3);
+    for block in graph.blocks {
+        for node in block.nodes {
+            if let Node::Direct(_, _, _) = node {
+                raise "wrapping product or fit check called the overflow handler";
+            }
+        }
+    }
+}

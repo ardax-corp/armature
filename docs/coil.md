@@ -277,6 +277,7 @@ by the installed compiler. This prototype accepts the following subset.
 | Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv`, [`fpow` and `frem` with `--libm`](#floating-power-and-remainder) |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
 | FFI bit conversions | `host.ffi_f32_bits`, `host.ffi_f32_from_bits` |
+| [Numeric intrinsics](#numeric-intrinsics) | `host.num_sqrt`, `host.num_mul_fits`, `host.num_wrapping_add`, `host.num_wrapping_sub`, `host.num_wrapping_mul`, `host.num_wrapping_neg` |
 | Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64`, `fround32.f64.f64` |
 | Selection | `select.i64`, `select.bool`, `select.f64` with a Boolean condition and two values of the specified type |
 | Control flow | `phi.i64`, `phi.f64`, `phi.bool`, `jump`, `brif`, `return` |
@@ -309,6 +310,35 @@ dominance. Conversion for native targets adds arguments to intermediate
 blocks only for live values. These extra arguments count toward the
 native limit of 256 parameters per block on all three targets. Unreachable
 blocks, missing phi inputs and invalid definitions fail import.
+
+## Numeric intrinsics
+
+Both the text and binary MIR readers recognize six scalar `prelude::num` operations.
+All lower to ordinary Armature IR without linking a runtime helper.
+
+| Coil operation | Result |
+| --- | --- |
+| `sqrt(x)` | F64 square root, preserving negative zero |
+| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)`, `wrapping_neg(a)` | I64 arithmetic modulo 2⁶⁴ |
+| `mul_fits(a, b)` | Boolean indicating whether the signed product fits I64 |
+
+For example, in `wrapping_add(a, b) + b`, only the final addition can
+raise an overflow trap. An overflowing product passed to `mul_fits`
+returns false. See the [numeric fixture](../adapters/fixtures/numeric.coil)
+for the imports. The adapter checks operand types and arity. No host binding
+or `--libm` flag is required.
+
+Compile the wrapping example from text MIR and inspect its dependencies.
+
+```sh
+scripts/coil-object.sh adapters/fixtures/numeric.coil wrap_mix x86_64 target/wrap_mix.o --optimize
+nm -u target/wrap_mix.o
+```
+
+The undefined symbol list should be empty. For `guarded_wrap`, supply a
+[trap handler](#integer-traps) to report the checked addition at MIR site 3.
+The text reader accepts Coil's unsigned 32-bit block and value IDs. Its
+private temporaries for `mul_fits` cannot be referenced by input MIR.
 
 ## Floating power and remainder
 
@@ -847,25 +877,11 @@ the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with matching outer
 and inner names, entry block zero, scalar arguments and one scalar result.
 It supports the integer, floating-point, Boolean, phi and select operations
-described above. [Explicit dispatchers](#dispatch-function-parameters)
+described above, including the [numeric intrinsics](#numeric-intrinsics).
+[Explicit dispatchers](#dispatch-function-parameters)
 support indirect calls through incoming function parameters. General
 heap operations, cleanup pads and multiword results are unsupported.
 For source-level diagnostics, opt into [trap locations](#report-source-locations-for-traps).
-
-The binary reader also recognizes six scalar `prelude::num` operations.
-All lower to ordinary Armature IR without linking a runtime helper.
-
-| Coil operation | Result |
-| --- | --- |
-| `sqrt(x)` | F64 square root, preserving negative zero |
-| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)`, `wrapping_neg(a)` | I64 arithmetic modulo 2⁶⁴ |
-| `mul_fits(a, b)` | Boolean indicating whether the signed product fits I64 |
-
-For example, in `wrapping_add(a, b) + b`, only the final addition can
-raise an overflow trap. An overflowing product passed to `mul_fits`
-returns false. See the [numeric fixture](../adapters/fixtures/numeric.coil)
-for the imports. The reader rejects unbound host IDs, non-scalar layouts
-and mismatched operand or result types.
 
 To try the file-based driver on an actual compiler fixture, run from
 the repository root with the usual toolkit and standard library installed.
