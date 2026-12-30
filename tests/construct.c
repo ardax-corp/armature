@@ -26,6 +26,10 @@ extern word *result_error(word *, word, word *);
 extern word outcome(word *, word *, word *, _Bool);
 extern word *status(word *, word *, _Bool);
 
+extern word *own_option(word *, word *, word *) __asm__("optional_value$own");
+extern word *own_error(word *, word, word *) __asm__("result_error$own");
+
+static word dropped, empty_drops;
 static word tagged;
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
@@ -53,7 +57,14 @@ word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra)
     return result;
 }
 word coil_native_rc(word *ctx, word *object, word action) {
-    if (ctx != context || *ctx || action) __builtin_trap();
+    if (ctx != context || *ctx || action > 1) __builtin_trap();
+    if (action) {
+        ++dropped;
+        if (!object) {
+            ++empty_drops;
+            return 0;
+        }
+    }
     // Match Coil's find_object normalization of a tagged Err.
     if ((word)object & 1) {
         ++tagged;
@@ -61,7 +72,12 @@ word coil_native_rc(word *ctx, word *object, word action) {
     }
     for (word i = 0; i < 6; ++i) {
         if (object == objects[i]) {
-            ++owners[i];
+            if (action) {
+                if (!owners[i]) __builtin_trap();
+                --owners[i];
+            } else {
+                ++owners[i];
+            }
             return 0;
         }
     }
@@ -151,5 +167,14 @@ int main(void) {
         tagged != 1 || owners[2] != 4) return 30;
     if (status(context, p, 1) || owners[0] != 10) return 31;
     if (status(context, p, 0) != p || owners[0] != 11 || tagged != 1) return 32;
+    if (own_option(context, 0, fallback) != fallback || owners[2] != 4 ||
+        dropped != 1 || empty_drops != 1) return 33;
+    if (own_option(context, p, fallback) != p || owners[2] != 3 || owners[0] != 11) return 34;
+    if (own_error(context, ok, fallback) != fallback || owners[0] != 10 ||
+        owners[2] != 3) return 35;
+    if (own_error(context, err, fallback) != p || owners[2] != 2 || owners[0] != 10) return 36;
+    // Aliased arguments carry two owners. Only one survives the call.
+    if (own_error(context, err, p) != p || owners[0] != 9 || dropped != 5 ||
+        empty_drops != 1 || tagged != 1) return 37;
     return 0;
 }

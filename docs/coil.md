@@ -1125,8 +1125,8 @@ it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 187 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 577 retains and 119 releases to the real
-runtime. Of the 34 string stores,
+checks, 85 appends, 34 reference stores, 602 retains and 153 release calls to the
+real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1319,7 +1319,34 @@ branch proves the expected variant before exposing the reference.
 The test must be in the immediate predecessor. A returned reference
 must wrap a borrowed parameter and end with an unconditional retain of
 the encoded word. A zero literal needs no retain in `niche_opt` returns.
-Owning input variants and multiword results are still unsupported.
+Multiword results are still unsupported.
+
+#### Consume an option or result
+
+When Coil emits a `$own` variant for the last use of a value, select that
+exact entry. Quote the names to prevent shell expansion.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil 'optional_value$own,result_error$own' \
+    x86_64 target/consume.o --coil-rc
+```
+
+These two selectors consume both input positions. They return one
+owned `Sample` without an extra retain. Pass the context first and
+supply an independent owner for every nonempty input, even if the
+sample and the fallback are the same object.
+
+| Selector | On a payload hit | Otherwise |
+| --- | --- | --- |
+| `optional_value$own` | Transfer the sample and release the fallback | Release the zero word and transfer the fallback |
+| `result_error$own` | Clear the error bit, transfer the sample and release the fallback | Release the successful sample and transfer the fallback |
+
+The adapter verifies the guard and tracks the original owner through
+the pointer conversion. A release consumes that owner, so a later
+return of the converted pointer is rejected. Follow the
+[ownership rules](#transfer-owned-parameters) for caller cleanup.
+These selectors accept one-word inputs and return plain references.
+Producing a new tagged result from a consumed input remains unsupported.
 
 ### Read fields from borrowed objects
 
@@ -2110,8 +2137,8 @@ live. A managed return must transfer exactly one remaining argument.
 A scalar return must release all incoming owners before returning.
 The verifier rejects length reads, indexed reads and writes after release.
 
-Owning functions support length reads, scalar constants, comparisons and
-branches. [Checked arithmetic](#defer-releases-after-an-arithmetic-failure)
+Owning functions support length reads, scalar constants, comparisons,
+branches and [one-word selectors](#consume-an-option-or-result). [Checked arithmetic](#defer-releases-after-an-arithmetic-failure)
 requires cleanup support. Calls to other functions, conditional releases
 and fresh managed allocations remain unsupported.
 The adapter leaves the choice between the two variants to the driver.

@@ -2129,9 +2129,9 @@ impl Reader {
                 }
             }
             if (kind != 4 && kind != 5) || position(entry.inputs, object) < 0 {
-                raise "expected borrowed MIR niche parameter";
+                raise "expected MIR niche parameter";
             }
-            unwraps.push(new Unwrap(block.label, object, kind, object != src));
+            unwraps.push(new Unwrap(block.label, dst, object, kind, object != src));
             let _ = payload_refs.insert(dst);
             block.nodes.push(Node::Apply(Binary::Or, src, src));
             block.outputs.push(dst);
@@ -2596,10 +2596,12 @@ impl Reader {
         for i in 0..arity {
             let id = self.word()?;
             if runtime &&
-               !owned &&
                id < self.count &&
                (self.data[self.types + id] as int == 4 || self.data[self.types + id] as int == 5) {
                 niche = true;
+                if owned {
+                    owners.push(id);
+                }
                 entry.params.push(Width::I64);
             } else if id < self.count && self.data[self.types + id] as int == 3 {
                 if owned {
@@ -3223,6 +3225,11 @@ impl Reader {
                     returned = true;
                 } else if owned {
                     block.operand = self.word()?;
+                    if niche &&
+                       (block.operand >= self.count ||
+                        self.data[self.types + block.operand] as int != 3) {
+                        raise "expected unwrapped MIR owner return";
+                    }
                     returned = true;
                 } else if managed {
                     let value = self.word()?;
@@ -3331,7 +3338,16 @@ impl Reader {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
-            blocks = verify_owned(blocks, starts, owners, !scalar_return, handler, zero)?;
+            blocks = verify_owned(
+                blocks,
+                starts,
+                owners,
+                !scalar_return,
+                handler,
+                zero,
+                niche,
+                unwraps,
+            )?;
         }
         if managed && !returned {
             raise "missing managed MIR return";

@@ -185,6 +185,8 @@ fn main() {
     println(saved_value(events[2], a).x.show())?;
     println(events.len().show())?;
     let b = sample(12, 0.125, false);
+    println(optional_value(maybe_sample(a, b.active), b).x.show())?;
+    println(result_error(outcome(b, a, b.active), b).x.show())?;
     let p = pair(a, b);
     println(p.first.x.show())?;
     println(p.second.y.show())?;

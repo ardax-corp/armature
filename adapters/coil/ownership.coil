@@ -1,8 +1,9 @@
-// Check owning functions before SSA localization. Each HeapRef argument
+// Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
 use armature::ir::{Node, Width};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::mir::Source;
+use coil::niche::Unwrap;
 use coil::mir::position;
 use collections::map::HashMap;
 
@@ -45,6 +46,8 @@ fn verify_owned(
     bool transfer,
     string handler,
     int zero,
+    bool niche,
+    Vec<Unwrap> unwraps,
 ) -> Result<Vec<Source>, string> {
     let checked = handler + "!checked";
     let writing = handler + "!writing";
@@ -75,6 +78,15 @@ fn verify_owned(
         }
         for j in 0..block.nodes.len() {
             let node = block.nodes[j];
+            // Option tests, result tag operations and payload casts read
+            // the owner's word. They never create another owner.
+            if niche {
+                if let Node::Apply(_, source, _) = node {
+                    if position(params, source) >= 0 {
+                        access_owner(live, params, source, false)?;
+                    }
+                }
+            }
             if let Node::Direct(target, args, _) = node {
                 if target == length && args.len() == 1 {
                     access_owner(live, params, args[0], false)?;
@@ -116,7 +128,16 @@ fn verify_owned(
         blocks[index] = block;
         if block.successors.len() == 0 {
             if transfer {
-                access_owner(live, params, block.operand, true)?;
+                // Transfer the original argument's owner even if the
+                // returned pointer has had its error bit removed.
+                let owner = block.operand;
+                for cast in unwraps {
+                    if cast.dst == block.operand {
+                        owner = cast.object;
+                        break;
+                    }
+                }
+                access_owner(live, params, owner, true)?;
             }
             for word in live {
                 if word != 0 {

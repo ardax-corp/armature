@@ -807,6 +807,27 @@ def niche_checks():
         assert data.count(old) == 1
         reject(data.replace(old, new), error, "outcome", "--coil-rc")
 
+    # The consuming selectors have no cleanup pad. Bound each at its
+    # absent paired body after the fixed-width type and label header.
+    archive = Path("target/construct.ccoil").read_bytes()
+    for name, token, result in [("optional_value$own", 6, 3), ("result_error$own", 10, 8)]:
+        key = struct.pack("<I", len(name)) + name.encode()
+        start = archive.index(key, archive.index(b"CNMIR"))
+        end = archive.index(b"\xff" * 4, start + len(key) + 8) + 4
+        data = prefix + archive[start:end]
+        path = Path("target/niche-owned.cnmir")
+        path.write_bytes(data)
+        subprocess.check_output(["target/test-section", "x86_64", name, path, "--coil-rc"])
+        release = struct.pack("<BIIB", 53, token, 1, 0)
+        ret = struct.pack("<BBIBI", 2, 1, result, 0, 0)
+        assert data.count(release) == data.count(ret) == 1
+        reject(data.replace(release, struct.pack("<BIIB", 53, token, 0, 0)),
+               "already consumed", name, "--coil-rc")
+        reject(data.replace(ret, struct.pack("<BBIBI", 2, 1, 1, 0, 0)),
+               "already consumed", name, "--coil-rc")
+        reject(data.replace(ret, struct.pack("<BBIBI", 2, 1, 0, 0, 0)),
+               "unwrapped MIR owner return", name, "--coil-rc")
+
 
 def product_mutations():
     header, bodies = fixture_bodies("products")

@@ -51,6 +51,9 @@ fn main() {
         if let Err(failed) = status(left, n >= 0) {
             println(failed.x.show())?;
         }
+        // Final uses exercise the consuming entry points as well.
+        println(optional_value(maybe_sample(left, n < 0), right).x.show())?;
+        println(result_error(outcome(right, left, n >= 0), right).x.show())?;
         // Escape through a vector so the caller uses the managed result
         // ABI even when Coil can specialize immediate matches to $words.
         let events: Vec<Event> = [empty(), reading(n, -2.25, n < 0), saved(left, n + 4)];
