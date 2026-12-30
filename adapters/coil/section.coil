@@ -1439,7 +1439,7 @@ impl Reader {
         block.outputs.push(token);
     }
 
-    fn reserve_lanes(
+    fn reserve_vector(
         Source block,
         string handler,
         int context,
@@ -2567,6 +2567,7 @@ impl Reader {
     }
 
     fn managed_call(
+        bool forward_handle,
         Vec<int> uses,
         Source entry,
         Source block,
@@ -2575,9 +2576,19 @@ impl Reader {
         Trace trace,
     ) -> Result<(int, int, string), string> {
         let dst = self.word()?;
-        let first = self.width(dst)?;
+        let first = if forward_handle {
+            if dst >= self.count || self.data[self.types + dst] as int != 3 {
+                raise "expected MIR heap call result";
+            }
+            Width::I64
+        } else {
+            self.width(dst)?
+        };
         let result = first;
         let extra = self.octet()?;
+        if forward_handle && extra != 0 {
+            raise "expected single MIR heap call result";
+        }
         let high = -1;
         let second = Width::I64;
         let high_kind = 255;
@@ -3654,14 +3665,19 @@ impl Reader {
 
     // coil_native_alloc copies an array from full-width words, including
     // for byte storage. The runtime owns allocation and object layout.
-    fn runtime_array(Source block, string handler, int context) -> Result<int, string> {
+    fn runtime_array(
+        Source block,
+        string handler,
+        int context,
+        bool empty_only,
+    ) -> Result<int, string> {
         let dst = self.word()?;
         if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR array result";
         }
         self.expect(0)?; // MirAllocKind::Array
         let count = self.word()?;
-        if count > (self.data.len() - self.at) / 4 || count > 4080 / 8 {
+        if (empty_only && count != 0) || count > (self.data.len() - self.at) / 4 || count > 4080 / 8 {
             raise "invalid MIR array size";
         }
         let kind = self.temporary(block, Node::Const(Width::I64, 0));
@@ -3685,7 +3701,7 @@ impl Reader {
             let _ = self.temporary(block, Node::StoreAt(words, i * 8, value));
         }
         let storage = self.word()?;
-        if (storage != 1 && storage != 3) ||
+        if (storage != 1 && storage != 3 && !(storage == 2 && count == 0)) ||
            (storage == 1 && element == Width::Bool) ||
            (storage == 3 && element == Width::F64) {
             raise "unsupported MIR array storage";
@@ -4151,6 +4167,43 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                // Empty Vec::with_capacity has no compiler home. Treat
+                // the retained result as one temporary cleanup root until
+                // the checked reservation transfers it to the caller.
+                if tag == 16 &&
+                   i == 0 &&
+                   n == 1 &&
+                   count == 3 &&
+                   retention == Retention::Cleanup &&
+                   !owned &&
+                   kind == 3 &&
+                   arity == 1 &&
+                   self.at + 4 < self.data.len() &&
+                   self.data[self.at + 4] as int == 0 {
+                    let size = entry.inputs[1];
+                    if self.width(size)? != Width::I64 {
+                        raise "expected MIR integer capacity";
+                    }
+                    let id = self.runtime_array(block, handler, context, true)?;
+                    self.check_bail(block, handler, context, trace, id);
+                    self.expect(52)?;
+                    let token = self.value(Width::Bool)?;
+                    let _ = self.home_words.insert(token);
+                    self.pad_word(id)?;
+                    self.expect(0)?;
+                    self.runtime_count(block, handler, context, id, 0);
+                    let _ = elements.insert(id, 0);
+                    builder = true;
+                    checked_helpers = true;
+                    let _ = self.temporary(
+                        block,
+                        Node::Direct("!builder_home", [0, id], Width::I64),
+                    );
+                    self.expect(28)?;
+                    self.reserve_vector(block, handler, context, trace, id, size)?;
+                    consumed = i + 3;
+                    continue;
+                }
                 // A fresh scalar pair vector has a single owner from its
                 // initial retain through every append to the final return.
                 if tag == 16 &&
@@ -4216,7 +4269,7 @@ impl Reader {
                    i == allocation_at + 4 &&
                    capacity >= 0 &&
                    initial_vector >= 0 {
-                    self.reserve_lanes(block, handler, context, trace, initial_vector, capacity)?;
+                    self.reserve_vector(block, handler, context, trace, initial_vector, capacity)?;
                     reserved_at = i;
                     continue;
                 }
@@ -4267,6 +4320,7 @@ impl Reader {
                         raise "incomplete MIR option append";
                     }
                     let (lo, hi, key) = self.managed_call(
+                        false,
                         element_uses,
                         entry,
                         block,
@@ -4764,8 +4818,17 @@ impl Reader {
                     count_result = true;
                     continue;
                 }
-                if tag == 8 && scalar_return && !owned {
+                // A direct heap result already carries the callee's
+                // retain. Transfer it only at the return of this block.
+                let forward_handle = retention == Retention::Cleanup &&
+                                     kind == 3 &&
+                                     n == 1 &&
+                                     i + 1 == count &&
+                                     pending < 0 &&
+                                     retained < 0;
+                if tag == 8 && (scalar_return || forward_handle) && !owned {
                     let (lo, hi, key) = self.managed_call(
+                        forward_handle,
                         element_uses,
                         entry,
                         block,
@@ -4773,10 +4836,13 @@ impl Reader {
                         handler,
                         trace,
                     )?;
-                    if compare_call &&
-                       self.at + 15 < self.data.len() &&
-                       self.data[self.at] as int == 4 &&
-                       self.data[self.at + 15] as int == 53 {
+                    if forward_handle {
+                        retained = lo;
+                        constructed = true;
+                    } else if compare_call &&
+                              self.at + 15 < self.data.len() &&
+                              self.data[self.at] as int == 4 &&
+                              self.data[self.at + 15] as int == 53 {
                         if lo == hi ||
                            self.width(lo)? != Width::I64 ||
                            self.width(hi)? != Width::I64 {
@@ -5084,7 +5150,11 @@ impl Reader {
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
-                    pending = self.runtime_array(block, handler, context)?;
+                    pending = self.runtime_array(block, handler, context, false)?;
+                    if retention == Retention::Cleanup {
+                        self.check_bail(block, handler, context, trace, pending);
+                        checked_helpers = true;
+                    }
                     continue;
                 }
                 if pending >= 0 && tag != 52 {

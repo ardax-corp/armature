@@ -1305,6 +1305,39 @@ retain and return of that same result. Reference elements, intermediate
 managed values, constructor calls and allocations in owning variants
 remain unsupported.
 
+### Return an empty vector with reserved capacity
+
+Select the specialized constructor from an archive that uses it. Quote the
+name to preserve the dollar sign in the shell.
+
+```bash
+coil compile --root src --root adapters --root ../coil-stdlib/src \
+    --fold-calls off --auto-par off --allow-read adapters/native.coil -o target/driver.ccoil
+scripts/archive-object.sh target/driver.ccoil 'Vec::with_capacity$ptr' \
+    x86_64 target/reserve.o --coil-unwind panic --defer queue_cleanup
+```
+
+The `$scalar`, `$ptr` and `$bytes` variants take the runtime context and
+an I64 capacity. They allocate an empty vector with storage 1, 2 or 3,
+retain it once and call `coil_native_host(context, 113, 0, args, 2)`
+with the handle and capacity in that order. The caller owns the returned
+handle. Check the context before using it. On failure the result is zero
+and the deferred cleanup hook receives one word, zero for allocation
+failure or the retained handle for reservation failure.
+
+For an empty vector without reservation, select the corresponding
+`Vec::new` specialization. It takes only the context. With the same flags
+it checks allocation before retaining and needs no deferred cleanup slot.
+Pointer storage is supported here because there are no elements to retain.
+
+A single-block wrapper can return a direct call's owned handle with
+these flags. Use `--closure string::formatting::begin` on the same driver
+archive to include its byte-vector constructor. The wrapper borrows a
+string, adds 16 to its length and forwards the constructor result without
+another retain. On a constructor failure each frame reports its own site.
+Only the constructor queues a cleanup word. The call must be the last
+instruction and its exact result must be returned.
+
 ### Return a new class instance
 
 Build the archive driver, then compile the [constructor example](../adapters/fixtures/construct.coil).

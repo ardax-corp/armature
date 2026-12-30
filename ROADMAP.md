@@ -152,6 +152,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    operator live through comparison selection and nested lookups.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
+   [Empty vector constructors](docs/coil.md#return-an-empty-vector-with-reserved-capacity)
+   support scalar, pointer and byte storage with checked reservation.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
    can allocate in separate branches, reserve capacity from a borrowed
    input length, validate cleanup slots,
