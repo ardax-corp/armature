@@ -1,0 +1,10 @@
+use io::sync::println;
+use nested::replace;
+
+fn main() {
+    let xs: Vec<Vec<int>> = [[1], [2]];
+    let a: Vec<int> = [42];
+    replace(xs, 2, a);
+    println(xs[0][0].show())?;
+    println(a[0].show())?;
+}

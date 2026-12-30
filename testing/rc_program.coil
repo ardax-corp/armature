@@ -1,3 +1,4 @@
+use nested::replace;
 use writes::{write_int, write_float, write_bool, write_byte, swap};
 use io::sync::println;
 use samples::{numbers, doubles, flags, octets, size, fits, read_int, read_float, read_bool, read_byte};
@@ -19,6 +20,12 @@ fn main() {
         println(c)?;
         // This last call can transfer all three owners to the callee.
         println(sign_text(n, a, b, c))?;
+        let rows: Vec<Vec<int>> = [[1], [2]];
+        let row: Vec<int> = [n];
+        replace(rows, 0, row);
+        row[0] = n + 1;
+        println(rows[0][0].show())?;
+        println(row[0].show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
         let bits = flags(n < 0, n == 0);

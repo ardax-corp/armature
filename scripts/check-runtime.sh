@@ -16,17 +16,17 @@ coil package --release --emit obj "${args[@]}" -o "$work/program.o"
 names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        samples::numbers samples::doubles samples::flags samples::octets samples::size samples::fits
        samples::read_int samples::read_float samples::read_bool samples::read_byte
-       writes::write_int writes::write_float writes::write_bool writes::write_byte writes::swap)
+       writes::write_int writes::write_float writes::write_bool writes::write_byte writes::swap 'nested::replace$own')
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
-        WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP)
+        WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
-    x86_64 "$work/armature.o" --coil-rc
+    x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
 
 # Resolve only the selected private definitions in a disposable object.
 # Their indices vary with the compiler and dependencies.
 python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" > "$work/ids"
 mapfile -t ids < "$work/ids"
-expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index)
+expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_index --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow)
 weaken=()
 defines=()
 for i in "${!names[@]}"; do
@@ -40,12 +40,12 @@ cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
     "$work/runtime.o" "$work/armature.o" -Wl,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--gc-sections \
     -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
 "$work/mixed" > "$work/actual" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-grep -Fxq 'Armature allocations 68 lengths 238 reads 102 writes 102 retains 102 releases 34' "$work/log" || { cat "$work/log" >&2; exit 1; }
+grep -Fxq 'Armature allocations 68 lengths 255 reads 102 writes 119 retains 119 releases 85' "$work/log" || { cat "$work/log" >&2; exit 1; }
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/actual"
 done
-echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 238 length checks, 102 indexed reads, 102 indexed writes, 102 retains and 34 releases"
+echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 255 length checks, 102 indexed reads, 119 indexed writes, 119 retains and 85 releases"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
@@ -54,7 +54,7 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds temporary_bounds small_bounds write_bounds owned_bounds owned_write owned_arithmetic owned_power; do
+for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds owned_bounds owned_write owned_arithmetic owned_power; do
     reason=5
     name=samples::read_int
     site=0
@@ -66,6 +66,12 @@ for fixture in bounds temporary_bounds small_bounds write_bounds owned_bounds ow
     if [[ $fixture == temporary_bounds || $fixture == small_bounds ]]; then
         name=${fixture%_bounds}::lookup_int
         defines+=("-DTEMPORARY=\"$name\"")
+    elif [[ $fixture == nested_bounds ]]; then
+        name='nested::replace$own'
+        defines+=("-DTEMPORARY=\"$name\"" -DOWNED=2 -DSPILL_SHARE)
+        extra=(--globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow
+               --globalize-symbol=coil_native_rc --globalize-symbol=coil_native_defer)
+        options=(--defer queue_cleanup)
     elif [[ $fixture == write_bounds ]]; then
         name=writes::write_int
         defines+=("-DTEMPORARY=\"$name\"")
@@ -105,11 +111,12 @@ index = int(sys.argv[2])
 rows = Path(sys.argv[1]).read_text().splitlines()
 site, body, value, file_id, start, end, scope = map(int, rows[index].split())
 path = Path(f"testing/{sys.argv[3]}.coil" if index else "adapters/fixtures/samples.coil")
-if sys.argv[3] in ("temporary_bounds", "small_bounds"):
+if sys.argv[3] in ("temporary_bounds", "small_bounds", "nested_bounds"):
     path = Path("adapters/fixtures") / (sys.argv[3].split("_")[0] + ".coil")
 if sys.argv[3] == "write_bounds":
     path = Path("adapters/fixtures/writes.coil")
 name, expression = {
+    "nested_bounds": ("nested::replace", b"xs[i] = v"),
     "write_bounds": ("writes::write_int", b"xs[i] = v"),
     "small_bounds": ("small::lookup_int", b"xs[i]"),
     "temporary_bounds": ("temporary::lookup_int", b"xs[i]"),

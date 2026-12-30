@@ -9,13 +9,18 @@ extern void coil_native_unwind(long, long, long);
 
 static unsigned calls;
 #ifdef OWNED
+#ifdef SPILL_SHARE
+#define FIRST_LIVE 0
+#else
+#define FIRST_LIVE 1
+#endif
 static unsigned queued, completed;
 extern void coil_native_defer(long, long (*)(long, long *), const long *, long);
 extern long coil_native_rc(long, long, long);
 
 static long release_words(long context, long *words) {
-    if (queued != 1 || completed || words[0]) abort();
-    for (int i = 1; i < OWNED; ++i) {
+    if (queued != 1 || completed || (FIRST_LIVE && words[0])) abort();
+    for (int i = FIRST_LIVE; i < OWNED; ++i) {
         if (!words[i]) abort();
         coil_native_rc(context, words[i], 1);
     }
@@ -24,7 +29,7 @@ static long release_words(long context, long *words) {
 }
 
 long queue_cleanup(long context, const long *words, long n) {
-    if (calls != 1 || queued || n != OWNED || words[0]) abort();
+    if (calls != 1 || queued || n != OWNED || (FIRST_LIVE && words[0])) abort();
     ++queued;
     coil_native_defer(context, release_words, words, n);
     return 0;

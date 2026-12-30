@@ -436,9 +436,10 @@ scripts/check-runtime.sh
 
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
-It also builds, reads and updates four kinds of scalar vectors. Link-time wrappers
-forward 68 allocations, 238 length reads, 102 indexed reads, 102 indexed writes, 102 retains
-and 34 releases to the real runtime. These counts exclude calls within Coil's own object,
+It also updates four kinds of scalar vectors and replaces a row of a
+nested vector before mutating the original row. Link-time wrappers forward
+68 allocations, 255 length reads, 102 indexed reads, 119 indexed writes,
+119 retains and 85 releases to the real runtime. These counts exclude calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
 
 For this fixture only, the script resolves private implementation names
@@ -554,9 +555,46 @@ Each scalar store checks `coil_native_len(handle)` before calling
 the float bit pattern and represents a boolean as zero or one. A negative
 or oversized index reports reason 5 at the assignment and skips the store.
 Use `--coil-rc` for standalone traps. For an owning function, use [deferred cleanup](#write-through-an-owned-vector-parameter).
-Both modes support scalar stores (`storeindex.num`). Reference stores,
-transferring an element owner into a vector and copy-on-write operations
-require separate handling.
+Both modes support scalar stores (`storeindex.num`).
+
+### Replace a nested vector
+
+The [nested vector example](../adapters/fixtures/nested.coil) assigns
+`xs[i] = v` where `xs` is a `Vec<Vec<int>>`. Compile both entry points
+with the [archive driver](#compile-selected-functions-from-a-coil-archive).
+Both require [deferred cleanup](#defer-releases-after-an-owning-read-fails)
+because the function holds a temporary reference during the bounds check.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/nested.coil -o target/nested.ccoil
+scripts/archive-object.sh target/nested.ccoil 'replace,replace$own' x86_64 \
+    target/nested.o --coil-unwind report_panic --defer queue_cleanup 2>target/nested.sites
+```
+
+Pass four words in order, the live context, outer vector handle, signed
+index and replacement row handle. Both functions return the unit word
+zero. Check the runtime panic state before continuing. Choose the entry
+point according to ownership at the call site.
+
+| Entry point | Caller transfers | Cleanup words on bounds failure |
+| --- | --- | --- |
+| `replace` | Neither argument | `[share]` |
+| `replace$own` | One owner each for `xs` and `v` | `[xs, share]` |
+
+Armature calls `coil_native_cow(context, v, 0)` to share the row. A pinned
+row can yield a different handle. The function retains that handle and,
+in the owning variant, releases the incoming owner of `v`. A bounds
+failure reports reason 5 at the assignment without changing the vector.
+On success, `coil_native_store_index` accounts for the old and new elements.
+The function then releases its temporary share and any transferred owner
+of `xs`. Later mutations of the original row follow Coil's copy-on-write
+rules.
+
+The importer checks the complete single-block share, safepoint alias,
+owned store and release sequence, including the cleanup pad. String
+stores, arbitrary reference expressions and in-place uniqueness checks
+are outside this pattern.
 
 ### Read a temporary vector without a heap allocation
 

@@ -7,7 +7,7 @@ for arch in aarch64 riscv64; do
     if [[ $arch == riscv64 ]]; then
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
-    for abi in index unwind owned-read temporary small writes; do
+    for abi in index unwind owned-read temporary small writes nested; do
         source=tests/index.c
         opts=()
         if [[ $abi == unwind ]]; then
@@ -15,8 +15,8 @@ for arch in aarch64 riscv64; do
         elif [[ $abi == temporary || $abi == small ]]; then
             source=tests/temporary.c
             if [[ $abi == small ]]; then opts=(-DSMALL); fi
-        elif [[ $abi == writes ]]; then
-            source=tests/writes.c
+        elif [[ $abi == writes || $abi == nested ]]; then
+            source=tests/$abi.c
         elif [[ $abi == owned-read ]]; then
             source=tests/owned_read.c
             opts=("target/$arch-owned-write.o" "target/$arch-owned-arithmetic.o" "target/$arch-owned-power.o")

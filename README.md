@@ -29,7 +29,8 @@ For several functions or separate compilation, the optional
 selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal)
-and checked vector [reads](docs/coil.md#read-a-vector-element) and [writes](docs/coil.md#write-a-scalar-vector-element)
+checked vector [reads](docs/coil.md#read-a-vector-element) and [writes](docs/coil.md#write-a-scalar-vector-element),
+and [nested vector replacements](docs/coil.md#replace-a-nested-vector)
 inside an x86-64 Linux Coil program. The adapter can also read a
 [temporary scalar vector](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
 built from arguments and constants without allocating a heap object.

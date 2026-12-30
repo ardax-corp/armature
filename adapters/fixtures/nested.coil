@@ -1,0 +1,14 @@
+use io::sync::println;
+
+#[inline(never)]
+fn replace(Vec<Vec<int>> xs, int i, Vec<int> v) {
+    xs[i] = v;
+}
+
+fn main() {
+    let xs: Vec<Vec<int>> = [[1], [2]];
+    let a: Vec<int> = [42];
+    replace(xs, 0, a);
+    println(xs[0][0].show())?;
+    println(a[0].show())?;
+}

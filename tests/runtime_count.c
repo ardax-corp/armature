@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+long unexpected_panic(long ctx, long reason, long site) { abort(); }
+long unexpected_cleanup(long ctx, long *words, long count) { abort(); }
+
 static unsigned allocations, lengths, reads, writes, retains, releases;
 
 extern long __real_coil_native_store_index(long, long, long, long);

@@ -586,6 +586,34 @@ def owned_power():
         assert [source[r[4]:r[5]].strip() for r in rows] == [b"flags[0]", b"x ** y"]
 
 
+def nested_writes():
+    header, bodies = fixture_bodies("nested")
+    name, owned = owned_section("nested", "replace")
+    assert owned.startswith(header + struct.pack("<I", 1))
+    path = Path("target/nested.cnmir")
+    path.write_bytes(header + struct.pack("<I", 2) + bodies["replace"] + owned[len(header)+4:])
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    source = Path("adapters/fixtures/nested.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, "replace," + name, path, *opts],
+                             capture_output=True)
+        assert run.returncode == 0, run.stderr
+        Path(f"target/{arch}-nested.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(0, b"xs[i] = v"), (1, b"xs[i] = v")]
+    single = header + struct.pack("<I", 1) + bodies["replace"]
+    reject(single, "unsupported managed MIR instruction", "replace", *opts[:2])
+    store = struct.pack("<BIIIIB", 61, 5, 0, 1, 4, 0)
+    assert single.count(store) == 1
+    for invalid in [struct.pack("<BIIIIB", 61, 5, 0, 1, 2, 0),
+                    struct.pack("<BIIIIB", 61, 5, 2, 1, 4, 0)]:
+        reject(single.replace(store, invalid), "unexpected MIR cleanup word", "replace", *opts)
+    release = struct.pack("<BIIB", 53, 10, 2, 0)
+    assert owned.count(release) == 1
+    reject(owned.replace(release, struct.pack("<BIIB", 53, 10, 3, 0)),
+           "unexpected MIR cleanup word", name, *opts)
+
+
 def owned_writes():
     name, section = owned_section("owned_write", "assign")
     path = Path("target/owned-write.cnmir")
@@ -1143,6 +1171,7 @@ if __name__ == "__main__":
     owned_arithmetic()
     owned_reads()
     owned_writes()
+    nested_writes()
     indexed()
     temporary_arrays()
     small_arrays()

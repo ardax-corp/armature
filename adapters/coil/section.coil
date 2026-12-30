@@ -1,3 +1,4 @@
+use coil::reference::shared_store;
 use coil::temporary::local_array;
 use coil::temporary::Lookup;
 use coil::temporary::BoundsPath;
@@ -1321,6 +1322,115 @@ impl Reader {
         return Ok(new Lookup(elements, index, storage, dst));
     }
 
+    fn heap_def(HashMap<int, int> defs) -> Result<int, string> {
+        let id = self.word()?;
+        if id >= self.count || self.data[self.types + id] as int != 3 || !defs.insert(id, -1) {
+            raise "invalid MIR shared reference";
+        }
+        return Ok(id);
+    }
+
+    fn reference_home(HashMap<int, int> defs, int slot, int value) {
+        self.expect(6)?;
+        self.expect(2)?;
+        self.expect(0)?;
+        let alias = self.local_def(defs, Width::I64)?;
+        self.pad_word(value)?;
+        self.expect(34)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(slot)?;
+        self.pad_word(alias)?;
+        let _ = self.homes.insert(slot);
+        self.home_limit = slot + 1;
+    }
+
+    fn reference_zero(HashMap<int, int> defs) -> Result<int, string> {
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        return self.local_def(defs, Width::I64);
+    }
+
+    fn clear_reference(HashMap<int, int> defs, int slot) {
+        let zero = self.reference_zero(defs)?;
+        self.expect(34)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(slot)?;
+        self.pad_word(zero)?;
+    }
+
+    fn reference_count(HashMap<int, int> defs, int tag, int value) {
+        self.expect(tag)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(value)?;
+        self.expect(0)?;
+    }
+
+    // Verify the complete share, safepoint alias, temporary home and
+    // ownership handoff. No arbitrary reference can enter scalar IR.
+    fn reference_store(
+        Source entry,
+        bool owned,
+        string handler,
+        Trace trace,
+    ) -> Result<Graph, string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            if !defs.insert(id, -1) {
+                raise "duplicate MIR reference parameter";
+            }
+        }
+        let array = entry.inputs[1];
+        let index = entry.inputs[2];
+        let value = entry.inputs[3];
+        if self.data[self.types + array] as int != 3 ||
+           self.width(index)? != Width::I64 ||
+           self.data[self.types + value] as int != 3 {
+            raise "invalid MIR reference parameters";
+        }
+        if owned {
+            self.reference_home(defs, 0, array)?;
+        }
+        self.expect(14)?;
+        let share = self.heap_def(defs)?;
+        self.pad_word(value)?;
+        self.expect(0)?;
+        self.pad_word(0xffffffff)?;
+        self.expect(15)?;
+        let alias = self.heap_def(defs)?;
+        self.pad_word(share)?;
+        self.reference_count(defs, 52, share)?;
+        let slot = if owned {
+            1
+        } else {
+            0
+        };
+        self.reference_home(defs, slot, share)?;
+        if owned {
+            self.reference_count(defs, 53, value)?;
+        }
+        self.expect(61)?;
+        let dst = self.heap_def(defs)?;
+        self.pad_word(array)?;
+        self.pad_word(index)?;
+        self.pad_word(alias)?;
+        if self.octet()? > 1 {
+            raise "invalid MIR index flag";
+        }
+        if owned {
+            self.clear_reference(defs, 0)?;
+            self.reference_count(defs, 53, array)?;
+        }
+        self.clear_reference(defs, slot)?;
+        let zero = self.reference_zero(defs)?;
+        self.expect(2)?;
+        self.expect(1)?;
+        self.pad_word(zero)?;
+        self.expect(0)?;
+        self.pad_word(0)?;
+        return Ok(shared_store(handler, owned, trace.record(dst)));
+    }
+
     fn runtime_index(
         Source entry,
         Source block,
@@ -1572,6 +1682,24 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            if retention == Retention::Cleanup &&
+               n == 1 &&
+               arity == 3 &&
+               result == Width::I64 &&
+               scalar_return &&
+               self.at < self.data.len() &&
+               ((!owned && count == 9 && self.data[self.at] as int == 14) ||
+                (owned &&
+                 count == 15 &&
+                 self.data[self.at] as int == 6 &&
+                 self.at + 24 < self.data.len() &&
+                 self.data[self.at + 24] as int == 14)) {
+                let graph = self.reference_store(entry, owned, handler, trace)?;
+                self.metadata(trace, trace.sites.len() > start)?;
+                self.cleanup(bytes, trace)?;
+                self.pad_word(0xffffffff)?;
+                return Ok(graph);
+            }
             // Accept only the compiler's contiguous parameter homes. Store
             // their SSA identities and materialize the buffer only on panic.
             if cleanup &&
@@ -2188,6 +2316,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc || retention == Retention::Cleanup {
+        let _ = symbols.insert(handler + "!cow", "coil_native_cow");
+        declare_import(
+            "coil_native_cow",
+            new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!store", "coil_native_store_index");
         declare_import(
             "coil_native_store_index",
@@ -2440,8 +2575,20 @@ fn check_hook(Vec<string> names, string symbol) {
     }
 }
 
+// A borrowed body may also hold a temporary owner on a trap edge.
+fn has_cleanup_words(Graph graph) -> bool {
+    for block in graph.blocks {
+        if let Exit::Trap(_, site) = block.exit {
+            if site + 1 < block.params.len() {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /// A nonempty queue symbol enables deferred releases for verified
-/// parameter-only pads. Its arguments are context, word buffer and count.
+/// release-only pads. Its arguments are context, word buffer and count.
 fn import_coil_cleanup(
     Vec<byte> section,
     Vec<string> names,
@@ -2462,7 +2609,7 @@ fn import_coil_cleanup(
         graphs[i] = route_unwind(
             graphs[i],
             symbol,
-            if names[i].ends_with("$own") {
+            if names[i].ends_with("$own") || has_cleanup_words(graphs[i]) {
                 queue
             } else {
                 ""

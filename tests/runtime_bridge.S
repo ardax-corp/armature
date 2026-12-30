@@ -60,6 +60,13 @@ writer WRITE_FLOAT, write_float
 writer WRITE_BOOL, write_bool
 writer WRITE_BYTE, write_byte
 writer SWAP, swap
+.globl REPLACE
+REPLACE:
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "nested::replace$own"
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets

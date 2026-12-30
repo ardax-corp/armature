@@ -1,0 +1,45 @@
+// The runtime can copy a pinned object. Both the temporary owner and
+// the vector element must name the returned share, never the input ID.
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+
+fn shared_store(string handler, bool owned, int site) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let one = entry.push(Node::Const(w, 1));
+    let share = entry.push(Node::Direct(handler + "!cow", [0, 3, zero], w));
+    let _ = entry.push(Node::Direct(handler + "!count", [0, share, zero], w));
+    if owned {
+        let _ = entry.push(Node::Direct(handler + "!count", [0, 3, one], w));
+    }
+    let length = entry.push(Node::Direct(handler + "!len", [1], w));
+    let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
+    let location = entry.push(Node::Const(w, site));
+    let fail = Block::new([w, w]);
+    let cleanup: Vec<int> = [location];
+    if owned {
+        fail.params.push(w);
+        cleanup.push(1);
+    }
+    cleanup.push(share);
+    entry.exit = Exit::Branch(valid, new Edge(1, [0, 1, 2, share]), new Edge(2, cleanup));
+    let reason = fail.push(Node::Const(w, 5));
+    fail.exit = Exit::Trap(reason, 0);
+
+    let store = Block::new([w, w, w, w]);
+    let _ = store.push(Node::Direct(handler + "!store", [0, 1, 2, 3], w));
+    // The store helper accounts for both the old and new element.
+    let release = store.push(Node::Const(w, 1));
+    let _ = store.push(Node::Direct(handler + "!count", [0, 3, release], w));
+    if owned {
+        let _ = store.push(Node::Direct(handler + "!count", [0, 1, release], w));
+    }
+    store.exit = Exit::Return(store.push(Node::Const(w, 0)));
+    return new Graph([entry, store, fail], w);
+}
