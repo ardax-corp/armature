@@ -219,6 +219,17 @@ def numeric():
                                     (265, 1, "invalid numeric MIR signature")]:
         bad = struct.pack("<BIBIBII", 28, 1, 0, host, 0, arity, 0)
         reject(data.replace(sqrt, bad), diagnostic, names)
+    for name, host in (("encode_single", 230), ("decode_single", 231)):
+        body = Path(f"target/{name}.cnmir").read_bytes()
+        call = struct.pack("<BIBIBII", 28, 1, 0, host, 0, 1, 0)
+        assert body.count(call) == 1
+        opposite = 231 if host == 230 else 230
+        for other, arity in ((opposite, 1), (host, 2)):
+            bad = struct.pack("<BIBIBII", 28, 1, 0, other, 0, arity, 0)
+            reject(body.replace(call, bad), "invalid numeric MIR signature", name)
+        reject(body, "invalid MIR host binding", name, "--host", str(host), "shim", "i64,i64")
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            assert not subprocess.check_output(["nm", "-u", f"target/{arch}-{name}.o"])
     print("Numeric host signatures and checked arithmetic relocations passed")
 
 

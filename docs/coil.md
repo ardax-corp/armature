@@ -134,6 +134,31 @@ and then the sum separately. Both importers lower each `fround32.f64.f64`
 to an F64-to-F32 conversion followed by exact widening back to F64.
 This preserves the rounding points even with `--optimize`.
 
+### Convert between a C float and its bits
+
+Both importers lower Coil’s `prelude::ffi::{f32_bits, f32_from_bits}`
+directly. No runtime helper or memory access permission is required.
+The [floating fixture](../adapters/fixtures/floating.coil) provides two
+C-callable examples.
+
+| C declaration | Behavior |
+| --- | --- |
+| `int64_t encode_single(double x)` | Round to a C `float` and return the 32-bit representation, zero-extended to I64. |
+| `double decode_single(int64_t bits)` | Interpret the low 32 bits as a C `float` and widen to F64. Ignore the upper bits. |
+
+For example, negative zero encodes as `0x80000000`. Decoding
+`0x13f800000` yields 1.0. NaNs remain NaNs, but floating-point conversions
+can change their payloads. For exact transport of arbitrary bit patterns,
+keep the integer representation until a floating-point value is needed.
+
+```sh
+scripts/coil-object.sh adapters/fixtures/floating.coil encode_single riscv64 target/encode.o
+scripts/coil-object.sh adapters/fixtures/floating.coil decode_single riscv64 target/decode.o
+nm -u target/encode.o target/decode.o
+```
+
+Neither object should list an undefined symbol.
+
 ## Pass Booleans from C
 
 Use C `_Bool` for Coil `bool` arguments and results on all three Linux targets.
@@ -191,6 +216,7 @@ by the installed compiler. This prototype accepts the following subset.
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
+| FFI bit conversions | `host.ffi_f32_bits`, `host.ffi_f32_from_bits` |
 | Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64`, `fround32.f64.f64` |
 | Selection | `select.i64`, `select.bool`, `select.f64` with a Boolean condition and two values of the specified type |
 | Control flow | `phi.i64`, `phi.f64`, `phi.bool`, `jump`, `brif`, `return` |
@@ -215,7 +241,7 @@ toward zero, clamps overflow to the signed 64-bit range and maps NaN to
 zero. See the [floating-point environment](floating.md#operations) for
 rounding and exception assumptions.
 
-The default importer rejects calls. Runtime-managed values, memory operations, native C `float` signatures
+The default text importer rejects general calls. Runtime-managed values, memory operations, native C `float` signatures
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter maps sparse MIR IDs to dense
 [function-wide IDs](blocks.md#function-wide-value-ids) and verifies
@@ -1698,7 +1724,8 @@ The adapter checks the scalar argument and result widths and treats each
 call as observable even when its result is discarded. Host IDs and direct
 call labels occupy separate namespaces. Unbound operations, duplicate host
 IDs, high result words and nonzero layout flags are rejected. Numeric
-intrinsics 261–266 always use the built-in lowering. Only bind operations
+intrinsics 261–266 and [FFI conversions](#convert-between-a-c-float-and-its-bits)
+230–231 always use the built-in lowering. Only bind operations
 with plain I64, F64 or Boolean values. Boxed objects, ownership transfers
 and multiword returns require additional runtime integration.
 

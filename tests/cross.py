@@ -245,7 +245,8 @@ def check_imported_floats(arch):
     rng = random.Random(351)
     top = STOP + 4096
     runs = 0
-    for name in ("blend_steps", "ratio_or", "guarded_scale", "pick_float", "single_mix"):
+    for name in ("blend_steps", "ratio_or", "guarded_scale", "pick_float", "single_mix",
+                 "encode_single", "decode_single"):
         if arch == "x86_64":
             cpu = Uc(UC_ARCH_X86, UC_MODE_64)
             fp, arg, result = UC_X86_REG_XMM0, UC_X86_REG_RDI, UC_X86_REG_RAX
@@ -265,6 +266,14 @@ def check_imported_floats(arch):
                  (-0., 0., 0), (2., 2., 3), (3.5, 1., -1), (2.**64, 1., 0)]
         cases.extend((rng.uniform(-20, 20), rng.uniform(1, 10), rng.randrange(12))
                      for _ in range(256))
+        if name == "encode_single":
+            cases.extend((x, 0., 0) for x in (2.**-150, -(2.**-149), 2.**-126,
+                                              1. + 2.**-24, 1. + 3 * 2.**-24, 2.**128))
+        if name == "decode_single":
+            words = [0, 0x80000000, 1, 0x807fffff, 0x00800000, 0x7f7fffff,
+                     0x7f800000, 0xff800000, 0x7fc00042, 0x7fa00001]
+            words.extend(rng.getrandbits(32) for _ in range(256))
+            cases = [(0., 0., word | (0xcafef00d << 32)) for word in words]
         if name == "single_mix":
             cases.extend([(16777217., 1., 0), (2.**-149, -0.5, 0), (2.**24, 2.**-24, 0)])
         if name == "guarded_scale":
@@ -301,7 +310,20 @@ def check_imported_floats(arch):
                 expected = float_word(a if a < b else b) ^ (1 << 63)
                 assert cpu.reg_read(fp) & MASK == expected, (arch, name, a, b)
                 continue
-            if name == "single_mix":
+            if name == "encode_single":
+                word = cpu.reg_read(result)
+                if math.isnan(a):
+                    assert word <= 0xffffffff and math.isnan(struct.unpack("<f", struct.pack("<I", word))[0])
+                else:
+                    try:
+                        want = struct.pack("<f", a)
+                    except OverflowError:
+                        want = struct.pack("<f", math.copysign(math.inf, a))
+                    assert word == int.from_bytes(want, "little"), (arch, name, a, hex(word))
+                continue
+            if name == "decode_single":
+                expected = struct.unpack("<f", struct.pack("<I", n & 0xffffffff))[0]
+            elif name == "single_mix":
                 x, y = round_single(a), round_single(b)
                 expected = round_single(round_single(x * y) + x)
             elif name == "blend_steps":

@@ -266,6 +266,26 @@ impl Source {
         self.nodes.push(Node::Convert(Conversion::Promote, -2));
     }
 
+    // The host interface carries the single's bits in a zero-extended
+    // word. Only the low half is significant in the opposite direction.
+    pub fn single_bits(int src, bool encode) {
+        let first = if encode {
+            Conversion::Demote
+        } else {
+            Conversion::Truncate
+        };
+        let last = if encode {
+            Conversion::ZeroExtend
+        } else {
+            Conversion::Promote
+        };
+        self.nodes.push(Node::Convert(first, src));
+        self.outputs.push(-2);
+        self.nodes.push(Node::Convert(Conversion::Bitcast, -2));
+        self.outputs.push(-2);
+        self.nodes.push(Node::Convert(last, -2));
+    }
+
     // A phi demands the incoming value for this specific predecessor.
     pub fn incoming(int i, int from) -> Result<int, string> {
         if i >= self.phis.len() {
@@ -402,6 +422,9 @@ impl Source {
                     raise "unbound MIR call target";
                 }
                 self.nodes.push(Node::Direct(name, [number(words[4], "v")?], Width::I64));
+            } else if (op == "host.ffi_f32_bits" || op == "host.ffi_f32_from_bits") &&
+                      words.len() == 4 {
+                self.single_bits(number(words[3], "v")?, op == "host.ffi_f32_bits");
             } else if op == "fround32.f64.f64" && words.len() == 4 {
                 self.round_single(number(words[3], "v")?);
             } else if op == "fneg" && words.len() == 4 {

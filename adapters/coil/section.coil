@@ -486,6 +486,25 @@ impl Reader {
         }
 
         // Frozen numeric operations lower directly to pure IR.
+        if host == 230 || host == 231 {
+            let encode = host == 230;
+            let result = if encode {
+                Width::I64
+            } else {
+                Width::F64
+            };
+            let input = if encode {
+                Width::F64
+            } else {
+                Width::I64
+            };
+            if count != 1 || w != result {
+                raise "invalid numeric MIR signature";
+            }
+            block.single_bits(self.value(input)?, encode);
+            block.outputs.push(dst);
+            return;
+        }
         let arity = if host == 261 || host == 265 {
             1
         } else {
@@ -2344,7 +2363,7 @@ fn raw_memory(int id) -> bool {
 }
 
 fn intrinsic(int id) -> bool {
-    return id >= 261 && id <= 266;
+    return id == 230 || id == 231 || (id >= 261 && id <= 266);
 }
 
 fn scalar_width(Width w) -> bool {

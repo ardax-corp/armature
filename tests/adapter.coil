@@ -156,6 +156,16 @@ test("MIR sparse labels and values support a dominator later in layout") {
     assert!(rejected("v1 = iconst.i64 9\njump bb1\nbb1:\nv1 = iconst.i64 1\nreturn v1"));
 }
 
+test("FFI single conversions compose without capturing adjacent temporary values") {
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = host.ffi_f32_from_bits v0\nv2 = host.ffi_f32_bits v1\nreturn v2\n}";
+    let g = import_mir(source, "f")?;
+    assert!(g.blocks.len() == 1 && g.blocks[0].nodes.len() == 6);
+    assert!(matches!(Exit::Return(6), g.blocks[0].exit));
+    assert!(rejected("v1 = host.ffi_f32_bits v0\nreturn v1"));
+    assert!(rejected("v1 = host.ffi_f32_from_bits v0\nreturn v1"));
+    assert!(rejected("v1 = host.ffi_f32_from_bits v0, v0\nreturn v1"));
+}
+
 test("F64 MIR constants preserve every unsigned bit and reject overflow") {
     let prefix = "func @f() -> f64 {\nbb0:\nv0 = fconst.f64 bits=";
     let suffix = "\nreturn v0\n}";

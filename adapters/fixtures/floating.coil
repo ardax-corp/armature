@@ -1,3 +1,4 @@
+use prelude::ffi::{f32_bits, f32_from_bits};
 use io::sync::println;
 
 #[inline(never)]
@@ -38,7 +39,19 @@ fn single_mix(float32 a, float32 b) -> float32 {
     return a * b + a;
 }
 
+#[inline(never)]
+fn encode_single(float x) -> int {
+    return f32_bits(x);
+}
+
+#[inline(never)]
+fn decode_single(int bits) -> float {
+    return f32_from_bits(bits);
+}
+
 fn main() {
+    println(encode_single(-0.0).show())?;
+    println(encode_single(decode_single(8581545984)).show())?;
     println((single_mix(16777216.0, 0.00000005960464477539063) as int).show())?;
     let i = -10;
     while i <= 10 {
