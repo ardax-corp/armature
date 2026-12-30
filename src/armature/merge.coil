@@ -1,0 +1,119 @@
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::passes::remap_args;
+use armature::passes::remap_node;
+use armature::reachability::remove_unreachable;
+
+fn redirect(Edge e, Vec<int> blocks, Vec<int> ids) -> Edge {
+    return new Edge(blocks[e.target], remap_args(e.args, ids));
+}
+
+// Outside a chain only the successor numbers can change. Share node
+// and argument storage without constructing a local value map.
+fn singleton(Block b, Vec<int> blocks) -> Block {
+    let exit = match b.exit {
+        Exit::Jump(e) => Exit::Jump(new Edge(blocks[e.target], e.args)),
+        Exit::Branch(c, yes, no) => Exit::Branch(
+            c,
+            new Edge(blocks[yes.target], yes.args),
+            new Edge(blocks[no.target], no.args),
+        ),
+        default => b.exit,
+    };
+    return new Block(b.params, b.nodes, exit);
+}
+
+// Only the last block in a chain can have an outgoing edge to another head.
+fn chain(Graph g, int head, Vec<int> blocks) -> Block {
+    let block = g.blocks[head];
+    if let Exit::Jump(edge) = block.exit {
+        if blocks[edge.target] >= 0 {
+            return singleton(block, blocks);
+        }
+    } else {
+        return singleton(block, blocks);
+    }
+    let out = Block::new(block.params);
+    let ids: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
+    for i in 0..block.params.len() {
+        ids.push(i);
+    }
+    while true {
+        for node in block.nodes {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+        match block.exit {
+            Exit::Jump(e) => {
+                if blocks[e.target] < 0 {
+                    ids = remap_args(e.args, ids);
+                    block = g.blocks[e.target];
+                    continue;
+                }
+                out.exit = Exit::Jump(redirect(e, blocks, ids));
+            },
+            Exit::Branch(c, yes, no) => {
+                out.exit = Exit::Branch(
+                    ids[c],
+                    redirect(yes, blocks, ids),
+                    redirect(no, blocks, ids),
+                );
+            },
+            Exit::Trap(r, s) => {
+                out.exit = Exit::Trap(ids[r], ids[s]);
+            },
+            Exit::Return(v) => {
+                out.exit = Exit::Return(ids[v]);
+            },
+            Exit::Unset => {},
+        }
+        break;
+    }
+    return out;
+}
+
+/// Use with transform_graph. Remove unreachable cycles first so every
+/// chain starts at entry, a branch destination or a join.
+fn merge_blocks(Graph input) -> Graph {
+    let g = remove_unreachable(input);
+    // 0 unseen, -1 reached by a single jump, 1 must start a block.
+    let blocks: Vec<int> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        blocks.push(0);
+    }
+    blocks[0] = 1;
+    for block in g.blocks {
+        match block.exit {
+            Exit::Jump(e) => {
+                blocks[e.target] = if blocks[e.target] == 0 {
+                    -1
+                } else {
+                    1
+                };
+            },
+            Exit::Branch(_, yes, no) => {
+                blocks[yes.target] = 1;
+                blocks[no.target] = 1;
+            },
+            default => {},
+        }
+    }
+    let count = 0;
+    for i in 0..blocks.len() {
+        if blocks[i] >= 0 {
+            blocks[i] = count;
+            count += 1;
+        }
+    }
+    if count == blocks.len() {
+        return g;
+    }
+    let out: Vec<Block> = Vec::with_capacity(count);
+    for i in 0..blocks.len() {
+        if blocks[i] >= 0 {
+            out.push(chain(g, i, blocks));
+        }
+    }
+    return new Graph(out, g.result);
+}

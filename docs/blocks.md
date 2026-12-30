@@ -10,13 +10,14 @@ see [function-wide value IDs](#function-wide-value-ids).
 
 This complete program builds `uint64_t distance(uint64_t a, uint64_t b)`.
 The entry block sends the larger value first. Both paths share the same
-subtraction. The result is a linkable AArch64 object in memory.
+subtraction. A separate return block demonstrates how to merge a common
+epilogue into its only predecessor. The result is a linkable AArch64 object in memory.
 
 ```coil
 use armature::Target;
 use armature::ir::{Width, Node, Binary};
 use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
-use armature::reachability::remove_unreachable;
+use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::elf::graph_object;
 
@@ -28,11 +29,14 @@ fn main() {
 
     let diff = Block::new([w, w]);
     let value = diff.push(Node::Apply(Binary::Sub, 0, 1));
-    diff.exit = Exit::Return(value);
+    diff.exit = Exit::Jump(new Edge(2, [value]));
 
-    let graph = new Graph([entry, diff], w);
-    let reachable = transform_graph(graph, remove_unreachable)?;
-    let compact = transform_graph(reachable, remove_dead_values)?;
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+
+    let graph = new Graph([entry, diff, end], w);
+    let merged = transform_graph(graph, merge_blocks)?;
+    let compact = transform_graph(merged, remove_dead_values)?;
     let object = graph_object(Target::Aapcs64, "distance", compact)?;
 }
 ```
@@ -333,6 +337,16 @@ it reports the following errors from `armature::ir::Error`.
 sides, including signature preservation. The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,
 removes disconnected blocks and updates edge destinations.
+
+Use `transform_graph(g, merge_blocks)?` to remove unreachable blocks and
+combine straight-line paths. If A jumps directly to B and that jump is the
+only way to enter B, the pass appends B's operations to A. For example,
+a jump with arguments `[1, 0]` turns a subtraction of B's first two
+parameters into a subtraction of A's value 0 from its value 1. No edge copies are needed.
+Branches, joins and the entry point remain block boundaries. The pass
+preserves operation order, including calls and stores, and keeps the
+relative order of surviving block heads. Block and value IDs can change,
+so run it before building analyses or indexing metadata by ID.
 
 Use `transform_graph(g, remove_dead_values)?` from the [example](#example)
 to prune unused internal parameters and their incoming arguments. For

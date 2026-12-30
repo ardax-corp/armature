@@ -1,0 +1,86 @@
+use tests::assert;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::merge::merge_blocks;
+
+test("merge out-of-order blocks using simultaneous argument substitution") {
+    let w = Width::I64;
+    let a = Block::new([w, w]);
+    let c = a.push(Node::Const(w, 42));
+    a.exit = Exit::Jump(new Edge(2, [1, 0, c]));
+    let b = Block::new([w, w, w]);
+    let v = b.push(Node::Apply(Binary::Sub, 0, 1));
+    b.exit = Exit::Jump(new Edge(1, [2, v, v]));
+    let end = Block::new([w, w, w]);
+    let _ = end.push(Node::Call(0, [1, 2], w));
+    end.exit = Exit::Trap(2, 0);
+    let dead = Block::new(Vec::new());
+    dead.exit = Exit::Jump(new Edge(3, Vec::new()));
+    let g = new Graph([a, end, b, dead], w);
+    let out = transform_graph(g, merge_blocks)?;
+    assert!(out.blocks.len() == 1);
+    let block = out.blocks[0];
+    assert!(block.nodes[1] == Node::Apply(Binary::Sub, 1, 0));
+    assert!(block.nodes[2] == Node::Call(2, [3, 3], w));
+    assert!(block.exit == Exit::Trap(3, 2));
+    assert!(a.nodes.len() == 1 && b.nodes.len() == 1);
+}
+
+test("keep entry and joins when redirecting branches and backedges") {
+    let w = Width::I32;
+    let a = Block::new([w, w]);
+    a.exit = Exit::Jump(new Edge(1, [1, 0]));
+    let b = Block::new([w, w]);
+    b.exit = Exit::Branch(1, new Edge(2, [0]), new Edge(3, [1]));
+    let left = Block::new([w]);
+    left.exit = Exit::Jump(new Edge(4, [0]));
+    let right = Block::new([w]);
+    right.exit = Exit::Jump(new Edge(4, [0]));
+    let join = Block::new([w]);
+    join.exit = Exit::Jump(new Edge(0, [0, 0]));
+    let g = new Graph([a, b, left, right, join], w);
+    let out = transform_graph(g, merge_blocks)?;
+    assert!(out.blocks.len() == 4);
+    if let Exit::Branch(c, yes, no) = out.blocks[0].exit {
+        assert!(c == 0 && yes.target == 1 && no.target == 2);
+        assert!(yes.args[0] == 1 && no.args[0] == 0);
+    } else {
+        raise "missing branch";
+    }
+    for i in 1..4 {
+        if let Exit::Jump(e) = out.blocks[i].exit {
+            if i == 3 {
+                assert!(e.target == 0 && e.args[0] == 0 && e.args[1] == 0);
+            } else {
+                assert!(e.target == 3 && e.args[0] == 0);
+            }
+        } else {
+            raise "missing jump";
+        }
+    }
+}
+
+test("collapse a long chain without recursive traversal") {
+    let blocks: Vec<Block> = Vec::new();
+    for i in 0..2048 {
+        let b = Block::new([Width::I64]);
+        let c = b.push(Node::Const(Width::I64, i));
+        let v = b.push(Node::Apply(Binary::Add, 0, c));
+        b.exit = if i == 2047 {
+            Exit::Return(v)
+        } else {
+            Exit::Jump(new Edge(i + 1, [v]))
+        };
+        blocks.push(b);
+    }
+    let out = transform_graph(new Graph(blocks, Width::I64), merge_blocks)?;
+    assert!(out.blocks.len() == 1 && out.blocks[0].nodes.len() == 4096);
+    assert!(out.blocks[0].exit == Exit::Return(4096));
+    assert!(out.blocks[0].nodes[4095] == Node::Apply(Binary::Add, 4094, 4095));
+}

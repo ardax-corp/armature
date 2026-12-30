@@ -295,6 +295,21 @@ def wide_loop(arch, path):
             raise RuntimeError(f"{arch} wide loop failed: {failure}")
 
 
+def constant_chain(arch, path):
+    # Keep every intermediate live. Merging lets instruction selection
+    # see the constant defined by the preceding block.
+    blocks = [Block(5)]
+    for i in range(1, 13):
+        prev = blocks[-1]
+        prev.edges = [(i, [prev.value, prev.push("const", 64, i)])]
+        block = Block(2)
+        block.value = block.push("sub", 64, 0, 1)
+        blocks.append(block)
+    failure = check(arch, blocks, inputs(0), path)
+    if failure:
+        raise RuntimeError(f"{arch} constant chain failed: {failure}")
+
+
 def dead_loop(arch, path):
     # The accumulator keeps its own previous value live locally, but no
     # observable operation ever consumes it, including after loop exit.
@@ -340,6 +355,7 @@ def main():
         path = Path(tmp) / "case.txt"
         for arch in TARGETS:
             probe(arch, path)
+            constant_chain(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)

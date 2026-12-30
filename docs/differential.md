@@ -22,8 +22,9 @@ scripts/differential.sh --seed 48 --count 2000
 The [generator and interpreter](../testing/cases.py) use Python integers
 with explicit wrapping and signed comparisons. The [Coil test driver](../testing/compile.coil)
 constructs the same IR and calls `generate` or `generate_graph`. It compiles
-each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. The driver
-only reads fixtures created by this harness. Its integer records are
+each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. Each case runs as supplied and again after
+[merging blocks and removing dead values](blocks.md#example). Both runs
+use the original interpreter result. The driver only reads fixtures created by this harness. Its integer records are
 private test data and have no compatibility guarantee.
 
 - Cases mix 32- and 64-bit arithmetic, comparisons, conversions,
@@ -42,6 +43,8 @@ private test data and have no compatibility guarantee.
   The callback checks stack alignment and overwrites volatile registers.
   The runner seeds all callee-saved registers with distinct 64-bit words
   and checks that every word and the stack pointer survive the function.
+- A chain of twelve subtractions passes each constant over a block edge.
+  Merging the chain lets targets use immediate operands.
 - A callback loop runs once and eight times. The difference in stack
   accesses isolates the work per additional call. It may include
   outgoing stack arguments and return-address traffic. Saving loop inputs

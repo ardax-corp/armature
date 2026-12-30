@@ -1,3 +1,4 @@
+use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::graph::transform_graph;
 use armature::ssa::scheduled_graph;
@@ -187,6 +188,12 @@ fn main() {
     let reader = new Reader(data, 0, parse_int(argv[3])?);
     let g = reader.graph();
     if argv.len() == 5 {
+        g = match transform_graph(g, merge_blocks) {
+            Ok(graph) => graph,
+            Err(_) => {
+                raise "invalid block merge";
+            },
+        };
         g = match transform_graph(g, remove_dead_values) {
             Ok(graph) => graph,
             Err(_) => {
