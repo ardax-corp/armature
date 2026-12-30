@@ -1981,10 +1981,16 @@ impl Reader {
                 let _ = bytes.pop();
             }
         }
+        // Static initializer keys and their inner HIR names use opposite
+        // affixes around the same qualified static name.
+        let initializer = name.starts_with("__static_init$");
+        if initializer {
+            bytes = to_bytes(name.replace_first("__static_init$", "") + "$init");
+        }
         let inner = self.word()?;
         let overload = -1;
         if inner != bytes.len() {
-            if inner == 0 || inner >= bytes.len() || bytes[inner] as int != 35 {
+            if initializer || inner == 0 || inner >= bytes.len() || bytes[inner] as int != 35 {
                 raise "wrong MIR function name";
             }
             let dot = inner + 1;
@@ -2031,6 +2037,9 @@ impl Reader {
             self.next = self.next + 1;
         }
         let arity = self.word()?;
+        if initializer && arity != 0 {
+            raise "unexpected initializer arguments";
+        }
         if overload >= 0 && overload != arity {
             raise "wrong MIR overload arity";
         }

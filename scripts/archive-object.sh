@@ -37,12 +37,13 @@ source_map=()
 snapshot=()
 for ((i=0; i < $#; i++)); do
     case ${options[i]} in
-        --snapshot-statics)
+        --snapshot-statics|--startup)
             if (( ${#snapshot[@]} || i + 1 >= $# )); then
-                echo "expected --snapshot-statics PREFIX once" >&2
+                echo "expected --snapshot-statics PREFIX or --startup PREFIX once" >&2
                 exit 2
             fi
             snapshot=(--snapshot-map "$tmp/statics" "${options[i+1]}")
+            if [[ ${options[i]} == --startup ]]; then snapshot[0]=--startup-map; fi
             options[i]=--snapshot-map
             options[i+1]="$tmp/statics"
             ((i+=1)) ;;

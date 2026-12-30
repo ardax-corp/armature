@@ -1,0 +1,155 @@
+use armature::targets::ObjectWriter;
+use armature::targets::Emitter;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Conversion;
+use armature::graph::Graph;
+use coil::section::StaticBinding;
+use collections::map::HashMap;
+use conv::parse_int;
+use io::file::read_text;
+use text::Searchable;
+
+enum Step {
+    Call(int),
+    Init(int, int),
+    Restore(int, int),
+}
+
+class StaticPlan {
+    pub bindings: Vec<StaticBinding>,
+    pub symbol: string,
+    pub steps: Vec<Step>,
+}
+
+// All current object targets store scalar words in little-endian order.
+fn define_word(ObjectWriter writer, string symbol, string raw) {
+    if raw == "zero" {
+        if writer.zeroed(symbol, 8, 8).is_err() {
+            raise "cannot reserve startup static " + symbol;
+        }
+        return;
+    }
+    let bits = parse_int(raw)?;
+    let bytes: Vec<byte> = Vec::with_capacity(8);
+    for i in 0..8 {
+        bytes.push(((bits >> (8 * i)) & 255) as byte);
+    }
+    if writer.data(symbol, bytes, 8, true).is_err() {
+        raise "cannot define snapshot static " + symbol;
+    }
+}
+
+fn read_plan(ObjectWriter writer, string path) -> Result<StaticPlan, string> {
+    let source = match read_text(path) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot read archive static map";
+        },
+    };
+    let plan = new StaticPlan(Vec::new(), "", Vec::new());
+    for row in source.split("\n") {
+        if row == "" {
+            continue;
+        }
+        let fields = row.split("\t");
+        if plan.symbol != "" {
+            if fields.len() == 2 && fields[0] == "call" {
+                plan.steps.push(Step::Call(parse_int(fields[1])?));
+            } else if fields.len() == 3 && fields[0] == "init" {
+                plan.steps.push(Step::Init(parse_int(fields[1])?, parse_int(fields[2])?));
+            } else if fields.len() == 3 && fields[0] == "restore" {
+                plan.steps.push(Step::Restore(parse_int(fields[1])?, parse_int(fields[2])?));
+            } else {
+                raise "invalid archive startup step";
+            }
+        } else if fields.len() == 2 && fields[0] == "startup" && fields[1] != "" {
+            plan.symbol = fields[1];
+        } else if fields.len() == 4 {
+            let w = if fields[2] == "i64" {
+                Width::I64
+            } else if fields[2] == "f64" {
+                Width::F64
+            } else if fields[2] == "bool" {
+                Width::Bool
+            } else {
+                raise "invalid static width";
+            };
+            let slot = parse_int(fields[0])?;
+            define_word(writer, fields[1], fields[3])?;
+            plan.bindings.push(new StaticBinding(slot, fields[1], w));
+        } else {
+            raise "invalid archive static map";
+        }
+    }
+    return Ok(plan);
+}
+
+fn startup_call(int index, Vec<string> names, Vec<Graph> graphs) -> Result<Node, string> {
+    if index < 0 ||
+       index >= graphs.len() ||
+       index >= names.len() ||
+       graphs[index].blocks[0].params.len() != 0 {
+        raise "invalid startup function";
+    }
+    return Ok(Node::Direct(names[index], Vec::new(), graphs[index].result));
+}
+
+// The public entry has no source body. Emit it last so that original
+// body indices still identify the right line tables and trap sites.
+fn emit_startup(
+    StaticPlan plan,
+    Emitter module,
+    Vec<string> names,
+    Vec<Graph> graphs,
+) -> Result<unit, string> {
+    if plan.symbol == "" {
+        return Ok(());
+    }
+    let slots: HashMap<int, StaticBinding> = HashMap::new();
+    for item in plan.bindings {
+        let _ = slots.insert(item.slot, item);
+    }
+    let f = Function::new(Vec::new(), Width::Void);
+    for step in plan.steps {
+        let slot = -1;
+        let value = -1;
+        match step {
+            Step::Call(index) => {
+                let _ = f.push(startup_call(index, names, graphs)?);
+                continue;
+            },
+            Step::Init(index, id) => {
+                slot = id;
+                value = f.push(startup_call(index, names, graphs)?);
+                if let Some(item) = slots.get(id) {
+                    if graphs[index].result != item.width {
+                        raise "wrong startup result";
+                    }
+                    if item.width == Width::Bool {
+                        let bit = f.push(Node::Convert(Conversion::BoolToI32, value));
+                        value = f.push(Node::Convert(Conversion::ZeroExtend, bit));
+                    }
+                }
+            },
+            Step::Restore(bits, id) => {
+                slot = id;
+                value = f.push(Node::Const(Width::I64, bits));
+            },
+        }
+        let binding = match slots.get(slot) {
+            Some(item) => item,
+            None => {
+                raise "unknown startup slot";
+            },
+        };
+        let address = f.push(Node::Address(binding.symbol));
+        let _ = f.push(Node::Store(address, value));
+    }
+    f.output = f.push(Node::Const(Width::I64, 0));
+    if module.function(plan.symbol, f).is_err() {
+        raise "cannot emit startup function " + plan.symbol;
+    }
+    return Ok(());
+}

@@ -330,6 +330,42 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 objcopy -O binary --only-section=.data "$work/signed.o" "$work/signed.bin"
 python3 -c 'import struct,sys; assert open(sys.argv[1],"rb").read() == struct.pack("<qd", -17, -0.0)' "$work/signed.bin"
 reject "$work/snapshots.ccoil" 'static slot 2' started_at x86_64 "$work/existing.o" --snapshot-statics example_
+for arch in x86_64 aarch64 riscv64 riscv64+v aarch64-macos x86_64-macos x86_64-windows; do
+    "$driver" "$work/snapshots.ccoil" --closure started_at,elapsed_seconds,swap_bias,swap_origin \
+        "$arch" "$work/startup.o" --startup demo_ --host 122 test_clock i64 \
+        --debug-lines --unwind-tables --optimize
+    grep -aq demo_init "$work/startup.o"
+    if [[ $arch == "$(uname -m)" ]]; then
+        cc -std=c11 -O2 -Wall -Wextra -Werror tests/startup.c "$work/startup.o" -o "$work/startup"
+        "$work/startup"
+    fi
+done
+reject "$work/snapshots.ccoil" 'requires --closure' started_at x86_64 "$work/existing.o" --startup demo_
+reject "$work/snapshots.ccoil" 'unsupported MIR host 122' --closure started_at x86_64 "$work/existing.o" --startup demo_
+reject "$work/snapshots.ccoil" 'expected --snapshot-statics' --closure started_at x86_64 "$work/existing.o" --snapshot-statics s --startup d
+# The compiler normally groups initializer stores inside __module_setup.
+# Exercise direct Init steps and a late Restore with the same real bodies.
+direct='started_at,elapsed_seconds,swap_bias,swap_origin,__static_init$started,__static_init$elapsed,__static_init$positive,__static_init$seconds'
+target/archive-build/debug/armature-select "$work/snapshots.ccoil" "$direct" > "$work/direct.cnmir"
+cat > "$work/direct.map" <<'STEPS'
+0	demo_0	i64	zero
+1	demo_1	f64	zero
+2	demo_2	i64	zero
+3	demo_3	i64	zero
+4	demo_4	bool	zero
+5	demo_5	f64	zero
+startup	demo_init
+init	4	2
+init	5	3
+init	6	4
+init	7	5
+restore	-17	0
+restore	-9223372036854775808	1
+STEPS
+target/armature-emit "$(uname -m)" "$direct" "$work/direct.cnmir" --snapshot-map "$work/direct.map" \
+    --host 122 test_clock i64 > "$work/direct.o"
+cc -O2 tests/startup.c "$work/direct.o" -o "$work/direct"
+"$work/direct"
 reject "$work/math.ccoil" 'requires --libm' power_of x86_64 "$work/existing.o"
 reject "$work/math.ccoil" 'MIR call signature mismatch' remainder_of x86_64 "$work/existing.o" --host 132 wrong f64,i64,i64
 reject "$work/math.ccoil" 'duplicate MIR host binding' power_of x86_64 "$work/existing.o" --libm --host 110 wrong f64,f64,f64

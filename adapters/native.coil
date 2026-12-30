@@ -6,8 +6,10 @@ use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use armature::targets::{TargetSpec, ObjectWriter};
-use io::file::read_text;
+use armature::targets::TargetSpec;
+use coil::startup::StaticPlan;
+use coil::startup::read_plan;
+use coil::startup::emit_startup;
 use coil::objects::finish_object;
 use coil::objects::debug_object;
 use coil::objects::resolve_symbols;
@@ -45,40 +47,6 @@ fn signature(string types) -> Result<Prototype, string> {
         params.push(width(parts[i])?);
     }
     return Ok(new Prototype(params, result));
-}
-
-// The selector supplies raw bits, never a decimal floating-point value.
-// All current object targets store scalar words in little-endian order.
-fn snapshot_bindings(ObjectWriter writer, string path) -> Result<Vec<StaticBinding>, string> {
-    let source = match read_text(path) {
-        Ok(value) => value,
-        Err(_) => {
-            raise "cannot read archive static map";
-        },
-    };
-    let bindings: Vec<StaticBinding> = Vec::new();
-    for row in source.split("\n") {
-        if row == "" {
-            continue;
-        }
-        let fields = row.split("\t");
-        if fields.len() != 4 {
-            raise "invalid archive static map";
-        }
-        let slot = parse_int(fields[0])?;
-        let symbol = fields[1];
-        let w = width(fields[2])?;
-        let bits = parse_int(fields[3])?;
-        let bytes: Vec<byte> = Vec::with_capacity(8);
-        for i in 0..8 {
-            bytes.push(((bits >> (8 * i)) & 255) as byte);
-        }
-        if writer.data(symbol, bytes, 8, true).is_err() {
-            raise "cannot define snapshot static " + symbol;
-        }
-        bindings.push(new StaticBinding(slot, symbol, w));
-    }
-    return Ok(bindings);
 }
 
 fn main() {
@@ -260,6 +228,7 @@ fn main() {
     if (runtime || unwind != "") && spec.linux_abi().is_none() {
         raise "Coil runtime bindings require Linux";
     }
+    let startup: Option<StaticPlan> = None;
     let module = if snapshot == "" {
         spec.open(tables)?
     } else {
@@ -267,7 +236,9 @@ fn main() {
             raise "cannot combine --snapshot-statics with --static";
         }
         let writer = spec.open_object(tables)?;
-        globals = snapshot_bindings(writer, snapshot)?;
+        let plan = read_plan(writer, snapshot)?;
+        globals = plan.bindings;
+        startup = Some(plan);
         writer.code
     };
     let data = match read_bytes(argv[3]) {
@@ -318,6 +289,9 @@ fn main() {
             raise "target cannot emit " + names[i];
         }
         i = i + 1;
+    }
+    if let Some(plan) = startup {
+        emit_startup(plan, module, names, graphs)?;
     }
     if locations {
         let i = 0;

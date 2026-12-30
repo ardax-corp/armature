@@ -90,7 +90,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    in another object. [Fixed-arity overloads](docs/coil.md#compile-selected-functions-from-a-coil-archive)
    retain distinct signatures and linker names. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
    let the driver supply runtime functions. [Scalar statics](docs/coil.md#bind-scalar-statics)
-   can [embed saved words from an archive](docs/coil.md#embed-scalar-statics-from-a-snapshot),
+   can [run scalar startup code](docs/coil.md#run-scalar-startup-code),
+   [embed saved words from an archive](docs/coil.md#embed-scalar-statics-from-a-snapshot),
    share explicitly initialized storage with C or use the checked
    [per-context table](docs/coil.md#use-per-context-coil-statics). [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)

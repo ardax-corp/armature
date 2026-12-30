@@ -139,11 +139,46 @@ fn select(
     Ok(selected)
 }
 
+// Startup records use archive body IDs, not the labels encoded in MIR calls.
+// Add their bodies as roots before traversing normal dependencies.
+fn startup_roots(
+    selection: &str, startup: &[common::StartupOp], ids: &HashMap<String, u32>,
+) -> Result<String, String> {
+    use common::StartupOp;
+    let mut roots = selection.to_owned();
+    let mut seen: HashSet<_> = selection.split(',').collect();
+    // Keep auxiliary storage proportional to startup, not the entire program.
+    let mut entries = HashMap::new();
+    for op in startup {
+        if let StartupOp::Call { entry } | StartupOp::Init { entry, .. } = op {
+            entries.insert(*entry, None);
+        }
+    }
+    for (name, id) in ids {
+        if let Some(slot) = entries.get_mut(id) && slot.replace(name.as_str()).is_some() {
+            return Err(format!("duplicate startup body ID {id}"));
+        }
+    }
+    for op in startup {
+        if let StartupOp::Call { entry } | StartupOp::Init { entry, .. } = op {
+            let name = entries[entry].ok_or_else(|| format!("missing startup body {entry}"))?;
+            if name.is_empty() || name.contains([',', '\0', '\n', '\r']) {
+                return Err("unsupported startup name".into());
+            }
+            if seen.insert(name) {
+                roots.push(',');
+                roots.push_str(name);
+            }
+        }
+    }
+    Ok(roots)
+}
+
 // Keep archive decoding in the compiler's library. Only pass raw words
 // referenced by selected bodies to the target-independent Coil writer.
 fn snapshot_map(
     path: &str, prefix: &str, selected: &[NativeBody], startup: &[common::StartupOp],
-    pool: &[u64], kinds: &[u8], count: u32,
+    pool: &[u64], kinds: &[u8], count: u32, startup_ids: Option<&HashMap<String, u32>>,
 ) -> Result<(), String> {
     use common::{HeapSnapshot, SnapWord, StartupOp, WORD_SCALAR};
     let mut slots = std::collections::BTreeMap::new();
@@ -175,8 +210,41 @@ fn snapshot_map(
             }
         }
     }
+    let mut entries = HashMap::new();
+    if let Some(ids) = startup_ids {
+        for (index, body) in selected.iter().enumerate() {
+            if let Some(id) = ids.get(&body.name) {
+                entries.insert(*id, index);
+            }
+        }
+    }
+    let mut steps = Vec::new();
     for op in startup {
         match *op {
+            StartupOp::Call { entry } | StartupOp::Init { entry, .. } if startup_ids.is_some() => {
+                let index = *entries.get(&entry).ok_or_else(|| format!("missing startup body {entry}"))?;
+                let mir = &selected[index].mir;
+                if !mir.params.is_empty() || mir.ret_hi_ty.is_some() {
+                    return Err(format!("unsupported startup signature for body {entry}"));
+                }
+                if let StartupOp::Init { slot, .. } = *op {
+                    if slot >= count || kinds.get(slot as usize) != Some(&WORD_SCALAR) {
+                        return Err(format!("unsupported startup slot {slot}"));
+                    }
+                    let ty = match mir.ret_ty {
+                        Some(MirTy::I64) => "i64",
+                        Some(MirTy::F64) => "f64",
+                        Some(MirTy::Bool) => "bool",
+                        _ => return Err(format!("unsupported initializer result for slot {slot}")),
+                    };
+                    if slots.entry(slot).or_insert((ty, None)).0 != ty {
+                        return Err(format!("inconsistent initializer type for slot {slot}"));
+                    }
+                    steps.push(format!("init\t{index}\t{slot}"));
+                } else {
+                    steps.push(format!("call\t{index}"));
+                }
+            }
             StartupOp::Init { slot, .. } if slots.contains_key(&slot) =>
                 return Err(format!("static slot {slot} requires startup code")),
             StartupOp::Restore { at } if !slots.is_empty() => {
@@ -187,7 +255,10 @@ fn snapshot_map(
                     let SnapWord::Raw(bits) = word else {
                         return Err(format!("non-scalar snapshot slot {slot}"));
                     };
-                    if value.replace(bits as i64).is_some() {
+                    if startup_ids.is_some() && !steps.is_empty() {
+                        // A restore after a call must stay in program order.
+                        steps.push(format!("restore\t{}\t{slot}", bits as i64));
+                    } else if value.replace(bits as i64).is_some() {
                         return Err(format!("repeated snapshot slot {slot}"));
                     }
                 }
@@ -198,8 +269,18 @@ fn snapshot_map(
     let file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
     let mut out = io::BufWriter::new(file);
     for (slot, (ty, value)) in slots {
-        let bits = value.ok_or_else(|| format!("no snapshot for static slot {slot}"))?;
+        let bits = match value {
+            Some(bits) => bits.to_string(),
+            None if startup_ids.is_some() => "zero".to_string(),
+            None => return Err(format!("no snapshot for static slot {slot}")),
+        };
         writeln!(out, "{slot}\t{prefix}{slot}\t{ty}\t{bits}").map_err(|e| e.to_string())?;
+    }
+    if startup_ids.is_some() {
+        writeln!(out, "startup\t{prefix}init").map_err(|e| e.to_string())?;
+        for step in steps {
+            writeln!(out, "{step}").map_err(|e| e.to_string())?;
+        }
     }
     out.flush().map_err(|e| e.to_string())
 }
@@ -211,13 +292,13 @@ fn run() -> Result<(), String> {
         rest => (None, rest),
     };
     let (snapshot, args) = match args {
-        [flag, file, prefix, rest @ ..] if flag == "--snapshot-map" => {
+        [flag, file, prefix, rest @ ..] if flag == "--snapshot-map" || flag == "--startup-map" => {
             if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 || prefix.as_bytes()[0].is_ascii_digit()
             {
-                return Err("expected an identifier prefix for --snapshot-statics".into());
+                return Err("expected an identifier prefix for static storage".into());
             }
-            (Some((file, prefix)), rest)
+            (Some((file, prefix, flag == "--startup-map")), rest)
         }
         rest => (None, rest),
     };
@@ -246,7 +327,7 @@ fn run() -> Result<(), String> {
         } else {
             std::mem::take(&mut debug.inline_scopes)
         };
-        let state = snapshot.map(|(file, prefix)| (file, prefix, program.startup,
+        let state = snapshot.map(|(file, prefix, dynamic)| (file, prefix, dynamic, program.startup,
             program.constants, program.static_word_kinds, program.static_slots));
         (program.native_mir, program.memory, scopes, map.map(|_| debug), state)
     };
@@ -261,9 +342,19 @@ fn run() -> Result<(), String> {
     } else {
         let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
         let traverse = output.is_some_and(|(_, closure, _)| closure);
+        let roots;
+        let selection = if let Some((_, _, true, startup, ..)) = &state {
+            if !traverse {
+                return Err("--startup requires --closure".into());
+            }
+            roots = startup_roots(selection, startup, &ids)?;
+            &roots
+        } else {
+            selection
+        };
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
-        if let Some((file, prefix, startup, pool, kinds, count)) = state {
-            snapshot_map(file, prefix, &selected, &startup, &pool, &kinds, count)?;
+        if let Some((file, prefix, dynamic, startup, pool, kinds, count)) = state {
+            snapshot_map(file, prefix, &selected, &startup, &pool, &kinds, count, dynamic.then_some(&ids))?;
         }
         // Preserve source coordinates separately from the executable section.
         // Key calls and static accesses by their original result IDs.

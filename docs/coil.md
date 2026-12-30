@@ -535,6 +535,50 @@ from PATH or the Rust toolchain. GDB, LLVM symbolization tools and
 `dsymutil` enable additional checks when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
 
+## Run scalar startup code
+
+Use `--closure` and `--startup PREFIX` to compile standalone functions
+that depend on dynamic scalar initialization. The object exports a C
+function called `PREFIXinit`. **Call it once before using the exported
+functions**, before starting concurrent callers. It does not run
+automatically at link or load time. Calling it again repeats the startup
+calls and their side effects.
+
+This [example](../adapters/fixtures/snapshots.coil) reads a clock twice,
+then initializes a Boolean and a floating-point static using the elapsed
+time. The [C caller](../tests/startup.c) supplies a deterministic clock,
+calls `void demo_init(void)` and checks that the result is 0.25 seconds.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/snapshots.coil -o target/snapshots.ccoil
+scripts/archive-object.sh target/snapshots.ccoil --closure started_at,elapsed_seconds,swap_bias,swap_origin \
+    x86_64 target/startup.o --startup demo_ --host 122 test_clock i64 \
+    --debug-lines --unwind-tables --optimize
+cc -O2 tests/startup.c target/startup.o -o target/check-startup
+target/check-startup
+```
+
+The archive driver includes all startup bodies and their dependencies,
+even when the requested functions do not call them directly. It resolves
+the startup table by archive body ID. The generated entry runs the listed
+calls and scalar stores in order. Saved scalar words that precede all
+calls go in initialized data. Later restores execute at their position in
+the sequence. Other scalar storage starts at zero.
+
+Choose a nonempty ASCII identifier prefix. The object owns the slots
+named `PREFIX0`, `PREFIX1` and so on for the referenced archive indices.
+Use one startup object per program. Compiler-generated setup symbols can
+collide if several startup objects are linked together. The startup entry
+has no source line of its own. Its imported bodies use the usual source
+maps and unwind settings.
+
+This mode supports scalar MIR and explicitly bound host calls. An
+unsupported startup operation, including runtime library loading or heap
+initialization that requires managed objects, can prevent compilation of
+the group. Use [snapshot storage](#embed-scalar-statics-from-a-snapshot)
+when the saved values alone suffice. Choose one storage mode per build.
+
 ## Embed scalar statics from a snapshot
 
 Use `--snapshot-statics PREFIX` with the [archive driver](#compile-selected-functions-from-a-coil-archive)
@@ -572,8 +616,8 @@ Synchronize concurrent access externally.
 This option restores **saved scalar values only**. It does not execute
 startup calls or their side effects. Use it when the saved state is sufficient
 for the selected functions. A required scalar without a saved word fails
-compilation. Heap objects and runtime initialization require a separate
-integration path. Bind C externs explicitly as usual. Use one storage mode
+compilation. For dynamic scalar initialization, use [startup code](#run-scalar-startup-code).
+Heap objects require runtime integration. Bind C externs explicitly as usual. Use one storage mode
 per invocation, choosing snapshot storage, external symbols or
 [per-context slots](#use-per-context-coil-statics).
 
