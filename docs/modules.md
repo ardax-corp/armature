@@ -1,5 +1,6 @@
-# Export several functions from one ELF object
+# Export several functions from one object
 
+For [macOS x86-64](#macos-x86-64), select the Mach-O module below.
 Use `armature::elf::Module` when a translation unit contains several
 C-callable functions. Choose the target once. The result is a little-endian
 ELF64 relocatable object for that target, independent of the host.
@@ -169,3 +170,52 @@ input through `generate_artifact` and `generate_graph_artifact` with your backen
 The module snapshots the descriptor at construction. As with built-in
 targets, raw definitions must already match the ABI and be relocation-free.
 See [adding a native target](targets.md) for the shared lowering interface.
+
+## macOS x86-64
+
+Use `armature::macho::Module::x86_64()` to emit a relocatable Mach-O
+object targeting macOS 11.0 or later. The following function calls a C
+function declared as `unsigned long adjust(unsigned long, unsigned long)`.
+
+```coil
+use armature::macho::Module;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::x86_64();
+    let w = Width::I64;
+    let _ = m.declare("adjust", [w, w], w)?;
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Direct("adjust", [1, 0], w));
+    let _ = m.function("reverse_adjust", f)?;
+    let object = m.finish()?;
+}
+```
+
+Pass source-level C names to declarations, definitions and calls. The
+writer adds the Darwin underscore once, so `adjust` becomes `_adjust`.
+The methods for adding definitions and checking signatures are the same
+as for ELF. Use `finish()?` to handle format limits on file offsets,
+symbol counts and section sizes. For raw artifacts, only `X86Call32`
+relocations with addend -4 are accepted. The writer sets the four-byte
+displacement to zero in its output copy for the Mach-O linker.
+
+[The complete example](../examples/macho.coil) writes a module containing
+a graph, a forward reference and two calls to the same external symbol.
+To produce the object from the repository root on Linux, run
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/macho.coil > combine.o
+```
+
+Link `combine.o` with a C definition of `adjust` on macOS, or run
+`scripts/check-macho.sh` to build and cross-link the example with a
+freestanding C caller and callee and execute the linked code in Unicorn.
+The script uses Clang and `ld64.lld` on PATH, falling back to the linker
+in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
+Object generation itself needs only Coil and the standard library.
+
+This first Darwin target covers x86-64 text and non-variadic calls.
+It emits no data sections, unwind tables or debug info. The Linux
+cross-link test exercises the calling convention and relocation records.
+It does not exercise the macOS loader or system libraries.

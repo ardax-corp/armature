@@ -1,0 +1,253 @@
+// Little-endian MH_OBJECT, one executable section. All file positions,
+// section-relative relocation offsets and symbol indices are checked
+// before reserving the output.
+use armature::Artifact;
+use armature::Code;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::object::Unit;
+use armature::object::Definition;
+use armature::builtins::x86_function;
+use armature::builtins::x86_graph;
+use armature::graph::Graph;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Width;
+use collections::map::HashMap;
+use string::to_bytes;
+
+const CPU_X86_64 = 0x01000007;
+
+// 32-byte header plus 280 bytes of commands, aligned to 16 bytes.
+const TEXT_OFFSET = 320;
+
+fn patch_size(int cpu, Relocation r) -> int {
+    // X86_64_RELOC_BRANCH measures from the end of the field. The
+    // object stores the residual addend inline, which is zero here.
+    if cpu == CPU_X86_64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
+        return 4;
+    }
+    return 0;
+}
+
+class Module {
+    unit: Unit,
+}
+
+impl Module {
+    pub static fn x86_64() -> Module {
+        return new Module(Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size));
+    }
+
+    pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        return self.unit.define(name, body);
+    }
+
+    pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
+        return self.unit.define_artifact(name, output);
+    }
+
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.unit.declare(name, params, result);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        return self.unit.function(name, f);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        return self.unit.graph(name, g);
+    }
+
+    pub fn finish() -> Result<Vec<byte>, Error> {
+        return encode(self.unit.functions);
+    }
+}
+
+fn zeros(Code out, int end) {
+    while out.offset() < end {
+        out.emit(0);
+    }
+}
+
+fn header(
+    Code out,
+    int size,
+    int reloc,
+    int count,
+    int symbols,
+    int defined,
+    int imported,
+    int strings,
+    int length,
+) {
+    out.word(0xfeedfacf);
+    out.word(CPU_X86_64);
+    out.word(3); // CPU_SUBTYPE_X86_64_ALL
+    out.word(1); // MH_OBJECT
+    out.word(4);
+    out.word(152 + 24 + 80 + 24);
+    out.word(0x2000); // MH_SUBSECTIONS_VIA_SYMBOLS
+    out.word(0);
+
+    out.word(0x19); // LC_SEGMENT_64
+    out.word(152);
+    zeros(out, 64); // unnamed segment at address zero
+    out.word(size);
+    out.word(0);
+    out.word(TEXT_OFFSET);
+    out.word(0);
+    out.word(size);
+    out.word(0);
+    out.word(7);
+    out.word(7);
+    out.word(1);
+    out.word(0);
+    for b in to_bytes("__text") {
+        out.emit(b as int);
+    }
+    zeros(out, 120);
+    for b in to_bytes("__TEXT") {
+        out.emit(b as int);
+    }
+    zeros(out, 144);
+    out.word(size);
+    out.word(0);
+    out.word(TEXT_OFFSET);
+    out.word(4); // 2^4 alignment
+    out.word(if count == 0 {
+        0
+    } else {
+        reloc
+    });
+    out.word(count);
+    out.word(0x80000400); // pure and some instructions
+    zeros(out, 184);
+
+    out.word(2); // LC_SYMTAB
+    out.word(24);
+    out.word(symbols);
+    out.word(defined + imported);
+    out.word(strings);
+    out.word(length);
+    out.word(11); // LC_DYSYMTAB
+    out.word(80);
+    out.word(0);
+    out.word(0);
+    out.word(0);
+    out.word(defined);
+    out.word(defined);
+    out.word(imported);
+    zeros(out, 288);
+
+    out.word(0x32); // LC_BUILD_VERSION
+    out.word(24);
+    out.word(1); // macOS
+    out.word(0x000b0000); // minimum 11.0
+    zeros(out, TEXT_OFFSET);
+}
+
+fn put_name(Code out, Vec<byte> name) {
+    out.emit(95); // Darwin C symbol prefix
+    for b in name {
+        out.emit(b as int);
+    }
+    out.emit(0);
+}
+
+fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
+    let indices: HashMap<string, int> = HashMap::new();
+    let imports: Vec<Vec<byte>> = Vec::new();
+    let starts: Vec<int> = Vec::with_capacity(functions.len());
+    let size = 0;
+    let count = 0;
+    let names = 1;
+    for f in functions {
+        indices.insert(f.symbol, starts.len());
+        size = (size + 15) & -16;
+        starts.push(size);
+        size = size + f.body.len();
+        names = names + f.name.len() + 2;
+        count = count + f.relocations.len();
+    }
+    for f in functions {
+        for r in f.relocations {
+            if !indices.contains(r.symbol) {
+                indices.insert(r.symbol, functions.len() + imports.len());
+                let name = to_bytes(r.symbol);
+                names = names + name.len() + 2;
+                imports.push(name);
+            }
+        }
+    }
+    let reloc = (TEXT_OFFSET + size + 7) & -8;
+    let symbols = reloc + count * 8;
+    let strings = symbols + indices.len() * 16;
+    let end = (strings + names + 7) & -8;
+    if size > 0x7fffffff || indices.len() > 0x1000000 || end > 0xffffffff {
+        raise Error::Unsupported("Mach-O object exceeds format limits");
+    }
+    let out = Code::reserve(end);
+    header(
+        out,
+        size,
+        reloc,
+        count,
+        symbols,
+        functions.len(),
+        imports.len(),
+        strings,
+        end - strings,
+    );
+    let i = 0;
+    for f in functions {
+        while out.offset() < TEXT_OFFSET + starts[i] {
+            out.emit(0x90);
+        }
+        for b in f.body {
+            out.emit(b as int);
+        }
+        i = i + 1;
+    }
+    zeros(out, reloc);
+    // Mach-O relocations descend by address. Clear each inline addend
+    // in the output copy only, preserving the producer's raw artifact.
+    while i > 0 {
+        i = i - 1;
+        let records = functions[i].relocations;
+        let j = records.len();
+        while j > 0 {
+            j = j - 1;
+            let r = records[j];
+            let address = starts[i] + r.offset;
+            out.replace_word(TEXT_OFFSET + address, 0);
+            out.word(address);
+            out.word(0x2d000000 | indices.get_or(r.symbol, 0)); // branch, external, 4 bytes, PC relative
+        }
+    }
+    let name = 1;
+    for f in functions {
+        out.word(name);
+        out.word(0x10f); // external section symbol, section 1
+        out.word(starts[i]);
+        out.word(0);
+        name = name + f.name.len() + 2;
+        i = i + 1;
+    }
+    for imported in imports {
+        out.word(name);
+        out.word(1); // external undefined symbol
+        out.word(0);
+        out.word(0);
+        name = name + imported.len() + 2;
+    }
+    out.emit(0);
+    for f in functions {
+        put_name(out, f.name);
+    }
+    for imported in imports {
+        put_name(out, imported);
+    }
+    zeros(out, end);
+    return Ok(out.finish());
+}

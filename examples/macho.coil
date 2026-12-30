@@ -1,0 +1,42 @@
+use armature::macho::Module;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use io::stdout;
+use io::sync::write_all;
+
+// Export combine(a, b) = adjust(adjust(a, b) + b, a).
+fn build() -> Result<Vec<byte>, Error> {
+    let m = Module::x86_64();
+    let w = Width::I64;
+    let _ = m.declare("adjust", [w, w], w)?;
+    let entry = Block::new([w, w]);
+    let first = entry.push(Node::Direct("adjust", [0, 1], w));
+    let sum = entry.push(Node::Direct("add_words", [first, 1], w));
+    let result = entry.push(Node::Direct("adjust", [sum, 0], w));
+    entry.exit = Exit::Return(result);
+    let _ = m.graph("combine", new Graph([entry], w))?;
+
+    let add = Function::new([w, w], w);
+    add.output = add.push(Node::Apply(Binary::Add, 0, 1));
+    let _ = m.function("add_words", add)?;
+    return m.finish();
+}
+
+fn main() {
+    match build() {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "emission failed";
+        },
+    }
+}

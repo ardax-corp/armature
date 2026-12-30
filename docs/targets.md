@@ -469,3 +469,23 @@ because a slot can hold different types in successive blocks. Preserve
 all 64 bits for spill copies and cycle breaks, including F32 NaN boxing.
 The shared scalar path assumes little-endian eight-byte slots and two
 reserved integer scratch registers.
+
+## Adding an object format
+
+Use `armature::object::Unit::new(instruction_bytes, machine, emit,
+emit_graph, patch_size)` to collect verified definitions in source
+order. Supply the instruction alignment in bytes, the format's machine
+number, and two callbacks returning `Result<Artifact, Error>` for a
+function and graph respectively. The last callback takes the machine
+number and a `Relocation`. Return its patch width in bytes or zero to
+reject it. Check format-specific restrictions such as implicit addends
+here. The unit checks ordering, overlap, alignment, bounds, names and
+typed signatures before accepting a definition.
+
+Wrap the unit in a format-specific module. Forward `declare`, `function`,
+`graph`, `define` and `define_artifact` to the unit. Treat `unit.functions`
+as read-only when writing the file. Each definition carries its original
+symbol, UTF-8 name bytes, body and function-relative relocations. Apply
+symbol decoration, file layout and relocation numbering in the writer.
+See [Mach-O](../src/armature/macho.coil) for an example that reuses the
+x86-64 emitters and converts explicit call addends to inline displacements.

@@ -1,0 +1,139 @@
+// Format-independent code collection. A target supplies emission callbacks
+// and the size of each supported relocation field (zero rejects a fixup).
+use armature::Artifact;
+use armature::Relocation;
+use armature::CompileError;
+use armature::ir::check_signature;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::graph::Graph;
+use armature::signatures::Signatures;
+use collections::set::HashSet;
+use string::to_bytes;
+
+class Definition {
+    pub symbol: string,
+    pub relocations: Vec<Relocation>,
+    pub name: Vec<byte>,
+    pub body: Vec<byte>,
+}
+
+fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
+    let symbol = to_bytes(name);
+    if symbol.len() == 0 {
+        raise CompileError::BadSymbol;
+    }
+    for b in symbol {
+        if b == 0 {
+            raise CompileError::BadSymbol;
+        }
+    }
+    return Ok(symbol);
+}
+
+class Unit {
+    instruction_bytes: int,
+    machine: int,
+    emit: fn(Function) -> Result<Artifact, Error>,
+    emit_graph: fn(Graph) -> Result<Artifact, Error>,
+    patch_size: fn(int, Relocation) -> int,
+    names: HashSet<string>,
+    pub functions: Vec<Definition>,
+    signatures: Signatures,
+}
+
+impl Unit {
+    pub static fn new(
+        int instruction_bytes,
+        int machine,
+        fn(Function) -> Result<Artifact, Error> emit,
+        fn(Graph) -> Result<Artifact, Error> emit_graph,
+        fn(int, Relocation) -> int patch_size,
+    ) -> Unit {
+        return new Unit(
+            instruction_bytes,
+            machine,
+            emit,
+            emit_graph,
+            patch_size,
+            HashSet::new(),
+            Vec::new(),
+            Signatures::new(),
+        );
+    }
+
+    /// Append a relocation-free body produced for this module's ABI.
+    pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        return self.define_artifact(name, new Artifact(body, Vec::new()));
+    }
+
+    pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
+        let body = output.bytes;
+        let symbol = match symbol_bytes(name) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                raise Error::BadSymbol;
+            },
+        };
+        if self.instruction_bytes <= 0 ||
+           body.len() == 0 ||
+           body.len() % self.instruction_bytes != 0 {
+            raise Error::BadBody;
+        }
+        let records: Vec<Relocation> = Vec::with_capacity(output.relocations.len());
+        let end = 0;
+        for r in output.relocations {
+            let width = self.patch_size(self.machine, r);
+            if width <= 0 ||
+               r.offset < end ||
+               r.offset > body.len() - width ||
+               r.offset % self.instruction_bytes != 0 {
+                raise Error::BadRelocation;
+            }
+            if symbol_bytes(r.symbol).is_err() {
+                raise Error::BadSymbol;
+            }
+            records.push(new Relocation(r.offset, r.kind, r.symbol, r.addend));
+            end = r.offset + width;
+        }
+        if !self.names.insert(name) {
+            raise Error::DuplicateSymbol;
+        }
+        let id = self.functions.len();
+        self.functions.push(new Definition(name, records, symbol, body));
+        return Ok(id);
+    }
+
+    /// Record a scalar prototype without emitting a symbol.
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if symbol_bytes(name).is_err() {
+            raise Error::BadSymbol;
+        }
+        check_signature(params, result)?;
+        return self.signatures.declare(name, params, result);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        let pending = self.signatures.begin(name, f.params, f.result)?;
+        let _ = self.signatures.calls(pending, f.params, f.nodes)?;
+        let body = self.emit(f)?;
+        let id = self.define_artifact(name, body)?;
+        self.signatures.commit(pending);
+        return Ok(id);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        if g.blocks.len() == 0 {
+            raise Error::EmptyGraph;
+        }
+        let pending = self.signatures.begin(name, g.blocks[0].params, g.result)?;
+        for block in g.blocks {
+            let _ = self.signatures.calls(pending, block.params, block.nodes)?;
+        }
+        let body = self.emit_graph(g)?;
+        let id = self.define_artifact(name, body)?;
+        self.signatures.commit(pending);
+        return Ok(id);
+    }
+}

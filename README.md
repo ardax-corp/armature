@@ -3,8 +3,8 @@
 Armature is a native compiler backend written in Coil. It compiles
 functions with integers, booleans and [F32 and F64 values](docs/floating.md),
 including [branches and loops](docs/blocks.md#floating-point-branches),
-to raw machine code or a linkable ELF64 object
-with one or more C-callable functions. A Linux x86-64 host can produce all three targets without
+to raw machine code or linkable ELF64 and Mach-O objects
+with one or more C-callable functions. A Linux x86-64 host can emit all listed objects without
 a cross-assembler, target SDK or linker.
 
 | Target | First two integer arguments | Integer result | Object |
@@ -12,10 +12,11 @@ a cross-assembler, target SDK or linker.
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
 | [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
+| [macOS x86-64](docs/modules.md#macos-x86-64) (typed APIs) | RDI, RSI | RAX | Mach-O 64 LE |
 
 ## Compile a Coil function
 
-The [experimental Coil adapter](docs/coil.md) can compile individual
+The [experimental Coil adapter](docs/coil.md) targets Linux ELF and can compile individual
 functions using `int`, [`bool`](docs/coil.md#pass-booleans-from-c) and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
 to C-callable objects.
 
@@ -160,6 +161,9 @@ The script generates typed functions for three targets, links the host objects
 into C tests and compares imported functions with Coil native and wasm. Emulated execution checks all three targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
+
+For macOS cross-linking from Linux, run `scripts/check-macho.sh` with
+Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-64).
 
 ### Differential tests
 

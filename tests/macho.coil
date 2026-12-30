@@ -1,0 +1,49 @@
+use armature::macho::Module;
+use armature::Artifact;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Node;
+use tests::{assert, matches};
+
+test("Darwin validates relocation kinds and implicit addends before committing") {
+    let m = Module::x86_64();
+    let ret: Vec<byte> = [195];
+    let bytes: Vec<byte> = [232, 1, 2, 3, 4, 195];
+    let r = new Relocation(1, RelocKind::ArmCall26, "dest", 0);
+    let a = new Artifact(bytes, [r]);
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("source", a)));
+    a.relocations[0].kind = RelocKind::X86Call32;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("source", a)));
+    a.relocations[0].addend = -4;
+    assert!(matches!(Ok(0), m.define_artifact("source", a)));
+    let first = m.finish()?;
+    assert!(bytes[1] == 1 && bytes[4] == 4);
+    assert!(first[320] == 232 && first[325] == 195);
+    for i in [321, 322, 323, 324] {
+        assert!(first[i] == 0);
+    }
+    a.relocations[0].offset = -1;
+    assert!(first == m.finish()?);
+    assert!(matches!(Ok(1), m.define("dest", ret)));
+    assert!(first != m.finish()?);
+}
+
+test("Darwin preserves source names and checks typed calls across failed definitions") {
+    let m = Module::x86_64();
+    let w = Width::I64;
+    let _ = m.declare("_external", [w], w)?;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("_external", [], w));
+    assert!(m.function("call", f).is_err());
+    f.nodes[0] = Node::Direct("_external", [0], w);
+    assert!(matches!(Ok(0), m.function("call", f)));
+    assert!(matches!(Err(Error::DuplicateSymbol), m.function("call", f)));
+    let ret: Vec<byte> = [195];
+    let empty: Vec<byte> = Vec::new();
+    assert!(matches!(Err(Error::BadSymbol), m.define("", ret)));
+    assert!(matches!(Err(Error::BadBody), m.define("empty", empty)));
+    assert!(m.finish()? == m.finish()?);
+}

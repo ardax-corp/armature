@@ -21,6 +21,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - run: scripts/check-macho.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - name: Install AArch64 and RISC-V user-mode emulators
         run: |
           if ! command -v qemu-riscv64 > /dev/null || ! command -v qemu-aarch64 > /dev/null; then

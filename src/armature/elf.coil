@@ -1,10 +1,10 @@
-use armature::ir::check_signature;
+pub use armature::object::{Definition, symbol_bytes};
+use armature::object::Unit;
 use armature::Artifact;
 use armature::Relocation;
 use armature::RelocKind;
 use armature::builtins::ElfTarget;
 use armature::builtins::elf_target;
-use collections::set::HashSet;
 use collections::map::HashMap;
 use armature::graph::Graph;
 use armature::Target;
@@ -12,10 +12,7 @@ use armature::Op;
 use armature::CompileError;
 use armature::compile;
 use string::to_bytes;
-use armature::ir::Function;
-use armature::ir::Error;
-use armature::ir::Width;
-use armature::signatures::Signatures;
+use armature::ir::{Function, Error, Width};
 
 // (ELF machine, relocation number, bytes patched)
 fn encoding(RelocKind kind) -> (int, int, int) {
@@ -26,11 +23,13 @@ fn encoding(RelocKind kind) -> (int, int, int) {
     };
 }
 
-class Definition {
-    pub symbol: string,
-    pub relocations: Vec<Relocation>,
-    pub name: Vec<byte>,
-    pub body: Vec<byte>,
+fn patch_size(int machine, Relocation r) -> int {
+    let (arch, number, width) = encoding(r.kind);
+    return if arch == machine {
+        width
+    } else {
+        0
+    };
 }
 
 class Writer {
@@ -275,19 +274,6 @@ fn check_header(int machine, int flags) -> Result<bool, CompileError> {
     return Ok(true);
 }
 
-fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
-    let symbol = to_bytes(name);
-    if symbol.len() == 0 {
-        raise CompileError::BadSymbol;
-    }
-    for b in symbol {
-        if b == 0 {
-            raise CompileError::BadSymbol;
-        }
-    }
-    return Ok(symbol);
-}
-
 /// Select the matching ABI and ELF machine identifier together.
 fn typed_object(Target target, string name, Function f) -> Result<Vec<byte>, Error> {
     return typed_for(elf_target(target), name, f);
@@ -328,14 +314,23 @@ fn object_module(ElfTarget format) -> Result<Module, Error> {
 /// without holding onto the input IR or relying on hash iteration order.
 class Module {
     target: ElfTarget,
-    names: HashSet<string>,
-    functions: Vec<Definition>,
-    signatures: Signatures,
+    unit: Unit,
 }
 
 impl Module {
+    static fn create(ElfTarget target) -> Module {
+        let unit = Unit::new(
+            target.instruction_bytes,
+            target.machine,
+            target.function,
+            target.graph,
+            patch_size,
+        );
+        return new Module(target, unit);
+    }
+
     pub static fn new(Target target) -> Module {
-        return new Module(elf_target(target), HashSet::new(), Vec::new(), Signatures::new());
+        return Module::create(elf_target(target));
     }
 
     /// Use a custom ELF target without extending the built-in target enum.
@@ -352,86 +347,34 @@ impl Module {
             format.graph,
             format.attributes,
         );
-        return Ok(new Module(snapshot, HashSet::new(), Vec::new(), Signatures::new()));
+        return Ok(Module::create(snapshot));
     }
 
-    /// Append a relocation-free body produced for this module's ABI.
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
-        return self.define_artifact(name, new Artifact(body, Vec::new()));
+        return self.unit.define(name, body);
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
-        let body = output.bytes;
-        let symbol = match symbol_bytes(name) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                raise Error::BadSymbol;
-            },
-        };
-        if body.len() == 0 || body.len() % self.target.instruction_bytes != 0 {
-            raise Error::BadBody;
-        }
-        let records: Vec<Relocation> = Vec::with_capacity(output.relocations.len());
-        let end = 0;
-        for r in output.relocations {
-            let (arch, number, width) = encoding(r.kind);
-            if arch != self.target.machine ||
-               r.offset < end ||
-               r.offset > body.len() - width ||
-               r.offset % self.target.instruction_bytes != 0 {
-                raise Error::BadRelocation;
-            }
-            if symbol_bytes(r.symbol).is_err() {
-                raise Error::BadSymbol;
-            }
-            records.push(new Relocation(r.offset, r.kind, r.symbol, r.addend));
-            end = r.offset + width;
-        }
-        if !self.names.insert(name) {
-            raise Error::DuplicateSymbol;
-        }
-        let id = self.functions.len();
-        self.functions.push(new Definition(name, records, symbol, body));
-        return Ok(id);
+        return self.unit.define_artifact(name, output);
     }
 
-    /// Record a scalar prototype without emitting an ELF symbol.
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
-        if symbol_bytes(name).is_err() {
-            raise Error::BadSymbol;
-        }
-        check_signature(params, result)?;
-        return self.signatures.declare(name, params, result);
+        return self.unit.declare(name, params, result);
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        let pending = self.signatures.begin(name, f.params, f.result)?;
-        let _ = self.signatures.calls(pending, f.params, f.nodes)?;
-        let body = self.target.function(f)?;
-        let id = self.define_artifact(name, body)?;
-        self.signatures.commit(pending);
-        return Ok(id);
+        return self.unit.function(name, f);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        if g.blocks.len() == 0 {
-            raise Error::EmptyGraph;
-        }
-        let pending = self.signatures.begin(name, g.blocks[0].params, g.result)?;
-        for block in g.blocks {
-            let _ = self.signatures.calls(pending, block.params, block.nodes)?;
-        }
-        let body = self.target.graph(g)?;
-        let id = self.define_artifact(name, body)?;
-        self.signatures.commit(pending);
-        return Ok(id);
+        return self.unit.graph(name, g);
     }
 
     pub fn finish() -> Vec<byte> {
         return Writer::encode(
             self.target.machine,
             self.target.flags,
-            self.functions,
+            self.unit.functions,
             self.target.attributes,
         );
     }
