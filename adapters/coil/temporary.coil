@@ -10,6 +10,33 @@ use armature::ir::Node;
 use armature::ir::Width;
 use coil::guards::failure;
 
+// Match SSA identities, never runtime values. Permit a partial final
+// repetition, but require at least two full copies. Bound comparisons
+// on nearly periodic input and fall back to the original layout.
+fn stored_count(Vec<int> elements) -> int {
+    let n = elements.len();
+    let budget = 2 * n;
+    let period = 1;
+    while period <= n / 2 {
+        let i = period;
+        while i < n {
+            if budget == 0 {
+                return n;
+            }
+            budget -= 1;
+            if elements[i] != elements[i - period] {
+                break;
+            }
+            i += 1;
+        }
+        if i == n {
+            return period;
+        }
+        period += 1;
+    }
+    return n;
+}
+
 // Only the in-bounds edge materializes the values. Byte and Bool arrays
 // use a single byte per element. Keep the runtime object layout opaque.
 fn local_array(
@@ -28,7 +55,8 @@ fn local_array(
     } else {
         8
     };
-    let bytes = elements.len() * stride;
+    let count = stored_count(elements);
+    let bytes = count * stride;
     if bytes > 4080 {
         raise "invalid MIR temporary size";
     }
@@ -45,9 +73,18 @@ fn local_array(
     for node in constants {
         let _ = read.push(node);
     }
-    let slot = read.push(Node::StackSlot(bytes));
     let packed = stride == 1 && result == w;
-    for i in 0..elements.len() {
+    if count == 1 {
+        let value = elements[0];
+        if packed {
+            let mask = read.push(Node::Const(w, 255));
+            value = read.push(Node::Apply(Binary::And, value, mask));
+        }
+        read.exit = Exit::Return(value);
+        return Ok(new Graph([entry, read, failure(handler, 5)], result));
+    }
+    let slot = read.push(Node::StackSlot(bytes));
+    for i in 0..count {
         if packed {
             let _ = read.push(Node::StoreNarrowAt(Narrow::Byte, slot, i, elements[i]));
         } else {
@@ -55,9 +92,18 @@ fn local_array(
         }
     }
     let offset = index;
+    if count < elements.len() {
+        if (count & (count - 1)) == 0 {
+            let mask = read.push(Node::Const(w, count - 1));
+            offset = read.push(Node::Apply(Binary::And, index, mask));
+        } else {
+            let divisor = read.push(Node::Const(w, count));
+            offset = read.push(Node::Apply(Binary::RemU, index, divisor));
+        }
+    }
     if stride == 8 {
         let shift = read.push(Node::Const(w, 3));
-        offset = read.push(Node::Apply(Binary::Shl, index, shift));
+        offset = read.push(Node::Apply(Binary::Shl, offset, shift));
     }
     let address = read.push(Node::Apply(Binary::Add, slot, offset));
     let value = if packed {

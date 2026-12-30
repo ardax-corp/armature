@@ -554,6 +554,18 @@ Elements occupy one byte for booleans and bytes, eight for integers and
 floats. The buffer shares the 4080-byte frame budget with spills.
 No temporary owner needs release on either path.
 
+Armature can store one copy of a repeating pattern. The 33-element
+`weights` example uses 24 bytes of array storage instead of 264. The
+bounds check still uses 33. Only the valid path reduces the index modulo
+three. Power-of-two patterns use a bit mask, and a uniform literal returns
+the element directly, including byte narrowing when required.
+
+The adapter compares IR value IDs, so distinct parameters stay distinct
+even when their runtime values happen to match. It checks the entire
+pattern, including any partial repeat at the end. If the search reaches
+its budget of twice the element count in comparisons, it falls back to
+the full buffer. This keeps the search linear with constant scratch space.
+
 Stack lowering requires a single MIR block with optional scalar constants,
 a scalar array literal, the compiler's retain and cleanup bookkeeping,
 a parameter index and a direct return of the selected value. Both `--early-free on` and
