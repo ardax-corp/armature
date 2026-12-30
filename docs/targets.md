@@ -304,7 +304,7 @@ A target can reject these functions with `Error::Unsupported` or call
    position reserves an eight-byte home slot even for shorter calls.
    The scalar scheduler leaves holes when moving floating arguments.
    See [Win64](../src/armature/win64.coil) for an example, including the
-   choice of volatile scratch registers and scalar vector fallback.
+   choice of volatile scratch registers for inline vectors.
 
    For compact stack arguments select `ArgumentStack::Natural(access)`.
    The callback receives code, width, integer register, byte offset from
@@ -313,6 +313,20 @@ A target can reject these functions with `Error::Unsupported` or call
    and saved registers still use full words. To use this convention
    even on integer-only graphs, call `scalar_graph::lower_packed_with`
    with the same arguments as `lower_packed_for` and a final `true`.
+   This conservatively uses the shared SIMD bank.
+
+   If the ABI requires scalar classification but can lend extra vector
+   registers in integer-only code, use
+   `scalar_graph::lower_classified(machine, graph, types, target, unshared, pairs, packing)`.
+   Supply the configured `FloatTarget` and an alternate range emitter
+   with the same signature as `target.integer`. The latter handles the
+   shared bank. The alternate handles `shared_fp == false` and may use
+   the full volatile bank. Both must honor the same argument locations,
+   frame and spill offsets. Use the same register masks in the packing
+   callback and the corresponding emitter. The dispatcher checks the
+   verified types again after scalar expansion, since a floating kernel
+   can introduce scalar register use. See [Win64](../src/armature/win64.coil)
+   and the [framed ELF targets](../src/armature/elf_unwind.coil).
 
    For a fixed entry sequence, set `setup` to `Some(callback)` taking a
    `Code`. The scalar emitter calls it once before allocating locals.

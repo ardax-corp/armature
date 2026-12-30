@@ -118,6 +118,42 @@ fn lower_packed_with(
     return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept);
 }
 
+// A positional ABI or a fixed unwind frame requires scalar classification
+// even when all live values are integers. In that case the range callback
+// may borrow every volatile vector register between scalar operations.
+fn lower_classified(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    FloatTarget t,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    Option<PairRule> pairs,
+    Packing packing,
+) -> Result<Artifact, Error> {
+    for row in types {
+        if has_wide(row) {
+            let policy: Option<Policy> = None;
+            if let Some(rule) = pairs {
+                policy = Some(new Policy(t.abi, rule));
+            }
+            g = expand_graph_for(g, types, policy)?;
+            types = verify_graph(g)?;
+            break;
+        }
+    }
+    let shared = needs_float(types);
+    if let Some(lowered) = lower_graph(g, packing, shared)? {
+        g = lowered;
+        types = verify_graph(g)?;
+        // A scalarized floating kernel can introduce the first FP value.
+        shared = shared || needs_float(types);
+    }
+    if !shared {
+        t.integer = unshared;
+    }
+    return emit_scalar_graph(target, t, g, types);
+}
+
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
     if buffer_result(g.result) || needs_float(types) {
         return true;

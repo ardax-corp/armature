@@ -1,3 +1,8 @@
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Step;
+use armature::ir::Shape;
 use armature::dwarf::Line;
 use armature::win64::Record;
 use armature::layout::Layout;
@@ -134,4 +139,39 @@ test("CodeView source maps check file runs and reject truncation") {
     assert!(debug.len() < 1024);
     // .text, .bss, .data, .debug$S with two relocation pairs.
     assert!(debug[2] == 4 && debug[140 + 32] == 4);
+}
+
+// Packed I32 products use two PMULUDQ instructions on baseline SSE2.
+fn packed_multiplies(Vec<byte> code) -> int {
+    let count = 0;
+    for i in 2..code.len() {
+        if code[i - 2] == 0x66 && code[i - 1] == 0x0f && code[i] == 0xf4 {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test("Win64 positional arguments can use the full volatile SIMD bank") {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    assert!(packed_multiplies(generate(new Win64(), f)?) == 2);
+
+    // Seven live vector inputs force scalar floating operations. The
+    // earlier product must now fit the smaller shared bank or expand.
+    let fp = Kernel::new(Shape::F32x4, 7);
+    fp.output = 0;
+    for i in 1..7 {
+        fp.output = fp.push(Step::Float(FloatOp::Add, fp.output, i));
+    }
+    f.output = f.push(Node::Vector(fp, [0, 1, 2, 1, 2, 1, 2, 1]));
+    assert!(packed_multiplies(generate(new Win64(), f)?) == 0);
+
+    let live = Function::new([w, w, w, Width::F64], Width::F64);
+    let _ = live.push(Node::Vector(k, [0, 1, 2]));
+    live.output = 3;
+    assert!(packed_multiplies(generate(new Win64(), live)?) == 0);
 }

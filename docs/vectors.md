@@ -422,23 +422,33 @@ between iterations can overwrite data needed by the next iteration.
 Inline operations use automatic lowering. Their pointers can come from
 registers or stack slots, so the standalone packed input limits above
 do not apply. Packed intermediates stay within a single node.
-On x86-64 and AArch64, when the enclosing body also uses scalar floating-point values, local
-stack objects or indirect struct results, each vector operation has two
-scratch registers available. This keeps live scalar values safe. Armature
+On x86-64 and AArch64, scalar floating-point values and register
+pairs limit each vector operation to two scratch registers. Some
+targets also apply this limit for local storage or indirect results. This keeps live scalar values safe. Armature
 expands each unsupported kernel to scalar IR and keeps other kernels packed
 where possible. Expanding floating-point lanes can reduce the available
 vector registers across the entire function, including earlier blocks.
 Baseline RV64 expands all kernels. The V profile has a separate vector
 register file.
 
-Windows x64 always reserves XMM0–3 for the surrounding scalar code.
-Inline kernels can use XMM4 and XMM5. For example, the
+Windows x64 inline kernels can use XMM0–5 when the function has no
+scalar floating-point or register-pair values. For example,
+[`inline_words`](../testing/platform_vectors.coil) takes a destination
+and four input pointers. It reads all four vectors before writing the
+result, even when the last input aliases the destination. The I32x4
+products use XMM4 and XMM5 for scratch. The fifth pointer arrives on
+the stack, so the kernel still follows the standard Win64 frame layout.
+
+If the scalar allocator needs the floating-point bank, inline kernels
+can use only XMM4 and XMM5. For example, the
 [`inline_product` fixture](../testing/platform_vectors.coil) keeps an
 F64 argument live across two I32x4 operations. Its two-input add uses
 `PADDD`. The following multiply needs more registers and expands to four
-scalar products. The scalar argument returns unchanged. Use the
-[by-value API](#selecting-the-platform-vector-abi) for a standalone
-Windows function that can use the full volatile bank.
+scalar products. The scalar argument returns unchanged.
+
+Enabling unwind tables on Linux or macOS also retains the full volatile
+SIMD bank for integer-only bodies. A frame pointer alone places no
+restriction on the SIMD registers.
 
 For example, `mul_then_add` and `mul_then_add_blocks` in
 [examples/vector.coil](../examples/vector.coil) multiply two pairs of

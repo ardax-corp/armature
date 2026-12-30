@@ -8,6 +8,7 @@ use armature::vector::VectorBackend;
 use armature::vector_native::ByValue;
 use armature::vector_packed::WIN_SCRATCH;
 use armature::vector_packed::sse_schedule;
+use armature::vector_packed::sse_bank;
 use armature::vector_packed::memory;
 use armature::vector_packed::emit_steps;
 use armature::vector_packed::rr;
@@ -39,7 +40,7 @@ impl VectorBackend for PlatformValue {
 // Default Win64 passes each vector by a pointer to a private copy.
 // Return in XMM0. Keep this a leaf so no unwind record is required.
 fn win64_value(Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
-    let regs = match sse_schedule(k, last, 0x3f, WIN_SCRATCH) {
+    let regs = match sse_schedule(k, last, sse_bank(WIN_SCRATCH, false), WIN_SCRATCH) {
         Some(plan) => plan,
         None => {
             raise Error::Unsupported("Win64 vector kernel requires a volatile register schedule");

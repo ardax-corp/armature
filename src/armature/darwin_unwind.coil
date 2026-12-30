@@ -11,11 +11,11 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
-use armature::scalar_graph::lower_packed_with;
+use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::x64::emit_nodes;
+use armature::x64::full_range;
 use armature::x64::float_target;
 use armature::x64::machine;
 use armature::x64::setup_frame;
@@ -32,15 +32,14 @@ fn lower_x86(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
     m.abi.entry_bytes = 16;
     m.ret = return_frame;
     // Compact unwind applies throughout the body. Keep RBP live at UD2.
-    return lower_packed_with(
+    return lower_classified(
         m,
         g,
         types,
-        framed,
-        emit_nodes,
+        framed(m),
+        full_range,
         Some(PairRule::Consecutive),
         Packing::Sse2,
-        true,
     );
 }
 

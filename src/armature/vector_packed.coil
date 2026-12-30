@@ -88,8 +88,8 @@ fn volatile_mask(bool x86) -> int {
     };
 }
 
-// On Win64 XMM0..3 may contain live scalar values throughout a
-// vector region. Standalone leaves can also allocate those registers.
+// Shared regions can borrow only the scratch pair. In an unshared
+// region the pair ends the contiguous volatile register bank.
 const WIN_SCRATCH = 4;
 
 fn sse_schedule(Kernel k, Vec<int> last, int bank, int scratch) -> Option<Vec<int>> {
@@ -97,9 +97,17 @@ fn sse_schedule(Kernel k, Vec<int> last, int bank, int scratch) -> Option<Vec<in
     return schedule_mask(k, last, free, true);
 }
 
+fn sse_bank(int pair, bool shared) -> int {
+    return if shared {
+        3 << pair
+    } else {
+        (4 << pair) - 1
+    };
+}
+
 fn win_inline(Kernel k, bool shared) -> bool {
     let last = verify(k).unwrap_or(Vec::new());
-    return sse_schedule(k, last, 3 << WIN_SCRATCH, WIN_SCRATCH).is_some();
+    return sse_schedule(k, last, sse_bank(WIN_SCRATCH, shared), WIN_SCRATCH).is_some();
 }
 
 fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> Option<Vec<int>> {
@@ -573,8 +581,8 @@ fn emit_with_pair(
     int pair,
 ) {
     let last = verify(k).unwrap_or(Vec::new());
-    let plan = if x86 && shared_fp {
-        sse_schedule(k, last, 3 << pair, pair)
+    let plan = if x86 {
+        sse_schedule(k, last, sse_bank(pair, shared_fp), pair)
     } else {
         schedule(x86, k, last, shared_fp)
     };

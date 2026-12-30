@@ -5,7 +5,7 @@ use armature::Code;
 use armature::a64::Aapcs;
 use armature::a64::machine;
 use armature::a64::float_target;
-use armature::a64::emit_nodes;
+use armature::a64::full_range;
 use armature::ir::Backend;
 use armature::ir::Error;
 use armature::ir::Function;
@@ -23,7 +23,7 @@ use armature::convention::ArgumentStack;
 use armature::wide::has_wide;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::scalar_graph::lower_packed_with;
+use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 
 use armature::word_args::Argument;
@@ -191,19 +191,18 @@ fn lower_with_trap(
         m.ret = return_frame;
         m.trap = fault;
     }
-    return lower_packed_with(
+    return lower_classified(
         m,
         g,
         types,
         if calls {
-            framed_target
+            framed_target(m)
         } else {
-            scalar_target
+            scalar_target(m)
         },
-        emit_nodes,
+        full_range,
         Some(PairRule::Whole),
         Packing::Neon,
-        true,
     );
 }
 

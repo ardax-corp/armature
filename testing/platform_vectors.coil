@@ -42,6 +42,14 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
         let z = k.push(Step::Apply(Binary::Add, x, y));
         k.output = k.push(Step::Apply(Binary::Xor, z, 3));
         let _ = m.define(name, generate(backend, k)?)?;
+        if shape == Shape::I32x4 {
+            // Four live inputs and two product temporaries. The last
+            // argument arrives on the stack on Windows.
+            let w = Width::I64;
+            let body = Function::new([w, w, w, w, w], w);
+            body.output = body.push(Node::Vector(k, [0, 1, 2, 3, 4]));
+            let _ = m.code.function("inline_words", body)?;
+        }
     }
     // Preserve a live scalar across a packed add and a product that
     // needs legalization when only the shared scratch pair is available.
@@ -61,7 +69,7 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let spec = TargetSpec::parse(argv[1])?;
-    let m = spec.open_object(false)?;
+    let m = spec.open_object(true)?;
     match build(m, spec.abi) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

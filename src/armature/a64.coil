@@ -343,6 +343,20 @@ fn emit_range(
     emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1, true);
 }
 
+fn full_range(
+    Code code,
+    Machine target,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+) {
+    emit_body(code, target, nodes, widths, regs, saved, start, end, occupied_mask, -1, false);
+}
+
 fn emit_body(
     Code code,
     Machine target,

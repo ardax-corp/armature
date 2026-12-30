@@ -21,12 +21,12 @@ use armature::ir::Width;
 use armature::ir::generate_artifact;
 use armature::machine::Abi;
 use armature::machine::Machine;
-use armature::scalar_graph::lower_packed_with;
+use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::vector_packed::win_inline;
 use armature::x64::win_range;
 use armature::wide_div::as_graph;
-use armature::x64::emit_nodes;
+use armature::x64::win_full_range;
 use armature::x64::rip_address;
 use armature::x64::float_target;
 use armature::x64::machine;
@@ -107,16 +107,15 @@ fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         g = adapted;
         types = verify_graph(g)?;
     }
-    // The positional ABI always uses the shared scalar register bank.
-    return lower_packed_with(
-        target(),
+    let m = target();
+    return lower_classified(
+        m,
         g,
         types,
-        scalar_target,
-        emit_nodes,
+        scalar_target(m),
+        win_full_range,
         None,
         Packing::Custom(win_inline),
-        true,
     );
 }
 

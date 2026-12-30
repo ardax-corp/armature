@@ -13,6 +13,7 @@ extern bytes16 product8(bytes16, bytes16, bytes16, bytes16);
 extern halves8 product16(halves8, halves8, halves8, halves8);
 extern words4 product32(words4, words4, words4, words4);
 extern longs2 product64(longs2, longs2, longs2, longs2);
+extern words4 *inline_words(words4 *, const words4 *, const words4 *, const words4 *, const words4 *);
 extern double inline_product(words4 *, const words4 *, const words4 *, double);
 
 // The four live inputs plus the two product temporaries exactly fill
@@ -38,7 +39,11 @@ static int check_vectors(unsigned int a, unsigned int b) {
     CHECK_PRODUCT(product16, halves8, unsigned short, 8);
     CHECK_PRODUCT(product32, words4, unsigned int, 4);
     CHECK_PRODUCT(product64, longs2, unsigned long long, 2);
-    words4 out;
+    words4 out = w;
+    // The destination may alias the stack-passed input.
+    if (inline_words(&out, &x, &y, &z, &out) != &out) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (out[i] != ((x[i] * y[i] + z[i] * z[i]) ^ w[i])) return 0;
     if (inline_product(&out, &x, &y, -17.25) != -17.25) return 0;
     for (int i = 0; i < 4; ++i)
         if (out[i] != (x[i] + y[i]) * y[i]) return 0;

@@ -21,16 +21,16 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
-use armature::scalar_graph::lower_packed_with;
+use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::x64::emit_nodes as x_nodes;
+use armature::x64::full_range as x_range;
 use armature::x64::float_target as x_float;
-use armature::a64::emit_nodes as a_nodes;
+use armature::a64::full_range as a_range;
 use armature::a64::float_target as a_float;
 use armature::rv64::Rv64;
-use armature::rv64::emit_nodes as rv_nodes;
+use armature::rv64::emit_range as rv_range;
 use armature::rv64::float_target as rv_float;
 use armature::x64_unwind::setup as x_setup;
 use armature::x64_unwind::finish_frame as x_leave;
@@ -42,7 +42,7 @@ shared class Profile {
     pub setup: fn(Trace, Code) -> unit,
     pub leave: fn(Trace, Code) -> unit,
     pub make_float: fn(Machine) -> FloatTarget,
-    pub nodes: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+    pub unshared: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     pub pairs: PairRule,
     pub packing: Packing,
 }
@@ -138,16 +138,7 @@ fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
     let trap = m.trap;
     m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
     m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
-    return lower_packed_with(
-        m,
-        g,
-        types,
-        fn (Machine target) use (p) => scalar(p, target),
-        p.nodes,
-        Some(p.pairs),
-        p.packing,
-        true,
-    );
+    return lower_classified(m, g, types, scalar(p, m), p.unshared, Some(p.pairs), p.packing);
 }
 
 fn function(Profile p, Function f) -> Result<Artifact, Error> {
@@ -173,7 +164,7 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
             x_setup,
             x_leave,
             x_float,
-            x_nodes,
+            x_range,
             PairRule::Consecutive,
             Packing::Sse2,
         );
@@ -188,7 +179,7 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
             arm_setup,
             arm_leave,
             a_float,
-            a_nodes,
+            a_range,
             PairRule::Even,
             Packing::Neon,
         );
@@ -207,7 +198,7 @@ fn riscv64_target(Rv64 cpu) -> (ElfTarget, Frames) {
         rv_setup,
         rv_leave,
         rv_float,
-        rv_nodes,
+        rv_range,
         PairRule::Split,
         cpu.packing(),
     );
