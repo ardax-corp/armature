@@ -2735,7 +2735,7 @@ impl Reader {
                self.data[next + 13] as int == 58;
     }
 
-    fn cell_field(
+    fn vector_field(
         Source block,
         string handler,
         Trace trace,
@@ -2752,6 +2752,38 @@ impl Reader {
         return Ok(vector);
     }
 
+    // A field update outside the builder lifetime may move the
+    // vector. Only the matching post-COW load can feed the mutation.
+    fn unique_vector(
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+    ) -> Result<(int, int, int), string> {
+        let size = 1;
+        let unique = self.builder_handle()?;
+        let object = self.word()?;
+        if !self.is_borrowed_argument(entry, object) {
+            raise "expected borrowed MIR vector owner";
+        }
+        self.expect(1)?;
+        let slot = self.word()?;
+        if slot == 0xffffffff {
+            raise "expected MIR unique field slot";
+        }
+        let w = Width::I64;
+        let number = self.temporary(block, Node::Const(w, slot));
+        block.nodes.push(Node::Direct(handler + "!vector_unique", [context, object, number], w));
+        block.outputs.push(unique);
+        self.check_bail(block, handler, context, trace, unique);
+        if self.at < self.data.len() && self.data[self.at] as int == 15 {
+            self.safepoint(block, unique)?;
+            size += 1;
+        }
+        return Ok((size, object, slot));
+    }
+
     // Detaching a row may change the storage of the outer vector.
     // Re-read the same field and index before taking the temporary owner.
     fn retain_cell(
@@ -2763,27 +2795,10 @@ impl Reader {
         HashMap<int, int> elements,
         bool builder,
     ) -> Result<(int, int, int), string> {
-        let size = 12;
-        let unique = self.builder_handle()?;
-        let object = self.word()?;
-        if !self.is_borrowed_argument(entry, object) {
-            raise "expected borrowed MIR cell owner";
-        }
-        self.expect(1)?;
-        let slot = self.word()?;
-        if slot == 0xffffffff {
-            raise "expected MIR unique field slot";
-        }
+        let (head, object, slot) = self.unique_vector(entry, block, context, handler, trace)?;
+        let size = head + 11;
         let w = Width::I64;
-        let number = self.temporary(block, Node::Const(w, slot));
-        block.nodes.push(Node::Direct(handler + "!cell_unique", [context, object, number], w));
-        block.outputs.push(unique);
-        self.check_bail(block, handler, context, trace, unique);
-        if self.at < self.data.len() && self.data[self.at] as int == 15 {
-            self.safepoint(block, unique)?;
-            size += 1;
-        }
-        let vector = self.cell_field(block, handler, trace, object, slot)?;
+        let vector = self.vector_field(block, handler, trace, object, slot)?;
         self.expect(58)?;
         let detached = self.builder_handle()?;
         self.pad_word(vector)?;
@@ -2795,7 +2810,7 @@ impl Reader {
             self.safepoint(block, detached)?;
             size += 1;
         }
-        let reloaded = self.cell_field(block, handler, trace, object, slot)?;
+        let reloaded = self.vector_field(block, handler, trace, object, slot)?;
         self.expect(9)?;
         let row = self.builder_handle()?;
         self.pad_word(reloaded)?;
@@ -4303,6 +4318,80 @@ impl Reader {
                     products = true;
                     indexed = true;
                     lane_stores = true;
+                    mutations += 1;
+                    continue;
+                }
+                if builder &&
+                   scalar_return &&
+                   tag == 14 &&
+                   self.at + 13 < self.data.len() &&
+                   self.data[self.at + 13] as int != 48 {
+                    let (head, object, slot) = self.unique_vector(
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    let size = head + 2;
+                    if self.at < self.data.len() && self.data[self.at] as int <= 2 {
+                        let constant = self.octet()?;
+                        self.instruction(
+                            builder,
+                            constant,
+                            block,
+                            flags,
+                            handler,
+                            wrapping,
+                            false,
+                            symbols,
+                            trace,
+                        )?;
+                        size += 1;
+                    }
+                    let vector = self.vector_field(block, handler, trace, object, slot)?;
+                    let effect = self.octet()?;
+                    if effect == 55 {
+                        let dst = self.word()?;
+                        let width = self.width(dst)?;
+                        self.pad_word(vector)?;
+                        self.runtime_index(
+                            vector,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            true,
+                            dst,
+                            width,
+                        )?;
+                        self.check_bail(block, handler, context, trace, dst);
+                    } else if effect == 17 || effect == 60 {
+                        let dst = self.builder_handle()?;
+                        self.pad_word(vector)?;
+                        let value = self.word()?;
+                        let raw = self.scalar_word(block, value, self.width(value)?);
+                        block
+                            .nodes
+                            .push(
+                                Node::Direct(handler + "!push", [context, vector, raw], Width::I64),
+                            );
+                        block.outputs.push(dst);
+                        self.check_bail(block, handler, context, trace, dst);
+                        if self.at < self.data.len() && self.data[self.at] as int == 15 {
+                            self.safepoint(block, dst)?;
+                            size += 1;
+                        }
+                    } else {
+                        raise "expected scalar MIR vector mutation";
+                    }
+                    if i + size > count {
+                        raise "incomplete MIR vector mutation";
+                    }
+                    consumed = i + size;
+                    rows.fresh = false;
+                    rows.clear();
+                    products = true;
                     mutations += 1;
                     continue;
                 }

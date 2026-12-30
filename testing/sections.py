@@ -920,6 +920,30 @@ def lane_writes(header, bodies):
         reject(data.replace(field, struct.pack("<B3I", 11, 42, source, 0)), error, *opts)
     reject(data.replace(read, struct.pack("<B5I3Q", 45, 46, 47, 0, 42, 45, 0, 0, 0)),
            "wrong MIR borrowed lane row", *opts)
+    names = ("positive_value", "forward_positive", "schedule")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    # Each mutation must reload its own field and use that exact vector.
+    for fmt, good, bad in [
+        ("<B3I", (11, 44, 0, 2), (11, 44, 0, 1)),
+        ("<B3I", (17, 46, 44, 1), (17, 46, 36, 1)),
+        ("<B3I", (11, 51, 0, 1), (11, 51, 2, 1)),
+        ("<B4IB", (55, 52, 51, 1, 50, 0), (55, 52, 44, 1, 50, 0)),
+    ]:
+        old = struct.pack(fmt, *good)
+        assert data.count(old) == 1
+        reject(data.replace(old, struct.pack(fmt, *bad)), "unexpected MIR cleanup word", *opts)
+    push = struct.pack("<B3I", 17, 46, 44, 1)
+    reject(data.replace(push, struct.pack("<B3I", 17, 46, 44, 2)), "unsupported MIR type", *opts)
+    # Move the append to the builder exit before either owner is released.
+    start = struct.pack("<IIBQI", 4, 16, 0, 0, 85)
+    unique = struct.pack("<BIIBI", 14, 42, 0, 1, 2)
+    append = unique + struct.pack("<B3I", 11, 44, 0, 2) + push
+    source = struct.pack("<II", 6, 7) + append
+    assert data.count(start) == data.count(source) == 1
+    bad = data.replace(source, struct.pack("<II", 6, 4))
+    bad = bad.replace(start, struct.pack("<II", 4, 19) + append + start[8:])
+    reject(bad, "overlapping MIR vector update", *opts)
     names = ("positive_value", "forward_positive", "save_table")
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     opts = (",".join(names), *args, "--defer", "queue_cleanup")

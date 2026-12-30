@@ -149,6 +149,27 @@ shared class Table {
     pub rows: Vec<Vec<Option<int>>>,
 }
 
+shared class Worklist {
+    pub rows: Vec<Vec<Option<int>>>,
+    pub marked: Vec<int>,
+    pub pending: Vec<int>,
+}
+
+#[inline(never)]
+fn schedule(Worklist work, int dest, Line line) {
+    if line.id == 0 {
+        let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
+        for x in line.xs {
+            v.push(forward_positive(x));
+        }
+        work.rows[dest] = v;
+    }
+    if work.marked[dest] != 1 {
+        work.pending.push(dest);
+        work.marked[dest] = 1;
+    }
+}
+
 #[inline(never)]
 fn reset_table(Table table, int dest, Line line) {
     if line.id == 0 {
@@ -302,6 +323,7 @@ fn main() {
     let line = new Line(2, [1, 2, 3]);
     let table = new Table(nested);
     save_table(table, 0, line);
+    schedule(new Worklist(nested, [0], [1]), 0, line);
     clear_cell(table, 0, 0);
     reset_table(table, 0, line);
     println(matches_choice(table.rows[0], 0, 1).show())?;

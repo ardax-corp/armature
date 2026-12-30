@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 578 allocation calls, 204 structural comparisons,
-153 string comparisons, 4099 length reads,
-102 word views, 51 packed single-precision views, 2028 indexed reads, 594 two-word reads,
-204 row conversion calls, 203 reservations, 779 two-word appends, 119 two-word stores,
-306 indexed writes, 136 field uniqueness checks, 102 element uniqueness
-checks, 119 appends, 34 reference stores, 2336 retains and 1412 release calls to the
+elements. Link-time wrappers forward 595 allocation calls, 204 structural comparisons,
+153 string comparisons, 4286 length reads,
+102 word views, 51 packed single-precision views, 2130 indexed reads, 611 two-word reads,
+221 row conversion calls, 220 reservations, 830 two-word appends, 119 two-word stores,
+340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
+checks, 136 appends, 34 reference stores, 2421 retains and 1480 release calls to the
 real runtime. Of these calls, 313 retains and 200 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2306,7 +2306,7 @@ uses a shared class so Coil preserves the object handle at the call
 boundary and the test exercises the field reads.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table,refresh_table,clear_cell,reset_table \
+scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table,refresh_table,clear_cell,reset_table,schedule \
     x86_64 target/line.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2331,6 +2331,10 @@ scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save
 - `reset_table(context, table, index, line)` rebuilds the row for a zero
   line ID. Otherwise it clears column zero if the input is nonempty.
   Both mutation routines return unit. Check the context for failure.
+- `schedule(context, work, index, line)` takes a writable `Worklist`
+  with `rows`, `marked` and `pending` vectors. A zero line ID rebuilds the
+  row first. If `marked[index]` differs from 1, the function appends the
+  index to `pending` and sets `marked[index]` to 1. This returns unit.
 
 Keep the line alive through the call. The capacity comes from the first
 field read. After reserving space, Armature checks the object again,
@@ -2366,6 +2370,13 @@ reason 0. On failure, `clear_cell` queues one word and `reset_table`
 queues four. On the cell path only the first word of `clear_cell` or the
 second word of `reset_table` can be nonzero. It holds the retained row
 if the column check or store failed.
+
+The scalar append and indexed store in `schedule` each require a fresh
+load of the same field after making it unique. Both run after the builder
+has released its temporaries or on a path that skipped allocation.
+Failures here queue four zero words. The writes occur in source order.
+If marking fails after the append, the queue already contains the index.
+Check the context before retrying.
 
 ### Store and read rows of pairs or numeric options
 

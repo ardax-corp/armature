@@ -23,7 +23,7 @@ long __wrap_coil_native_cow_index(long ctx, long array, long index) {
 
 extern long __real_coil_native_cow_field(long, long, long);
 long __wrap_coil_native_cow_field(long ctx, long object, long slot) {
-    if (!ctx || !object || (slot != 0 && slot != 1)) abort();
+    if (!ctx || !object || (slot < 0 || slot > 2)) abort();
     ++unique;
     return __real_coil_native_cow_field(ctx, object, slot);
 }

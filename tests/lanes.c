@@ -31,7 +31,9 @@ extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
 static word saving, boxed, stored, freed, empty_input;
 static word line[5], before[3], from_field, pinned, unpinned;
-static word table[4], to_field, unique, acquired, dropped;
+extern word schedule(word *, word *, word, word *);
+static word scheduling, marked, updated, queue, stage;
+static word table[6], to_field, unique, acquired, dropped;
 static word refreshing, outer, inner, fetched;
 static word comparing, lhs[2], rhs[2], keeps, releases;
 static word cell, detached, retained, released_row;
@@ -47,7 +49,28 @@ word coil_native_cow_index(word *context, word *array, word index) {
     return (word)&outer;
 }
 
+word coil_native_array_push(word *context, word *array, word value) {
+    if (!scheduling || context != ctx || *ctx || array != &queue || value != line[3] || stage != 1)
+        __builtin_trap();
+    stage = 2;
+    if (fail == 22) *ctx = 2;
+    return (word)array;
+}
+
 word coil_native_cow_field(word *context, word *object, word slot) {
+    if (scheduling && slot) {
+        if (context != ctx || *ctx || object != table || freed != !line[3]) __builtin_trap();
+        if (slot == 2 && stage == 0) {
+            table[5] = (word)&queue;
+            stage = 1;
+            if (fail == 21) *ctx = 2;
+        } else if (slot == 1 && stage == 2) {
+            table[4] = (word)&updated;
+            stage = 3;
+            if (fail == 23) *ctx = 2;
+        } else __builtin_trap();
+        return (word)object;
+    }
     if (cell) {
         if (context != ctx || *ctx || object != table || slot || unique++ ||
             table[3] != (word)before) __builtin_trap();
@@ -77,6 +100,10 @@ word coil_native_host(word *context, word id, word layout, word *args, word coun
     return 0;
 }
 word coil_native_index(word *context, word *array, word index) {
+    if (scheduling && array == &marked) {
+        if (context != ctx || *ctx || index != line[3] || stage || freed != !line[3]) __builtin_trap();
+        return marked;
+    }
     if (cell) {
         if (context != ctx || *ctx || array != data || index || !detached || fetched++)
             __builtin_trap();
@@ -188,6 +215,12 @@ word coil_native_lanes_to_words(word *context, word *row, word tags, word payloa
 }
 
 word coil_native_store_index(word *context, word *array, word index, word *row) {
+    if (scheduling && array == &updated) {
+        if (context != ctx || *ctx || index != line[3] || (word)row != 1 || stage != 3) __builtin_trap();
+        stage = 4;
+        if (fail == 25) *ctx = 2;
+        return (word)array;
+    }
     if (to_field && (!acquired || dropped)) __builtin_trap();
     if (!saving || context != ctx || *ctx || array != data || index || row != result + built ||
         !boxed || stored++ || freed) __builtin_trap();
@@ -196,6 +229,8 @@ word coil_native_store_index(word *context, word *array, word index, word *row) 
 }
 
 word coil_native_len(word *array) {
+    if (scheduling && array == &marked && !stage && !*ctx) return fail == 20 ? 0 : 2;
+    if (scheduling && array == &updated && stage == 3 && !*ctx) return fail == 24 ? 0 : 2;
     if (cell) {
         if (*ctx) __builtin_trap();
         if (array == before && !unique) return 1;
@@ -497,6 +532,28 @@ int main(void) {
                 queued || cause != (test == 2 || test == 3 ? 5 : 0)) return 39;
         }
     }
+    refreshing = 0;
+    scheduling = 1;
+    table[2] = 3 << 8;
+    for (word rebuild = 0; rebuild < 2; ++rebuild) {
+        for (word test = 0; test < 8; ++test) {
+            *ctx = reports = cause = cleaned = queued = boxed = stored = freed = stage = 0;
+            pinned = unpinned = unique = acquired = dropped = 0;
+            line[3] = !rebuild;
+            line[4] = table[3] = table[5] = (word)before;
+            table[4] = (word)&marked;
+            marked = test == 1;
+            fail = test < 2 ? 0 : test + 18;
+            word expected[] = {4, 0, 0, 1, 2, 3, 3, 4};
+            if (schedule(ctx, table, !rebuild, line) || stage != expected[test] ||
+                freed != rebuild || unique != rebuild || reports != !!fail ||
+                cleaned != !!fail || queued || cause != (fail == 20 || fail == 24 ? 5 : 0))
+                return 43;
+        }
+    }
+    scheduling = 0;
+    refreshing = 1;
+    table[2] = 1 << 8;
     // A raw integer that aliases an object address must never reach RC.
     *ctx = fail = reports = queued = cleaned = pinned = unpinned = acquired = unique = freed = 0;
     line[3] = 1;

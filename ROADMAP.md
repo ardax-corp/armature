@@ -161,7 +161,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    fields support copy-on-write and checked replacement of a row.
    Individual cell updates reload the field after row detachment and
    retain the selected row until the store succeeds or cleanup takes over.
-   A conditional builder can rejoin a read-only path and reload the row.
+   After a conditional builder, both paths can reload the row, append a
+   scalar to another vector field or update a scalar element by index.
    A [fresh row](docs/coil.md#build-a-row-and-replace-an-existing-element)
    can replace an element of a writable outer vector before the builder
    releases its reference.

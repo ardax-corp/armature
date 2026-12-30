@@ -120,6 +120,7 @@ three_args MATCHES_CHOICE, matches_choice, lanes
 three_args UPDATE_MATCHES, update_matches, lanes
 three_args CLEAR_CELL, clear_cell, lanes
 three_args RESET_TABLE, reset_table, lanes
+three_args SCHEDULE, schedule, lanes
 array_body BUILD_PAIRS, build_pairs, lanes
 array_body MAKE_PAIRS, make_pairs, lanes
 array_body MAKE_OPTIONS, make_options, lanes

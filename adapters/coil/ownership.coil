@@ -396,9 +396,16 @@ fn verify_elements(
                     if active < 0 || live[0] == zero || args[1] != live[0] {
                         raise "inactive MIR builder conversion";
                     }
-                } else if builder && key == handler + "!writing" {
+                } else if builder && key == handler + "!push" {
+                    if live != empty || active >= 0 || position(fields, args[1]) < 0 {
+                        raise "unrooted MIR scalar append";
+                    }
                     fields.clear();
-                    if position(blocks[0].inputs, args[1]) < 0 &&
+                } else if builder && key == handler + "!writing" {
+                    let scalar = live == empty && active < 0 && position(fields, args[1]) >= 0;
+                    fields.clear();
+                    if !scalar &&
+                       position(blocks[0].inputs, args[1]) < 0 &&
                        (pair_base != 2 || live[1] != args[1]) {
                         raise "inactive MIR builder destination";
                     }
@@ -451,9 +458,9 @@ fn verify_elements(
                         block.nodes[j] = Node::Direct(handler + "!lane_push", args, w);
                     }
                     pushed = block.outputs[j];
-                } else if key == handler + "!cell_unique" {
+                } else if key == handler + "!vector_unique" {
                     if live != empty || active >= 0 {
-                        raise "overlapping MIR cell update";
+                        raise "overlapping MIR vector update";
                     }
                     fields.clear();
                     block.nodes[j] = Node::Direct(handler + "!unique", args, w);
