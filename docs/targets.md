@@ -302,6 +302,11 @@ A target can reject these functions with `Error::Unsupported` or call
    `Skip` to exhaust the bank or `Split` to pass the first word there.
    Split uses ordinary scalar placement, including floating overflow
    into integer registers. Reuse and Skip assume independent banks.
+   The default is eight floating argument registers. Use
+   `WordPlan::with_floats(registers, floats, policy, args)?` for another
+   count. For [double pairs](calls.md#two-double-struct-arguments),
+   Reuse and Skip apply to the final floating register too. Split sends
+   both fields through the integer convention when the pair cannot fit.
 
    For [large records](calls.md#large-struct-arguments), classify the
    layout first, including any ABI exceptions. Use

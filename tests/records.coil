@@ -489,3 +489,50 @@ test("large argument plans validate scratch space, word indices and ABI classes"
         assert!(verify(f).is_ok());
     }
 }
+
+test("two doubles preserve independent integer and floating register holes") {
+    let args: Vec<Argument> = Vec::new();
+    while args.len() < 5 {
+        args.push(Argument::Scalar(Width::I64));
+    }
+    while args.len() < 12 {
+        args.push(Argument::Scalar(Width::F64));
+    }
+    args.push(Argument::TwoWords);
+    args.push(Argument::F64Pair);
+    let short = word_plan(Native::SystemV64, args)?;
+    let f = Function::new(short.slots(), Width::I64);
+    let padded = short.outgoing(f, short.incoming(f))?;
+    assert!(padded.len() == 18 && f.nodes.len() == 2);
+    f.output = f.push(Node::Direct("padded", padded, Width::I64));
+    assert!(verify(f).is_ok());
+    args.push(Argument::F64Pair);
+    args.push(Argument::Scalar(Width::F32));
+    args.push(Argument::Scalar(Width::I32));
+    let full = word_plan(Native::SystemV64, args)?;
+    let pos = full.parameters();
+    assert!(pos[18] == 15 && pos[19] == 12);
+    assert!(full.slots()[15] == Width::F32 && full.slots()[12] == Width::I32);
+}
+
+test("LP64D doubles use integer carriers only when fewer than two floats remain") {
+    let args: Vec<Argument> = Vec::new();
+    while args.len() < 5 {
+        args.push(Argument::Scalar(Width::F32));
+    }
+    args.push(Argument::F64Pair);
+    args.push(Argument::F64Pair);
+    args.push(Argument::Scalar(Width::F64));
+    let plan = word_plan(Native::Lp64d, args)?;
+    let slots = plan.slots();
+    assert!(slots[5] == Width::F64 && slots[6] == Width::F64);
+    assert!(slots[7] == Width::I64 && slots[8] == Width::I64);
+    let f = Function::new(slots, Width::I64);
+    assert!(plan.outgoing(f, [0]).is_err());
+    assert!(f.nodes.len() == 0);
+    let ids = plan.incoming(f);
+    let actual = plan.outgoing(f, ids)?;
+    assert!(f.nodes.len() == 4 && ids[7] == 10 && actual[7] == 12);
+    f.output = f.push(Node::Direct("relay", actual, Width::I64));
+    assert!(verify(f).is_ok());
+}

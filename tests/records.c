@@ -19,6 +19,35 @@ struct tag external_tag(word a, word b, word c, word d, word e, word f, word g, 
     return t;
 }
 
+struct doubles { double x, y; };
+#define D6 double a, double b, double c, double d, double e, double f,
+#define D7 D6 double g,
+#define D8 D7 double h,
+#define FIRST6 (a == 1 && b == 2 && c == 3 && d == 4 && e == 5 && f == 6)
+#define REST word i, word j, word k, word l, word m, word n, word o, \
+             struct doubles p, struct doubles q, float tail
+#define DOUBLES(N, PREFIX, OK) \
+    extern word exchange_doubles_##N(PREFIX REST); \
+    word check_doubles_##N(PREFIX REST) { \
+        union { double d; word bits; } zero = {q.y}; \
+        return (OK) && i == 11 && j == 12 && k == 13 && l == 14 && m == 15 && \
+               n == 16 && o == 17 && p.x == 3.25 && p.y == -9.5 && q.x == 1.25 && \
+               zero.bits == ((word)1 << 63) && tail == -2.75f; \
+    }
+DOUBLES(0, , 1)
+DOUBLES(6, D6, FIRST6)
+DOUBLES(7, D7, FIRST6 && g == 7)
+DOUBLES(8, D8, FIRST6 && g == 7 && h == 8)
+#undef REST
+
+static int test_doubles(void) {
+    struct doubles p = {-0.0, -9.5}, q = {1.25, 3.25};
+#define VALUES 11,12,13,14,15,16,17,p,q,-2.75f
+    return exchange_doubles_0(VALUES) && exchange_doubles_6(1,2,3,4,5,6,VALUES) &&
+           exchange_doubles_7(1,2,3,4,5,6,7,VALUES) && exchange_doubles_8(1,2,3,4,5,6,7,8,VALUES);
+#undef VALUES
+}
+
 struct pair { float x, y; };
 struct pair external_pair(float x, float y) {
     return (struct pair){y, x};
@@ -316,6 +345,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!test_doubles()) return __LINE__;
     if (!check_mixed_wide()) return __LINE__;
     if (!check_argument_1()) return __LINE__;
     if (!check_argument_5()) return __LINE__;

@@ -1,6 +1,7 @@
 // Plan a whole signature because an integer register skipped by one
 // aggregate can still belong to a later scalar on System V.
 use armature::ir::Node;
+use armature::ir::Conversion;
 use armature::ir::Width;
 use armature::ir::floating;
 use armature::ir::record_width;
@@ -10,6 +11,7 @@ use armature::registers::MAX_ARGUMENTS;
 enum Argument {
     Scalar(Width),
     TwoWords,
+    F64Pair,
     // Inline stack payload in eight-byte units, independent of free GPRs.
     StackWords(int),
 }
@@ -34,8 +36,10 @@ enum PlanError {
 class WordPlan {
     widths: Vec<Width>,
     positions: Vec<int>,
+    double_bits: Vec<int>,
     hole: int,
     end: int,
+    float_pad: int,
 }
 
 impl WordPlan {
@@ -44,7 +48,16 @@ impl WordPlan {
         LastRegister policy,
         Vec<Argument> args,
     ) -> Result<WordPlan, PlanError> {
-        if registers < 0 {
+        return WordPlan::with_floats(registers, 8, policy, args);
+    }
+
+    pub static fn with_floats(
+        int registers,
+        int floats,
+        LastRegister policy,
+        Vec<Argument> args,
+    ) -> Result<WordPlan, PlanError> {
+        if registers < 0 || floats < 0 {
             raise PlanError::InvalidRegisterCount;
         }
         let widths: Vec<Width> = Vec::new();
@@ -54,6 +67,10 @@ impl WordPlan {
         let hole = 0;
         let end = 0;
         let remaining = registers;
+        let fp = floats;
+        let free_float = -1;
+        let float_pad = -1;
+        let double_bits: Vec<int> = Vec::new();
         let index = 0;
         for arg in args {
             let count = 1;
@@ -65,6 +82,39 @@ impl WordPlan {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;
+                    if floating(w) && fp > 0 {
+                        fp = fp - 1;
+                        if free_float >= 0 {
+                            widths[free_float] = w;
+                            positions.push(free_float);
+                            free_float = -1;
+                            float_pad = -1;
+                            index = index + 1;
+                            continue;
+                        }
+                    }
+                },
+                Argument::F64Pair => {
+                    count = 2;
+                    width = Width::F64;
+                    if fp >= 2 {
+                        fp = fp - 2;
+                    } else if policy == LastRegister::Split {
+                        // LP64D falls back to the integer convention for both
+                        // fields. A later scalar can still use the last FPR.
+                        width = Width::I64;
+                        double_bits.push(positions.len());
+                    } else if fp == 1 && free_float < 0 {
+                        // Reserve the last scalar slot so both doubles land
+                        // on the stack. Only System V can backfill this slot.
+                        float_pad = widths.len();
+                        if policy == LastRegister::Reuse {
+                            free_float = widths.len();
+                        } else {
+                            fp = 0;
+                        }
+                        widths.push(Width::F64);
+                    }
                 },
                 Argument::TwoWords => {
                     count = 2;
@@ -114,7 +164,7 @@ impl WordPlan {
             }
             index = index + 1;
         }
-        return Ok(new WordPlan(widths, positions, hole, end));
+        return Ok(new WordPlan(widths, positions, double_bits, hole, end, float_pad));
     }
 
     /// Physical signature, including any unused register.
@@ -144,6 +194,11 @@ impl WordPlan {
         for w in self.widths {
             ids.push(-1);
         }
+        let i = 0;
+        for position in self.positions {
+            ids[position] = values[i];
+            i = i + 1;
+        }
         if self.hole < self.end {
             let zero = sink.append_node(Node::Const(Width::I64, 0));
             let slot = self.hole;
@@ -152,10 +207,30 @@ impl WordPlan {
                 slot = slot + 1;
             }
         }
-        let i = 0;
-        for position in self.positions {
-            ids[position] = values[i];
-            i = i + 1;
+        if self.float_pad >= 0 {
+            ids[self.float_pad] = sink.append_node(Node::Const(Width::F64, 0));
+        }
+        return Ok(ids);
+    }
+
+    /// Source-order parameter IDs with F64Pair fields exposed as F64.
+    pub fn incoming<T: Sink>(T sink) -> Vec<int> {
+        let ids = self.parameters();
+        for start in self.double_bits {
+            ids[start] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[start]));
+            ids[start + 1] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[start + 1]));
+        }
+        return ids;
+    }
+
+    /// Lower source-order IDs with F64Pair fields supplied as F64.
+    pub fn outgoing<T: Sink>(T sink, Vec<int> values) -> Result<Vec<int>, PlanError> {
+        let ids = self.arguments(sink, values)?;
+        for start in self.double_bits {
+            let x = self.positions[start];
+            let y = self.positions[start + 1];
+            ids[x] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[x]));
+            ids[y] = sink.append_node(Node::Convert(Conversion::Bitcast, ids[y]));
         }
         return Ok(ids);
     }

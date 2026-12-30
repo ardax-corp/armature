@@ -114,6 +114,31 @@ fn reverse_pair(Native target, int count, bool full) -> Function {
     return f;
 }
 
+// Seven integer arguments force the first fallback pair to straddle
+// a register and the stack on LP64D. A trailing float tests backfill.
+fn exchange_doubles(Native native, int count) -> Result<Function, PlanError> {
+    let params: Vec<Argument> = Vec::new();
+    while params.len() < count {
+        params.push(Argument::Scalar(Width::F64));
+    }
+    while params.len() < count + 7 {
+        params.push(Argument::Scalar(Width::I64));
+    }
+    let start = params.len();
+    params.push(Argument::F64Pair);
+    params.push(Argument::F64Pair);
+    params.push(Argument::Scalar(Width::F32));
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let x = ids[start];
+    ids[start] = ids[start + 3];
+    ids[start + 3] = x;
+    let args = plan.outgoing(f, ids)?;
+    f.output = f.push(Node::Direct("check_doubles_" + count.show(), args, Width::I64));
+    return Ok(f);
+}
+
 // Keep the first pair and both source floats live across a callback.
 // Move both results through a block boundary before selecting the fields.
 fn combine_pairs() -> Graph {
@@ -650,6 +675,15 @@ fn main() {
         }
     }
     for count in [0, 6, 7, 8] {
+        let doubles = match exchange_doubles(native, count) {
+            Ok(body) => body,
+            Err(_) => {
+                raise "invalid double pair signature";
+            },
+        };
+        if m.function("exchange_doubles_" + count.show(), doubles).is_err() {
+            raise "double pair emission failed";
+        }
         let body = reverse_pair(native, count, false);
         if m.function("reverse_pair_" + count.show(), body).is_err() {
             raise "pair emission failed";

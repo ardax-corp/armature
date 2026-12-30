@@ -582,6 +582,47 @@ directly as a result. Extract the fields before doing arithmetic or
 using `pack_pair` for another call. The verifier rejects `Width::F32Pair`
 as a function parameter or call argument.
 
+### Two-double struct arguments
+
+Use `Argument::F64Pair` for a naturally aligned C argument such as
+`struct point { double x, y; }`. Plan the entire signature, including any
+later scalars. This wrapper swaps the coordinates and calls a C function
+with the same arguments and a 64-bit integer result.
+
+```coil
+use armature::builtins::{Native, word_plan};
+use armature::ir::{Function, Node, Width};
+use armature::word_args::Argument;
+
+fn main() {
+    let d = Argument::Scalar(Width::F64);
+    let tail = Argument::Scalar(Width::F32);
+    let params: Vec<Argument> = [d, d, d, d, d, d, d, Argument::F64Pair, tail];
+    let plan = word_plan(Native::Lp64d, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let x = ids[7];
+    ids[7] = ids[8];
+    ids[8] = x;
+    let args = plan.outgoing(f, ids)?;
+    f.output = f.push(Node::Direct("consume", args, Width::I64));
+}
+```
+
+Use `plan.slots()` in the physical signature and callback prototypes.
+`incoming` exposes each point as two consecutive F64 entries in the
+source-order list. `outgoing` takes the same flattened order. These
+helpers insert bitcasts for integer carriers. The lower-level
+`parameters` and `arguments` methods work directly with carrier types.
+
+With two floating registers available, both fields travel in registers.
+With one left, System V stacks the point and passes the trailing float
+in XMM7. AAPCS64 stacks both the point and the trailing float. LP64D
+passes the point as two integer words, possibly split across a register
+and the stack, and uses FA7 for the trailing float. See
+[the linked C example](../examples/records.coil) for consecutive points.
+Returning a two-double struct by value remains unsupported.
+
 ### Mixed struct arguments
 
 For an eight-byte C struct containing one `float` and one signed or
