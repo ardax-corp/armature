@@ -148,6 +148,16 @@ fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int,
             let sig = new Prototype(with_destination(proto.params), out);
             let _ = block.push(Node::Indirect(ptr, prepend(buffer, args), sig));
         },
+        Node::IndirectAt(
+            ptr,
+            args,
+            proto,
+            key,
+            log,
+        ) => {
+            let sig = new Prototype(with_destination(proto.params), out);
+            let _ = block.push(Node::IndirectAt(ptr, prepend(buffer, args), sig, key, log));
+        },
         default => {
             raise Error::Unsupported("unexpected pair call");
         },

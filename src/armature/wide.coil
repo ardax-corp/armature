@@ -248,6 +248,19 @@ fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Nod
             args,
             new Prototype(params, result_type(proto.result)),
         ),
+        Node::IndirectAt(
+            _,
+            _,
+            proto,
+            key,
+            log,
+        ) => Node::IndirectAt(
+            pointer,
+            args,
+            new Prototype(params, result_type(proto.result)),
+            key,
+            log,
+        ),
         default => node,
     };
 }

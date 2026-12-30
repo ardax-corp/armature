@@ -247,7 +247,8 @@ signature. It cannot verify the actual linked implementation or the
 address supplied at runtime. Follow the [C ABI contract](calls.md#abi-contract).
 Variadic calls and unwinding through these calls are unsupported.
 Source rows can target definition entries, direct calls (including
-imports) and traps. Indirect call sites have no individual row yet.
+imports), indirect calls and traps. Use the caller's definition index
+for a callback site, even when its signature comes from an import.
 
 ## Source locations
 
@@ -257,7 +258,8 @@ entry point. Supply a UTF-8 string with one tab-separated row per site.
 The fields are function index, word index, line, column and file path.
 Lines and columns start at one. Use the zero-based function index and
 `-1` for its entry. For a call or trap, save the **absolute zero-based
-index in words** just before appending the `ARM_CALL` or `ARM_TRAP` tag.
+index in words** just before appending the `ARM_CALL`, `ARM_INDIRECT` or
+`ARM_TRAP` tag.
 Keep the runtime reason and site operands independent of this index.
 
 For example, the [test producer](../tests/typed_host.c) puts a call in

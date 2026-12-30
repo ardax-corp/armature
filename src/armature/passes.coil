@@ -93,6 +93,13 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         Node::Vector(k, args) => Node::Vector(k, remap_args(args, ids)),
         Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
         Node::Indirect(p, args, proto) => Node::Indirect(ids[p], remap_args(args, ids), proto),
+        Node::IndirectAt(
+            p,
+            args,
+            proto,
+            key,
+            log,
+        ) => Node::IndirectAt(ids[p], remap_args(args, ids), proto, key, log),
         Node::Call(p, args, w) => Node::Call(ids[p], remap_args(args, ids), w),
         Node::Unary(op, v) => Node::Unary(op, ids[v]),
         Node::Convert(kind, v) => Node::Convert(kind, ids[v]),

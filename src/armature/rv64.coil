@@ -692,6 +692,15 @@ fn emit_range(
             Node::Indirect(_, _, _) => {
                 is_call = true;
             },
+            Node::IndirectAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {
+                is_call = true;
+            },
         }
         if is_call {
             integer_call(code, target, regs, node, saved[calls], dst, direct_call, emit_constant);

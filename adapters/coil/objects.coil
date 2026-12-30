@@ -78,17 +78,17 @@ fn debug_from_text(
     string source,
     Vec<int> sources,
 ) -> Result<Vec<byte>, string> {
-    return debug_with_traps(module, orders, source, sources, Vec::new());
+    return debug_with_sites(module, orders, source, sources, Vec::new());
 }
 
-// Both streams are in final machine layout order. A trap has no symbol
-// relocation, so merge its offset with call and address sites here.
-fn debug_with_traps(
+// Both streams are in final machine layout order. Traps and indirect calls have no symbol
+// relocation, so merge their offsets with call and address sites here.
+fn debug_with_sites(
     LineWriter module,
     Vec<Vec<(string, int)>> orders,
     string source,
     Vec<int> sources,
-    Vec<Vec<(int, int)>> traps,
+    Vec<Vec<(int, int)>> extra,
 ) -> Result<Vec<byte>, string> {
     let originals = orders.len() - sources.len();
     for source in sources {
@@ -129,24 +129,24 @@ fn debug_with_traps(
         if sites.len() != order.len() {
             raise "unexpected debug symbol count";
         }
-        let faults: Vec<(int, int)> = if traps.len() == 0 {
+        let local: Vec<(int, int)> = if extra.len() == 0 {
             Vec::new()
         } else {
-            traps[id]
+            extra[id]
         };
         let j = 0;
         let k = 0;
-        while j < sites.len() || k < faults.len() {
-            let fault_first = j == sites.len();
-            if !fault_first && k < faults.len() {
-                let (trap_pc, _) = faults[k];
+        while j < sites.len() || k < local.len() {
+            let local_first = j == sites.len();
+            if !local_first && k < local.len() {
+                let (local_pc, _) = local[k];
                 let (symbol_pc, _) = sites[j];
-                fault_first = trap_pc < symbol_pc;
+                local_first = local_pc < symbol_pc;
             }
-            let (offset, value) = if fault_first {
-                let fault = faults[k];
+            let (offset, value) = if local_first {
+                let item = local[k];
                 k += 1;
-                fault
+                item
             } else {
                 let (pc, symbol) = sites[j];
                 let (target, key) = order[j];

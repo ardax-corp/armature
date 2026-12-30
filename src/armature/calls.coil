@@ -3,6 +3,7 @@ use armature::ir::Width;
 use armature::ir::call_result;
 use armature::ir::call_inputs;
 use armature::Code;
+use armature::CallLog;
 use armature::machine::Machine;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
@@ -76,7 +77,7 @@ fn indirect(
     int live,
     int dst,
 ) {
-    emit_call(code, target, regs, pointer, inputs, live, dst, "", pointer_call);
+    emit_call(code, target, regs, pointer, inputs, live, dst, "", pointer_call, None);
 }
 
 fn emit_call(
@@ -89,6 +90,7 @@ fn emit_call(
     int dst,
     string symbol,
     fn(Code, Machine, string) -> unit emit,
+    Option<(int, CallLog)> origin,
 ) {
     let abi = target.abi;
     let fixed = abi.args.len();
@@ -98,6 +100,10 @@ fn emit_call(
     }
     let words = begin_call(code, target, overflow, live);
     arrange(code, target, regs, pointer, inputs, words);
+    if let Some(mark) = origin {
+        let (key, log) = mark;
+        code.mark_call(log, key);
+    }
     emit(code, target, symbol);
     if dst >= 0 && dst != abi.result {
         target.copy(code, dst, abi.result);
@@ -171,7 +177,26 @@ fn integer_call(
             dst
         };
         if let Node::Direct(name, _, _) = node {
-            emit_call(code, target, regs, -1, inputs, live, capture, name, direct);
+            emit_call(code, target, regs, -1, inputs, live, capture, name, direct, None);
+        } else if let Node::IndirectAt(
+            _,
+            _,
+            _,
+            key,
+            log,
+        ) = node {
+            emit_call(
+                code,
+                target,
+                regs,
+                pointer,
+                inputs,
+                live,
+                capture,
+                "",
+                pointer_call,
+                Some((key, log)),
+            );
         } else {
             indirect(code, target, regs, pointer, inputs, live, capture);
         }

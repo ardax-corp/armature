@@ -1,3 +1,4 @@
+use armature::CallLog;
 use armature::ir::Prototype;
 use armature::ssa::Builder;
 use armature::ssa::localize;
@@ -160,4 +161,26 @@ test("SSA localization remaps callback pointers and repeated inputs") {
     assert!(generate_graph(new SystemV(), g).is_ok());
     assert!(generate_graph(new Aapcs(), g).is_ok());
     assert!(generate_graph(new Lp64d(), g).is_ok());
+}
+
+test("located indirect calls preserve prototypes, effects and instruction offsets") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let log = new CallLog(Vec::new());
+    let sig = new Prototype([w], w);
+    let _ = f.push(Node::Const(w, 42));
+    let before = f.push(Node::Load(w, 1));
+    let _ = f.push(Node::IndirectAt(0, [before], sig, 7, log));
+    let after = f.push(Node::Load(w, 1));
+    f.output = f.push(Node::IndirectAt(0, [after], sig, 11, log));
+    let g = remove_unused(forward_loads(f));
+    assert!(g.nodes.len() == 4 && verify(g).is_ok());
+    let code = generate(new SystemV(), g)?;
+    assert!(log.sites.len() == 2);
+    let (a, first) = log.sites[0];
+    let (b, last) = log.sites[1];
+    assert!(a == 7 && b == 11 && first < last);
+    assert!(code[first + 1] == 0xff as byte && code[last + 1] == 0xff as byte);
+    f.nodes[2] = Node::IndirectAt(0, [], sig, 8, log);
+    assert!(matches!(Err(Error::CallArity(4, 1, 0)), verify(f)));
 }

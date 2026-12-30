@@ -714,6 +714,15 @@ fn emit_body(
             Node::Indirect(_, _, _) => {
                 is_call = true;
             },
+            Node::IndirectAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {
+                is_call = true;
+            },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
             Node::Address(name) => target.address(code, dst, name),

@@ -1,4 +1,6 @@
-use armature::branches::{plan_for, Locations};
+use armature::CallLog;
+use armature::branches::plan_for;
+use armature::branches::Locations;
 use tests::assert;
 use armature::Code;
 use armature::ir::Node;
@@ -312,4 +314,20 @@ test("trap positions commit only after a successful long branch retry") {
     for pc in [first, last] {
         assert!(bytes[pc - 4] == 0x73 as byte && bytes[pc - 2] == 0x10 as byte);
     }
+}
+
+test("call positions stay private until layout succeeds") {
+    let log = new CallLog(Vec::new());
+    let short = Code::reserve(4);
+    short.mark_call(log, 11);
+    assert!(log.sites.len() == 0);
+    let long = Code::reserve(8);
+    long.word(0);
+    long.mark_call(log, 11);
+    long.word(0);
+    let _ = long.artifact();
+    let _ = long.artifact();
+    assert!(log.sites.len() == 1);
+    let (key, pc) = log.sites[0];
+    assert!(key == 11 && pc == 4);
 }

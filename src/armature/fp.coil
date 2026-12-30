@@ -544,6 +544,13 @@ fn scalar_nodes(
         let cross = match node {
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
+            Node::IndirectAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
             Node::Direct(_, _, _) => true,
             Node::StackSlot(_) => true,
             Node::AlignedSlot(_, _) => true,
@@ -581,7 +588,7 @@ fn scalar_nodes(
                 pointer,
                 inputs,
                 name,
-                call_result(node),
+                node,
                 id,
                 live,
                 fp_live[call_index],
@@ -1078,11 +1085,12 @@ fn mixed_call(
     int pointer,
     Vec<int> inputs,
     string name,
-    Width result,
+    Node node,
     int id,
     int live,
     int fp_live,
 ) -> Result<unit, Error> {
+    let result = call_result(node);
     let params: Vec<Width> = Vec::with_capacity(inputs.len());
     for v in inputs {
         params.push(widths[v]);
@@ -1107,6 +1115,15 @@ fn mixed_call(
         }
     }
     if pointer >= 0 {
+        if let Node::IndirectAt(
+            _,
+            _,
+            _,
+            key,
+            log,
+        ) = node {
+            code.mark_call(log, key);
+        }
         m.call(code, m.abi.pointer);
     } else {
         t.direct(code, m, name);

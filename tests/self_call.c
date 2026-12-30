@@ -1,4 +1,4 @@
-// Exercise ir::call_result on Node::Call, Indirect, Direct and a miss.
+// Exercise ir::call_result on Node::Call, Indirect, Direct, IndirectAt and a miss.
 // The tag numbers follow the declaration order in src/armature/ir.coil.
 typedef unsigned long word;
 #if defined(__clang__)
@@ -24,7 +24,7 @@ word coil_native_rc(word *context, word *value, word action) {
 }
 
 word panic(word *context, word reason, word site) {
-    if (context != ctx || reason || site >= 5) __builtin_trap();
+    if (context != ctx || reason || site >= 7) __builtin_trap();
     // Short and null prototypes fail at the same nested read. Short
     // payload and allocation failure each have a separate source site.
     if (reports && (site == last_site) != (reports == 1)) __builtin_trap();
@@ -53,5 +53,12 @@ int main(void) {
     if (result(ctx, node) != &frozen || allocs != 1 || reports != 3 || owners != 3) return 7;
     stop = 1;
     if (result(ctx, node) || allocs != 2 || reports != 4 || owners != 3) return 8;
+    // IndirectAt stores its five fields out of line. The last two
+    // are source metadata and must not affect result selection.
+    *ctx = 0;
+    proto[2] = 2 << 8;
+    word fields[] = {0, 0, (word)proto, 42, 0};
+    word located[] = {3, 25, 1, (word)fields, 5};
+    if (result(ctx, located) != &other || owners != 4 || reports != 4) return 9;
     return 0;
 }

@@ -107,6 +107,44 @@ parameter types from the supplied values. Both forms use the same machine
 code paths. A prototype describes one call site. The caller must ensure
 the runtime pointer actually refers to a compatible function.
 
+### Record callback locations
+
+For a callback with a source position, use
+`Node::IndirectAt(pointer, arguments, prototype, key, log)`. It has
+the same signature checks, side effects and machine code as
+`Node::Indirect`. The integer key identifies this occurrence in your
+frontend. Create one fresh `armature::CallLog` per function emission.
+After successful generation, each pair in `log.sites` holds the key
+and the function-relative byte offset of the call instruction, in final
+code order. Use this offset for a [source line](modules.md#linux-source-maps).
+A call removed with an unreachable block has no entry.
+
+```coil
+use armature::CallLog;
+use armature::dwarf::Line;
+use armature::ir::{Function, Node, Prototype, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let log = new CallLog(Vec::new());
+    let sig = new Prototype([w], w);
+    f.output = f.push(Node::IndirectAt(0, [1], sig, 42, log));
+    let bytes = generate(new SystemV(), f)?;
+    for site in log.sites {
+        let (key, offset) = site;
+        let _ = new Line(0, offset, "sample.coil", key, 1);
+    }
+}
+```
+
+Include the new variant in exhaustive matches over `Node`. Custom
+emitters can call `code.mark_call(log, key)` immediately before emitting
+the actual call. `code.artifact()` publishes pending positions once.
+If a branch needs another layout attempt, discard the first buffer
+before publishing. Use `Code::reserve(capacity)` to initialize buffers.
+
 ## Mixed scalar calls
 
 Both `Function` and [graph](blocks.md) bodies can mix F32, F64, I32, I64, I128 and Bool in

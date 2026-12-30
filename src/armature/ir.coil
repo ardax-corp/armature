@@ -1,4 +1,4 @@
-use armature::Artifact;
+use armature::{Artifact, CallLog};
 use string::to_bytes;
 
 /// Value types. Integer signedness is a property of the operation.
@@ -437,12 +437,20 @@ enum Node {
     Direct(string, Vec<int>, Width),
     // Destination pointer followed by the source pointers. Returns destination.
     Vector(Kernel, Vec<int>),
+    IndirectAt(int, Vec<int>, Prototype, int, CallLog),
 }
 
 // A named call has no pointer operand to allocate.
 fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     return match node {
         Node::Indirect(p, args, _) => Some((p, args)),
+        Node::IndirectAt(
+            p,
+            args,
+            _,
+            _,
+            _,
+        ) => Some((p, args)),
         Node::Call(p, args, _) => Some((p, args)),
         Node::Direct(_, args, _) => Some((-1, args)),
         default => None,
@@ -492,6 +500,13 @@ fn operands(Node node) -> (int, int) {
         // Variable-arity calls are handled separately by liveness and allocation.
         Node::Call(_, _, _) => (-1, -1),
         Node::Indirect(_, _, _) => (-1, -1),
+        Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => (-1, -1),
         Node::Direct(_, _, _) => (-1, -1),
         Node::Vector(_, _) => (-1, -1),
     };
@@ -590,6 +605,13 @@ fn call_result(Node node) -> Width {
         Node::Direct(_, _, w) => w,
         Node::Call(_, _, w) => w,
         Node::Indirect(_, _, proto) => proto.result,
+        Node::IndirectAt(
+            _,
+            _,
+            proto,
+            _,
+            _,
+        ) => proto.result,
         default => Width::I64,
     };
 }
@@ -731,6 +753,29 @@ fn check_symbol(string name) {
     }
 }
 
+fn checked_indirect(
+    Vec<Width> widths,
+    int id,
+    int pointer,
+    Vec<int> args,
+    Prototype prototype,
+) -> Result<Width, Error> {
+    check_address(widths, id, pointer)?;
+    let params = prototype.params;
+    if args.len() != params.len() {
+        raise Error::CallArity(id, params.len(), args.len());
+    }
+    let index = 0;
+    for arg in args {
+        check_argument(widths, id, arg)?;
+        if widths[arg] != params[index] {
+            raise Error::CallWidth(id, index, params[index], widths[arg]);
+        }
+        index = index + 1;
+    }
+    return call_value(widths, args, prototype.result);
+}
+
 /// Check one instruction against a table of available widths. For global
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
@@ -814,20 +859,16 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return call_value(widths, args, w);
         },
         Node::Indirect(pointer, args, prototype) => {
-            check_address(widths, id, pointer)?;
-            let params = prototype.params;
-            if args.len() != params.len() {
-                raise Error::CallArity(id, params.len(), args.len());
-            }
-            let index = 0;
-            for arg in args {
-                check_argument(widths, id, arg)?;
-                if widths[arg] != params[index] {
-                    raise Error::CallWidth(id, index, params[index], widths[arg]);
-                }
-                index = index + 1;
-            }
-            return call_value(widths, args, prototype.result);
+            return checked_indirect(widths, id, pointer, args, prototype);
+        },
+        Node::IndirectAt(
+            pointer,
+            args,
+            prototype,
+            _,
+            _,
+        ) => {
+            return checked_indirect(widths, id, pointer, args, prototype);
         },
         Node::Call(pointer, args, w) => {
             check_address(widths, id, pointer)?;

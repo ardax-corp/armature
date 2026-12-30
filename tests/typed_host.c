@@ -165,21 +165,28 @@ static void invalid(coil_runtime *runtime) {
         assert(h && !armature_size_v1(h) && *armature_error_v1(h));
         assert(coil_handle_release(h));
     }
-    // Only the discarded edge has a source location.
-    int64_t dead[] = {ARM_TYPED_HEADER(1), ARM_I64, 0, 3,
-                      1, ARM_CONST, ARM_BOOL, 1, ARM_BRANCH, 0, 1, 0, 2, 0,
+    // Only the discarded edge has a source location. Check the callback
+    // and trap independently, then merge both positions in the same block.
+    int64_t dead[] = {ARM_FFI_HEADER(1, 0), ARM_I64, 1, ARM_I64, 3,
+                      1, ARM_CONST, ARM_BOOL, 1, ARM_BRANCH, 1, 1, 0, 2, 1, 0,
                       0, 1, ARM_CONST, ARM_I64, 0, ARM_RETURN, 0,
-                      0, 1, ARM_CONST, ARM_I64, 42, ARM_TRAP, 0, 0};
-    for (int opt = 0; opt <= 1; ++opt) {
-        coil_handle h = armature_compile_typed_debug_v1("x86_64", "dead", dead, COUNT(dead),
-                                                       opt, "0\t31\t1\t1\tdead.coil");
-        assert(h);
-        if (opt) {
-            assert(!armature_size_v1(h) && strstr(armature_error_v1(h), "no recorded source"));
-        } else {
-            assert(armature_size_v1(h) > 0);
+                      1, ARM_I64, 2, ARM_CONST, ARM_I64, 42,
+                      ARM_INDIRECT, 0, 0, 1, 1, ARM_TRAP, 1, 2};
+    assert(dead[35] == ARM_INDIRECT && dead[40] == ARM_TRAP);
+    const char *dead_rows[] = {"0\t35\t1\t1\tdead.coil", "0\t40\t2\t1\tdead.coil",
+                               "0\t35\t1\t1\tdead.coil\n0\t40\t2\t1\tdead.coil"};
+    for (int i = 0; i < COUNT(dead_rows); ++i) {
+        for (int opt = 0; opt <= 1; ++opt) {
+            coil_handle h = armature_compile_typed_debug_v1("x86_64", "dead", dead, COUNT(dead),
+                                                           opt, dead_rows[i]);
+            assert(h);
+            if (opt) {
+                assert(!armature_size_v1(h) && strstr(armature_error_v1(h), "no recorded source"));
+            } else {
+                assert(armature_size_v1(h) > 0);
+            }
+            assert(coil_handle_release(h));
         }
-        assert(coil_handle_release(h));
     }
     int64_t unary[] = {ARM_TYPED_HEADER(1), ARM_I32, 1, ARM_I32, 1, 1,
                        ARM_CLZ, 0, ARM_RETURN, 1};
@@ -269,9 +276,15 @@ int main(int argc, char **argv) {
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
     } else if (!strcmp(argv[3], "ffi")) {
-        assert(ffi[65] == ARM_CALL);
+        assert(ffi[65] == ARM_CALL && ffi[72] == ARM_INDIRECT);
+        assert(ffi[84] == ARM_CALL && ffi[88] == ARM_INDIRECT);
         h = armature_compile_typed_debug_v1(argv[1], ffi_names, ffi, COUNT(ffi), flags,
-                                           "0\t65\t9\t1\tffi.coil\n");
+                                           "0\t65\t9\t1\tffi.coil\n"
+                                           "0\t72\t10\t1\tffi.coil\n"
+                                           "1\t84\t12\t1\tffi.coil\n"
+                                           "1\t88\t13\t1\tffi.coil\n");
+    } else if (!strcmp(argv[3], "ffi-plain")) {
+        h = armature_compile_typed_v1(argv[1], ffi_names, ffi, COUNT(ffi), flags);
     } else if (!strcmp(argv[3], "scalars")) {
         h = armature_compile_typed_v1(argv[1], scalar_names + 1, scalars, COUNT(scalars), flags);
     } else {

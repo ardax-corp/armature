@@ -32,10 +32,10 @@ word coil_native_len(word *array) {
     return length;
 }
 word coil_native_cow_field(word *ctx, word *object, word slot) {
-    if (ctx != context || slot != 1 || *ctx) __builtin_trap();
+    if (ctx != context || slot != 2 || *ctx) __builtin_trap();
     ++unique;
     if (stop_at == 0) *ctx = 1;
-    else object[4] = (word)bytes;
+    else object[5] = (word)bytes;
     return (word)object;
 }
 word coil_native_array_push(word *ctx, word *array, word value) {
@@ -63,7 +63,7 @@ word panic(word *ctx, word reason, word site) {
 }
 
 int main(void) {
-    word code[] = {2, 0, 512, 0, (word)&original};
+    word code[] = {2, 0, 768, 0, 0, (word)&original};
     stop_at = 99;
     emit(context, code, 0x1ff);
     put_word(context, code, -0x76543211L);

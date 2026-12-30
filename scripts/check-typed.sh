@@ -26,9 +26,9 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 echo "callback signature emitted a link dependency" >&2
                 exit 1
             fi
-            readelf -wL "$work/ffi.o" >"$work/lines"
-            grep -Eq 'ffi[.]coil[[:space:]]+9[[:space:]]' "$work/lines"
-            python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o"
+            "$work/host" "$arch" "$flags" ffi-plain >"$work/ffi-plain.o"
+            python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o" \
+                "$work/ffi-plain.o" "$work/ffi.o"
         fi
         if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"

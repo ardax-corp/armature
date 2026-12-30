@@ -51,6 +51,13 @@ fn key(Node node) -> int {
         Node::Words(x, y) => (x + 13 * y) & 63,
         Node::Direct(_, _, _) => -2,
         Node::Indirect(_, _, _) => -2,
+        Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => -2,
         Node::Call(_, _, _) => -2,
         default => -1,
     };

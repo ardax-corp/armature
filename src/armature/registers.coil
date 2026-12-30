@@ -495,6 +495,13 @@ fn place(
                     dst = match node {
                         Node::Call(_, _, _) => -1,
                         Node::Indirect(_, _, _) => -1,
+                        Node::IndirectAt(
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                        ) => -1,
                         Node::Direct(_, _, _) => -1,
                         default => argument_register(nodes[last[id] - params], id, outgoing, free),
                     };

@@ -84,7 +84,13 @@ class Artifact {
     pub relocations: Vec<Relocation>,
 }
 
+/// One log per emitted function. Pairs are (frontend key, instruction offset).
+shared class CallLog {
+    pub sites: Vec<(int, int)>,
+}
+
 class Code {
+    pending: Vec<(CallLog, int, int)>,
     relocations: Vec<Relocation>,
     bytes: Vec<byte>,
 }
@@ -102,14 +108,27 @@ impl Code {
     }
 
     pub static fn reserve(int capacity) -> Code {
-        return new Code(Vec::new(), Vec::with_capacity(capacity));
+        return new Code(Vec::new(), Vec::new(), Vec::with_capacity(capacity));
     }
 
     pub fn relocate(RelocKind kind, string symbol, int addend) {
         self.relocations.push(new Relocation(self.offset(), kind, symbol, addend));
     }
 
+    /// Record the start of an indirect call. Discarded branch layouts
+    /// never reach artifact(), so their entries stay private.
+    pub fn mark_call(CallLog log, int key) {
+        self.pending.push((log, key, self.offset()));
+    }
+
     pub fn artifact() -> Artifact {
+        if self.pending.len() != 0 {
+            for mark in self.pending {
+                let (log, key, offset) = mark;
+                log.sites.push((key, offset));
+            }
+            self.pending.clear();
+        }
         return new Artifact(self.bytes, self.relocations);
     }
 

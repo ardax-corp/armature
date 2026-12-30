@@ -1,10 +1,11 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use armature::graph::TrapLog;
+use armature::CallLog;
 use coil::sites::Trace;
 use coil::sites::CallOrigins;
 use coil::objects::resolve_symbols;
-use coil::objects::debug_with_traps;
+use coil::objects::debug_with_sites;
 use collections::map::HashMap;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -30,6 +31,32 @@ use coil::optimize::prepare;
 use collections::set::HashSet;
 use text::Searchable;
 
+// Merge the two non-relocated streams in linear time. Call offsets
+// already point to the instruction. Trap offsets follow it.
+fn local_sites(TargetSpec spec, TrapLog log, CallLog calls) -> Vec<(int, int)> {
+    let sites: Vec<(int, int)> = Vec::with_capacity(log.sites.len() + calls.sites.len());
+    let i = 0;
+    for pair in log.sites {
+        let (key, end) = pair;
+        let pc = spec.trap_offset(end);
+        while i < calls.sites.len() {
+            let (origin, offset) = calls.sites[i];
+            if offset >= pc {
+                break;
+            }
+            sites.push((offset, origin));
+            i += 1;
+        }
+        sites.push((pc, key));
+    }
+    while i < calls.sites.len() {
+        let (origin, offset) = calls.sites[i];
+        sites.push((offset, origin));
+        i += 1;
+    }
+    return sites;
+}
+
 shared class Input {
     data: ptr<int>,
     size: int,
@@ -42,6 +69,7 @@ shared class Input {
     pub value: int,
     trace: Option<Trace>,
     log: Option<TrapLog>,
+    callbacks: Option<CallLog>,
 }
 
 impl Input {
@@ -166,6 +194,9 @@ impl Input {
             }
         }
         if indirect {
+            if let Some(calls) = self.callbacks {
+                return Ok(Node::IndirectAt(pointer, args, sig, key, calls));
+            }
             return Ok(Node::Indirect(pointer, args, sig));
         }
         let name = self.names[index];
@@ -399,7 +430,7 @@ impl Input {
         let definitions = self.header()?;
         let module = spec.open(tables)?;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
-        let traps: Vec<Vec<(int, int)>> = Vec::new();
+        let extra: Vec<Vec<(int, int)>> = Vec::new();
         for i in 0..definitions {
             self.function = self.names[i];
             self.block = -1;
@@ -410,6 +441,7 @@ impl Input {
                 trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
                 self.trace = Some(trace);
                 self.log = Some(new TrapLog(Vec::new()));
+                self.callbacks = Some(new CallLog(Vec::new()));
             }
             let graph = self.body(i)?;
             let ready = prepare(graph, optimize)?;
@@ -422,12 +454,9 @@ impl Input {
                 raise "target cannot emit typed function";
             }
             if let Some(log) = self.log {
-                let sites: Vec<(int, int)> = Vec::with_capacity(log.sites.len());
-                for pair in log.sites {
-                    let (key, end) = pair;
-                    sites.push((spec.trap_offset(end), key));
+                if let Some(calls) = self.callbacks {
+                    extra.push(local_sites(spec, log, calls));
                 }
-                traps.push(sites);
             }
         }
         if self.at != self.size {
@@ -435,7 +464,7 @@ impl Input {
         }
         if let Some(source) = locations {
             if let Some(lines) = module.lines {
-                return debug_with_traps(lines, orders, source, Vec::new(), traps);
+                return debug_with_sites(lines, orders, source, Vec::new(), extra);
             }
             raise "target has no source line writer";
         }
@@ -469,6 +498,7 @@ fn compile_typed(
         "",
         -1,
         -1,
+        None,
         None,
         None,
     );
