@@ -76,8 +76,8 @@ compile each definition and `finish()` to serialize the object. Run any
 [IR passes](typed.md#validate-and-optimize) before submitting each body. Function and graph
 IDs share one sequence starting at zero. For source positions, match
 `output.lines` and use the returned `LineWriter`'s `call_sites(id)` and
-`finish_debug(rows)` in place of ordinary finalization. Only ELF supplies
-this capability today.
+`finish_debug(rows)` in place of ordinary finalization. ELF and Mach-O supply
+this capability.
 
 To plug in another target, pass your configured ELF module to
 `from_elf(module)`, or construct `new Emitter(declare, function, graph,
@@ -417,6 +417,26 @@ Line and column numbers must fit unsigned 32-bit fields. Invalid maps
 return an error without changing the module. Calling `finish()` still
 produces a snapshot without source maps. For debugging Coil archives,
 see [source breakpoints](coil.md#debug-a-coil-archive).
+
+## macOS source maps
+
+Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
+Apple Silicon. The [row format and ordering rules](#linux-source-maps)
+are the same as for ELF. For example, replace the ELF imports and
+constructor in the preceding example with `use armature::macho::Module;`
+and `let m = Module::unwind_arm64();`. Use `Module::unwind_x86_64()`
+for Intel. The ordinary `arm64()` and `x86_64()` constructors also accept
+source maps when you do not need compact unwind records.
+
+The object contains `__DWARF,__debug_abbrev`, `__debug_info` and
+`__debug_line`. The linker uses an object map to identify where functions
+land in the executable. Keep the original objects at their link-time paths
+until `dsymutil` has built the dSYM bundle. Run it before stripping the
+executable. Distribute the matching dSYM to the debugger.
+
+For a Coil archive, see [the cross-link example](coil.md#debug-a-macos-archive).
+The current maps describe function names and source locations. They do
+not track variable values or inline scopes.
 
 ## Linux stack walking
 

@@ -5,6 +5,7 @@ use collections::map::HashMap;
 use armature::Artifact;
 use armature::call_relocation;
 use armature::Relocation;
+use armature::RelocKind;
 use armature::CompileError;
 use armature::ir::check_signature;
 use armature::ir::Error;
@@ -222,6 +223,27 @@ impl Unit {
             let _ = self.names.insert(name, SymbolKind::External);
         }
         return Ok(fresh);
+    }
+
+    pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
+        if id < 0 || id >= self.functions.len() {
+            raise "unknown function ID";
+        }
+        let calls: Vec<(int, string)> = Vec::new();
+        for r in self.functions[id].relocations {
+            if !call_relocation(r.kind) {
+                continue;
+            }
+            let at = r.offset;
+            if r.kind == RelocKind::X86Call32 {
+                if at == 0 || self.functions[id].body[at - 1] != 0xe8 as byte {
+                    raise "expected a direct call opcode";
+                }
+                at -= 1;
+            }
+            calls.push((at, r.symbol));
+        }
+        return Ok(calls);
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {

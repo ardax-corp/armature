@@ -1,4 +1,4 @@
-// DWARF 4 for little-endian ELF64. Input offsets are final machine-code
+// DWARF 4 for little-endian ELF64 and Mach-O. Input offsets are final machine-code
 // positions, independent of the source language or optimization passes.
 use armature::Code;
 use armature::object::Definition;
@@ -50,15 +50,61 @@ fn text(Code out, string s) {
 }
 
 // Local section symbols in the ELF writer: text=1, abbrev=2, line=3.
-// Section offsets must be relocated too when linking several objects.
-fn fix(Code rel, Code out, int kind, int symbol, int addend) {
-    quad(rel, out.offset());
-    rel.word(kind);
-    rel.word(symbol);
-    quad(rel, addend);
-    out.word(0);
-    if symbol == 1 {
-        out.word(0);
+// ELF needs explicit addends and relocations for both text and
+// section offsets. Darwin keeps the debug sections object-local and
+// relocates only text addresses, with addends in the address fields.
+class Fixups {
+    elf: Option<(int, int)>,
+    rela: Code,
+    sites: Vec<int>,
+}
+
+impl Fixups {
+    pub static fn new(Option<(int, int)> elf) -> Fixups {
+        return new Fixups(elf, Code::reserve(0), Vec::new());
+    }
+
+    pub fn add(Code out, int symbol, int addend) {
+        if let Some(types) = self.elf {
+            let (address, section) = types;
+            quad(self.rela, out.offset());
+            self
+                .rela
+                .word(
+                    if symbol == 1 {
+                        address
+                    } else {
+                        section
+                    },
+                );
+            self.rela.word(symbol);
+            quad(self.rela, addend);
+            addend = 0;
+        } else if symbol == 1 {
+            self.sites.push(out.offset());
+        }
+        if symbol == 1 {
+            quad(out, addend);
+        } else {
+            out.word(addend);
+        }
+    }
+
+    pub fn finish() -> Result<Vec<byte>, string> {
+        if self.elf.is_some() {
+            return Ok(self.rela.finish());
+        }
+        let rel = Code::reserve(8 * self.sites.len());
+        let i = self.sites.len();
+        while i > 0 {
+            i -= 1;
+            if self.sites[i] > 0x7fffffff {
+                raise "Mach-O debug relocation offset exceeds format limits";
+            }
+            rel.word(self.sites[i]);
+            rel.word(0x06000001); // UNSIGNED, 64-bit, local section 1 (__text)
+        }
+        return Ok(rel.finish());
     }
 }
 
@@ -106,10 +152,22 @@ fn encode(
     Vec<Definition> functions,
     Vec<Line> rows,
 ) -> Result<Sections, string> {
+    return build(Some(relocation(machine)?), stride, functions, rows);
+}
+
+fn encode_macho(int stride, Vec<Definition> functions, Vec<Line> rows) -> Result<Sections, string> {
+    return build(None, stride, functions, rows);
+}
+
+fn build(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Vec<Line> rows,
+) -> Result<Sections, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
-    let (address, section) = relocation(machine)?;
     let lines = Code::reserve(64);
     header(lines);
     let files: HashMap<string, int> = HashMap::new();
@@ -154,17 +212,17 @@ fn encode(
         1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0, 2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0,
     ];
     let info = Code::reserve(64);
-    let ir = Code::reserve(96);
-    let lr = Code::reserve(24);
+    let ir = Fixups::new(elf);
+    let lr = Fixups::new(elf);
     info.word(0);
     info.emit(4);
     info.emit(0);
-    fix(ir, info, section, 2, 0);
+    ir.add(info, 2, 0);
     info.emit(8);
     info.emit(1);
     text(info, rows[0].path);
-    fix(ir, info, section, 3, 0);
-    fix(ir, info, address, 1, 0);
+    ir.add(info, 3, 0);
+    ir.add(info, 1, 0);
     let size = 0;
     for f in functions {
         size = ((size + 15) & -16) + f.body.len();
@@ -189,12 +247,12 @@ fn encode(
             let f = functions[row.id];
             info.emit(2);
             text(info, f.symbol);
-            fix(ir, info, address, 1, start);
+            ir.add(info, 1, start);
             quad(info, f.body.len());
             lines.emit(0);
             lines.emit(9);
             lines.emit(2); // DW_LNE_set_address
-            fix(lr, lines, address, 1, start);
+            lr.add(lines, 1, start);
             last = row.id;
             offset = 0;
             file = 1;
@@ -228,5 +286,5 @@ fn encode(
     }
     lines.replace_word(0, lines.offset() - 4);
     info.replace_word(0, info.offset() - 4);
-    return Ok(new Sections(abbrev, lines.finish(), info.finish(), lr.finish(), ir.finish()));
+    return Ok(new Sections(abbrev, lines.finish(), info.finish(), lr.finish()?, ir.finish()?));
 }

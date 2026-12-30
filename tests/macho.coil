@@ -1,3 +1,5 @@
+use armature::dwarf::Line;
+use armature::data::Pointer;
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Exit;
@@ -295,4 +297,31 @@ test("Mach-O rejects oversized storage without allocating virtual bytes") {
     let m = Module::arm64();
     let _ = m.zeroed("big", 1 << 32, 64)?;
     assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
+}
+
+test("Darwin debug snapshots preserve storage, frames and source boundaries") {
+    let m = Module::unwind_arm64();
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let _ = m.function("identity", f)?;
+    let _ = m.zeroed("zero", 65536, 16)?;
+    let field: Vec<byte> = [0, 0, 0, 0, 0, 0, 0, 0];
+    let _ = m.data_with_pointers("links", field, 8, [new Pointer(0, "identity", 0)])?;
+    let plain = m.finish()?;
+    let row = new Line(0, 0, "example.coil", 3, 5);
+    assert!(m.finish_debug(Vec::new()).is_err());
+    assert!(m.finish_debug([row, row]).is_err());
+    assert!(m.finish_debug([new Line(0, 1, "example.coil", 3, 5)]).is_err());
+    assert!(m.finish_debug([new Line(1, 0, "example.coil", 3, 5)]).is_err());
+    let debug = m.finish_debug([row])?;
+    assert!(debug == m.finish_debug([row])?);
+    assert!(plain == m.finish()?);
+    assert!(debug.len() < 4096);
+    // __text, __compact_unwind, three DWARF sections, __data and __bss.
+    assert!(debug[96] == 7);
+    let symtab = 104 + 7 * 80;
+    let at = (debug[symtab + 8] as int) | ((debug[symtab + 9] as int) << 8);
+    assert!(debug[at + 5] == 1);
+    assert!(debug[at + 21] == 6);
+    assert!(debug[at + 37] == 7);
 }

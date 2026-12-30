@@ -71,8 +71,9 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
 ```
 
 Use these new targets for standalone scalar functions. The current Coil
-runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage),
-atomic helper objects and archive `--debug-lines` require Linux targets.
+runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
+and atomic helper objects require Linux targets. Archive `--debug-lines`
+supports Linux and [macOS](#debug-a-macos-archive).
 On macOS `--unwind-tables` requests compact unwind records. Windows
 always emits unwind data for typed functions. The adapter does not
 retarget platform-dependent constants, library names or host-specific
@@ -654,7 +655,7 @@ a Coil collection. Never supply a managed handle as a raw address.
 
 Use `--debug-lines` with the [archive driver](#compile-selected-functions-from-a-coil-archive)
 to add [DWARF source maps](modules.md#linux-source-maps) to Linux
-objects. To walk the stack through generated functions, also pass
+or [macOS](#debug-a-macos-archive) objects. To walk the stack through generated functions, also pass
 `--unwind-tables`. After building the driver, try this from the
 repository root on x86-64 Linux.
 
@@ -701,6 +702,40 @@ line breaks or NUL are unsupported. The archive selector reads recorded
 coordinates without reopening the source files. The text MIR wrapper
 lacks this source table. Panic reporting via `--sites` and
 `--coil-unwind` remains independent.
+
+## Debug a macOS archive
+
+On a Linux host with Clang, LLD and LLVM tools, use the same
+`target/group.ccoil` and `target/group-main.c` from the preceding example.
+This builds a freestanding image for inspecting source addresses. Its entry
+point has no C runtime startup code.
+
+```sh
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
+    aarch64-macos target/group-apple.o --optimize --debug-lines --unwind-tables
+clang --target=arm64-apple-macos11 -ffreestanding -fno-stack-protector \
+    -c target/group-main.c -o target/group-main-apple.o
+ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -e _main \
+    target/group-main-apple.o target/group-apple.o -o target/group-apple
+dsymutil target/group-apple -o target/group-apple.dSYM
+llvm-dwarfdump --verify target/group-apple.dSYM
+llvm-dwarfdump --debug-line target/group-apple.dSYM
+```
+
+For Intel, use `x86_64-macos`, `x86_64-apple-macos11` and `-arch x86_64`.
+To run the example on a Mac, copy the generated object and C caller to
+the Mac, link with the system compiler and run `dsymutil` there. For
+Apple Silicon, use the following commands in the directory containing
+both files.
+
+```sh
+cc -arch arm64 group-main.c group-apple.o -o group-demo
+dsymutil group-demo
+lldb -o 'breakpoint set --file group.coil --line 19' -o run group-demo
+```
+
+Keep the original Coil source available to LLDB. The recorded paths
+are relative to the build directory when the frontend used relative paths.
 
 ## Binary MIR from a compiler driver
 

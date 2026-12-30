@@ -8,6 +8,8 @@ use armature::darwin_unwind::x86_graph as framed_x86_graph;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
+use armature::dwarf::Line;
+use armature::dwarf::encode_macho;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -147,6 +149,36 @@ impl Module {
         return Ok(id);
     }
 
+    pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.call_sites(id);
+    }
+
+    pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
+        let stride = if self.cpu == CPU_ARM64 {
+            4
+        } else {
+            1
+        };
+        let sections = encode_macho(stride, self.unit.functions, rows)?;
+        let debug: Vec<DebugPart> = [
+            new DebugPart("__debug_abbrev", sections.abbrev, Vec::new()),
+            new DebugPart("__debug_info", sections.info, sections.info_rela),
+            new DebugPart("__debug_line", sections.lines, sections.line_rela),
+        ];
+        return match emit_object(
+            self.cpu,
+            self.unit.functions,
+            self.framed,
+            self.unit.segments,
+            debug,
+        ) {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                raise "cannot assemble Mach-O debug object";
+            },
+        };
+    }
+
     pub fn finish() -> Result<Vec<byte>, Error> {
         return assemble(self.cpu, self.unit.functions, self.framed, self.unit.segments);
     }
@@ -232,6 +264,38 @@ fn storage_header(Code out, Segment segment, int address, int start, int fixes) 
     zeros(out, base + 80);
 }
 
+class DebugPart {
+    pub name: string,
+    pub bytes: Vec<byte>,
+    pub fixes: Vec<byte>,
+}
+
+fn debug_header(Code out, DebugPart part, int address, int start, int fixes) {
+    let base = out.offset();
+    for b in to_bytes(part.name) {
+        out.emit(b as int);
+    }
+    zeros(out, base + 16);
+    for b in to_bytes("__DWARF") {
+        out.emit(b as int);
+    }
+    zeros(out, base + 32);
+    out.word(address);
+    out.word(0);
+    out.word(part.bytes.len());
+    out.word(0);
+    out.word(start + address);
+    out.word(0); // byte alignment
+    out.word(if part.fixes.len() == 0 {
+        0
+    } else {
+        fixes
+    });
+    out.word(part.fixes.len() / 8);
+    out.word(0x02000000); // S_ATTR_DEBUG
+    zeros(out, base + 80);
+}
+
 fn header(
     Code out,
     int cpu,
@@ -245,13 +309,15 @@ fn header(
     int length,
     int records,
     Payload payload,
+    Vec<DebugPart> debug,
+    int debug_start,
 ) {
     let extra = if records == 0 {
         0
     } else {
         80
     };
-    extra += 80 * payload.sections.len();
+    extra += 80 * (payload.sections.len() + debug.len());
     let start = TEXT_OFFSET + extra;
     out.word(0xfeedfacf);
     out.word(cpu);
@@ -317,14 +383,14 @@ fn header(
         zeros(out, 264);
     }
 
+    let fixes = reloc + (count + records) * 8;
+    for part in debug {
+        debug_header(out, part, debug_start, start, fixes);
+        debug_start += part.bytes.len();
+        fixes += part.fixes.len();
+    }
     for i in 0..payload.sections.len() {
-        storage_header(
-            out,
-            payload.sections[i],
-            payload.bases[i],
-            start,
-            reloc + (count + records) * 8,
-        );
+        storage_header(out, payload.sections[i], payload.bases[i], start, fixes);
     }
     out.word(2); // LC_SYMTAB
     out.word(24);
@@ -367,6 +433,16 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
+    return emit_object(cpu, functions, framed, segments, Vec::new());
+}
+
+fn emit_object(
+    int cpu,
+    Vec<Definition> functions,
+    Vec<int> framed,
+    Vec<Segment> segments,
+    Vec<DebugPart> debug,
+) -> Result<Vec<byte>, Error> {
     let order: Vec<Segment> = Vec::new();
     for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
         for segment in segments {
@@ -403,13 +479,19 @@ fn assemble(
     } else {
         TEXT_OFFSET + 80
     };
-    start += 80 * segments.len();
+    start += 80 * (segments.len() + debug.len());
     let compact = (start + size + 7) & -8;
     let used = if records == 0 {
         size
     } else {
         compact - start + records * 32
     };
+    let debug_start = used;
+    let debug_fixes = 0;
+    for part in debug {
+        used += part.bytes.len();
+        debug_fixes += part.fixes.len();
+    }
     let payload = layout(order, used)?;
     for segment in payload.sections {
         for item in segment.items {
@@ -417,7 +499,7 @@ fn assemble(
         }
     }
     let reloc = (start + payload.file + 7) & -8;
-    let symbols = reloc + (count + records) * 8;
+    let symbols = reloc + (count + records) * 8 + debug_fixes;
     for segment in payload.sections {
         for fix in segment.pointers {
             if fix.offset > 0x7fffffff {
@@ -446,6 +528,8 @@ fn assemble(
         end - strings,
         records,
         payload,
+        debug,
+        debug_start,
     );
     let i = 0;
     for f in functions {
@@ -477,6 +561,11 @@ fn assemble(
             },
         );
         zeros(out, out.offset() + 16); // no personality or LSDA
+    }
+    for part in debug {
+        for b in part.bytes {
+            out.emit(b as int);
+        }
     }
     for j in 0..payload.sections.len() {
         let segment = payload.sections[j];
@@ -532,6 +621,11 @@ fn assemble(
         out.word(i * 32);
         out.word(0x06000001); // unsigned 64-bit local reference to section 1
     }
+    for part in debug {
+        for b in part.fixes {
+            out.emit(b as int);
+        }
+    }
     for segment in payload.sections {
         let j = segment.pointers.len();
         while j > 0 {
@@ -558,7 +652,7 @@ fn assemble(
     for j in 0..payload.sections.len() {
         for item in payload.sections[j].items {
             out.word(name);
-            out.word(((first + j) << 8) | 0x0f);
+            out.word(((first + debug.len() + j) << 8) | 0x0f);
             out.word(payload.bases[j] + item.offset);
             out.word(0);
             name += item.name.len() + 2;

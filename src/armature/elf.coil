@@ -1,7 +1,6 @@
 pub use armature::object::{Definition, symbol_bytes};
 use armature::object::Unit;
 use armature::object::module_layout;
-use armature::call_relocation;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -813,24 +812,7 @@ impl Module {
     /// Named calls in final code order. Offsets point to the instruction,
     /// including the opcode on x86 and the AUIPC on RISC-V.
     pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
-        if id < 0 || id >= self.unit.functions.len() {
-            raise "unknown function ID";
-        }
-        let calls: Vec<(int, string)> = Vec::new();
-        for r in self.unit.functions[id].relocations {
-            if !call_relocation(r.kind) {
-                continue;
-            }
-            let at = r.offset;
-            if r.kind == RelocKind::X86Call32 {
-                if at == 0 || self.unit.functions[id].body[at - 1] != 0xe8 as byte {
-                    raise "expected a direct call opcode";
-                }
-                at -= 1;
-            }
-            calls.push((at, r.symbol));
-        }
-        return Ok(calls);
+        return self.unit.call_sites(id);
     }
 
     /// Attach ordered, function-relative source rows to this snapshot.

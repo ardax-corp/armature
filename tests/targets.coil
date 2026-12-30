@@ -1,3 +1,4 @@
+use armature::dwarf::Line;
 use armature::targets::open_target;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -31,10 +32,14 @@ test("target callbacks share definitions, signatures and one unwind table") {
         assert!(out.declare("identity", [Width::Bool], w).is_err());
         let bytes = out.finish()?;
         assert!(bytes.len() > 100);
+        assert!(out.lines.is_some() == (arch != "x86_64-windows"));
         if let Some(lines) = out.lines {
             let sites = lines.call_sites(0)?;
             assert!(sites.len() == 1);
-            let (_, name) = sites[0];
+            let (pc, name) = sites[0];
+            let debug = lines.finish_debug([new Line(0, pc, "caller.coil", 7, 3)])?;
+            assert!(debug.len() > bytes.len());
+            assert!(out.finish()? == bytes);
             assert!(name == "identity");
             let empty = lines.call_sites(1)?;
             assert!(empty.len() == 0);

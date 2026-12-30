@@ -284,8 +284,14 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 for platform in x86_64-macos aarch64-macos x86_64-windows; do
     "$driver" "$input" --closure weighted_total "$platform" "$work/group-platform.o" --optimize --unwind-tables
     grep -aq weighted_total "$work/group-platform.o"
-    reject "$input" 'target does not support --debug-lines' --closure weighted_total "$platform" \
-        "$work/existing.o" --debug-lines
+    if [[ $platform == *-macos ]]; then
+        "$driver" "$input" --closure weighted_total "$platform" "$work/group-platform.o" \
+            --optimize --unwind-tables --debug-lines
+        python3 testing/macho_lines.py "$work/group-platform.o" "$platform"
+    else
+        reject "$input" 'target does not support --debug-lines' --closure weighted_total "$platform" \
+            "$work/existing.o" --debug-lines
+    fi
     reject "$input" 'Coil runtime bindings require Linux' bump_base "$platform" "$work/existing.o" --coil-rc
 done
 reject "$input" 'unknown architecture' bump_base riscv64-windows "$work/existing.o"
