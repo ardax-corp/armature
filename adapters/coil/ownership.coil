@@ -47,6 +47,7 @@ fn verify_owned(
     int zero,
 ) -> Result<Vec<Source>, string> {
     let checked = handler + "!checked";
+    let writing = handler + "!writing";
     let length = handler + "!len";
     let count = handler + "!count";
     if params.len() == 0 {
@@ -79,8 +80,9 @@ fn verify_owned(
                     access_owner(live, params, args[0], false)?;
                 } else if zero >= 0 &&
                           (block.outputs[j] == OWNER_SNAPSHOT ||
-                           (target == checked && args.len() == 4)) {
-                    if target == checked {
+                           (target == checked && args.len() == 4) ||
+                           (target == writing && args.len() == 5)) {
+                    if target == checked || target == writing {
                         access_owner(live, params, args[1], false)?;
                     }
                     // Cleared positions must never be released a second time.

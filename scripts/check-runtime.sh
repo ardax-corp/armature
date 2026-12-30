@@ -54,7 +54,7 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds temporary_bounds small_bounds write_bounds owned_bounds owned_arithmetic owned_power; do
+for fixture in bounds temporary_bounds small_bounds write_bounds owned_bounds owned_write owned_arithmetic owned_power; do
     reason=5
     name=samples::read_int
     site=0
@@ -78,7 +78,11 @@ for fixture in bounds temporary_bounds small_bounds write_bounds owned_bounds ow
         options=(--defer queue_cleanup)
         extra=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_defer)
         defines=(-DOWNED=4)
-        if [[ $fixture == owned_arithmetic ]]; then
+        if [[ $fixture == owned_write ]]; then
+            name='assign$own'
+            defines+=(-DWRITE)
+            extra+=(--globalize-symbol=coil_native_store_index)
+        elif [[ $fixture == owned_arithmetic ]]; then
             name='ratio$own'
             reason=2
             defines=(-DOWNED=3 -DARITHMETIC)
@@ -110,6 +114,7 @@ name, expression = {
     "small_bounds": ("small::lookup_int", b"xs[i]"),
     "temporary_bounds": ("temporary::lookup_int", b"xs[i]"),
     "bounds": ("samples::read_int", b"xs[i]"),
+    "owned_write": ("assign", b"right[i] = true"),
     "owned_bounds": ("pick", b"right[i]"),
     "owned_power": ("powered", b"x ** y"),
     "owned_arithmetic": ("ratio", b"x / y"),

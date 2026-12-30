@@ -1,8 +1,10 @@
 // Handles 1 and 2 denote boolean vectors. Handles 3 and 4 are the
 // candidate results. Each argument position transfers one owner.
+extern long assign(long, long, long, long, long, long) __asm__("assign$own");
 extern long pick(long, long, long, long, long, long) __asm__("pick$own");
 extern long ratio(long, long, long, long, long, long) __asm__("ratio$own");
 extern long powered(long, long, long, long, long, long) __asm__("powered$own");
+static long writes, stored_at;
 static long expected_slots = 4, expected_reason = 5;
 static long refs[5], site, queued, snapshot[4], left_length, first;
 #define CTX ((long)refs)
@@ -14,7 +16,14 @@ long coil_native_len(long handle) {
 
 long coil_native_index(long ctx, long handle, long i) {
     if (ctx != CTX || i < 0 || i >= coil_native_len(handle)) __builtin_trap();
-    return handle == 1 ? first : i;
+    return handle == 1 ? first : (i == stored_at ? 1 : i);
+}
+
+long coil_native_store_index(long ctx, long handle, long i, long value) {
+    if (ctx != CTX || handle != 2 || i < 0 || i >= coil_native_len(handle) ||
+        value != 1 || refs[1] || writes++) __builtin_trap();
+    stored_at = i;
+    return value;
 }
 
 long coil_native_rc(long ctx, long handle, long how) {
@@ -35,14 +44,17 @@ long queue_cleanup(long ctx, const long *words, long n) {
     return 0;
 }
 
-static int check(long len, long condition, long i, long b, long expected, long failure) {
+static int access_case(int writing, long len, long condition, long i, long b, long expected, long failure) {
+    writes = 0;
+    stored_at = -1;
     first = condition;
     left_length = len;
     queued = 0;
     site = -1;
     refs[1] = refs[2] = refs[3] = 1;
     ++refs[b];
-    long result = pick(CTX, 1, 2, i, 3, b);
+    long result = (writing ? assign : pick)(CTX, 1, 2, i, 3, b);
+    if (writes != (writing && condition && failure < 0)) return 3;
     if (result != expected || site != failure || queued != (failure >= 0)) return 1;
     if (queued) {
         if (snapshot[0] != (site == 0 ? 1 : 0) || snapshot[1] != 2 ||
@@ -53,6 +65,10 @@ static int check(long len, long condition, long i, long b, long expected, long f
         coil_native_rc(CTX, result, 1);
     }
     return refs[1] || refs[2] || refs[3] || refs[4];
+}
+
+static int check(long len, long condition, long i, long b, long expected, long failure) {
+    return access_case(0, len, condition, i, b, expected, failure);
 }
 
 typedef long (*selector)(long, long, long, long, long, long);
@@ -82,6 +98,11 @@ int main(void) {
         || check(1, 0, -1, 4, 4, -1) || check(0, 1, 0, 4, 0, 0)
         || check(1, 1, -1, 4, 0, 1) || check(1, 1, 2, 3, 0, 1)
         || check(1, 1, 1, 3, 3, -1)
+        || access_case(1, 1, 1, 0, 4, 3, -1)
+        || access_case(1, 1, 0, -1, 4, 4, -1)
+        || access_case(1, 0, 1, 0, 4, 0, 0)
+        || access_case(1, 1, 1, -1, 4, 0, 1)
+        || access_case(1, 1, 1, 2, 3, 0, 1)
         || arithmetic(ratio, 1, -8, 2, 3, -1, 0) || arithmetic(ratio, 1, 8, 2, 4, -1, 0)
         || arithmetic(ratio, 0, 8, 0, 4, -1, 0) || arithmetic(ratio, 1, 8, 0, 0, 1, 2)
         || arithmetic(ratio, 1, min, -1, 0, 1, 1) || arithmetic(ratio, 1, max, 1, 0, 2, 1)

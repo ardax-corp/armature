@@ -13,6 +13,7 @@ for fixture in integer floating boolean select recursion group numeric clock_cal
 done
 coil compile --allow-memory --auto-par off --fold-calls off --root "$stdlib" \
     adapters/fixtures/raw.coil -o target/raw.ccoil
+coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_write.coil -o target/owned_write.ccoil
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_bounds.coil -o target/owned_bounds.ccoil
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_arithmetic.coil -o target/owned_arithmetic.ccoil
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_power.coil -o target/owned_power.ccoil
@@ -44,7 +45,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o ta
 target/check-index
 cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwind.o" -o target/check-unwind
 target/check-unwind
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_read.c "target/$host-owned-read.o" "target/$host-owned-arithmetic.o" "target/$host-owned-power.o" -o target/check-owned-read
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_read.c "target/$host-owned-read.o" "target/$host-owned-write.o" "target/$host-owned-arithmetic.o" "target/$host-owned-power.o" -o target/check-owned-read
 target/check-owned-read
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/temporary.c "target/$host-temporary.o" -o target/check-temporary
 target/check-temporary

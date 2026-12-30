@@ -586,6 +586,27 @@ def owned_power():
         assert [source[r[4]:r[5]].strip() for r in rows] == [b"flags[0]", b"x ** y"]
 
 
+def owned_writes():
+    name, section = owned_section("owned_write", "assign")
+    path = Path("target/owned-write.cnmir")
+    path.write_bytes(section)
+    source = Path("testing/owned_write.coil").read_bytes()
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, name, path, *opts], capture_output=True)
+        assert run.returncode == 0, run.stderr
+        Path(f"target/{arch}-owned-write.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [source[r[4]:r[5]].strip() for r in rows] == [b"left[0]", b"right[i] = true", b"right[i]"]
+    reject(section, "unsupported owning MIR instruction", name, *opts[:2])
+    store = struct.pack("<BIIIIB", 55, 10, 1, 2, 7, 0)
+    assert section.count(store) == 1
+    released = struct.pack("<BIIIIB", 55, 10, 0, 2, 7, 0)
+    reject(section.replace(store, released), "MIR parameter already consumed", name, *opts)
+    reject(section.replace(store, bytes([61]) + store[1:]),
+           "unsupported owning MIR instruction", name, *opts)
+
+
 def owned_reads():
     name, section = owned_section("owned_bounds", "pick")
     path = Path("target/owned-read.cnmir")
@@ -1121,6 +1142,7 @@ if __name__ == "__main__":
     owned_power()
     owned_arithmetic()
     owned_reads()
+    owned_writes()
     indexed()
     temporary_arrays()
     small_arrays()

@@ -1,0 +1,20 @@
+use io::sync::println;
+
+#[inline(never)]
+fn assign(Vec<bool> left, Vec<bool> right, int i, string a, string b) -> string {
+    if left[0] {
+        right[i] = true;
+        if right[i] {
+            return a;
+        }
+    }
+    return b;
+}
+
+fn main() {
+    let left: Vec<bool> = [true, false];
+    let right: Vec<bool> = [false, true];
+    let a = left.len().show();
+    let b = (right.len() + 1).show();
+    println(assign(left, right, -1, a, b))?;
+}

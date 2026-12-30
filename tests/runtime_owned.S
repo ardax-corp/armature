@@ -8,7 +8,9 @@ PICK:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-#ifdef POWER
+#ifdef WRITE
+    jmp "assign$own"
+#elif defined(POWER)
     jmp "powered$own"
 #elif defined(ARITHMETIC)
     jmp "ratio$own"

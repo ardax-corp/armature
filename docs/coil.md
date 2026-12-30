@@ -553,9 +553,10 @@ Each scalar store checks `coil_native_len(handle)` before calling
 `coil_native_store_index(context, handle, index, word)`. The word preserves
 the float bit pattern and represents a boolean as zero or one. A negative
 or oversized index reports reason 5 at the assignment and skips the store.
-Use `--coil-rc` for standalone traps. Only borrowed scalar stores
-(`storeindex.num`) are supported. Reference stores, ownership transfers
-and copy-on-write operations require separate handling.
+Use `--coil-rc` for standalone traps. For an owning function, use [deferred cleanup](#write-through-an-owned-vector-parameter).
+Both modes support scalar stores (`storeindex.num`). Reference stores,
+transferring an element owner into a vector and copy-on-write operations
+require separate handling.
 
 ### Read a temporary vector without a heap allocation
 
@@ -707,7 +708,7 @@ operations in order, emitting `coil_native_rc(context, word, 1)` at each
 release. All incoming paths to a block must agree on the owners still
 live. A managed return must transfer exactly one remaining argument.
 A scalar return must release all incoming owners before returning.
-The verifier rejects length reads after release.
+The verifier rejects length reads, indexed reads and writes after release.
 
 Owning functions support length reads, scalar constants, comparisons and
 branches. [Checked arithmetic](#defer-releases-after-an-arithmetic-failure)
@@ -761,6 +762,31 @@ This mode accepts the compiler's contiguous parameter homes in argument
 order, clears paired with unconditional decrements and a validated pad
 that releases those homes and resumes unwinding. Arbitrary user `defer`
 bodies and managed temporaries remain unsupported. The importer rejects unrecognized cleanup code.
+
+### Write through an owned vector parameter
+
+An owning function can update a live scalar vector and read it again.
+Use the same panic and queue hooks as for [owning reads](#defer-releases-after-an-owning-read-fails).
+The caller transfers the vector owner to the function. The scalar being
+stored carries no owner.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    testing/owned_write.coil -o target/owned_write.ccoil
+scripts/archive-object.sh target/owned_write.ccoil 'assign$own' x86_64 \
+    target/assign.o --coil-unwind report_panic --defer queue_cleanup 2>target/assign.sites
+```
+
+The [example](../testing/owned_write.coil) takes the context followed by
+`left, right, i, a, b`. It reads `left[0]` and releases `left`. A false
+value skips the write entirely and returns the owner of `b`. Otherwise
+it sets `right[i]` to true and reads it back to choose the result.
+
+If the write fails its bounds check, the panic hook receives reason 5
+at the assignment. The queue receives `[0, right, a, b]`. The store and
+subsequent read do not run. A failure at the earlier read instead queues
+`[left, right, a, b]`. On success the function releases the vector and
+the unselected string in the order specified by Coil.
 
 ### Defer releases after an arithmetic failure
 

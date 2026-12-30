@@ -216,18 +216,6 @@ fn checked_index(string handler, int homes, bool writing) -> Graph {
     } else {
         Block::new([w])
     };
-    let args: Vec<int> = [3];
-    // Keep the site and the live ownership snapshot on the failure edge.
-    // A cleanup-enabled failure block has no ordinary handler.
-    for i in 0..homes {
-        entry.params.push(w);
-        fail.params.push(w);
-        args.push(4 + i);
-    }
-    if homes > 0 {
-        let reason = fail.push(Node::Const(w, 5));
-        fail.exit = Exit::Trap(reason, 0);
-    }
     let inputs: Vec<int> = [0, 1, 2];
     let access = Block::new([w, w, w]);
     let symbol = handler + "!index";
@@ -236,6 +224,18 @@ fn checked_index(string handler, int homes, bool writing) -> Graph {
         entry.params.push(w);
         access.params.push(w);
         symbol = handler + "!store";
+    }
+    let args: Vec<int> = [3];
+    // Keep the site and the live ownership snapshot on the failure edge.
+    // A cleanup-enabled failure block has no ordinary handler.
+    for i in 0..homes {
+        args.push(entry.params.len());
+        entry.params.push(w);
+        fail.params.push(w);
+    }
+    if homes > 0 {
+        let reason = fail.push(Node::Const(w, 5));
+        fail.exit = Exit::Trap(reason, 0);
     }
     let length = entry.push(Node::Direct(handler + "!len", [1], w));
     let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
@@ -1624,7 +1624,7 @@ impl Reader {
                     clear = owners[home];
                     continue;
                 }
-                if tag == 55 && scalar_return && !owned {
+                if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
                     self.runtime_index(entry, block, handler, context, trace, true)?;
                     writes = true;
                     continue;
@@ -1897,11 +1897,16 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
+        let live_homes = if zero >= 0 {
+            owners.len()
+        } else {
+            0
+        };
         if writes {
             graph = match inline_calls(
                 graph,
                 handler + "!writing",
-                checked_index(handler, 0, true),
+                checked_index(handler, live_homes, true),
             ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
@@ -1913,7 +1918,7 @@ impl Reader {
             return match inline_calls(
                 graph,
                 handler + "!checked",
-                checked_index(handler, self.homes.len(), false),
+                checked_index(handler, live_homes, false),
             ) {
                 Ok(expanded) => Ok(expanded),
                 Err(_) => {
