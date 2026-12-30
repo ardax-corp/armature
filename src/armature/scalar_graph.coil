@@ -14,6 +14,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Function;
 use armature::ir::Width;
+use armature::ir::two_fields;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
@@ -318,7 +319,7 @@ fn emit_scalar_graph(
                 } else {
                     r
                 };
-                if w == Width::I64Pair && loc >= 0 {
+                if two_fields(w) && loc >= 0 {
                     let limit = base + 32;
                     loc = limit + plan.gp[id] * limit + loc;
                 }

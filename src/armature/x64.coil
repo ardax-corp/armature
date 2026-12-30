@@ -1199,7 +1199,15 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 
 // Baseline SSE2. XMM14 and XMM15 reload spills. R11 is never an argument.
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [0, 1, 2, 3, 4, 5, 6, 7], 0, false, 2, Buffer::FirstAndReturn);
+    let abi = new Convention(
+        m.abi,
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        0,
+        false,
+        2,
+        1,
+        Buffer::FirstAndReturn,
+    );
     return new FloatTarget(
         abi,
         0x3fff,

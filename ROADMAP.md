@@ -145,7 +145,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and [results](docs/calls.md#two-word-integer-results) support 9–16 byte structs. [Floating-point structs](docs/calls.md#floating-point-structs)
    support single-member structs and F32 pairs as arguments and results.
    [Two-double arguments](docs/calls.md#two-double-struct-arguments)
-   support register and stack passing. Add two-double results.
+   support register and stack passing. [Two-double results](docs/calls.md#two-double-struct-results)
+   support direct calls, callbacks and returns.
    [Mixed struct arguments](docs/calls.md#mixed-struct-arguments) and
    [results](docs/calls.md#mixed-struct-results) support one 32-bit integer
    and one float in either order. [Indirect struct results](docs/calls.md#indirect-struct-results)

@@ -233,7 +233,9 @@ to pass or return an integer-only struct of up to eight bytes.
 [Two-word arguments](calls.md#two-word-integer-arguments) and
 [results](calls.md#two-word-integer-results) support integer records
 of 9 through 16 bytes. `Layout::scalar(Width::I64Pair)` describes two
-full I64 words with size 16 and alignment 8. An I128 field has size
+full I64 words with size 16 and alignment 8. `Layout::scalar(Width::F64Pair)`
+uses the same size and alignment for two F64 fields. Access the fields
+of either pair separately at offsets 0 and 8. An I128 field has size
 16 and alignment 16. Records containing I128 are supported in memory
 only. The by-value record helpers reject them. Use the original C layout
 for a shorter or less aligned record. For [indirect results](calls.md#indirect-struct-results)

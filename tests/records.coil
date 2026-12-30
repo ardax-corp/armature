@@ -536,3 +536,33 @@ test("LP64D doubles use integer carriers only when fewer than two floats remain"
     f.output = f.push(Node::Direct("relay", actual, Width::I64));
     assert!(verify(f).is_ok());
 }
+
+test("double pairs keep typed fields and reject scalar storage and argument slots") {
+    let d = Width::F64;
+    let pair = Width::F64Pair;
+    let layout = Layout::scalar(pair);
+    assert!(layout.size() == 16 && layout.alignment() == 8);
+    let f = Function::new([Width::I64, d, d], pair);
+    let first = f.push(Node::Words(1, 2));
+    let y = f.push(Node::Word(first, 1));
+    f.output = f.push(Node::Words(y, 1));
+    let clean = transform(f, remove_unused)?;
+    assert!(generate(new SystemV(), clean).is_ok());
+    assert!(generate(new Aapcs(), clean).is_ok());
+    assert!(generate(new Lp64d(), clean).is_ok());
+    let _ = f.push(Node::Word(first, 0));
+    for bad in [
+        Node::Word(first, 2),
+        Node::Words(0, 1),
+        Node::Words(1, 0),
+        Node::Store(0, first),
+        Node::Load(pair, 0),
+        Node::Const(pair, 0),
+        Node::Convert(Conversion::Bitcast, first),
+        Node::Direct("bad", [first], d),
+    ] {
+        f.nodes[3] = bad;
+        assert!(verify(f).is_err());
+    }
+    assert!(verify(Function::new([pair], pair)).is_err());
+}

@@ -48,6 +48,36 @@ static int test_doubles(void) {
 #undef VALUES
 }
 
+struct doubles make_doubles(double x, double y) {
+    return (struct doubles){y, x};
+}
+
+static struct doubles keep_doubles(double x, double y) {
+    return (struct doubles){x, y};
+}
+
+extern struct doubles flip_doubles(double, double);
+extern struct doubles reverse_doubles(word *, struct doubles (*)(double, double));
+
+static int test_double_results(void) {
+    struct doubles flip = flip_doubles(1.25, -2.75);
+    if (flip.x != -2.75 || flip.y != 1.25) return 0;
+    const word base = 0x7ff8000000001000ULL;
+    word bits[68];
+    for (unsigned i = 0; i < 64; ++i) bits[i] = base + i;
+    bits[0] = (word)1 << 63;
+    struct doubles answer = reverse_doubles(bits, keep_doubles);
+    union { double d; word u; } x = {answer.x}, y = {answer.y};
+    if (x.u != ((word)1 << 63) || y.u != base + 1) return 0;
+    if (bits[0] != base + 62 || bits[1] != base + 63) return 0;
+    if (bits[2] != base + 63 || bits[3] != base + 62) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        if (bits[4 + 2*i] != (i == 31 ? (word)1 << 63 : base + 62 - 2*i)) return 0;
+        if (bits[5 + 2*i] != base + 63 - 2*i) return 0;
+    }
+    return 1;
+}
+
 struct pair { float x, y; };
 struct pair external_pair(float x, float y) {
     return (struct pair){y, x};
@@ -345,6 +375,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!test_double_results()) return __LINE__;
     if (!test_doubles()) return __LINE__;
     if (!check_mixed_wide()) return __LINE__;
     if (!check_argument_1()) return __LINE__;

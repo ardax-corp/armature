@@ -56,6 +56,9 @@ impl Layout {
         if w == Width::IndirectResult {
             return Layout::scalar(Width::I64);
         }
+        if w == Width::F64Pair {
+            return new Layout(16, 8, Shape::Array(Layout::scalar(Width::F64), 2));
+        }
         if w == Width::I64Pair {
             return new Layout(16, 8, Shape::Array(Layout::scalar(Width::I64), 2));
         }

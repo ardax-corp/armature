@@ -323,3 +323,18 @@ test("AArch64 uses x8 without consuming x0, SysV and LP64D shift scalar paramete
     assert!(matches!(Location::Integer(11), r.args[1]));
     assert!(x.stack_bytes == 32 && a.stack_bytes == 8 && r.stack_bytes == 16);
 }
+
+test("double pairs require two distinct floating result registers") {
+    let params: Vec<Width> = Vec::new();
+    let pair = Width::F64Pair;
+    let x = x86(native_machine(Native::SystemV64)).abi;
+    let a = arm(native_machine(Native::Aapcs64)).abi;
+    let r = rv(native_machine(Native::Lp64d)).abi;
+    assert!(matches!(Location::FloatPair(0, 1), (x.classify(params, pair)?).result));
+    assert!(matches!(Location::FloatPair(0, 1), (a.classify(params, pair)?).result));
+    assert!(matches!(Location::FloatPair(10, 11), (r.classify(params, pair)?).result));
+    x.second_float_result = -1;
+    assert!(x.classify(params, pair).is_err());
+    r.second_float_result = 10;
+    assert!(r.classify(params, pair).is_err());
+}

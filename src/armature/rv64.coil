@@ -922,7 +922,15 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
 // LP64D uses fa0-fa7 then falls back to the integer convention.
 // FLW and FMV.W.X NaN-box single-precision inputs in the D register file.
 fn float_target(Machine m) -> FloatTarget {
-    let abi = new Convention(m.abi, [10, 11, 12, 13, 14, 15, 16, 17], 10, true, 11, Buffer::First);
+    let abi = new Convention(
+        m.abi,
+        [10, 11, 12, 13, 14, 15, 16, 17],
+        10,
+        true,
+        11,
+        11,
+        Buffer::First,
+    );
     return new FloatTarget(
         abi,
         0x3003fcff,

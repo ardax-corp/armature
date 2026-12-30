@@ -621,7 +621,41 @@ in XMM7. AAPCS64 stacks both the point and the trailing float. LP64D
 passes the point as two integer words, possibly split across a register
 and the stack, and uses FA7 for the trailing float. See
 [the linked C example](../examples/records.coil) for consecutive points.
-Returning a two-double struct by value remains unsupported.
+
+### Two-double struct results
+
+Use `Width::F64Pair` for a function returning `struct point { double x, y; }`
+by value. This example accepts a function pointer and two doubles. It
+calls the supplied function and returns the point with its fields swapped.
+
+```coil
+use armature::ir::{Function, Node, Prototype, Width};
+
+fn main() {
+    let d = Width::F64;
+    let point = Width::F64Pair;
+    let f = Function::new([Width::I64, d, d], point);
+    let callback = new Prototype([d, d], point);
+    let p = f.push(Node::Indirect(0, [1, 2], callback));
+    let x = f.push(Node::Word(p, 0));
+    let y = f.push(Node::Word(p, 1));
+    f.output = f.push(Node::Words(y, x));
+}
+```
+
+For a named call use `Node::Direct("make_point", [1, 2], point)` with
+the same result width in the declaration. To return the point unchanged,
+set `f.output = p`. A pair can also flow through internal block parameters.
+`Node::Word(p, index)` extracts an F64 using a literal index of 0 or 1.
+`Node::Words(x, y)` constructs the pair from two F64 values in declaration
+order. Both operations preserve all bits, including signed zeros and NaN
+payloads. System V returns the fields in XMM0 and XMM1, AAPCS64 in D0
+and D1, and LP64D in FA0 and FA1.
+
+To pass a point as a C argument, extract its fields and use
+[the argument plan](#two-double-struct-arguments). For memory, load or
+store each F64 at offsets 0 and 8. A single scalar access cannot carry
+both fields.
 
 ### Mixed struct arguments
 

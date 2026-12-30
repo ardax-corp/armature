@@ -11,6 +11,7 @@ enum Location {
     Integer(int),
     IntegerPair(int, int),
     Float(int),
+    FloatPair(int, int),
     Stack(int),
 }
 
@@ -36,6 +37,7 @@ class Convention {
     pub float_overflow_to_integer: bool,
     // Use -1 for ABIs without a second integer result register.
     pub second_integer_result: int,
+    pub second_float_result: int,
     pub buffer: Buffer,
 }
 
@@ -100,6 +102,12 @@ impl Convention {
                 raise Error::Unsupported("two integer result registers required");
             }
             Location::IntegerPair(self.integer.result, second)
+        } else if result == Width::F64Pair {
+            let second = self.second_float_result;
+            if second < 0 || second >= 32 || second == self.float_result {
+                raise Error::Unsupported("two floating result registers required");
+            }
+            Location::FloatPair(self.float_result, second)
         } else if floating(result) {
             Location::Float(self.float_result)
         } else {

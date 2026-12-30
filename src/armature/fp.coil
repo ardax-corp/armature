@@ -4,6 +4,7 @@ use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::local_slot;
 use armature::ir::Width;
+use armature::ir::two_fields;
 use armature::ir::record_width;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
@@ -109,6 +110,9 @@ fn bank(
                         incoming.push(reg);
                     }
                 },
+                Location::FloatPair(_, _) => {
+                    raise Error::Unsupported("pair parameters need word_plan");
+                },
                 Location::IntegerPair(_, _) => {
                     raise Error::Unsupported("pair parameters need word_plan");
                 },
@@ -211,7 +215,7 @@ fn scalar_plan(
                     }
                 }
             }
-            if widths[index] == Width::I64Pair {
+            if two_fields(widths[index]) {
                 integer_last.push(last[index]);
             } else if floating(widths[index]) {
                 integer_last.push(other);
@@ -297,6 +301,7 @@ fn scalar_entry(
                     t.copy(code, wide, dst, reg);
                 }
             },
+            Location::FloatPair(_, _) => {},
             Location::IntegerPair(_, _) => {}, // Results only.
             Location::Integer(reg) => t.bits(code, wide, dst, reg),
             Location::Stack(off) => t.memory(
@@ -432,34 +437,36 @@ fn scalar_nodes(
             continue;
         }
         if let Node::Words(low, high) = node {
-            if regs[id] >= 0 {
+            if widths[id] == Width::F64Pair {
+                if regs[id] >= 0 {
+                    // Capture the first double before its register can be
+                    // reused for the second. Both moves preserve raw bits.
+                    bits_to_integer(code, m, t, gp[id], read(code, t, true, regs[low], t.left));
+                    write(code, t, true, regs[id], read(code, t, true, regs[high], t.left));
+                }
+            } else if regs[id] >= 0 {
                 // Capture the second input first, before reusing a dying GP slot.
-                let src = reload(code, m, gp[high], m.abi.pointer);
-                let dst = if regs[id] >= FIRST_SLOT {
-                    t.left
-                } else {
-                    regs[id]
-                };
-                t.bits(code, true, dst, src);
-                write(code, t, true, regs[id], dst);
+                bits_to_float(code, m, t, regs[id], gp[high]);
                 move_integer(code, m, gp[id], gp[low]);
             }
             id = id + 1;
             continue;
         }
         if let Node::Word(pair, index) = node {
-            if gp[id] >= 0 {
+            if widths[pair] == Width::F64Pair {
+                if regs[id] >= 0 {
+                    if index == 0 {
+                        bits_to_float(code, m, t, regs[id], gp[pair]);
+                    } else {
+                        write(code, t, true, regs[id], read(code, t, true, regs[pair], t.left));
+                    }
+                }
+            } else if gp[id] >= 0 {
                 if index == 0 {
                     move_integer(code, m, gp[id], gp[pair]);
                 } else {
                     let src = read(code, t, true, regs[pair], t.left);
-                    let dst = if gp[id] >= FIRST_SLOT {
-                        m.abi.pointer
-                    } else {
-                        gp[id]
-                    };
-                    t.to_bits(code, true, dst, src);
-                    move_integer(code, m, gp[id], dst);
+                    bits_to_integer(code, m, t, gp[id], src);
                 }
             }
             id = id + 1;
@@ -607,6 +614,29 @@ fn scalar_nodes(
     return Ok(());
 }
 
+// Pair values keep field zero in an integer home and field one in a
+// floating home. Cross banks without rounding or interpreting the bits.
+fn bits_to_float(Code code, Machine m, FloatTarget t, int loc, int from) {
+    let src = reload(code, m, from, m.abi.pointer);
+    let dst = if loc >= FIRST_SLOT {
+        t.left
+    } else {
+        loc
+    };
+    t.bits(code, true, dst, src);
+    write(code, t, true, loc, dst);
+}
+
+fn bits_to_integer(Code code, Machine m, FloatTarget t, int loc, int src) {
+    let dst = if loc >= FIRST_SLOT {
+        m.abi.pointer
+    } else {
+        loc
+    };
+    t.to_bits(code, true, dst, src);
+    move_integer(code, m, loc, dst);
+}
+
 fn move_integer(Code code, Machine m, int dst, int src) {
     if dst >= FIRST_SLOT {
         let reg = reload(code, m, src, m.abi.pointer);
@@ -619,7 +649,12 @@ fn move_integer(Code code, Machine m, int dst, int src) {
 fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int output, Width w) {
     let regs = plan.regs;
     let gp = plan.gp;
-    if w == Width::I64Pair {
+    if w == Width::F64Pair {
+        // Move the second field first in case it occupies the first result register.
+        let second = t.abi.second_float_result;
+        write(code, t, true, second, read(code, t, true, regs[output], second));
+        bits_to_float(code, m, t, t.abi.float_result, gp[output]);
+    } else if w == Width::I64Pair {
         copy_reg(code, m, m.abi.result, gp[output]);
         let high = read(code, t, true, regs[output], t.left);
         t.to_bits(code, true, t.abi.second_integer_result, high);
@@ -644,7 +679,7 @@ fn scalar_result(Code code, Machine m, FloatTarget t, ScalarPlan plan, int outpu
 
 fn needs_integer(Vec<Width> widths) -> bool {
     for w in widths {
-        if w == Width::I64Pair || !floating(w) {
+        if two_fields(w) || !floating(w) {
             return true;
         }
     }
@@ -698,6 +733,7 @@ fn arrange_mixed(
         let v = inputs[i];
         let w = widths[v];
         match arg {
+            Location::FloatPair(_, _) => {},
             Location::IntegerPair(_, _) => {}, // Results only.
             Location::Stack(off) => {
                 if floating(w) {
@@ -812,6 +848,12 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
+        Location::FloatPair(first, second) => {
+            if regs[id] >= 0 {
+                bits_to_integer(code, m, t, source(gp[id], words), first);
+                write(code, t, true, source(regs[id], words), second);
+            }
+        },
         Location::IntegerPair(low, high) => {
             if regs[id] >= 0 {
                 // Capture high first because the low destination can reuse its register.

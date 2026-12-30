@@ -276,8 +276,8 @@ A target can reject these functions with `Error::Unsupported` or call
    register numbers. `Location::Stack` counts bytes from the caller's
    SP before the call. `stack_bytes` excludes final alignment padding.
 
-   The last two constructor arguments of `Convention` are
-   `second_integer_result` and `buffer`. Provide the second integer return register
+   The last three constructor arguments of `Convention` are
+   `second_integer_result`, `second_float_result` and `buffer`. Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps
@@ -285,6 +285,15 @@ A target can reject these functions with `Error::Unsupported` or call
    bank or their respective spill slots. The target's 64-bit `bits`
    and `to_bits` callbacks must preserve arbitrary bits. These results
    bypass the single-register `record_result` callback.
+
+   Set `second_float_result` to the second floating return register
+   or -1 to reject [double pairs](calls.md#two-double-struct-results).
+   Classification returns `Location::FloatPair(first, second)`. Both
+   registers must be distinct. The shared emitter transfers the first
+   field through the integer bank and keeps the second in the floating
+   bank. These moves use the same bit-preserving callbacks as integer
+   pairs. Existing target constructors need this new argument before
+   `buffer`.
 
    For [indirect results](calls.md#indirect-struct-results), supply
    `Buffer::FirstAndReturn` for a leading integer argument returned
