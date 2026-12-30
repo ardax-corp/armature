@@ -10,5 +10,5 @@ target/test-section "$1" --atomic-runtime >"$2-atomics.o"
 target/test-section "$1" compare_word,increment_word,publish_word target/atomic.cnmir \
     --host 278 armature_cas64 i64,i64,i64,i64 --host 279 armature_fetch_add64 i64,i64,i64 \
     --optimize --unwind-tables >"$2-atomic-calls.o"
-target/test-section "$1" choice,reading,integers,doubles,values,distance,difference,combine_pair,reversed \
+target/test-section "$1" choice,reading,integers,doubles,values,chosen,read_or,distance,difference,combine_pair,reversed \
     target/pairs-opt.cnmir --unwind-tables --optimize >"$2-pairs.o"

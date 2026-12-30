@@ -440,8 +440,8 @@ runtime integration work.
 
 ## Compile selected functions from a Coil archive
 
-Use this optional Linux driver to compile a group of scalar functions
-from a trusted `.ccoil` file. It calls Coil's archive reader, checks the
+Use this optional Linux driver to compile selected functions from a trusted
+`.ccoil` file, including [two-word results](#return-two-numeric-words). It calls Coil's archive reader, checks the
 memory strategy bindings and passes the selected bodies to the
 [binary MIR adapter](#binary-mir-from-a-compiler-driver). This avoids
 formatting and parsing diagnostic text. The selector reads the archive
@@ -1039,7 +1039,7 @@ readelf -rW target/calls.o
 
 The first script builds reference objects. The second packages
 `adapters/native.coil`, compiles the fixtures, compares objects across
-all three targets and runs recursive and mixed scalar calls on the host.
+all three Linux targets and runs recursive, mixed scalar and two-word calls on the host.
 It also checks malformed data and the optional handler relocation.
 With Clang, LLD and QEMU user mode installed, run
 `scripts/check-section-calls.sh` next to verify the linked AArch64 and
@@ -1070,7 +1070,7 @@ built, run the [C checks](../tests/pairs.c) on x86-64 Linux.
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/pairs.coil -o target/pairs.ccoil
 scripts/archive-object.sh target/pairs.ccoil \
-    choice,reading,integers,distance,doubles,difference,values,combine_pair,reversed \
+    choice,reading,chosen,read_or,integers,distance,doubles,difference,values,combine_pair,reversed \
     x86_64 target/pairs.o --optimize --unwind-tables --debug-lines
 cc tests/pairs.c target/pairs.o -o target/check-pairs
 target/check-pairs
@@ -1085,9 +1085,13 @@ Call via the declared struct type on every platform.
 The format 35 fixture also returns numeric options from `choice` and
 `reading`. Their first word holds the payload and their second is an
 integer tag (1 for Some, 0 for None). This describes these MIR layouts
-only. A consumer that emits reference-count operations, such as
-`chosen`, requires further runtime support. Use this feature in standalone
-mode. Managed returns use [separate contracts](#use-one-word-options-and-results).
+only. Compile `chosen` with `choice` and `read_or` with `reading` in the
+same group. Coil emits a release on the second word. The importer can
+discard that operation when a direct call in the same block supplies
+the word and every producer return uses a literal zero or one. A typed
+import alone cannot establish that property.
+
+Use two-word results in standalone mode. Managed returns use [separate contracts](#use-one-word-options-and-results).
 
 ### Return a retained parameter
 
@@ -2313,7 +2317,7 @@ scripts/archive-object.sh target/owned_power.ccoil 'powered$own' x86_64 \
 ### Link a second object or C helper
 
 Use `coil::section::import_bound(section, names, handler, bindings, locations)`
-when a direct call targets a scalar function outside the group. It returns
+when a direct call targets a function outside the group. It returns
 `Result<(Vec<Graph>, Vec<TrapSite>), string>`. Set `locations` to true for
 the [source site table](#report-source-locations-for-traps). Otherwise the
 table is empty and the handler receives ordinary MIR value numbers.
@@ -2329,7 +2333,10 @@ or a C implementation with the same behavior and ABI. The driver must
 ensure the linked provider implements that contract.
 
 The command-line equivalent is `--import LABEL SYMBOL RESULT[,PARAM...]`.
-Repeat the option for each binding. Types are `i64`, `bool` and `f64`.
+Repeat the option for each binding. Scalar types are `i64`, `bool` and `f64`.
+For a [two-word result](#return-two-numeric-words) use `i64+i64`,
+`i64+f64`, `f64+i64` or `f64+f64` as the first field. The corresponding
+prototype result widths are `I64Pair`, `I64F64`, `F64I64` and `F64Pair`.
 Omit the comma and parameters for a zero-argument function. The fixture
 scripts above write the current compilation's arguments to `target/caller.args`.
 

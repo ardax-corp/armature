@@ -6,6 +6,8 @@ typedef struct { integer first; double second; } IF;
 typedef struct { double first; integer second; } FI;
 extern II choice(integer, _Bool);
 extern FI reading(double, _Bool);
+extern integer chosen(integer, _Bool, integer);
+extern double read_or(double, _Bool, double);
 extern II integers(integer, integer);
 extern integer distance(integer, integer);
 extern FF doubles(double, double);
@@ -29,5 +31,16 @@ int main(void) {
     if (mixed.first != wide || mixed.second != -4.25 || combine_pair(-17, 0.125) != -16.875) return 5;
     FI swapped = reversed(wide, -4.25);
     if (swapped.first != -4.25 || swapped.second != wide) return 6;
+    if (chosen(wide, 1, -3) != wide || chosen(-9, 0, wide) != wide) return 7;
+    bits.d = read_or(-0.0, 1, 0.125);
+    if (bits.bits != 1ULL << 63 || read_or(4.5, 0, -0.75) != -0.75) return 8;
     return 0;
 }
+
+#ifdef CROSS_ENTRY
+#if defined(__riscv)
+__asm__(".text\n.globl _start\n_start:\ncall main\nli a7,93\necall\n");
+#elif defined(__aarch64__)
+__asm__(".text\n.globl _start\n_start:\nbl main\nmov x8,#93\nsvc #0\n");
+#endif
+#endif

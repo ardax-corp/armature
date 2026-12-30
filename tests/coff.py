@@ -94,8 +94,8 @@ def execute(data):
             assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
             frames.append((base + begin, base + end))
     # The adapters add three group definitions, series, two memory,
-    # three atomic callers and nine functions exercising pair results.
-    assert len(frames) == (39 if "--adapter" in sys.argv else 21)
+    # three atomic callers and eleven functions exercising pair results.
+    assert len(frames) == (41 if "--adapter" in sys.argv else 21)
     outer, inner = frames[:2]
     walked = []
     def walk(cpu, addr, size, data):

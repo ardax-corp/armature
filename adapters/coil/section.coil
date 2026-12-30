@@ -397,6 +397,8 @@ class Reader {
     buffer: int,
     factory: Option<FactoryPlan>,
     output: int,
+    tag_producers: HashSet<string>,
+    tag_releases: Vec<string>,
 }
 
 impl Reader {
@@ -1041,6 +1043,34 @@ impl Reader {
         block.outputs.push(OWNER_SNAPSHOT);
     }
 
+    // Coil can emit a release on the second word of a numeric option.
+    // Require a local projection of a direct call, then prove the target's
+    // complete result range once forward definitions have been read.
+    fn tag_source(Source block, int src) -> Result<string, string> {
+        let i = position(block.outputs, src);
+        if i >= 0 {
+            if let Node::Word(pair, index) = block.nodes[i] {
+                let j = position(block.outputs, pair);
+                if index == 1 && j >= 0 && j < i {
+                    if let Node::Direct(key, _, w) = block.nodes[j] {
+                        if w == Width::I64Pair || w == Width::F64I64 {
+                            return Ok(key);
+                        }
+                    }
+                }
+            }
+        }
+        raise "unsupported MIR tag release";
+    }
+
+    pub fn verify_tags(HashMap<string, string> symbols) {
+        for key in self.tag_releases {
+            if !self.tag_producers.contains(symbols.get_or(key, "")) {
+                raise "unproven MIR option tag";
+            }
+        }
+    }
+
     fn instruction(
         int tag,
         Source block,
@@ -1328,6 +1358,13 @@ impl Reader {
                 raise "unsupported MIR callback reference count";
             }
             self.expect(0)?; // No conditional reference count operations.
+            block.nodes.push(Node::Const(Width::Bool, 0));
+            block.outputs.push(dst);
+        } else if tag == 53 {
+            let dst = self.value(Width::Bool)?;
+            let key = self.tag_source(block, self.value(Width::I64)?)?;
+            self.tag_releases.push(key);
+            self.expect(0)?;
             block.nodes.push(Node::Const(Width::Bool, 0));
             block.outputs.push(dst);
         } else if tag == 20 || tag == 31 {
@@ -2734,6 +2771,7 @@ impl Reader {
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
+        let tags_only = result == Width::I64Pair || result == Width::F64I64;
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
         // matching the returned phi until every arm has been decoded.
@@ -3341,6 +3379,9 @@ impl Reader {
                     let x = self.value(first)?;
                     self.expect(1)?;
                     let y = self.value(scalar(high)?)?;
+                    if tags_only && !literal(block, y, 0) && !literal(block, y, 1) {
+                        tags_only = false;
+                    }
                     block.operand = self.temporary(block, Node::Words(x, y));
                 } else {
                     block.operand = self.value(result)?;
@@ -3363,6 +3404,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if tags_only {
+            let _ = self.tag_producers.insert(name);
         }
         verify_unwraps(blocks, unwraps)?;
         for pair in payload_returns {
@@ -3857,6 +3901,8 @@ fn decode_group(
         -1,
         None,
         -1,
+        HashSet::new(),
+        Vec::new(),
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
@@ -4090,6 +4136,7 @@ fn decode_group(
             let _ = symbols.insert(entry.key, origin.target);
         }
     }
+    reader.verify_tags(symbols)?;
     let pending = Signatures::new();
     let i = 0;
     while i < graphs.len() {

@@ -101,7 +101,7 @@ def recursion():
 
 def pair_results():
     header, bodies = fixture_bodies("pairs")
-    providers = ["choice", "reading", "integers", "doubles", "values"]
+    providers = ["choice", "reading", "integers", "doubles", "values", "chosen", "read_or"]
     consumers = ["distance", "difference", "combine_pair", "reversed"]
     def section(names):
         return header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
@@ -136,7 +136,18 @@ def pair_results():
     assert data.count(ret) == 1
     reject(data.replace(ret, struct.pack("<BBIBII", 2, 1, 0, 1, 0, 0)),
            "wrong type", "values")
-    print("Two-word numeric returns and split imports checked")
+    tags = section(["chosen", "choice"])
+    release = struct.pack("<BIIB", 53, 8, 4, 0)
+    assert tags.count(release) == 1
+    reject(tags.replace(release, struct.pack("<BIIB", 53, 8, 3, 0)),
+           "unsupported MIR tag release", "chosen,choice")
+    one = struct.pack("<BQI", 0, 1, 3)
+    assert tags.count(one) == 1
+    reject(tags.replace(one, struct.pack("<BQI", 0, 8, 3)),
+           "unproven MIR option tag", "chosen,choice")
+    reject(section(["chosen"]), "unproven MIR option tag", "chosen",
+           "--import", str(label("choice")), "choice", "i64+i64,i64,bool")
+    print("Two-word numeric returns, tag checks and split imports checked")
 
 
 def group():

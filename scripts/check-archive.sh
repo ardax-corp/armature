@@ -11,6 +11,15 @@ coil --root adapters --root src --root "$stdlib" --fold-calls off \
     testing/capture_slots.coil -- "$(uname -m)" > "$work/slots.o"
 cc -shared "$work/slots.o" -o "$work/slots.so"
 python3 testing/capture_slots.py "$work/slots.so"
+# Inspect both numeric option producers in this group. Resolve the mixed
+# tuple through its public signature in a separately compiled object.
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/pairs.coil -o "$work/pairs.ccoil"
+"$driver" "$work/pairs.ccoil" --closure chosen,read_or,distance,difference,combine_pair,reversed \
+    "$(uname -m)" "$work/pair-calls.o" --import @values values i64+f64,i64,f64 \
+    --debug-lines --unwind-tables --optimize
+"$driver" "$work/pairs.ccoil" values "$(uname -m)" "$work/pair-values.o"
+cc -O2 -Wall -Wextra -Werror tests/pairs.c "$work/pair-calls.o" "$work/pair-values.o" -o "$work/pairs"
+"$work/pairs"
 input=$work/input.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/group.coil -o "$input"
 "$driver" "$input" --list > "$work/entries"

@@ -31,6 +31,16 @@ for arch in aarch64 riscv64; do
             -DCROSS_ENTRY -Wl,-e,_start "$source" "target/$arch-$abi.o" -o "target/$arch-$abi"
         "qemu-$arch" "target/$arch-$abi"
     done
+    for mode in pairs pairs-opt split; do
+        objects=("target/$arch-$mode.o")
+        if [[ $mode == split ]]; then
+            objects=("target/$arch-pairs-consumers.o" "target/$arch-pairs-providers.o")
+        fi
+        clang "--target=$arch-linux-gnu" "${flags[@]}" -fuse-ld=lld \
+            -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
+            -DCROSS_ENTRY -Wl,-e,_start tests/pairs.c "${objects[@]}" -o "target/$arch-check-pairs"
+        "qemu-$arch" "target/$arch-check-pairs"
+    done
     for mode in group split; do
         objects=("target/$arch-group.o" "target/$arch-dispatch.o" "target/$arch-factory.o" "target/$arch-retained.o")
         if [[ $mode == split ]]; then
