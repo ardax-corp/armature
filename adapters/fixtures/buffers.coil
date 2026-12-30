@@ -81,9 +81,29 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    println(fill_buffers(3).ids[1].show())?;
     println(workspace([7, 9]).ids[1].show())?;
     println(last_batch(false, 3, 5).third.size.show())?;
     println(select_batch(false, true, 3, 5).first.size.show())?;
     println(choose_batch(true, 3, 5).second.size.show())?;
     println(batch(3, 5).third.size.show())?;
+}
+
+#[inline(never)]
+fn fill_buffers(int n) -> Columns {
+    let ids: Vec<int> = Vec::with_capacity(n);
+    let squares: Vec<int> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        ids.push(i);
+        squares.push(i * i);
+        i += 1;
+    }
+    return new Columns(n, ids, squares);
+}
+
+shared class Columns {
+    pub size: int,
+    pub ids: Vec<int>,
+    pub squares: Vec<int>,
 }

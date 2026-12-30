@@ -208,6 +208,7 @@ array_body READ_TEXT, read_text, elements
 array_body READ_ROW, read_row, elements
 array_body BATCH, batch, buffers
 array_body WORKSPACE, workspace$own, buffers
+array_body FILL_BUFFERS, fill_buffers, buffers
 three_args CHOOSE_BATCH, choose_batch, buffers
 three_args LAST_BATCH, last_batch, buffers
 .globl SELECT_BATCH

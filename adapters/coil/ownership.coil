@@ -369,11 +369,13 @@ fn verify_owned(
     return Ok(blocks);
 }
 
-// The index in each live vector is the compiler-assigned home. The same
+// Elements use compiler-assigned homes. Builders use stable owner slots
+// in construction order, independent of temporary homes. The same
 // instruction can run again only after every path has emptied the home.
 // Resolve uses after decoding so block order never acts as dominance.
 fn verify_elements(
     bool builder,
+    bool dual_builder,
     bool returns_builder,
     int pair_base,
     Vec<Source> blocks,
@@ -408,7 +410,9 @@ fn verify_elements(
             live.push(id);
         }
         let pushed = -1;
+        let pending_slot = 0;
         let wrapper = -1;
+        let copied = -1;
         let pair_slot = pair_base;
         let active = if builder {
             slots[index]
@@ -438,9 +442,12 @@ fn verify_elements(
                 borrowed_row = -1;
                 // Compiler homes can change when a phi renames the
                 // builder. Validate their lifetime independently from
-                // the one logical owner passed to the cleanup queue.
+                // the logical owners passed to the cleanup queue.
                 if builder && key == "!builder_home" {
-                    if active >= 0 || live[0] == zero || args[1] != live[0] {
+                    if active >= 0 ||
+                       live[0] == zero ||
+                       args[1] != live[0] ||
+                       (dual_builder && live[1] != zero) {
                         raise "wrong MIR builder home owner";
                     }
                     active = args[0];
@@ -460,20 +467,34 @@ fn verify_elements(
                     live[pair_slot] = block.outputs[j];
                     pair_slot += 1;
                 } else if builder && key == handler + "!wrap" {
-                    // The allocation guard still sees the vector as the
-                    // only live owner. The new object is retained next.
-                    if active < 0 || live[0] == zero || wrapper >= 0 {
+                    // Keep all completed vectors live through allocation.
+                    if (dual_builder && (active >= 0 || live[1] == zero)) ||
+                       (!dual_builder && active < 0) ||
+                       live[0] == zero ||
+                       wrapper >= 0 {
                         raise "unrooted MIR builder object";
                     }
                     wrapper = block.outputs[j];
                     block.nodes[j] = Node::Direct(handler + "!alloc", args, w);
-                } else if builder && key == "!move_field" {
+                } else if dual_builder && key == "!copy_field" {
                     if wrapper != args[0] || live[0] != args[1] {
+                        raise "inactive MIR builder field copy";
+                    }
+                    copied = args[1];
+                    continue;
+                } else if builder && key == "!move_field" {
+                    let last = if dual_builder {
+                        1
+                    } else {
+                        0
+                    };
+                    if wrapper != args[0] || live[last] != args[1] {
                         raise "inactive MIR builder field transfer";
                     }
-                    block.nodes[j] = Node::StoreAt(wrapper, 24, live[0]);
+                    live[last] = zero;
                     live[0] = wrapper;
                     wrapper = -1;
+                    continue;
                 } else if builder && key == handler + "!alloc" {
                     fields.clear();
                     // Independent branches can each create the result.
@@ -513,6 +534,20 @@ fn verify_elements(
                     if active < 0 || live[0] == zero {
                         raise "unrooted MIR lane reservation";
                     }
+                } else if copied >= 0 && key == handler + "!count" {
+                    // runtime_object matched a copy followed by a release
+                    // after the second field takes ownership.
+                    let action = if wrapper >= 0 {
+                        0
+                    } else {
+                        1
+                    };
+                    if args[1] != copied || block.nodes[j - 1] != Node::Const(Width::I64, action) {
+                        raise "invalid MIR builder field count";
+                    }
+                    if action == 1 {
+                        copied = -1;
+                    }
                 } else if wrapper >= 0 && key == handler + "!count" {
                     if args[1] != wrapper || block.nodes[j - 1] != Node::Const(Width::I64, 0) {
                         raise "invalid MIR builder object retain";
@@ -546,11 +581,19 @@ fn verify_elements(
                            key == handler + "!option_push" ||
                            key == handler + "!scalar_push") {
                     fields.clear();
-                    if live[0] == zero || args[1] != live[0] || pushed >= 0 {
+                    pending_slot = if dual_builder {
+                        position(live, args[1])
+                    } else {
+                        0
+                    };
+                    if pending_slot < 0 ||
+                       live[pending_slot] == zero ||
+                       args[1] != live[pending_slot] ||
+                       pushed >= 0 {
                         raise "inactive MIR lane builder";
                     }
                     if key == handler + "!scalar_push" {
-                        if active < 0 {
+                        if (!dual_builder && active < 0) || (dual_builder && active >= 0) {
                             raise "unrooted MIR scalar append";
                         }
                         block.nodes[j] = Node::Direct(handler + "!push", args, w);
@@ -601,7 +644,8 @@ fn verify_elements(
                         };
                         let slot = elements.get_or(source, -1);
                         if slot >= 0 {
-                            if live[slot] != source {
+                            if (dual_builder && position(live, source) < 0) ||
+                               (!dual_builder && live[slot] != source) {
                                 raise "inactive MIR element";
                             }
                         } else if position(blocks[0].inputs, source) >= 0 {
@@ -630,7 +674,7 @@ fn verify_elements(
                         // A failed push leaves the prior owner live. Only
                         // the success edge can use the returned handle.
                         if key == handler + "!bail" && pushed >= 0 {
-                            live[0] = pushed;
+                            live[pending_slot] = pushed;
                             for slot in pair_base..homes {
                                 live[slot] = zero;
                             }
@@ -645,7 +689,14 @@ fn verify_elements(
                     if builder &&
                        key.starts_with(handler + "#") &&
                        elements.contains(block.outputs[j]) {
-                        if live != empty || active >= 0 || pushed >= 0 {
+                        pending_slot = if dual_builder && live[0] != zero {
+                            1
+                        } else {
+                            0
+                        };
+                        if (pending_slot == 1 && (active < 0 || live[1] != zero)) ||
+                           (pending_slot == 0 && (live != empty || active >= 0)) ||
+                           pushed >= 0 {
                             raise "overlapping MIR scalar builders";
                         }
                         pushed = block.outputs[j];
@@ -693,7 +744,7 @@ fn verify_elements(
             raise "unchecked MIR lane push";
         }
         if returns_builder && block.successors.len() == 0 {
-            if live[0] == zero || block.operand != live[0] {
+            if live[0] == zero || block.operand != live[0] || (dual_builder && active >= 0) {
                 raise "wrong MIR lane builder return";
             }
             for slot in 1..homes {
@@ -713,10 +764,10 @@ fn verify_elements(
             }
             let carried = live;
             if builder {
-                // Rename the one live owner along this specific edge.
+                // Rename each live owner along this specific edge.
                 // Scalar phis are independent of the ownership transfer.
                 let target = blocks[next];
-                let renamed = false;
+                let renamed = 0;
                 for i in 0..target.phis.len() {
                     let id = target.inputs[i];
                     if !elements.contains(id) {
@@ -725,14 +776,19 @@ fn verify_elements(
                     for pair in target.phis[i] {
                         let (pred, source) = pair;
                         if pred == block.label {
-                            if renamed || source != live[0] || source == zero {
+                            let slot = if dual_builder {
+                                position(live, source)
+                            } else {
+                                0
+                            };
+                            if slot < 0 ||
+                               (renamed & (1 << slot)) != 0 ||
+                               source != live[slot] ||
+                               source == zero {
                                 raise "wrong MIR lane builder phi input";
                             }
-                            carried = [id];
-                            for slot in 1..homes {
-                                carried.push(live[slot]);
-                            }
-                            renamed = true;
+                            carried[slot] = id;
+                            renamed |= 1 << slot;
                         }
                     }
                 }

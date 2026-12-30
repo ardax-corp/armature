@@ -275,6 +275,7 @@ impl Imports {
 enum FieldMode {
     Normal,
     Builder,
+    TwoBuilders,
     Shared(int),
 }
 
@@ -3716,7 +3717,9 @@ impl Reader {
         Vec<int> children,
         HashMap<int, int> defs,
     ) -> Result<int, string> {
-        let wrap_builder = mode == FieldMode::Builder;
+        let dual_builder = mode == FieldMode::TwoBuilders;
+        let wrap_builder = mode == FieldMode::Builder || dual_builder;
+        let first_builder = -1;
         let shared_input = match mode {
             FieldMode::Shared(id) => id,
             default => -1,
@@ -3742,7 +3745,10 @@ impl Reader {
             raise "invalid MIR object initializer count";
         }
         let kinds = self.word()?;
-        if wrap_builder && (count != 1 || kinds != 2) {
+        if dual_builder && (count != 3 || kinds != 41) {
+            raise "expected scalar and two MIR builder fields";
+        }
+        if !dual_builder && wrap_builder && (count != 1 || kinds != 2) {
             raise "expected single MIR builder reference field";
         }
         let child = 0;
@@ -3788,8 +3794,10 @@ impl Reader {
             // The first sixteen slots have two bits of tracing metadata.
             let layout = (kinds >> (2 * (i & 15))) & 3;
             let stored = value;
-            if wrap_builder {
-                if tag != 62 ||
+            if wrap_builder && (!dual_builder || i > 0) {
+                let copy = dual_builder && i == 1;
+                if (copy && tag != 13) ||
+                   (!copy && tag != 62) ||
                    self.data[self.types + value] as int != 3 ||
                    result == value ||
                    value == dst {
@@ -3797,7 +3805,19 @@ impl Reader {
                 }
                 // Validate the live owner on the incoming edge before
                 // lowering this marker to a store into the fresh slot.
-                let _ = self.temporary(block, Node::Direct("!move_field", [dst, value], w));
+                if copy {
+                    first_builder = value;
+                }
+                let marker = if copy {
+                    "!copy_field"
+                } else {
+                    "!move_field"
+                };
+                let _ = self.temporary(block, Node::Direct(marker, [dst, value], w));
+                if copy {
+                    self.runtime_count(block, handler, context, value, 0);
+                }
+                let _ = self.temporary(block, Node::StoreAt(base, start + 8 * i, value));
                 continue;
             }
             if children.len() > 0 && (tag == 13 || tag == 62) {
@@ -3814,7 +3834,7 @@ impl Reader {
                 if shared_input >= 0 && child == children.len() {
                     unit_result = result;
                 }
-            } else if tag == 13 {
+            } else if tag == 13 && !dual_builder {
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
                     raise "invalid MIR object reference layout";
@@ -3831,6 +3851,10 @@ impl Reader {
                 raise "unsupported MIR object initializer";
             }
             let _ = self.temporary(block, Node::StoreAt(base, start + 8 * i, stored));
+        }
+        if dual_builder {
+            self.reference_count(defs, 53, first_builder)?;
+            self.runtime_count(block, handler, context, first_builder, 1);
         }
         if child != children.len() {
             raise "missing MIR child field";
@@ -4220,6 +4244,7 @@ impl Reader {
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
         let scalar_builder = false;
+        let dual_builder = false;
         let child_homes = 0;
         let consuming_constructor = false;
         let child_branch: Option<ChildBranch> = None;
@@ -4597,8 +4622,8 @@ impl Reader {
                    kind == 3 &&
                    !owned &&
                    retention == Retention::Cleanup &&
-                   !builder &&
-                   (i == 0 || (i == 1 && (capacity >= 0 || leading_integer))) {
+                   ((!builder && (i == 0 || (i == 1 && (capacity >= 0 || leading_integer)))) ||
+                    (scalar_builder && i == 3 && self.homes.len() == 1)) {
                     let (id, _, key) = self.managed_call(
                         true,
                         element_uses,
@@ -4609,15 +4634,33 @@ impl Reader {
                         trace,
                     )?;
                     self.scalar_builders.push(key);
-                    let _ = elements.insert(id, 0);
+                    dual_builder = scalar_builder;
+                    if !elements.insert(id, 0) {
+                        raise "duplicate MIR scalar constructor";
+                    }
                     builder = true;
                     scalar_builder = true;
                     checked_helpers = true;
                     continue;
                 }
-                // The only remaining operations after moving the vector
-                // into a fresh object are a home clear and the return.
-                if scalar_builder && tag == 16 && i + 5 == count {
+                // Two builders finish with a copy, a move and a release.
+                // A single builder moves directly before its home clear.
+                if dual_builder && tag == 16 && i + 6 == count {
+                    retained = self.runtime_object(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        5,
+                        FieldMode::TwoBuilders,
+                        Vec::new(),
+                        HashMap::new(),
+                    )?;
+                    constructed = true;
+                    break;
+                }
+                if scalar_builder && !dual_builder && tag == 16 && i + 5 == count {
                     retained = self.runtime_object(
                         entry,
                         block,
@@ -6088,7 +6131,7 @@ impl Reader {
             blocks = verify_comparisons(blocks, starts, comparisons, comparison_drops)?;
         }
         let element_homes = self.homes.len();
-        let pair_base = if builder_input >= 0 || destination_field {
+        let pair_base = if dual_builder || builder_input >= 0 || destination_field {
             2
         } else {
             1
@@ -6128,6 +6171,7 @@ impl Reader {
             blocks[0] = initial;
             blocks = verify_elements(
                 builder,
+                dual_builder,
                 builder && !scalar_return,
                 pair_base,
                 blocks,

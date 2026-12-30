@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 722 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 725 allocation calls, 204 structural comparisons,
 153 string comparisons, 4524 length reads,
 102 word views, 51 packed single-precision views, 2232 indexed reads, 679 two-word reads,
-221 row conversion calls, 308 reservations, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 310 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 136 appends, 34 reference stores, 2664 retains and 1596 release calls to the
+checks, 146 appends, 34 reference stores, 2668 retains and 1597 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1362,7 +1362,7 @@ after checking the context. On an append or bounds failure the cleanup hook
 receives the last successful handle. If construction fails the constructor
 reports its cleanup word first and the caller reports zero.
 
-The supported loop carries one fresh scalar vector. Its entry call must
+A loop returning a vector carries one fresh scalar vector. Its entry call must
 use a verified scalar capacity constructor. The importer checks storage
 in the callee and the current handle on each incoming loop edge, append,
 length read and return. Pointer and byte constructors cannot substitute for
@@ -1390,6 +1390,36 @@ allocated object, followed by clearing the vector's cleanup slot and
 returning that object. If object allocation fails, the deferred cleanup
 hook receives the completed vector and the function returns zero.
 An earlier append failure queues the last successful vector handle.
+
+### Fill two vectors in one loop
+
+The [buffer example](../adapters/fixtures/buffers.coil) also builds two
+integer vectors side by side. Compile it with direct calls preserved.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/buffers.coil -o target/buffers.ccoil
+scripts/archive-object.sh target/buffers.ccoil --closure fill_buffers \
+    x86_64 target/columns.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+With the matching runtime and archive type table, call
+`fill_buffers(context, 5)`. The instance stores the size and owns the IDs
+`[0, 1, 2, 3, 4]` and squares `[0, 1, 4, 9, 16]`. Release the instance once.
+
+This path accepts two consecutive scalar capacity constructors at entry,
+with a cleanup home for the first result while the second call runs.
+The final instance must have one scalar field followed by both vectors in
+construction order. Coil copies the first reference, moves the second
+and releases the first local owner. Mixed storage and arbitrary object
+layouts remain unsupported for this loop shape.
+
+On failure the caller queues two words in construction order. Each holds
+the latest successful handle or zero if construction has yet to complete.
+For example, if the second append fails, cleanup receives the new first
+handle and the previous second handle. A failed constructor queues its
+own cleanup word before the caller queues both words.
 
 ### Construct an object from several owned results
 
@@ -2369,7 +2399,7 @@ indexing or an append failed. The hook must copy that word before
 returning. Coil can assign separate cleanup slots to the initial
 vector and its loop parameter. The importer validates slot assignments,
 clears and the release-only cleanup pad, then tracks one owner across
-those slots. Multiple simultaneous builders and arbitrary capacity
+those slots. Multiple simultaneous pair builders and arbitrary capacity
 expressions remain unsupported.
 
 ### Append numeric options from a call
