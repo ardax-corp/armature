@@ -652,6 +652,43 @@ bitcasts stay unchanged. The original IDs and operation order remain
 valid. Run `remove_unused` or `remove_dead_values` afterwards if later
 passes need a compact list. These cleanup passes can change IDs.
 
+## Promoting stack fields to SSA
+
+Use `armature::scalarize::promote_slots` on a typed function or
+`transform_graph(g, promote_graph_slots)?` on a graph. Both are opt-in.
+A good point to run the graph pass is after inlining and merging blocks,
+before common subexpression elimination and dead value removal.
+
+```coil
+use armature::ir::{Function, Node, Width, transform};
+use armature::scalarize::promote_slots;
+
+fn main() {
+    let f = Function::new([Width::I32, Width::F32], Width::F32);
+    let p = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::Store(p, 0));
+    let _ = f.push(Node::StoreAt(p, 4, 1));
+    f.output = f.push(Node::LoadAt(Width::F32, p, 4));
+    let compact = transform(f, promote_slots)?;
+    // compact returns parameter 1 directly, with no stack allocation.
+}
+```
+
+The pass tracks up to 16 distinct fields per `StackSlot` or `AlignedSlot`.
+Each field needs a store before its first load. Reads must match the
+stored width and offset exactly. A store result still denotes the
+original input. Calls may occur between stores and loads if the slot
+address stays private. The allocator can spill the surviving values.
+Measure call-heavy code before enabling this pass by default.
+
+The entire slot stays in memory if fields overlap, an access is narrow
+or outside the slot, or any other operation uses the address. This
+includes pointer arithmetic, storing the pointer, passing it to a call
+or vector kernel, and passing it to another block. Loaded fields can
+cross block boundaries freely. Other slots remain independent. The pass
+preserves explicit precision changes and leaves lifetime management to
+the producer.
+
 ## Reusing common subexpressions
 
 Use `armature::cse::reuse_values` to share repeated calculations within

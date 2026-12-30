@@ -22,6 +22,25 @@ enum Exit {
     Branch(int, Edge, Edge),
 }
 
+fn exit_inputs(Exit exit) -> Vec<int> {
+    return match exit {
+        Exit::Return(id) => [id],
+        Exit::Trap(reason, site) => [reason, site],
+        Exit::Jump(e) => e.args,
+        Exit::Branch(cond, yes, no) => {
+            let ids: Vec<int> = [cond];
+            for v in yes.args {
+                ids.push(v);
+            }
+            for v in no.args {
+                ids.push(v);
+            }
+            ids
+        },
+        Exit::Unset => Vec::new(),
+    };
+}
+
 fn remap_edge(Edge e, Vec<int> ids) -> Edge {
     return new Edge(e.target, remap_args(e.args, ids));
 }

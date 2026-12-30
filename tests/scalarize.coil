@@ -1,0 +1,111 @@
+use tests::assert;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::FloatOp;
+use armature::ir::Narrow;
+use armature::ir::transform;
+use armature::scalarize::promote_slots;
+use armature::scalarize::promote_graph_slots;
+
+test("mixed fields, store results and updates survive an unrelated call") {
+    let i = Width::I32;
+    let s = Width::F32;
+    let f = Function::new([i, s], s);
+    let p = f.push(Node::AlignedSlot(16, 16));
+    let tag = f.push(Node::Store(p, 0));
+    let a = f.push(Node::StoreAt(p, 4, 1));
+    let b = f.push(Node::Direct("change", [tag, a], s));
+    let first = f.push(Node::LoadAt(s, p, 4));
+    let _ = f.push(Node::StoreAt(p, 4, b));
+    let second = f.push(Node::LoadAt(s, p, 4));
+    f.output = f.push(Node::Float(FloatOp::Sub, first, second));
+    let out = transform(f, promote_slots)?;
+    assert!(out.nodes.len() == 2 && out.output == 3);
+    assert!(out.nodes[0] == Node::Direct("change", [0, 1], s));
+    assert!(out.nodes[1] == Node::Float(FloatOp::Sub, 1, 2));
+}
+
+test("late escapes, aliasing and unknown fields cancel promotion") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(16));
+    let _ = f.push(Node::Store(p, 0));
+    f.output = f.push(Node::Load(w, p));
+    for n in [
+        Node::Direct("borrow", [p], w),
+        Node::Call(p, [0], w),
+        Node::Apply(Binary::Add, p, 0),
+        Node::Store(0, p),
+        Node::Store(p, p),
+        Node::StoreNarrow(Narrow::Byte, p, 0),
+        Node::LoadAt(w, p, 8),
+        Node::Load(Width::F64, p),
+        Node::LoadAt(Width::I32, p, 4),
+        Node::StoreAt(p, 4, 0),
+        Node::StoreAt(p, -8, 0),
+        Node::StoreAt(p, 16, 0),
+    ] {
+        let copy = f;
+        let _ = copy.push(n);
+        assert!((transform(copy, promote_slots)?).nodes == copy.nodes);
+    }
+    f.output = p;
+    assert!((transform(f, promote_slots)?).nodes == f.nodes);
+}
+
+test("an escaping slot does not prevent rewriting another slot and edge arguments") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let x = b.push(Node::StackSlot(8));
+    let y = b.push(Node::StackSlot(8));
+    let a = b.push(Node::Store(x, 0));
+    let _ = b.push(Node::Store(y, a));
+    let v = b.push(Node::Load(w, x));
+    b.exit = Exit::Jump(new Edge(1, [y, v]));
+    let last = Block::new([w, w]);
+    last.exit = Exit::Trap(0, 1);
+    let g = transform_graph(new Graph([b, last], w), promote_graph_slots)?;
+    let expected: Vec<Node> = [Node::StackSlot(8), Node::Store(1, 0)];
+    assert!(g.blocks[0].nodes == expected);
+    if let Exit::Jump(edge) = g.blocks[0].exit {
+        assert!(edge.target == 1 && edge.args.len() == 2);
+        assert!(edge.args[0] == 1 && edge.args[1] == 0);
+    } else {
+        assert!(false);
+    }
+}
+
+test("the field budget is per slot and falls back without a partial rewrite") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(136));
+    for i in 0..16 {
+        let _ = f.push(Node::StoreAt(p, 8 * i, 0));
+    }
+    f.output = f.push(Node::LoadAt(w, p, 120));
+    let out = transform(f, promote_slots)?;
+    assert!(out.nodes.len() == 0 && out.output == 0);
+    let _ = f.push(Node::StoreAt(p, 128, 0));
+    let kept = transform(f, promote_slots)?;
+    assert!(kept.nodes == f.nodes && kept.output == f.output);
+}
+
+test("passing a stored slot address through a promoted field keeps its backing storage") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let x = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::Store(x, 0));
+    let y = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::Store(y, x));
+    let borrowed = f.push(Node::Load(w, y));
+    f.output = f.push(Node::Direct("read", [borrowed], w));
+    let out = transform(f, promote_slots)?;
+    assert!(out.nodes.len() == 3 && out.nodes[2] == Node::Direct("read", [1], w));
+}

@@ -1,0 +1,186 @@
+// Promote private, block-local aggregate fields to their stored SSA values.
+// A late address escape cancels every tentative rewrite for that slot.
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::ir::local_slot;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::passes::remap_node;
+
+class Slot {
+    pub bytes: int,
+    pub fields: Vec<(int, int)>,
+}
+
+class Plan {
+    slots: Vec<Slot>,
+    pub index: Vec<int>,
+    pub replacement: Vec<int>,
+    widths: Vec<Width>,
+}
+
+impl Plan {
+    pub fn escape(int id) {
+        if id >= 0 {
+            self.index[id] = -1;
+        }
+    }
+
+    fn access(int id, int base, int offset, int source) {
+        self.escape(source);
+        let slot = self.index[base];
+        if slot < 0 {
+            return;
+        }
+        let w = self.widths[id];
+        let size = width_bytes(w);
+        if offset < 0 || offset + size > self.slots[slot].bytes {
+            self.escape(base);
+            return;
+        }
+        for i in 0..self.slots[slot].fields.len() {
+            let (start, value) = self.slots[slot].fields[i];
+            let stored = self.widths[value];
+            if start == offset && stored == w {
+                if source >= 0 {
+                    self.slots[slot].fields[i] = (offset, source);
+                    value = source;
+                }
+                self.replacement[id] = value;
+                return;
+            }
+            if offset < start + width_bytes(stored) && start < offset + size {
+                self.escape(base);
+                return;
+            }
+        }
+        // Never invent an initial value. Bound the search per access.
+        if source < 0 || self.slots[slot].fields.len() >= 16 {
+            self.escape(base);
+            return;
+        }
+        self.slots[slot].fields.push((offset, source));
+        self.replacement[id] = source;
+    }
+
+    pub fn visit(int id, Node node) {
+        if let Some(pair) = local_slot(node) {
+            let (bytes, _) = pair;
+            self.index[id] = self.slots.len();
+            self.slots.push(new Slot(bytes, Vec::new()));
+            return;
+        }
+        if let Some(inputs) = variable_inputs(node) {
+            let (pointer, args) = inputs;
+            self.escape(pointer);
+            for arg in args {
+                self.escape(arg);
+            }
+            return;
+        }
+        match node {
+            Node::Load(_, p) => self.access(id, p, 0, -1),
+            Node::LoadAt(_, p, off) => self.access(id, p, off, -1),
+            Node::Store(p, v) => self.access(id, p, 0, v),
+            Node::StoreAt(p, off, v) => self.access(id, p, off, v),
+            default => {
+                let (a, b) = operands(node);
+                self.escape(a);
+                self.escape(b);
+            },
+        }
+    }
+}
+
+fn rewrite(Block b) -> Option<Block> {
+    let found = false;
+    for node in b.nodes {
+        if local_slot(node).is_some() {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let widths = match infer(b.params, b.nodes) {
+        Ok(types) => types,
+        Err(_) => {
+            return None;
+        },
+    };
+    let count = widths.len();
+    let plan = new Plan(Vec::new(), filled(count, -1), filled(count, -1), widths);
+    let params = b.params.len();
+    for i in 0..b.nodes.len() {
+        plan.visit(params + i, b.nodes[i]);
+    }
+    for id in exit_inputs(b.exit) {
+        plan.escape(id);
+    }
+    let first = params;
+    while first < count && plan.index[first] < 0 {
+        first += 1;
+    }
+    if first == count {
+        return None;
+    }
+    let ids: Vec<int> = Vec::with_capacity(count);
+    for id in 0..first {
+        ids.push(id);
+    }
+    let out = Block::new(b.params);
+    for i in 0..(first - params) {
+        out.nodes.push(b.nodes[i]);
+    }
+    for id in first..count {
+        let node = b.nodes[id - params];
+        if plan.index[id] >= 0 {
+            ids.push(-1);
+            continue;
+        }
+        if plan.replacement[id] >= 0 {
+            let base = match node {
+                Node::Load(_, p) => p,
+                Node::LoadAt(_, p, _) => p,
+                Node::Store(p, _) => p,
+                Node::StoreAt(p, _, _) => p,
+                default => -1,
+            };
+            if base >= 0 && plan.index[base] >= 0 {
+                ids.push(ids[plan.replacement[id]]);
+                continue;
+            }
+        }
+        ids.push(out.push(remap_node(node, ids)));
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return Some(out);
+}
+
+fn promote_slots(Function f) -> Function {
+    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output))) {
+        if let Exit::Return(id) = b.exit {
+            return new Function(f.params, f.result, b.nodes, id);
+        }
+    }
+    return f;
+}
+
+fn promote_graph_slots(Graph g) -> Graph {
+    for i in 0..g.blocks.len() {
+        if let Some(b) = rewrite(g.blocks[i]) {
+            g.blocks[i] = b;
+        }
+    }
+    return g;
+}

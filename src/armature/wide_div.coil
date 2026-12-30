@@ -12,6 +12,7 @@ use armature::ir::is_division;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
+use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
 use armature::graph::Graph;
 use armature::passes::live_until;
@@ -183,25 +184,6 @@ fn signed_op(Binary op) -> bool {
     return op == Binary::DivS || op == Binary::RemS;
 }
 
-fn roots(Exit exit) -> Vec<int> {
-    return match exit {
-        Exit::Return(id) => [id],
-        Exit::Trap(reason, site) => [reason, site],
-        Exit::Jump(e) => e.args,
-        Exit::Branch(cond, yes, no) => {
-            let ids: Vec<int> = [cond];
-            for v in yes.args {
-                ids.push(v);
-            }
-            for v in no.args {
-                ids.push(v);
-            }
-            ids
-        },
-        Exit::Unset => Vec::new(),
-    };
-}
-
 // The source graph is verified. Reachability matters because new loop
 // blocks capture dominating values through implicit SSA inputs.
 fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
@@ -228,7 +210,7 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
         starts.push(total);
         let loop_id = total + 1;
         // Don't turn an unused pure operation into a 128-iteration loop.
-        let last = live_until(block.params.len(), block.nodes, roots(block.exit));
+        let last = live_until(block.params.len(), block.nodes, exit_inputs(block.exit));
         // Reuse the most recent division in this block for either projection.
         let x = -1;
         let y = -1;

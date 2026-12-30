@@ -1,0 +1,107 @@
+// The callback destroys the input. All 24 mixed pairs must survive it.
+// Send fields across an edge in either forward or reverse order.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::scalarize::promote_graph_slots;
+use armature::targets::open_target;
+use armature::targets::Emitter;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn pressure(bool wide) -> Graph {
+    let i = Width::I32;
+    let s = Width::F32;
+    let b = Block::new([Width::I64, i, s]);
+    let slots: Vec<int> = Vec::new();
+    for j in 0..24 {
+        let p = b.push(Node::StackSlot(8));
+        slots.push(p);
+        let tag = b.push(Node::LoadAt(i, 0, j * 8));
+        let v = b.push(Node::LoadAt(s, 0, j * 8 + 4));
+        let _ = b.push(Node::Store(p, tag));
+        let _ = b.push(Node::StoreAt(p, 4, v));
+    }
+    let seed = b.push(Node::Direct("reset_pairs", [0, 2], s));
+    let types: Vec<Width> = [s];
+    let forward: Vec<int> = [seed];
+    let reverse: Vec<int> = [seed];
+    for p in slots {
+        types.push(i);
+        types.push(s);
+        forward.push(b.push(Node::Load(i, p)));
+        forward.push(b.push(Node::LoadAt(s, p, 4)));
+    }
+    for j in 0..24 {
+        reverse.push(forward[47 - j * 2]);
+        reverse.push(forward[48 - j * 2]);
+    }
+    b.exit = Exit::Branch(1, new Edge(1, reverse), new Edge(1, forward));
+    let finish = Block::new(types);
+    let sum = 0;
+    if wide {
+        sum = finish.push(Node::Convert(Conversion::Promote, sum));
+    }
+    for j in 0..24 {
+        let tag = j * 2 + 1;
+        let v = tag + 1;
+        let scale = if wide {
+            finish.push(Node::Convert(Conversion::ToF64(Extension::Signed), tag))
+        } else {
+            finish.push(Node::Convert(Conversion::ToF32(Extension::Signed), tag))
+        };
+        if wide {
+            v = finish.push(Node::Convert(Conversion::Promote, v));
+        }
+        let term = finish.push(Node::Float(FloatOp::Mul, v, scale));
+        sum = finish.push(Node::Float(FloatOp::Add, sum, term));
+    }
+    if wide {
+        sum = finish.push(Node::Convert(Conversion::Demote, sum));
+    }
+    finish.exit = Exit::Return(sum);
+    return new Graph([b, finish], s);
+}
+
+fn build(Emitter m) -> Result<Vec<byte>, Error> {
+    let _ = m.declare("reset_pairs", [Width::I64, Width::F32], Width::F32)?;
+    for wide in [false, true] {
+        let g = pressure(wide);
+        let name = if wide {
+            "wide"
+        } else {
+            "single"
+        };
+        let _ = m.graph("stack_" + name, g)?;
+        let promoted = transform_graph(g, promote_graph_slots)?;
+        if promoted.blocks[0].nodes.len() != 49 {
+            raise Error::BadBody;
+        }
+        let _ = m.graph("ssa_" + name, promoted)?;
+    }
+    return m.finish();
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = open_target(argv[1], true)?;
+    match build(m) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "precision fixture failed";
+        },
+    }
+}

@@ -21,6 +21,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - run: scripts/check-precision.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coff.sh --adapter
         env:
           COIL_STDLIB: .tools/stdlib/src
@@ -30,6 +33,7 @@ jobs:
           path: |
             target/win64.dll
             target/x86_64-windows-data.o
+            target/x86_64-windows-precision.o
             target/win64-atomics.o
             target/win64-atomic-calls.o
           if-no-files-found: error
@@ -43,6 +47,7 @@ jobs:
           path: |
             target/macho-arm64.o
             target/aarch64-macos-data.o
+            target/*-macos-precision.o
             target/x86_64-macos-data.o
             target/macho-x86_64.o
             target/macho-*-vectors.o
@@ -58,6 +63,11 @@ jobs:
       - run: scripts/check-unwind.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - name: Compare scalarized fields on AArch64 and RV64
+        run: |
+          for arch in aarch64 riscv64; do
+            scripts/run-linux-fixture.sh "$arch" "target/$arch-precision" tests/precision.c "target/$arch-precision.o"
+          done
       - run: scripts/check-section-calls.sh
       - run: scripts/check-atomics.sh
         env:
@@ -125,6 +135,8 @@ jobs:
       - run: ./target/windows.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
       - run: ./target/check-data.exe
+      - run: clang -O2 tests/precision.c target/x86_64-windows-precision.o -o target/precision.exe
+      - run: ./target/precision.exe
       - name: Build atomic contention test with the installed MSVC toolchain
         shell: cmd
         run: |
@@ -152,11 +164,13 @@ jobs:
         run: |
           clang -O2 -DVECTOR_MAIN -x c tests/platform_vectors.h -x none "target/macho-$(uname -m)-vectors.o" -o target/check-vectors
           target/check-vectors
-      - name: Check initialized and zero-filled data and pointer relocations
+      - name: Check data, pointer relocations and mixed scalar fields
         run: |
           arch=$(uname -m)
           if [[ $arch == arm64 ]]; then arch=aarch64; fi
           clang -O2 -DNATIVE_TEST tests/data.c "target/$arch-macos-data.o" -o target/check-data
           target/check-data
+          clang -O2 tests/precision.c "target/$arch-macos-precision.o" -o target/precision
+          target/precision
       - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp "target/macho-$(uname -m)-atomic-calls.o" "target/macho-$(uname -m)-atomics.o" -o target/atomic-threads
       - run: target/atomic-threads
