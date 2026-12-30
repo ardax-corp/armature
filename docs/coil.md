@@ -438,8 +438,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 425 length reads,
-221 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 612 length reads,
+391 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -556,7 +556,7 @@ instead of `--coil-unwind report_panic` for a standalone trap.
 
 Returning a heap element requires an unconditional retain and return
 of that same element immediately after the read. Intermediate vectors
-can also be borrowed by the next operation.
+can also be borrowed for further reads.
 
 ### Read nested vectors
 
@@ -565,7 +565,7 @@ indexing through several vectors and querying an inner length. After
 compiling `target/elements.ccoil` as above, select the nested readers.
 
 ```bash
-scripts/archive-object.sh target/elements.ccoil cell,size_row,deep,name_at x86_64 \
+scripts/archive-object.sh target/elements.ccoil cell,size_row,deep,name_at,adjacent,last_cell,across x86_64 \
     target/nested_reads.o --coil-unwind report_panic 2>target/nested_reads.sites
 ```
 
@@ -578,13 +578,25 @@ signed index in source order. All arguments and results are 64-bit words.
 | `size_row` | `Vec<Vec<int>>` | `xs[i].len()` | Row length |
 | `deep` | `Vec<Vec<Vec<int>>>` | `xs[i][j][k]` | Integer |
 | `name_at` | `Vec<Vec<string>>` | `xs[i][j]` | One owned string |
+| `adjacent` | `Vec<Vec<int>>` | `row[j] + row[j + 1]` for `row = xs[i]` | Integer |
+| `last_cell` | `Vec<Vec<int>>` | `xs[i][xs[i].len() - 1]` | Integer |
+| `across` | `Vec<Vec<int>>` | `xs[i][0] + xs[j][0] + xs[i][1]` | Integer |
 
-Keep the outer vector and its contents stable during the call. Each
-intermediate handle is borrowed directly for the next index or length
-operation. Only the returned string in this example gains an owner.
-Release that owner as described above. A different source handle, an
-intervening mutation or call, or carrying a borrowed row to another
-block falls outside this sequence.
+Keep the outer vector and its contents stable during the call. Only the
+returned string in this example gains an owner. Release that owner as
+described above.
+
+The first index or length operation after borrowing a row must use that
+row. Scalar computations may intervene. Subsequent reads in the same MIR
+block can reuse the row, even after reading another row. A store, call,
+selection or block boundary ends the borrow. The importer rejects uses of
+a stale handle.
+
+For example, `adjacent(context, xs, i, j)` loads the row once and reads
+two elements without retaining or releasing the row. If only the first
+element exists, the second read reports a bounds failure at `row[j + 1]`.
+If both exist but their sum overflows, the addition reports reason 1.
+Calling `last_cell` on an empty row reports a bounds failure at index −1.
 
 Each index has its own bounds check and source span. For `cell`, an
 invalid `i` reports `xs[i]` before any element load. An invalid `j`

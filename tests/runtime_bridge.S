@@ -63,6 +63,9 @@ three_args SWAP, swap
 three_args WRITE_TEXT, write_text, text_rows
 three_args REPLACE, replace$own, nested
 three_args CELL, cell, elements
+three_args ADJACENT, adjacent, elements
+three_args ACROSS, across, elements
+array_body LAST_CELL, last_cell, elements
 three_args NAME_AT, name_at, elements
 array_body SIZE_ROW, size_row, elements
 array_body READ_TEXT, read_text, elements

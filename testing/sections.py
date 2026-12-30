@@ -688,7 +688,7 @@ def owned_reads():
 def retained_elements():
     header, bodies = fixture_bodies("elements")
     path = Path("target/elements.cnmir")
-    names = ["read_text", "read_row", "cell", "size_row", "deep", "name_at"]
+    names = ["read_text", "read_row", "cell", "size_row", "deep", "name_at", "adjacent", "last_cell", "across"]
     path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/elements.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
@@ -696,11 +696,33 @@ def retained_elements():
                               "--coil-unwind", "report_panic"], capture_output=True, check=True)
         Path(f"target/{arch}-elements.o").write_bytes(run.stdout)
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
-        assert [(r[0], r[1], source[r[4]:r[5]]) for r in rows] == [
+        assert [(r[0], r[1], source[r[4]:r[5]].strip()) for r in rows] == [
             (0, 0, b"xs[i]"), (1, 1, b"xs[i]"),
             (2, 2, b"xs[i]"), (3, 2, b"xs[i][j]"), (4, 3, b"xs[i]"),
             (5, 4, b"xs[i]"), (6, 4, b"xs[i][j]"), (7, 4, b"xs[i][j][k]"),
-            (8, 5, b"xs[i]"), (9, 5, b"xs[i][j]")]
+            (8, 5, b"xs[i]"), (9, 5, b"xs[i][j]"),
+            (10, 6, b"xs[i]"), (11, 6, b"row[j]"), (12, 6, b"row[j + 1]"),
+            (13, 6, b"j + 1"), (14, 6, b"row[j] + row[j + 1]"),
+            (15, 7, b"xs[i]"), (16, 7, b"xs[i][xs[i].len() - 1]"),
+            (17, 7, b"xs[i].len() - 1"), (18, 8, b"xs[i]"), (19, 8, b"xs[i][0]"),
+            (20, 8, b"xs[j]"), (21, 8, b"xs[j][0]"), (22, 8, b"xs[i][1]"),
+            (23, 8, b"xs[i][0] + xs[j][0]"), (24, 8, b"xs[i][0] + xs[j][0] + xs[i][1]")]
+    # Replace a scalar constant with a store. The old row cannot be
+    # reused after a possible mutation of the enclosing vector.
+    adjacent = header + struct.pack("<I", 1) + bodies["adjacent"]
+    one = struct.pack("<BQI", 0, 1, 5)
+    store = struct.pack("<BIIIIB", 55, 5, 0, 1, 2, 0)
+    assert adjacent.count(one) == 1
+    reject(adjacent.replace(one, store), "expected borrowed MIR heap parameter",
+           "adjacent", "--coil-rc")
+    # A scalar operation cannot discard a fresh borrow before its first use.
+    first = struct.pack("<BIIIB", 9, 4, 3, 2, 0)
+    assert adjacent.count(first) == 1
+    last = struct.pack("<BIIIB", 9, 7, 3, 6, 0)
+    assert adjacent.count(last) == 1
+    unused = adjacent.replace(first, struct.pack("<BQI", 0, 0, 4))
+    unused = unused.replace(last, struct.pack("<BQI", 0, 0, 7))
+    reject(unused, "unused borrowed MIR vector", "adjacent", "--coil-rc")
     cell = header + struct.pack("<I", 1) + bodies["cell"]
     second = struct.pack("<BIIIB", 9, 4, 3, 2, 0)
     assert cell.count(second) == 1

@@ -13,13 +13,14 @@ extern long read_pair(long, long, long, long);
 static long data[3], length = 3, reads;
 static long reason, site;
 #ifdef UNWIND
-static long rows[2], cube[1];
+static long rows[2], cube[1], other[1] = {11};
 #endif
 #define INPUT (long)&reads, (long)data
 
 long coil_native_len(long handle) {
 #ifdef UNWIND
     if (handle == (long)rows) return 2;
+    if (handle == (long)other) return 1;
     if (handle == (long)cube) return 1;
 #endif
     return handle == (long)data ? length : 0;
@@ -44,6 +45,9 @@ __asm__(".text\n.globl _start\n_start:\nbl main\n.globl finish\nfinish:\nmov x8,
 #ifdef UNWIND
 extern long read_text(long, long, long);
 extern long read_row(long, long, long);
+extern long adjacent(long, long, long, long);
+extern long across(long, long, long, long);
+extern long last_cell(long, long, long);
 extern long cell(long, long, long, long);
 extern long size_row(long, long, long);
 extern long deep(long, long, long, long, long);
@@ -129,6 +133,20 @@ int main(void) {
     if (deep(ctx, (long)cube, 0, 1, 3) || site != 7 || reads != 12) return 25;
     if (name_at(ctx, (long)rows, 1, 3) || site != 9 || reads != 13) return 26;
     if (reason != 5 || panics != 5 || retains != 3) return 27;
+    rows[0] = (long)other;
+    data[0] = 2;
+    data[1] = 5;
+    reads = panics = 0;
+    if (adjacent(ctx, (long)rows, 1, 0) != 7 || reads != 3) return 28;
+    if (last_cell(ctx, (long)rows, 1) != 255 || reads != 5) return 29;
+    if (across(ctx, (long)rows, 1, 0) != 18 || reads != 10 || panics) return 30;
+    if (adjacent(ctx, (long)rows, 0, 0) || reason != 5 || site != 12 || reads != 12) return 31;
+    data[1] = 0x7fffffffffffffffL;
+    if (adjacent(ctx, (long)rows, 1, 0) || reason != 1 || site != 14 || reads != 15) return 32;
+    length = 0;
+    if (last_cell(ctx, (long)rows, 1) || reason != 5 || site != 16 || reads != 16) return 33;
+    if (panics != 3 || retains != 3) return 34;
+    length = 3;
     panics = 0;
     if (read_float(INPUT, 3) != 0.0 || panics != 1 || reason != 5 || site != 1) return 10;
     if (read_bool(INPUT, -1) || reason != 5 || site != 2 || panics != 2) return 11;

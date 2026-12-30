@@ -1,0 +1,7 @@
+use elements::adjacent;
+use io::sync::println;
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[1, 2], [3]];
+    println(adjacent(rows, 1, 0).show())?;
+}
