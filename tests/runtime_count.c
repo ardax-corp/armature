@@ -108,7 +108,14 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
     return __real_coil_native_alloc(ctx, kind, words, n, storage);
 }
 
-static unsigned lanes, appends, stores;
+static unsigned lanes, appends, stores, conversions;
+extern long __real_coil_native_lanes_to_words(long, long, long, long, long);
+long __wrap_coil_native_lanes_to_words(long ctx, long row, long tags, long payload, long units) {
+    if (!ctx || !row || tags || units || (payload != 0 && payload != 2)) abort();
+    ++conversions;
+    return __real_coil_native_lanes_to_words(ctx, row, tags, payload, units);
+}
+
 extern long __real_coil_native_lane_push(long, long, long, long, long, long, long);
 long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t, long p, long u) {
     if (!ctx || !handle || t || u) abort();
@@ -162,7 +169,7 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
             "releases %u empty %u zero_retains %u keeps %u copies %u views %u singles %u unique %u pushes %u "
-            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u reserves %u\n",
+            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u reserves %u conversions %u\n",
             allocations, lengths, reads, writes, retains, releases, empty_releases, zero_retains, keeps, copies,
-            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores, reserves);
+            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores, reserves, conversions);
 }

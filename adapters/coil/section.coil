@@ -19,6 +19,7 @@ use coil::reduction::FOLD_COUNT;
 use coil::reduction::TAKE_INT;
 use coil::reduction::TAKE_FLOAT;
 use coil::reference::shared_store;
+use coil::reference::shared_lanes;
 use coil::reference::Sharing;
 use coil::temporary::local_array;
 use coil::temporary::Lookup;
@@ -2140,6 +2141,22 @@ impl Reader {
         self.expect(0)?;
     }
 
+    fn box_row(HashMap<int, int> defs, int row) -> Result<(int, int), string> {
+        self.expect(48)?;
+        let dst = self.heap_def(defs)?;
+        self.pad_word(row)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        let mask = self.word()?;
+        if mask != 0 && mask != 2 {
+            raise "unsupported MIR row payload mask";
+        }
+        for i in 0..3 {
+            self.pad_word(0)?;
+        }
+        return Ok((dst, mask));
+    }
+
     // Verify the complete share, safepoint alias, temporary home and
     // ownership handoff. No arbitrary reference can enter scalar IR.
     fn reference_store(
@@ -2149,6 +2166,8 @@ impl Reader {
         Trace trace,
     ) -> Result<Graph, string> {
         let owned = kind == Sharing::OwnRow;
+        let push = kind == Sharing::PushLanes;
+        let lanes = push || kind == Sharing::StoreLanes;
         let defs: HashMap<int, int> = HashMap::new();
         for id in entry.inputs {
             if !defs.insert(id, -1) {
@@ -2157,14 +2176,22 @@ impl Reader {
         }
         let array = entry.inputs[1];
         let index = entry.inputs[2];
-        let value = entry.inputs[3];
+        let value = entry.inputs[entry.inputs.len() - 1];
         if self.data[self.types + array] as int != 3 ||
-           self.width(index)? != Width::I64 ||
+           (!push && self.width(index)? != Width::I64) ||
            self.data[self.types + value] as int != 3 {
             raise "invalid MIR reference parameters";
         }
         if owned {
             self.reference_home(defs, 0, array)?;
+        }
+        let mask = 0;
+        let sites: Vec<int> = [];
+        if lanes {
+            let (boxed, payload) = self.box_row(defs, value)?;
+            value = boxed;
+            mask = payload;
+            sites.push(trace.record(boxed));
         }
         let share = 0;
         let alias = 0;
@@ -2198,12 +2225,31 @@ impl Reader {
         if owned {
             self.reference_count(defs, 53, value)?;
         }
-        self.expect(61)?;
+        if lanes {
+            sites.push(trace.record(share));
+            let (boxed, payload) = self.box_row(defs, alias)?;
+            if mask != payload {
+                raise "inconsistent MIR row payload mask";
+            }
+            alias = boxed;
+            sites.push(trace.record(boxed));
+        }
+        self.expect(
+            if push {
+                17
+            } else if lanes {
+                12
+            } else {
+                61
+            },
+        )?;
         let dst = self.heap_def(defs)?;
         self.pad_word(array)?;
-        self.pad_word(index)?;
+        if !push {
+            self.pad_word(index)?;
+        }
         self.pad_word(alias)?;
-        if self.octet()? > 1 {
+        if !push && self.octet()? > 1 {
             raise "invalid MIR index flag";
         }
         if owned {
@@ -2211,12 +2257,41 @@ impl Reader {
             self.reference_count(defs, 53, array)?;
         }
         self.clear_reference(defs, slot)?;
+        if lanes {
+            self.reference_count(defs, 53, share)?;
+        }
         let zero = self.reference_zero(defs)?;
         self.expect(2)?;
         self.expect(1)?;
         self.pad_word(zero)?;
         self.expect(0)?;
         self.pad_word(0)?;
+        if lanes {
+            sites.push(trace.record(dst));
+            let graph = shared_lanes(handler, push, mask, sites);
+            if !push {
+                graph = match inline_calls(
+                    graph,
+                    handler + "!writing",
+                    checked_index(handler, 1, "!store"),
+                ) {
+                    Ok(expanded) => expanded,
+                    Err(_) => {
+                        raise "invalid MIR row store";
+                    },
+                };
+            }
+            return match inline_calls(
+                graph,
+                handler + "!bail",
+                with_homes(checked_bail(handler), 1),
+            ) {
+                Ok(expanded) => Ok(expanded),
+                Err(_) => {
+                    raise "invalid MIR row check";
+                },
+            };
+        }
         return Ok(shared_store(handler, kind, trace.record(dst)));
     }
 
@@ -2556,6 +2631,7 @@ impl Reader {
     // the high word in NATIVE_CTX_RET_HI. Read it only after the bail
     // check, before any other helper can overwrite that context slot.
     fn lane_index(
+        int row,
         Source entry,
         Source block,
         string handler,
@@ -2570,7 +2646,13 @@ impl Reader {
             raise "expected two distinct MIR lane results";
         }
         let source = self.word()?;
-        self.borrowed_argument(entry, source)?;
+        if row >= 0 {
+            if source != row {
+                raise "wrong MIR borrowed lane row";
+            }
+        } else {
+            self.borrowed_argument(entry, source)?;
+        }
         let index = self.value(Width::I64)?;
         for i in 0..6 {
             if self.word()? != 0 {
@@ -3576,13 +3658,19 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            let lane_row = !owned &&
+                           count == 12 &&
+                           (arity == 2 || arity == 3) &&
+                           self.at < self.data.len() &&
+                           self.data[self.at] as int == 48;
             if retention == Retention::Cleanup &&
                n == 1 &&
-               arity == 3 &&
+               (arity == 3 || lane_row) &&
                result == Width::I64 &&
                scalar_return &&
                self.at < self.data.len() &&
-               ((!owned && count == 8 && self.data[self.at] as int == 52) ||
+               (lane_row ||
+                (!owned && count == 8 && self.data[self.at] as int == 52) ||
                 (!owned &&
                  count == 9 &&
                  self.data[self.at] as int == 14 &&
@@ -3593,7 +3681,11 @@ impl Reader {
                  self.data[self.at] as int == 6 &&
                  self.at + 24 < self.data.len() &&
                  self.data[self.at + 24] as int == 14)) {
-                let kind = if owned {
+                let kind = if lane_row && arity == 2 {
+                    Sharing::PushLanes
+                } else if lane_row {
+                    Sharing::StoreLanes
+                } else if owned {
                     Sharing::OwnRow
                 } else if count == 8 {
                     Sharing::KeepText
@@ -3835,9 +3927,15 @@ impl Reader {
                     mutations += 1;
                     continue;
                 }
-                if tag == 45 && scalar_return && !owned && !rows.fresh && pending < 0 {
+                if tag == 45 && scalar_return && !owned && pending < 0 {
+                    let row = if rows.fresh {
+                        rows.latest
+                    } else {
+                        -1
+                    };
+                    let (lo, hi) = self.lane_index(row, entry, block, handler, context, trace)?;
+                    rows.fresh = false;
                     rows.clear();
-                    let (lo, hi) = self.lane_index(entry, block, handler, context, trace)?;
                     lanes = true;
                     checked_helpers = true;
                     // Some numeric option returns conservatively retain
@@ -5333,6 +5431,13 @@ fn decode_group(
                 signatures,
             )?;
         }
+        let _ = symbols.insert(handler + "!box", "coil_native_lanes_to_words");
+        declare_import(
+            "coil_native_lanes_to_words",
+            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!cow", "coil_native_cow");
         declare_import(
             "coil_native_cow",
@@ -5758,6 +5863,9 @@ fn check_hook(Vec<string> names, string symbol) {
     if symbol == "" ||
        symbol == "coil_native_unwind" ||
        symbol == "coil_native_defer" ||
+       symbol == "coil_native_cow" ||
+       symbol == "coil_native_store_index" ||
+       symbol == "coil_native_lanes_to_words" ||
        symbol == "coil_native_cow_index" ||
        symbol == "coil_native_set_field" ||
        symbol == "coil_native_cow_field" ||

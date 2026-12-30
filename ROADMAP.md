@@ -159,6 +159,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    protect retained results until the append succeeds and verify
    forwarded pairs across calls. Proven scalar parameter payloads bypass
    reference counting and never enter cleanup buffers.
+   [Rows of pairs or options](docs/coil.md#store-and-read-rows-of-pairs-or-numeric-options)
+   support conversion to boxed storage, sharing, append, replacement and
+   checked reads of a borrowed row.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

@@ -90,6 +90,10 @@ array_body CONTAINS_EVENT, contains_event, construct
 array_body OVERLAP, overlap, construct
 array_body ACTIVE_TOTAL, active_total, construct
 array_body ANY_POSITIVE, any_positive, construct
+array_body ADD_ROW, add_row, lanes
+three_args SET_ROW, set_row, lanes
+array_body ADD_PAIRS, add_pairs, lanes
+three_args ROW_VALUE, row_value, lanes
 array_body COLLECT_OPTIONS, collect_options, lanes
 array_body GATHER_CHOICES, gather_choices, lanes
 array_body SELECT_CHOICES, select_choices, lanes

@@ -12,6 +12,8 @@ enum Sharing {
     BorrowRow,
     OwnRow,
     KeepText,
+    PushLanes,
+    StoreLanes,
 }
 
 fn shared_store(string handler, Sharing kind, int site) -> Graph {
@@ -60,4 +62,39 @@ fn shared_store(string handler, Sharing kind, int site) -> Graph {
     }
     store.exit = Exit::Return(store.push(Node::Const(w, 0)));
     return new Graph([entry, store, fail], w);
+}
+
+// LanesToWords boxes in place. Sharing may copy the row, so convert
+// the post-safepoint handle again and keep that share alive until the
+// outer vector has acquired its own reference.
+fn shared_lanes(string handler, bool push, int mask, Vec<int> sites) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    if !push {
+        entry.params.push(w);
+    }
+    let input = entry.params.len() - 1;
+    let zero = entry.push(Node::Const(w, 0));
+    let one = entry.push(Node::Const(w, 1));
+    let payload = entry.push(Node::Const(w, mask));
+    let row = entry.push(Node::Direct(handler + "!box", [0, input, zero, payload, zero], w));
+    let first = entry.push(Node::Const(w, sites[0]));
+    let _ = entry.push(Node::Direct(handler + "!bail", [0, first, zero], w));
+    let share = entry.push(Node::Direct(handler + "!cow", [0, row, zero], w));
+    let second = entry.push(Node::Const(w, sites[1]));
+    let _ = entry.push(Node::Direct(handler + "!bail", [0, second, zero], w));
+    let _ = entry.push(Node::Direct(handler + "!count", [0, share, zero], w));
+    let value = entry.push(Node::Direct(handler + "!box", [0, share, zero, payload, zero], w));
+    let third = entry.push(Node::Const(w, sites[2]));
+    let _ = entry.push(Node::Direct(handler + "!bail", [0, third, share], w));
+    let site = entry.push(Node::Const(w, sites[3]));
+    if push {
+        let _ = entry.push(Node::Direct(handler + "!push", [0, 1, value], w));
+    } else {
+        let _ = entry.push(Node::Direct(handler + "!writing", [0, 1, 2, site, value, share], w));
+    }
+    let _ = entry.push(Node::Direct(handler + "!bail", [0, site, share], w));
+    let _ = entry.push(Node::Direct(handler + "!count", [0, share, one], w));
+    entry.exit = Exit::Return(zero);
+    return new Graph([entry], w);
 }

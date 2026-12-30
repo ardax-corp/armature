@@ -766,6 +766,35 @@ def managed_calls():
                "point_words", "--coil-rc")
 
 
+def lane_rows(header, bodies):
+    prefix = header + struct.pack("<I", 1)
+    data = prefix + bodies["add_row"]
+    opts = ("add_row", "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    first = struct.pack("<BII3Q", 48, 2, 1, 0, 2, 0)
+    second = struct.pack("<BII3Q", 48, 6, 5, 0, 2, 0)
+    push = struct.pack("<B3I", 17, 8, 0, 6)
+    release = struct.pack("<BIIB", 53, 14, 4, 0)
+    assert data.count(first) == data.count(second + push) == data.count(release) == 1
+    reject(data.replace(first, struct.pack("<BII3Q", 48, 2, 1, 0, 1, 0)),
+           "unsupported MIR row payload mask", *opts)
+    reject(data.replace(second, struct.pack("<BII3Q", 48, 6, 5, 0, 0, 0)),
+           "inconsistent MIR row payload mask", *opts)
+    for old, bad in [
+        (first, struct.pack("<BII3Q", 48, 2, 1, 1, 2, 0)),
+        (second, struct.pack("<BII3Q", 48, 6, 1, 0, 2, 0)),
+        (push, struct.pack("<B3I", 17, 8, 0, 1)),
+        (release, struct.pack("<BIIB", 53, 14, 1, 0)),
+    ]:
+        reject(data.replace(old, bad), "unexpected MIR cleanup word", *opts)
+    for hook in ("coil_native_lanes_to_words", "coil_native_cow", "coil_native_store_index"):
+        reject(data, "invalid MIR unwind symbol", "add_row", "--coil-unwind", hook)
+    data = prefix + bodies["get_item"]
+    read = struct.pack("<B5I3Q", 45, 4, 5, 0, 3, 2, 0, 0, 0)
+    assert data.count(read) == 1
+    reject(data.replace(read, struct.pack("<B5I3Q", 45, 4, 5, 0, 0, 2, 0, 0, 0)),
+           "wrong MIR borrowed lane row", "get_item", "--coil-unwind", "panic")
+
+
 def lane_writes(header, bodies):
     prefix = header + struct.pack("<I", 1)
     args = ("--coil-unwind", "panic")
@@ -872,6 +901,7 @@ def lane_writes(header, bodies):
 
 def lane_reads():
     header, bodies = fixture_bodies("lanes")
+    lane_rows(header, bodies)
     lane_writes(header, bodies)
     data = header + struct.pack("<I", 1) + bodies["choice"]
     options = ("choice", "--coil-unwind", "panic")

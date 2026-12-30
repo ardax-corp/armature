@@ -1258,12 +1258,12 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 442 allocation calls, 204 structural comparisons,
-153 string comparisons, 2490 length reads,
-102 word views, 51 packed single-precision views, 1317 indexed reads, 221 two-word reads,
-68 reservations, 374 two-word appends, 17 two-word stores,
-187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1452 retains and 783 release calls to the
-real runtime. Of these calls, 72 retains and 80 releases pass zero and have no effect. Of the 34 string stores,
+153 string comparisons, 2575 length reads,
+102 word views, 51 packed single-precision views, 1351 indexed reads, 255 two-word reads,
+102 row conversion calls, 68 reservations, 374 two-word appends, 17 two-word stores,
+204 indexed writes, 51 field uniqueness checks, 17 element uniqueness
+checks, 119 appends, 34 reference stores, 1571 retains and 868 release calls to the
+real runtime. Of these calls, 73 retains and 80 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2139,7 +2139,8 @@ Use the runtime's normal uniqueness rules before sharing or modifying it.
 Armature calls `coil_native_lane_push` or `coil_native_lane_store` and
 checks the panic flag. A negative or out-of-range index reports reason
 five before calling the store helper. Both fixture mutators return unit
-(an I64 zero). Indexed reads and writes require borrowed vector parameters.
+(an I64 zero). Indexed writes require borrowed vector parameters. Reads can also use
+a freshly borrowed row.
 Wider elements and managed fields are unsupported. The borrowed tuple
 mutators require zero shape masks.
 
@@ -2227,6 +2228,42 @@ The first is the current vector handle, or zero before acquisition.
 | --- | --- | --- |
 | Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
 | Raw parameter, optionally with inert literals | Omit both releases | Always zero |
+
+### Store and read rows of pairs or numeric options
+
+Compile these [lane fixture](../adapters/fixtures/lanes.coil) functions
+with the matching Coil runtime. The closure includes `get_item`, which
+returns both words of the selected option.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure add_row,set_row,add_pairs,row_value \
+    x86_64 target/rows.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+Supply a live context first and keep all borrowed inputs alive through
+the call. Use a writable outer vector for mutations. Check the context
+after each call.
+
+| Function | Arguments after context | Result |
+| --- | --- | --- |
+| `add_row` | `Vec<Vec<Option<int>>>` rows, `Vec<Option<int>>` row | Append the row and return unit |
+| `set_row` | Same rows, I64 index, same row type | Replace the row and return unit |
+| `add_pairs` | `Vec<Vec<(int, int)>>` rows, `Vec<(int, int)>` row | Append the row and return unit |
+| `row_value` | Option rows, I64 row index, I64 column index | Selected integer or −33 for None |
+
+Coil can convert packed rows into boxed elements in place. Do not retain
+a raw pointer into the old storage across these calls. The importer
+checks both `lanestowords` operations for identical masks, either
+`0/0/0` for scalar tuples or `0/2/0` for numeric options. Sharing may
+copy a pinned row. The second conversion uses the handle returned by
+`coil_native_cow`. The outer vector acquires its own reference before
+the temporary reference is released.
+
+The cleanup hook receives one word on mutation failure. It is zero
+before the temporary retain and the shared handle afterwards. The
+indexed store checks bounds after sharing. The nested read checks the
+outer index before borrowing the row, then checks the inner index before
+reading either word. Each bounds failure reports reason five.
 
 ### Return a string or row from a vector
 

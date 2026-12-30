@@ -1,4 +1,4 @@
-use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, select_choices, gather_choices, collect_options};
+use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, select_choices, gather_choices, collect_options, add_row, set_row, add_pairs, row_value};
 use construct::{any_positive, active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
@@ -87,6 +87,13 @@ fn main() {
         for value in selected[0] {
             println((value ?? -19).show())?;
         }
+        let nested_options: Vec<Vec<Option<int>>> = [];
+        add_row(nested_options, options);
+        println(row_value(nested_options, 0, 0).show())?;
+        set_row(nested_options, 0, [Some(19), None]);
+        println(row_value(nested_options, 0, 0).show())?;
+        add_pairs(built, integer_pairs);
+        println(built[2].len().show())?;
         println(choice_or(options, 0).show())?;
         println(choice_or(options, 1).show())?;
         println(sum_pair(integer_pairs, 1).show())?;
