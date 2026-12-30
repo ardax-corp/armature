@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 408 allocation calls, 204 structural comparisons,
-153 string comparisons, 2286 length reads,
-102 word views, 51 packed single-precision views, 1215 indexed reads, 204 two-word reads,
-34 reservations, 272 two-word appends, 17 two-word stores,
+elements. Link-time wrappers forward 425 allocation calls, 204 structural comparisons,
+153 string comparisons, 2405 length reads,
+102 word views, 51 packed single-precision views, 1266 indexed reads, 221 two-word reads,
+51 reservations, 323 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1384 retains and 681 release calls to the
-real runtime. Of these calls, 71 retains and 62 releases pass zero and have no effect. Of the 34 string stores,
+checks, 85 appends, 34 reference stores, 1435 retains and 783 release calls to the
+real runtime. Of these calls, 72 retains and 80 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2193,11 +2193,24 @@ Pass a live context, borrowed `Vec<int>` indices and borrowed
 [1, 0, 1] and values [Some(7), None] produce [None, Some(7), None].
 Check the panic flag before using the owned result. Release it once.
 
-The callee must explicitly retain both I64 words of a lane read on every
-return. The builder must immediately push those same words with masks
-`0/2/0` (only tag one has a scalar payload), then release them in order.
-The importer checks the callee even when it follows the builder in the
-archive. An imported signature alone cannot establish the transfer.
+Use `--closure gather_choices` with the same arguments to try a chain
+of calls with different return paths. In this example, index −2 gives
+Some(0), other negative indices give Some(1), and an index past the
+end gives None. An in-range index returns the selected element.
+
+Every return path must satisfy one of these conditions.
+
+- Return both explicitly retained I64 words of a lane read.
+- Return a literal pair for None, Some(0) or Some(1). Neither zero nor
+  one identifies a runtime object. An arbitrary integer can alias one.
+- Return both words of the final direct call unchanged, in order.
+  Its definition must be in the same group and meet these conditions.
+
+The builder must immediately push those same words with masks `0/2/0`
+(only tag one has a scalar payload), then release them in order. The
+importer checks the whole forwarding chain after resolving the group,
+independent of archive order. An imported signature alone cannot
+establish the transfer.
 
 For this builder, `queue_cleanup` receives three words in order. The
 first is the current vector handle, or zero before acquisition. The

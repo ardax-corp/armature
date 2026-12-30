@@ -1,4 +1,4 @@
-use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, select_choices};
+use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, select_choices, gather_choices};
 use construct::{any_positive, active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
@@ -76,6 +76,10 @@ fn main() {
         let options = make_options(n);
         let selected: Vec<Vec<Option<int>>> = [];
         selected.push(select_choices([0, 1, 0], options));
+        selected.push(gather_choices([-2, -1, 0], options));
+        for value in selected[1] {
+            println((value ?? -21).show())?;
+        }
         for value in selected[0] {
             println((value ?? -19).show())?;
         }

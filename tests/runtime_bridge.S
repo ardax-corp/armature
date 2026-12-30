@@ -90,6 +90,7 @@ array_body CONTAINS_EVENT, contains_event, construct
 array_body OVERLAP, overlap, construct
 array_body ACTIVE_TOTAL, active_total, construct
 array_body ANY_POSITIVE, any_positive, construct
+array_body GATHER_CHOICES, gather_choices, lanes
 array_body SELECT_CHOICES, select_choices, lanes
 array_body COLLECT_PAIRS, collect_pairs, lanes
 array_body BUILD_PAIRS, build_pairs, lanes

@@ -421,7 +421,9 @@ class Reader {
     output: int,
     tag_producers: HashSet<string>,
     tag_releases: Vec<string>,
-    pair_producers: HashSet<string>,
+    // A definition is present only if each return is safe locally or
+    // forwards an entire call result. Values are unresolved callee keys.
+    pair_producers: HashMap<string, Vec<string>>,
     pair_releases: Vec<string>,
 }
 
@@ -1210,8 +1212,21 @@ impl Reader {
     }
 
     pub fn verify_tags(HashMap<string, string> symbols) {
-        for key in self.pair_releases {
-            if !self.pair_producers.contains(symbols.get_or(key, "")) {
+        // Resolve only the summaries needed by builders, after debug
+        // aliases and forward definitions have been bound. Every reachable
+        // return must transfer both words or supply inert constants.
+        let checked: HashSet<string> = HashSet::new();
+        while self.pair_releases.len() > 0 {
+            let key = self.pair_releases.pop() ?? "";
+            let name = symbols.get_or(key, "");
+            if !checked.insert(name) {
+                continue;
+            }
+            if let Some(dependencies) = self.pair_producers.get(name) {
+                for callee in dependencies {
+                    self.pair_releases.push(callee);
+                }
+            } else {
                 raise "unproven MIR lane pair transfer";
             }
         }
@@ -3505,7 +3520,8 @@ impl Reader {
         // In a runtime group we emit the release and also accept a high
         // word that the producer explicitly retained for transfer.
         let releasable_high = high == 0 && more == 0;
-        let retained_pair = releasable_high && kind == 0;
+        let safe_pair = runtime && releasable_high && kind == 0;
+        let forwarded_pairs: Vec<string> = [];
         let option_builder = false;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
@@ -3613,6 +3629,9 @@ impl Reader {
             let retained = -1;
             let lane_lo = -1;
             let lane_hi = -1;
+            let forward_lo = -1;
+            let forward_hi = -1;
+            let forward_key = "";
             let constructed = false;
             let payload_return = false;
             // Allocations and borrowed element reads can produce a heap
@@ -4026,7 +4045,19 @@ impl Reader {
                     continue;
                 }
                 if tag == 8 && scalar_return && !owned {
-                    let _ = self.managed_call(element_uses, entry, block, context, handler, trace)?;
+                    let (lo, hi, key) = self.managed_call(
+                        element_uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    if safe_pair && i + 1 == count && hi >= 0 {
+                        forward_lo = lo;
+                        forward_hi = hi;
+                        forward_key = key;
+                    }
                     mutations += 1;
                     continue;
                 }
@@ -4504,7 +4535,17 @@ impl Reader {
                             );
                         }
                     }
-                    retained_pair = retained_pair && lane_lo >= 0;
+                    if safe_pair && lane_lo < 0 {
+                        if x == forward_lo && y == forward_hi {
+                            forwarded_pairs.push(forward_key);
+                        } else {
+                            // Zero and one cannot designate a runtime
+                            // object. An arbitrary I64 can alias a handle.
+                            let empty = literal(block, x, 0);
+                            safe_pair = (empty && literal(block, y, 0)) ||
+                                        ((empty || literal(block, x, 1)) && literal(block, y, 1));
+                        }
+                    }
                     if releasable_high &&
                        lane_hi < 0 &&
                        !literal(block, y, 0) &&
@@ -4617,8 +4658,8 @@ impl Reader {
             initial.outputs = prepend(self.word_slot, initial.outputs);
             blocks[0] = initial;
         }
-        if retained_pair && returned {
-            let _ = self.pair_producers.insert(name);
+        if safe_pair && returned {
+            let _ = self.pair_producers.insert(name, forwarded_pairs);
         }
         if releasable_high {
             let _ = self.tag_producers.insert(name);
@@ -5238,7 +5279,7 @@ fn decode_group(
         -1,
         HashSet::new(),
         Vec::new(),
-        HashSet::new(),
+        HashMap::new(),
         Vec::new(),
     );
     reader.header(names.len())?;

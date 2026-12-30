@@ -15,6 +15,7 @@ extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
 extern word *collect_pairs(word *, word *);
+extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
 static word result[4], writes, owners, built, cleaned, queued;
 static word selecting, held, released, pushed, pending[2];
@@ -55,6 +56,19 @@ word coil_native_alloc(word *context, word kind, word *words, word count, word e
 }
 word coil_native_lane_push(word *context, word *array, word x, word y, word t, word p, word u) {
     if (context != ctx || *ctx || t || u) __builtin_trap();
+    if (selecting == 2) {
+        if (array != result + built || p != 2 || built >= 3 || released != 2 * built) __builtin_trap();
+        if (input[built] == 0) {
+            if (held != 2 || x != data[0] || y != data[1]) __builtin_trap();
+        } else {
+            if (held || x != (input[built] == (word)-1) || y != ((long)input[built] < 0))
+                __builtin_trap();
+            pending[0] = x;
+            pending[1] = y;
+        }
+        if (fail == 5 && built == 1) { *ctx = 2; return 0; }
+        return (word)(result + ++built);
+    }
     if (selecting) {
         if (array != result + built || p != 2 || x != data[0] || y != data[1] ||
             held != released + 2) __builtin_trap();
@@ -101,6 +115,17 @@ word coil_native_lane_index(word *context, word *array, word index) {
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
     if (!action && value == (word)result) { ++owners; return 0; }
+    if (selecting == 2) {
+        if (!action) {
+            if (held >= 2 || value != data[held]) __builtin_trap();
+            pending[held++] = value;
+        } else {
+            if (action != 1 || released >= built * 2 || value != pending[released % 2])
+                __builtin_trap();
+            pending[released++ % 2] = 0;
+        }
+        return 0;
+    }
     if (selecting) {
         if (!action) {
             if (held >= released + 2 || value != data[held % 2]) __builtin_trap();
@@ -200,5 +225,16 @@ int main(void) {
     fail = 5;
     if (select_choices(ctx, input, data) || reports != 1 || cause || cleaned != 1 ||
         queued != (word)(result + 1) || held != 12 || released != 10 || pushed != 6) return 26;
+    *ctx = fail = reports = cleaned = held = released = 0;
+    selecting = 2;
+    input[0] = (word)-2;
+    input[1] = (word)-1;
+    if (gather_choices(ctx, input, data) != result + 3 || reports || cleaned ||
+        held != 2 || released != 6) return 27;
+    held = released = 0;
+    input[0] = 1;
+    fail = 5;
+    if (gather_choices(ctx, input, data) || reports != 1 || cause || cleaned != 1 ||
+        queued != (word)(result + 1) || held || released != 2) return 28;
     return 0;
 }

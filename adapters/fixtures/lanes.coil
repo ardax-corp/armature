@@ -78,10 +78,40 @@ fn select_choices(Vec<int> indices, Vec<Option<int>> values) -> Vec<Option<int>>
     return v;
 }
 
+#[inline(never)]
+fn choice_or_none(Vec<Option<int>> values, int index) -> Option<int> {
+    if index < 0 {
+        return Some(1);
+    }
+    if index >= values.len() {
+        return None;
+    }
+    return values[index];
+}
+
+#[inline(never)]
+fn forward_choice(Vec<Option<int>> values, int index) -> Option<int> {
+    if index == -2 {
+        return Some(0);
+    }
+    return choice_or_none(values, index);
+}
+
+#[inline(never)]
+fn gather_choices(Vec<int> indices, Vec<Option<int>> values) -> Vec<Option<int>> {
+    let v: Vec<Option<int>> = Vec::with_capacity(indices.len());
+    for i in indices {
+        v.push(forward_choice(values, i));
+    }
+    return v;
+}
+
 fn main() {
     let options: Vec<Vec<Option<int>>> = [];
     options.push(select_choices([0, 1, 0], [Some(7), None]));
+    options.push(gather_choices([-2, -1, 0], [Some(9)]));
     println(options[0].len().show())?;
+    println(options[1].len().show())?;
     let rows: Vec<Vec<(int, int)>> = [];
     rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));

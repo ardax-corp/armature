@@ -786,6 +786,20 @@ def lane_writes(header, bodies):
     body = struct.pack("<I", 3) + read + keeps
     assert data.count(body) == 1
     reject(data.replace(body, struct.pack("<I", 1) + read), "unproven MIR lane pair transfer", *opts)
+    # Forwarding is valid only when both fields come from the same
+    # final call and every reachable producer has safe return arms.
+    names = ("gather_choices", "forward_choice", "choice_or_none")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    def pair_return(x, y):
+        return struct.pack("<BBIBII", 2, 1, x, 1, y, 0)
+    forwarded = pair_return(8, 9)
+    scalar = struct.pack("<BQI", 0, 1, 4) + pair_return(4, 4)
+    assert data.count(forwarded) == data.count(scalar) == 1
+    for bad in [pair_return(9, 8), pair_return(8, 8), pair_return(1, 9)]:
+        reject(data.replace(forwarded, bad), "unproven MIR lane pair transfer", *opts)
+    for bad in [pair_return(1, 4), pair_return(4, 1)]:
+        reject(data.replace(scalar, scalar[:13] + bad), "unproven MIR lane pair transfer", *opts)
     data = prefix + bodies["collect_pairs"]
     opts = ("collect_pairs", *args, "--defer", "queue_cleanup")
     home = struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 1, 23)
