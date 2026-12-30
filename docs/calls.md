@@ -444,7 +444,8 @@ structs larger than 16 bytes. It returns the signature marker
 `Width::IndirectResult`. It rejects non-record layouts and returns
 `LayoutError::RegisterResult` for smaller records and for AAPCS64
 homogeneous aggregates of three or four doubles, including nested
-records and arrays. Those AAPCS64 aggregates still need a C wrapper.
+records and arrays. Use [large_result](#three-and-four-double-results)
+to cover both indirect and homogeneous double returns.
 
 The C declaration returns the struct by value. In Armature, prepend an
 I64 buffer address to the parameters. Store the fields through that
@@ -517,6 +518,51 @@ The plan includes the buffer as its first parameter. Prepend its ID when
 calling `plan.arguments`. [The example](../examples/records.coil) and
 [linked C tests](../tests/records.c) cover incoming stack parameters,
 a callback and a named call with separate destinations.
+
+## Three- and four-double results
+
+Use `builtins::large_result(target, layout)?` for a naturally aligned
+record larger than 16 bytes. It selects `Width::F64TripleResult` or
+`Width::F64QuadResult` on AAPCS64 for records containing exactly three or
+four doubles, including nested arrays and records. It selects
+`Width::IndirectResult` for other large records and on System V and LP64D.
+
+This builds a function for `struct triple { double v[3]; }` with the C
+signature `struct triple repeat(double x)`. Parameter zero in the IR
+gives the output address. The C caller supplies only the double.
+
+```coil
+use armature::builtins::{Native, large_result};
+use armature::ir::{Function, Node, Width};
+use armature::layout::Layout;
+
+fn main() {
+    let d = Layout::scalar(Width::F64);
+    let layout = Layout::record([d.array(3)?])?;
+    let result = large_result(Native::Aapcs64, layout)?;
+    let f = Function::new([Width::I64, Width::F64], result);
+    let _ = f.push(Node::Store(0, 1));
+    let _ = f.push(Node::StoreAt(0, 8, 1));
+    let _ = f.push(Node::StoreAt(0, 16, 1));
+    f.output = 0;
+}
+```
+
+Use the same marker and leading I64 in the definition, declarations
+and callback prototypes. To call the function, reserve 24 bytes with
+`Node::StackSlot(24)` and pass the resulting ID as `dst` in
+`Node::Direct("repeat", [dst, x], result)`. Use 32 bytes for four doubles.
+The call writes the supplied buffer even if its returned address is unused.
+The [indirect result rules](#indirect-struct-results) for buffer lifetime,
+alignment, argument planning and returning the original address apply.
+
+On AAPCS64 the callee gets a private stack object. Fill every field before
+returning and keep its address local to the invocation. Armature loads
+D0–D2 or D0–D3 at return and stores those registers to the caller's
+destination after a call. The buffer occupies one IR parameter and no
+external argument register. Other targets use their normal indirect
+return conventions. See [combine_doubles](../examples/records.coil)
+for a callback and a named call in one graph.
 
 ## Floating-point structs
 

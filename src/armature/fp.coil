@@ -14,7 +14,8 @@ use armature::ir::floating;
 use armature::machine::Machine;
 use armature::convention::Convention;
 use armature::convention::Buffer;
-use armature::ir::indirect_call;
+use armature::ir::buffer_result;
+use armature::ir::call_result;
 use armature::convention::Location;
 use armature::passes::live_with;
 use armature::ir::FloatCmp;
@@ -110,6 +111,9 @@ fn bank(
                     if !fp {
                         incoming.push(reg);
                     }
+                },
+                Location::Doubles(_) => {
+                    raise Error::Unsupported("aggregate result used as argument");
                 },
                 Location::Mixed(_, _) => {
                     raise Error::Unsupported("pair parameters need word_plan");
@@ -255,6 +259,15 @@ fn scalar_plan(
     return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes, aligned_bytes));
 }
 
+// Reserve a private result object above all spills and addressable locals.
+// The dedicated register is an internal home, never an incoming pointer.
+fn result_bytes(Signature sig) -> int {
+    if let Location::Doubles(n) = sig.result {
+        return n * 8;
+    }
+    return 0;
+}
+
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
     let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
@@ -263,7 +276,7 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
         m,
         plan.frame,
         plan.local_bytes,
-        plan.aligned_bytes,
+        plan.aligned_bytes + result_bytes(sig),
         f.output,
     )?;
     scalar_entry(code, m, t, sig, f.params, plan, frame);
@@ -286,6 +299,12 @@ fn scalar_entry(
     let regs = plan.regs;
     let gp = plan.gp;
     adjust(code, m, frame, true);
+    let bytes = result_bytes(sig);
+    if bytes > 0 {
+        if let Location::Integer(reg) = sig.args[0] {
+            t.local_address(code, reg, frame - bytes);
+        }
+    }
     let id = 0;
     for arg in sig.args {
         let loc = regs[id];
@@ -305,6 +324,7 @@ fn scalar_entry(
                     t.copy(code, wide, dst, reg);
                 }
             },
+            Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
             Location::IntegerPair(_, _) => {}, // Results only.
@@ -409,7 +429,7 @@ fn scalar_nodes(
                 pointer,
                 inputs,
                 name,
-                indirect_call(node),
+                call_result(node),
                 id,
                 live,
                 fp_live[call_index],
@@ -684,6 +704,15 @@ fn scalar_result(
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
+    if let Location::Doubles(n) = result_loc {
+        let addr = reload(code, m, gp[output], m.abi.pointer);
+        let i = 0;
+        while i < n {
+            t.memory(code, true, t.abi.floats[i], addr, i * 8, false);
+            i = i + 1;
+        }
+        return;
+    }
     if let Location::Mixed(integer, value) = result_loc {
         copy_reg(code, m, integer, gp[output]);
         write(code, t, true, value, read(code, t, true, regs[output], value));
@@ -776,6 +805,7 @@ fn arrange_mixed(
         let v = inputs[i];
         let w = widths[v];
         match arg {
+            Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
             Location::IntegerPair(_, _) => {}, // Results only.
@@ -854,7 +884,7 @@ fn mixed_call(
     int pointer,
     Vec<int> inputs,
     string name,
-    bool indirect,
+    Width result,
     int id,
     int live,
     int fp_live,
@@ -863,17 +893,14 @@ fn mixed_call(
     for v in inputs {
         params.push(widths[v]);
     }
-    let result = if indirect {
-        Width::IndirectResult
-    } else {
-        widths[id]
-    };
     let sig = t.abi.classify(params, result)?;
     let low = sig.stack_bytes / 8 + count_live(fp_live);
     // Only System V promises to return the address. Preserve it when
     // the call has a consumer on a target without this guarantee.
     let saved_buffer = -1;
-    if indirect && gp[id] >= 0 && t.abi.buffer != Buffer::FirstAndReturn {
+    // A register result must be stored even when the address ID is dead.
+    if result_bytes(sig) > 0 ||
+       (buffer_result(result) && gp[id] >= 0 && t.abi.buffer != Buffer::FirstAndReturn) {
         saved_buffer = low;
         low = low + 1;
     }
@@ -892,6 +919,18 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
+        Location::Doubles(n) => {
+            let addr = m.abi.pointer;
+            m.stack(code, addr, saved_buffer, false);
+            let i = 0;
+            while i < n {
+                t.memory(code, true, t.abi.floats[i], addr, i * 8, true);
+                i = i + 1;
+            }
+            if gp[id] >= 0 {
+                move_integer(code, m, source(gp[id], words), addr);
+            }
+        },
         Location::Mixed(integer, value) => {
             if regs[id] >= 0 {
                 move_integer(code, m, source(gp[id], words), integer);

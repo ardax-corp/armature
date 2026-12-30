@@ -1,3 +1,4 @@
+use armature::ir::buffer_result;
 use armature::vector_packed::emit_inline;
 use armature::scalar_graph::lower_packed_for;
 use armature::vector_packed::Packing;
@@ -96,9 +97,7 @@ impl Backend for SystemV {
             )?;
             widths = verify(f)?;
         }
-        let mixed = f.result == Width::IndirectResult ||
-                    has_float(widths) ||
-                    needs_scalar_nodes(f.nodes);
+        let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
         if needs_expansion(f.nodes, Packing::Sse2, mixed) {
             f = expand_function(f)?;
             widths = verify(f)?;

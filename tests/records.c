@@ -51,6 +51,38 @@ static int test_doubles(void) {
 struct doubles3 { double v[3]; };
 struct doubles4 { double v[4]; };
 
+#define DOUBLE_RESULTS(N) \
+    struct doubles##N make_hfa##N(double input, word tag) { \
+        struct doubles##N out = {{0}}; \
+        out.v[N-1] = tag == 99 ? input : 0.0; \
+        return out; \
+    } \
+    static struct doubles##N callback##N(double input, word tag) { \
+        struct doubles##N out = {{input, -0.0, 42.5}}; \
+        out.v[N-1] = tag == 99 ? 5.25 : 0.0; \
+        return out; \
+    } \
+    extern struct doubles##N repeat_hfa##N(double); \
+    extern struct doubles##N combine_hfa##N(struct doubles##N *, \
+        struct doubles##N (*)(double, word), double, word); \
+    static int check_hfa_result##N(void) { \
+        union { double d; word bits; } nan = {.bits = 0x7ff8000000001234ULL}, field; \
+        struct doubles##N repeated = repeat_hfa##N(nan.d); \
+        for (unsigned i = 0; i < N; ++i) { \
+            field.d = repeated.v[i]; \
+            if (field.bits != nan.bits) return 0; \
+        } \
+        struct { word before; struct doubles##N scratch; word after; } box = {13, {{0}}, 17}; \
+        struct doubles##N answer = combine_hfa##N(&box.scratch, callback##N, -7.5, 99); \
+        if (box.before != 13 || box.after != 17 || box.scratch.v[0] != -7.5 || \
+            box.scratch.v[N-1] != 5.25) return 0; \
+        field.d = answer.v[1]; \
+        return answer.v[0] == -7.5 && field.bits == ((word)1 << 63) && \
+               answer.v[2] == -7.5 && answer.v[N-1] == (N == 3 ? -7.5 : 5.25); \
+    }
+DOUBLE_RESULTS(3)
+DOUBLE_RESULTS(4)
+
 #define D4 double a, double b, double c, double d,
 #define D5 D4 double e,
 #define FIRST4 (a == 1 && b == 2 && c == 3 && d == 4)
@@ -501,7 +533,8 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 
 extern word local_triple(word, word, double);
 extern word local_loop(word);
-int run_records(void) {
+int run_float_records(void) {
+    if (!check_hfa_result3() || !check_hfa_result4()) return __LINE__;
     if (!test_hfa()) return __LINE__;
     struct double_integer reordered = reorder_item(42, -1.75);
     if (reordered.key != ~(word)42 || reordered.value != -1.75) return __LINE__;
@@ -509,6 +542,10 @@ int run_records(void) {
     if (!test_mixed64()) return __LINE__;
     if (!test_double_results()) return __LINE__;
     if (!test_doubles()) return __LINE__;
+    return 0;
+}
+
+int run_integer_records(void) {
     if (!check_mixed_wide()) return __LINE__;
     if (!check_argument_1()) return __LINE__;
     if (!check_argument_5()) return __LINE__;
@@ -602,6 +639,11 @@ int run_records(void) {
     if (answer.bytes[0] != 1 || answer.bytes[1] != 128 || answer.bytes[2] != 255)
         return __LINE__;
     return 0;
+}
+
+int run_records(void) {
+    int line = run_float_records();
+    return line ? line : run_integer_records();
 }
 
 #ifdef NATIVE_TEST

@@ -1,3 +1,5 @@
+use armature::ir::buffer_result;
+
 // Plan a whole signature because an integer register skipped by one
 // aggregate can still belong to a later scalar on System V.
 use armature::ir::Node;
@@ -85,7 +87,7 @@ impl WordPlan {
             let float_field = -1;
             match arg {
                 Argument::Scalar(w) => {
-                    if record_width(w) || w == Width::I128 || w == Width::IndirectResult {
+                    if record_width(w) || w == Width::I128 || buffer_result(w) {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;

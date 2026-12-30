@@ -1,3 +1,4 @@
+use armature::ir::buffer_result;
 use armature::vector_packed::Packing;
 use armature::vector_lower::needs_expansion;
 use armature::vector_lower::expand_graph;
@@ -33,6 +34,7 @@ use armature::fp::FloatTarget;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
 use armature::fp::frame_size;
+use armature::fp::result_bytes;
 use armature::fp::scalar_entry;
 use armature::fp::scalar_nodes;
 use armature::fp::scalar_result;
@@ -104,7 +106,7 @@ fn lower_packed_for(
 }
 
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
-    if g.result == Width::IndirectResult || needs_float(types) {
+    if buffer_result(g.result) || needs_float(types) {
         return true;
     }
     for block in g.blocks {
@@ -298,7 +300,7 @@ fn emit_scalar_graph(
     if locals + wide > 0 {
         local_bases = Vec::with_capacity(n);
     }
-    let (total, aligned) = frame_size(m, frame, locals, wide, n - 1)?;
+    let (total, aligned) = frame_size(m, frame, locals, wide + result_bytes(sig), n - 1)?;
     frame = total;
     let base = FIRST_SLOT + frame / 8;
     let homes: Vec<Vec<int>> = Vec::with_capacity(n);

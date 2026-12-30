@@ -1,4 +1,4 @@
-use armature::ir::{Extension, Narrow, Node, Width, narrow_bytes, width_bytes};
+use armature::ir::{buffer_result, Extension, Narrow, Node, Width, narrow_bytes, width_bytes};
 
 // Natural LP64 storage layout. Register classification belongs to the ABI.
 enum Shape {
@@ -54,7 +54,7 @@ class Layout {
 
 impl Layout {
     pub static fn scalar(Width w) -> Layout {
-        if w == Width::IndirectResult {
+        if buffer_result(w) {
             return Layout::scalar(Width::I64);
         }
         if w == Width::F64Pair {

@@ -1,3 +1,4 @@
+use armature::builtins::large_result;
 use armature::builtins::large_argument;
 use armature::builtins::indirect_result;
 use armature::builtins::indirect_word_plan;
@@ -703,4 +704,42 @@ test("AAPCS64 double aggregates reserve the entire remaining floating bank on ov
     assert!(word_plan(a, [Argument::HomogeneousDoubles(5)]).is_err());
     assert!(word_plan(Native::Lp64d, [Argument::HomogeneousDoubles(3)]).is_err());
     assert!(word_plan(Native::SystemV64, [Argument::HomogeneousDoubles(4)]).is_err());
+}
+
+test("large results select homogeneous double markers only for matching AAPCS64 layouts") {
+    let d = Layout::scalar(Width::F64);
+    let w = Layout::scalar(Width::I64);
+    let a = Native::Aapcs64;
+    let pair = Layout::record([d, d])?;
+    let triple = Layout::record([pair, d])?;
+    let quad = Layout::record([pair.array(2)?])?;
+    assert!(large_result(a, triple)? == Width::F64TripleResult);
+    assert!(large_result(a, quad)? == Width::F64QuadResult);
+    assert!(large_result(a, pair).is_err());
+    assert!(large_result(a, d.array(4)?).is_err());
+    assert!(large_result(a, Layout::record([d, d, w])?)? == Width::IndirectResult);
+    assert!(large_result(a, Layout::record([d.array(5)?])?)? == Width::IndirectResult);
+    assert!(large_result(Native::SystemV64, triple)? == Width::IndirectResult);
+    assert!(large_result(Native::Lp64d, quad)? == Width::IndirectResult);
+}
+
+test("homogeneous result markers require a buffer and a compatible emitter") {
+    let w = Width::I64;
+    for r in [Width::F64TripleResult, Width::F64QuadResult] {
+        assert!(verify(Function::new([Width::F64], r)).is_err());
+        assert!(verify(Function::new([r], w)).is_err());
+        let f = Function::new([w, w], r);
+        f.output = f.push(Node::Call(1, [0], r));
+        assert!(verify(f).is_ok());
+        assert!(generate(new Aapcs(), f).is_ok());
+        assert!(generate(new SystemV(), f).is_err());
+        assert!(generate(new Lp64d(), f).is_err());
+        for bad in [Node::Const(r, 0), Node::Load(r, 0), Node::Direct("bad", [], r)] {
+            f.nodes[0] = bad;
+            assert!(verify(f).is_err());
+        }
+        let full = Function::new([w], r);
+        full.output = full.push(Node::StackSlot(4080));
+        assert!(generate(new Aapcs(), full).is_err());
+    }
 }

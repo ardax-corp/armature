@@ -48,6 +48,9 @@ impl Slots {
 }
 
 fn dedicated(Buffer buffer) -> bool {
+    if let Buffer::DedicatedDoubles(_) = buffer {
+        return true;
+    }
     if let Buffer::Dedicated(_) = buffer {
         return true;
     }

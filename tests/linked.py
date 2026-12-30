@@ -102,9 +102,12 @@ def prepare(cpu, arch, sp):
         cpu.reg_write(rv.UC_RISCV_REG_RA if arch == "riscv64" else arm.UC_ARM64_REG_LR, STOP)
 
 
-def check_c_entry(arch, example):
+def check_c_entry(arch, example, symbol=None):
     cpu, _, _, result, sp, pc, machine = registers(arch)
-    entry = load(cpu, Path(sys.argv[1]) / f"{arch}-{example}-linked", machine)
+    path = Path(sys.argv[1]) / f"{arch}-{example}-linked"
+    entry = load(cpu, path, machine)
+    if symbol:
+        entry = function_symbols(path)[symbol]
     cpu.mem_map(TOP - 8192, 16384)
     if arch == "riscv64":
         # Set mstatus.FS for the F and D instructions.
@@ -122,7 +125,7 @@ def check_c_entry(arch, example):
     assert cpu.reg_read(sp) == TOP, (arch, example, "unbalanced stack", hex(cpu.reg_read(sp)))
     line = cpu.reg_read(result)
     assert line == 0, (arch, f"tests/{example}.c", line)
-    print(arch, f"linked {example} C calls passed")
+    print(arch, f"linked {symbol or example} C calls passed")
 
 
 def function_symbols(path):
@@ -715,7 +718,9 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check_traps(target)
     check_sites(target)
     check_c_entry(target, "floating")
-    check_c_entry(target, "records")
+    # Keep independent instruction budgets for both groups of C callers.
+    check_c_entry(target, "records", "run_float_records")
+    check_c_entry(target, "records", "run_integer_records")
     check_records(target)
     check_flags(target)
     check_mixed_clobbers(target)

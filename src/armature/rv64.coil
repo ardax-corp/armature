@@ -1,3 +1,4 @@
+use armature::ir::buffer_result;
 use armature::rvv::supports;
 use armature::rvv::emit_region;
 use armature::vector::VectorBackend;
@@ -743,9 +744,7 @@ impl Backend for Rv64 {
             )?;
             widths = verify(f)?;
         }
-        let mixed = f.result == Width::IndirectResult ||
-                    has_float(widths) ||
-                    needs_scalar_nodes(f.nodes);
+        let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
         if needs_expansion(f.nodes, backend.packing(), mixed) {
             f = expand_function(f)?;
             widths = verify(f)?;

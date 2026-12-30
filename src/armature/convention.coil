@@ -1,3 +1,4 @@
+use armature::ir::buffer_result;
 use armature::ir::check_signature;
 use armature::ir::Width;
 use armature::ir::Error;
@@ -13,6 +14,7 @@ enum Location {
     IntegerPair(int, int),
     Float(int),
     FloatPair(int, int),
+    Doubles(int), // First n FP argument registers, in declaration order.
     Mixed(int, int), // Integer register, floating register, in either field order.
     Stack(int),
 }
@@ -29,6 +31,8 @@ enum Buffer {
     First,
     FirstAndReturn,
     Dedicated(int),
+    // Dedicated buffer register, with local storage for FP aggregate returns.
+    DedicatedDoubles(int),
 }
 
 class Signature {
@@ -61,8 +65,12 @@ impl Convention {
         let fp = 0;
         let bytes = 0;
         let separate = -1;
-        if result == Width::IndirectResult {
-            match self.buffer {
+        if buffer_result(result) {
+            let buffer = match self.buffer {
+                Buffer::DedicatedDoubles(reg) => Buffer::Dedicated(reg),
+                default => self.buffer,
+            };
+            match buffer {
                 Buffer::Unsupported => {
                     raise Error::Unsupported("indirect result");
                 },
@@ -109,7 +117,21 @@ impl Convention {
         if mixed && self.mixed_return == MixedReturn::Unsupported {
             raise Error::Unsupported("mixed 64-bit result");
         }
-        let output = if mixed && self.mixed_return == MixedReturn::Separate {
+        let output = if buffer_result(result) && result != Width::IndirectResult {
+            if let Buffer::DedicatedDoubles(_) = self.buffer {
+                let count = if result == Width::F64TripleResult {
+                    3
+                } else {
+                    4
+                };
+                if self.floats.len() < count {
+                    raise Error::Unsupported("not enough floating result registers");
+                }
+                Location::Doubles(count)
+            } else {
+                raise Error::Unsupported("homogeneous double result");
+            }
+        } else if mixed && self.mixed_return == MixedReturn::Separate {
             Location::Mixed(self.integer.result, self.float_result)
         } else if mixed || result == Width::I64Pair || result == Width::I128 {
             let second = self.second_integer_result;

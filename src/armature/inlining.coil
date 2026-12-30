@@ -1,3 +1,5 @@
+use armature::ir::buffer_result;
+
 // Expand selected named calls once. SSA localization carries the caller's
 // live values through branches and loops without copying dead arguments.
 use armature::graph::Block;
@@ -58,7 +60,7 @@ fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
 fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
     let types = verify_graph(caller)?;
     validate_graph(body)?;
-    if body.result == Width::IndirectResult || record_width(body.result) {
+    if buffer_result(body.result) || record_width(body.result) {
         raise Error::Unsupported("inline scalar results only");
     }
     let params = body.blocks[0].params;

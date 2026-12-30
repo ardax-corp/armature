@@ -1,3 +1,4 @@
+use armature::ir::buffer_result;
 use armature::wide::has_wide;
 use armature::ir::needs_scalar_nodes;
 use armature::ir::is_comparison;
@@ -547,7 +548,7 @@ fn emit_plan(
     Vec<Vec<Width>> types,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
 ) -> Result<Artifact, Error> {
-    if g.result == Width::IndirectResult {
+    if buffer_result(g.result) {
         raise Error::Unsupported("indirect result requires scalar ABI");
     }
     let index = 0;

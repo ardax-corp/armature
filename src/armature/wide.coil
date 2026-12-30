@@ -1,3 +1,5 @@
+use armature::ir::buffer_result;
+
 // Legalize wide integers before physical liveness. Internal edges pass two
 // independent words. Only the ABI boundary needs the paired return registers.
 use armature::ir::call_inputs;
@@ -368,7 +370,7 @@ fn expand_graph_for(Graph g, Vec<Vec<Width>> types, Option<Policy> policy) -> Re
         }
         i = i + 1;
     }
-    let entry = slots_for(policy, g.blocks[0].params, g.result == Width::IndirectResult)?;
+    let entry = slots_for(policy, g.blocks[0].params, buffer_result(g.result))?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let widths = types[blocks.len()];
@@ -390,7 +392,7 @@ fn expand_function_for(
     Vec<Width> widths,
     Option<Policy> policy,
 ) -> Result<Function, Error> {
-    let entry = slots_for(policy, f.params, f.result == Width::IndirectResult)?;
+    let entry = slots_for(policy, f.params, buffer_result(f.result))?;
     let block = expand_block(
         new Block(f.params, f.nodes, Exit::Return(f.output)),
         widths,

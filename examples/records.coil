@@ -2,6 +2,7 @@ use armature::records::mixed_result;
 use armature::records::mixed_fields;
 use armature::records::mixed_width;
 use armature::builtins::large_argument;
+use armature::builtins::large_result;
 use armature::large_args::LargeArgument;
 use armature::builtins::word_plan;
 use armature::word_args::Argument;
@@ -467,6 +468,36 @@ fn relay_large(
     return Ok(f);
 }
 
+fn double_result(Native native, int count) -> Result<Width, LayoutError> {
+    let d = Layout::scalar(Width::F64);
+    return large_result(native, Layout::record([d.array(count)?])?);
+}
+
+// Mix two C results and the original input. The callback's address
+// result is unused, but the stores to the caller's scratch must survive.
+fn combine_doubles(Width result, int count) -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, w, w, d, w]);
+    let tmp = entry.push(Node::AlignedSlot(count * 8, 16));
+    let first = entry.push(Node::Direct("make_hfa" + count.show(), [tmp, 3, 4], result));
+    let callback = new Prototype([w, d, w], result);
+    let _ = entry.push(Node::Indirect(2, [1, 3, 4], callback));
+    entry.exit = Exit::Jump(new Edge(1, [0, first, 1, 3]));
+    let end = Block::new([w, w, w, d]);
+    let a = end.push(Node::LoadAt(d, 1, (count - 1) * 8));
+    let b = end.push(Node::LoadAt(d, 2, 8));
+    let _ = end.push(Node::Store(0, a));
+    let _ = end.push(Node::StoreAt(0, 8, b));
+    let _ = end.push(Node::StoreAt(0, 16, 3));
+    if count == 4 {
+        let c = end.push(Node::LoadAt(d, 2, 24));
+        let _ = end.push(Node::StoreAt(0, 24, c));
+    }
+    end.exit = Exit::Return(0);
+    return new Graph([entry, end], result);
+}
+
 fn packet(Native native, Layout element, int count) -> Result<LargeArgument, LayoutError> {
     return large_argument(native, Layout::record([element.array(count)?])?);
 }
@@ -658,6 +689,25 @@ fn main() {
     }
     let native = linux_target(argv[1])?;
     for count in [3, 4] {
+        let result = match double_result(native, count) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid double result";
+            },
+        };
+        if m.graph("combine_hfa" + count.show(), combine_doubles(result, count)).is_err() {
+            raise "double result emission failed";
+        }
+        let leaf = Function::new([Width::I64, Width::F64], result);
+        let field = 0;
+        while field < count {
+            let _ = leaf.push(Node::StoreAt(0, field * 8, 1));
+            field = field + 1;
+        }
+        leaf.output = 0;
+        if m.function("repeat_hfa" + count.show(), leaf).is_err() {
+            raise "double leaf emission failed";
+        }
         let record = match packet(native, Layout::scalar(Width::F64), count) {
             Ok(value) => value,
             Err(_) => {

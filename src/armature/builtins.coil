@@ -205,6 +205,19 @@ fn indirect_result(Native target, Layout layout) -> Result<Width, LayoutError> {
     return Ok(Width::IndirectResult);
 }
 
+/// Select a result signature with a leading IR buffer for large records.
+fn large_result(Native target, Layout layout) -> Result<Width, LayoutError> {
+    if target == Native::Aapcs64 && layout.is_record() && layout.all_doubles() {
+        if layout.size() == 24 {
+            return Ok(Width::F64TripleResult);
+        }
+        if layout.size() == 32 {
+            return Ok(Width::F64QuadResult);
+        }
+    }
+    return indirect_result(target, layout);
+}
+
 /// Take the visible arguments and include the result pointer at ID zero.
 fn indirect_word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, PlanError> {
     let full: Vec<Argument> = Vec::with_capacity(args.len() + 1);

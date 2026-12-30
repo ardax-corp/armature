@@ -20,6 +20,13 @@ enum Width {
     F64I64,
     // Signature only. The first I64 argument points to caller-owned storage.
     IndirectResult,
+    // The same IR buffer contract, with the ABI result in FP registers.
+    F64TripleResult,
+    F64QuadResult,
+}
+
+fn buffer_result(Width w) -> bool {
+    return w == Width::IndirectResult || w == Width::F64TripleResult || w == Width::F64QuadResult;
 }
 
 fn mixed_record(Width w) -> bool {
@@ -90,7 +97,7 @@ fn integer_source(Width w, Width result, int id) -> Result<Width, Error> {
 }
 
 fn width_bytes(Width w) -> int {
-    if w == Width::IndirectResult {
+    if buffer_result(w) {
         return 8; // Address of the result, independent of the object size.
     }
     if two_fields(w) || w == Width::I128 {
@@ -508,7 +515,7 @@ enum Error {
 // Only ABI results and internal values use the opaque pair type.
 fn check_params(Vec<Width> params) -> Result<unit, Error> {
     for w in params {
-        if w == Width::IndirectResult {
+        if buffer_result(w) {
             raise Error::Unsupported("indirect result is a signature result only");
         }
         if record_width(w) {
@@ -520,27 +527,31 @@ fn check_params(Vec<Width> params) -> Result<unit, Error> {
 
 fn check_signature(Vec<Width> params, Width result) -> Result<unit, Error> {
     check_params(params)?;
-    if result == Width::IndirectResult && (params.len() == 0 || params[0] != Width::I64) {
+    if buffer_result(result) && (params.len() == 0 || params[0] != Width::I64) {
         raise Error::Unsupported("indirect result needs a leading I64 buffer address");
     }
     return Ok(());
 }
 
 fn result_value(Width result) -> Width {
-    return if result == Width::IndirectResult {
+    return if buffer_result(result) {
         Width::I64
     } else {
         result
     };
 }
 
-fn indirect_call(Node node) -> bool {
+fn call_result(Node node) -> Width {
     return match node {
-        Node::Direct(_, _, w) => w == Width::IndirectResult,
-        Node::Call(_, _, w) => w == Width::IndirectResult,
-        Node::Indirect(_, _, proto) => proto.result == Width::IndirectResult,
-        default => false,
+        Node::Direct(_, _, w) => w,
+        Node::Call(_, _, w) => w,
+        Node::Indirect(_, _, proto) => proto.result,
+        default => Width::I64,
     };
+}
+
+fn indirect_call(Node node) -> bool {
+    return buffer_result(call_result(node));
 }
 
 fn local_slot(Node node) -> Option<(int, int)> {
@@ -612,7 +623,7 @@ fn store_width(Vec<Width> widths, int id, int address, int value) -> Result<Widt
 }
 
 fn check_storage(Width w) -> Result<unit, Error> {
-    if w == Width::IndirectResult {
+    if buffer_result(w) {
         raise Error::Unsupported("indirect result is a signature result only");
     }
     if two_fields(w) {
@@ -630,7 +641,7 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
 fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
     widths.clear();
     for w in params {
-        if w == Width::IndirectResult {
+        if buffer_result(w) {
             raise Error::Unsupported("indirect result is a signature result only");
         }
         widths.push(w);
@@ -659,7 +670,7 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
 }
 
 fn call_value(Vec<Width> widths, Vec<int> args, Width result) -> Result<Width, Error> {
-    if result == Width::IndirectResult && (args.len() == 0 || widths[args[0]] != Width::I64) {
+    if buffer_result(result) && (args.len() == 0 || widths[args[0]] != Width::I64) {
         raise Error::Unsupported("indirect call result needs a leading I64 buffer address");
     }
     return Ok(result_value(result));
@@ -790,7 +801,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
-            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
+            if floating(w) || buffer_result(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -805,7 +816,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
+            if floating(w) || buffer_result(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -826,7 +837,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
-            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
+            if floating(w) || buffer_result(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -843,7 +854,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || w == Width::IndirectResult || w == Width::I128 {
+            if floating(w) || buffer_result(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -943,6 +954,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::Bool => Err(Error::InvalidConversion(id)),
                         Width::I32F32 => Err(Error::InvalidConversion(id)),
                         Width::F32I32 => Err(Error::InvalidConversion(id)),
+                        Width::F64TripleResult => Err(Error::InvalidConversion(id)),
+                        Width::F64QuadResult => Err(Error::InvalidConversion(id)),
                         Width::IndirectResult => Err(Error::InvalidConversion(id)),
                         Width::I128 => Err(Error::InvalidConversion(id)),
                         Width::I64F64 => Err(Error::InvalidConversion(id)),
