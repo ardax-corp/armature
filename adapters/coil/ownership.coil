@@ -2,7 +2,7 @@ use coil::transfers::PairEntries;
 
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
-use armature::ir::{Binary, Node, Width};
+use armature::ir::{Binary, Node, Width, operands};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
 use coil::mir::Source;
@@ -428,6 +428,28 @@ fn append_inputs(Vec<int> snapshot, Vec<int> owners, int released, int zero) {
     }
 }
 
+fn uses_released(Node node, Vec<int> owners, int released) -> bool {
+    if let Node::Direct(key, args, _) = node {
+        // Home markers contain slot numbers, checked separately.
+        if key == "!builder_clear" || key == "!builder_home" {
+            return false;
+        }
+        for i in 0..released {
+            if position(args, owners[i]) >= 0 {
+                return true;
+            }
+        }
+    } else {
+        let (a, b) = operands(node);
+        for i in 0..released {
+            if owners[i] == a || owners[i] == b {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Elements use compiler-assigned homes. Builders use stable owner slots
 // in construction order, independent of temporary homes. The same
 // instruction can run again only after every path has emptied the home.
@@ -466,6 +488,9 @@ fn verify_elements(
     }
     incoming[0] = empty;
     let work: Vec<int> = [0];
+    // Only the entry can transfer an input before a loop. Since
+    // entry re-entry is forbidden, all other blocks inherit this prefix.
+    let early = 0;
     let visited = 0;
     while work.len() > 0 {
         let index = work.pop() ?? 0;
@@ -475,7 +500,7 @@ fn verify_elements(
         for id in incoming[index] {
             live.push(id);
         }
-        let released = 0;
+        let released = early;
         let pushed = -1;
         let moved = -1;
         let child = -1;
@@ -494,6 +519,14 @@ fn verify_elements(
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
         for j in 0..block.nodes.len() {
+            if early > 0 && uses_released(block.nodes[j], owners, early) {
+                raise "use after MIR shared input release";
+            }
+            // A checked capacity expression can precede recognition of
+            // the builder. Replace its provisional marker below.
+            if builder && block.outputs[j] == OWNER_SNAPSHOT {
+                continue;
+            }
             // Even the loop increment can carry an overflow guard.
             if let Node::Apply(op, _, _) = block.nodes[j] {
                 if reason_for(op, None) >= 0 {
@@ -531,7 +564,18 @@ fn verify_elements(
                     active = -1;
                     continue;
                 }
-                if key == "!drop_input" {
+                if key == "!drop_shared" {
+                    if index != 0 ||
+                       !acquired ||
+                       child < 0 ||
+                       released >= owners.len() ||
+                       args[1] != owners[released] {
+                        raise "invalid MIR shared input lifetime";
+                    }
+                    released += 1;
+                    early = released;
+                    block.nodes[j] = Node::Direct(handler + "!count", args, w);
+                } else if key == "!drop_input" {
                     if released >= owners.len() ||
                        args[1] != owners[released] ||
                        block.successors.len() > 0 ||
@@ -906,7 +950,10 @@ fn verify_elements(
             raise "unchecked MIR lane push";
         }
         if returns_builder && block.successors.len() == 0 {
-            if live[0] == zero || block.operand != live[0] || (dual_builder && active >= 0) {
+            if released != owners.len() ||
+               live[0] == zero ||
+               block.operand != live[0] ||
+               (dual_builder && active >= 0) {
                 raise "wrong MIR lane builder return";
             }
             for slot in 1..homes {
@@ -921,7 +968,7 @@ fn verify_elements(
         }
         for label in block.successors {
             let next = starts.get_or(label, -1);
-            if next < 0 {
+            if next < 0 || (early > 0 && next == 0) {
                 raise "unknown MIR element successor";
             }
             let carried = live;

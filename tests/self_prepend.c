@@ -9,11 +9,23 @@ typedef unsigned long word;
 typedef word *Prepend(word *, word *, word *);
 extern Prepend nodes SYMBOL("coil::words::prepend$inst$armature::ir::Node");
 extern Prepend widths SYMBOL("coil::words::prepend$inst$armature::ir::Width");
+extern Prepend own_nodes SYMBOL("coil::words::prepend$inst$armature::ir::Node$own");
+extern Prepend own_widths SYMBOL("coil::words::prepend$inst$armature::ir::Width$own");
+static word owning, dropped;
 static word ctx[5], handles[5], input[4], copies[4], tail, *items[4];
 static word overflow, shorten;
 static word count, step, fail, outer, reports, queues, copy, length, alias;
 static word *source(word i) { return input + (alias ? 0 : i); }
 static word *shared(word i) { return copy ? copies + i : source(i); }
+static void setup(void) {
+    *ctx = count = step = outer = reports = queues = dropped = 0;
+    input[0] += owning;
+    tail = 1 + owning;
+}
+static void check_balanced(void) {
+    CHECK(!outer && tail == 1);
+    for (word i = 0; i < 4; ++i) CHECK(input[i] == 1 && !copies[i]);
+}
 static int failed(void) {
     if (++step != fail) return 0;
     *ctx = 2;
@@ -31,7 +43,7 @@ word coil_native_host(word *c, word id, word layout, word *a, word n) {
     return 0;
 }
 word coil_native_len(word *v) {
-    CHECK(!*ctx && v == &tail);
+    CHECK(!*ctx && v == &tail && tail == 1 + owning);
     if (overflow) return 0x7fffffffffffffffUL;
     if (shorten && count == 2) return 1;
     return length;
@@ -51,6 +63,15 @@ word coil_native_rc(word *c, word *v, word action) {
     else if (!action) {
         CHECK(count <= length && v == shared(count));
         ++*v;
+    } else if (owning && !count) {
+        // Release the head only once the shared copy has its own owner.
+        CHECK(v == input && !dropped && step == 3 && *v == (copy ? 2UL : 3UL));
+        CHECK(!copy || copies[0] == 1);
+        dropped = 1;
+        --*v;
+    } else if (v == &tail) {
+        CHECK(owning && dropped && count == length + 1 && tail == 2);
+        --tail;
     } else {
         CHECK(count && v == items[count - 1] && *v >= 2);
         --*v;
@@ -59,7 +80,7 @@ word coil_native_rc(word *c, word *v, word action) {
 }
 word *coil_native_array_push(word *c, word *v, word *item) {
     CHECK(c == ctx && !*ctx && v == handles + count && count <= length);
-    CHECK(item == shared(count) && *item);
+    CHECK(item == shared(count) && *item && dropped == owning);
     if (!failed()) {
         items[count++] = item;
         ++*item;
@@ -86,8 +107,22 @@ word panic(word *c, word reason, word site) {
 }
 word queue_cleanup(word *c, word *words, word n) {
     CHECK(c == ctx && *ctx && reports == ++queues);
+    if (fail && fail <= 2 && queues == 1) {
+        CHECK(n == 1);
+        if (fail == 2) release(words[0]);
+        else CHECK(!words[0]);
+        return 0;
+    }
+    CHECK(n == 2 + 2 * owning);
+    if (owning) {
+        CHECK(dropped == (shorten || fail >= 4));
+        CHECK(words[2] == (dropped ? 0 : (word)input));
+        CHECK(words[3] == (word)&tail && tail == 2);
+        if (!dropped) --input[0];
+        --tail;
+    }
     if (overflow || shorten) {
-        CHECK(n == 2 && !words[1]);
+        CHECK(!words[1]);
         if (overflow) CHECK(!words[0] && !step);
         else {
             CHECK(count == 2);
@@ -95,13 +130,6 @@ word queue_cleanup(word *c, word *words, word n) {
         }
         return 0;
     }
-    if (fail <= 2 && queues == 1) {
-        CHECK(n == 1);
-        if (fail == 2) release(words[0]);
-        else CHECK(!words[0]);
-        return 0;
-    }
-    CHECK(n == 2);
     if (fail > 2) release(words[0]);
     else CHECK(!words[0]);
     if (fail > 2 && !(fail & 1)) {
@@ -112,24 +140,22 @@ word queue_cleanup(word *c, word *words, word n) {
 }
 static void run(Prepend *prepend) {
     for (fail = 0; fail <= 4 + 2 * length; ++fail) {
-        *ctx = count = step = outer = reports = queues = 0;
+        setup();
         word *v = prepend(ctx, input, &tail);
         if (fail) CHECK(!v && reports == (fail <= 2 ? 2 : 1) && queues == reports);
         else {
             CHECK(v && !reports && count == length + 1 && step == 4 + 2 * length);
             release((word)v);
         }
-        CHECK(!outer);
-        for (word i = 0; i < 4; ++i) CHECK(input[i] == 1 && !copies[i]);
+        check_balanced();
     }
 }
-int main(void) {
-    for (word i = 0; i < 4; ++i) input[i] = 1;
+static void check_mode(void) {
     for (length = 0; length <= 3; length += 3)
         for (copy = 0; copy <= 1; ++copy)
             for (alias = 0; alias <= 1; ++alias) {
-                run(nodes);
-                run(widths);
+                run(owning ? own_nodes : nodes);
+                run(owning ? own_widths : widths);
             }
     // Overflow before allocation and a stale upstream index proof.
     fail = 0;
@@ -138,9 +164,14 @@ int main(void) {
     copy = 1;
     for (overflow = 0; overflow <= 1; ++overflow) {
         shorten = !overflow;
-        *ctx = count = step = outer = reports = queues = 0;
-        CHECK(!nodes(ctx, input, &tail) && reports == 1 && queues == 1 && !outer);
-        for (word i = 0; i < 4; ++i) CHECK(input[i] == 1 && !copies[i]);
+        setup();
+        CHECK(!(owning ? own_nodes : nodes)(ctx, input, &tail) && reports == 1 && queues == 1 && !outer);
+        check_balanced();
     }
+    overflow = shorten = 0;
+}
+int main(void) {
+    for (word i = 0; i < 4; ++i) input[i] = 1;
+    for (owning = 0; owning <= 1; ++owning) check_mode();
     return 0;
 }

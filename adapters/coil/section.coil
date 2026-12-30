@@ -1587,7 +1587,7 @@ impl Reader {
         Trace trace,
         int indexed_value,
         HashMap<int, int> elements,
-    ) -> Result<int, string> {
+    ) -> Result<(int, int), string> {
         let share = self.builder_handle()?;
         let input = self.builder_handle()?;
         if (indexed_value >= 0 && input != indexed_value) ||
@@ -1620,7 +1620,7 @@ impl Reader {
         block.outputs.push(alias);
         self.check_bail(block, handler, context, trace, share);
         self.runtime_count(block, handler, context, alias, 0);
-        return Ok(alias);
+        return Ok((alias, input));
     }
 
     fn is_heap_index() -> Result<bool, string> {
@@ -4395,6 +4395,9 @@ impl Reader {
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
         let vector_builder = false;
+        // A prefix transferred after sharing in the entry is dead on
+        // every subsequent edge. Remaining owners drop on return.
+        let early_inputs = 0;
         let moves_child = false;
         let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
@@ -4524,7 +4527,7 @@ impl Reader {
             let pending = -1;
 
             let clear = -1;
-            let released_inputs = 0;
+            let released_inputs = early_inputs;
             let pending_child = -1;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
@@ -4783,7 +4786,10 @@ impl Reader {
                    ((!builder &&
                      (i == 0 ||
                       (!owned && i == 1 && (capacity >= 0 || leading_integer)) ||
-                      (!owned && i == 3 && capacity >= 0 && block.nodes.len() == 3))) ||
+                      (i == 3 &&
+                       capacity >= 0 &&
+                       ((!owned && block.nodes.len() == 3) ||
+                        (owned && block.nodes.len() == 5 && block.outputs[3] == OWNER_SNAPSHOT))))) ||
                     (vector_builder && i == 3 && self.homes.len() == owners.len() + 1)) {
                     let (id, _, key) = self.managed_call(
                         true,
@@ -4804,7 +4810,7 @@ impl Reader {
                     checked_helpers = true;
                     continue;
                 }
-                // An owning loop keeps every input until a contiguous
+                // An owning loop keeps remaining inputs until a contiguous
                 // clear/release suffix. Only final object construction
                 // may follow it, so no loop edge can reuse a dead input.
                 if vector_builder &&
@@ -4838,7 +4844,7 @@ impl Reader {
                     consumed = i + 2;
                     continue;
                 }
-                if released_inputs > 0 &&
+                if released_inputs > early_inputs &&
                    tag != 0 &&
                    !(dual_builder && tag == 16 && released_inputs == owners.len()) {
                     raise "use after MIR builder input release";
@@ -4874,7 +4880,7 @@ impl Reader {
                     if consumed >= count {
                         raise "missing MIR shared append";
                     }
-                    pending_child = self.share_child(
+                    let (alias, input) = self.share_child(
                         entry,
                         block,
                         handler,
@@ -4883,6 +4889,31 @@ impl Reader {
                         indexed_value,
                         elements,
                     )?;
+                    pending_child = alias;
+                    // The owning variant clears the input home after
+                    // retaining the share and before the owned append.
+                    if owned &&
+                       index == 0 &&
+                       tag == 14 &&
+                       self.at < self.data.len() &&
+                       self.data[self.at] as int == 0 {
+                        if consumed + 3 >= count ||
+                           early_inputs >= owners.len() ||
+                           input != owners[early_inputs] {
+                            raise "invalid MIR shared input release";
+                        }
+                        let defs: HashMap<int, int> = HashMap::new();
+                        self.clear_reference(defs, early_inputs)?;
+                        self.reference_count(defs, 53, input)?;
+                        let one = self.temporary(block, Node::Const(Width::I64, 1));
+                        let _ = self.temporary(
+                            block,
+                            Node::Direct("!drop_shared", [context, input, one], Width::I64),
+                        );
+                        early_inputs += 1;
+                        released_inputs = early_inputs;
+                        consumed += 3;
+                    }
                     continue;
                 }
                 // Distinguish an inline element from a final wrapper.
@@ -4890,7 +4921,7 @@ impl Reader {
                 // a 10-byte retain, then 17 bytes per ordered store.
                 if vector_builder &&
                    tag == 16 &&
-                   released_inputs == 0 &&
+                   released_inputs == early_inputs &&
                    self.at + 31 < self.data.len() &&
                    self.data[self.at + 4] as int == 3 {
                     let start = self.at;
@@ -6147,7 +6178,7 @@ impl Reader {
             if owned &&
                vector_builder &&
                ((term == 2 && (released_inputs != owners.len() || (dual_builder && !constructed))) ||
-                (term != 2 && released_inputs > 0)) {
+                (term != 2 && released_inputs > early_inputs)) {
                 raise "incomplete MIR builder input release";
             }
             if vector_builder && constructed && term != 2 {

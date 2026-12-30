@@ -1272,12 +1272,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 758 allocation calls, 204 structural comparisons,
-153 string comparisons, 4529 length reads,
-102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 333 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+elements. Link-time wrappers forward 760 allocation calls, 204 structural comparisons,
+153 string comparisons, 4537 length reads,
+102 word views, 51 packed single-precision views, 2239 indexed reads, 679 two-word reads,
+221 row conversion calls, 335 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 204 appends, 34 reference stores, 2711 retains and 1615 release calls to the
+checks, 210 appends, 34 reference stores, 2719 retains and 1625 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1495,22 +1495,24 @@ separately.
 ### Share elements while building a vector
 
 Armature's [generic prepend helper](../adapters/coil/words.coil) takes a
-head element and a tail vector. These two specializations build a new
-pointer vector while borrowing both arguments. To try them with a test
+head element and a tail vector. Both specializations have borrowed and
+consuming variants that build a new pointer vector. To try them with a test
 runtime on x86-64 Linux, build the archive driver first, then run
 
 ```bash
 coil compile --root src --root adapters --root ../coil-stdlib/src \
     --fold-calls off --auto-par off --allow-read adapters/native.coil \
     -o target/driver.ccoil
+node='coil::words::prepend$inst$armature::ir::Node'
+width='coil::words::prepend$inst$armature::ir::Width'
 scripts/archive-object.sh target/driver.ccoil --closure \
-    'coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width' \
+    "$node,$width,$node\$own,$width\$own" \
     x86_64 target/prepend.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/test-prepend tests/self_prepend.c target/prepend.o
 ```
 
-Call either symbol with `(context, head, tail)`. The caller owns the
+Call either borrowed symbol with `(context, head, tail)`. The caller owns the
 returned vector and keeps both arguments. The helper checks
 `tail.len() + 1` for overflow before allocation and checks each index
 even if MIR marks it safe.
@@ -1520,13 +1522,30 @@ just read from a parameter. The runtime can return a copy. Armature
 retains the returned handle after checking for failure and uses it for
 the immediately following owned append. A failed share queues only the
 current vector. A failed append queues that vector and the shared handle.
-The two cleanup slots are reused every iteration. This form does not
-cover early release of consuming inputs.
+The two cleanup slots are reused every iteration.
+
+The variants ending in `$own` take one owner each for `head` and `tail`.
+They release the head as soon as the shared handle has been retained,
+before the first append. The tail stays live until the loop finishes.
+The cleanup callback receives four words for this frame, in order.
+
+| Failure | Vector | Shared handle | Head | Tail |
+| --- | --- | --- | --- | --- |
+| Capacity overflow or constructor failure | Zero | Zero | Head | Tail |
+| First share | Empty vector | Zero | Head | Tail |
+| First append | Empty vector | Shared head | Zero | Tail |
+| Indexed read, later share or increment | Current vector | Zero | Zero | Tail |
+| Later append | Current vector | Shared element | Zero | Tail |
+
+Release each nonzero word once. A failed capacity constructor can queue
+its own record first. The importer accepts these early releases only
+in parameter order in the entry block, directly after retaining a share.
+Any subsequent read of the released parameter is rejected.
 
 ### Transfer input references to a vector builder
 
-The same archive also contains consuming variants. Quote the names to
-keep the shell from expanding `$own`.
+The [buffer fixture](../adapters/fixtures/buffers.coil) also contains
+consuming variants. Quote the names to keep the shell from expanding `$own`.
 
 ```bash
 scripts/archive-object.sh target/buffers.ccoil --closure \

@@ -215,3 +215,13 @@ fn build_rows(int n, Buffers owner) -> Vec<SampleRow> {
     }
     return output;
 }
+
+#[inline(never)]
+fn prepend_rows(Vec<int> head, Vec<Vec<int>> tail) -> Vec<Vec<int>> {
+    let values: Vec<Vec<int>> = Vec::with_capacity(tail.len() + 1);
+    values.push(head);
+    for value in tail {
+        values.push(value);
+    }
+    return values;
+}

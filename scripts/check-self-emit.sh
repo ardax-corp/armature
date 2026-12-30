@@ -31,7 +31,9 @@ target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
 python3 -B testing/rows.py "$work/rows.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     'coil::words::prepend$inst$armature::ir::Node' "$work/prepend.cnmir" >/dev/null
-python3 -B testing/prepend.py "$work/prepend.cnmir"
+target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
+    'coil::words::prepend$inst$armature::ir::Node$own' "$work/prepend-own.cnmir" >/dev/null
+python3 -B testing/prepend.py "$work/prepend.cnmir" "$work/prepend-own.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
 python3 -B testing/reserve.py "$work/reserve.cnmir"
@@ -56,7 +58,7 @@ for arch in "${targets[@]}"; do
             references) names='index_buffers,alternate,repeat_buffer,index_buffers$own,alternate$own,repeat_buffer$own'; archive=$work/buffers.ccoil ;;
             move) names=build_buffers; archive=$work/buffers.ccoil ;;
             rows) names='build_rows,build_rows$own'; archive=$work/buffers.ccoil ;;
-            prepend) names='coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width' ;;
+            prepend) names='coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width,coil::words::prepend$inst$armature::ir::Node$own,coil::words::prepend$inst$armature::ir::Width$own' ;;
             encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;

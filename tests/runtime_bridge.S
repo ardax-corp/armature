@@ -208,6 +208,7 @@ array_body READ_TEXT, read_text, elements
 array_body READ_ROW, read_row, elements
 array_body BATCH, batch, buffers
 array_body BUILD_BUFFERS, build_buffers, buffers
+array_body PREPEND_OWN, prepend_rows$own, buffers
 array_body BUILD_ROWS, build_rows$own, buffers
 array_body WORKSPACE, workspace$own, buffers
 array_body FILL_BUFFERS, fill_buffers, buffers
