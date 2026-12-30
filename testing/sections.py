@@ -817,6 +817,24 @@ def constructors():
     assert data.count(layout) == 1
     reject(data.replace(layout, layout[:-4] + struct.pack("<I", 597)),
            "payload layout", "bundle", "--coil-rc")
+    data = prefix + bodies["contains_event"]
+    options = ("contains_event", "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    reject(data, "expected MIR index or length", "contains_event", "--coil-unwind", "panic")
+    compare = struct.pack("<B3IB", 21, 9, 7, 1, 0)
+    clear = struct.pack("<BQI", 0, 0, 21) + struct.pack("<B3I", 34, 22, 0, 21)
+    release = struct.pack("<BIIB", 53, 20, 7, 0)
+    assert data.count(compare + clear + release) == 1
+    reject(data.replace(compare + clear + release, clear + release + compare),
+           "inactive MIR element", *options)
+    reject(data.replace(release, struct.pack("<BIIB", 53, 20, 1, 0)),
+           "expected borrowed MIR reference", *options)
+    reject(data.replace(clear, struct.pack("<BQI", 0, 1, 21) + clear[13:]),
+           "invalid MIR element clear", *options)
+    # Omit the clear and decrement on both successors of the comparison.
+    loop = struct.pack("<IIB3IB", 2, 8, 9, 7, 0, 4, 1)
+    assert data.count(loop) == 1
+    dangling = data.replace(loop, struct.pack("<IIB3IB", 2, 5, 9, 7, 0, 4, 1))
+    reject(dangling.replace(clear + release, b""), "ownership at join", *options)
     data = prefix + bodies["same_text"]
     compare = struct.pack("<B3IB", 21, 2, 0, 1, 2)
     assert data.count(compare) == 1

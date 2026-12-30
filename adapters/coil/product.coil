@@ -79,16 +79,24 @@ fn product_address(string handler, bool writing) -> Graph {
 
 // A runtime helper can return a handle while setting NATIVE_CTX_BAIL.
 // Test the context before any further use or side effect.
-fn checked_bail(string handler) -> Graph {
+fn checked_bail(string handler, bool element) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w]);
+    if element {
+        entry.params.push(w);
+    }
     let bail = entry.push(Node::LoadAt(w, 0, 0));
     let zero = entry.push(Node::Const(w, 0));
     let ok = entry.push(Node::Apply(Binary::Eq, bail, zero));
     entry.exit = Exit::Branch(ok, new Edge(1, [zero]), new Edge(2, [zero, 1]));
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
-    return new Graph([entry, done, failure(handler, 0)], w);
+    let fail = failure(handler, 0);
+    if element {
+        fail.params.push(w);
+        entry.exit = Exit::Branch(ok, new Edge(1, [zero]), new Edge(2, [zero, 1, 2]));
+    }
+    return new Graph([entry, done, fail], w);
 }
 
 // A tag miss is a normal branch. Invalid handles follow the runtime

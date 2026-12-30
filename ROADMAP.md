@@ -128,6 +128,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    preserve field types through borrowed calls and runtime panic propagation.
    [Managed equality](docs/coil.md#compare-borrowed-values) supports borrowed
    strings, structural comparisons and unit variant literals.
+   [Vector scans](docs/coil.md#scan-a-vector-of-managed-values) preserve a
+   retained element across branches and borrowed calls, including deferred
+   release on panic in Armature’s own `ir::has_float` loop.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
    support guarded reference reads, retained payloads, tagged returns and
    [ownership transfers](docs/coil.md#consume-an-option-or-result).

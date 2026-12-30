@@ -1257,11 +1257,11 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 323 allocation calls, 119 structural comparisons,
-68 string comparisons, 1334 length reads,
-102 word views, 51 packed single-precision views, 739 indexed reads,
+elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
+68 string comparisons, 1453 length reads,
+102 word views, 51 packed single-precision views, 824 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 772 retains and 188 release calls to the
+checks, 85 appends, 34 reference stores, 857 retains and 273 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1536,6 +1536,38 @@ reuse an existing object. A failed allocation stops before the comparison.
 Scalar joins preserve short-circuit evaluation when the function later
 returns a managed reference. Other temporary objects and consuming
 operands need separate lifetime handling.
+
+### Scan a vector of managed values
+
+Compile the [constructor fixture](#return-a-new-class-instance) and select
+its search function with both panic hooks enabled.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil contains_event x86_64 \
+    target/search.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+Call `contains_event(context, events, needle)` with a borrowed `Vec<Event>`
+and a borrowed `Event`. The Boolean result is false for an empty vector.
+The loop compares payloads and stops at the first match. Keep both inputs
+alive until the function returns and check the panic state before using
+the result.
+
+The importer recognizes a single indexed reference retained in home zero.
+It can cross branches, compare against borrowed arguments or unit variants,
+and pass to a borrowed helper in the same group. Each normal path must
+clear the home and release that element before returning or starting the
+next iteration. The verifier checks the home at every control-flow join.
+Multiple simultaneous owners and mutations of the scanned vector are
+unsupported.
+
+On panic, the [cleanup hook](#defer-releases-after-an-owning-read-fails) receives one
+word. It holds the element if the comparison or a nested call failed,
+or zero if the index check failed before the retain or the loop increment
+failed after release. Queue one release for a nonzero word only.
+`scripts/check-self-emit.sh --cross` exercises this path by compiling
+Armature’s own `armature::ir::has_float` loop and injecting failures
+inside its comparisons and helper calls.
 
 ### Use one-word options and results
 
@@ -2530,7 +2562,9 @@ share the function's stack frame budget.
 This mode accepts the compiler's contiguous parameter homes in argument
 order, clears paired with unconditional decrements and a validated pad
 that releases those homes and resumes unwinding. Arbitrary user `defer`
-bodies and managed temporaries remain unsupported. The importer rejects unrecognized cleanup code.
+bodies remain unsupported. A [retained loop element](#scan-a-vector-of-managed-values)
+can also use a single release home. The importer rejects unrecognized
+cleanup code.
 
 ### Write through an owned vector parameter
 

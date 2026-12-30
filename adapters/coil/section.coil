@@ -24,6 +24,7 @@ use coil::temporary::Lookup;
 use coil::temporary::BoundsPath;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
+use coil::ownership::verify_element;
 use coil::guards::failure;
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
@@ -2198,7 +2199,14 @@ impl Reader {
         let _ = self.temporary(block, Node::Direct(handler + "!bail", [context, site], Width::I64));
     }
 
-    fn managed_call(Source entry, Source block, int context, string handler, Trace trace) {
+    fn managed_call(
+        Vec<int> uses,
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+    ) {
         let dst = self.word()?;
         let first = self.width(dst)?;
         let result = first;
@@ -2228,7 +2236,7 @@ impl Reader {
             let id = self.word()?;
             if id < self.count && self.data[self.types + id] as int == 3 {
                 if position(entry.inputs, id) < 0 {
-                    raise "expected borrowed parameter in managed MIR call";
+                    uses.push(id);
                 }
             } else {
                 let _ = self.width(id)?;
@@ -2695,6 +2703,7 @@ impl Reader {
     }
 
     fn managed_equality(
+        Vec<int> uses,
         Source entry,
         Source block,
         string handler,
@@ -2725,11 +2734,11 @@ impl Reader {
         if flags > 3 || (literal && (flags >= 2 || (left == frozen) == (right == frozen))) {
             raise "invalid MIR equality operands or flags";
         }
-        if left != frozen {
-            self.borrowed_argument(entry, left)?;
+        if left != frozen && !self.is_borrowed_argument(entry, left) {
+            uses.push(left);
         }
-        if right != frozen {
-            self.borrowed_argument(entry, right)?;
+        if right != frozen && !self.is_borrowed_argument(entry, right) {
+            uses.push(right);
         }
         // Format 35 uses the same opcode for structural and string equality.
         let symbol = if flags >= 2 {
@@ -3206,6 +3215,8 @@ impl Reader {
         let arms: HashMap<int, int> = HashMap::new();
         let joins: Vec<(int, int)> = Vec::new();
         let rows = new RowBorrows(-1, false, None);
+        let element = -1;
+        let element_uses: Vec<int> = Vec::new();
         let allow_cross = scalar_return && !owned && n > 1;
         let cross_read = false;
         let folds = 0;
@@ -3362,6 +3373,65 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                if retention == Retention::Cleanup && scalar_return && !owned {
+                    if tag == 52 && rows.fresh && i + 3 <= count {
+                        let j = block.outputs.len() - 1;
+                        if element >= 0 || j < 0 || block.outputs[j] != rows.latest {
+                            raise "expected one MIR element home";
+                        }
+                        element = rows.latest;
+                        let token = self.value(Width::Bool)?;
+                        self.pad_word(element)?;
+                        self.expect(0)?;
+                        self.expect(6)?;
+                        self.expect(2)?;
+                        self.expect(0)?;
+                        let alias = self.value(Width::I64)?;
+                        self.pad_word(element)?;
+                        self.expect(34)?;
+                        let stored = self.value(Width::Bool)?;
+                        self.pad_word(0)?;
+                        self.pad_word(alias)?;
+                        if token == stored || !self.homes.insert(0) {
+                            raise "duplicate MIR element home";
+                        }
+                        self.home_limit = 1;
+                        let _ = self.home_words.insert(alias);
+                        let _ = self.home_words.insert(token);
+                        let _ = self.home_words.insert(stored);
+                        self.runtime_count(block, handler, context, element, 0);
+                        rows.fresh = false;
+                        rows.clear();
+                        consumed = i + 3;
+                        continue;
+                    }
+                    if tag == 34 && i + 2 <= count {
+                        let token = self.value(Width::Bool)?;
+                        self.pad_word(0)?;
+                        let empty = self.value(Width::I64)?;
+                        let j = block.outputs.len() - 1;
+                        if j < 0 ||
+                           block.outputs[j] != empty ||
+                           block.nodes[j] != Node::Const(Width::I64, 0) {
+                            raise "invalid MIR element clear";
+                        }
+                        self.expect(53)?;
+                        let released = self.value(Width::Bool)?;
+                        let source = self.word()?;
+                        self.expect(0)?;
+                        if released == token ||
+                           source >= self.count ||
+                           self.data[self.types + source] as int != 3 {
+                            raise "invalid MIR element release";
+                        }
+                        let _ = self.home_words.insert(token);
+                        let _ = self.home_words.insert(released);
+                        element_uses.push(source);
+                        self.runtime_count(block, handler, context, source, 1);
+                        consumed = i + 2;
+                        continue;
+                    }
+                }
                 // Constants and scalar operations (0..6), index, field and length
                 // preserve borrows. Mutations can consume a borrow and
                 // end the region immediately after the helper call.
@@ -3447,7 +3517,7 @@ impl Reader {
                     continue;
                 }
                 if tag == 8 && scalar_return && !owned {
-                    self.managed_call(entry, block, context, handler, trace)?;
+                    self.managed_call(element_uses, entry, block, context, handler, trace)?;
                     mutations += 1;
                     continue;
                 }
@@ -3628,7 +3698,15 @@ impl Reader {
                    !niche_result &&
                    pending < 0 &&
                    (tag == 21 || (tag == 16 && i + 1 < count && self.unit_comparison())) {
-                    self.managed_equality(entry, block, handler, context, trace, tag == 16)?;
+                    self.managed_equality(
+                        element_uses,
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        tag == 16,
+                    )?;
                     checked_helpers = true;
                     if tag == 16 {
                         consumed = i + 2;
@@ -4007,6 +4085,23 @@ impl Reader {
         if field_used && mutations != 1 {
             raise "unstable MIR vector field borrow";
         }
+        for id in element_uses {
+            if id != element {
+                raise "expected borrowed MIR reference argument or live indexed element";
+            }
+        }
+        if element >= 0 {
+            if products || writes || matches || statics || field_stores || folds != 0 || cross_read {
+                raise "unsupported MIR element loop effect";
+            }
+            let empty = self.next;
+            self.next += 1;
+            let initial = blocks[0];
+            initial.nodes = prepend(Node::Const(Width::I64, 0), initial.nodes);
+            initial.outputs = prepend(empty, initial.outputs);
+            blocks[0] = initial;
+            blocks = verify_element(blocks, starts, element, empty, handler)?;
+        }
         if cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
@@ -4095,13 +4190,19 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
-        let live_homes = if zero >= 0 {
+        let live_homes = if element >= 0 {
+            1
+        } else if zero >= 0 {
             owners.len()
         } else {
             0
         };
         if checked_helpers || mutations != 0 {
-            graph = match inline_calls(graph, handler + "!bail", checked_bail(handler)) {
+            graph = match inline_calls(
+                graph,
+                handler + "!bail",
+                checked_bail(handler, element >= 0),
+            ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR runtime check";

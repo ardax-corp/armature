@@ -66,14 +66,14 @@ long __wrap_coil_native_store_index(long ctx, long handle, long i, long value) {
     return __real_coil_native_store_index(ctx, handle, i, value);
 }
 
+extern long __real_coil_native_len(long);
 extern long __real_coil_native_index(long, long, long);
 long __wrap_coil_native_index(long ctx, long handle, long i) {
-    if (!ctx || !handle || i < 0 || i > 1) abort();
+    if (!ctx || !handle || i < 0 || i >= __real_coil_native_len(handle)) abort();
     ++reads;
     return __real_coil_native_index(ctx, handle, i);
 }
 
-extern long __real_coil_native_len(long);
 long __wrap_coil_native_len(long handle) {
     if (!handle) abort();
     ++lengths;
