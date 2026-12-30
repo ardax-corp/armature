@@ -222,6 +222,7 @@ fn verify_owned(
 // Resolve uses after decoding so block order never acts as dominance.
 fn verify_elements(
     bool builder,
+    bool returns_builder,
     Vec<Source> blocks,
     HashMap<int, int> starts,
     HashMap<int, int> elements,
@@ -305,6 +306,15 @@ fn verify_elements(
                     if live[0] != zero || active >= 0 || !elements.contains(block.outputs[j]) {
                         raise "overlapping MIR lane builders";
                     }
+                } else if builder && key == handler + "!box" {
+                    if active < 0 || live[0] == zero || args[1] != live[0] {
+                        raise "inactive MIR builder conversion";
+                    }
+                } else if builder && key == handler + "!writing" {
+                    for id in live {
+                        args.push(id);
+                    }
+                    block.nodes[j] = Node::Direct(key, args, w);
                 } else if builder && key == handler + "!runtime" {
                     if active < 0 || live[0] == zero {
                         raise "unrooted MIR lane reservation";
@@ -450,7 +460,7 @@ fn verify_elements(
         if pushed >= 0 {
             raise "unchecked MIR lane push";
         }
-        if builder && block.successors.len() == 0 {
+        if returns_builder && block.successors.len() == 0 {
             if live[0] == zero || block.operand != live[0] {
                 raise "wrong MIR lane builder return";
             }

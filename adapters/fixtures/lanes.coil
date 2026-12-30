@@ -141,6 +141,24 @@ fn collect_options(Vec<int> xs) -> Vec<Option<int>> {
 }
 
 #[inline(never)]
+fn save_pairs(Vec<Vec<(int, int)>> rows, int dest, Vec<int> xs) {
+    let v: Vec<(int, int)> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push((x, x));
+    }
+    rows[dest] = v;
+}
+
+#[inline(never)]
+fn save_options(Vec<Vec<Option<int>>> rows, int dest, Vec<int> xs) {
+    let v: Vec<Option<int>> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push(forward_positive(x));
+    }
+    rows[dest] = v;
+}
+
+#[inline(never)]
 fn add_row(Vec<Vec<Option<int>>> rows, Vec<Option<int>> row) {
     rows.push(row);
 }
@@ -190,6 +208,7 @@ fn main() {
     add_row(nested, [Some(12), None]);
     set_row(nested, 0, [Some(13)]);
     println(row_value(nested, 0, 0).show())?;
+    save_options(nested, 0, [1, 2]);
     clear_entry(nested, 0, 0);
     fill_entry(nested, 0, 0, 12);
     let options: Vec<Vec<Option<int>>> = [];
@@ -200,6 +219,7 @@ fn main() {
     println(options[1].len().show())?;
     let rows: Vec<Vec<(int, int)>> = [];
     add_pairs(rows, [(4, 5)]);
+    save_pairs(rows, 0, [1, 2]);
     change_pair(rows, 0, 0);
     rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));

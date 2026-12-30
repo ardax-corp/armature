@@ -110,6 +110,8 @@ array_body GATHER_CHOICES, gather_choices, lanes
 array_body SELECT_CHOICES, select_choices, lanes
 array_body COLLECT_PAIRS, collect_pairs, lanes
 array_body MAYBE_PAIRS, maybe_pairs, lanes
+three_args SAVE_PAIRS, save_pairs, lanes
+three_args SAVE_OPTIONS, save_options, lanes
 array_body BUILD_PAIRS, build_pairs, lanes
 array_body MAKE_PAIRS, make_pairs, lanes
 array_body MAKE_OPTIONS, make_options, lanes

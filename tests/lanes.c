@@ -16,15 +16,18 @@ extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
 extern word *collect_pairs(word *, word *);
 extern word *maybe_pairs(word *, word *, word);
+extern word save_pairs(word *, word *, word, word *);
+extern word save_options(word *, word *, word, word *);
 extern word *collect_options(word *, word *);
 extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
+static word saving, boxed, stored, freed, empty_input;
 static word result[4], writes, owners, built, cleaned, queued;
 static word selecting, held, released, pushed, pending[2];
 static word input[3] = {23, (word)-7, 42}, reserves, reads;
 word coil_native_host(word *context, word id, word layout, word *args, word count) {
     if (context != ctx || *ctx || id != 113 || layout || count != 2 ||
-        args[0] != (word)result || args[1] != 3 || built) __builtin_trap();
+        args[0] != (word)result || args[1] != (empty_input ? 0UL : 3UL) || built) __builtin_trap();
     ++reserves;
     if (fail == 3) *ctx = 2;
     return 0;
@@ -107,8 +110,23 @@ word coil_native_lane_store(word *context, word *array, word i, word x, word y, 
     return 1;
 }
 
+word coil_native_lanes_to_words(word *context, word *row, word tags, word payload, word units) {
+    if (!saving || context != ctx || *ctx || built != (empty_input ? 0UL : 3UL) ||
+        row != result + built ||
+        tags || payload != (selecting ? 2UL : 0UL) || units || boxed++) __builtin_trap();
+    if (fail == 6) *ctx = 2;
+    return (word)row;
+}
+
+word coil_native_store_index(word *context, word *array, word index, word *row) {
+    if (!saving || context != ctx || *ctx || array != data || index || row != result + built ||
+        !boxed || stored++ || freed) __builtin_trap();
+    if (fail == 7) *ctx = 2;
+    return (word)array;
+}
+
 word coil_native_len(word *array) {
-    if (!*ctx && array == input) return fail == 4 && reads == 1 ? 1 : 3;
+    if (!*ctx && array == input) return empty_input ? 0 : (fail == 4 && reads == 1 ? 1 : 3);
     if (*ctx || array != data) __builtin_trap();
     return 1;
 }
@@ -124,6 +142,10 @@ word coil_native_lane_index(word *context, word *array, word index) {
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
     if (!action && value == (word)result) { ++owners; return 0; }
+    if (saving && action == 1 && value == (word)(result + built)) {
+        if (!stored || freed++) __builtin_trap();
+        return 0;
+    }
     if (selecting == 3) __builtin_trap();
     if (selecting == 2) {
         if (!action) {
@@ -275,5 +297,21 @@ int main(void) {
     fail = 5;
     if (collect_options(ctx, input) || reports != 1 || cause || cleaned != 1 ||
         queued != (word)(result + 1)) return 30;
+    saving = 1;
+    for (word options = 0; options < 2; ++options) {
+        selecting = options ? 3 : 0;
+        for (word test = 0; test < 5; ++test) {
+            empty_input = test == 4;
+            word failed = test > 0 && !empty_input;
+            *ctx = reports = cause = cleaned = queued = boxed = stored = freed = 0;
+            fail = test == 1 ? 6 : test == 3 ? 7 : 0;
+            word index = test == 2 ? ~0UL : 0;
+            word value = options ? save_options(ctx, data, index, input)
+                                 : save_pairs(ctx, data, index, input);
+            if (value || boxed != 1 || freed != !failed || stored != (!failed || test == 3) ||
+                cleaned != failed || reports != failed || cause != (index ? 5 : 0) ||
+                queued != (failed ? (word)(result + 3) : 0)) return 36;
+        }
+    }
     return 0;
 }

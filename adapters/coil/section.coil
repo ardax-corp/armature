@@ -2145,6 +2145,10 @@ impl Reader {
         self.expect(48)?;
         let dst = self.heap_def(defs)?;
         self.pad_word(row)?;
+        return Ok((dst, self.row_mask()?));
+    }
+
+    fn row_mask() -> Result<int, string> {
         self.pad_word(0)?;
         self.pad_word(0)?;
         let mask = self.word()?;
@@ -2154,7 +2158,65 @@ impl Reader {
         for i in 0..3 {
             self.pad_word(0)?;
         }
-        return Ok((dst, mask));
+        return Ok(mask);
+    }
+
+    // A fresh builder already owns the row. Convert it in place and
+    // release that owner only after the outer store acquired its own.
+    fn store_builder(
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+    ) -> Result<int, string> {
+        let boxed = self.builder_handle()?;
+        let row = self.builder_handle()?;
+        let mask = self.row_mask()?;
+        let w = Width::I64;
+        let zero = self.temporary(block, Node::Const(w, 0));
+        let payload = if mask == 0 {
+            zero
+        } else {
+            self.temporary(block, Node::Const(w, mask))
+        };
+        block.nodes.push(Node::Direct(handler + "!box", [context, row, zero, payload, zero], w));
+        block.outputs.push(boxed);
+        self.check_bail(block, handler, context, trace, boxed);
+
+        self.expect(12)?;
+        let dst = self.builder_handle()?;
+        let outer = self.word()?;
+        if !self.is_borrowed_argument(entry, outer) {
+            raise "expected borrowed MIR reference argument";
+        }
+        let index = self.value(w)?;
+        self.pad_word(boxed)?;
+        if self.octet()? > 1 {
+            raise "invalid MIR index flag";
+        }
+        let site = self.temporary(block, Node::Const(w, trace.record(dst)));
+        block
+            .nodes
+            .push(Node::Direct(handler + "!writing", [context, outer, index, site, boxed], w));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        let empty = self.value(w)?;
+        block.nodes.push(Node::Const(w, 0));
+        block.outputs.push(empty);
+        self.expect(34)?;
+        self.builder_clear(block)?;
+        self.expect(53)?;
+        let token = self.value(Width::Bool)?;
+        self.pad_word(row)?;
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        self.runtime_count(block, handler, context, row, 1);
+        return Ok(mask);
     }
 
     // Verify the complete share, safepoint alias, temporary home and
@@ -3630,6 +3692,8 @@ impl Reader {
         let forwarded_pairs: Vec<string> = [];
         let pair_mode = 0;
         let option_builder = false;
+        let tuple_builder = false;
+        let stored_mask = -1;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
@@ -3830,7 +3894,8 @@ impl Reader {
                    count >= i + 2 &&
                    retention == Retention::Cleanup &&
                    !owned &&
-                   kind == 3 &&
+                   (kind == 3 ||
+                    (kind == 0 && high == 255 && more == 0 && n > 1 && elements.len() == 0)) &&
                    self.at + 4 < self.data.len() &&
                    self.data[self.at + 4] as int == 9 {
                     let id = self.runtime_lanes(block, handler, context, trace)?;
@@ -3916,7 +3981,17 @@ impl Reader {
                     consumed = i + 4;
                     continue;
                 }
+                if builder && scalar_return && tag == 48 && i + 5 <= count {
+                    let mask = self.store_builder(entry, block, context, handler, trace)?;
+                    if stored_mask >= 0 && mask != stored_mask {
+                        raise "inconsistent MIR builder masks";
+                    }
+                    stored_mask = mask;
+                    consumed = i + 5;
+                    continue;
+                }
                 if builder && tag == 47 {
+                    tuple_builder = true;
                     self.lane_write(entry, block, handler, context, trace, false, true, -1, -1, -1)?;
                     continue;
                 }
@@ -4904,6 +4979,12 @@ impl Reader {
                 raise "invalid MIR element home layout";
             }
             if builder {
+                if scalar_return &&
+                   (stored_mask < 0 ||
+                    (option_builder && stored_mask != 2) ||
+                    (tuple_builder && stored_mask != 0)) {
+                    raise "inconsistent MIR builder masks";
+                }
                 element_homes = if option_builder {
                     3
                 } else {
@@ -4928,6 +5009,7 @@ impl Reader {
             blocks[0] = initial;
             blocks = verify_elements(
                 builder,
+                builder && !scalar_return,
                 blocks,
                 starts,
                 elements,
@@ -5100,7 +5182,7 @@ impl Reader {
                 }
             }
         }
-        if writes {
+        if writes || stored_mask >= 0 {
             graph = match inline_calls(
                 graph,
                 handler + "!writing",

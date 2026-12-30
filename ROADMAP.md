@@ -156,6 +156,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    can allocate in separate branches, reserve capacity from a borrowed
    input length, validate cleanup slots,
    transfer a single owner through loop joins and queue it on failure.
+   A [fresh row](docs/coil.md#build-a-row-and-replace-an-existing-element)
+   can replace an element of a writable outer vector before the builder
+   releases its reference.
    [Numeric option appends](docs/coil.md#append-numeric-options-from-a-call)
    protect retained results until the append succeeds and verify
    forwarded pairs across calls. Proven scalar parameter payloads bypass

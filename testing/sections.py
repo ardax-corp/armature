@@ -871,6 +871,24 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    data = prefix + bodies["save_pairs"]
+    opts = ("save_pairs", *args, "--defer", "queue_cleanup")
+    box = struct.pack("<BII3Q", 48, 19, 25, 0, 0, 0)
+    store = struct.pack("<B4IB", 12, 23, 0, 1, 19, 0)
+    drop = struct.pack("<BIIB", 53, 39, 25, 0)
+    assert data.count(box + store) == data.count(drop) == 1
+    # Keep the release consistent with the stale pre-loop handle.
+    stale = data.replace(box, struct.pack("<BII3Q", 48, 19, 4, 0, 0, 0))
+    reject(stale.replace(drop, struct.pack("<BIIB", 53, 39, 4, 0)),
+           "inactive MIR builder conversion", *opts)
+    for old, bad, error in [
+        (box, struct.pack("<BII3Q", 48, 19, 25, 0, 2, 0), "inconsistent MIR builder masks"),
+        (store, struct.pack("<B4IB", 12, 23, 25, 1, 19, 0), "borrowed MIR reference"),
+        (store, struct.pack("<B4IB", 12, 23, 0, 1, 25, 0), "unexpected MIR cleanup word"),
+        (store, store[:-1] + bytes([2]), "invalid MIR index flag"),
+        (drop, struct.pack("<BIIB", 53, 39, 4, 0), "unexpected MIR cleanup word"),
+    ]:
+        reject(data.replace(old, bad), error, *opts)
     data = prefix + bodies["maybe_pairs"]
     opts = ("maybe_pairs", *args, "--defer", "queue_cleanup")
     branch = struct.pack("<B3I", 1, 3, 5, 1)
