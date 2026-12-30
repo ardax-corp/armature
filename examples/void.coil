@@ -1,0 +1,65 @@
+use armature::builtins::linux_elf;
+use armature::builtins::ElfTarget;
+use armature::elf::Module;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
+    let m = match Module::with_target(target) {
+        Ok(module) => module,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let w = Width::I64;
+    let v = Width::Void;
+    // void save_word(uint64_t *p, uint64_t value)
+    let save = Function::new([w, w], v);
+    save.output = save.push(Node::Store(0, 1));
+    let _ = m.function("save_word", save)?;
+
+    // An internal unit value is always zero, even when the foreign
+    // function leaves the result register untouched.
+    let direct = Function::new([w, w], w);
+    direct.output = direct.push(Node::Direct("save_word", [0, 1], v));
+    let _ = m.function("call_save", direct)?;
+
+    let pointer = Function::new([w, w, w], w);
+    pointer.output = pointer.push(Node::Call(0, [1, 2], v));
+    let _ = m.function("call_writer", pointer)?;
+
+    let d = Width::F64;
+    let entry = Block::new([w, w, d]);
+    let callback = new Prototype([w, d], v);
+    let unit_id = entry.push(Node::Indirect(0, [1, 2], callback));
+    entry.exit = Exit::Return(unit_id);
+    let _ = m.graph("call_double_writer", new Graph([entry], w))?;
+    return Ok(m.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected architecture";
+    }
+    let target = linux_elf(argv[1])?;
+    match build(target) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "emission failed";
+        },
+    }
+}

@@ -1,0 +1,17 @@
+use io::sync::println;
+
+extern "c" {
+    fn observe(int n, float x);
+    fn signal_done();
+}
+
+#[inline(never)]
+fn send_event(int n, float x) -> int {
+    observe(n, x);
+    signal_done();
+    return n;
+}
+
+fn main() {
+    println(send_event(3, -0.5).show())?;
+}

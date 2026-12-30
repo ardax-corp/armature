@@ -311,6 +311,9 @@ fn extern_width(int tag) -> Result<Width, string> {
     if tag == 1 {
         return Ok(Width::F64);
     }
+    if tag == 3 {
+        return Ok(Width::Void);
+    }
     if tag == 4 {
         return Ok(Width::Bool);
     }
@@ -326,6 +329,9 @@ fn extern_width(int tag) -> Result<Width, string> {
 // The C signature uses native widths. Coil MIR carries both integer
 // sizes in a word and both floating-point sizes in a double.
 fn extern_carrier(Width w) -> Width {
+    if w == Width::Void {
+        return Width::I64;
+    }
     if w == Width::F32 {
         return Width::F64;
     }
@@ -2911,7 +2917,7 @@ fn decode_group(
                     raise "invalid MIR extern parameter";
                 }
             }
-            if !extern_scalar(item.signature.result) {
+            if item.signature.result != Width::Void && !extern_scalar(item.signature.result) {
                 raise "invalid MIR extern result";
             }
             let sig = item.signature;

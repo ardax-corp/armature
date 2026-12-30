@@ -1,4 +1,4 @@
-use armature::ir::buffer_result;
+use armature::ir::signature_only;
 
 // Plan a whole signature because an integer register skipped by one
 // aggregate can still belong to a later scalar on System V.
@@ -124,7 +124,7 @@ impl WordPlan {
             let required = 0;
             match arg {
                 Argument::Scalar(w) => {
-                    if record_width(w) || w == Width::I128 || buffer_result(w) {
+                    if record_width(w) || w == Width::I128 || signature_only(w) {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;

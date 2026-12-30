@@ -439,6 +439,14 @@ Coil-facing entry points keep their usual scalar representations.
 | `float` | `f64` | `double` | Passed directly |
 | `float32` | `f32` | `float` | Narrow the argument and widen the result to double |
 | `bool` | `bool` | `uint8_t` | Pass 0 or 1 and test the returned byte for nonzero |
+| No result | `void` | `void` | Call for effects only |
+
+Use `void` only in the first position. For instance, the
+[event fixture](../adapters/fixtures/extern_void.coil) calls two C
+functions in order. Bind them with `--extern observe observe void,i64,f64`
+and `--extern signal_done signal_done void`. The latter takes no arguments.
+Both calls remain observable under `--optimize`. See also
+[void definitions in Armature](calls.md#calling-and-defining-void-functions).
 
 The `bool` rule applies to calls from Coil into C. For example,
 `--extern choose_flag read_byte bool,bool,i64` binds a declaration in
@@ -465,7 +473,7 @@ target/check-extern32
 The importer recognizes the format 35 sequence that loads, retains and
 roots three loader handles. Scalar argument calculations can follow in
 the same block. The call must immediately clear and release those roots.
-Other handle lifetimes, variadic calls, void results, pointers, strings,
+Other handle lifetimes, variadic calls, pointers, strings,
 structs and callbacks through C extern declarations remain unsupported.
 
 ## Debug a Coil archive

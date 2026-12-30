@@ -175,13 +175,17 @@ frame is empty, the allocator reserves both scratches if it defers a
 constant. If an operation destroys an input and needs it again, repeat
 the input lookup. See AArch64 remainder in [a64.coil](../src/armature/a64.coil).
 
-Pass each
-indirect call's corresponding live mask from `saved` to `calls::indirect`.
-For `Node::Direct`, use `calls::emit_call` with pointer ID −1, the name
-and a target callback. Call `code.relocate(kind, symbol, addend)` at
+For integer calls use `calls::integer_call(code, target, regs, node,
+saved[call_index], dst, direct_call, emit_constant)`. Advance the live
+mask index once per call. The direct callback emits a named call.
+The constant callback materializes an I64 zero when a void call's ID
+is live. This helper also normalizes Boolean results. The lower-level
+`calls::indirect` and `calls::emit_call` accept a destination of −1
+to skip result capture. A void ABI signature uses `Location::Void`
+and a void definition skips the result move. Call `code.relocate(kind, symbol, addend)` at
 the start of the field to patch. Return `code.artifact()` from the backend
 to preserve [relocations](modules.md#code-and-relocation-records).
-For any live Bool call result, invoke `target.import_bool(code, dst)`
+When using the lower-level helpers for a live Bool result, invoke `target.import_bool(code, dst)`
 before spilling or using it. The shared mixed scalar path handles this
 automatically.
 For [division and remainder](typed.md#division-and-remainder), preserve

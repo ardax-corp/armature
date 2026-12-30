@@ -44,7 +44,11 @@ fn parse_signature(string types, bool foreign) -> Result<Prototype, string> {
     if parts.len() == 0 {
         raise "missing MIR import signature";
     }
-    let result = width(parts[0], foreign)?;
+    let result = if foreign && parts[0] == "void" {
+        Width::Void
+    } else {
+        width(parts[0], foreign)?
+    };
     let params: Vec<Width> = Vec::new();
     for i in 1..parts.len() {
         params.push(width(parts[i], foreign)?);

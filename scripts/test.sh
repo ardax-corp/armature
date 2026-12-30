@@ -19,7 +19,7 @@ for arch in x86_64 aarch64 riscv64; do
         coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
         readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
     fi
-    for example in typed blocks memory narrow callback module traps floating records limbs vector; do
+    for example in typed blocks memory narrow callback module void traps floating records limbs vector; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do
@@ -30,6 +30,8 @@ host=$(uname -m)
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
     "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-wide,-memory,-narrow,-callback,-module}.o -o target/native
 target/native
+cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/void.c "target/$host-void.o" -o target/void-native
+target/void-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/floating.c "target/$host-floating.o" -o target/float-native
 target/float-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/records.c "target/$host-records.o" -o target/records-native

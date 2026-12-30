@@ -70,3 +70,19 @@ test("inlining checks types and preserves stack slot lifetime") {
     assert!(once.blocks.len() == 3 && verify_graph(once).is_ok());
     assert!(matches!(Err(Error::UnresolvedRelocations), generate_graph(new SystemV(), once)));
 }
+
+test("inlining a void definition keeps the store and returns unit zero") {
+    let w = Width::I64;
+    let v = Width::Void;
+    let body = Block::new([w, w]);
+    body.exit = Exit::Return(body.push(Node::Store(0, 1)));
+    let caller = Block::new([w, w]);
+    caller.exit = Exit::Return(caller.push(Node::Direct("save", [0, 1], v)));
+    let g = inline_calls(new Graph([caller], w), "save", new Graph([body], v))?;
+    assert!(g.blocks.len() == 3);
+    assert!(matches!(Node::Store(_, _), g.blocks[1].nodes[0]));
+    let resume = g.blocks[2];
+    assert!(resume.params.len() == 0 && resume.nodes[0] == Node::Const(w, 0));
+    assert!(resume.exit == Exit::Return(0));
+    assert!(generate_graph(new SystemV(), g).is_ok());
+}

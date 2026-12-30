@@ -28,6 +28,43 @@ ensure typed calls and definitions agree within one object. Declare external
 prototypes with `Module.declare` to check the first use too. You still need
 to match the linked C implementation.
 
+## Calling and defining void functions
+
+Use `Width::Void` as the result in a function, graph, declaration or
+call prototype for a C function that returns nothing. This example
+defines `void save_word(uint64_t *p, uint64_t value)` and calls it from
+`uint64_t save_and_report(uint64_t *p, uint64_t value)`.
+
+```coil
+use armature::ir::{Node, Function, Width};
+use armature::elf::Module;
+use armature::Target;
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let w = Width::I64;
+    let save = Function::new([w, w], Width::Void);
+    save.output = save.push(Node::Store(0, 1));
+    let _ = m.function("save_word", save)?;
+
+    let caller = Function::new([w, w], w);
+    caller.output = caller.push(Node::Direct("save_word", [0, 1], Width::Void));
+    let _ = m.function("save_and_report", caller)?;
+    let bytes = m.finish();
+}
+```
+
+A void definition still needs a valid I64 ID in `Function.output` or
+`Exit::Return(id)`. Use an existing I64 value such as the store above,
+or push `Node::Const(Width::I64, 0)`. The ABI ignores that value.
+
+Every call has an ID in the IR. A void call's ID denotes I64 zero,
+so `save_and_report` always returns zero. Ignoring the ID keeps the
+call and its side effects. No return register is read. Declare the
+exact result type when linking because a void signature is distinct
+from an I64 signature. Void cannot be a parameter, constant or load type.
+See [the full example](../examples/void.coil) for function pointers.
+
 ## Calling through a function pointer
 
 Use `Node::Indirect(pointer, arguments, prototype)` when the callback type

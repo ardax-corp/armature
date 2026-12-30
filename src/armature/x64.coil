@@ -25,7 +25,7 @@ use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
-use armature::calls::emit_call;
+use armature::calls::integer_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
@@ -39,7 +39,6 @@ use armature::flags::zero_word;
 use armature::flags::internal_step;
 use armature::passes::live_until;
 use armature::immediates::literal;
-use armature::calls::indirect;
 use armature::ir::Conversion;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
@@ -53,7 +52,6 @@ use armature::ir::Backend;
 use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Node;
-use armature::ir::call_inputs;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::layout_for;
@@ -123,9 +121,11 @@ impl Backend for SystemV {
             f.output,
             false,
         );
-        let src = reload(code, target, regs[f.output], 0);
-        if src != 0 {
-            code.x86_rr(0x8b, 0, src, f.result == Width::I64);
+        if f.result != Width::Void {
+            let src = reload(code, target, regs[f.output], 0);
+            if src != 0 {
+                code.x86_rr(0x8b, 0, src, f.result == Width::I64);
+            }
         }
         leave(code, target, frame, kept);
         code.emit(0xc3);
@@ -611,6 +611,7 @@ fn emit_body(
             }
             continue;
         }
+        let is_call = false;
         match node {
             Node::Vector(k, inputs) => emit_inline(
                 code,
@@ -622,27 +623,14 @@ fn emit_body(
                 dst,
                 shared_fp,
             ),
-            Node::Direct(name, inputs, _) => {
-                emit_call(
-                    code,
-                    target,
-                    regs,
-                    -1,
-                    inputs,
-                    saved[call_index],
-                    dst,
-                    name,
-                    direct_call,
-                );
-                call_index = call_index + 1;
+            Node::Direct(_, _, _) => {
+                is_call = true;
             },
-            Node::Call(pointer, inputs, _) => {
-                indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
-                call_index = call_index + 1;
+            Node::Call(_, _, _) => {
+                is_call = true;
             },
-            Node::Indirect(pointer, inputs, _) => {
-                indirect(code, target, regs, pointer, inputs, saved[call_index], dst);
-                call_index = call_index + 1;
+            Node::Indirect(_, _, _) => {
+                is_call = true;
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
@@ -883,8 +871,18 @@ fn emit_body(
                 }
             },
         }
-        if dst >= 0 && widths[id - 1] == Width::Bool && call_inputs(node).is_some() {
-            target.import_bool(code, dst);
+        if is_call {
+            integer_call(
+                code,
+                target,
+                regs,
+                node,
+                saved[call_index],
+                dst,
+                direct_call,
+                emit_constant,
+            );
+            call_index += 1;
         }
         if location >= FIRST_SLOT {
             access(code, target, dst, location, true);

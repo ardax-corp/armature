@@ -1,3 +1,7 @@
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_result;
+use armature::ir::call_inputs;
 use armature::Code;
 use armature::machine::Machine;
 use armature::stack::FIRST_SLOT;
@@ -138,4 +142,38 @@ fn begin_call(Code code, Machine target, int low, int live) -> int {
 fn end_call(Code code, Machine target, int low, int live, int words) {
     transfer_live(code, target, low, live, false);
     adjust(code, target, words * 8, false);
+}
+
+/// Emit a named or pointer call using the verified signature. A void
+/// callee leaves the ABI result register unspecified. Only materialize
+/// the IR unit value if the caller actually consumes it.
+fn integer_call(
+    Code code,
+    Machine target,
+    Vec<int> regs,
+    Node node,
+    int live,
+    int dst,
+    fn(Code, Machine, string) -> unit direct,
+    fn(Code, int, Node) -> unit constant,
+) {
+    if let Some(pair) = call_inputs(node) {
+        let (pointer, inputs) = pair;
+        let result = call_result(node);
+        let capture = if result == Width::Void {
+            -1
+        } else {
+            dst
+        };
+        if let Node::Direct(name, _, _) = node {
+            emit_call(code, target, regs, -1, inputs, live, capture, name, direct);
+        } else {
+            indirect(code, target, regs, pointer, inputs, live, capture);
+        }
+        if result == Width::Bool && dst >= 0 {
+            target.import_bool(code, dst);
+        } else if result == Width::Void && dst >= 0 {
+            constant(code, dst, Node::Const(Width::I64, 0));
+        }
+    }
 }

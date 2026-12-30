@@ -47,10 +47,18 @@ fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
         }
         let exit = rewrite_exit(b.exit, ids, Vec::new());
         if let Exit::Return(v) = exit {
-            out.end(Exit::Jump(new Edge(resume, [v])));
+            if body.result == Width::Void {
+                out.end(Exit::Jump(new Edge(resume, Vec::new())));
+            } else {
+                out.end(Exit::Jump(new Edge(resume, [v])));
+            }
         } else {
             out.end(redirect(exit, targets));
         }
+    }
+    if body.result == Width::Void {
+        let _ = out.begin(Vec::new());
+        return out.push(Node::Const(Width::I64, 0));
     }
     return out.begin([body.result]);
 }

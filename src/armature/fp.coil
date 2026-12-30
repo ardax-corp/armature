@@ -132,6 +132,9 @@ fn bank(
                 Location::IntegerPair(_, _) => {
                     raise Error::Unsupported("pair parameters need word_plan");
                 },
+                Location::Void => {
+                    raise Error::Unsupported("void argument");
+                },
                 Location::Stack(_) => {},
             }
         }
@@ -465,6 +468,7 @@ fn scalar_entry(
             Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
+            Location::Void => {},
             Location::IntegerPair(_, _) => {}, // Results only.
             Location::Integer(reg) => t.bits(code, wide, dst, reg),
             Location::Stack(off) => t.memory(
@@ -850,6 +854,9 @@ fn scalar_result(
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
+    if result_loc == Location::Void {
+        return;
+    }
     if let Location::Singles(n) = result_loc {
         let addr = reload(code, m, gp[output], m.abi.pointer);
         transfer_fields(code, t, addr, n, false, false);
@@ -956,6 +963,7 @@ fn arrange_mixed(
             Location::Doubles(_) => {},
             Location::Mixed(_, _) => {},
             Location::FloatPair(_, _) => {},
+            Location::Void => {},
             Location::IntegerPair(_, _) => {}, // Results only.
             Location::Stack(off) => {
                 if floating(w) {
@@ -1092,6 +1100,12 @@ fn mixed_call(
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
+        Location::Void => {
+            if gp[id] >= 0 {
+                t.constant(code, true, t.left, 0);
+                bits_to_integer(code, m, t, source(gp[id], words), t.left);
+            }
+        },
         Location::Singles(n) => {
             let addr = m.abi.pointer;
             m.stack(code, addr, saved_buffer, false);

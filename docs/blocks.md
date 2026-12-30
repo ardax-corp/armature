@@ -512,7 +512,9 @@ fn main() {
 The pass checks the argument and result widths at each matching call.
 A mismatch returns `Error::SignatureMismatch(name)`. The callee can have
 loops, multiple returns and traps. It needs a reachable return, a scalar
-result and no local stack slots. Inlining a local slot would change its
+or [void result](calls.md#calling-and-defining-void-functions) and no local
+stack slots. Inlining a void call preserves the effects and replaces its
+ID with an I64 zero. Inlining a local slot would change its
 lifetime. Values live across the call become extra block parameters where
 needed. The usual target limits on block parameters still apply.
 

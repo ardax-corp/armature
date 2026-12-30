@@ -1,4 +1,4 @@
-use armature::ir::{buffer_result, check_signature};
+use armature::ir::{signature_only, check_signature};
 
 // Values are numbered in input order. Parameters precede instructions
 // within each block. Edges consume values at the source terminator.
@@ -186,8 +186,8 @@ impl Analysis {
         let index = 0;
         for b in p.blocks {
             for w in b.params {
-                if buffer_result(w) {
-                    raise Error::Unsupported("indirect result is a signature result only");
+                if signature_only(w) {
+                    raise Error::Unsupported("signature result cannot be a parameter");
                 }
                 widths.push(w);
             }

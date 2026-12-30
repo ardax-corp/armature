@@ -355,3 +355,17 @@ test("mixed 64-bit results follow the selected target convention") {
     a.second_integer_result = -1;
     assert!(a.classify(params, Width::F64I64).is_err());
 }
+
+test("void returns reserve no integer or floating result location") {
+    for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let machine = native_machine(target);
+        let abi = match target {
+            Native::SystemV64 => x86(machine).abi,
+            Native::Aapcs64 => arm(machine).abi,
+            Native::Lp64d => rv(machine).abi,
+        };
+        let sig = abi.classify([Width::F64, Width::I64], Width::Void)?;
+        assert!(matches!(Location::Void, sig.result));
+        assert!(abi.classify([Width::Void], Width::I64).is_err());
+    }
+}

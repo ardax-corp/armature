@@ -663,7 +663,9 @@ fn emit_graph_body<T: GraphBody>(
                 raise Error::MissingExit(index);
             },
             Exit::Return(id) => {
-                body.result(code, target, index, id, g.result);
+                if g.result != Width::Void {
+                    body.result(code, target, index, id, g.result);
+                }
                 leave(code, target, frame, kept);
                 target.ret(code);
             },

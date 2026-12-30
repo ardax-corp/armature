@@ -14,6 +14,7 @@ use armature::registers::MAX_ARGUMENTS;
 // Register numbers are local to a register file. Stack offsets are bytes
 // from the caller's SP immediately before the call.
 enum Location {
+    Void,
     Integer(int),
     IntegerPair(int, int),
     Float(int),
@@ -165,7 +166,9 @@ impl Convention {
         if mixed && self.mixed_return == MixedReturn::Unsupported {
             raise Error::Unsupported("mixed 64-bit result");
         }
-        let output = if buffer_result(result) && result != Width::IndirectResult {
+        let output = if result == Width::Void {
+            Location::Void
+        } else if buffer_result(result) && result != Width::IndirectResult {
             if let Buffer::DedicatedDoubles(_) = self.buffer {
                 let count = if result == Width::F64TripleResult || result == Width::F32TripleResult {
                     3

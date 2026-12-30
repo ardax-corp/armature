@@ -25,6 +25,8 @@ enum Width {
     F64QuadResult,
     F32TripleResult,
     F32QuadResult,
+    // Signature only. A call has an internal I64 zero for its unit value.
+    Void,
 }
 
 fn single_result(Width w) -> bool {
@@ -105,7 +107,14 @@ fn integer_source(Width w, Width result, int id) -> Result<Width, Error> {
     return Ok(result);
 }
 
+fn signature_only(Width w) -> bool {
+    return w == Width::Void || buffer_result(w);
+}
+
 fn width_bytes(Width w) -> int {
+    if w == Width::Void {
+        return 0;
+    }
     if buffer_result(w) {
         return 8; // Address of the result, independent of the object size.
     }
@@ -524,8 +533,8 @@ enum Error {
 // Only ABI results and internal values use the opaque pair type.
 fn check_params(Vec<Width> params) -> Result<unit, Error> {
     for w in params {
-        if buffer_result(w) {
-            raise Error::Unsupported("indirect result is a signature result only");
+        if signature_only(w) {
+            raise Error::Unsupported("signature result cannot be a parameter");
         }
         if record_width(w) {
             raise Error::Unsupported("lower struct arguments to ABI slots");
@@ -543,7 +552,7 @@ fn check_signature(Vec<Width> params, Width result) -> Result<unit, Error> {
 }
 
 fn result_value(Width result) -> Width {
-    return if buffer_result(result) {
+    return if signature_only(result) {
         Width::I64
     } else {
         result
@@ -632,8 +641,8 @@ fn store_width(Vec<Width> widths, int id, int address, int value) -> Result<Widt
 }
 
 fn check_storage(Width w) -> Result<unit, Error> {
-    if buffer_result(w) {
-        raise Error::Unsupported("indirect result is a signature result only");
+    if signature_only(w) {
+        raise Error::Unsupported("signature result cannot be stored");
     }
     if two_fields(w) {
         raise Error::Unsupported("access the two 64-bit fields separately");
@@ -650,8 +659,8 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
 fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
     widths.clear();
     for w in params {
-        if buffer_result(w) {
-            raise Error::Unsupported("indirect result is a signature result only");
+        if signature_only(w) {
+            raise Error::Unsupported("signature result cannot be a parameter");
         }
         widths.push(w);
     }
@@ -810,7 +819,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
-            if floating(w) || buffer_result(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -825,7 +834,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || buffer_result(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -846,7 +855,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
-            if floating(w) || buffer_result(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -863,7 +872,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || buffer_result(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -967,6 +976,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::F32TripleResult => Err(Error::InvalidConversion(id)),
                         Width::F32QuadResult => Err(Error::InvalidConversion(id)),
                         Width::F64QuadResult => Err(Error::InvalidConversion(id)),
+                        Width::Void => Err(Error::InvalidConversion(id)),
                         Width::IndirectResult => Err(Error::InvalidConversion(id)),
                         Width::I128 => Err(Error::InvalidConversion(id)),
                         Width::I64F64 => Err(Error::InvalidConversion(id)),

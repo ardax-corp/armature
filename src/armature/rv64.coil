@@ -29,7 +29,7 @@ use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
 use armature::stack::input as read_input;
-use armature::calls::emit_call;
+use armature::calls::integer_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
@@ -48,7 +48,6 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::Node;
-use armature::ir::call_inputs;
 use armature::ir::Binary;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
@@ -65,7 +64,6 @@ use armature::preserve::function_plan;
 use armature::stack::reload;
 use armature::immediates::select;
 use armature::immediates::literal;
-use armature::calls::indirect;
 
 class Lp64d {}
 
@@ -516,6 +514,7 @@ fn emit_range(
         } else {
             loc
         };
+        let is_call = false;
         match node {
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
@@ -677,21 +676,19 @@ fn emit_range(
                 narrow_bytes(size),
             ),
             Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
-            Node::Direct(name, inputs, _) => {
-                emit_call(code, target, regs, -1, inputs, saved[calls], dst, name, direct_call);
-                calls = calls + 1;
+            Node::Direct(_, _, _) => {
+                is_call = true;
             },
-            Node::Call(pointer, inputs, _) => {
-                indirect(code, target, regs, pointer, inputs, saved[calls], dst);
-                calls = calls + 1;
+            Node::Call(_, _, _) => {
+                is_call = true;
             },
-            Node::Indirect(pointer, inputs, _) => {
-                indirect(code, target, regs, pointer, inputs, saved[calls], dst);
-                calls = calls + 1;
+            Node::Indirect(_, _, _) => {
+                is_call = true;
             },
         }
-        if dst >= 0 && widths[id - 1] == Width::Bool && call_inputs(node).is_some() {
-            target.import_bool(code, dst);
+        if is_call {
+            integer_call(code, target, regs, node, saved[calls], dst, direct_call, emit_constant);
+            calls += 1;
         }
         if loc >= FIRST_SLOT {
             access(code, target, dst, loc, true);
@@ -758,7 +755,9 @@ impl Backend for Rv64 {
         let code = Code::reserve(4 * f.nodes.len() + 8);
         enter(code, target, f.params, regs, frame, kept);
         emit_nodes(code, target, f.nodes, widths, regs, saved);
-        copy_reg(code, 10, reload(code, target, regs[f.output], 10));
+        if f.result != Width::Void {
+            copy_reg(code, 10, reload(code, target, regs[f.output], 10));
+        }
         leave(code, target, frame, kept);
         ret(code);
         return Ok(code.artifact());
