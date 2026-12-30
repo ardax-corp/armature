@@ -17,6 +17,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/scalars.o"
         "$work/host" "$arch" "$flags" ffi >"$work/ffi.o"
         test -s "$work/ffi.o"
+        "$work/host" "$arch" "$flags" pairs >"$work/pairs.o"
+        test -s "$work/pairs.o"
         if [[ $arch != *-* ]]; then
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
@@ -31,6 +33,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 "$work/ffi-plain.o" "$work/ffi.o"
         fi
         if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+            scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
             scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"

@@ -16,12 +16,20 @@
 #define ARM_FFI_HEADER(defs, imports) \
     0x41524d54, 1, 2, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI), 0, (defs), (imports)
 
+/* v1.3 adds two-field results and block values in declaration order. */
+#define ARM_FEATURE_PAIRS 4
+#define ARM_PAIR_HEADER(defs, imports) \
+    0x41524d54, 1, 3, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS), \
+    0, (defs), (imports)
+#define ARM_PAIR(first, second) 7, (first), (second)
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };
 enum arm_instruction {
     ARM_CONST = 1, ARM_CALL, ARM_PROMOTE, ARM_DEMOTE,
     ARM_INDIRECT = 5, /* pointer ID, signature index, argument count, IDs */
+    ARM_MAKE_PAIR = 6, ARM_FIELD = 7,
     ARM_FADD = 10, ARM_FSUB, ARM_FMUL, ARM_FDIV, ARM_FEQ, ARM_FLT,
     ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT,
     /* ARM_FEATURE_SCALARS */

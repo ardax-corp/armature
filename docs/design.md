@@ -30,13 +30,16 @@ particular frontend. The following rules guide new APIs.
 ## Direct Coil handoff
 
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
-in-process interface. The [typed scalar profile](handoff.md) implements
-the standalone 1.0 input, the 1.1 scalar extension (bit 0) and the
-1.2 fixed C call extension (bit 1) in the Linux shared library.
+in-process interface. The [typed profile](handoff.md) implements
+the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
+calls (1.2, bit 1) and two-field results (1.3, bit 2) in the Linux
+shared library. The pair extension encodes each field type in order.
+The adapter lowers construction and extraction to `Node::Words` and
+`Node::Word`. The target owns result placement and temporary storage.
 Readers reject unknown required bits before processing individual
 instructions. Imports and definitions share one signature table. The
 target writer records relocations only when a named call survives.
-It receives a borrowed word array, verifies signatures before lowering
+The adapter reads a borrowed word array, verifies signatures before lowering
 bodies, and emits one function at a time. An optional source map keys
 entries, calls and traps by function and input word. The managed records,
 materialized layouts and richer source origins below remain a proposal. The
@@ -44,6 +47,29 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Two-field result cost
+
+The [typed producer](../tests/typed_host.c) emits `typed_item` from an
+I64 and an F64 parameter, a single pair construction and a return.
+On Linux the optimized body uses no temporary storage for the pair
+and calls no helper. The table shows function bytes excluding padding,
+relocations and metadata. Enabling unwind tables also adds a frame.
+
+| Target | Flags 1 | Flags 3 | Field movement |
+| --- | ---: | ---: | --- |
+| x86-64 System V | 4 | 9 | Move RDI to RAX, keep XMM0 |
+| AArch64 AAPCS64 | 8 | 20 | Keep X0, move the bits of D0 to X1 |
+| RV64 LP64D | 4 | 32 | Keep A0 and FA0 |
+
+To reproduce after building the library, compile `tests/typed_host.c`
+as in [check-typed.sh](../scripts/check-typed.sh). Run the host with
+`x86_64 1 pairs`, redirect stdout to an object and inspect the
+`typed_item` symbol size with `readelf -Ws`. Repeat with flags 3 and
+the other target names. These measurements describe this leaf only.
+The [linked tests](../tests/typed_pair_run.c) also cover keeping a
+result live across a callback, where ABI register reuse requires
+preserving the earlier fields.
 
 ### Required input
 

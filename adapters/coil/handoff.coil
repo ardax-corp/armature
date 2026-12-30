@@ -25,6 +25,7 @@ use armature::ir::FloatCmp;
 use armature::ir::Conversion;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::node_width;
+use armature::ir::word_pair_width;
 use armature::targets::TargetSpec;
 use coil::objects::finish_object;
 use coil::optimize::prepare;
@@ -90,11 +91,29 @@ impl Input {
         return Ok(n);
     }
 
-    fn scalar(bool result) -> Result<Width, string> {
+    fn value_type(bool result, bool pair) -> Result<Width, string> {
         let tag = self.word()?;
         if tag == 6 && result && (self.features & 2) != 0 {
             return Ok(Width::Void);
         }
+        if tag == 7 {
+            if (self.features & 4) == 0 {
+                raise "pair type requires ARM_FEATURE_PAIRS";
+            }
+            if !pair {
+                raise "pair types require a signature result or non-entry block parameter";
+            }
+            let first = self.scalar(self.word()?)?;
+            let second = self.scalar(self.word()?)?;
+            if let Some(width) = word_pair_width(first, second) {
+                return Ok(width);
+            }
+            raise "pair fields must be I64 or F64";
+        }
+        return self.scalar(tag);
+    }
+
+    fn scalar(int tag) -> Result<Width, string> {
         return match tag {
             1 => Ok(Width::Bool),
             2 => Ok(Width::I32),
@@ -105,11 +124,11 @@ impl Input {
         };
     }
 
-    fn params() -> Result<Vec<Width>, string> {
+    fn params(bool block) -> Result<Vec<Width>, string> {
         let n = self.count(MAX_ARGUMENTS)?;
         let result: Vec<Width> = Vec::with_capacity(n);
         for i in 0..n {
-            result.push(self.scalar(false)?);
+            result.push(self.value_type(false, block)?);
         }
         return Ok(result);
     }
@@ -133,8 +152,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~3) != 0 {
+        if (features & ~7) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 4) != 0 && minor < 3 {
+            raise "pair extension requires typed version 1.3 or later";
         }
         if (features & 2) != 0 && minor < 2 {
             raise "FFI extension requires typed version 1.2 or later";
@@ -163,8 +185,8 @@ impl Input {
             }
             let _ = seen.insert(name);
             self.function = name;
-            let result = self.scalar(true)?;
-            let params = self.params()?;
+            let result = self.value_type(true, true)?;
+            let params = self.params(false)?;
             self.signatures.push(new Prototype(params, result));
         }
         return Ok(n);
@@ -209,7 +231,7 @@ impl Input {
     fn instruction(Vec<Width> widths) -> Result<Node, string> {
         let op = self.word()?;
         if op == 1 {
-            let w = self.scalar(false)?;
+            let w = self.value_type(false, false)?;
             let bits = self.word()?;
             return Ok(Node::Const(w, bits));
         }
@@ -218,6 +240,20 @@ impl Input {
                 raise "indirect call requires ARM_FEATURE_FFI";
             }
             return self.call(widths, self.at - 1, op == 5);
+        }
+        if op == 6 || op == 7 {
+            if (self.features & 4) == 0 {
+                raise "pair instruction requires ARM_FEATURE_PAIRS";
+            }
+            let x = self.word()?;
+            let y = self.word()?;
+            if op == 6 {
+                return Ok(Node::Words(x, y));
+            }
+            if y != 0 && y != 1 {
+                raise "expected pair field index 0 or 1";
+            }
+            return Ok(Node::Word(x, y));
         }
         if op == 3 || op == 4 {
             let kind = if op == 3 {
@@ -354,7 +390,7 @@ impl Input {
             let params = if i == 0 {
                 sig.params
             } else {
-                self.params()?
+                self.params(true)?
             };
             let b = Block::new(params);
             widths.clear();

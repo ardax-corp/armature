@@ -59,6 +59,37 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+static const char pair_names[] =
+    "typed_words,typed_doubles,typed_item,typed_flip,typed_join,typed_live,host_item";
+static int64_t pairs[] = {
+    ARM_PAIR_HEADER(6, 1),
+    ARM_PAIR(ARM_I64, ARM_I64), 2, ARM_I64, ARM_I64,
+    ARM_PAIR(ARM_F64, ARM_F64), 2, ARM_F64, ARM_F64,
+    ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+    ARM_PAIR(ARM_F64, ARM_I64), 2, ARM_I64, ARM_F64,
+    ARM_PAIR(ARM_I64, ARM_F64), 3, ARM_BOOL, ARM_I64, ARM_F64,
+    ARM_PAIR(ARM_I64, ARM_F64), 3, ARM_I64, ARM_I64, ARM_F64,
+    ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+
+    1, 1, ARM_MAKE_PAIR, 1, 0, ARM_RETURN, 2,
+    1, 1, ARM_MAKE_PAIR, 1, 0, ARM_RETURN, 2,
+    1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2,
+    // Extract the imported result and return it in reverse field order.
+    1, 4, ARM_CALL, 6, 2, 0, 1,
+          ARM_FIELD, 2, 1, ARM_FIELD, 2, 0, ARM_MAKE_PAIR, 3, 4, ARM_RETURN, 5,
+    // A locally defined and an imported call feed a common pair parameter.
+    4, 0, ARM_BRANCH, 0, 1, 2, 1, 2, 2, 2, 1, 2,
+       2, ARM_I64, ARM_F64, 1, ARM_CALL, 2, 2, 0, 1, ARM_JUMP, 3, 1, 2,
+       2, ARM_I64, ARM_F64, 1, ARM_CALL, 6, 2, 0, 1, ARM_JUMP, 3, 1, 2,
+       1, ARM_PAIR(ARM_I64, ARM_F64), 0, ARM_RETURN, 0,
+    // Both results must survive reuse of the target's ABI return storage.
+    1, 9, ARM_CALL, 6, 2, 1, 2,
+          ARM_INDIRECT, 0, 6, 2, 1, 2,
+          ARM_FIELD, 3, 0, ARM_FIELD, 4, 0, ARM_ADD, 5, 6,
+          ARM_FIELD, 3, 1, ARM_FIELD, 4, 1, ARM_FSUB, 8, 9,
+          ARM_MAKE_PAIR, 7, 10, ARM_RETURN, 11,
+};
+
 static const char ffi_names[] =
     "typed_relay,typed_notify,typed_unit,typed_stack,typed_test,"
     "host_combine,host_record,host_stack,host_test,prototype_only";
@@ -238,6 +269,40 @@ static void invalid(coil_runtime *runtime) {
     int64_t mismatch[] = {ARM_FFI_HEADER(1, 1), ARM_F64, 1, ARM_F32, ARM_F64, 1, ARM_F64,
                           1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1};
     reject("x,helper", mismatch, COUNT(mismatch), "invalid argument 0 for helper");
+    int64_t pair[] = {ARM_PAIR_HEADER(1, 0), ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+                      1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    pair[2] = 2;
+    reject("x", pair, COUNT(pair), "version 1.3");
+    pair[2] = 3;
+    pair[3] = ARM_FEATURE_FFI;
+    reject("x", pair, COUNT(pair), "ARM_FEATURE_PAIRS");
+    pair[3] |= ARM_FEATURE_PAIRS;
+    pair[8] = ARM_I32;
+    reject("x", pair, COUNT(pair), "fields must be I64 or F64");
+    pair[8] = ARM_I64;
+    pair[9] = ARM_I64;
+    reject("x", pair, COUNT(pair), "return");
+    pair[11] = 7;
+    reject("x", pair, COUNT(pair), "signature result or non-entry");
+    int64_t field[] = {ARM_PAIR_HEADER(1, 0), ARM_I64, 2, ARM_I64, ARM_F64,
+                       1, 2, ARM_MAKE_PAIR, 0, 1, ARM_FIELD, 2, 2, ARM_RETURN, 3};
+    reject("x", field, COUNT(field), "field index");
+    field[18] = 0;
+    field[17] = 1;
+    reject("x", field, COUNT(field), "invalid operand");
+    field[3] = ARM_FEATURE_FFI;
+    reject("x", field, COUNT(field), "ARM_FEATURE_PAIRS");
+    // With only the pair bit set there is no import-count word.
+    int64_t local[] = {ARM_TYPED_HEADER(1), ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+                       2, 1, ARM_MAKE_PAIR, 0, 1, ARM_JUMP, 1, 1, 2,
+                       1, ARM_PAIR(ARM_I64, ARM_F64), 0, ARM_RETURN, 0};
+    local[2] = 3;
+    local[3] = ARM_FEATURE_PAIRS;
+    coil_handle joined = armature_compile_typed_v1("x86_64", "join_pair", local, COUNT(local), 1);
+    assert(joined && armature_size_v1(joined) > 0 && coil_handle_release(joined));
+    local[23] = ARM_F64;
+    local[24] = ARM_I64;
+    reject("join_pair", local, COUNT(local), "wrong type at edge");
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -275,6 +340,8 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "pairs")) {
+        h = armature_compile_typed_v1(argv[1], pair_names, pairs, COUNT(pairs), flags);
     } else if (!strcmp(argv[3], "ffi")) {
         assert(ffi[65] == ARM_CALL && ffi[72] == ARM_INDIRECT);
         assert(ffi[84] == ARM_CALL && ffi[88] == ARM_INDIRECT);

@@ -1,9 +1,9 @@
-# Typed scalar input from C
+# Typed input from C
 
-Use this experimental version 1.2 profile to compile a group of
+Use this experimental version 1.3 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
-loops and hard traps. A producer can pass the fields of a small aggregate
+loops, [two-field results](#two-field-results-13) and hard traps. A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
@@ -250,6 +250,56 @@ Source rows can target definition entries, direct calls (including
 imports), indirect calls and traps. Use the caller's definition index
 for a callback site, even when its signature comes from an import.
 
+## Two-field results (1.3)
+
+Use `ARM_PAIR_HEADER(definitions, imports)` to enable the scalar, FFI
+and pair extensions. The pair bit (mask 4) requires minor version 3 or
+later. It adds no header words. As in 1.2, only the FFI bit controls
+whether an import count follows the definition count.
+
+`ARM_PAIR(first, second)` encodes three words (7 followed by two type
+tags). Each field must be `ARM_I64` or `ARM_F64`. The type represents a
+naturally aligned C struct of 16 bytes with fields at offsets 0 and 8.
+Field order matters. Use the type as a definition or import result, or
+as **one** parameter of a non-entry block. It occupies one value ID.
+
+| Instruction | Following words | Result |
+| --- | --- | --- |
+| `ARM_MAKE_PAIR` | First field ID, second field ID | Pair with those field types in declaration order |
+| `ARM_FIELD` | Pair ID, literal index 0 or 1 | Selected field with its original type |
+
+For example, replace the subtraction host's input with this array
+and pass `"make_item"` as the symbol name.
+
+```c
+int64_t words[] = {
+    ARM_PAIR_HEADER(1, 0),
+    ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+    1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2
+};
+```
+
+Link the object with a C caller using the following declaration.
+
+```c
+#include <stdint.h>
+struct item { uint64_t tag; double weight; };
+extern struct item make_item(uint64_t tag, double weight);
+```
+
+The target selects the result registers or hidden destination. On
+Windows x64 the target adds the destination pointer. Keep it out of the
+input signature and call arguments. Direct and indirect calls produce
+the same logical pair. Pass its ID across an edge to a matching pair
+parameter, extract either field, or return it directly. Keep separate
+scalar IDs when no pair is needed.
+
+This extension does not encode by-value struct **arguments**, nested
+records, packed fields, managed references or arbitrary layouts. To
+pass a pair to a private function that expects two scalar parameters,
+extract both fields first. A C function taking a struct by value
+requires [target-specific argument classification](calls.md#two-word-integer-arguments).
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -288,6 +338,8 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
+The [pair tests](../tests/typed_pair_run.c) check all four field orders,
+a join, two results live across a callback, signed zero and NaN payloads.
 The [FFI tests](../tests/typed_ffi_run.c) call C functions and callbacks,
 pass 18 mixed arguments and verify the order of void side effects.
 The [scalar extension tests](../tests/typed_scalar_run.c) compare generated

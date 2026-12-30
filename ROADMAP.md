@@ -92,7 +92,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)
-   and [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12).
+   with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12)
+   and [two-field results](docs/handoff.md#two-field-results-13).
    [Managed records and ownership](docs/design.md#direct-coil-handoff)
    remain a proposal for that interface.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
