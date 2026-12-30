@@ -131,6 +131,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Vector scans](docs/coil.md#scan-a-vector-of-managed-values) preserve
    retained elements across nested loops and borrowed calls, including deferred
    release on panic in Armature’s own `ir::has_float` loop.
+   [Field and row reads after calls](docs/coil.md#read-a-retained-field-or-row-after-a-call)
+   check the lifetime of the retained source and propagate cleanup through
+   field layout and bounds checks.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
    support guarded reference reads, retained payloads, tagged returns and
    [ownership transfers](docs/coil.md#consume-an-option-or-result).

@@ -1,4 +1,4 @@
-use construct::{overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
+use construct::{active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -61,6 +61,8 @@ fn main() {
     while n <= 8 {
         let left = sample(n, -1.25, n < 0);
         let right = sample(n + 10, 0.125, n > 0);
+        let group: Vec<Sample> = [left, right];
+        println(active_total(group).show())?;
         let opt = maybe_sample(left, n < 0);
         println(optional_empty(opt).show())?;
         println(optional_value(opt, right).x.show())?;
@@ -187,6 +189,7 @@ fn main() {
         let row: Vec<int> = [n];
         replace(rows, 0, row);
         row[0] = n + 1;
+        println(sum_heads(rows).show())?;
         let saved_row = read_row(rows, 0);
         rows[0] = [n + 2, n + 3];
         println(saved_row[0].show())?;

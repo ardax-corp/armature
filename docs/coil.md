@@ -1258,10 +1258,10 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
-153 string comparisons, 1657 length reads,
-102 word views, 51 packed single-precision views, 960 indexed reads,
+153 string comparisons, 1827 length reads,
+102 word views, 51 packed single-precision views, 1062 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 993 retains and 409 release calls to the
+checks, 85 appends, 34 reference stores, 1061 retains and 477 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1579,6 +1579,38 @@ possible states are
 `scripts/check-self-emit.sh --cross` exercises this path by compiling
 Armature’s own `armature::ir::has_float` loop and injecting failures
 inside its comparisons and helper calls.
+
+### Read a retained field or row after a call
+
+Select the scan functions with `--closure` to include their predicates.
+Use the same [constructor fixture](#return-a-new-class-instance) and
+[cleanup hook](#defer-releases-after-an-owning-read-fails) as above.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil --closure active_total,sum_heads \
+    x86_64 target/totals.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+Both functions take the runtime context and a borrowed vector handle.
+They return a signed 64-bit total. Check the context for panic before
+using it.
+
+| Call | Vector type | Values included |
+| --- | --- | --- |
+| `active_total(context, samples)` | `Vec<Sample>` | Positive `x` values of active samples |
+| `sum_heads(context, rows)` | `Vec<Vec<int>>` | First integer of each nonempty row |
+
+After the predicate returns, the loop can read fields, check a length or
+index the retained element while its cleanup slot is live. A failed
+predicate reports both the inner and outer sites. The scan queues its
+element once. A failed field or index check queues that same element.
+The example loops release the element before adding its value to the
+total, so addition overflow queues a zero word.
+
+A helper may mutate its arguments. In a scan with cleanup slots, use a
+function parameter or an explicitly retained element for each read.
+The adapter rejects reads through an unrooted intermediate reference
+or a released element.
 
 ### Use one-word options and results
 

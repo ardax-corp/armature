@@ -9,6 +9,50 @@ use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
 use coil::guards::failure;
+use armature::ssa::rewrite;
+
+// Thread caller-owned words through an inlined guard to its (reason,
+// site) trap. Successful returns do not consume or forward these words.
+// The helper body stays independent of the caller's lifetime policy.
+fn with_homes(Graph guard, int count) -> Graph {
+    if count == 0 {
+        return guard;
+    }
+    let blocks: Vec<Block> = Vec::with_capacity(guard.blocks.len());
+    for block in guard.blocks {
+        if let Exit::Return(_) = block.exit {
+            blocks.push(block);
+            continue;
+        }
+        let params: Vec<Width> = Vec::with_capacity(block.params.len() + count);
+        let ids: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len() + count);
+        for w in block.params {
+            ids.push(params.len());
+            params.push(w);
+        }
+        for i in 0..block.nodes.len() {
+            ids.push(ids.len() + count);
+        }
+        // Give the extra edge arguments synthetic IDs after the original
+        // nodes, mapped to the new parameters before those nodes.
+        let words: Vec<int> = Vec::with_capacity(count);
+        for i in 0..count {
+            words.push(ids.len());
+            ids.push(params.len());
+            params.push(Width::I64);
+        }
+        let extras: Vec<Vec<int>> = Vec::with_capacity(guard.blocks.len());
+        for target in guard.blocks {
+            if let Exit::Return(_) = target.exit {
+                extras.push(Vec::new());
+            } else {
+                extras.push(words);
+            }
+        }
+        blocks.push(rewrite(block, params, ids, extras));
+    }
+    return new Graph(blocks, guard.result);
+}
 
 fn octet(Block block, int offset) -> int {
     return block.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I64, 0, offset));
@@ -79,24 +123,16 @@ fn product_address(string handler, bool writing) -> Graph {
 
 // A runtime helper can return a handle while setting NATIVE_CTX_BAIL.
 // Test the context before any further use or side effect.
-fn checked_bail(string handler, int homes) -> Graph {
+fn checked_bail(string handler) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w]);
-    let fail = failure(handler, 0);
-    let args: Vec<int> = [0, 1];
-    for i in 0..homes {
-        args.push(entry.params.len());
-        fail.params.push(w);
-        entry.params.push(w);
-    }
     let bail = entry.push(Node::LoadAt(w, 0, 0));
     let zero = entry.push(Node::Const(w, 0));
     let ok = entry.push(Node::Apply(Binary::Eq, bail, zero));
-    args[0] = zero;
-    entry.exit = Exit::Branch(ok, new Edge(1, [zero]), new Edge(2, args));
+    entry.exit = Exit::Branch(ok, new Edge(1, [zero]), new Edge(2, [zero, 1]));
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
-    return new Graph([entry, done, fail], w);
+    return new Graph([entry, done, failure(handler, 0)], w);
 }
 
 // A tag miss is a normal branch. Invalid handles follow the runtime

@@ -269,10 +269,46 @@ fn overlap(Vec<string> left, Vec<string> right) -> bool {
     return false;
 }
 
+#[inline(never)]
+fn positive(Sample a) -> bool {
+    return a.x > 0;
+}
+
+#[inline(never)]
+fn active_total(Vec<Sample> samples) -> int {
+    let total = 0;
+    for sample in samples {
+        if positive(sample) && sample.active {
+            total += sample.x;
+        }
+    }
+    return total;
+}
+
+#[inline(never)]
+fn include_row(Vec<int> row) -> bool {
+    return row.len() > 0;
+}
+
+#[inline(never)]
+fn sum_heads(Vec<Vec<int>> rows) -> int {
+    let n = 0;
+    for row in rows {
+        if include_row(row) {
+            n += row[0];
+        }
+    }
+    return n;
+}
+
 fn main() {
+    let rows: Vec<Vec<int>> = [[1], [3]];
+    println(sum_heads(rows).show())?;
     let labels: Vec<string> = ["start", "end"];
     println(overlap(labels, labels).show())?;
     let a = sample(10, -1.5, true);
+    let group: Vec<Sample> = [a, a];
+    println(active_total(group).show())?;
     println(result_x(outcome(a, a, false)).show())?;
     if let Err(failed) = status(a, false) {
         println(failed.x.show())?;

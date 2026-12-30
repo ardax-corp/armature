@@ -223,17 +223,35 @@ fn verify_elements(
                     } else {
                         raise "unbalanced MIR element ownership";
                     }
-                } else if key == handler + "!checked" || key == handler + "!bail" {
-                    if key == handler + "!checked" && position(blocks[0].inputs, args[1]) < 0 {
-                        raise "expected independent MIR element read";
+                } else if key == handler + "!checked" ||
+                          key == handler + "!bail" ||
+                          key == handler + "!field" ||
+                          key == handler + "!len" {
+                    // A borrowed callee may mutate an argument. Only the
+                    // caller's roots and our own retained values survive.
+                    if key != handler + "!bail" {
+                        let source = if key == handler + "!checked" {
+                            args[1]
+                        } else {
+                            args[0]
+                        };
+                        let slot = elements.get_or(source, -1);
+                        if slot >= 0 {
+                            if live[slot] != source {
+                                raise "inactive MIR element";
+                            }
+                        } else if position(blocks[0].inputs, source) < 0 {
+                            raise "expected rooted MIR element read";
+                        }
                     }
-                    for id in live {
-                        args.push(id);
+                    if key != handler + "!len" {
+                        for id in live {
+                            args.push(id);
+                        }
+                        block.nodes[j] = Node::Direct(key, args, w);
                     }
-                    block.nodes[j] = Node::Direct(key, args, w);
                 } else if key == handler + "!eq" ||
                           key == handler + "!str_eq" ||
-                          key == handler + "!len" ||
                           key.starts_with(handler + "#") {
                     for id in args {
                         let slot = elements.get_or(id, -1);

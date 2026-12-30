@@ -848,6 +848,16 @@ def constructors():
         collision = data.replace(store, struct.pack("<B3I", 34, 39, slot, 38))
         reject(collision.replace(clear, struct.pack("<B3I", 34, 43, slot, 42)),
                error, *options)
+    for name, helper, read, zero, token, release in [
+        ("active_total", "positive", struct.pack("<B3I", 11, 13, 7, 0), 26, 27, 25),
+        ("sum_heads", "include_row", struct.pack("<B3IB", 9, 12, 7, 1, 0), 25, 26, 24),
+    ]:
+        data = header + struct.pack("<I", 2) + bodies[name] + bodies[helper]
+        clear = struct.pack("<BQI", 0, 0, zero) + struct.pack("<B3I", 34, token, 0, zero)
+        drop = clear + struct.pack("<BIIB", 53, release, 7, 0)
+        assert data.count(read + drop) == 1, name
+        reject(data.replace(read + drop, drop + read), "inactive MIR element",
+               name + "," + helper, "--coil-unwind", "panic", "--defer", "queue_cleanup")
     data = prefix + bodies["same_text"]
     compare = struct.pack("<B3IB", 21, 2, 0, 1, 2)
     assert data.count(compare) == 1

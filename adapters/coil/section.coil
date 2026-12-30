@@ -4,6 +4,7 @@ use coil::niche::Unwrap;
 use coil::niche::verify_unwraps;
 use coil::niche::literal;
 use coil::product::product_address;
+use coil::product::with_homes;
 use coil::product::checked_bail;
 use coil::product::checked_enum_tag;
 use coil::externs::CBinding;
@@ -4105,7 +4106,7 @@ impl Reader {
             if element_homes != self.home_limit || element_homes > 4080 / 8 {
                 raise "invalid MIR element home layout";
             }
-            if products || writes || matches || statics || field_stores || folds != 0 || cross_read {
+            if writes || matches || statics || field_stores || folds != 0 {
                 raise "unsupported MIR element loop effect";
             }
             let empty = self.next;
@@ -4116,7 +4117,7 @@ impl Reader {
             blocks[0] = initial;
             blocks = verify_elements(blocks, starts, elements, element_homes, empty, handler)?;
         }
-        if cross_read && (writes || field_stores || mutations != 0) {
+        if elements.len() == 0 && cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
@@ -4212,7 +4213,11 @@ impl Reader {
             0
         };
         if checked_helpers || mutations != 0 {
-            graph = match inline_calls(graph, handler + "!bail", checked_bail(handler, live_homes)) {
+            graph = match inline_calls(
+                graph,
+                handler + "!bail",
+                with_homes(checked_bail(handler), live_homes),
+            ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR runtime check";
@@ -4236,7 +4241,11 @@ impl Reader {
             };
         }
         if products {
-            graph = match inline_calls(graph, handler + "!field", product_address(handler, false)) {
+            graph = match inline_calls(
+                graph,
+                handler + "!field",
+                with_homes(product_address(handler, false), live_homes),
+            ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR product read";
