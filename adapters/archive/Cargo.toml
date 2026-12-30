@@ -3,6 +3,7 @@ name = "armature-select"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "armature-select"
 
 # Optional driver glue. Use the same Coil checkout as the archive producer.
 [dependencies]
@@ -12,3 +13,11 @@ common = { path = "coil-lang/common" }
 
 [profile.dev]
 debug = 0
+
+[features]
+embedded = []
+
+[[bin]]
+name = "armature-inprocess"
+path = "src/inprocess.rs"
+required-features = ["embedded"]

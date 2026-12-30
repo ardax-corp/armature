@@ -1,0 +1,112 @@
+//! Single-threaded owner of a Coil runtime attached to the calling thread.
+//! The host must keep it attached until drop and not nest another runtime.
+use compiler::native_mir::{NativeBody, archive};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::ptr::NonNull;
+
+#[link(name = "armature")]
+unsafe extern "C" {
+    fn coil_runtime_new() -> *mut c_void;
+    fn coil_runtime_free(rt: *mut c_void);
+    fn coil_handle_release(handle: u64) -> i32;
+    fn coil_last_error() -> *const c_char;
+    fn armature_compile_v1(
+        target: *const c_char, names: *const c_char, input: *const u8, size: i64,
+        handler: *const c_char, flags: i64,
+    ) -> u64;
+    fn armature_size_v1(result: u64) -> i64;
+    fn armature_error_v1(result: u64) -> *const c_char;
+    fn armature_copy_v1(result: u64, output: *mut u8, capacity: i64) -> i64;
+}
+
+fn runtime_error() -> String {
+    // The error string is thread-local and borrowed until the next call.
+    let p = unsafe { coil_last_error() };
+    if !p.is_null() {
+        let message = unsafe { CStr::from_ptr(p) }.to_string_lossy();
+        if !message.is_empty() {
+            return message.into_owned();
+        }
+    }
+    "Armature runtime call failed".into()
+}
+
+struct Compilation(u64);
+
+impl Drop for Compilation {
+    fn drop(&mut self) {
+        // Only constructed for a nonzero, owned result of armature_compile_v1.
+        unsafe { coil_handle_release(self.0) };
+    }
+}
+
+pub struct Backend(NonNull<c_void>);
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // NonNull keeps this owner !Send and !Sync.
+        unsafe { coil_runtime_free(self.0.as_ptr()) };
+    }
+}
+
+impl Backend {
+    pub fn new() -> Result<Self, String> {
+        NonNull::new(unsafe { coil_runtime_new() }).map(Self).ok_or_else(runtime_error)
+    }
+
+    /// The caller selects a closed group of trusted compiler bodies.
+    /// Format 35 preserves the existing MIR semantics during migration.
+    pub fn compile(
+        &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, scopes: &[common::InlineScope],
+        target: &str, handler: &str, optimize: bool, tables: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut names = String::new();
+        for body in bodies {
+            if body.name.is_empty() || body.name.contains(',') {
+                return Err(format!("invalid MIR function name {:?}", body.name));
+            }
+            if !names.is_empty() {
+                names.push(',');
+            }
+            names.push_str(&body.name);
+        }
+        let string = |s: &str| CString::new(s).map_err(|_| "embedded NUL in argument".to_owned());
+        let target = string(target)?;
+        let names = string(&names)?;
+        let handler = string(handler)?;
+        let section = archive::encode(bodies, ids, scopes);
+        let flags = i64::from(optimize) | (i64::from(tables) << 1);
+        // All four buffers live until the call returns. No export retains them.
+        let handle = unsafe {
+            armature_compile_v1(target.as_ptr(), names.as_ptr(), section.as_ptr(),
+                section.len() as i64, handler.as_ptr(), flags)
+        };
+        drop(section);
+        if handle == 0 {
+            return Err(runtime_error());
+        }
+        let result = Compilation(handle);
+        let size = unsafe { armature_size_v1(result.0) };
+        if size <= 0 {
+            let error = unsafe { armature_error_v1(result.0) };
+            if !error.is_null() {
+                let message = unsafe { CStr::from_ptr(error) }.to_string_lossy();
+                if !message.is_empty() {
+                    return Err(message.into_owned());
+                }
+            }
+            return Err(runtime_error());
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        // The export initializes exactly size bytes on success. A short copy
+        // leaves the vector length at zero, even on an embedding failure.
+        unsafe {
+            if armature_copy_v1(result.0, bytes.as_mut_ptr(), size) != size {
+                return Err(runtime_error());
+            }
+            bytes.set_len(size as usize);
+        }
+        Ok(bytes)
+    }
+}

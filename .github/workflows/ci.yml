@@ -104,6 +104,14 @@ jobs:
           scripts/build-archive.sh
           scripts/check-archive.sh
           scripts/check-runtime.sh
+      - name: Compare in-process and command-line object emission
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          scripts/build-library.sh
+          scripts/build-inprocess.sh
+          scripts/check-library.sh
   windows:
     needs: test
     runs-on: windows-latest

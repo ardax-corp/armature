@@ -1,0 +1,114 @@
+// Versioned C entry points for an in-process host. The request payload
+// is still Coil's native MIR section. No pointers survive an export.
+use armature::targets::TargetSpec;
+use coil::objects::finish_object;
+use coil::optimize::prepare;
+use coil::section::Imports;
+use coil::section::FactoryBindings;
+use coil::section::import_word_group;
+use coil::sites::Trace;
+use coil::words::DoubleResults;
+use text::Searchable;
+
+class Compilation {
+    pub object: Vec<byte>,
+    pub diagnostic: string,
+}
+
+const OPTIMIZE = 1;
+
+const UNWIND_TABLES = 2;
+
+fn compile_section(
+    string target,
+    string symbols,
+    ptr input,
+    int size,
+    string handler,
+    int flags,
+) -> Result<Vec<byte>, string> {
+    if (flags & ~(OPTIMIZE | UNWIND_TABLES)) != 0 {
+        raise "unknown Armature v1 flags " + flags.show();
+    }
+    let spec = TargetSpec::parse(target)?;
+    let names = symbols.split(",");
+    if names.len() == 0 {
+        raise "missing MIR function name";
+    }
+    for name in names {
+        if name == "" {
+            raise "empty MIR function name";
+        }
+    }
+    let p = input as ptr<byte>;
+    if p.is_null() || size <= 0 {
+        raise "expected a nonempty native MIR section";
+    }
+    let data: Vec<byte> = Vec::with_capacity(size);
+    for i in 0..size {
+        data.push(p.at(i).read());
+    }
+    let options = Imports::new();
+    options.handler = handler;
+    let (graphs, _) = import_word_group(
+        data,
+        names,
+        options,
+        Vec::new(),
+        Vec::new(),
+        new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
+        Trace::new(false),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        if spec.homogeneous_double_results() {
+            DoubleResults::Homogeneous
+        } else {
+            DoubleResults::Indirect
+        },
+    )?;
+    let module = spec.open((flags & UNWIND_TABLES) != 0)?;
+    for i in 0..graphs.len() {
+        let ready = prepare(graphs[i], (flags & OPTIMIZE) != 0)?;
+        if module.graph(names[i], ready).is_err() {
+            raise "target cannot emit " + names[i];
+        }
+    }
+    return finish_object(module);
+}
+
+extern fn armature_compile_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int size,
+    string handler,
+    int flags,
+) -> Compilation {
+    return match compile_section(target, symbols, input, size, handler, flags) {
+        Ok(bytes) => new Compilation(bytes, ""),
+        Err(message) => new Compilation(Vec::new(), message),
+    };
+}
+
+extern fn armature_error_v1(Compilation result) -> string {
+    return result.diagnostic;
+}
+
+extern fn armature_size_v1(Compilation result) -> int {
+    return result.object.len();
+}
+
+// Refuse a short buffer before touching the destination. The host can
+// retry a copy or keep several independent results alive at once.
+extern fn armature_copy_v1(Compilation result, ptr output, int capacity) -> int {
+    let n = result.object.len();
+    let p = output as ptr<byte>;
+    if n == 0 || p.is_null() || capacity < n {
+        return 0;
+    }
+    for i in 0..n {
+        p.at(i).write(result.object[i]);
+    }
+    return n;
+}

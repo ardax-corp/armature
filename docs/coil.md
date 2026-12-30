@@ -1005,6 +1005,109 @@ LLD resolves relative paths against its working directory. Run it from
 the source checkout or map the recorded source paths in your debugger
 when moving the executable and PDB to another machine.
 
+## Compile in process on Linux
+
+A compiler host can keep one Armature runtime attached to its thread
+and compile several independent modules without spawning the emitter or
+writing intermediate MIR files. This is an experimental bridge for
+**trusted format 35 sections**. The C interface version and the MIR
+format version are independent. The [proposed typed handoff](design.md#direct-coil-handoff)
+will also need explicit ownership and representation information.
+
+### Build and try the Rust host
+
+Install the toolkit, standard library and matching Coil sources as for
+the [archive driver](#compile-selected-functions-from-a-coil-archive).
+From the Armature checkout on x86-64 Linux, run
+
+```sh
+scripts/build-library.sh
+COIL_LANG=.tools/coil-lang-edge scripts/build-inprocess.sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/group.coil -o target/group.ccoil
+target/archive-build/debug/armature-inprocess target/group.ccoil \
+    weighted_total aarch64 --optimize --unwind-tables > target/weighted-arm.o
+readelf -hWs target/weighted-arm.o
+```
+
+The [example host](../adapters/archive/src/inprocess.rs) loads a trusted
+archive and follows direct dependencies of the comma-separated root
+names. Pass the destination [target name](#cross-compile-a-coil-object)
+next, then an optional trap handler symbol, then flags. The only output
+on stdout is a complete object. Check the process exit status before
+using the redirected file. The binary looks for `libarmature.so` in
+`target/` relative to its build location.
+
+A host that already owns Coil compiler bodies can skip the outer archive.
+See [bridge.rs](../adapters/archive/src/bridge.rs). Create one
+`Backend::new()?` per attached host thread. Call
+`backend.compile(&bodies, &ids, &scopes, target, handler, optimize, tables)`
+with a closed group of optimized bodies, the producer's body ID map and
+its inline scopes. This returns `Result<Vec<u8>, String>`. The bridge
+encodes the section once and releases each result handle after copying
+its bytes or diagnostic. Drop the backend on the same thread. Keep that
+runtime attached and avoid concurrent calls or nesting other runtimes.
+
+### Call the library from C
+
+Only `scripts/build-library.sh` is necessary for a C host. This produces
+`target/libarmature.so` and the generated `target/armature.h`. The library
+build enables pointer access to copy host buffers. Compiled input receives
+no raw-memory or runtime bindings through this interface. The input
+pointer must cover the supplied positive byte count for the duration of
+the call. String arguments must be valid NUL-terminated UTF-8 strings.
+Use `""` for direct traps. The names must be comma-separated, nonempty
+and in the exact order of the encoded bodies.
+
+```c
+#include "armature.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+// Call between coil_runtime_new() and coil_runtime_free(rt).
+int emit(void *section, int64_t size, FILE *file) {
+    coil_handle h = armature_compile_v1("x86_64", "sum", section, size, "", 3);
+    if (!h) return 0;
+    int64_t n = armature_size_v1(h);
+    int ok = 0;
+    if (n > 0) {
+        void *bytes = malloc((size_t)n);
+        if (bytes && armature_copy_v1(h, bytes, n) == n)
+            ok = fwrite(bytes, 1, (size_t)n, file) == (size_t)n;
+        free(bytes);
+    } else {
+        const char *why = armature_error_v1(h);
+        if (why) fprintf(stderr, "%s\n", why);
+    }
+    coil_handle_release(h);
+    return ok;
+}
+```
+
+Link with `cc host.c -Itarget -Ltarget -larmature -Wl,-rpath,"$PWD/target"`.
+The last argument to `armature_compile_v1` is a bitmask. Bit 0 enables
+the optional graph optimizations. Bit 1 requests unwind tables. Other
+bits are rejected. Targets and ABI classification use the same object
+writers as the CLI. This interface supports standalone groups and a trap
+handler. Use the archive driver for imports, managed runtime bindings,
+startup or source maps.
+
+- A zero handle indicates an embedding failure. Inspect `coil_last_error()`
+  and `coil_runtime_panicked(rt)`. Stop using a panicked runtime.
+- An ordinary compilation error returns a live handle with size zero
+  and a diagnostic. Copy the diagnostic before the next string result
+  on the thread. Ordinary errors leave the runtime usable.
+- A successful result has positive size. Copying returns that size or
+  zero for a null or short buffer. A failed copy writes nothing and
+  can be retried. The destination must be writable for at least the
+  requested object size.
+- Release every nonzero handle exactly once, including error results.
+  Multiple handles can coexist. Each keeps its own result alive.
+
+[tests/library.c](../tests/library.c) shows repeated compilation, buffer
+ownership and shutdown. Run `scripts/check-library.sh` after building
+both the archive driver and the in-process host to compare emitted objects.
+
 ## Binary MIR from a compiler driver
 
 With both `adapters` and `src` on the module search path, call

@@ -31,8 +31,10 @@ particular frontend. The following rules guide new APIs.
 
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
 in-process interface. The following is a **version 1 proposal** for adapter
-fixtures. The driver still uses the [archive interface](coil.md).
-Compiling an archive does not enable direct integration. Keep format 35
+fixtures. The [Linux shared library](coil.md#compile-in-process-on-linux)
+can receive an encoded section in memory. Its versioned C exports
+still use format 35 and do not implement the proposed typed records.
+Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
 
 ### Required input

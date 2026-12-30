@@ -37,6 +37,8 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64-windows wind
 For several functions or separate compilation, the optional
 [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
 selects optimized bodies from a trusted `.ccoil` file by name.
+The [Linux shared library](docs/coil.md#compile-in-process-on-linux)
+accepts native MIR directly from a C or Rust host process.
 Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)
 or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)
 using the target C ABI.

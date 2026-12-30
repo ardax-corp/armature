@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run after build-archive.sh, build-library.sh and build-inprocess.sh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+work=$(mktemp -d target/library-test.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+selector=target/archive-build/debug/armature-select
+host=target/archive-build/debug/armature-inprocess
+"${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
+    adapters/fixtures/group.coil -o "$work/group.ccoil"
+names=$("$selector" "$work/group.ccoil" --closure weighted_total "$work/group.cnmir")
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget tests/library.c -Ltarget -larmature \
+    -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
+"$work/host" "$work/group.cnmir" "$names" >"$work/first.o"
+for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+    for mode in default optimized handler; do
+        options=()
+        if [[ $mode == optimized ]]; then options=(--optimize --unwind-tables); fi
+        if [[ $mode == handler ]]; then options=(on_trap); fi
+        target/armature-emit "$arch" "$names" "$work/group.cnmir" "${options[@]}" >"$work/reference.o"
+        "$host" "$work/group.ccoil" weighted_total "$arch" "${options[@]}" >"$work/actual.o"
+        cmp "$work/actual.o" "$work/reference.o"
+        if [[ $arch == x86_64 && $mode == optimized ]]; then
+            cmp "$work/first.o" "$work/actual.o"
+        fi
+    done
+    echo "$arch in-process and command-line objects match"
+done
+if "$host" "$work/group.ccoil" weighted_total bad-target >"$work/rejected.o" 2>"$work/error"; then
+    echo "expected target rejection" >&2
+    exit 1
+fi
+test ! -s "$work/rejected.o"
+grep -q 'unknown architecture' "$work/error"
+cc -std=c11 -O2 -Wall -Wextra -Werror "$work/first.o" -xc - -o "$work/run" <<'C'
+#include <stdint.h>
+extern double weighted_total(int64_t, double);
+int main(void) {
+    for (int i = -100; i <= 100; ++i) {
+        double base = i * 0.25;
+        if (weighted_total(i, base) != (i > 0 ? base + i + 17 : base)) return 1;
+    }
+    return 0;
+}
+C
+"$work/run"
+echo "embedded object linked and ran 201 calls"
