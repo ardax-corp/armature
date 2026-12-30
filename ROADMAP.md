@@ -180,7 +180,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Expand native Windows and macOS ABI coverage. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
-   scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
+   per-kernel scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
    Add vector parameters and results, automatic vectorization and
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes

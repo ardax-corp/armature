@@ -1,6 +1,7 @@
 // Portable legalizer for verified functions and graphs. Preserve program
 // order and map the vector result to the original destination address.
 use armature::ir::Node;
+use armature::ir::Kernel;
 use armature::ir::Shape;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -18,55 +19,89 @@ use armature::vector_packed::Packing;
 use armature::vector_packed::schedule;
 use armature::vector_packed::supports_products;
 
-fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
+fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
+    let x86 = false;
+    match packing {
+        Packing::Scalar => {
+            return true;
+        },
+        Packing::Custom(supports) => {
+            return !supports(k, shared_fp);
+        },
+        Packing::Sse2 => {
+            x86 = true;
+        },
+        Packing::Neon => {},
+    }
+    // Small kernels fit the unshared bank. Check lane restrictions
+    // before skipping last-use analysis and scheduling.
+    let narrow = k.shape == Shape::I8x16 || k.shape == Shape::I16x8;
+    if !shared_fp &&
+       k.inputs + k.steps.len() <= 16 &&
+       (!x86 || !narrow) &&
+       supports_products(x86, k, None) {
+        return false;
+    }
+    let last = verify_kernel(k).unwrap_or(Vec::new());
+    return schedule(x86, k, last, shared_fp).is_none();
+}
+
+// Scalarizing floating lanes puts the entire body on the shared FP
+// register bank. Decide this before committing to any packed schedule,
+// including schedules in earlier blocks.
+fn requirements(Vec<Node> nodes, Packing packing, bool shared_fp) -> (bool, bool) {
+    let change = false;
     for node in nodes {
         if let Node::Vector(k, _) = node {
-            let x86 = false;
-            match packing {
-                Packing::Scalar => {
-                    return true;
-                },
-                Packing::Custom(supports) => {
-                    if !supports(k, shared_fp) {
-                        return true;
-                    }
-                    continue;
-                },
-                Packing::Sse2 => {
-                    x86 = true;
-                },
-                Packing::Neon => {},
-            }
-            // Small kernels cannot exhaust the 16 or more volatile
-            // vector registers. SSE2 needs an extra permutation check.
-            let narrow = k.shape == Shape::I8x16 || k.shape == Shape::I16x8;
-            if !shared_fp &&
-               k.inputs + k.steps.len() <= 16 &&
-               (!x86 || !narrow) &&
-               supports_products(x86, k, None) {
-                continue;
-            }
-            let last = verify_kernel(k).unwrap_or(Vec::new());
-            if schedule(x86, k, last, shared_fp).is_none() {
-                return true;
+            if fallback(k, packing, shared_fp) {
+                change = true;
+                if shared_fp || k.shape == Shape::F32x4 || k.shape == Shape::F64x2 {
+                    return (true, true);
+                }
             }
         }
     }
-    return false;
+    return (change, shared_fp);
+}
+
+fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
+    let (change, _) = requirements(nodes, packing, shared_fp);
+    return change;
 }
 
 fn edge(Edge e, Vec<int> ids) -> Edge {
     return new Edge(e.target, remap_args(e.args, ids));
 }
 
-fn expand(Block b) -> Result<Block, Error> {
+fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
+    // IDs are block-local. Keep the original block when no region changes.
+    let first = 0;
+    while first < b.nodes.len() {
+        if let Node::Vector(k, _) = b.nodes[first] {
+            if fallback(k, packing, shared_fp) {
+                break;
+            }
+        }
+        first += 1;
+    }
+    if first == b.nodes.len() {
+        return Ok(b);
+    }
     let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
     while ids.len() < b.params.len() {
         ids.push(ids.len());
     }
     let out = Block::new(b.params);
-    for node in b.nodes {
+    for i in 0..first {
+        ids.push(out.push(b.nodes[i]));
+    }
+    for i in first..b.nodes.len() {
+        let node = b.nodes[i];
         if let Node::Vector(k, args) = node {
+            if i != first && !fallback(k, packing, shared_fp) {
+                ids.push(out.push(remap_node(node, ids)));
+                continue;
+            }
             let f = scalarize(k)?;
             let inner = remap_args(args, ids);
             for step in f.nodes {
@@ -87,20 +122,48 @@ fn expand(Block b) -> Result<Block, Error> {
     return Ok(out);
 }
 
-fn expand_function(Function f) -> Result<Function, Error> {
-    let _ = verify(f)?;
-    let b = expand(new Block(f.params, f.nodes, Exit::Return(f.output)))?;
+// Target entry points receive verified IR. Avoid allocating replacement
+// bodies or recomputing types when every kernel can stay packed.
+fn lower_function(Function f, Packing packing, bool shared_fp) -> Result<Option<Function>, Error> {
+    let (change, shared) = requirements(f.nodes, packing, shared_fp);
+    if !change {
+        return Ok(None);
+    }
+    let b = expand(new Block(f.params, f.nodes, Exit::Return(f.output)), packing, shared)?;
     if let Exit::Return(id) = b.exit {
-        return Ok(new Function(f.params, f.result, b.nodes, id));
+        return Ok(Some(new Function(f.params, f.result, b.nodes, id)));
     }
     raise Error::BadBody;
 }
 
-fn expand_graph(Graph g) -> Result<Graph, Error> {
-    validate_graph(g)?;
+fn lower_graph(Graph g, Packing packing, bool shared_fp) -> Result<Option<Graph>, Error> {
+    let change = false;
+    for block in g.blocks {
+        let (needed, shared) = requirements(block.nodes, packing, shared_fp);
+        if needed {
+            change = true;
+            if shared {
+                shared_fp = true;
+                break;
+            }
+        }
+    }
+    if !change {
+        return Ok(None);
+    }
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
-        blocks.push(expand(block)?);
+        blocks.push(expand(block, packing, shared_fp)?);
     }
-    return Ok(new Graph(blocks, g.result));
+    return Ok(Some(new Graph(blocks, g.result)));
+}
+
+fn expand_function(Function f) -> Result<Function, Error> {
+    let _ = verify(f)?;
+    return Ok(lower_function(f, Packing::Scalar, true)? ?? f);
+}
+
+fn expand_graph(Graph g) -> Result<Graph, Error> {
+    validate_graph(g)?;
+    return Ok(lower_graph(g, Packing::Scalar, true)? ?? g);
 }

@@ -1,3 +1,4 @@
+use armature::vector_lower::lower_graph;
 use armature::a64::float_target as arm_fp;
 use armature::x64::float_target as x86_fp;
 use armature::builtins::native_machine;
@@ -253,4 +254,44 @@ test("mixed vector scratch locations never alias allocated FP values") {
         assert!(needs_expansion(nodes, packing, true));
         assert!(!needs_expansion(nodes, packing, false));
     }
+}
+
+// Simulate a target where only the first two kernels have instructions,
+// and the first one needs the full register bank.
+fn test_support(Kernel k, bool shared) -> bool {
+    return k.shape == Shape::I32x4 || (k.shape == Shape::I64x2 && !shared);
+}
+
+test("a later FP fallback revisits earlier kernels using shared registers") {
+    let w = Width::I64;
+    let large = Kernel::new(Shape::I64x2, 1);
+    large.output = large.push(Step::Apply(Binary::Add, 0, 0));
+    let small = Kernel::new(Shape::I32x4, 1);
+    small.output = small.push(Step::Apply(Binary::Sub, 0, 0));
+    let fp = Kernel::new(Shape::F64x2, 1);
+    fp.output = fp.push(Step::Float(FloatOp::Mul, 0, 0));
+    let target = Packing::Custom(test_support);
+    let s = Builder::new([w]);
+    let first = s.push(Node::Vector(large, [0, 0]));
+    let second = s.push(Node::Vector(small, [first, first]));
+    s.end(Exit::Jump(new Edge(1, [second])));
+    let p = s.begin([w]);
+    let last = s.push(Node::Vector(fp, [p, p]));
+    s.end(Exit::Return(last));
+    let graph = localize(s.finish(w))?;
+    let result = lower_graph(graph, target, false)? ?? graph;
+    let _ = verify_graph(result)?;
+    let remaining = 0;
+    for block in result.blocks {
+        for node in block.nodes {
+            if let Node::Vector(k, _) = node {
+                assert!(k.shape == Shape::I32x4);
+                remaining += 1;
+            }
+        }
+    }
+    assert!(remaining == 1);
+    let again = lower_graph(result, target, true)?;
+    assert!(again.is_none());
+    assert!(graph.blocks[0].nodes.len() == 2);
 }

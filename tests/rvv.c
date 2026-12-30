@@ -19,6 +19,8 @@ FLOATING(32);
 FLOATING(64);
 UNARY(broadcast8);
 
+extern word *mul_then_add(word *, const word *, const word *);
+extern word *mul_then_add_blocks(word *, const word *, const word *);
 extern u32 *array_add(u32 *, const u32 *, const u32 *, word);
 extern u32 *sum_nine(u32 *,u32 *,u32 *,u32 *,u32 *,u32 *,u32 *,u32 *,u32 *,u32 *);
 extern double dot_pairs(const double *, const double *, word);
@@ -59,6 +61,10 @@ int check_vectors(void) {
         CHECK_FP(64);
         CHECK(broadcast8);
     }
+
+    word left[] = {7, 9}, right[] = {5, 6};
+    if (mul_then_add(left, left, right) != left || left[0] != 40 || left[1] != 60) return __LINE__;
+    if (mul_then_add_blocks(right, left, right) != right || right[0] != 400 || right[1] != 720) return __LINE__;
 
     u32 a[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, out[4];
     if (array_add(a, a, a, 9) != a + 9 || a[9] != 10) return __LINE__;

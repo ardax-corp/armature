@@ -2,8 +2,7 @@ use armature::ir::buffer_result;
 use armature::vector_packed::emit_inline;
 use armature::scalar_graph::lower_packed_for;
 use armature::vector_packed::Packing;
-use armature::vector_lower::needs_expansion;
-use armature::vector_lower::expand_function;
+use armature::vector_lower::lower_function;
 use armature::convention::Buffer;
 use armature::convention::MixedReturn;
 use armature::wide::has_wide;
@@ -92,8 +91,8 @@ impl Backend for Aapcs {
             widths = verify(f)?;
         }
         let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
-        if needs_expansion(f.nodes, Packing::Neon, mixed) {
-            f = expand_function(f)?;
+        if let Some(lowered) = lower_function(f, Packing::Neon, mixed)? {
+            f = lowered;
             widths = verify(f)?;
             mixed = mixed || has_float(widths);
         }

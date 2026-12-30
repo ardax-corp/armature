@@ -178,10 +178,20 @@ registers or stack slots, so the standalone packed input limits above
 do not apply. Packed intermediates stay within a single node.
 On x86-64 and AArch64, when the enclosing body also uses scalar floating-point values, local
 stack objects or indirect struct results, each vector operation has two
-scratch registers available. This keeps live scalar values safe. If any
-kernel exceeds the available registers or needs unsupported operations,
-Armature expands the whole body's vector nodes to scalar IR. Baseline RV64
-uses this portable path. The V profile has a separate vector register file.
+scratch registers available. This keeps live scalar values safe. Armature
+expands each unsupported kernel to scalar IR and keeps other kernels packed
+where possible. Expanding floating-point lanes can reduce the available
+vector registers across the entire function, including earlier blocks.
+Baseline RV64 expands all kernels. The V profile has a separate vector
+register file.
+
+For example, `mul_then_add` and `mul_then_add_blocks` in
+[examples/vector.coil](../examples/vector.coil) multiply two pairs of
+64-bit integers into the destination, then add the second input in place.
+On SSE2 and NEON the products use scalar instructions and the add stays
+packed. RISC-V V packs both operations. If the destination is the second
+input, the add reads the product twice. Use a distinct destination when
+you need the original second input.
 
 The same example exports `double dot_pairs(const double *x, const double *y,
 uint64_t pairs)`. It multiplies two doubles per iteration, writes them
@@ -211,6 +221,23 @@ replace inline kernels with ordinary loads, operations and stores.
 Verify the result again to rebuild type information before allocation.
 This is also the portable route for the integer-only `GraphCompiler`
 when the expanded graph uses only integers.
+
+For a target with partial SIMD support, pass **verified** IR to
+`armature::vector_lower::lower_function(f, packing, shared_fp)?` or
+`lower_graph(g, packing, shared_fp)?`. A `None` result lets you keep the
+original body and its type information. For `Some(body)`, verify the new
+body before allocating registers. Unchanged blocks can be shared with the
+input. Treat both bodies as immutable.
+
+Use `armature::vector_packed::Packing::Custom(supports)` for a new target.
+The callback `supports(Kernel k, bool shared_fp) -> bool` returns true
+when the emitter can handle the complete kernel with the available
+registers. Set `shared_fp` if the surrounding code already requires scalar
+floating-point allocation. The callback may run again with `shared_fp`
+set to true after a floating-point fallback. Keep it deterministic and
+allow only the same or fewer kernels in that mode. A target with independent
+vector registers can ignore the flag, as in
+[the RISC-V implementation](../src/armature/rvv.coil).
 
 Passing vector values directly in function signatures or across graph
 edges and automatic loop vectorization remain future work.

@@ -1,7 +1,6 @@
 use armature::ir::buffer_result;
 use armature::vector_packed::Packing;
-use armature::vector_lower::needs_expansion;
-use armature::vector_lower::expand_graph;
+use armature::vector_lower::lower_graph;
 use armature::Code;
 use armature::Artifact;
 use armature::graph::Graph;
@@ -105,13 +104,10 @@ fn lower_packed_with(
         }
     }
     let mixed = scalar || needs_scalar_graph(g, types);
-    for block in g.blocks {
-        if needs_expansion(block.nodes, packing, mixed) {
-            g = expand_graph(g)?;
-            types = verify_graph(g)?;
-            mixed = scalar || needs_scalar_graph(g, types);
-            break;
-        }
+    if let Some(lowered) = lower_graph(g, packing, mixed)? {
+        g = lowered;
+        types = verify_graph(g)?;
+        mixed = scalar || needs_scalar_graph(g, types);
     }
     if mixed {
         return emit_scalar_graph(target, make_float(target), g, types);

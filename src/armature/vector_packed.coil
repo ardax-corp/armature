@@ -332,7 +332,7 @@ fn neon_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
     code.word(opcode | (b << 16) | (a << 5) | dst);
 }
 
-// Called only after needs_expansion has checked the whole body. Vector
+// Called only after legalization has checked the whole body. Vector
 // registers are local to this operation, so no scalar call frame is needed.
 fn emit_inline(
     Code code,

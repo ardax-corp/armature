@@ -720,7 +720,8 @@ def check_vectors(arch):
 
     if arch != "riscv64":
         for name, xop, aop in (("array_add", "paddd", "add"), ("double_product", "mulpd", "fmul"),
-                               ("product_delta", "mulpd", "fmul"), ("dot_pairs", "mulpd", "fmul")):
+                               ("product_delta", "mulpd", "fmul"), ("dot_pairs", "mulpd", "fmul"),
+                               ("mul_then_add", "paddq", "add"), ("mul_then_add_blocks", "paddq", "add")):
             ops = []
             for ins in decoder.disasm(cpu.mem_read(symbols[name], 256), symbols[name]):
                 if arch == "x86_64" or ".4s" in ins.op_str or ".2d" in ins.op_str:
@@ -729,6 +730,21 @@ def check_vectors(arch):
                 if ins.mnemonic == "ret":
                     break
             assert (xop if arch == "x86_64" else aop) in ops, (arch, name, ops)
+
+    # The second operation reads the product through the returned pointer.
+    # If the result aliases the right input, both operands have changed.
+    left, right = TOP + 128, TOP + 160
+    pair = struct.Struct("<QQ")
+    for name in ("mul_then_add", "mul_then_add_blocks"):
+        for out in (left, right, TOP + 192):
+            for _ in range(32):
+                a, b = [rng.getrandbits(64) for _ in range(2)], [rng.getrandbits(64) for _ in range(2)]
+                cpu.mem_write(left, pair.pack(*a))
+                cpu.mem_write(right, pair.pack(*b))
+                expected = [(x*y + (x*y if out == right else y)) & ((1 << 64)-1) for x, y in zip(a, b)]
+                assert invoke(name, out, left, right) == out
+                assert cpu.mem_read(out, 16) == pair.pack(*expected), (arch, name, out)
+                count += 1
 
     # Place the second input directly before an unmapped page. Reading
     # a whole vector for a short tail would cross the page boundary.

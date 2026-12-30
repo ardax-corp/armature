@@ -6,8 +6,7 @@ use armature::ir::Kernel;
 use armature::ir::generate;
 use armature::scalar_graph::lower_packed_for;
 use armature::vector_packed::Packing;
-use armature::vector_lower::needs_expansion;
-use armature::vector_lower::expand_function;
+use armature::vector_lower::lower_function;
 use armature::convention::Buffer;
 use armature::convention::MixedReturn;
 use armature::wide::has_wide;
@@ -751,8 +750,8 @@ impl Backend for Rv64 {
             widths = verify(f)?;
         }
         let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
-        if needs_expansion(f.nodes, backend.packing(), mixed) {
-            f = expand_function(f)?;
+        if let Some(lowered) = lower_function(f, backend.packing(), mixed)? {
+            f = lowered;
             widths = verify(f)?;
             mixed = mixed || has_float(widths);
         }

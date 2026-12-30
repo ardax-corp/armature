@@ -123,6 +123,23 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     let changed = g.push(Node::Load(Width::F64, 0));
     g.output = g.push(Node::Float(FloatOp::Sub, changed, old));
     let _ = m.function("product_delta", g)?;
+    // On SSE2 and NEON only the product needs scalar expansion. The
+    // packed add must read the stored product, even across a block edge.
+    let product = Kernel::new(Shape::I64x2, 2);
+    product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
+    let plus = Kernel::new(Shape::I64x2, 2);
+    plus.output = plus.push(Step::Apply(Binary::Add, 0, 1));
+    let chain = Function::new([w, w, w], w);
+    let at = chain.push(Node::Vector(product, [0, 1, 2]));
+    chain.output = chain.push(Node::Vector(plus, [at, at, 2]));
+    let _ = m.function("mul_then_add", chain)?;
+    let start = Block::new([w, w, w]);
+    let ptr = start.push(Node::Vector(product, [0, 1, 2]));
+    start.exit = Exit::Jump(new Edge(1, [ptr, 2]));
+    let finish = Block::new([w, w]);
+    let result = finish.push(Node::Vector(plus, [0, 0, 1]));
+    finish.exit = Exit::Return(result);
+    let _ = m.graph("mul_then_add_blocks", new Graph([start, finish], w))?;
     // The last inputs arrive on the stack. All ten pointers stay live
     // through the first operation, including the repeated destination.
     let add = Kernel::new(Shape::I32x4, 2);
