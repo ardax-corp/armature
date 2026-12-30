@@ -75,9 +75,15 @@ to check an external prototype, `function(name, f)` or `graph(name, g)` to
 compile each definition and `finish()` to serialize the object. Run any
 [IR passes](typed.md#validate-and-optimize) before submitting each body. Function and graph
 IDs share one sequence starting at zero. For source positions, match
-`output.lines` and use the returned `LineWriter`'s `call_sites(id)` and
+`output.lines` and use the returned `LineWriter`'s `call_sites(id)` or
+`symbol_sites(id)` to locate instructions. Use
 `finish_debug(rows)` in place of ordinary finalization. All built-in targets
 supply this capability.
+
+Custom writers providing source maps construct
+`new LineWriter(call_sites, finish_debug, symbol_sites)`. The third callback
+is required and has the same signature as the first. Targets without
+symbol address instructions can pass `call_sites` for both.
 
 To plug in another target, pass your configured ELF module to
 `from_elf(module)`, or construct `new Emitter(declare, function, graph,
@@ -408,6 +414,13 @@ For x86-64 the producer must know instruction boundaries. Use
 `(offset, symbol)` pairs pointing at the x86 CALL opcode, AArch64 BL or
 the first instruction of a RISC-V call pair. Raw artifacts must use the
 same call conventions. Indirect calls lack a named relocation.
+
+Use `symbol_sites(id)?` to include references from `Node::Address` in
+the same list as named calls. Each reference contributes one
+`(offset, symbol)` pair in relocation order, even when two instructions
+are needed. The offset is relative to the function start and points to
+the x86-64 RIP-relative MOV or LEA, AArch64 ADRP or RISC-V AUIPC.
+Both queries work on ELF, Mach-O and COFF.
 
 Each row covers the range through the byte before the next row or the
 function end. Omit untracked functions. Each mapped function starts a

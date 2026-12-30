@@ -70,4 +70,35 @@ for obj, target, caller, source, lines in [
     for hit, line in zip(hits, lines):
         offset = int(hit, 16) - int(arch == "x86_64")
         expect(symbols[caller] + offset, caller, source, line)
-print(f"{arch} linked DWARF source lines passed")
+
+
+# Address materialization and calls share a source map. Only the first
+# instruction of each GOT pair starts a new row.
+statics = root / "statics.o"
+assert run("readelf", "-x", ".text", statics) == run(
+    "readelf", "-x", ".text", root / "plain-statics.o"
+)
+rows = {
+    int(pc, 0): int(line)
+    for line, pc in re.findall(
+        r"statics\.coil\s+(\d+)\s+(\S+)\s+x", run("readelf", "-wL", statics)
+    )
+}
+accesses = []
+for offset, kind, symbol in re.findall(
+    r"^([0-9a-f]+)\s+\S+\s+(\S+)\s+\S+\s+(shared_counter|shared_enabled|shared_scale|labs) [+-]",
+    run("readelf", "-Wr", statics), re.M,
+):
+    if kind == "R_AARCH64_LD64_GOT_LO12_NC":
+        continue
+    pc = int(offset, 16)
+    if arch == "x86_64":
+        pc -= 1 if symbol == "labs" else 3
+    accesses.append((symbol, rows[pc]))
+assert accesses == [
+    ("shared_counter", 11), ("shared_counter", 11), ("shared_counter", 12),
+    ("shared_counter", 39), ("shared_scale", 17), ("shared_scale", 18),
+    ("shared_enabled", 24), ("shared_enabled", 24), ("shared_enabled", 25),
+    ("shared_counter", 34), ("labs", 34),
+], accesses
+print(f"{arch} linked DWARF and static access source lines passed")

@@ -13,7 +13,8 @@ test("target callbacks share definitions, signatures and one unwind table") {
     let f = Function::new([w], w);
     f.output = 0;
     let b = Block::new([w]);
-    b.exit = Exit::Return(b.push(Node::Direct("identity", [0], w)));
+    let pointer = b.push(Node::Address("value"));
+    b.exit = Exit::Return(b.push(Node::Direct("identity", [pointer], w)));
     let g = new Graph([b], w);
     for arch in [
         "x86_64",
@@ -37,7 +38,14 @@ test("target callbacks share definitions, signatures and one unwind table") {
             let sites = lines.call_sites(0)?;
             assert!(sites.len() == 1);
             let (pc, name) = sites[0];
-            let debug = lines.finish_debug([new Line(0, pc, "caller.coil", 7, 3)])?;
+            let refs = lines.symbol_sites(0)?;
+            assert!(refs.len() == 2 && refs[1] == sites[0]);
+            let (start, symbol) = refs[0];
+            assert!(start < pc && symbol == "value");
+            let debug = lines
+                .finish_debug(
+                    [new Line(0, start, "caller.coil", 6, 5), new Line(0, pc, "caller.coil", 7, 3)],
+                )?;
             assert!(debug.len() > bytes.len());
             assert!(out.finish()? == bytes);
             assert!(name == "identity");

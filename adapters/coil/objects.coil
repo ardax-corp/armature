@@ -1,7 +1,7 @@
 use armature::dwarf::Line;
 use armature::graph::Graph;
 use armature::ir::Node;
-use coil::sites::CallOrigin;
+use coil::sites::CallOrigins;
 use text::Searchable;
 use collections::map::HashMap;
 use io::file::read_text;
@@ -17,16 +17,23 @@ fn finish_object(Emitter output) -> Result<Vec<byte>, string> {
     };
 }
 
-// Restore externally visible symbols before target lowering. The three
-// ELF emitters visit direct calls in final block and instruction order.
-fn resolve_calls(Graph graph, HashMap<string, CallOrigin> origins) -> Vec<(string, int)> {
+// Restore externally visible symbols before target lowering. Match
+// surviving calls and addresses in final block and instruction order.
+fn resolve_symbols(Graph graph, CallOrigins origins) -> Vec<(string, int)> {
     let order: Vec<(string, int)> = Vec::new();
     for b in 0..graph.blocks.len() {
         let block = graph.blocks[b];
         for j in 0..block.nodes.len() {
             if let Node::Direct(key, args, w) = block.nodes[j] {
-                if let Some(origin) = origins.get(key) {
+                if let Some(origin) = origins.entries.get(key) {
                     block.nodes[j] = Node::Direct(origin.target, args, w);
+                    order.push((origin.target, origin.value));
+                } else {
+                    order.push((key, -1));
+                }
+            } else if let Node::Address(key) = block.nodes[j] {
+                if let Some(origin) = origins.addresses.get(key) {
+                    block.nodes[j] = Node::Address(origin.target);
                     order.push((origin.target, origin.value));
                 } else {
                     order.push((key, -1));
@@ -73,16 +80,16 @@ fn debug_object(
         if let Some(entry) = locations.get(id << 32) {
             rows.push(entry);
         }
-        let calls = module.call_sites(id)?;
+        let sites = module.symbol_sites(id)?;
         let order = orders[id];
-        if calls.len() != order.len() {
-            raise "unexpected debug call count";
+        if sites.len() != order.len() {
+            raise "unexpected debug symbol count";
         }
-        for j in 0..calls.len() {
-            let (offset, symbol) = calls[j];
+        for j in 0..sites.len() {
+            let (offset, symbol) = sites[j];
             let (target, value) = order[j];
             if symbol != target {
-                raise "unexpected debug call target";
+                raise "unexpected debug symbol target";
             }
             if value >= 0 {
                 if let Some(row) = locations.get((id << 32) | (value + 1)) {

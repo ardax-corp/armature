@@ -16,10 +16,11 @@ impl TrapSite {
     }
 }
 
-// Only the debug driver requests temporary call identities. Graph passes
+// Only the debug driver requests temporary symbol identities. Graph passes
 // can discard or move calls before the final machine layout.
 shared class CallOrigins {
     pub entries: HashMap<string, CallOrigin>,
+    pub addresses: HashMap<string, CallOrigin>,
 }
 
 shared class CallOrigin {
@@ -49,6 +50,16 @@ impl Trace {
             return alias;
         }
         return key;
+    }
+
+    pub fn address_key(string symbol, int value) -> string {
+        if let Some(calls) = self.calls {
+            // Keep address aliases separate from function label resolution.
+            let alias = self.body.show() + ":" + value.show();
+            let _ = calls.addresses.insert(alias, new CallOrigin(symbol, value));
+            return alias;
+        }
+        return symbol;
     }
 
     pub fn find(int value) -> int {

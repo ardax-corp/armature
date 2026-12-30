@@ -185,7 +185,7 @@ fn run() -> Result<(), String> {
         let traverse = output.is_some_and(|(_, closure, _)| closure);
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
         // Preserve source coordinates separately from the executable section.
-        // Key each call by its original result, including calls across objects.
+        // Key calls and static accesses by their original result IDs.
         if let (Some(file), Some(debug)) = (map, debug) {
             let writer = std::fs::File::create_new(file).map_err(|e| e.to_string())?;
             let mut rows = io::BufWriter::new(writer);
@@ -215,6 +215,8 @@ fn run() -> Result<(), String> {
                         MirInst::Call { dest, .. }
                         | MirInst::CallIndirect { dest, .. }
                         | MirInst::ExternCall { dest, .. }
+                        | MirInst::LoadStatic { dest, .. }
+                        | MirInst::StoreStatic { dest, .. }
                         | MirInst::HostInvoke { dest, .. } => *dest,
                         _ => continue,
                     };

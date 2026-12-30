@@ -23,6 +23,7 @@ shared class Session<T> {
 class LineWriter {
     pub call_sites: fn(int) -> Result<Vec<(int, string)>, string>,
     pub finish_debug: fn(Vec<Line>) -> Result<Vec<byte>, string>,
+    pub symbol_sites: fn(int) -> Result<Vec<(int, string)>, string>,
 }
 
 class Emitter {
@@ -38,6 +39,7 @@ fn from_elf(Elf writer) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
+        fn (int id) use (m) => m.writer.symbol_sites(id),
     );
     return new Emitter(
         fn (string name, Vec<Width> params, Width result) use (m) => m
@@ -55,6 +57,7 @@ fn from_macho(Mach writer) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
+        fn (int id) use (m) => m.writer.symbol_sites(id),
     );
     return new Emitter(
         fn (string name, Vec<Width> params, Width result) use (m) => m
@@ -72,6 +75,7 @@ fn from_coff(Coff writer) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
+        fn (int id) use (m) => m.writer.symbol_sites(id),
     );
     return new Emitter(
         fn (string name, Vec<Width> params, Width result) use (m) => m

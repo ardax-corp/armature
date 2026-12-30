@@ -98,6 +98,10 @@ impl Module {
         return self.unit.call_sites(id);
     }
 
+    pub fn symbol_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.symbol_sites(id);
+    }
+
     pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
         let debug = codeview(self.unit.functions, rows)?;
         return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {

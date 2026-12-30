@@ -196,8 +196,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    during emission, including spills, outgoing calls and multiple exits.
    [Linux](docs/modules.md#linux-source-maps), [macOS](docs/modules.md#macos-source-maps)
    and [Windows](docs/modules.md#windows-x64-source-maps) source maps support
-   function entries, direct calls, callbacks and bound host calls from Coil
-   archives. Extend coverage to statements, local variables and inline scopes. Check
+   function entries, direct calls, callbacks, bound host calls and standalone
+   static accesses from Coil archives. Extend coverage to statements, local variables and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind. Test native

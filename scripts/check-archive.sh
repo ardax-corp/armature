@@ -164,9 +164,12 @@ for arch in x86_64 aarch64 riscv64; do
             "${flags[@]}" --unwind-tables 2>"$work/context-sites" || { cat "$work/context-sites" >&2; exit 1; }
         test "$(wc -l < "$work/context-sites")" -eq 10
         "$driver" "$work/statics.ccoil" bump "$arch" "$work/raw-slot.o" --coil-rc --coil-static 0 i64 "${flags[@]}"
+        static_args=(--static 0 shared_counter i64 --static 1 shared_scale f64 --static 2 shared_enabled bool
+                     --extern labs labs i64,i64 --unwind-tables)
         "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/statics.o" \
-            "${flags[@]}" --static 0 shared_counter i64 --static 1 shared_scale f64 --static 2 shared_enabled bool \
-            --extern labs labs i64,i64 --debug-lines --unwind-tables
+            "${flags[@]}" "${static_args[@]}" --debug-lines
+        "$driver" "$work/statics.ccoil" bump,reset_to,set_scale,toggle,magnitude "$arch" "$work/plain-statics.o" \
+            "${flags[@]}" "${static_args[@]}"
         readelf -rW "$work/statics.o" > "$work/static-relocs"
         for symbol in shared_counter shared_scale shared_enabled labs; do
             grep -q " $symbol " "$work/static-relocs"

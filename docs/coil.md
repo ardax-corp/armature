@@ -475,10 +475,15 @@ coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off --allow-l
 coil dissect --mir target/statics.ccoil
 scripts/archive-object.sh target/statics.ccoil bump,reset_to,set_scale,toggle,magnitude \
     x86_64 target/statics.o --static 0 shared_counter i64 --static 1 shared_scale f64 \
-    --static 2 shared_enabled bool --extern labs labs i64,i64
+    --static 2 shared_enabled bool --extern labs labs i64,i64 --debug-lines --unwind-tables
+readelf -wL target/statics.o
 cc -O2 tests/statics.c target/statics.o -o target/check-statics
 target/check-statics
 ```
+
+To inspect the assignment to `scale`, run
+`gdb -ex 'break adapters/fixtures/statics.coil:18' -ex run target/check-statics`.
+Use `x/i $pc` to see the address calculation and `bt` to see the C caller.
 
 The embedding program initializes these symbols before calling any generated
 function. Every caller sees the same storage. Synchronize concurrent writes
@@ -688,6 +693,13 @@ across an `--import` boundary and calls whose results are discarded.
 An intrinsic lowered to instructions or an inline loop has no call
 row. For example, `--allow-memory` inlines a memory copy unless you
 supply `--host 280`.
+
+Each surviving standalone `--static` load or store with a known position
+also gets a row at the first instruction that computes its symbol address.
+For example, the read and write on line 11 of
+[statics.coil](../adapters/fixtures/statics.coil) share a line number.
+The next read maps to line 12. Context-relative `--coil-static` accesses
+have no symbol relocation and get no separate row.
 
 You can set independent
 breakpoints on lines 28 and 29 of [dependencies.coil](../adapters/fixtures/dependencies.coil)

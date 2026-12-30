@@ -9,7 +9,7 @@ use io::sync::eprintln;
 use armature::targets::open_target;
 use coil::objects::finish_object;
 use coil::objects::debug_object;
-use coil::objects::resolve_calls;
+use coil::objects::resolve_symbols;
 use coil::sites::CallOrigins;
 use coil::sites::Trace;
 use collections::map::HashMap;
@@ -220,7 +220,7 @@ fn main() {
     let options = new Imports(handler, bindings, hosts, callbacks, locations, access, globals);
     let trace = Trace::new(locations);
     if source_map != "" {
-        trace.calls = Some(new CallOrigins(HashMap::new()));
+        trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
     }
     let (graphs, sites) = if unwind != "" {
         locations = true;
@@ -252,7 +252,7 @@ fn main() {
     for graph in graphs {
         let ready = prepare(graph, optimize)?;
         if let Some(origins) = trace.calls {
-            orders.push(resolve_calls(ready, origins.entries));
+            orders.push(resolve_symbols(ready, origins));
         }
         if module.graph(names[i], ready).is_err() {
             raise "target cannot emit " + names[i];

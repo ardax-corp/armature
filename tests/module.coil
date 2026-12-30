@@ -1,3 +1,5 @@
+use armature::Artifact;
+use armature::Relocation;
 use armature::data::Pointer;
 use armature::dwarf::Line;
 use armature::elf_unwind::target as unwind_target;
@@ -348,6 +350,10 @@ test("symbol addresses survive remapping and stay out of call site maps") {
     assert!(calls.len() == 1);
     let (at, symbol) = calls[0];
     assert!(symbol == "take_pointer" && at + 1 == output.relocations[1].offset);
+    let refs = m.symbol_sites(id)?;
+    let (load, data) = refs[0];
+    assert!(data == "global" && load + 3 == output.relocations[0].offset);
+    assert!(refs.len() == 2 && refs[1] == calls[0]);
     let _ = m.zeroed("global", 16, 8)?;
     let _ = m.function("again", live)?;
     assert!(m.finish() == m.finish());
@@ -420,4 +426,15 @@ test("unregistered ELF machines reject pointer relocations without losing plain 
     // The final RELA entry directly precedes seven section headers.
     let kind = object.len() - 7 * 64 - 16;
     assert!(object[kind] == 0x34 as byte && object[kind + 1] == 0x12 as byte);
+}
+
+test("symbol locations reject malformed raw x86 address instructions without affecting call queries") {
+    let m = Module::new(Target::SystemV64);
+    let bytes: Vec<byte> = [0x48, 0x8b, 0x04, 0, 0, 0, 0, 0xc3];
+    let fix = new Relocation(3, RelocKind::X86Got32, "external", -4);
+    let id = m.define_artifact("read", new Artifact(bytes, [fix]))?;
+    let calls = m.call_sites(id)?;
+    assert!(calls.len() == 0);
+    assert!(m.symbol_sites(id).is_err());
+    assert!(m.symbol_sites(-1).is_err());
 }

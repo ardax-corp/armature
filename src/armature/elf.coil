@@ -815,6 +815,10 @@ impl Module {
         return self.unit.call_sites(id);
     }
 
+    pub fn symbol_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.symbol_sites(id);
+    }
+
     /// Attach ordered, function-relative source rows to this snapshot.
     pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
         let sections = debug_sections(
