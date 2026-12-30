@@ -4,6 +4,7 @@ use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::fold::fold_graph_constants;
 use armature::simplify::propagate_branches;
+use armature::jumps::bypass_jumps;
 use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::loops::reorder;
@@ -15,6 +16,7 @@ fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
     let passes: Vec<Graph -> Graph> = [
         fold_graph_constants,
         propagate_branches,
+        bypass_jumps,
         merge_blocks,
         remove_dead_values,
     ];

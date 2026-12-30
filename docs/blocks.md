@@ -386,6 +386,7 @@ chooses which integer to return.
 use armature::graph::{Block, Edge, Exit, Graph, transform_graph_many};
 use armature::ir::{Node, Width};
 use armature::simplify::propagate_branches;
+use armature::jumps::bypass_jumps;
 use armature::merge::merge_blocks;
 use armature::dead::remove_dead_values;
 use armature::graph::generate_graph;
@@ -403,14 +404,15 @@ fn main() {
     let fail = Block::new([w]);
     fail.exit = Exit::Trap(0, 0);
     let g = new Graph([entry, join, done, fail], w);
-    let passes: Vec<Graph -> Graph> = [propagate_branches, merge_blocks, remove_dead_values];
+    let passes: Vec<Graph -> Graph> = [propagate_branches, bypass_jumps, merge_blocks, remove_dead_values];
     let compact = transform_graph_many(g, passes)?;
     let code = generate_graph(new SystemV(), compact)?;
 }
 ```
 
-The join becomes a jump. Merging removes the unreachable trap and dead
-value elimination drops the flag. The entry branch still selects the data.
+The join becomes a jump. Bypassing it sends each selected integer directly
+to the return block. Merging removes the unreachable trap and dead value
+elimination drops the flag. The entry branch still selects the data.
 Entry parameters always represent unknown caller inputs, even with jumps
 back to entry. A loop that first supplies true and later false keeps its
 dynamic test.
@@ -422,6 +424,25 @@ Loads and calls do not produce known values.
 The pass rewrites only exits and waits for all reachable paths to agree.
 Storage scales with the number of blocks and reachable parameters. Use
 the local pass to skip the worklist when compile time matters most.
+
+### Bypassing empty jumps
+
+Use `transform_graph(g, bypass_jumps)?` from `armature::jumps` to skip
+blocks containing just a jump. This works even when multiple branches
+enter the same block. For example, an incoming edge carrying `[5, 6, 7]`
+followed by a jump carrying `[2, 0, 0]` becomes one edge carrying
+`[7, 5, 5]`. If both sides of a branch then have the same destination
+and identical arguments, the branch becomes a jump.
+
+The pass keeps the entry signature, all instructions and one block per
+cycle of eligible jumps. It skips jumps that send more arguments than
+the block received, bounding the cost of rewriting shared paths. It walks
+chains iteratively and caches each resolved path. Surviving blocks retain
+their order and local value IDs. Block numbers can change.
+
+Run it after branch propagation and before merging as in the example
+above. Use `merge_blocks` afterward to remove unreachable blocks and
+combine instructions along the newly exposed straight-line paths.
 
 ### Merging blocks and removing dead values
 

@@ -1,0 +1,122 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::passes::remap_args;
+use armature::simplify::same_edge;
+
+// Never expand the argument list on an incoming edge. In particular,
+// many predecessors of a duplicating jump must not multiply its cost.
+fn candidate(Block b) -> bool {
+    if b.nodes.len() == 0 {
+        if let Exit::Jump(e) = b.exit {
+            return e.args.len() <= b.params.len();
+        }
+    }
+    return false;
+}
+
+// A saved edge maps destination parameters to parameters of the
+// forwarding block. Compose it with the source's simultaneous assignment.
+fn follow(Edge e, Vec<int> ids, Vec<Edge> paths) -> Edge {
+    let index = ids[e.target];
+    if index < 0 {
+        return e;
+    }
+    let path = paths[index];
+    return new Edge(path.target, remap_args(path.args, e.args));
+}
+
+fn redirect(Edge e, Vec<int> ids, Vec<Edge> paths) -> Edge {
+    let end = follow(e, ids, paths);
+    return new Edge(~ids[end.target], end.args);
+}
+
+/// Use with transform_graph. Bypass empty jumps even at joins and on
+/// branch edges. Keep entry and one representative of each empty cycle.
+fn bypass_jumps(Graph g) -> Graph {
+    let n = g.blocks.len();
+    let start = 1;
+    while start < n && !candidate(g.blocks[start]) {
+        start += 1;
+    }
+    if start == n {
+        return g;
+    }
+
+    // Negative states are kept (-1), pending (-2), or on the current
+    // walk (-3). A nonnegative index names an already resolved path.
+    let ids: Vec<int> = Vec::with_capacity(n);
+    for i in 0..n {
+        ids.push(
+            if i >= start && candidate(g.blocks[i]) {
+                -2
+            } else {
+                -1
+            },
+        );
+    }
+    let paths: Vec<Edge> = Vec::new();
+    let stack: Vec<int> = Vec::new();
+    for root in start..n {
+        if ids[root] != -2 {
+            continue;
+        }
+        let id = root;
+        while ids[id] == -2 {
+            ids[id] = -3;
+            stack.push(id);
+            if let Exit::Jump(e) = g.blocks[id].exit {
+                id = e.target;
+            }
+        }
+        if ids[id] == -3 {
+            ids[id] = -1;
+        }
+        while stack.len() > 0 {
+            let at = stack.pop() ?? 0;
+            if ids[at] == -1 {
+                continue;
+            }
+            if let Exit::Jump(e) = g.blocks[at].exit {
+                let path = follow(e, ids, paths);
+                ids[at] = paths.len();
+                paths.push(path);
+            }
+        }
+    }
+    if paths.len() == 0 {
+        return g;
+    }
+
+    // Reuse the negative entries for complemented output block IDs.
+    let count = 0;
+    for i in 0..n {
+        if ids[i] < 0 {
+            ids[i] = ~count;
+            count += 1;
+        }
+    }
+    let out: Vec<Block> = Vec::with_capacity(count);
+    for i in 0..n {
+        if ids[i] >= 0 {
+            continue;
+        }
+        let b = g.blocks[i];
+        let exit = match b.exit {
+            Exit::Jump(e) => Exit::Jump(redirect(e, ids, paths)),
+            Exit::Branch(cond, yes, no) => {
+                let a = redirect(yes, ids, paths);
+                let b_edge = redirect(no, ids, paths);
+                if same_edge(a, b_edge) {
+                    Exit::Jump(a)
+                } else {
+                    Exit::Branch(cond, a, b_edge)
+                }
+            },
+            default => b.exit,
+        };
+        out.push(new Block(b.params, b.nodes, exit));
+    }
+    return new Graph(out, g.result);
+}

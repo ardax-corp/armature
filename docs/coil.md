@@ -85,7 +85,8 @@ size target/plain.o target/opt.o
 The adapter first lowers Coil checks and ownership operations. It then
 runs [constant folding](typed.md#integer-constant-folding),
 [branch propagation](blocks.md#propagating-branch-conditions-across-blocks),
-block merging and dead value removal on each graph before loop layout.
+[empty jump removal](blocks.md#bypassing-empty-jumps), block merging and
+dead value removal on each graph before loop layout.
 This applies to generated closure dispatchers too. Each pass result is
 verified. The source site table keeps its original IDs, so it can contain
 unused entries when a check is proven safe. A handler referenced only by

@@ -384,6 +384,47 @@ def propagated_conditions(arch, path):
             raise RuntimeError(f"{arch} partial join constants: {failure}")
 
 
+def forwarded_diamond(arch, path):
+    # The two permutations cancel. The optimized code should match a
+    # straight subtraction, with no remaining comparison or edge copies.
+    entry = Block(5)
+    entry.value = entry.push("eq", 32, 4, entry.push("const", 64, 1))
+    entry.edges = [(1, [1, 0]), (2, [0, 1])]
+    swap = Block(2, edges=[(2, [1, 0])])
+    done = Block(2)
+    done.value = done.push("sub", 64, 0, 1)
+    for seed in (0, 1):
+        failure = check(arch, [entry, swap, done], inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} forwarded diamond: {failure}")
+    command = ["target/test-compile", arch, path, "0", "--prune"]
+    optimized = subprocess.check_output(command)
+    straight = Block(5)
+    straight.value = straight.push("sub", 64, 0, 1)
+    path.write_text(encode([straight]))
+    if optimized != subprocess.check_output(command):
+        raise RuntimeError(f"{arch} redundant diamond survived optimization")
+
+
+def forwarded_loop(arch, path):
+    # Entry and the backedge share a jump that swaps the two data words.
+    # Check every store as well as the final subtraction on either parity.
+    entry = Block(5, edges=[(1, [0, 1, 2, 4])])
+    swap = Block(4, edges=[(2, [1, 0, 2, 3])])
+    body = Block(4)
+    body.push("store", 64, 0)
+    one = body.push("const", 64, 1)
+    count = body.push("sub", 64, 3, one)
+    body.value = body.push("ltu", 32, one, 3)
+    body.edges = [(1, [0, 1, 2, count]), (3, [0, 1])]
+    done = Block(2)
+    done.value = done.push("sub", 64, 0, 1)
+    for seed in range(4):
+        failure = check(arch, [entry, swap, body, done], inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} forwarded loop: {failure}")
+
+
 def dead_loop(arch, path):
     # The accumulator keeps its own previous value live locally, but no
     # observable operation ever consumes it, including after loop exit.
@@ -433,6 +474,8 @@ def main():
             folded_arithmetic(arch, path)
             constant_branches(arch, path)
             propagated_conditions(arch, path)
+            forwarded_diamond(arch, path)
+            forwarded_loop(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)
             delayed_inputs(arch, path)
