@@ -12,10 +12,11 @@ for arch in x86_64 arm64; do
     prefix="target/macho-$arch"
     flags=(-target "$arch-apple-macos11" -ffreestanding -fno-stack-protector -O2)
     coil "${roots[@]}" examples/macho.coil -- "$arch" >"$prefix.o"
+    target=x86_64-macos
+    if [[ $arch == arm64 ]]; then target=aarch64-macos; fi
+    coil "${roots[@]}" testing/platform_vectors.coil -- "$target" >"$prefix-vectors.o"
     imports=()
     if [[ ${1:-} == --adapter ]]; then
-        target=x86_64-macos
-        if [[ $arch == arm64 ]]; then target=aarch64-macos; fi
         bash scripts/platform-imports.sh "$target" "$prefix"
         flags+=(-DCHECK_IMPORTS)
         imports=("$prefix-group.o" "$prefix-series.o" "$prefix-memory.o"
@@ -29,6 +30,6 @@ for arch in x86_64 arm64; do
         extra=(target/darwin-abi.o target/darwin-arm64-c.o)
     fi
     "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -e _run_macho \
-        -o "$prefix-linked" "$prefix-c.o" "$prefix.o" "${extra[@]}" "${imports[@]}"
+        -o "$prefix-linked" "$prefix-c.o" "$prefix.o" "$prefix-vectors.o" "${extra[@]}" "${imports[@]}"
     python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch"
 done

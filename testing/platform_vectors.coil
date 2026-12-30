@@ -1,0 +1,46 @@
+use armature::targets::ObjectWriter;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::generate;
+use armature::vector_abi::PlatformValue;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+    let backend = new PlatformValue(abi);
+    let floats = Kernel::new(Shape::F32x4, 2);
+    let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));
+    floats.output = floats.push(Step::Permute(diff, [3, 2, 1, 0]));
+    let _ = m.define("value_reverse", generate(backend, floats)?)?;
+    let words = Kernel::new(Shape::I32x4, 17);
+    let left = words.push(Step::Apply(Binary::Sub, 16, 0));
+    let right = words.push(Step::Apply(Binary::Add, 3, 4));
+    let middle = words.push(Step::Apply(Binary::Xor, 2, 8));
+    let sum = words.push(Step::Apply(Binary::Add, left, right));
+    words.output = words.push(Step::Apply(Binary::Xor, sum, middle));
+    let _ = m.define("value_words", generate(backend, words)?)?;
+    return m.code.finish();
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let spec = TargetSpec::parse(argv[1])?;
+    let m = spec.open_object(false)?;
+    match build(m, spec.abi) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "vector emission failed";
+        },
+    }
+}

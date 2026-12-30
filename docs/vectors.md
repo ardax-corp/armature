@@ -128,7 +128,8 @@ coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil 
 ## Passing vectors by value
 
 For a standalone function that accepts and returns C vectors, choose
-`ByValue` explicitly. All inputs and the single result have the kernel's
+`ByValue` for a Linux ABI or [`PlatformValue`](#selecting-the-platform-vector-abi)
+for any built-in platform. All inputs and the single result have the kernel's
 shape. This example exports a function that subtracts two groups of four
 floats and reverses the lanes.
 
@@ -183,6 +184,67 @@ registers a0–a7. Later vectors occupy consecutive 16-byte stack slots.
 The result arrives in a0 and a1, even for floating-point lanes. Each
 input uses two of the 256 scalar argument slots, allowing up to 128
 inputs subject to the frame limit. To enable RVV, use the typed form below.
+
+### Selecting the platform vector ABI
+
+Use `armature::vector_abi::PlatformValue` with the same target description
+you use to open the object writer. The following program creates the
+bytes of a Windows object exporting `add4`. Substitute `x86_64-macos`,
+`aarch64-macos`, `x86_64`, `aarch64` or `riscv64` to cross-compile it.
+
+```coil
+use tests::assert;
+use armature::ir::{Binary, Error};
+use armature::targets::{ObjectWriter, PlatformAbi, TargetSpec};
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_abi::PlatformValue;
+
+fn build(ObjectWriter writer, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let bytes = generate(new PlatformValue(abi), k)?;
+    let _ = writer.define("add4", bytes)?;
+    return writer.code.finish();
+}
+
+fn main() {
+    let target = TargetSpec::parse("x86_64-windows")?;
+    let writer = target.open_object(false)?;
+    match build(writer, target.abi) {
+        Ok(object) => {
+            assert!(object.len() > 0);
+        },
+        Err(_) => {
+            raise "vector emission failed";
+        },
+    }
+}
+```
+
+Declare the function with the default C convention in Clang.
+
+```c
+typedef unsigned int words4 __attribute__((vector_size(16)));
+extern words4 add4(words4, words4);
+```
+
+- Linux uses the conventions above. Both RISC-V target names use the
+  baseline LP64D implementation for this API.
+- Intel and Apple Silicon Macs use XMM0–7 and V0–7 respectively, then
+  consecutive 16-byte stack slots. This applies to homogeneous vector
+  signatures only.
+- Windows x64 passes pointers to caller-provided vector copies in RCX,
+  RDX, R8 and R9, then on the stack after the 32-byte home area. The
+  result is in XMM0. Use the default convention, leaving `__vectorcall`
+  off the declaration. No additional pointer indirection is needed in C.
+
+Windows leaf kernels have six volatile SIMD registers. The scheduler
+rejects kernels that exceed this limit, variable integer shifts, byte
+and halfword permutations, and integer products other than I16x8.
+Dead operations do not consume scratch registers. The generated leaf
+does not adjust the stack or modify nonvolatile registers. See the
+[generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
+for an example with 17 arguments and unused positions.
 
 ## Calling a kernel with I128 values
 

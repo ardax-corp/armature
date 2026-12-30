@@ -1,4 +1,5 @@
 // Freestanding Clang/MSVC ABI caller. This object has no CRT dependencies.
+#include "platform_vectors.h"
 typedef unsigned long long word;
 #ifdef CHECK_IMPORTS
 #include "platform_imports.h"
@@ -46,6 +47,7 @@ static double check(int a, double b, word c, double d, float e, _Bool f) {
 #include "static_data.h"
 
 word run_win64(word a, word b) {
+    if (!check_vectors(a, b)) return 8;
 #ifdef CHECK_IMPORTS
     if (!check_imports(a)) return 6;
 #endif

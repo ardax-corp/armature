@@ -45,6 +45,7 @@ jobs:
             target/aarch64-macos-data.o
             target/x86_64-macos-data.o
             target/macho-x86_64.o
+            target/macho-*-vectors.o
             target/macho-*-atomics.o
             target/macho-*-atomic-calls.o
           if-no-files-found: error
@@ -139,6 +140,10 @@ jobs:
           path: target
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
+      - name: Check fixed vector calls with native Clang
+        run: |
+          clang -O2 -DVECTOR_MAIN -x c tests/platform_vectors.h -x none "target/macho-$(uname -m)-vectors.o" -o target/check-vectors
+          target/check-vectors
       - name: Check initialized and zero-filled data and pointer relocations
         run: |
           arch=$(uname -m)

@@ -1,4 +1,5 @@
 // Freestanding macOS caller and callee. No SDK or system libraries needed.
+#include "platform_vectors.h"
 typedef unsigned long long word;
 #ifdef CHECK_IMPORTS
 #include "platform_imports.h"
@@ -11,6 +12,7 @@ word adjust(word a, word b) {
 }
 
 word run_macho(word a, word b) {
+    if (!check_vectors(a, b)) return 8;
 #ifdef CHECK_IMPORTS
     if (!check_imports(a)) return 6;
 #endif

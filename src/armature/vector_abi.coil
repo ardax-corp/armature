@@ -1,0 +1,74 @@
+// Fixed 128-bit vector calls with the platform's default C convention.
+use armature::Code;
+use armature::builtins::Native;
+use armature::ir::Error;
+use armature::targets::PlatformAbi;
+use armature::vector::Kernel;
+use armature::vector::VectorBackend;
+use armature::vector_native::ByValue;
+use armature::vector_packed::arithmetic_mask;
+use armature::vector_packed::schedule_mask;
+use armature::vector_packed::memory;
+use armature::vector_packed::emit_steps;
+use armature::vector_packed::rr;
+use armature::x64::address;
+
+class PlatformValue {
+    pub abi: PlatformAbi,
+}
+
+impl VectorBackend for PlatformValue {
+    pub fn emit_vector(PlatformValue backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
+        // Homogeneous vector-only signatures share the same register
+        // and overflow argument layout on Linux and Darwin.
+        let target = match backend.abi {
+            PlatformAbi::LinuxSystemV => Native::SystemV64,
+            PlatformAbi::MacX86_64 => Native::SystemV64,
+            PlatformAbi::LinuxAapcs64 => Native::Aapcs64,
+            PlatformAbi::AppleArm64 => Native::Aapcs64,
+            PlatformAbi::LinuxLp64d => Native::Lp64d,
+            PlatformAbi::WindowsX64 => {
+                return win64_value(k, last);
+            },
+        };
+        let leaf = new ByValue(target);
+        return leaf.emit_vector(k, last);
+    }
+}
+
+// Default Win64 passes each vector by a pointer to a private copy.
+// Return in XMM0. Keep this a leaf so no unwind record is required.
+fn win64_value(Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
+    // Synthesized SSE2 products need XMM14 and XMM15, both nonvolatile.
+    if arithmetic_mask(true, k, Some(last), 0xffff) != 0xffff {
+        raise Error::Unsupported("Win64 vector arithmetic requires unavailable scratch registers");
+    }
+    let regs = match schedule_mask(k, last, 0x3f, true) {
+        Some(plan) => plan,
+        None => {
+            raise Error::Unsupported("Win64 vector kernel requires a volatile register schedule");
+        },
+    };
+    let code = Code::reserve(16 + k.steps.len() * 5);
+    let args = [1, 2, 8, 9];
+    for id in 0..k.inputs {
+        if regs[id] < 0 {
+            continue;
+        }
+        let base = 0;
+        if id < 4 {
+            base = args[id];
+        } else {
+            // The return address precedes four home slots. Load the
+            // pointer into RAX without disturbing any argument register.
+            address(code, 0x8b, true, 4, 0, -1, 8 + id * 8);
+        }
+        memory(code, regs[id], base, false);
+    }
+    emit_steps(code, true, k, regs);
+    if regs[k.output] != 0 {
+        rr(code, 0x6f, 0, regs[k.output]);
+    }
+    code.emit(0xc3);
+    return Ok(code.finish());
+}

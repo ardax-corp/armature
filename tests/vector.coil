@@ -1,3 +1,5 @@
+use armature::vector_abi::PlatformValue;
+use armature::targets::PlatformAbi;
 use armature::vector_lower::lower_graph;
 use armature::a64::float_target as arm_fp;
 use armature::x64::float_target as x86_fp;
@@ -461,4 +463,40 @@ test("per-lane shifts use NEON and fall back on SSE2 for every integer width") {
     let floats = Kernel::new(Shape::F32x4, 2);
     floats.output = floats.push(Step::Apply(Binary::ShrU, 0, 1));
     assert!(matches!(Err(Error::MixedWidths(2)), verify(floats)));
+}
+
+test("Win64 vector leaves never clobber nonvolatile SIMD registers") {
+    let win = new PlatformValue(PlatformAbi::WindowsX64);
+    for n in [6, 7] {
+        let k = Kernel::new(Shape::I32x4, n);
+        k.output = 0;
+        for i in 1..n {
+            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        }
+        assert!(generate(win, k).is_ok() == (n == 6));
+    }
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        let k = Kernel::new(shape, 2);
+        k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+        assert!(generate(win, k).is_ok() == (shape == Shape::I16x8));
+        k.output = 1;
+        assert!(generate(win, k).is_ok());
+    }
+}
+
+test("platform vector selection keeps register and stack argument positions") {
+    let k = Kernel::new(Shape::I32x4, 17);
+    k.output = k.push(Step::Apply(Binary::Add, 16, 1));
+    for pair in [
+        (PlatformAbi::LinuxSystemV, Native::SystemV64),
+        (PlatformAbi::MacX86_64, Native::SystemV64),
+        (PlatformAbi::AppleArm64, Native::Aapcs64),
+        (PlatformAbi::LinuxAapcs64, Native::Aapcs64),
+        (PlatformAbi::LinuxLp64d, Native::Lp64d),
+    ] {
+        let (platform, native) = pair;
+        let actual = generate(new PlatformValue(platform), k)?;
+        let expected = generate(new ByValue(native), k)?;
+        assert!(actual == expected);
+    }
 }
