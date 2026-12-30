@@ -871,6 +871,22 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    names = ("positive_value", "forward_positive", "save_table")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    field = struct.pack("<B3I", 11, 28, 0, 0)
+    store = struct.pack("<B4IB", 12, 30, 28, 1, 26, 0)
+    clear = struct.pack("<B3I", 34, 62, 2, 61)
+    drop = struct.pack("<BIIB", 53, 57, 28, 0)
+    assert data.count(field) == data.count(store) == data.count(clear + drop) == 1
+    for old, bad, error in [
+        (field, struct.pack("<B3I", 11, 28, 2, 0), "wrong MIR builder destination field"),
+        (field, struct.pack("<B3I", 11, 28, 0, 1), "wrong MIR builder destination field"),
+        (store, struct.pack("<B4IB", 12, 30, 0, 1, 26, 0), "wrong MIR builder store target"),
+        (clear, struct.pack("<B3I", 34, 62, 1, 61), "wrong MIR builder input clear"),
+        (drop, struct.pack("<BIIB", 53, 57, 8, 0), "unexpected MIR cleanup word"),
+    ]:
+        reject(data.replace(old, bad), error, *opts)
     data = prefix + bodies["build_line"]
     opts = ("build_line", *args, "--defer", "queue_cleanup")
     field = struct.pack("<B3I", 11, 6, 0, 1)

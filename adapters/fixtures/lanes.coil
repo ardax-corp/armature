@@ -145,6 +145,19 @@ shared class Line {
     pub xs: Vec<int>,
 }
 
+shared class Table {
+    pub rows: Vec<Vec<Option<int>>>,
+}
+
+#[inline(never)]
+fn save_table(Table table, int dest, Line line) {
+    let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
+    for x in line.xs {
+        v.push(forward_positive(x));
+    }
+    table.rows[dest] = v;
+}
+
 #[inline(never)]
 fn save_line(Vec<Vec<Option<int>>> rows, int dest, Line line) {
     let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
@@ -232,6 +245,9 @@ fn main() {
     set_row(nested, 0, [Some(13)]);
     println(row_value(nested, 0, 0).show())?;
     let line = new Line(2, [1, 2, 3]);
+    let table = new Table(nested);
+    save_table(table, 0, line);
+    println(row_value(table.rows, 0, 0).show())?;
     save_line(nested, 0, line);
     save_options(nested, 0, [1, 2]);
     clear_entry(nested, 0, 0);

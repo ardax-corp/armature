@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 527 allocation calls, 204 structural comparisons,
-153 string comparisons, 3334 length reads,
-102 word views, 51 packed single-precision views, 1671 indexed reads, 407 two-word reads,
-153 row conversion calls, 152 reservations, 626 two-word appends, 85 two-word stores,
-255 indexed writes, 51 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 1911 retains and 1089 release calls to the
-real runtime. Of these calls, 177 retains and 132 releases pass zero and have no effect. Of the 34 string stores,
+elements. Link-time wrappers forward 544 allocation calls, 204 structural comparisons,
+153 string comparisons, 3504 length reads,
+102 word views, 51 packed single-precision views, 1756 indexed reads, 441 two-word reads,
+170 row conversion calls, 169 reservations, 677 two-word appends, 85 two-word stores,
+272 indexed writes, 68 field uniqueness checks, 68 element uniqueness
+checks, 119 appends, 34 reference stores, 2030 retains and 1174 release calls to the
+real runtime. Of these calls, 211 retains and 149 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2278,7 +2278,7 @@ uses a shared class so Coil preserves the object handle at the call
 boundary and the test exercises the field reads.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line \
+scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table \
     x86_64 target/line.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2287,6 +2287,10 @@ scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line \
 - `save_line(context, rows, index, line)` replaces an existing row of
   `Vec<Vec<Option<int>>>` with Some(x) for each positive x and None
   otherwise. Pass a writable outer vector and a signed I64 index.
+- `save_table(context, table, index, line)` performs the same replacement
+  in `table.rows`. Pass a live, writable `Table` object. Keep it alive for
+  the call and read the updated vector from the field afterward. If the
+  vector was shared, another reference still sees the previous rows.
 
 Keep the line alive through the call. The capacity comes from the first
 field read. After reserving space, Armature checks the object again,
@@ -2298,6 +2302,15 @@ retained input handle. Each word is zero outside its ownership interval.
 For `save_line`, two more words follow for temporary option results.
 The scalar producer in this fixture leaves both zero. Copy the full buffer
 before returning from the hook.
+
+For `save_table`, the runtime makes the destination field unique after
+the loop. Armature converts the new row, reloads the same field and
+retains its current vector before checking the destination index. The
+destination reuses the second cleanup word because the input has already
+been released. A failure during copy-on-write, conversion or field
+validation leaves that word zero. A bounds or store failure queues
+both the builder and the destination. On success Armature releases the
+destination first and then the builder.
 
 ### Store and read rows of pairs or numeric options
 

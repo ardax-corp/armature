@@ -114,6 +114,7 @@ three_args SAVE_PAIRS, save_pairs, lanes
 three_args SAVE_OPTIONS, save_options, lanes
 array_body BUILD_LINE, build_line, lanes
 three_args SAVE_LINE, save_line, lanes
+three_args SAVE_TABLE, save_table, lanes
 array_body BUILD_PAIRS, build_pairs, lanes
 array_body MAKE_PAIRS, make_pairs, lanes
 array_body MAKE_OPTIONS, make_options, lanes

@@ -1356,14 +1356,16 @@ impl Reader {
         return Ok(slot);
     }
 
-    // Reload the field after reservation. The earlier borrow only
-    // provided the capacity and cannot stand in for the retained input.
-    fn builder_input(
+    // Load the input after reservation or the destination after COW.
+    // The two field lifetimes are disjoint and share a cleanup word.
+    fn builder_field(
         Source entry,
         Source block,
         int context,
         string handler,
         Trace trace,
+        int owner,
+        int slot,
     ) -> Result<(int, int), string> {
         let input = self.builder_handle()?;
         let object = self.word()?;
@@ -1371,6 +1373,9 @@ impl Reader {
             raise "expected borrowed MIR builder input object";
         }
         let number = self.word()?;
+        if owner >= 0 && (owner != object || slot != number) {
+            raise "wrong MIR builder destination field";
+        }
         let address = self.field_address(block, object, number, handler + "!field", input, trace);
         self.load_word(block, Width::I64, address, 0);
         block.outputs.push(input);
@@ -1382,11 +1387,13 @@ impl Reader {
         self.expect(6)?;
         let home = self.builder_home(block, input)?;
         self.runtime_count(block, handler, context, input, 0);
-        self.expect(10)?;
-        let length = self.value(Width::I64)?;
-        self.pad_word(input)?;
-        block.nodes.push(Node::Direct(handler + "!len", [input], Width::I64));
-        block.outputs.push(length);
+        if owner < 0 {
+            self.expect(10)?;
+            let length = self.value(Width::I64)?;
+            self.pad_word(input)?;
+            block.nodes.push(Node::Direct(handler + "!len", [input], Width::I64));
+            block.outputs.push(length);
+        }
         return Ok((input, home));
     }
 
@@ -2208,6 +2215,23 @@ impl Reader {
         return Ok(mask);
     }
 
+    fn release_builder_word(Source block, string handler, int context, int value, int home) {
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        let empty = self.value(Width::I64)?;
+        block.nodes.push(Node::Const(Width::I64, 0));
+        block.outputs.push(empty);
+        self.expect(34)?;
+        self.builder_clear(block, home)?;
+        self.expect(53)?;
+        let token = self.value(Width::Bool)?;
+        self.pad_word(value)?;
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        self.runtime_count(block, handler, context, value, 1);
+    }
+
     // A fresh builder already owns the row. Convert it in place and
     // release that owner only after the outer store acquired its own.
     fn store_builder(
@@ -2216,6 +2240,9 @@ impl Reader {
         int context,
         string handler,
         Trace trace,
+        int owner,
+        int slot,
+        HashMap<int, int> elements,
     ) -> Result<int, string> {
         let boxed = self.builder_handle()?;
         let row = self.builder_handle()?;
@@ -2231,10 +2258,33 @@ impl Reader {
         block.outputs.push(boxed);
         self.check_bail(block, handler, context, trace, boxed);
 
+        let destination = -1;
+        let home = -1;
+        if owner >= 0 {
+            self.expect(11)?;
+            let (field, retained) = self.builder_field(
+                entry,
+                block,
+                context,
+                handler,
+                trace,
+                owner,
+                slot,
+            )?;
+            if !elements.insert(field, 1) {
+                raise "duplicate MIR builder destination";
+            }
+            destination = field;
+            home = retained;
+        }
         self.expect(12)?;
         let dst = self.builder_handle()?;
         let outer = self.word()?;
-        if !self.is_borrowed_argument(entry, outer) {
+        if owner >= 0 {
+            if outer != destination {
+                raise "wrong MIR builder store target";
+            }
+        } else if !self.is_borrowed_argument(entry, outer) {
             raise "expected borrowed MIR reference argument";
         }
         let index = self.value(w)?;
@@ -2249,20 +2299,10 @@ impl Reader {
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
 
-        self.expect(0)?;
-        self.pad_word(0)?;
-        self.pad_word(0)?;
-        let empty = self.value(w)?;
-        block.nodes.push(Node::Const(w, 0));
-        block.outputs.push(empty);
-        self.expect(34)?;
-        self.builder_clear(block, -1)?;
-        self.expect(53)?;
-        let token = self.value(Width::Bool)?;
-        self.pad_word(row)?;
-        self.expect(0)?;
-        let _ = self.home_words.insert(token);
-        self.runtime_count(block, handler, context, row, 1);
+        if owner >= 0 {
+            self.release_builder_word(block, handler, context, destination, home)?;
+        }
+        self.release_builder_word(block, handler, context, row, -1)?;
         return Ok(mask);
     }
 
@@ -3741,6 +3781,7 @@ impl Reader {
         let option_builder = false;
         let tuple_builder = false;
         let stored_mask = -1;
+        let destination_field = false;
         let builder_input = -1;
         let input_home = -1;
         let dropped_words: HashSet<int> = HashSet::new();
@@ -4008,7 +4049,15 @@ impl Reader {
                    i == reserved_at + 1 &&
                    i + 5 <= count &&
                    builder_input < 0 {
-                    let (input, home) = self.builder_input(entry, block, context, handler, trace)?;
+                    let (input, home) = self.builder_field(
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                        -1,
+                        -1,
+                    )?;
                     if !elements.insert(input, 1) {
                         raise "duplicate MIR builder input";
                     }
@@ -4069,13 +4118,51 @@ impl Reader {
                     consumed = i + 4;
                     continue;
                 }
-                if builder && scalar_return && tag == 48 && i + 5 <= count {
-                    let mask = self.store_builder(entry, block, context, handler, trace)?;
+                if builder && scalar_return && (tag == 48 || tag == 14) {
+                    let size = if tag == 14 {
+                        13
+                    } else {
+                        5
+                    };
+                    if i + size > count {
+                        raise "incomplete MIR builder store";
+                    }
+                    let owner = -1;
+                    let slot = -1;
+                    if tag == 14 {
+                        let (_, object, number) = self.mutate(
+                            entry,
+                            block,
+                            rows,
+                            context,
+                            handler,
+                            trace,
+                            tag,
+                        )?;
+                        if !self.is_borrowed_argument(entry, object) {
+                            raise "expected borrowed MIR builder destination";
+                        }
+                        owner = object;
+                        slot = number;
+                        self.expect(48)?;
+                        products = true;
+                        destination_field = true;
+                    }
+                    let mask = self.store_builder(
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                        owner,
+                        slot,
+                        elements,
+                    )?;
                     if stored_mask >= 0 && mask != stored_mask {
                         raise "inconsistent MIR builder masks";
                     }
                     stored_mask = mask;
-                    consumed = i + 5;
+                    consumed = i + size;
                     continue;
                 }
                 if builder && tag == 47 {
@@ -5063,7 +5150,7 @@ impl Reader {
             }
         }
         let element_homes = self.homes.len();
-        let pair_base = if builder_input >= 0 {
+        let pair_base = if builder_input >= 0 || destination_field {
             2
         } else {
             1

@@ -307,11 +307,21 @@ fn verify_elements(
                     if live[0] != zero || active >= 0 || !elements.contains(block.outputs[j]) {
                         raise "overlapping MIR lane builders";
                     }
+                } else if builder && key == handler + "!unique" {
+                    // Input and destination reuse the same cleanup slot.
+                    if active < 0 || live[0] == zero || pair_base != 2 || live[1] != zero {
+                        raise "invalid MIR builder destination lifetime";
+                    }
+                    fields.clear();
                 } else if builder && key == handler + "!box" {
                     if active < 0 || live[0] == zero || args[1] != live[0] {
                         raise "inactive MIR builder conversion";
                     }
                 } else if builder && key == handler + "!writing" {
+                    if position(blocks[0].inputs, args[1]) < 0 &&
+                       (pair_base != 2 || live[1] != args[1]) {
+                        raise "inactive MIR builder destination";
+                    }
                     for id in live {
                         args.push(id);
                     }
