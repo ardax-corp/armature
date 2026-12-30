@@ -272,6 +272,12 @@ impl Imports {
     }
 }
 
+enum FieldMode {
+    Normal,
+    Builder,
+    Shared(int),
+}
+
 enum Retention {
     Disabled,
     Hook(string),
@@ -3537,6 +3543,90 @@ impl Reader {
         return Ok(dst);
     }
 
+    // An input is shared across a child call, a unit variant
+    // and a parent allocation. Only the share has a compiler home. The
+    // child needs a second cleanup word until the parent acquires it.
+    fn shared_object(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int count,
+        bool owned,
+    ) -> Result<(int, Source), string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        let share = self.heap_def(defs)?;
+        let input = self.word()?;
+        self.borrowed_argument(entry, input)?;
+        self.expect(0)?;
+        self.pad_word(0xffffffff)?;
+        self.expect(15)?;
+        let alias = self.heap_def(defs)?;
+        self.pad_word(share)?;
+        self.reference_count(defs, 52, share)?;
+        self.reference_home(defs, 0, share)?;
+        if owned {
+            self.reference_count(defs, 53, input)?;
+            count -= 1;
+        }
+
+        // A pinned input can be copied. All subsequent operations must
+        // use the returned handle, including on the cleanup path.
+        let w = Width::I64;
+        let zero = self.temporary(block, Node::Const(w, 0));
+        block.nodes.push(Node::Direct(handler + "!cow", [context, input, zero], w));
+        block.outputs.push(alias);
+        self.check_bail(block, handler, context, trace, share);
+        self.runtime_count(block, handler, context, alias, 0);
+        let initial = zero;
+        if owned {
+            // The input remains live only until the share has succeeded
+            // and acquired its own reference. The child cannot borrow it.
+            initial = input;
+            self.runtime_count(block, handler, context, input, 1);
+        }
+        self.expect(8)?;
+        let uses: Vec<int> = Vec::new();
+        let live = if owned {
+            Source::new(0)
+        } else {
+            entry
+        };
+        let (child, _, _) = self.managed_call(true, uses, live, block, context, handler, trace)?;
+        if uses.len() != 0 || !defs.insert(child, 0) {
+            raise "invalid MIR shared constructor call";
+        }
+        self.expect(16)?;
+        let unit = self.heap_def(defs)?;
+        self.expect(2)?;
+        let tag = self.word()?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        self.frozen_enum(block, handler, context, trace, unit, tag);
+
+        // Seven instructions precede the parent, six clear and release
+        // the temporaries after its ordered field stores.
+        self.expect(16)?;
+        let fields: Vec<int> = [alias, child, unit];
+        let object = self.runtime_object(
+            entry,
+            block,
+            handler,
+            context,
+            trace,
+            count - 13,
+            FieldMode::Shared(share),
+            fields,
+            defs,
+        )?;
+        let guarded = child_guards(block, handler, fields, 2, 0, zero, 4, initial)?;
+        return Ok((object, guarded));
+    }
+
     // Decode the final sequence of child calls, optionally following
     // a conditional child and its merge into a new compiler home.
     fn nested_object(
@@ -3590,7 +3680,7 @@ impl Reader {
             context,
             trace,
             remaining - clears,
-            false,
+            FieldMode::Normal,
             children,
             defs,
         )?;
@@ -3607,6 +3697,7 @@ impl Reader {
             initial,
             empty,
             children.len() + 1,
+            empty,
         )?;
         return Ok((dst, children.len(), guarded));
     }
@@ -3621,10 +3712,16 @@ impl Reader {
         int context,
         Trace trace,
         int remaining,
-        bool wrap_builder,
+        FieldMode mode,
         Vec<int> children,
         HashMap<int, int> defs,
     ) -> Result<int, string> {
+        let wrap_builder = mode == FieldMode::Builder;
+        let shared_input = match mode {
+            FieldMode::Shared(id) => id,
+            default => -1,
+        };
+        let unit_result = -1;
         for id in entry.inputs {
             let _ = defs.insert(id, 0);
         }
@@ -3707,13 +3804,16 @@ impl Reader {
                 if child >= children.len() ||
                    value != children[child] ||
                    layout != 2 ||
-                   (tag == 62) != (child + 1 == children.len()) {
+                   (tag == 62) != (shared_input < 0 && child + 1 == children.len()) {
                     raise "invalid MIR child field ownership";
                 }
                 if tag == 13 {
                     self.runtime_count(block, handler, context, value, 0);
                 }
                 child += 1;
+                if shared_input >= 0 && child == children.len() {
+                    unit_result = result;
+                }
             } else if tag == 13 {
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
@@ -3734,6 +3834,17 @@ impl Reader {
         }
         if child != children.len() {
             raise "missing MIR child field";
+        }
+        if shared_input >= 0 {
+            self.clear_reference(defs, 0)?;
+            self.reference_count(defs, 53, shared_input)?;
+            self.reference_count(defs, 53, children[1])?;
+            self.reference_count(defs, 52, unit_result)?;
+            self.reference_count(defs, 53, unit_result)?;
+            self.runtime_count(block, handler, context, children[0], 1);
+            self.runtime_count(block, handler, context, children[1], 1);
+            // The final store returns the frozen enum. Its balanced
+            // retain/release has no effect on a unit variant.
         }
         return Ok(dst);
     }
@@ -4110,6 +4221,7 @@ impl Reader {
         let builder = false;
         let scalar_builder = false;
         let child_homes = 0;
+        let consuming_constructor = false;
         let child_branch: Option<ChildBranch> = None;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
@@ -4300,6 +4412,30 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                if tag == 14 &&
+                   i == 0 &&
+                   n == 1 &&
+                   count >= 18 &&
+                   kind == 3 &&
+                   (!owned || (arity == 1 && owners.len() == 1 && zero < 0 && count >= 19)) &&
+                   retention == Retention::Cleanup {
+                    let (object, guarded) = self.shared_object(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        count,
+                        owned,
+                    )?;
+                    consuming_constructor = owned;
+                    block = guarded;
+                    retained = object;
+                    child_homes = 2;
+                    constructed = true;
+                    checked_helpers = true;
+                    break;
+                }
                 if tag == 8 &&
                    i == 0 &&
                    index == 0 &&
@@ -4489,7 +4625,7 @@ impl Reader {
                         context,
                         trace,
                         3,
-                        true,
+                        FieldMode::Builder,
                         Vec::new(),
                         HashMap::new(),
                     )?;
@@ -5507,7 +5643,7 @@ impl Reader {
                             context,
                             trace,
                             count - i,
-                            false,
+                            FieldMode::Normal,
                             Vec::new(),
                             HashMap::new(),
                         )?;
@@ -5645,6 +5781,9 @@ impl Reader {
             if owned && niche_result && ((term == 2) != (retained >= 0)) {
                 raise "expected MIR niche transfer at return";
             }
+            if consuming_constructor && term != 2 {
+                raise "expected shared MIR constructor return";
+            }
             if scalar_builder && constructed && term != 2 {
                 raise "expected MIR builder object return";
             }
@@ -5778,6 +5917,9 @@ impl Reader {
                     returned = true;
                 } else if owned {
                     block.operand = self.word()?;
+                    if consuming_constructor && block.operand != retained {
+                        raise "wrong shared MIR constructor result";
+                    }
                     if niche_result && block.operand != retained {
                         raise "wrong MIR niche transfer result";
                     }
@@ -6000,7 +6142,9 @@ impl Reader {
         if elements.len() == 0 && cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
         }
-        if owned {
+        // shared_object already verifies the full straight-line lifetime
+        // of the sole input, including its release before the child call.
+        if owned && !consuming_constructor {
             for cast in unwraps {
                 let _ = transfers.insert(cast.dst, cast.object);
             }

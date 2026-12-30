@@ -64,7 +64,24 @@ fn last_batch(bool left, int a, int b) -> Batch {
     return new Batch(first, a, second, b, third);
 }
 
+enum Stage {
+    Ready,
+    Done(int),
+}
+
+shared class Workspace {
+    pub ids: Vec<int>,
+    pub pending: Vec<Buffers>,
+    pub stage: Stage,
+}
+
+#[inline(never)]
+fn workspace(Vec<int> ids) -> Workspace {
+    return new Workspace(ids, Vec::new(), Stage::Ready);
+}
+
 fn main() {
+    println(workspace([7, 9]).ids[1].show())?;
     println(last_batch(false, 3, 5).third.size.show())?;
     println(select_batch(false, true, 3, 5).first.size.show())?;
     println(choose_batch(true, 3, 5).second.size.show())?;

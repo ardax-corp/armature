@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 719 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 722 allocation calls, 204 structural comparisons,
 153 string comparisons, 4524 length reads,
 102 word views, 51 packed single-precision views, 2232 indexed reads, 679 two-word reads,
 221 row conversion calls, 308 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 136 appends, 34 reference stores, 2658 retains and 1593 release calls to the
+checks, 136 appends, 34 reference stores, 2664 retains and 1596 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1441,6 +1441,44 @@ references are
 retained for their fields and released as temporaries. The final reference
 moves into its field. All child results must appear exactly once and in
 call order. The format-35 tracing mask covers up to 16 fields for this path.
+
+### Share an input while constructing a new object
+
+The [buffer fixture](../adapters/fixtures/buffers.coil) also defines
+`workspace(ids)`. It borrows an integer vector and returns a fresh
+workspace containing the shared IDs, an empty vector of pending buffers
+and the unit variant `Stage::Ready`. Use the archive built above.
+
+```bash
+scripts/archive-object.sh target/buffers.ccoil --closure workspace x86_64 \
+    target/workspace.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+With a matching Coil runtime, call `workspace(context, ids)`. The caller
+keeps ownership of `ids` and receives one owner of the workspace on
+success. Mutating the caller’s vector through Coil’s copy-on-write
+operations leaves the stored IDs unchanged. A pinned input can require
+a copy, so the two handles may differ. Check the context before reading
+fields and release the returned workspace once.
+
+The supported format-35 sequence shares one borrowed input, makes one
+direct call returning a managed child, constructs a frozen unit variant,
+then stores these three references in order in a fresh instance. This
+also covers Armature’s `armature::graph::Block::new`. The importer checks
+the safepoint alias, tracing mask, field operations and release-only pad.
+For the consuming variant, select the quoted name `'workspace$own'`
+instead. Transfer one owner of the input vector to this call. The
+constructor retains the shared handle before releasing the original
+owner, even when both handles are identical. This path requires one
+input and a child call that does not read the released argument.
+
+The parent’s cleanup callback receives two words. A failed share queues
+two zeros for the borrowed variant or the incoming owner and zero for
+the consuming variant. A failed child call queues the shared handle and zero. Failure
+creating the variant or parent queues both the shared handle and the
+completed child. The frozen variant needs no cleanup slot. A child that
+fails reports its own site before the parent reports the call site.
 
 ### Return a new class instance
 

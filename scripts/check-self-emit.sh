@@ -24,15 +24,21 @@ python3 -B testing/reserve.py "$work/reserve.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     armature::flow::filled,armature::cse::scratch "$work/fill.cnmir" >/dev/null
 python3 -B testing/scalar_builder.py "$work/fill.cnmir"
+target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
+    armature::graph::Block::new "$work/new.cnmir" >/dev/null
+target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
+    'armature::graph::Block::new$own' "$work/new-own.cnmir" >/dev/null
+python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block call result operands scan division literal value flow reserve fill buffers; do
+    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
             builder) names=armature::ssa::Builder::push ;;
             buffers) names=batch,choose_batch,select_batch,last_batch; archive=$work/buffers.ccoil ;;
+            new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;
             call) names=armature::ir::call_result ;;
             result) names=armature::ir::result_value,$widths ;;
@@ -50,7 +56,7 @@ for arch in "${targets[@]}"; do
             # This group consists entirely of stdlib bodies without source lines.
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
-            if [[ $fixture == scan || $fixture == division || $fixture == literal || $fixture == value || $fixture == reserve || $fixture == fill || $fixture == buffers ]]; then flags+=(--defer queue_cleanup); fi
+            if [[ $fixture == new || $fixture == scan || $fixture == division || $fixture == literal || $fixture == value || $fixture == reserve || $fixture == fill || $fixture == buffers ]]; then flags+=(--defer queue_cleanup); fi
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi
             scripts/archive-object.sh "$archive" --closure "$names" "$arch" \
                 "$work/code.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
@@ -59,5 +65,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, scalar builder loops, nested constructors and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, scalar builder loops, nested constructors and helper failures"
 done

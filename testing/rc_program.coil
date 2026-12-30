@@ -1,4 +1,4 @@
-use buffers::{batch, choose_batch, select_batch, last_batch};
+use buffers::{batch, choose_batch, select_batch, last_batch, workspace, Stage};
 use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, maybe_pairs, save_pairs, save_options, Line, build_line, save_line, Table, save_table, refresh_table, matches_choice, update_matches, clear_cell, reset_table, Worklist, schedule, select_choices, gather_choices, gather_mixed, matches_mixed, collect_options, Adjustment, collect_adjusted, add_row, set_row, add_pairs, row_value, clear_entry, fill_entry, change_pair, clear_option};
 use construct::{any_positive, active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{point_sum, active_or, Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
@@ -59,6 +59,15 @@ fn print_bundle(Vec<Holder> items) {
 }
 
 fn main() {
+    let ids: Vec<int> = [7, 9];
+    let work = workspace(ids);
+    ids[0] = 23;
+    println(ids[0].show())?;
+    println(work.ids[0].show())?;
+    println(work.pending.len().show())?;
+    if let Stage::Ready = work.stage {
+        println("ready")?;
+    }
     for left in [false, true] {
         for right in [false, true] {
             let item = select_batch(left, right, 3, 5);

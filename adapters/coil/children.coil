@@ -54,6 +54,7 @@ fn child_guards(
     int completed,
     int empty,
     int expected,
+    int initial_owner,
 ) -> Result<Source, string> {
     for i in 0..block.nodes.len() {
         if let Node::Direct(key, args, w) = block.nodes[i] {
@@ -63,7 +64,9 @@ fn child_guards(
                 }
                 for slot in 0..homes {
                     args.push(
-                        if slot < completed {
+                        if completed == 0 && slot == 0 {
+                            initial_owner
+                        } else if slot < completed {
                             children[slot]
                         } else {
                             empty
@@ -100,7 +103,16 @@ fn verify_children(
        plan.arms.len() != 2 * n {
         raise "invalid MIR child branches";
     }
-    blocks[0] = child_guards(blocks[0], handler, plan.prefix, homes, 0, plan.empty, common)?;
+    blocks[0] = child_guards(
+        blocks[0],
+        handler,
+        plan.prefix,
+        homes,
+        0,
+        plan.empty,
+        common,
+        plan.empty,
+    )?;
     let branch = blocks[0];
     for i in 0..n {
         let join = plan.joins[i];
@@ -133,6 +145,7 @@ fn verify_children(
                 live,
                 plan.empty,
                 live + 1,
+                plan.empty,
             )?;
         }
         branch = merged;
