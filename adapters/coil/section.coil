@@ -1,3 +1,4 @@
+use armature::ir::{word_pair_width, two_fields};
 use coil::niche::Unwrap;
 use coil::niche::verify_unwraps;
 use coil::niche::literal;
@@ -71,6 +72,13 @@ fn scalar(int tag) -> Result<Width, string> {
         return Ok(Width::Bool);
     }
     raise "unsupported MIR type " + tag.show();
+}
+
+fn pair_result(Width first, Width second) -> Result<Width, string> {
+    if let Some(pair) = word_pair_width(first, second) {
+        return Ok(pair);
+    }
+    raise "expected two I64 or F64 MIR results";
 }
 
 /// Raw operations require explicit driver authorization. Native requires
@@ -1247,9 +1255,16 @@ impl Reader {
             } else {
                 self.width(dst)?
             };
-            self.expect(0)?;
+            let high = -1;
+            let extra = self.octet()?;
+            if extra == 1 && !heap {
+                high = self.word()?;
+                result = pair_result(result, self.width(high)?)?;
+            } else if extra != 0 {
+                raise "invalid MIR call result layout";
+            }
             if self.word()? != 0 {
-                raise "multiple MIR call results unsupported";
+                raise "more than two MIR call results unsupported";
             }
             let target = self.word()?;
             let count = self.word()?;
@@ -1278,8 +1293,17 @@ impl Reader {
             }
             // This temporary key cannot equal the handler injected by guards.
             // Resolve once the section's forward definitions are known.
-            block.nodes.push(Node::Direct(key, args, result));
-            block.outputs.push(dst);
+            let call = Node::Direct(key, args, result);
+            if high >= 0 {
+                let pair = self.temporary(block, call);
+                block.nodes.push(Node::Word(pair, 0));
+                block.outputs.push(dst);
+                block.nodes.push(Node::Word(pair, 1));
+                block.outputs.push(high);
+            } else {
+                block.nodes.push(call);
+                block.outputs.push(dst);
+            }
         } else if tag == 16 && self.functions.len() > 0 {
             self.function_value(block)?;
         } else if tag == 34 && self.has_closures() {
@@ -2683,15 +2707,23 @@ impl Reader {
         } else {
             scalar(kind)?
         };
-        self.expect(255)?;
-        if self.word()? != 0 {
-            raise "multiple MIR results unsupported";
+        let first = result;
+        let high = self.octet()?;
+        if high != 255 {
+            if managed || self.factory.is_some() {
+                raise "multiple managed MIR results unsupported";
+            }
+            result = pair_result(first, scalar(high)?)?;
         }
-        self.expect(if niche_result {
-            2
-        } else {
-            0
-        })?;
+        if self.word()? != 0 {
+            raise "more than two MIR results unsupported";
+        }
+        let layout = self.octet()?;
+        if (high != 255 && layout != 1) ||
+           (high == 255 && niche_result && layout != 2) ||
+           (high == 255 && !niche_result && layout != 0) {
+            raise "invalid MIR result layout";
+        }
         let n = self.word()?;
         if n == 0 {
             raise "missing MIR entry";
@@ -3305,12 +3337,19 @@ impl Reader {
                     joins.push((blocks.len(), phi));
                     returned = true;
                     block.operand = id;
+                } else if high != 255 {
+                    let x = self.value(first)?;
+                    self.expect(1)?;
+                    let y = self.value(scalar(high)?)?;
+                    block.operand = self.temporary(block, Node::Words(x, y));
                 } else {
                     block.operand = self.value(result)?;
                 }
-                self.expect(0)?;
+                if high == 255 {
+                    self.expect(0)?;
+                }
                 if self.word()? != 0 {
-                    raise "multiple MIR return words unsupported";
+                    raise "extra MIR return words unsupported";
                 }
             } else {
                 raise "unsupported MIR terminator";
@@ -3910,7 +3949,16 @@ fn decode_group(
         if generated.contains(item.symbol) {
             raise "MIR capture dispatcher aliases import";
         }
-        declare_import(item.symbol, item.signature, handler, signatures)?;
+        if two_fields(item.signature.result) {
+            for w in item.signature.params {
+                if !scalar_width(w) {
+                    raise "invalid MIR import parameter";
+                }
+            }
+            declare_symbol(item.symbol, item.signature, handler, signatures)?;
+        } else {
+            declare_import(item.symbol, item.signature, handler, signatures)?;
+        }
     }
     if externs.len() > 0 {
         // Compare declarations before ABI lowering merges narrow integers.

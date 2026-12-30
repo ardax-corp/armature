@@ -1,0 +1,77 @@
+use io::sync::println;
+
+#[inline(never)]
+fn choice(int x, bool keep) -> Option<int> {
+    if keep {
+        return Some(x);
+    }
+    return None;
+}
+
+#[inline(never)]
+fn chosen(int x, bool keep, int fallback) -> int {
+    return choice(x, keep) ?? fallback;
+}
+
+#[inline(never)]
+fn reading(float x, bool keep) -> Option<float> {
+    if keep {
+        return Some(x);
+    }
+    return None;
+}
+
+#[inline(never)]
+fn read_or(float x, bool keep, float fallback) -> float {
+    return reading(x, keep) ?? fallback;
+}
+
+#[inline(never)]
+fn values(int x, float y) -> (int, float) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn combine_pair(int x, float y) -> float {
+    let (a, b) = values(x, y);
+    return a as float + b;
+}
+
+#[inline(never)]
+fn doubles(float x, float y) -> (float, float) {
+    return (y, x);
+}
+
+#[inline(never)]
+fn difference(float x, float y) -> float {
+    let (a, b) = doubles(x, y);
+    return a - b;
+}
+
+#[inline(never)]
+fn reversed(int x, float y) -> (float, int) {
+    let (a, b) = values(x, y);
+    return (b, a);
+}
+
+#[inline(never)]
+fn integers(int x, int y) -> (int, int) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn distance(int x, int y) -> int {
+    let (a, b) = integers(x, y);
+    return a ^ b;
+}
+
+fn main() {
+    println(chosen(42, true, -1).show())?;
+    println(read_or(2.5, false, 1.5).show())?;
+    println(difference(5.5, 1.0).show())?;
+    let (y, x) = reversed(42, 4.5);
+    println(y.show())?;
+    println(x.show())?;
+    println(distance(37, 22).show())?;
+    println(combine_pair(1, 0.125).show())?;
+}

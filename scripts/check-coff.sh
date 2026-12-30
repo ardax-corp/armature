@@ -17,7 +17,7 @@ if [[ ${1:-} == --adapter ]]; then
     bash scripts/platform-imports.sh x86_64-windows target/win64
     flags+=(-DCHECK_IMPORTS)
     imports=(target/win64-group.o target/win64-series.o target/win64-memory.o
-             target/win64-atomics.o target/win64-atomic-calls.o)
+             target/win64-atomics.o target/win64-atomic-calls.o target/win64-pairs.o)
 fi
 clang "${flags[@]}" -ffreestanding -fno-stack-protector -O2 -c tests/win64.c -o target/win64-c.obj
 "$linker" /machine:x64 /nodefaultlib /entry:run_win64 /subsystem:console \

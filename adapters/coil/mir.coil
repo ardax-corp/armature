@@ -702,6 +702,9 @@ fn lower(
                 Node::StackSlot(bytes) => {
                     let _ = block.push(Node::StackSlot(bytes));
                 },
+                Node::Words(a, b) => {
+                    let _ = block.push(Node::Words(lookup(values, a)?, lookup(values, b)?));
+                },
                 Node::Word(v, part) => {
                     let _ = block.push(Node::Word(lookup(values, v)?, part));
                 },

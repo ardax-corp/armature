@@ -54,8 +54,12 @@ def inspect_storage(data):
         if i == 5:
             assert (fixes, total) == (start + length, 3)
             assert struct.unpack_from("<3Q", data, start + 8) == (9, 0, 0)
-            for j, index in enumerate([20, 17, 21]):
-                assert struct.unpack_from("<IIH", data, fixes + j * 10) == (8 + 8*j, index, 1)
+            strings = symbols + count * 18
+            for j, expected in enumerate([b"zero_buffer", b"get_lookup", b"change_me"]):
+                offset, index, kind = struct.unpack_from("<IIH", data, fixes + j * 10)
+                assert (offset, kind) == (8 + 8*j, 1) and index < count
+                zero, name = struct.unpack_from("<II", data, symbols + index * 18)
+                assert zero == 0 and data[strings + name:].split(b"\0", 1)[0] == expected
     objects = [struct.unpack_from("<IhHBB", data, symbols + i * 18 + 8) for i in range(count)]
     assert [entry for entry in objects if entry[1] >= 4] == [
         (0, 4, 0, 2, 0), (32, 4, 0, 2, 0), (0, 5, 0, 2, 0), (0, 6, 0, 2, 0), (8, 6, 0, 2, 0)]
@@ -89,8 +93,9 @@ def execute(data):
             assert cpu.mem_read(base + begin, 4) == bytes.fromhex("55 48 89 e5")
             assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
             frames.append((base + begin, base + end))
-    # The adapters add three group definitions, series, two memory and three atomic callers.
-    assert len(frames) == (29 if "--adapter" in sys.argv else 20)
+    # The adapters add three group definitions, series, two memory,
+    # three atomic callers and nine functions exercising pair results.
+    assert len(frames) == (39 if "--adapter" in sys.argv else 21)
     outer, inner = frames[:2]
     walked = []
     def walk(cpu, addr, size, data):

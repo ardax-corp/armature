@@ -6,6 +6,11 @@ typedef unsigned long long word;
 int _fltused;
 struct pair { word key; double value; };
 extern struct pair make_pair(word, double);
+typedef struct pair (*pair_callback)(word, double, word, double);
+extern struct pair pair_twice(pair_callback, word, double, word, double);
+static struct pair pick_pair(word x, double y, word a, double b) {
+    return (struct pair){x - a, y - b};
+}
 extern word large_frame(word, word);
 extern word combine(word, word);
 extern word quotient(word, word, word, word);
@@ -44,6 +49,8 @@ word run_win64(word a, word b) {
 #ifdef CHECK_IMPORTS
     if (!check_imports(a)) return 6;
 #endif
+    struct pair two = pair_twice(pick_pair, a, 1.25, b, -5.0);
+    if (two.key != a - b || two.value != -6.25) return 7;
     if (!check_storage()) return 5;
     if (call_mixed(check, 1.5, -7, -4.25, -2.75f, 0xfedcba9876543210ULL, 1) != 9.75)
         return 0;

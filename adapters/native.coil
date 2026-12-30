@@ -1,5 +1,6 @@
 use coil::externs::CBinding;
 use coil::section::StaticBinding;
+use coil::section::pair_result;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
 use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_c_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
@@ -41,7 +42,12 @@ fn signature(string types) -> Result<Prototype, string> {
     if parts.len() == 0 {
         raise "missing MIR import signature";
     }
-    let result = width(parts[0])?;
+    let fields = parts[0].split("+");
+    let result = if fields.len() == 2 {
+        pair_result(width(fields[0])?, width(fields[1])?)?
+    } else {
+        width(parts[0])?
+    };
     let params: Vec<Width> = Vec::new();
     for i in 1..parts.len() {
         params.push(width(parts[i])?);

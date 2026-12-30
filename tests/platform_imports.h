@@ -9,7 +9,12 @@ extern word compare_word(word *, word, word);
 extern word increment_word(word *, word);
 extern word publish_word(word *, word);
 
+#define main check_pairs
+#include "pairs.c"
+#undef main
+
 static int check_imports(unsigned long long input) {
+    if (check_pairs() != 0) return 0;
     // A word-aligned base makes both addresses deliberately unaligned.
     word buffer[2] = {0, 0};
     unsigned char *p = (unsigned char *)buffer;

@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products construct text_rows elements reduce extrema; do
+for fixture in integer floating boolean select recursion group pairs numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products construct text_rows elements reduce extrema; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -43,6 +43,14 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
+for mode in pairs pairs-opt split; do
+    objects=("target/$host-$mode.o")
+    if [[ $mode == split ]]; then
+        objects=("target/$host-pairs-consumers.o" "target/$host-pairs-providers.o")
+    fi
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/pairs.c "${objects[@]}" -o target/check-pairs
+    target/check-pairs
+done
 for fixture in reduce reduce-opt extrema extrema-opt; do
     cc -std=c11 -O2 -Wall -Wextra -Werror "tests/${fixture%-opt}.c" "target/$host-$fixture.o" -o target/check-reduce
     target/check-reduce

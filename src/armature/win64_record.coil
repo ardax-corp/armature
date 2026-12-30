@@ -1,3 +1,14 @@
+use armature::ir::Prototype;
+use armature::ir::two_fields;
+use armature::ir::call_result;
+use armature::ir::Error;
+use armature::passes::remap_node;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::remap_exit;
+
 // Fixed-prototype Microsoft x64 C structs. Classification depends on
 // storage size, including padding, independently of member types.
 use armature::layout::Layout;
@@ -85,4 +96,145 @@ impl Record {
         }
         return Ok(destination);
     }
+}
+
+// The public IR uses the same pair on every target. Microsoft x64
+// passes a hidden first argument for every 16-byte struct result.
+fn with_destination(Vec<Width> params) -> Vec<Width> {
+    let out: Vec<Width> = [Width::I64];
+    for w in params {
+        out.push(w);
+    }
+    return out;
+}
+
+fn prepend(int first, Vec<int> args) -> Vec<int> {
+    let out: Vec<int> = [first];
+    for id in args {
+        out.push(id);
+    }
+    return out;
+}
+
+fn forward(Edge e) -> Edge {
+    return new Edge(e.target, prepend(0, e.args));
+}
+
+fn finish_pair(Block block, Exit exit) -> Exit {
+    return match exit {
+        Exit::Return(value) => {
+            for i in 0..2 {
+                let field = block.push(Node::Word(value, i));
+                let _ = block.push(Node::StoreAt(0, i * 8, field));
+            }
+            Exit::Return(0)
+        },
+        Exit::Jump(e) => Exit::Jump(forward(e)),
+        Exit::Branch(cond, yes, no) => Exit::Branch(cond, forward(yes), forward(no)),
+        default => exit,
+    };
+}
+
+fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int, Error> {
+    let out = Width::IndirectResult;
+    match call {
+        Node::Direct(name, args, _) => {
+            let _ = block.push(Node::Direct(name, prepend(buffer, args), out));
+        },
+        Node::Call(ptr, args, _) => {
+            let _ = block.push(Node::Call(ptr, prepend(buffer, args), out));
+        },
+        Node::Indirect(ptr, args, proto) => {
+            let sig = new Prototype(with_destination(proto.params), out);
+            let _ = block.push(Node::Indirect(ptr, prepend(buffer, args), sig));
+        },
+        default => {
+            raise Error::Unsupported("unexpected pair call");
+        },
+    }
+    let first = if result == Width::F64Pair || result == Width::F64I64 {
+        Width::F64
+    } else {
+        Width::I64
+    };
+    let second = if result == Width::F64Pair || result == Width::I64F64 {
+        Width::F64
+    } else {
+        Width::I64
+    };
+    let x = block.push(Node::LoadAt(first, buffer, 0));
+    let y = block.push(Node::LoadAt(second, buffer, 8));
+    return Ok(block.push(Node::Words(x, y)));
+}
+
+// Run only after signature checking. The public symbol table and call
+// metadata retain the original types and instruction order.
+fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
+    let hidden = two_fields(g.result);
+    let needed = hidden;
+    if !needed {
+        for b in g.blocks {
+            for node in b.nodes {
+                if two_fields(call_result(node)) {
+                    needed = true;
+                    break;
+                }
+            }
+            if needed {
+                break;
+            }
+        }
+        if !needed {
+            return Ok(None);
+        }
+    }
+    let blocks: Vec<Block> = Vec::new();
+    for b in g.blocks {
+        let out = Block::new(
+            if hidden {
+                with_destination(b.params)
+            } else {
+                b.params
+            },
+        );
+        let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
+        let shift = out.params.len() - b.params.len();
+        for i in 0..b.params.len() {
+            ids.push(shift + i);
+        }
+        let buffer = -1;
+        for node in b.nodes {
+            let mapped = remap_node(node, ids);
+            let w = call_result(mapped);
+            if two_fields(w) {
+                // Both words become SSA values immediately, so calls in
+                // this block can share one aligned result buffer.
+                if buffer < 0 {
+                    buffer = out.push(Node::AlignedSlot(16, 16));
+                }
+                ids.push(receive_pair(out, mapped, w, buffer)?);
+            } else {
+                ids.push(out.push(mapped));
+            }
+        }
+        let exit = remap_exit(b.exit, ids);
+        out.exit = if hidden {
+            finish_pair(out, exit)
+        } else {
+            exit
+        };
+        blocks.push(out);
+    }
+    return Ok(
+        Some(
+            new Graph(
+                blocks,
+                if hidden {
+                    Width::IndirectResult
+                } else {
+                    g.result
+                },
+            ),
+        ),
+    );
 }

@@ -19,7 +19,7 @@ for arch in x86_64 arm64; do
         bash scripts/platform-imports.sh "$target" "$prefix"
         flags+=(-DCHECK_IMPORTS)
         imports=("$prefix-group.o" "$prefix-series.o" "$prefix-memory.o"
-                 "$prefix-atomics.o" "$prefix-atomic-calls.o")
+                 "$prefix-atomics.o" "$prefix-atomic-calls.o" "$prefix-pairs.o")
     fi
     clang "${flags[@]}" -c tests/macho.c -o "$prefix-c.o"
     extra=()

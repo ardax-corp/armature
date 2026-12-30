@@ -8,6 +8,8 @@ use armature::convention::Buffer;
 use armature::convention::MixedReturn;
 use armature::fp::FloatTarget;
 use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::win64_record::lower_pairs;
 use armature::graph::GraphBackend;
 use armature::graph::generate_graph_artifact;
 use armature::ir::Backend;
@@ -98,6 +100,10 @@ fn scalar_target(Machine m) -> FloatTarget {
 }
 
 fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    if let Some(adapted) = lower_pairs(g)? {
+        g = adapted;
+        types = verify_graph(g)?;
+    }
     // Expand vector kernels until the packed scheduler supports a
     // six-register volatile bank. Internal I128 operations still lower.
     return lower_packed_with(

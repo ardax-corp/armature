@@ -99,6 +99,46 @@ def recursion():
     print("Recursive calls use the MIR entry label on all three targets")
 
 
+def pair_results():
+    header, bodies = fixture_bodies("pairs")
+    providers = ["choice", "reading", "integers", "doubles", "values"]
+    consumers = ["distance", "difference", "combine_pair", "reversed"]
+    def section(names):
+        return header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    def label(name):
+        return struct.unpack_from("<I", bodies[name], 8 + len(name))[0]
+    imports = []
+    for name, result, args in [("integers", "i64+i64", "i64,i64"),
+                               ("doubles", "f64+f64", "f64,f64"),
+                               ("values", "i64+f64", "i64,f64")]:
+        imports.extend(["--import", str(label(name)), name, result + "," + args])
+    for suffix, names, flags in [
+        ("pairs", consumers + providers, []),
+        ("pairs-opt", providers + consumers, ["--optimize"]),
+        ("pairs-providers", providers, []),
+        ("pairs-consumers", consumers, imports + ["--optimize"]),
+    ]:
+        path = Path(f"target/{suffix}.cnmir")
+        path.write_bytes(section(names))
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            obj = Path(f"target/{arch}-{suffix}.o")
+            obj.write_bytes(subprocess.check_output(
+                ["target/test-section", arch, ",".join(names), path, *flags]))
+    data = section(["combine_pair"])
+    reject(data, "signature mismatch", "combine_pair", "--import", str(label("values")),
+           "values", "f64+i64,i64,f64")
+    call = struct.pack("<BIBIII", 8, 2, 1, 3, 0, label("values"))
+    assert data.count(call) == 1
+    reject(data.replace(call, struct.pack("<BIBIII", 8, 2, 1, 2, 0, label("values"))),
+           "duplicate definition", "combine_pair", *imports)
+    data = section(["values"])
+    ret = struct.pack("<BBIBII", 2, 1, 0, 1, 1, 0)
+    assert data.count(ret) == 1
+    reject(data.replace(ret, struct.pack("<BBIBII", 2, 1, 0, 1, 0, 0)),
+           "wrong type", "values")
+    print("Two-word numeric returns and split imports checked")
+
+
 def group():
     header, bodies = fixture_bodies("group")
     names = ["weighted_pick", "weighted_total", "bump_base"]
@@ -1684,6 +1724,7 @@ if __name__ == "__main__":
     negative_cases()
     recursion()
     group()
+    pair_results()
     bindings()
     hosts()
     numeric()

@@ -1010,7 +1010,11 @@ for register and stack cases.
 
 ## ABI contract
 
-For [Windows x64](modules.md#windows-x64), use positional registers and the Win64 scalar subset.
+For [Windows x64](modules.md#windows-x64), use positional scalar arguments.
+[Two-word struct results](modules.md#windows-x64-c-structs) also work
+for direct and indirect calls. `armature::ir::word_pair_width(x, y)`
+returns the corresponding width for two I64 or F64 field widths in
+memory order, or `None` for unsupported field types.
 The following rules cover incoming and outgoing Linux calls. See
 [mixed scalar signatures](floating.md#register-and-stack-conventions)
 for register assignments and stack placement.

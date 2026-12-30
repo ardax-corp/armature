@@ -927,6 +927,16 @@ exception handlers or perform Coil resource cleanup.
 
 ### Windows x64 C structs
 
+For a result consisting of two I64 or F64 fields, use the ordinary
+[typed pair](calls.md#two-word-integer-results) in both the function
+and its call signatures. The Windows target adds the hidden destination
+in RCX, shifts user arguments and returns the address in RAX. Calls
+reuse a 16-byte aligned temporary per block, loading both fields before
+the next call. Do not supply an extra argument for these result widths.
+
+For other layouts or explicit control over the buffer, follow the
+manual convention below.
+
 Use `armature::win64::Record::new` with a naturally aligned
 `Layout::record` (maximum alignment 8). Include array fields and
 nested records in the layout. The padded size selects the convention.

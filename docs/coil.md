@@ -70,7 +70,7 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
     aarch64-macos target/group-apple.o --optimize --unwind-tables
 ```
 
-Use these new targets for standalone scalar functions. The current Coil
+Use these new targets for standalone scalar functions and [two-word results](#return-two-numeric-words). The current Coil
 runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
 requires Linux. [Atomic helpers](#link-atomic-word-operations) and archive `--debug-lines`
 support Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
@@ -1014,14 +1014,14 @@ A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
 optimized `NativeBody` values with their body ID map and inline scopes. Send
 the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with entry block zero,
-scalar arguments and one scalar result. The inner name must match the
+scalar arguments and one scalar result or [two numeric words](#return-two-numeric-words). The inner name must match the
 public key after removing an applicable owning suffix and any
 [fixed overload suffix](#compile-selected-functions-from-a-coil-archive).
 It supports the integer, floating-point, Boolean, phi and select operations
 described above, including the [numeric intrinsics](#numeric-intrinsics).
 [Explicit dispatchers](#dispatch-function-parameters)
 support indirect calls through incoming function parameters. General
-heap operations, cleanup pads and multiword results are unsupported.
+heap operations, cleanup pads and results wider than two words are unsupported.
 For source-level diagnostics, opt into [trap locations](#report-source-locations-for-traps).
 
 To try the file-based driver on an actual compiler fixture, run from
@@ -1049,6 +1049,45 @@ The binary reader needs a section containing only supported bodies.
 Use the [archive driver](#compile-selected-functions-from-a-coil-archive)
 for real archives. The Python helper in the adapter tests assumes known
 adjacent bodies and is only suitable for those controlled fixtures.
+
+### Return two numeric words
+
+The binary driver can export two I64 or F64 words in either order and
+call another function returning them. Use a C struct with the same two
+fields in declaration order. For example, `values` in
+[pairs.coil](../adapters/fixtures/pairs.coil) returns `(int, float)`.
+
+```c
+#include <stdint.h>
+struct measurement { int64_t count; double value; };
+extern struct measurement values(int64_t count, double value);
+```
+
+With the [archive tools](#compile-selected-functions-from-a-coil-archive)
+built, run the [C checks](../tests/pairs.c) on x86-64 Linux.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/pairs.coil -o target/pairs.ccoil
+scripts/archive-object.sh target/pairs.ccoil \
+    choice,reading,integers,distance,doubles,difference,values,combine_pair,reversed \
+    x86_64 target/pairs.o --optimize --unwind-tables --debug-lines
+cc tests/pairs.c target/pairs.o -o target/check-pairs
+target/check-pairs
+```
+
+For separate compilation use `--import LABEL values i64+f64,i64,f64`
+when emitting `combine_pair`. Substitute the entry label from `--list`.
+The plus joins result words only. Each parameter remains a scalar.
+The target selects the C result registers or the hidden Windows buffer.
+Call via the declared struct type on every platform.
+
+The format 35 fixture also returns numeric options from `choice` and
+`reading`. Their first word holds the payload and their second is an
+integer tag (1 for Some, 0 for None). This describes these MIR layouts
+only. A consumer that emits reference-count operations, such as
+`chosen`, requires further runtime support. Use this feature in standalone
+mode. Managed returns use [separate contracts](#use-one-word-options-and-results).
 
 ### Return a retained parameter
 

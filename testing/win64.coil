@@ -107,6 +107,17 @@ fn build() -> Result<Vec<byte>, Error> {
     let _ = pair.push(Node::StoreAt(0, 8, 2));
     pair.output = 0;
     let _ = m.function("make_pair", pair)?;
+    // A hidden destination moves the last two arguments to the stack.
+    let both = Width::I64F64;
+    let twice = Function::new([w, w, d, w, d], both);
+    let sig = new Prototype([w, d, w, d], both);
+    let first = twice.push(Node::Indirect(0, [1, 2, 3, 4], sig));
+    let second = twice.push(Node::Call(0, [3, 4, 1, 2], both));
+    let key = twice.push(Node::Word(first, 0));
+    let amount = twice.push(Node::Word(second, 1));
+    twice.output = twice.push(Node::Words(key, amount));
+    let _ = m.function("pair_twice", twice)?;
+
     for n in [1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 23, 24] {
         let record = match packet(n) {
             Ok(value) => value,
