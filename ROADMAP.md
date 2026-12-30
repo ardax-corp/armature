@@ -87,7 +87,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 1. **Compiler interface.** The optional [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
    selects verified compiler output. Add an in-process handoff from Coil.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
-   in another object. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
+   in another object. [Fixed-arity overloads](docs/coil.md#compile-selected-functions-from-a-coil-archive)
+   retain distinct signatures and linker names. [Scalar host bindings](docs/coil.md#bind-scalar-runtime-operations)
    let the driver supply runtime functions. [Scalar statics](docs/coil.md#bind-scalar-statics)
    can share explicitly initialized storage with C or use the checked
    [per-context table](docs/coil.md#use-per-context-coil-statics). [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)

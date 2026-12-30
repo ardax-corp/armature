@@ -419,6 +419,27 @@ impl Reader {
         let _ = self.take(count * stride)?;
     }
 
+    // A fixed overload has a public key like sum#2.0. Its inner
+    // MIR body and cleanup pad use the bare name. Only accept the
+    // compiler's canonical decimal u32 fields.
+    fn overload_field(Vec<byte> bytes, int start, int end) -> Result<int, string> {
+        if start >= end || (end - start > 1 && bytes[start] as int == 48) {
+            raise "invalid MIR overload key";
+        }
+        let value = 0;
+        for i in start..end {
+            let digit = (bytes[i] as int) - 48;
+            if digit < 0 || digit > 9 {
+                raise "invalid MIR overload key";
+            }
+            value = value * 10 + digit;
+            if value > 4294967295 {
+                raise "invalid MIR overload key";
+            }
+        }
+        return Ok(value);
+    }
+
     fn name(Vec<byte> expected) {
         if self.word()? != expected.len() {
             raise "wrong MIR function name";
@@ -1960,7 +1981,27 @@ impl Reader {
                 let _ = bytes.pop();
             }
         }
-        self.name(bytes)?;
+        let inner = self.word()?;
+        let overload = -1;
+        if inner != bytes.len() {
+            if inner == 0 || inner >= bytes.len() || bytes[inner] as int != 35 {
+                raise "wrong MIR function name";
+            }
+            let dot = inner + 1;
+            while dot < bytes.len() && bytes[dot] as int != 46 {
+                dot += 1;
+            }
+            overload = self.overload_field(bytes, inner + 1, dot)?;
+            let _ = self.overload_field(bytes, dot + 1, bytes.len())?;
+            while bytes.len() > inner {
+                let _ = bytes.pop();
+            }
+        }
+        for b in bytes {
+            if self.octet()? != b as int {
+                raise "wrong MIR function name";
+            }
+        }
         if self.word()? != 0 {
             raise "expected MIR entry bb0";
         }
@@ -1990,6 +2031,9 @@ impl Reader {
             self.next = self.next + 1;
         }
         let arity = self.word()?;
+        if overload >= 0 && overload != arity {
+            raise "wrong MIR overload arity";
+        }
         // Managed parameters stay opaque except for explicit runtime
         // operations. Callback imports instead need dispatcher evidence.
         // width() stays strict in both cases.

@@ -473,6 +473,27 @@ The list has the entry label (or `-` when absent), a tab and the exact
 body name. Supply names in the desired output order, separated by commas.
 Only functions retained by the compiler can be selected.
 
+For fixed-arity overloads, use the full key printed by `--list`. In
+`adjust#1.0`, the first number is the parameter count and the second
+distinguishes overloads with the same arity. The ordinal belongs to
+this build. Use `--closure` on an ordinary wrapper to follow calls by
+label and expose a simple name to C. In this [example](../adapters/fixtures/overloads.coil),
+`double apply_both(int64_t, double)` calls both the integer and floating
+overloads. Each retains its own linker symbol and signature.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/overloads.coil -o target/overloads.ccoil
+scripts/archive-object.sh target/overloads.ccoil --list | grep adjust
+scripts/archive-object.sh target/overloads.ccoil --closure apply_both \
+    x86_64 target/overloads.o --optimize --debug-lines
+cc -O2 tests/overloads.c target/overloads.o -o target/check-overloads
+target/check-overloads
+```
+
+The reader verifies the base name against the inner MIR body and the
+arity against its parameter list. Rest-argument overloads are unsupported.
+
 The archive driver accepts `@NAME` in place of a numeric entry label in
 `--import`, `--function` and `--capture`. Use the exact archive name,
 including its module path. For example, `--import @weighted_pick select_amount f64,bool,f64,i64`
@@ -874,8 +895,10 @@ providers, use [typed imports](#link-a-second-object-or-c-helper).
 A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
 optimized `NativeBody` values with their body ID map and inline scopes. Send
 the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
-and rejects other versions. Supply a verified body with matching outer
-and inner names, entry block zero, scalar arguments and one scalar result.
+and rejects other versions. Supply a verified body with entry block zero,
+scalar arguments and one scalar result. The inner name must match the
+public key after removing an applicable owning suffix and any
+[fixed overload suffix](#compile-selected-functions-from-a-coil-archive).
 It supports the integer, floating-point, Boolean, phi and select operations
 described above, including the [numeric intrinsics](#numeric-intrinsics).
 [Explicit dispatchers](#dispatch-function-parameters)

@@ -1,0 +1,21 @@
+use io::sync::println;
+use prelude::num::{sqrt, wrapping_add};
+
+#[inline(never)]
+fn adjust(int x) -> int {
+    return wrapping_add(x, 3);
+}
+
+#[inline(never)]
+fn adjust(float x) -> float {
+    return sqrt(x);
+}
+
+#[inline(never)]
+fn apply_both(int x, float y) -> float {
+    return (adjust(x) as float) + adjust(y);
+}
+
+fn main() {
+    println(apply_both(8, 25.0).show())?;
+}

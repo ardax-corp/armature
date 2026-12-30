@@ -34,6 +34,8 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapt
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/statics.coil -o "$work/statics.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/math_ops.coil -o "$work/math.ccoil"
 python3 testing/externs.py "$work"
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/overloads.coil -o "$work/overloads.ccoil"
+python3 testing/overloads.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
 "$driver" "$callbacks" --list > "$work/entries"
