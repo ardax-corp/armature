@@ -59,7 +59,14 @@ fn main() {
         println(parity(values, 2, 64).show())?;
         let words: Vec<int> = [n, 4096, -7, n + 3, 10, 11, 12];
         println(parity(words, 7, 64).show())?;
+        println(total(words).show())?;
         println(words[0].show())?;
+        let doubles_view: Vec<float> = [n as float, 0.1, -0.75, 2.0, 0.5, 1.1, 0.25];
+        println(sum_float(doubles_view, -0.125).show())?;
+        println(product_float(doubles_view, 7).show())?;
+        let singles_view: Vec<float32> = [n as float32, 0.1, -0.75, 2.0, 0.5, 1.1, 0.25];
+        println(sum_single(singles_view, -0.125).show())?;
+        println(product_single(singles_view, 7).show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
         println(sum_float(floats, -0.125).show())?;

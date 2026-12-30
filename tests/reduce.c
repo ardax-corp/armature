@@ -11,10 +11,13 @@ extern double product_float(long, long, long);
 extern long total(long, long), product(long, long);
 extern long common_bits(long, long), any_bits(long, long);
 extern long parity(long, long, long, long);
+extern long total_range(long, long, long, long, long);
+extern double single_range(long, long, long, long, double);
 extern long parity_range(long, long, long, long, long);
 static long data[32], length, checks, reads, trace[64];
 static long views, state, available;
 static long *storage = data;
+static float packed[32], *singles = packed;
 static long panics, reason, site, counted, word;
 #define CTX ((long)&reads)
 #define ARGS CTX, (long)data
@@ -27,7 +30,7 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (handle != (long)data || store || !out || views++) __builtin_trap();
     if (state) {
-        out[0] = state == 1 ? (long)storage : 0;
+        out[0] = state == 1 ? (long)storage : state == -3 ? (long)singles : 0;
         out[1] = available;
     }
     return state;
@@ -154,11 +157,109 @@ static int boundary(void) {
         reset();
         if (parity(ARGS, length, 19) != expected || panics || reads || views != 1) return 36;
     }
+    state = -3;
+    for (length = 4; length <= 32; ++length) {
+        available = length;
+        singles = (float *)(area + page - length * sizeof(float));
+        for (long i = 0; i < length; ++i) singles[i] = 0.5f;
+        reset();
+        if (sum_single(ARGS, 0.0) != length * 0.5 || panics || reads || views != 1) return 49;
+    }
     storage = data;
+    singles = packed;
     state = 0;
     return munmap(area, 2 * page) ? 37 : 0;
 }
 #endif
+
+static int ordered(void) {
+    length = available = 12;
+    state = 1;
+    for (long i = 0; i < length; ++i) data[i] = 2;
+    reset();
+    if (total(ARGS) != 24 || panics || counted != 1 || reads || views != 1) return 38;
+    reset();
+    if (product(ARGS) != 4096 || panics || counted != 1 || reads || views != 1) return 39;
+    // The continuation retries the first uncommitted lane exactly once.
+    for (long i = 1; i < length; ++i) {
+        data[i] = 0x7fffffffffffffffL;
+        reset();
+        if (total(ARGS) || reason != 1 || site != 1 || panics != 1 || counted ||
+            reads != 1 || trace[0] != i || views != 1) return 40;
+        reset();
+        if (product(ARGS) || reason != 1 || site != 6 || panics != 1 || counted ||
+            reads != 1 || trace[0] != i || views != 1) return 41;
+        data[i] = 2;
+    }
+    reset();
+    if (total_range(ARGS, 3, 10, -5) != 9 || panics || reads || views != 1) return 50;
+    // A nonzero seed can overflow in the very first element of the slice.
+    reset();
+    if (total_range(ARGS, 3, 10, 0x7fffffffffffffffL) || reason != 1 || site != 23 ||
+        panics != 1 || counted || reads != 1 || trace[0] != 3 || views != 1) return 51;
+    available = length - 1;
+    reset();
+    if (!success(total(ARGS), 24, length) || views != 1) return 42;
+
+    volatile double sum = -0.0, prod = 1.0;
+    volatile float single_sum = -0.0f, single_prod = 1.0f;
+    for (long i = 0; i < 32; ++i) {
+        double x = i % 3 == 0 ? 1.1 : i % 3 == 1 ? -0.75 : 0.1;
+        data[i] = bits(x);
+        packed[i] = (float)x;
+        sum += x;
+        prod *= x;
+        single_sum += packed[i];
+        single_prod *= packed[i];
+        length = available = i + 1;
+        if (length < 4) continue;
+        state = 1;
+        reset();
+        if (bits(sum_float(ARGS, -0.0)) != bits(sum) || views != 1 || reads || panics || counted) return 43;
+        reset();
+        if (bits(product_float(ARGS, length)) != bits(prod) || views != 1 || reads || panics || counted) return 44;
+        for (long layout = 1; layout >= -3; layout -= 4) {
+            state = layout;
+            reset();
+            if (bits(sum_single(ARGS, -0.0)) != bits(single_sum) || views != 1 || reads || panics || counted) return 45;
+            reset();
+            if (bits(product_single(ARGS, length)) != bits(single_prod) || views != 1 || reads || panics || counted) return 46;
+        }
+    }
+    for (long start = 1; start < 9; ++start) {
+        volatile float expected = -0.5f;
+        for (long end = start; end < length; ++end) {
+            expected += packed[end];
+            if (end - start < 3) continue;
+            for (long layout = 1; layout >= -3; layout -= 4) {
+                state = layout;
+                reset();
+                if (bits(single_range(ARGS, start, end + 1, -0.5)) != bits(expected) ||
+                    panics || reads || views != 1 || counted) return 52;
+            }
+        }
+    }
+    available = 30;
+    reset();
+    if (!float_success(sum_single(ARGS, -0.0), single_sum, length) || views != 1) return 53;
+    length = available = 4;
+    state = 1;
+    data[0] = bits(0x1p54);
+    data[1] = bits(1.0);
+    data[2] = bits(-0x1p54);
+    data[3] = bits(1.0);
+    reset();
+    if (sum_float(ARGS, 0.0) != 1.0 || reads || views != 1 || panics) return 47;
+    state = -3;
+    packed[0] = 0x1p24f;
+    packed[1] = 1.0f;
+    packed[2] = -0x1p24f;
+    packed[3] = 1.0f;
+    reset();
+    if (sum_single(ARGS, 0.0) != 1.0 || reads || views != 1 || panics) return 48;
+    state = 0;
+    return 0;
+}
 
 static int bitwise(void) {
     long seed = -1234567, x = seed, bits = 0, common = -1;
@@ -249,6 +350,7 @@ int main(void) {
     if (product(ARGS) || !panics || reason != 1 || site != 6 || reads != 3 ||
         trace[0] || trace[1] != 1 || trace[2] != 1) return 10;
     int status = bitwise();
+    if (!status) status = ordered();
 #if defined(__linux__) && !defined(CROSS_ENTRY)
     if (!status) status = boundary();
 #endif

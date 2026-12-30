@@ -770,8 +770,9 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 985 length reads, 17 read-only word views,
-713 indexed reads, 153 indexed writes, 255 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 1155 length reads,
+68 word views, 34 packed single-precision views, 713 indexed reads,
+153 indexed writes, 272 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -974,13 +975,13 @@ explicit row owners require separate lowering.
 
 The [reduction example](../adapters/fixtures/reduce.coil) uses ordinary
 Coil loops. The compiler emits a `vecloop` followed by a scalar loop that
-can resume at the first unprocessed element. Compile the six integer functions
+can resume at the first unprocessed element. Compile the seven integer functions
 with the [archive driver](#compile-selected-functions-from-a-coil-archive).
 
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/reduce.coil -o target/reduce.ccoil
-scripts/archive-object.sh target/reduce.ccoil total,parity,product,common_bits,any_bits,parity_range \
+scripts/archive-object.sh target/reduce.ccoil total,parity,product,common_bits,any_bits,parity_range,total_range \
     x86_64 target/reduced.o --coil-unwind report_panic 2>target/reduced.sites
 ```
 
@@ -992,6 +993,7 @@ before using a result.
 | Call | Operation | Empty input |
 | --- | --- | --- |
 | `total(ctx, xs)` | Checked sum | 0 |
+| `total_range(ctx, xs, start, end, seed)` | Checked addition into `seed` from `start` up to but excluding `end` | `seed` if `end <= start` |
 | `product(ctx, xs)` | Checked product | 1 |
 | `common_bits(ctx, xs)` | Bitwise AND | −1 |
 | `any_bits(ctx, xs)` | Bitwise OR | 0 |
@@ -1000,23 +1002,26 @@ before using a result.
 
 A positive `n` larger than the vector length reports a bounds failure at
 the first missing element. The adapter checks the reduction range once.
-Checked sums and products use `coil_native_index` to load each element in
-order. If an operation would overflow, the adapter passes the previous
-accumulator and failing position to Coil's scalar continuation. For example, summing
-`[9223372036854775807, 1, -1]` reports overflow on the second element,
-even though the mathematical sum fits in I64.
+Checked sums and products process elements in order. If an operation
+would overflow, the adapter passes the previous accumulator and the
+failing position to Coil's scalar continuation. For example, summing
+`[2, -2, 9223372036854775807, 1, -1]` reports overflow on the fourth
+element, even though the mathematical sum fits in I64. A nonzero
+`start` preserves the absolute index of the failing element.
 
-For `common_bits`, `any_bits`, `parity` and `parity_range`, link
-`coil_native_view` from the matching Coil runtime as well. A valid range of at least four elements
-requests a read-only view with `coil_native_view(xs, 0, out)`. State 1
-supplies a pointer and a word count in the two slots of `out`. If that
-count covers the requested range, the generated loop reads four words
-at a time using a [vector kernel](vectors.md), then handles up to three
-remaining words individually. The loop makes no runtime calls while using
-the pointer. It reuses the 16-byte view buffer for partial results.
-The archive driver uses SSE2 on x86-64, NEON on AArch64 and scalar
-instructions on baseline RISC-V. Short ranges, unavailable views, packed
-storage and insufficient view lengths use the indexed path.
+**Link `coil_native_view` for all reductions**, including sums and products.
+For a valid range of at least four elements, Armature requests a read-only
+view with `coil_native_view(xs, 0, out)`. State 1 supplies a pointer and a
+word count in the two slots of `out`. If the view covers the requested
+range, the generated loop reads directly from storage without runtime
+calls. Short ranges, unsupported layouts and insufficient view lengths
+use `coil_native_index`. Keep the borrowed vector stable until return.
+
+The bitwise folds `common_bits`, `any_bits`, `parity` and `parity_range`
+combine four words at a time using a [vector kernel](vectors.md), then
+process up to three remaining words individually. They reuse the 16-byte
+view buffer for partial results. The archive driver uses SSE2 on x86-64,
+NEON on AArch64 and scalar instructions on baseline RISC-V.
 
 Select `riscv64+v` explicitly to pack the loop on a RISC-V V 1.0 target
 with VLEN of at least 128 bits. The archive and binary MIR drivers both
@@ -1053,8 +1058,11 @@ vector stable until return. Coil's `float` uses F64, equivalent to C
 | `sum_float(ctx, xs, seed)` | F64 initial sum | Adds every element to the seed. An empty vector returns the seed unchanged, including the sign of zero. |
 | `product_float(ctx, xs, n)` | Signed I64 count | Multiplies the first `n` elements starting at 1.0. A nonpositive count returns 1.0. |
 
-The adapter loads raw words with `coil_native_index` and interprets the
-bits as F64. Each operation rounds before the next element is folded,
+The same [read-only view rules](#reduce-an-integer-vector) apply.
+Floating-point loops also accept state −3, which supplies a pointer to
+packed F32 elements and a count in elements. Armature selects the stride
+once per range, widens packed singles to F64 and interprets word storage
+as F64 bits. Each operation rounds before the next element is folded,
 in source order. For example, a zero seed followed by `[2^54, −2^54, 1]`
 sums to 1.0. The [floating-point environment](floating.md) controls
 rounding and subnormal handling. Overflow under the default environment
@@ -1062,13 +1070,13 @@ can produce infinity. NaN payloads can vary by target.
 
 If `n` exceeds the length, the checked scalar loop reports reason 5 at
 the first missing element. Check the panic state before using the result.
-Link the length and index helpers and the panic hook. Floating-point
+Link the length, view and index helpers and the panic hook. Floating-point
 results require no reference-count calls.
 
 For a borrowed `Vec<float32>`, select the single-precision versions.
 
 ```sh
-scripts/archive-object.sh target/reduce.ccoil sum_single,product_single x86_64 \
+scripts/archive-object.sh target/reduce.ccoil sum_single,product_single,single_range x86_64 \
     target/reduced_single.o --coil-unwind report_panic 2>target/reduced_single.sites
 ```
 
@@ -1077,6 +1085,11 @@ Use the same argument and result conventions as the table above.
 round each load and each accumulator update to single precision. With
 default rounding, a seed of 2²⁴ and elements [1, −2²⁴] produce zero.
 Rounding only the final result would give one.
+
+For a slice, use `single_range(ctx, xs, start, end, seed)` with signed
+I64 indices and an F64 seed. The end index is exclusive. The function
+returns the single-precision sum widened to F64. An empty range returns
+the seed rounded to single precision.
 
 Both precisions use scalar instructions. The importer accepts one direct
 load, optionally rounded to F32, and follows the MIR accumulator rounding

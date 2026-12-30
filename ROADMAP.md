@@ -117,8 +117,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Integer reductions](docs/coil.md#reduce-an-integer-vector) support ordered
    scalar execution and precise resumption after overflow.
    [F64 and float32 sums and products](docs/coil.md#reduce-a-floating-point-vector)
-   round at each step. Bitwise reductions use read-only word views and
-   packed kernels where available. Extend SIMD lowering while preserving
+   round at each step. Ordered folds read directly from validated word
+   or packed single-precision views. Bitwise reductions use packed
+   kernels where available. Extend SIMD lowering while preserving
    the first failing lane and floating-point evaluation order.
    [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
    and [writes](docs/coil.md#write-through-an-owned-vector-parameter)

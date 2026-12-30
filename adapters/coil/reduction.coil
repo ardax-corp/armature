@@ -28,6 +28,33 @@ fn round_single(Block body, int id) -> int {
     return body.push(Node::Convert(Conversion::Promote, narrow));
 }
 
+// Use the same ordered arithmetic for indexed loads and borrowed views.
+// A packed single has already rounded to its storage precision.
+fn update(Block body, int fold, Binary op, int acc, int element, bool single) -> int {
+    if fold < FLOAT_BASE {
+        return body.push(Node::Apply(op, acc, element));
+    }
+    let flags = fold - FLOAT_BASE;
+    let value = if single {
+        body.push(Node::Convert(Conversion::Promote, element))
+    } else {
+        body.push(Node::Convert(Conversion::Bitcast, element))
+    };
+    if !single && (flags & ROUND_INPUT) != 0 {
+        value = round_single(body, value);
+    }
+    let kind = if (flags & 1) == 0 {
+        FloatOp::Add
+    } else {
+        FloatOp::Mul
+    };
+    let updated = body.push(Node::Float(kind, acc, value));
+    if (flags & ROUND_ACC) != 0 {
+        return round_single(body, updated);
+    }
+    return updated;
+}
+
 fn reduction(string handler, int fold) -> Graph {
     let floating = fold >= FLOAT_BASE;
     let acc = if floating {
@@ -45,13 +72,9 @@ fn reduction(string handler, int fold) -> Graph {
     // context, array, position, exclusive end, offset, accumulator
     let w = Width::I64;
     let params: Vec<Width> = [w, w, w, w, w, acc];
-    let bitwise = fold >= 2 && fold < FLOAT_BASE;
-    let initial: Vec<Width> = [w, w, w, w, w, acc];
-    let inputs: Vec<int> = [0, 1, 2, 3, 4, 5];
-    if bitwise {
-        initial.push(w);
-        inputs.push(6);
-    }
+    // The last argument points to the caller's two-word view buffer.
+    let initial: Vec<Width> = [w, w, w, w, w, acc, w];
+    let inputs: Vec<int> = [0, 1, 2, 3, 4, 5, 6];
     let entry = Block::new(initial);
     let loop_args: Vec<int> = [0, 1, 2, 3, 4, 5];
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
@@ -69,37 +92,13 @@ fn reduction(string handler, int fold) -> Graph {
     let large = range.push(Node::Apply(Binary::GtU, count, room));
     let bad = range.push(Node::Apply(Binary::Or, overflow, outside));
     let skip = range.push(Node::Apply(Binary::Or, bad, large));
-    let valid = if bitwise {
-        new Edge(5, [0, 1, 2, 3, 4, 5, start, count, 6])
-    } else {
-        new Edge(2, loop_args)
-    };
+    let valid = new Edge(5, [0, 1, 2, 3, 4, 5, start, count, 6]);
     range.exit = Exit::Branch(skip, new Edge(4, [5, 2]), valid);
 
     let body = Block::new(params);
     let index = body.push(Node::Apply(Binary::Add, 2, 4));
     let element = body.push(Node::Direct(handler + "!index", [0, 1, index], w));
-    let next = if floating {
-        // Maintain source order and round after each operation.
-        let value = body.push(Node::Convert(Conversion::Bitcast, element));
-        let flags = fold - FLOAT_BASE;
-        if (flags & ROUND_INPUT) != 0 {
-            value = round_single(body, value);
-        }
-        let kind = if (flags & 1) == 0 {
-            FloatOp::Add
-        } else {
-            FloatOp::Mul
-        };
-        let updated = body.push(Node::Float(kind, 5, value));
-        if (flags & ROUND_ACC) != 0 {
-            round_single(body, updated)
-        } else {
-            updated
-        }
-    } else {
-        body.push(Node::Apply(op, 5, element))
-    };
+    let next = update(body, fold, op, 5, element, false);
     let commit = new Edge(3, [0, 1, 2, 3, 4, next]);
     if fold <= 1 {
         let (failed, _) = guard(body, op, 5, element, next);
@@ -123,38 +122,116 @@ fn reduction(string handler, int fold) -> Graph {
     };
     done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
     let blocks: Vec<Block> = [entry, range, body, advance, done];
-    if bitwise {
-        bitwise_blocks(blocks, handler, op, loop_args);
-    }
+    view_blocks(blocks, handler, fold, op, acc, new Edge(2, loop_args));
     return new Graph(blocks, Width::I128);
 }
 
-// The range check has already proved start + count <= length. Only
-// associative bitwise folds may regroup lanes. Keep the view local to
-// this call-free region and never read its output on an unknown state.
-fn bitwise_blocks(Vec<Block> blocks, string handler, Binary op, Vec<int> args) {
+// Only request a view for a validated range. Never read the output
+// buffer on an unknown state. No runtime calls may intervene between
+// obtaining a pointer and its last use.
+fn view_blocks(Vec<Block> blocks, string handler, int fold, Binary op, Width acc, Edge scalar) {
     let w = Width::I64;
-    let scalar = new Edge(2, args);
-    // 5-7 carry the original arguments, start, count and scratch pointer.
-    let choose = Block::new([w, w, w, w, w, w, w, w, w]);
+    let params: Vec<Width> = [w, w, w, w, w, acc, w, w, w];
+    let args: Vec<int> = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    let choose = Block::new(params);
     let four = choose.push(Node::Const(w, 4));
     let full = choose.push(Node::Apply(Binary::GeU, 7, four));
-    choose.exit = Exit::Branch(full, new Edge(6, [0, 1, 2, 3, 4, 5, 6, 7, 8]), scalar);
-    let setup = Block::new([w, w, w, w, w, w, w, w, w]);
-    let slot = 8;
+    choose.exit = Exit::Branch(full, new Edge(6, args), scalar);
+    blocks.push(choose);
+
+    let setup = Block::new(params);
     let zero = setup.push(Node::Const(w, 0));
-    let state = setup.push(Node::Direct(handler + "!view", [1, zero, slot], w));
+    let state = setup.push(Node::Direct(handler + "!view", [1, zero, 8], w));
     let plain = setup.push(Node::Const(w, 1));
     let words = setup.push(Node::Apply(Binary::Eq, state, plain));
-    let view = Block::new([w, w, w, w, w, w, w, w, w]);
-    let data = view.push(Node::Load(w, 6));
-    let len = view.push(Node::LoadAt(w, 6, 8));
-    let last = view.push(Node::Apply(Binary::Add, 7, 8));
-    let fits = view.push(Node::Apply(Binary::LeU, last, len));
-    let shift = view.push(Node::Const(w, 3));
-    let offset = view.push(Node::Apply(Binary::Shl, 7, shift));
-    let first = view.push(Node::Apply(Binary::Add, data, offset));
+    if acc == Width::F64 {
+        // Each layout has a range check, loop body and advance block.
+        let packed = setup.push(Node::Const(w, -3));
+        let singles = setup.push(Node::Apply(Binary::Eq, state, packed));
+        let either = setup.push(Node::Apply(Binary::Or, words, singles));
+        let dispatch = Block::new([w, w, w, w, w, acc, w, w, w, Width::I32]);
+        dispatch.exit = Exit::Branch(9, new Edge(8, args), new Edge(11, args));
+        setup.exit = Exit::Branch(either, new Edge(7, [0, 1, 2, 3, 4, 5, 6, 7, 8, words]), scalar);
+        blocks.push(setup);
+        blocks.push(dispatch);
+    } else {
+        setup.exit = Exit::Branch(words, new Edge(7, args), scalar);
+        blocks.push(setup);
+    }
+    append_view(blocks, params, scalar, fold, op, acc, false);
+    if acc == Width::F64 {
+        append_view(blocks, params, scalar, fold, op, acc, true);
+    }
+}
 
+fn append_view(
+    Vec<Block> blocks,
+    Vec<Width> params,
+    Edge scalar,
+    int fold,
+    Binary op,
+    Width acc,
+    bool single,
+) {
+    let w = Width::I64;
+    let view = Block::new(params);
+    let data = view.push(Node::Load(w, 8));
+    let len = view.push(Node::LoadAt(w, 8, 8));
+    let last = view.push(Node::Apply(Binary::Add, 6, 7));
+    let fits = view.push(Node::Apply(Binary::LeU, last, len));
+    let shift = view.push(Node::Const(w, if single {
+        2
+    } else {
+        3
+    }));
+    let offset = view.push(Node::Apply(Binary::Shl, 6, shift));
+    let first = view.push(Node::Apply(Binary::Add, data, offset));
+    let id = blocks.len() + 1;
+    if fold >= 2 && fold < FLOAT_BASE {
+        view.exit = Exit::Branch(fits, new Edge(id, [first, 7, 3, 5, 8]), scalar);
+        blocks.push(view);
+        bitwise_blocks(blocks, op);
+        return;
+    }
+    view.exit = Exit::Branch(fits, new Edge(id, [first, 2, 3, 5]), scalar);
+    blocks.push(view);
+
+    // Keep the original position and accumulator until a checked
+    // operation succeeds. Overflow resumes at exactly the failing lane.
+    let loop_types: Vec<Width> = [w, w, w, acc];
+    let body = Block::new(loop_types);
+    let element = body.push(
+        Node::Load(if single {
+            Width::F32
+        } else {
+            w
+        }, 0),
+    );
+    let next = update(body, fold, op, 3, element, single);
+    let commit = new Edge(id + 1, [0, 1, 2, next]);
+    if fold <= 1 {
+        let (failed, _) = guard(body, op, 3, element, next);
+        body.exit = Exit::Branch(failed, new Edge(4, [3, 1]), commit);
+    } else {
+        body.exit = Exit::Jump(commit);
+    }
+    blocks.push(body);
+    let advance = Block::new(loop_types);
+    let step = advance.push(Node::Const(w, if single {
+        4
+    } else {
+        8
+    }));
+    let cursor = advance.push(Node::Apply(Binary::Add, 0, step));
+    let one = advance.push(Node::Const(w, 1));
+    let pos = advance.push(Node::Apply(Binary::Add, 1, one));
+    let more = advance.push(Node::Apply(Binary::LtS, pos, 2));
+    advance.exit = Exit::Branch(more, new Edge(id, [cursor, pos, 2, 3]), new Edge(4, [3, pos]));
+    blocks.push(advance);
+}
+
+fn bitwise_blocks(Vec<Block> blocks, Binary op) {
+    let w = Width::I64;
     // Reuse the view's two-word output buffer for the two partials.
     let pair = Kernel::new(Shape::I64x2, 2);
     pair.output = pair.push(Step::Apply(op, 0, 1));
@@ -189,11 +266,6 @@ fn bitwise_blocks(Vec<Block> blocks, string handler, Binary op, Vec<int> args) {
     let rest = single.push(Node::Apply(Binary::Sub, 1, one));
     single.exit = Exit::Jump(new Edge(9, [ptr, rest, 2, updated]));
 
-    setup.exit = Exit::Branch(words, new Edge(7, [0, 1, 2, 3, 4, 5, slot, 6, 7]), scalar);
-    view.exit = Exit::Branch(fits, new Edge(8, [first, 8, 3, 5, 6]), scalar);
-    blocks.push(choose);
-    blocks.push(setup);
-    blocks.push(view);
     blocks.push(group);
     blocks.push(tail);
     blocks.push(single);

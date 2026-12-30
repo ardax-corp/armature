@@ -48,14 +48,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 68 lengths 985 reads 713 writes 153 retains 255 releases 119 keeps 34 copies 17 views 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 68 lengths 1155 reads 713 writes 153 retains 272 releases 119 keeps 34 copies 17 views 68 singles 34' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 985 length checks, 17 word views, 713 indexed reads, 153 indexed writes, 255 retains, 119 releases and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 1155 length checks, 68 word views, 34 single-precision views, 713 indexed reads, 153 indexed writes, 272 retains, 119 releases and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
@@ -192,7 +192,7 @@ print(f"  in {name} at {path}:{line}:{column}")
 PY
     )
     id=$(python3 testing/runtime_symbols.py "$work/bounds.o" "$name")
-    objcopy --globalize-symbol="$id" --globalize-symbol=coil_native_len \
+    objcopy --globalize-symbol="$id" --globalize-symbol=coil_native_view --globalize-symbol=coil_native_len \
         --globalize-symbol=coil_native_index --globalize-symbol=coil_native_unwind \
         --globalize-symbol=coil_rt_report_texts "${extra[@]}" "$work/bounds.o" "$work/exposed.o"
     objcopy --weaken-symbol="$id" "$work/exposed.o" "$work/runtime.o"

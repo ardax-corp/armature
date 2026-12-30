@@ -1788,11 +1788,9 @@ impl Reader {
             raise "MIR reduction stores unsupported";
         }
         let stop = self.value(w)?;
-        let args: Vec<int> = [context, array, start, limit, offset, init];
-        if fold >= 2 && fold < FLOAT_BASE {
-            // The caller owns the scratch across the inlined loop.
-            args.push(self.temporary(block, Node::StackSlot(16)));
-        }
+        // The caller owns the scratch across the inlined loop.
+        let slot = self.temporary(block, Node::StackSlot(16));
+        let args: Vec<int> = [context, array, start, limit, offset, init, slot];
         let pair = self.temporary(
             block,
             Node::Direct(handler + "!fold" + fold.show(), args, Width::I128),

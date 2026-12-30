@@ -2,6 +2,6 @@ use reduce::total;
 use io::sync::println;
 
 fn main() {
-    let xs: Vec<int> = [9223372036854775807, 1, -1];
+    let xs: Vec<int> = [2, -2, 9223372036854775807, 1, -1];
     println(total(xs).show())?;
 }

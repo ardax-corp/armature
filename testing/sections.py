@@ -703,7 +703,7 @@ def owned_reads():
 def reductions():
     header, bodies = fixture_bodies("reduce")
     names = ["total", "parity", "product", "common_bits", "any_bits", "sum_float", "product_float",
-             "sum_single", "product_single", "parity_range"]
+             "sum_single", "product_single", "parity_range", "total_range", "single_range"]
     path = Path("target/reduce.cnmir")
     path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/reduce.coil").read_bytes()
@@ -725,7 +725,8 @@ def reductions():
             b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"i += 1",
             b"xs[i]", b"acc * xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
             b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
-            b"xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+            b"xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
+            b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
     for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
         rvv = subprocess.run(["target/test-section", "riscv64+v", ",".join(names), path,
                               "--coil-unwind", "report_panic", *flags], capture_output=True, check=True)
