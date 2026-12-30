@@ -1,0 +1,7 @@
+use elements::read_text;
+use io::sync::println;
+
+fn main() {
+    let texts: Vec<string> = ["one"];
+    println(read_text(texts, 1))?;
+}

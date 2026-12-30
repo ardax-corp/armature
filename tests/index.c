@@ -35,7 +35,15 @@ __asm__(".text\n.globl _start\n_start:\nbl main\n.globl finish\nfinish:\nmov x8,
 #endif
 
 #ifdef UNWIND
-static long panics;
+extern long read_text(long, long, long);
+extern long read_row(long, long, long);
+static long panics, retained, retains;
+long coil_native_rc(long context, long word, long how) {
+    if (context != (long)&reads || how || reads != retains + 1) __builtin_trap();
+    ++retains;
+    retained = word;
+    return 0; // The retained handle must survive this call.
+}
 
 long report_panic(long context, long code, long location) {
     if (context != (long)&reads) __builtin_trap();
@@ -85,7 +93,16 @@ int main(void) {
     data[1] = 0x3ff8000000000000L;
     if (read_float(INPUT, 1) != 1.5) return 5;
 #ifdef UNWIND
-    if (panics || read_float(INPUT, 3) != 0.0 || reason != 5 || site != 1) return 10;
+    if (panics) return 17;
+    reads = 0;
+    data[1] = 0x1234567812345678L;
+    if (read_text(INPUT, 1) != data[1] || retained != data[1] || retains != 1) return 12;
+    if (read_row(INPUT, 2) != data[2] || retained != data[2] || retains != 2) return 13;
+    if (read_text(INPUT, -1) || reason != 5 || site != 0 || panics != 1) return 14;
+    if (read_row(INPUT, 3) || reason != 5 || site != 1 || panics != 2) return 15;
+    if (retains != 2 || reads != 2) return 16;
+    panics = 0;
+    if (read_float(INPUT, 3) != 0.0 || panics != 1 || reason != 5 || site != 1) return 10;
     if (read_bool(INPUT, -1) || reason != 5 || site != 2 || panics != 2) return 11;
 #endif
 #if defined(CROSS_ENTRY) && !defined(UNWIND)

@@ -436,10 +436,10 @@ scripts/check-runtime.sh
 
 The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
-It also updates four kinds of scalar vectors and replaces a row of a
-nested vector before mutating the original row. Link-time wrappers forward
-68 allocations, 289 length reads, 102 indexed reads, 153 indexed writes,
-153 retains and 119 releases to the real runtime. Of the 34 string stores,
+It also updates four kinds of scalar vectors, mutates a row after sharing
+it and reads retained strings and rows after replacing their original
+elements. Link-time wrappers forward 68 allocations, 323 length reads,
+136 indexed reads, 153 indexed writes, 187 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -525,7 +525,39 @@ first index prevents both reads. A failing second index prevents the
 addition. Each operation has its own site.
 
 For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Owning reads require [deferred releases](#defer-releases-after-an-owning-read-fails).
-Reference results remain unsupported. A [temporary vector](#read-a-temporary-vector-without-a-heap-allocation) can be read in the specific case below.
+See also [retained elements](#return-a-string-or-row-from-a-vector) and
+[temporary vectors](#read-a-temporary-vector-without-a-heap-allocation).
+
+### Return a string or row from a vector
+
+Use the [element readers](../adapters/fixtures/elements.coil) when the
+caller needs a reference that survives replacement of the original element.
+Compile both with the [archive driver](#compile-selected-functions-from-a-coil-archive).
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/elements.coil -o target/elements.ccoil
+scripts/archive-object.sh target/elements.ccoil read_text,read_row x86_64 \
+    target/elements.o --coil-unwind report_panic 2>target/elements.sites
+```
+
+Both functions take three 64-bit words in order, the live Coil context,
+a borrowed vector handle and a signed index. Pass a `Vec<string>` to
+`read_text` or a `Vec<Vec<int>>` to `read_row`. Keep the vector alive for
+the duration of the call. On success the function retains the word from
+`coil_native_index` using `coil_native_rc(context, word, 0)` and returns it.
+The caller receives one owner. Release it with `coil_native_rc(context, word, 1)`
+when finished, or transfer it to another owner.
+
+Check for a pending panic before using the result. A bounds failure
+reports reason 5 at the index expression and returns a zero placeholder
+in unwind mode. It never loads or retains an element. Use `--coil-rc`
+instead of `--coil-unwind report_panic` for a standalone trap.
+
+The importer accepts a heap element from a borrowed vector parameter only
+when an unconditional retain and return of that same element immediately
+follow the read. Other uses of the borrowed element require separate
+lifetime tracking.
 
 ### Write a scalar vector element
 

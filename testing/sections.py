@@ -685,6 +685,32 @@ def owned_reads():
         reject(section.replace(old, new), error, name, *opts)
 
 
+def retained_elements():
+    header, bodies = fixture_bodies("elements")
+    path = Path("target/elements.cnmir")
+    path.write_bytes(header + struct.pack("<I", 2) + bodies["read_text"] + bodies["read_row"])
+    source = Path("adapters/fixtures/elements.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, "read_text,read_row", path,
+                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        Path(f"target/{arch}-elements.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [(r[0], r[1], source[r[4]:r[5]]) for r in rows] == [
+            (0, 0, b"xs[i]"), (1, 1, b"xs[i]")]
+    single = header + struct.pack("<I", 1) + bodies["read_text"]
+    load = struct.pack("<BIIIB", 9, 2, 0, 1, 0)
+    inc = struct.pack("<BIIB", 52, 3, 2, 0)
+    ret = struct.pack("<BBI", 2, 1, 2)
+    assert single.count(load + inc + ret) == 1
+    for old, new, error in [
+        (load, struct.pack("<BIIIB", 9, 0, 0, 1, 0), "expected fresh MIR element"),
+        (inc, struct.pack("<BIIB", 52, 3, 0, 0), "expected final retain"),
+        (inc, struct.pack("<BIIB", 53, 3, 2, 0), "missing MIR result retain"),
+        (inc + ret, inc + struct.pack("<BBI", 2, 1, 0), "wrong retained MIR return"),
+    ]:
+        reject(single.replace(old, new), error, "read_text", "--coil-rc")
+
+
 def indexed():
     header, bodies = fixture_bodies("samples")
     names = ["read_int", "read_float", "read_bool", "read_byte", "read_pair"]
@@ -887,7 +913,7 @@ def arrays():
         (alloc, alloc[:6] + struct.pack("<I", 511) + alloc[10:], "invalid MIR array size"),
         (alloc, alloc[:1] + bytes(4) + alloc[5:], "expected MIR array result"),
         (alloc, alloc[:10] + struct.pack("<I", 2) + alloc[14:], "unsupported MIR type 3"),
-        (alloc + inc, alloc + bytes([53]) + inc[1:], "missing MIR array retain"),
+        (alloc + inc, alloc + bytes([53]) + inc[1:], "missing MIR result retain"),
         (alloc + inc, alloc + struct.pack("<BIIB", 52, 4, 1, 0), "expected final retain"),
     ]:
         assert data.count(old) == 1
@@ -1198,6 +1224,7 @@ if __name__ == "__main__":
     nested_writes()
     text_writes()
     indexed()
+    retained_elements()
     temporary_arrays()
     small_arrays()
     indexed_writes()

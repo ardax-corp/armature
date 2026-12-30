@@ -26,13 +26,13 @@ OWN:
     mov %r15, %rdi
     jmp "retained::sign_text$own"
 #endif
-.macro array_body symbol, target
+.macro array_body symbol, target, module=samples
 .globl \symbol
 \symbol:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp "samples::\target"
+    jmp "\module::\target"
 .endm
 #ifdef TEMPORARY
 .globl READ_INT
@@ -74,6 +74,8 @@ REPLACE:
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp "nested::replace$own"
+array_body READ_TEXT, read_text, elements
+array_body READ_ROW, read_row, elements
 array_body NUMBERS, numbers
 array_body FLAGS, flags
 array_body OCTETS, octets

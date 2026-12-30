@@ -1454,9 +1454,9 @@ impl Reader {
         int context,
         Trace trace,
         bool writing,
+        int dst,
+        Width width,
     ) {
-        let dst = self.word()?;
-        let width = self.width(dst)?;
         let source = self.heap_parameter(entry)?;
         let index = self.value(Width::I64)?;
         let value = -1;
@@ -1754,7 +1754,9 @@ impl Reader {
                 count -= 2 * owners.len();
             }
             let retained = -1;
-            let array = -1;
+            // Allocations and borrowed element reads can produce a heap
+            // result only when the next instruction retains that exact ID.
+            let pending = -1;
             let clear = -1;
             for i in 0..count {
                 let tag = self.octet()?;
@@ -1777,16 +1779,31 @@ impl Reader {
                     continue;
                 }
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
-                    self.runtime_index(entry, block, handler, context, trace, true)?;
+                    let dst = self.word()?;
+                    let width = self.width(dst)?;
+                    self.runtime_index(entry, block, handler, context, trace, true, dst, width)?;
                     writes = true;
                     continue;
                 }
-                if tag == 9 && runtime && (!owned || zero >= 0) && array < 0 {
-                    self.runtime_index(entry, block, handler, context, trace, false)?;
+                if tag == 9 && runtime && (!owned || zero >= 0) && pending < 0 {
+                    let dst = self.word()?;
+                    let width = if !owned &&
+                                   !scalar_return &&
+                                   dst < self.count &&
+                                   self.data[self.types + dst] as int == 3 {
+                        if i + 2 != count || position(entry.inputs, dst) >= 0 {
+                            raise "expected fresh MIR element before final retain";
+                        }
+                        pending = dst;
+                        Width::I64
+                    } else {
+                        self.width(dst)?
+                    };
+                    self.runtime_index(entry, block, handler, context, trace, false, dst, width)?;
                     indexed = true;
                     continue;
                 }
-                if tag == 10 && runtime && array < 0 {
+                if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
                     let source = self.heap_parameter(entry)?;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
@@ -1841,11 +1858,11 @@ impl Reader {
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
-                    array = self.runtime_array(block, handler, context)?;
+                    pending = self.runtime_array(block, handler, context)?;
                     continue;
                 }
-                if array >= 0 && tag != 52 {
-                    raise "missing MIR array retain";
+                if pending >= 0 && tag != 52 {
+                    raise "missing MIR result retain";
                 }
                 if owned && tag == 53 {
                     let _ = self.value(Width::Bool)?;
@@ -1870,9 +1887,9 @@ impl Reader {
                     if i + 1 != count ||
                        retained >= self.count ||
                        self.data[self.types + retained] as int != 3 ||
-                       (array >= 0 && retained != array) ||
-                       (array < 0 && position(entry.inputs, retained) < 0) {
-                        raise "expected final retain of a MIR parameter";
+                       (pending >= 0 && retained != pending) ||
+                       (pending < 0 && position(entry.inputs, retained) < 0) {
+                        raise "expected final retain of a MIR parameter or result";
                     }
                     continue;
                 }

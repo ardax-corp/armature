@@ -11,7 +11,7 @@ for arch in aarch64 riscv64; do
         source=tests/index.c
         opts=()
         if [[ $abi == unwind ]]; then
-            opts=(-DUNWIND)
+            opts=(-DUNWIND "target/$arch-elements.o")
         elif [[ $abi == temporary || $abi == small ]]; then
             source=tests/temporary.c
             if [[ $abi == small ]]; then opts=(-DSMALL); fi

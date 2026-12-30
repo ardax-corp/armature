@@ -1,3 +1,4 @@
+use elements::{read_text, read_row};
 use string::slice_bytes;
 use text_rows::write_text;
 use nested::replace;
@@ -30,13 +31,17 @@ fn main() {
         let piece = slice_bytes(buffer, 4, 44).unwrap_or("");
         write_text(texts, 0, piece);
         write_text(texts, 1, buffer);
-        println(texts[0] + piece)?;
+        let saved = read_text(texts, 0);
+        texts[0] = "replaced";
+        println(saved + piece)?;
         println(texts[1] + buffer)?;
         let rows: Vec<Vec<int>> = [[1], [2]];
         let row: Vec<int> = [n];
         replace(rows, 0, row);
         row[0] = n + 1;
-        println(rows[0][0].show())?;
+        let saved_row = read_row(rows, 0);
+        rows[0] = [n + 2];
+        println(saved_row[0].show())?;
         println(row[0].show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);

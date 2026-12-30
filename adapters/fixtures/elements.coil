@@ -1,0 +1,18 @@
+use io::sync::println;
+
+#[inline(never)]
+fn read_text(Vec<string> xs, int i) -> string {
+    return xs[i];
+}
+
+#[inline(never)]
+fn read_row(Vec<Vec<int>> xs, int i) -> Vec<int> {
+    return xs[i];
+}
+
+fn main() {
+    let texts: Vec<string> = ["hello", "there"];
+    let rows: Vec<Vec<int>> = [[1], [2]];
+    println(read_text(texts, 0))?;
+    println(read_row(rows, 1)[0].show())?;
+}
