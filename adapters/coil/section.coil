@@ -2538,9 +2538,20 @@ impl Reader {
         int start,
         int count,
         HashSet<int> payload_refs,
+        HashMap<int, int> parents,
+        HashSet<int> matched,
+        Vec<int> match_uses,
+        bool allow_elements,
     ) -> Result<Source, string> {
         let object = self.word()?;
-        self.borrowed_argument(entry, object)?;
+        if allow_elements && object < self.count && self.data[self.types + object] as int == 3 {
+            let _ = matched.insert(object);
+            if position(entry.inputs, object) < 0 {
+                match_uses.push(object);
+            }
+        } else {
+            self.borrowed_argument(entry, object)?;
+        }
         let tag = self.word()?;
         if self.word()? != count {
             raise "wrong MIR match payload count";
@@ -2550,6 +2561,9 @@ impl Reader {
             let id = self.word()?;
             if id < self.count && self.data[self.types + id] as int == 3 {
                 let _ = payload_refs.insert(id);
+                if !parents.insert(id, object) {
+                    raise "duplicate MIR match payload";
+                }
                 fields.push((id, Width::I64));
             } else {
                 fields.push((id, self.width(id)?));
@@ -3218,6 +3232,11 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
         let cleared: Vec<(int, int)> = Vec::new();
+        let parents: HashMap<int, int> = HashMap::new();
+        let matched: HashSet<int> = HashSet::new();
+        let match_uses: Vec<int> = Vec::new();
+        let temporaries: Vec<int> = Vec::new();
+        let payload_owners: Vec<int> = Vec::new();
         let element_uses: Vec<int> = Vec::new();
         let allow_cross = scalar_return && !owned && n > 1;
         let cross_read = false;
@@ -3376,15 +3395,38 @@ impl Reader {
                     continue;
                 }
                 if retention == Retention::Cleanup && scalar_return && !owned {
-                    if tag == 52 && rows.fresh && i + 3 <= count {
-                        let j = block.outputs.len() - 1;
-                        if j < 0 || block.outputs[j] != rows.latest {
-                            raise "expected immediately retained MIR element";
-                        }
-                        let element = rows.latest;
+                    if tag == 52 && (rows.fresh || i + 3 <= count) {
                         let token = self.value(Width::Bool)?;
-                        self.pad_word(element)?;
+                        let element = self.word()?;
                         self.expect(0)?;
+                        if rows.fresh {
+                            let j = block.outputs.len() - 1;
+                            if j < 0 || block.outputs[j] != rows.latest || element != rows.latest {
+                                raise "expected immediately retained MIR element";
+                            }
+                        } else {
+                            // The matching edge may follow this block in the archive.
+                            payload_owners.push(element);
+                        }
+                        if rows.fresh &&
+                           (i + 1 == count ||
+                            (self.at < self.data.len() && self.data[self.at] as int == 18)) {
+                            // A tag test has no MIR safepoint. Our checked tag and
+                            // payload loads can still fail, so cover the short-lived
+                            // owner with a slot after the compiler's declared homes.
+                            if !elements.insert(element, -2) {
+                                raise "duplicate MIR match owner";
+                            }
+                            temporaries.push(element);
+                            let _ = self.home_words.insert(token);
+                            self.runtime_count(block, handler, context, element, 0);
+                            rows.fresh = false;
+                            rows.clear();
+                            continue;
+                        }
+                        if i + 3 > count {
+                            raise "missing MIR element home";
+                        }
                         self.expect(6)?;
                         self.expect(2)?;
                         self.expect(0)?;
@@ -3409,6 +3451,19 @@ impl Reader {
                         rows.clear();
                         consumed = i + 3;
                         continue;
+                    }
+                    if tag == 53 {
+                        let start = self.at;
+                        let token = self.value(Width::Bool)?;
+                        let source = self.word()?;
+                        if source < self.count && self.data[self.types + source] as int == 3 {
+                            self.expect(0)?;
+                            let _ = self.home_words.insert(token);
+                            cleared.push((source, -2));
+                            self.runtime_count(block, handler, context, source, 1);
+                            continue;
+                        }
+                        self.at = start;
                     }
                     if tag == 34 && i + 2 <= count {
                         let token = self.value(Width::Bool)?;
@@ -3908,7 +3963,14 @@ impl Reader {
                     payload_start,
                     payload_count,
                     payload_refs,
+                    parents,
+                    matched,
+                    match_uses,
+                    retention == Retention::Cleanup && scalar_return,
                 )?;
+                if payload_count > 0 {
+                    let _ = starts.insert(block.label, blocks.len());
+                }
                 matches = true;
                 products = products || payload_count > 0;
             } else if term == 0 {
@@ -4090,8 +4152,18 @@ impl Reader {
         if field_used && mutations != 1 {
             raise "unstable MIR vector field borrow";
         }
+        for id in match_uses {
+            if elements.get_or(id, -1) == -1 {
+                raise "expected retained MIR match source";
+            }
+        }
+        for id in payload_owners {
+            if parents.get_or(id, -1) < 0 {
+                raise "expected MIR match payload owner";
+            }
+        }
         for id in element_uses {
-            if elements.get_or(id, -1) < 0 {
+            if elements.get_or(id, -1) == -1 {
                 raise "expected borrowed MIR reference argument or live indexed element";
             }
         }
@@ -4103,10 +4175,17 @@ impl Reader {
         }
         let element_homes = self.homes.len();
         if elements.len() > 0 {
-            if element_homes != self.home_limit || element_homes > 4080 / 8 {
+            if element_homes != self.home_limit || element_homes + temporaries.len() > 4080 / 8 {
                 raise "invalid MIR element home layout";
             }
-            if writes || matches || statics || field_stores || folds != 0 {
+            for id in temporaries {
+                if !matched.contains(id) {
+                    raise "expected temporary MIR match owner";
+                }
+                let _ = elements.insert(id, element_homes);
+                element_homes += 1;
+            }
+            if writes || statics || field_stores || folds != 0 {
                 raise "unsupported MIR element loop effect";
             }
             let empty = self.next;
@@ -4115,7 +4194,15 @@ impl Reader {
             initial.nodes = prepend(Node::Const(Width::I64, 0), initial.nodes);
             initial.outputs = prepend(empty, initial.outputs);
             blocks[0] = initial;
-            blocks = verify_elements(blocks, starts, elements, element_homes, empty, handler)?;
+            blocks = verify_elements(
+                blocks,
+                starts,
+                elements,
+                parents,
+                element_homes,
+                empty,
+                handler,
+            )?;
         }
         if elements.len() == 0 && cross_read && (writes || field_stores || mutations != 0) {
             raise "cross-block MIR row borrow requires a read-only body";
@@ -4233,7 +4320,11 @@ impl Reader {
             };
         }
         if matches {
-            graph = match inline_calls(graph, handler + "!tag", checked_enum_tag(handler)) {
+            graph = match inline_calls(
+                graph,
+                handler + "!tag",
+                with_homes(checked_enum_tag(handler), live_homes),
+            ) {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR enum match";

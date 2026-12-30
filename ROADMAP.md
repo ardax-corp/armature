@@ -123,7 +123,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and retain only the returned reference, including nested selections.
    [Enum matches](docs/coil.md#match-a-borrowed-enum)
    load payloads only on a hit and can return a retained reference from
-   a payload or one of its fields.
+   a payload or one of its fields. [Scans over enum vectors](docs/coil.md#match-an-enum-in-a-vector-scan)
+   transfer ownership from a retained element to its payload across a
+   borrowed call, including Armature’s `wide_div::needs_loop` prepass.
    [Two-scalar returns](docs/coil.md#return-two-scalars-from-a-borrowed-object)
    preserve field types through borrowed calls and runtime panic propagation.
    [Managed equality](docs/coil.md#compare-borrowed-values) supports borrowed

@@ -1258,10 +1258,10 @@ borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
-153 string comparisons, 1827 length reads,
-102 word views, 51 packed single-precision views, 1062 indexed reads,
+153 string comparisons, 1895 length reads,
+102 word views, 51 packed single-precision views, 1113 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1061 retains and 477 release calls to the
+checks, 85 appends, 34 reference stores, 1129 retains and 545 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1500,6 +1500,39 @@ a frozen variant, since neither changes the borrowed input. The adapter
 checks the runtime failure flag on those paths too. It rejects payload
 uses reachable from a miss, even when the archive lists the reader before
 the match. Owning match parameters are still unsupported.
+
+### Match an enum in a vector scan
+
+Use the [constructor fixture](#return-a-new-class-instance) and select the
+predicate along with its caller.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil --closure any_positive \
+    x86_64 target/events.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+`any_positive(context, events)` borrows a `Vec<Event>`. It returns true
+as soon as an `Event::Saved` contains a sample whose `x` field is positive.
+Other variants skip the predicate. The caller keeps the vector alive
+and checks the context for panic before using the Boolean result.
+
+The scan retains each event. On a hit it retains the sample before
+releasing the event, then passes the sample to `positive`. On a miss it
+releases just the event. The importer verifies the parent is still live
+when acquiring the payload and checks releases on both paths.
+
+Coil can omit a cleanup slot for an enum held only across a match.
+Armature appends a slot for each such temporary after the declared MIR
+homes, in archive instruction order. This covers failures in the extra
+tag and payload checks. Use the count supplied to the
+[queue hook](#defer-releases-after-an-owning-read-fails) to copy all
+words, including the extra slots. For this fixture the hook receives
+
+| Failure | Cleanup words |
+| --- | --- |
+| Vector bounds or loop increment | `[0, 0]` |
+| Event tag or payload storage | `[0, event]` |
+| Predicate call after the handoff | `[sample, 0]` |
 
 ### Compare borrowed values
 
@@ -1943,7 +1976,10 @@ checks the two operand IDs returned by `ir::operands` and
 `ir::vector_operands` for all node and vector step variants. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
-nested word calls. Add `--cross` with Clang, LLD and QEMU user mode installed to
+nested word calls. The [division prepass test](../tests/self_division.c)
+runs `wide_div::needs_loop` on all 27 binary operators and checks cleanup
+of the node, its operator payload and its operand width on failure.
+Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
 

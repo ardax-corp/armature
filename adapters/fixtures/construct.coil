@@ -301,6 +301,18 @@ fn sum_heads(Vec<Vec<int>> rows) -> int {
     return n;
 }
 
+#[inline(never)]
+fn any_positive(Vec<Event> events) -> bool {
+    for event in events {
+        if let Event::Saved(item, _) = event {
+            if positive(item) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[1], [3]];
     println(sum_heads(rows).show())?;
@@ -325,6 +337,7 @@ fn main() {
     println(result_x(Ok(a)).show())?;
     println(result_error(Err(a), a).x.show())?;
     let events: Vec<Event> = [empty(), reading(1, 1.5, true), saved(a, 2)];
+    println(any_positive(events).show())?;
     println(contains_event(events, events[1]).show())?;
     println(is_empty(events[0]).show())?;
     println(same_event(events[0], events[1]).show())?;

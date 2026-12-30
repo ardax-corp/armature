@@ -858,6 +858,20 @@ def constructors():
         assert data.count(read + drop) == 1, name
         reject(data.replace(read + drop, drop + read), "inactive MIR element",
                name + "," + helper, "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    data = header + struct.pack("<I", 2) + bodies["any_positive"] + bodies["positive"]
+    options = ("any_positive,positive", "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    retain = struct.pack("<BIIB", 52, 16, 7, 0)
+    alias = struct.pack("<BBBII", 6, 2, 0, 17, 7)
+    home = struct.pack("<B3I", 34, 18, 0, 17)
+    drop = struct.pack("<BIIB", 53, 19, 6, 0)
+    acquire = retain + alias + home
+    assert data.count(acquire + drop) == 1
+    reject(data.replace(acquire + drop, drop + acquire), "inactive MIR match owner", *options)
+    reject(data.replace(drop, struct.pack("<BIIB", 53, 19, 7, 0)),
+           "wrong MIR element release home", *options)
+    reject(data.replace(retain + alias, struct.pack("<BIIB", 52, 16, 0, 0)
+                        + struct.pack("<BBBII", 6, 2, 0, 17, 0)),
+           "expected MIR match payload owner", *options)
     data = prefix + bodies["same_text"]
     compare = struct.pack("<B3IB", 21, 2, 0, 1, 2)
     assert data.count(compare) == 1

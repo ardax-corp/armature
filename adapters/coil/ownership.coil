@@ -165,6 +165,7 @@ fn verify_elements(
     Vec<Source> blocks,
     HashMap<int, int> starts,
     HashMap<int, int> elements,
+    HashMap<int, int> parents,
     int homes,
     int zero,
     string handler,
@@ -216,6 +217,13 @@ fn verify_elements(
                     let element = args[1];
                     let slot = elements.get_or(element, -1);
                     if block.nodes[j - 1] == Node::Const(Width::I64, 0) && live[slot] == zero {
+                        let parent = parents.get_or(element, -1);
+                        if parent >= 0 && position(blocks[0].inputs, parent) < 0 {
+                            let owner = elements.get_or(parent, -1);
+                            if owner < 0 || live[owner] != parent {
+                                raise "inactive MIR match owner";
+                            }
+                        }
                         live[slot] = element;
                     } else if block.nodes[j - 1] == Node::Const(Width::I64, 1) &&
                               live[slot] == element {
@@ -226,6 +234,7 @@ fn verify_elements(
                 } else if key == handler + "!checked" ||
                           key == handler + "!bail" ||
                           key == handler + "!field" ||
+                          key == handler + "!tag" ||
                           key == handler + "!len" {
                     // A borrowed callee may mutate an argument. Only the
                     // caller's roots and our own retained values survive.
