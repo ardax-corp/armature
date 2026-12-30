@@ -666,19 +666,27 @@ def indexed():
             assert obj == checked
 
 
+def emit_lookup(arch, names, path):
+    run = subprocess.run(["target/test-section", arch, names, path,
+                          "--coil-unwind", "report_panic"], capture_output=True)
+    if run.returncode:
+        raise RuntimeError(f"{arch} {path} exited {run.returncode}: "
+                           f"{run.stderr.decode(errors='replace')}")
+    return run
+
+
 def small_arrays():
     header, bodies = fixture_bodies("small")
     path = Path("target/small.cnmir")
     path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
     source = Path("adapters/fixtures/small.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
-        run = subprocess.run(["target/test-section", arch, ",".join(bodies), path,
-                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        run = emit_lookup(arch, ",".join(bodies), path)
         obj = Path(f"target/{arch}-small.o")
         obj.write_bytes(run.stdout)
         assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"report_panic"]
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
-        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(4)]
+        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(5)]
     single = header + struct.pack("<I", 1) + bodies["lookup_int"]
     lo = struct.pack("<BBBIII", 4, 0, 0, 5, 2, 3)
     hi = struct.pack("<BBBIII", 4, 3, 0, 6, 2, 4)
@@ -705,10 +713,8 @@ def temporary_arrays():
     late_path.write_bytes(late_header + struct.pack("<I", len(late)) + b"".join(late.values()))
     source = Path("adapters/fixtures/temporary.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
-        run = subprocess.run(["target/test-section", arch, names, path,
-                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
-        delayed = subprocess.run(["target/test-section", arch, names, late_path,
-                                  "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        run = emit_lookup(arch, names, path)
+        delayed = emit_lookup(arch, names, late_path)
         assert delayed.stdout == run.stdout and delayed.stderr == run.stderr
         obj = Path(f"target/{arch}-temporary.o")
         obj.write_bytes(run.stdout)

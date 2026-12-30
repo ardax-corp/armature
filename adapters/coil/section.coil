@@ -1245,12 +1245,12 @@ impl Reader {
         }
         let storage = self.word()?;
         if fallback {
-            if storage != 0 ||
-               instructions != (if result == Width::I64 {
+            let expected = if result == Width::I64 {
                 9
             } else {
                 8
-            }) {
+            };
+            if storage != 0 || instructions != expected {
                 raise "invalid MIR array fallback";
             }
         } else if (storage != 1 && storage != 3) ||
@@ -1606,17 +1606,18 @@ impl Reader {
                    scalar_return &&
                    !owned &&
                    n == 1 &&
-                   i == entry.nodes.len() &&
+                   blocks.len() == 0 &&
+                   i == block.nodes.len() &&
                    (count - i == 8 || count - i == 10) {
-                    let read = self.local_lookup(entry, false, count - i, result)?;
+                    let read = self.local_lookup(block, false, count - i, result)?;
                     self.expect(2)?;
                     self.expect(1)?;
                     self.pad_word(read.dst)?;
                     self.expect(0)?;
                     self.pad_word(0)?;
                     let graph = local_array(
-                        entry.params,
-                        entry.nodes,
+                        block.params,
+                        block.nodes,
                         read.elements,
                         read.index,
                         result,
@@ -1684,13 +1685,13 @@ impl Reader {
                     }
                     continue;
                 }
-                let scalar_phi = tag == 7 &&
-                                 scalar_return &&
-                                 !owned &&
-                                 self.at < self.data.len() &&
-                                 self.data[self.at] as int < 3;
-                if managed && tag > 6 && !scalar_phi {
-                    raise "unsupported managed MIR instruction";
+                let scalar_choice = (tag == 7 || tag == 70) &&
+                                    scalar_return &&
+                                    !owned &&
+                                    self.at < self.data.len() &&
+                                    self.data[self.at] as int < 3;
+                if managed && tag > 6 && !scalar_choice {
+                    raise "unsupported managed MIR instruction " + tag.show() + " in " + name;
                 }
                 self.instruction(tag, block, flags, handler, wrapping, zero >= 0)?;
                 if let Some(choice) = block.split {

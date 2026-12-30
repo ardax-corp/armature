@@ -561,16 +561,17 @@ a parameter index and a direct return of the selected value. Both `--early-free 
 
 ### Read a small vector that Coil split into branches
 
-For [these four-element literals](../adapters/fixtures/small.coil), Coil
-selects a scalar directly on the valid paths. Armature keeps those branches
-and their merged values. It replaces the fallback allocation and read with
+For [these small literals](../adapters/fixtures/small.coil), Coil selects a
+scalar directly on the valid paths. Armature handles both the two-element
+`select` in `lookup_pair` and the branches and merged values in the
+four-element examples. It replaces the fallback allocation and read with
 a bounds trap at the original index expression. This form needs neither a
 heap object nor an array on the stack.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/small.coil -o target/small.ccoil
-scripts/archive-object.sh target/small.ccoil lookup_int,lookup_float,lookup_bool,lookup_byte \
+scripts/archive-object.sh target/small.ccoil lookup_int,lookup_pair \
     x86_64 target/small.o --coil-unwind report_panic 2>target/small.sites
 ```
 

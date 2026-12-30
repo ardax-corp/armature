@@ -5,6 +5,7 @@ extern long lookup_byte(long, long, long, long);
 
 #ifdef SMALL
 #define LENGTH 4
+extern long lookup_pair(long, long, long, long);
 #else
 #define LENGTH 33
 extern long table(long, long, long);
@@ -49,7 +50,8 @@ int main(void) {
     if (lookup_byte(CTX, 1, 2, LENGTH) || trapped != 3) return 13;
     trapped = -1;
 #ifdef SMALL
-    return 0;
+    if (lookup_pair(CTX, 8, 9, 0) != 8 || lookup_pair(CTX, 8, 9, 1) != 9) return 17;
+    return lookup_pair(CTX, 8, 9, 2) || trapped != 4;
 #else
     if (table(CTX, 99, -1) || trapped != 4) return 14;
     trapped = -1;

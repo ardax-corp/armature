@@ -24,7 +24,14 @@ fn lookup_byte(byte a, byte b, int i) -> byte {
     return xs[i];
 }
 
+#[inline(never)]
+fn lookup_pair(int a, int b, int i) -> int {
+    let xs: Vec<int> = [a, b];
+    return xs[i];
+}
+
 fn main() {
+    println(lookup_pair(3, 5, 0).show())?;
     println(lookup_int(3, 5, 1).show())?;
     println(lookup_float(1.5, -0.25, 1).show())?;
     println(lookup_bool(false, true, 1).show())?;
