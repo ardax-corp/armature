@@ -1198,9 +1198,10 @@ impl Reader {
     }
 
     // Accept one nonescaping array, one scalar read and the compiler's
-    // complete early-free sequence. No handle ever reaches the graph.
+    // complete cleanup sequence. No handle ever reaches the graph.
     fn local_lookup(
         Source entry,
+        bool early_free,
         Width result,
         string handler,
         Trace trace,
@@ -1254,13 +1255,15 @@ impl Reader {
         if index < 1 || self.octet()? > 1 {
             raise "invalid MIR temporary index";
         }
-        self.expect(24)?;
-        let _ = self.local_def(defs, Width::Bool)?;
-        self.pad_word(array)?;
-        self.expect(0)?;
-        self.expect(20)?;
-        let _ = self.local_def(defs, Width::Bool)?;
-        self.pad_word(array)?;
+        if early_free {
+            self.expect(24)?;
+            let _ = self.local_def(defs, Width::Bool)?;
+            self.pad_word(array)?;
+            self.expect(0)?;
+            self.expect(20)?;
+            let _ = self.local_def(defs, Width::Bool)?;
+            self.pad_word(array)?;
+        }
         self.expect(0)?;
         self.pad_word(0)?;
         self.pad_word(0)?;
@@ -1522,11 +1525,11 @@ impl Reader {
             if scalar_return &&
                !owned &&
                n == 1 &&
-               count == 10 &&
+               (count == 8 || count == 10) &&
                self.at < self.data.len() &&
                self.data[self.at] as int == 16 {
                 self.expect(16)?;
-                let graph = self.local_lookup(entry, result, handler, trace)?;
+                let graph = self.local_lookup(entry, count == 10, result, handler, trace)?;
                 self.metadata(trace, trace.sites.len() > start)?;
                 self.cleanup(bytes, trace)?;
                 self.pad_word(0xffffffff)?;

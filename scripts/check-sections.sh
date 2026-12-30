@@ -16,6 +16,8 @@ coil compile --allow-memory --auto-par off --fold-calls off --root "$stdlib" \
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_bounds.coil -o target/owned_bounds.ccoil
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_arithmetic.coil -o target/owned_arithmetic.ccoil
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_power.coil -o target/owned_power.ccoil
+coil compile --auto-par off --fold-calls off --early-free off --root "$stdlib" \
+    adapters/fixtures/temporary.coil -o target/temporary-late.ccoil
 python3 -B testing/sections.py
 for engine in native wasm; do
     coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \

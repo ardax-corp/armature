@@ -527,7 +527,7 @@ Reference results and writes remain unsupported. A [temporary vector](#read-a-te
 ### Read a temporary vector without a heap allocation
 
 The adapter recognizes a single-use scalar vector built from parameters,
-indexed once and immediately freed. The [sample functions](../adapters/fixtures/temporary.coil)
+indexed once and released before return. The [sample functions](../adapters/fixtures/temporary.coil)
 return integers, floats, booleans and bytes. Compile them after building
 the archive driver.
 
@@ -551,9 +551,10 @@ floats. The buffer shares the 4080-byte frame budget with spills.
 No temporary owner needs release on either path.
 
 This optimization requires a single MIR block with a scalar array literal,
-the compiler's retain and cleanup bookkeeping, a parameter index, early
-free and a direct return of the selected value. Keep Coil's early-free
-pass enabled. Other lowering patterns, including smaller literals that
+the compiler's retain and cleanup bookkeeping, a parameter index and
+a direct return of the selected value. Both `--early-free on` and
+`--early-free off` produce the same object code and panic sites.
+Other lowering patterns, including smaller literals that
 Coil rewrites into branches, may be rejected. The adapter validates the
 release-only cleanup pad before discarding it.
 

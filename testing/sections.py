@@ -11,8 +11,8 @@ import struct
 import subprocess
 
 
-def fixture_bodies(fixture):
-    archive = Path(f"target/{fixture}.ccoil").read_bytes()
+def fixture_bodies(fixture, suffix=""):
+    archive = Path(f"target/{fixture}{suffix}.ccoil").read_bytes()
     assert archive.count(b"CNMIR") == 1
     data = archive[archive.index(b"CNMIR"):]
     assert data[5] == 35, f"review new Coil native MIR version {data[5]}"
@@ -671,15 +671,27 @@ def temporary_arrays():
     names = ",".join(bodies)
     path = Path("target/temporary.cnmir")
     path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    late_header, late = fixture_bodies("temporary", "-late")
+    assert bodies.keys() == late.keys() and all(len(late[k]) < len(bodies[k]) for k in late)
+    late_path = Path("target/temporary-late.cnmir")
+    late_path.write_bytes(late_header + struct.pack("<I", len(late)) + b"".join(late.values()))
     source = Path("adapters/fixtures/temporary.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
         run = subprocess.run(["target/test-section", arch, names, path,
                               "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        delayed = subprocess.run(["target/test-section", arch, names, late_path,
+                                  "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        assert delayed.stdout == run.stdout and delayed.stderr == run.stderr
         obj = Path(f"target/{arch}-temporary.o")
         obj.write_bytes(run.stdout)
         assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"report_panic"]
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(4)]
+    delayed_single = late_header + struct.pack("<I", 1) + late["lookup_int"]
+    release = struct.pack("<BIIB", 53, 9, 3, 0)
+    assert delayed_single.count(release) == 1
+    reject(delayed_single.replace(release, struct.pack("<BIIB", 53, 9, 4, 0)),
+           "unexpected MIR cleanup word", "lookup_int", "--coil-rc")
     single = header + struct.pack("<I", 1) + bodies["lookup_int"]
     read = struct.pack("<BIIIB", 9, 5, 3, 2, 0)
     free = struct.pack("<BIIB", 24, 6, 3, 0)
