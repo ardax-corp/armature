@@ -1,4 +1,4 @@
-"""Check linked DWARF from two independent archive selections."""
+"""Check linked DWARF from independent archive selections."""
 from pathlib import Path
 import os
 import re
@@ -16,12 +16,13 @@ arch = sys.argv[2]
 group = root / "debug-group.o"
 deps = root / "debug-deps.o"
 twice = root / "debug-twice.o"
+callback = root / "debug-callback.o"
 image = root / "debug-linked"
 linker = shutil.which("ld.lld")
 if not linker:
     lib = Path(run("rustc", "--print", "target-libdir").strip())
     linker = lib.parent / "bin" / "gcc-ld" / "ld.lld"
-run(linker, "--entry=weighted_total", deps, group, twice, "-o", image)
+run(linker, "--entry=weighted_total", deps, group, twice, callback, "-o", image)
 symbols = {}
 for row in run("readelf", "-Ws", image).splitlines():
     fields = row.split()
@@ -54,10 +55,14 @@ for callee, line in [("bump_base", 18), ("weighted_pick", 19)]:
 assert run("readelf", "-x", ".text", twice) == run(
     "readelf", "-x", ".text", root / "plain-twice.o"
 )
-imports = run("readelf", "-Wr", twice)
-hits = re.findall(r"^([0-9a-f]+)\s+.*\sshared_leaf [+-]", imports, re.M)
-assert len(hits) == 2, imports
-for hit, line in zip(hits, [28, 29]):
-    offset = int(hit, 16) - int(arch == "x86_64")
-    expect(symbols["twice"] + offset, "twice", "dependencies", line)
+for obj, target, caller, source, lines in [
+    (twice, "shared_leaf", "twice", "dependencies", [28, 29]),
+    (callback, "invoke_capture", "apply_twice", "captures", [5, 6]),
+]:
+    imports = run("readelf", "-Wr", obj)
+    hits = re.findall(rf"^([0-9a-f]+)\s+.*\s{target} [+-]", imports, re.M)
+    assert len(hits) == 2, imports
+    for hit, line in zip(hits, lines):
+        offset = int(hit, 16) - int(arch == "x86_64")
+        expect(symbols[caller] + offset, caller, source, line)
 print(f"{arch} linked DWARF source lines passed")

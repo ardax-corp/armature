@@ -177,7 +177,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.
    [Linux source maps](docs/modules.md#linux-source-maps) support
-   function entries and individual direct calls from Coil archives. Extend
+   function entries, direct calls and callback invocations from Coil
+   archives. Extend
    coverage to statements, local variables and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three

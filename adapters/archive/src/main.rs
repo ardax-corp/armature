@@ -211,7 +211,7 @@ fn run() -> Result<(), String> {
                     record(-1, first)?;
                 }
                 for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
-                    if let MirInst::Call { dest, .. } = inst
+                    if let MirInst::Call { dest, .. } | MirInst::CallIndirect { dest, .. } = inst
                         && let Some(loc) = position(mir.op_loc(*dest))
                     {
                         record(dest.0 as i64, loc)?;

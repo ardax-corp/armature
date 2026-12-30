@@ -2,7 +2,8 @@ use io::sync::println;
 
 #[inline(never)]
 fn apply_twice(fn(int x) -> int f, int x) -> int {
-    return f(f(x));
+    let first = f(x);
+    return f(first);
 }
 
 #[inline(never)]

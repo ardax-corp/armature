@@ -122,6 +122,8 @@ for arch in x86_64 aarch64 riscv64; do
     for mode in plain optimized; do
         flags=()
         if [[ $mode == optimized ]]; then flags+=(--optimize); fi
+        "$driver" "$captures" --closure apply_twice,captured "$arch" "$work/debug-callback.o" \
+            "${flags[@]}" "${capture_args[@]}" --debug-lines
         flags+=(--import "$leaf" shared_leaf i64,i64)
         "$driver" "$deps" twice "$arch" "$work/debug-twice.o" "${flags[@]}" --debug-lines
         "$driver" "$deps" twice "$arch" "$work/plain-twice.o" "${flags[@]}"

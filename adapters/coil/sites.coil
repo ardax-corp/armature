@@ -42,6 +42,15 @@ impl Trace {
         return new Trace(enabled, 0, Vec::new(), HashMap::new(), None);
     }
 
+    pub fn call_key(string key, int value) -> string {
+        if let Some(calls) = self.calls {
+            let alias = key + ":" + self.body.show() + ":" + value.show();
+            let _ = calls.entries.insert(alias, new CallOrigin(key, value));
+            return alias;
+        }
+        return key;
+    }
+
     pub fn find(int value) -> int {
         return self.ids.get_or((self.body << 32) | value, -1);
     }

@@ -21,7 +21,7 @@ use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
 use armature::records::Sink;
 use text::{Searchable, Text};
-use coil::sites::{CallOrigin, Trace, TrapSite};
+use coil::sites::{Trace, TrapSite};
 use collections::set::HashSet;
 
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
@@ -590,7 +590,7 @@ impl Reader {
         return Ok(src);
     }
 
-    fn callback_call(Source block, string handler) {
+    fn callback_call(Source block, string handler, Trace trace) {
         let dst = self.word()?;
         let result = self.width(dst)?;
         let callee = self.word()?;
@@ -631,7 +631,7 @@ impl Reader {
         if self.word()? != 0 {
             raise "MIR callback dictionaries unsupported";
         }
-        block.nodes.push(Node::Direct(key, args, result));
+        block.nodes.push(Node::Direct(trace.call_key(key, dst), args, result));
         block.outputs.push(dst);
     }
 
@@ -962,14 +962,9 @@ impl Reader {
             let target = self.word()?;
             let count = self.word()?;
             let args = self.arguments(count, target)?;
-            let key = handler + "#" + target.show();
-            if let Some(calls) = trace.calls {
-                // Capture the original result before factory lowering can
-                // redirect it to a fresh temporary.
-                let alias = key + ":" + trace.body.show() + ":" + dst.show();
-                let _ = calls.entries.insert(alias, new CallOrigin(key, dst));
-                key = alias;
-            }
+            // Capture the original result before factory lowering can
+            // redirect it to a fresh temporary.
+            let key = trace.call_key(handler + "#" + target.show(), dst);
             if let Some(factory) = self.factories.get(target) {
                 if !heap {
                     raise "invalid MIR factory call result";
@@ -1031,7 +1026,7 @@ impl Reader {
         } else if tag == 28 {
             self.host_call(block, flags, wrapping, handler)?;
         } else if tag == 30 {
-            self.callback_call(block, handler)?;
+            self.callback_call(block, handler, trace)?;
         } else if tag == 70 {
             let kind = self.octet()?;
             let w = if kind == 3 {
