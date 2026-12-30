@@ -794,6 +794,19 @@ def niche_checks():
         assert data.count(old) == 1
         reject(data.replace(old, new), error, "maybe_sample", "--coil-rc")
 
+    data = prefix + bodies["outcome"]
+    bit = struct.pack("<BQI", 0, 1, 6)
+    tagged = struct.pack("<BBBIII", 3, 6, 5, 7, 1, 6)
+    retain = struct.pack("<BIIB", 52, 8, 7, 0)
+    for old, new, error in [
+        (bit, struct.pack("<BQI", 0, 2, 6), "invalid MIR error result tag"),
+        (tagged, struct.pack("<BBBIII", 3, 6, 5, 7, 6, 6), "borrowed MIR reference"),
+        (tagged, struct.pack("<BBBIII", 3, 7, 5, 7, 1, 6), "unexpected MIR tag"),
+        (retain, struct.pack("<BIIB", 52, 8, 1, 0), "unexpected MIR cleanup word"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "outcome", "--coil-rc")
+
 
 def product_mutations():
     header, bodies = fixture_bodies("products")

@@ -23,6 +23,10 @@ extern word *maybe_sample(word *, word *, _Bool);
 extern word result_x(word *, word);
 extern word *result_error(word *, word, word *);
 
+extern word outcome(word *, word *, word *, _Bool);
+extern word *status(word *, word *, _Bool);
+
+static word tagged;
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
@@ -50,6 +54,11 @@ word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra)
 }
 word coil_native_rc(word *ctx, word *object, word action) {
     if (ctx != context || *ctx || action) __builtin_trap();
+    // Match Coil's find_object normalization of a tagged Err.
+    if ((word)object & 1) {
+        ++tagged;
+        object = (word *)((word)object ^ 1);
+    }
     for (word i = 0; i < 6; ++i) {
         if (object == objects[i]) {
             ++owners[i];
@@ -137,5 +146,10 @@ int main(void) {
     if (result_x(context, ok) != 87 || result_x(context, err) != ~0UL) return 27;
     if (result_error(context, ok, fallback) != fallback || owners[2] != 4 ||
         result_error(context, err, fallback) != p || owners[0] != 8 || failures != 7) return 28;
+    if (outcome(context, p, fallback, 1) != ok || owners[0] != 9 || tagged) return 29;
+    if (outcome(context, fallback, p, 0) != err || owners[0] != 10 ||
+        tagged != 1 || owners[2] != 4) return 30;
+    if (status(context, p, 1) || owners[0] != 10) return 31;
+    if (status(context, p, 0) != p || owners[0] != 11 || tagged != 1) return 32;
     return 0;
 }

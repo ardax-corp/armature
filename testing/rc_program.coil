@@ -1,4 +1,4 @@
-use construct::{sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error};
+use construct::{sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -45,13 +45,12 @@ fn main() {
         println(optional_empty(opt).show())?;
         println(optional_value(opt, right).x.show())?;
         println(optional_x(opt).show())?;
-        let outcome: Result<Sample, Sample> = if n < 0 {
-            Err(left)
-        } else {
-            Ok(left)
-        };
-        println(result_error(outcome, right).x.show())?;
-        println(result_x(outcome).show())?;
+        let answer = outcome(right, left, n >= 0);
+        println(result_error(answer, right).x.show())?;
+        println(result_x(answer).show())?;
+        if let Err(failed) = status(left, n >= 0) {
+            println(failed.x.show())?;
+        }
         // Escape through a vector so the caller uses the managed result
         // ABI even when Coil can specialize immediate matches to $words.
         let events: Vec<Event> = [empty(), reading(n, -2.25, n < 0), saved(left, n + 4)];

@@ -89,6 +89,8 @@ array_body OPTIONAL_EMPTY, optional_empty, construct
 array_body MAYBE_SAMPLE, maybe_sample, construct
 array_body RESULT_X, result_x, construct
 array_body RESULT_ERROR, result_error, construct
+three_args OUTCOME, outcome, construct
+array_body STATUS, status, construct
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

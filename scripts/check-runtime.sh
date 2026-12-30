@@ -24,24 +24,26 @@ cmp "$work/normal-products" "$work/optimized-products"
 echo "Inline and spilled product fields passed read, write and nested panic checks"
 coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/construct.coil -o "$work/construct.ccoil"
+constructors=(sample pair record empty reading saved is_empty reading_value reading_float
+              saved_x saved_value optional_x optional_value optional_empty maybe_sample
+              result_x result_error outcome status)
 for mode in normal optimized; do
     flags=()
     if [[ $mode == optimized ]]; then flags+=(--optimize); fi
-    scripts/archive-object.sh "$work/construct.ccoil" sample,pair,record,empty,reading,saved,is_empty,reading_value,reading_float,saved_x,saved_value,optional_x,optional_value,optional_empty,maybe_sample,result_x,result_error x86_64 \
+    scripts/archive-object.sh "$work/construct.ccoil" "$(IFS=,; echo "${constructors[*]}")" x86_64 \
         "$work/construct.o" --coil-unwind product_bail --unwind-tables --debug-lines "${flags[@]}" \
         2>"$work/$mode-construct" || { cat "$work/$mode-construct" >&2; exit 1; }
     cc -Wall -Wextra -Werror -O2 tests/construct.c "$work/construct.o" -o "$work/construct"
     "$work/construct"
 done
 cmp "$work/normal-construct" "$work/optimized-construct"
-echo "Instance and enum constructors passed field, ownership and allocation failure checks"
+echo "Constructors and matches passed field, ownership, tag and allocation failure checks"
 
 args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
       --fold-calls off --auto-par off testing/rc_program.coil)
 coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
-names=(construct::sample construct::pair construct::record construct::empty construct::reading construct::saved construct::is_empty construct::reading_value construct::reading_float construct::saved_x construct::saved_value
-       construct::optional_x construct::optional_value construct::optional_empty construct::maybe_sample construct::result_x construct::result_error
+names=("${constructors[@]/#/construct::}"
        retained::choose_text retained::sign_text 'retained::sign_text$own'
        samples::numbers samples::doubles samples::flags samples::octets samples::size samples::fits
        samples::read_int samples::read_float samples::read_bool samples::read_byte
@@ -52,8 +54,7 @@ names=(construct::sample construct::pair construct::record construct::empty cons
        extrema::max_first_int extrema::min_last_float extrema::max_last_single
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point)
-macros=(SAMPLE PAIR RECORD EMPTY READING SAVED IS_EMPTY READING_VALUE READING_FLOAT SAVED_X SAVED_VALUE
-        OPTIONAL_X OPTIONAL_VALUE OPTIONAL_EMPTY MAYBE_SAMPLE RESULT_X RESULT_ERROR
+macros=("${constructors[@]^^}"
         CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
         HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE
@@ -85,14 +86,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 187 lengths 1334 reads 739 writes 187 retains 552 releases 119 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 187 lengths 1334 reads 739 writes 187 retains 577 releases 119 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 187 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 552 retains, 119 releases, 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 187 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 577 retains, 119 releases, 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0

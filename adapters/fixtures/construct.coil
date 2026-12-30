@@ -149,8 +149,28 @@ fn result_error(Result<Sample, Sample> item, Sample fallback) -> Sample {
     return fallback;
 }
 
+#[inline(never)]
+fn outcome(Sample good, Sample bad, bool success) -> Result<Sample, Sample> {
+    if success {
+        return Ok(good);
+    }
+    return Err(bad);
+}
+
+#[inline(never)]
+fn status(Sample bad, bool success) -> Result<(), Sample> {
+    if success {
+        return Ok(());
+    }
+    return Err(bad);
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
+    println(result_x(outcome(a, a, false)).show())?;
+    if let Err(failed) = status(a, false) {
+        println(failed.x.show())?;
+    }
     let opt = maybe_sample(a, true);
     println(optional_x(opt).show())?;
     println(optional_value(opt, a).x.show())?;

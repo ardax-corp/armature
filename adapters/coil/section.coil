@@ -2141,15 +2141,34 @@ impl Reader {
         return Ok(false);
     }
 
-    fn option_return(Source entry, Source block, int remaining) -> Result<(int, bool), string> {
-        self.expect(2)?;
-        self.expect(4)?;
+    // A one-word result wraps a borrowed argument, optionally setting
+    // the error bit. Coil's reference counter accepts that tagged word.
+    fn niche_return(
+        Source entry,
+        Source block,
+        int remaining,
+        int kind,
+        bool error,
+    ) -> Result<(int, bool), string> {
+        self.expect(if error {
+            6
+        } else {
+            2
+        })?;
+        self.expect(kind)?;
         let dst = self.word()?;
         let src = self.word()?;
-        if dst >= self.count || self.data[self.types + dst] as int != 4 || src >= self.count {
-            raise "invalid MIR option result";
+        if dst >= self.count || self.data[self.types + dst] as int != kind || src >= self.count {
+            raise "invalid MIR niche result";
         }
-        let absent = self.data[self.types + src] as int == 0;
+        let other = src;
+        if error {
+            other = self.value(Width::I64)?;
+            if kind != 5 || !literal(block, other, 1) {
+                raise "invalid MIR error result tag";
+            }
+        }
+        let absent = kind == 4 && self.data[self.types + src] as int == 0;
         if absent {
             if remaining != 1 || !literal(block, src, 0) {
                 raise "expected zero MIR option result";
@@ -2157,14 +2176,14 @@ impl Reader {
         } else {
             self.borrowed_argument(entry, src)?;
             if remaining != 2 {
-                raise "expected retained MIR option payload";
+                raise "expected retained MIR niche payload";
             }
             self.expect(52)?;
             let _ = self.value(Width::Bool)?;
             self.pad_word(dst)?;
             self.expect(0)?;
         }
-        block.nodes.push(Node::Apply(Binary::Or, src, src));
+        block.nodes.push(Node::Apply(Binary::Or, src, other));
         block.outputs.push(dst);
         return Ok((dst, absent));
     }
@@ -2614,8 +2633,8 @@ impl Reader {
         let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
-        let optional = runtime && !owned && kind == 4;
-        let scalar_return = runtime && kind != 3 && !optional;
+        let niche_result = runtime && !owned && (kind == 4 || kind == 5);
+        let scalar_return = runtime && kind != 3 && !niche_result;
         if runtime && label_id != 0xffffffff {
             // Owning twins consume their arguments. A borrowed call must
             // never resolve to one, even with identical native carriers.
@@ -2631,7 +2650,7 @@ impl Reader {
         let result = if scalar_return {
             scalar(kind)?
         } else if managed {
-            if kind != 3 && !optional {
+            if kind != 3 && !niche_result {
                 raise "expected managed MIR result";
             }
             Width::I64
@@ -2654,7 +2673,7 @@ impl Reader {
         if self.word()? != 0 {
             raise "multiple MIR results unsupported";
         }
-        self.expect(if optional {
+        self.expect(if niche_result {
             2
         } else {
             0
@@ -2820,14 +2839,19 @@ impl Reader {
                 if clear >= 0 && tag != 53 {
                     raise "missing MIR owner release";
                 }
-                if optional && tag == 6 {
-                    let (id, absent) = self.option_return(entry, block, count - i)?;
+                if niche_result &&
+                   (tag == 6 ||
+                    (kind == 5 &&
+                     tag == 3 &&
+                     self.at + 1 < self.data.len() &&
+                     self.data[self.at + 1] as int == 5)) {
+                    let (id, absent) = self.niche_return(entry, block, count - i, kind, tag == 3)?;
                     retained = id;
                     constructed = absent;
                     break;
                 }
-                if optional && tag > 5 {
-                    raise "unsupported MIR option producer";
+                if niche_result && tag > 5 {
+                    raise "unsupported MIR niche producer";
                 }
                 if niche &&
                    (tag == 3 || tag == 5 || tag == 6) &&

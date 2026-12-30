@@ -1125,7 +1125,7 @@ it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 187 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 552 retains and 119 releases to the real
+checks, 85 appends, 34 reference stores, 577 retains and 119 releases to the real
 runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1286,11 +1286,11 @@ and select the following functions.
 
 ```bash
 scripts/archive-object.sh target/construct.ccoil \
-    optional_x,optional_value,optional_empty,maybe_sample,result_x,result_error \
+    optional_x,optional_value,optional_empty,maybe_sample,result_x,result_error,outcome,status \
     x86_64 target/niche.o --coil-unwind product_bail --optimize
 ```
 
-All six calls take a runtime context first. Keep borrowed inputs live
+Each call takes a runtime context first. Keep borrowed inputs live
 until the call returns. No variant allocation is needed.
 
 | Call | Result |
@@ -1301,20 +1301,25 @@ until the call returns. No variant allocation is needed.
 | `optional_value(context, option, fallback)` | An owned sample selected from the option or fallback |
 | `result_x(context, result)` | The successful sample’s `x` field or `-1` for an error |
 | `result_error(context, result, fallback)` | An owned error sample or the retained fallback on success |
+| `outcome(context, good, bad, success)` | An owned `Ok(good)` or `Err(bad)` |
+| `status(context, bad, success)` | Zero for `Ok(())` or the retained sample for `Err(bad)` |
 
 In these examples `Option<Sample>` is zero for `None` or a sample pointer
 for `Some`. Release each owned nonzero result once. For
 `Result<Sample, Sample>`, the low bit of the aligned pointer is clear
 for `Ok` and set for `Err`. The adapter removes the error bit before
-accessing or retaining the sample. Pass only valid Coil values of the
-declared type.
+accessing the sample. For an owned result, pass the entire tagged word
+to Coil's reference counter, which recognizes both variants. A tagged
+word is not a pointer you can dereference. The `status` example uses
+`niche_opt` for `Result<(), Sample>` because success has no payload.
+Check the MIR layout for each signature and pass valid Coil values.
 
 The reader accepts borrowed inputs and verifies that every incoming
 branch proves the expected variant before exposing the reference.
-The test must be in the immediate predecessor. For option returns it
-accepts a zero literal or an unconditional retain of a wrapped borrowed
-parameter. Returning a one-word `Result` and taking ownership of a
-one-word input are still unsupported.
+The test must be in the immediate predecessor. A returned reference
+must wrap a borrowed parameter and end with an unconditional retain of
+the encoded word. A zero literal needs no retain in `niche_opt` returns.
+Owning input variants and multiword results are still unsupported.
 
 ### Read fields from borrowed objects
 
