@@ -25,6 +25,8 @@ for arch in x86_64 aarch64 riscv64; do
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_void tests/void.c "target/$arch-void.o" -o "target/$arch-void-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
+        -Wl,-e,run_data tests/data.c "target/$arch-data.o" -o "target/$arch-data-linked"
+    "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_floating tests/floating.c "target/$arch-floating.o" -o "target/$arch-floating-linked"
     "${compiler[@]}" -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -Wl,-e,run_records tests/records.c "target/$arch-records.o" -o "target/$arch-records-linked"

@@ -284,3 +284,42 @@ test("void calls preserve effects and have distinct ABI signatures") {
     b.exit = Exit::Return(0);
     let _ = m.graph("notify", new Graph([b], v))?;
 }
+
+test("data layout validates sizes, alignment and names before committing") {
+    let m = Module::new(Target::SystemV64);
+    assert!(matches!(Err(Error::BadSymbol), m.data("a\0b", [1 as byte], 1, false)));
+    assert!(matches!(Err(Error::BadBody), m.data("x", Vec::new(), 4, true)));
+    assert!(matches!(Err(Error::BadBody), m.zeroed("x", -1, 4)));
+    for n in [0, -1, 3, 8192] {
+        assert!(matches!(Err(Error::InvalidAlignment(_, _)), m.zeroed("x", 1, n)));
+    }
+    assert!(matches!(Ok(0), m.zeroed("x", 3, 1)));
+    assert!(matches!(Err(Error::BadBody), m.zeroed("large", 0x7ffffffffffffffc, 8)));
+    assert!(matches!(Ok(8), m.zeroed("large", 1 << 30, 8)));
+    assert!(matches!(Ok(0), m.data("a", [1 as byte], 1, true)));
+    assert!(matches!(Ok(16), m.data("b", [2 as byte, 3 as byte], 16, true)));
+    assert!(matches!(Ok(18), m.data("c", [4 as byte], 1, true)));
+    assert!(matches!(Ok(0), m.data("d", [5 as byte], 4, false)));
+    assert!(matches!(Err(Error::DuplicateSymbol), m.data("x", [0 as byte], 1, true)));
+    let bytes = m.finish();
+    assert!(bytes.len() < 2048 && bytes == m.finish());
+}
+
+test("function names and call destinations cannot alias data in either order") {
+    let w = Width::I64;
+    let m = Module::new(Target::SystemV64);
+    let f = Function::new(Vec::new(), w);
+    f.output = f.push(Node::Direct("shared", Vec::new(), w));
+    assert!(matches!(Ok(0), m.data("shared", [0 as byte], 8, false)));
+    assert!(matches!(Err(Error::BadRelocation), m.function("caller", f)));
+    assert!(matches!(Err(Error::DuplicateSymbol), m.declare("shared", Vec::new(), w)));
+    assert!(matches!(Err(Error::DuplicateSymbol), m.define("shared", [195 as byte])));
+    assert!(matches!(Ok(0), m.define("caller", [195 as byte])));
+    let other = Module::new(Target::SystemV64);
+    assert!(matches!(Ok(0), other.function("caller", f)));
+    assert!(matches!(Err(Error::DuplicateSymbol), other.zeroed("shared", 8, 8)));
+    assert!(matches!(Err(Error::DuplicateSymbol), other.zeroed("caller", 8, 8)));
+    assert!(other.declare("declared", Vec::new(), w).is_ok());
+    assert!(matches!(Err(Error::DuplicateSymbol), other.zeroed("declared", 8, 8)));
+    assert!(matches!(Ok(1), other.define("shared", [195 as byte])));
+}

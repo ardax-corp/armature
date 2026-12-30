@@ -1,5 +1,7 @@
 pub use armature::object::{Definition, symbol_bytes};
 use armature::object::Unit;
+use armature::data::Segment;
+use armature::data::Storage;
 use armature::cfi::Frames;
 use armature::dwarf::Line;
 use armature::dwarf::Sections;
@@ -115,6 +117,18 @@ impl Writer {
         Option<Frames> frames,
         Option<Sections> debug,
     ) -> Vec<byte> {
+        return Writer::assemble(machine, flags, functions, attributes, frames, debug, Vec::new());
+    }
+
+    pub static fn assemble(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+        Option<Frames> frames,
+        Option<Sections> debug,
+        Vec<Segment> segments,
+    ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let count = 0;
@@ -178,6 +192,21 @@ impl Writer {
                 names.push(b);
             }
         }
+        let segment_names: Vec<int> = Vec::new();
+        let objects = 0;
+        for segment in segments {
+            segment_names.push(names.len());
+            let label = match segment.kind {
+                Storage::Constant => ".rodata",
+                Storage::Writable => ".data",
+                Storage::Zero => ".bss",
+            };
+            for b in to_bytes(label) {
+                names.push(b);
+            }
+            names.push(0);
+            objects += segment.items.len();
+        }
         let text_size = 0;
         let size = names.len();
         for f in functions {
@@ -187,9 +216,14 @@ impl Writer {
         for name in imports {
             size = size + name.len() + 1;
         }
+        for segment in segments {
+            for item in segment.items {
+                size += item.name.len() + 1;
+            }
+        }
         let strings = 64 + text_size;
         let symbols = (strings + size + 7) & -8;
-        let sym_size = 24 * (local + functions.len() + imports.len());
+        let sym_size = 24 * (local + functions.len() + imports.len() + objects);
         let rela = symbols + sym_size;
         let attr_start = rela + count * 24;
         let frame_start = (attr_start + payload.len() + 7) & -8;
@@ -214,6 +248,19 @@ impl Writer {
             sections = debug_rela + d.line_rela.len() + d.info_rela.len();
             num_sections += 5;
         }
+        // Add storage after the relocation and debug tables. Existing
+        // function, import and section indices stay stable.
+        let first_segment = num_sections;
+        let starts: Vec<int> = Vec::new();
+        for segment in segments {
+            let start = (sections + segment.alignment - 1) & -segment.alignment;
+            starts.push(start);
+            if segment.kind != Storage::Zero {
+                sections = start + segment.size;
+            }
+            num_sections += 1;
+        }
+        sections = (sections + 7) & -8;
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
@@ -244,6 +291,12 @@ impl Writer {
         for name in imports {
             out.append(name);
             out.data.push(0);
+        }
+        for segment in segments {
+            for item in segment.items {
+                out.append(item.name);
+                out.data.push(0);
+            }
         }
         // Padding followed by the mandatory null symbol.
         while out.data.len() < symbols + 24 {
@@ -284,6 +337,16 @@ impl Writer {
             out.put(0, 8);
             out.put(0, 8);
             name = name + imported.len() + 1;
+        }
+        for i in 0..segments.len() {
+            for item in segments[i].items {
+                out.put(name, 4);
+                out.put(0x11, 2); // STB_GLOBAL | STT_OBJECT, default visibility
+                out.put(first_segment + i, 2);
+                out.put(item.offset, 8);
+                out.put(item.size, 8);
+                name += item.name.len() + 1;
+            }
         }
         if count > 0 {
             offset = 0;
@@ -326,6 +389,19 @@ impl Writer {
             }
             out.append(d.line_rela);
             out.append(d.info_rela);
+        }
+        for i in 0..segments.len() {
+            if segments[i].kind != Storage::Zero {
+                for item in segments[i].items {
+                    while out.data.len() < starts[i] + item.offset {
+                        out.data.push(0);
+                    }
+                    out.append(item.bytes);
+                }
+            }
+        }
+        while out.data.len() < sections {
+            out.data.push(0);
         }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
@@ -380,6 +456,30 @@ impl Writer {
                 debug_index + 2,
                 8,
                 24,
+            );
+        }
+        for i in 0..segments.len() {
+            let segment = segments[i];
+            let kind = if segment.kind == Storage::Zero {
+                8
+            } else {
+                1
+            };
+            let permissions = if segment.kind == Storage::Constant {
+                2
+            } else {
+                3
+            };
+            out.section(
+                segment_names[i],
+                kind,
+                permissions,
+                starts[i],
+                segment.size,
+                0,
+                0,
+                segment.alignment,
+                0,
             );
         }
         return out.data;
@@ -526,6 +626,21 @@ impl Module {
         return Ok(module);
     }
 
+    /// Define initialized storage, returning its section-relative byte offset.
+    pub fn data(string name, Vec<byte> bytes, int alignment, bool writable) -> Result<int, Error> {
+        let kind = if writable {
+            Storage::Writable
+        } else {
+            Storage::Constant
+        };
+        return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
+    }
+
+    /// Reserve zero-filled writable storage without materializing its bytes.
+    pub fn zeroed(string name, int size, int alignment) -> Result<int, Error> {
+        return self.unit.storage(name, Storage::Zero, alignment, size, Vec::new());
+    }
+
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.unit.define(name, body);
     }
@@ -577,24 +692,27 @@ impl Module {
             rows,
         )?;
         return Ok(
-            Writer::build(
+            Writer::assemble(
                 self.target.machine,
                 self.target.flags,
                 self.unit.functions,
                 self.target.attributes,
                 self.frames,
                 Some(sections),
+                self.unit.segments,
             ),
         );
     }
 
     pub fn finish() -> Vec<byte> {
-        return Writer::with_frames(
+        return Writer::assemble(
             self.target.machine,
             self.target.flags,
             self.unit.functions,
             self.target.attributes,
             self.frames,
+            None,
+            self.unit.segments,
         );
     }
 }

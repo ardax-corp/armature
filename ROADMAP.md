@@ -163,7 +163,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    registers or on the stack and [returns them in floating registers](docs/calls.md#three-and-four-double-results).
    All three targets support structs with two to four floats as
    [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
-4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
+4. **Cross-compilation and SIMD.** Linux ELF modules export
+   [static data](docs/modules.md#export-static-data-on-linux) with separate
+   constant, mutable and zero-filled storage. Add address materialization,
+   data relocations and equivalent Mach-O and COFF sections. Separate ISA, ABI, object format and
    CPU features in target descriptions. The [macOS writer](docs/modules.md#macos-x86-64)
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
    with freestanding C code under ld64.lld. Apple arm64 supports

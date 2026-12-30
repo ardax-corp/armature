@@ -17,7 +17,7 @@ STOP = TOP + 4096
 MASK = (1 << 64) - 1
 
 
-def check_relocations(path, machine):
+def check_sections(path, machine, storage=False):
     """Check the input records before the linker consumes or relaxes them."""
     data = path.read_bytes()
     headers = struct.unpack_from("<Q", data, 40)[0]
@@ -42,6 +42,28 @@ def check_relocations(path, machine):
     symbols = [(name(strings, key), index, start, size)
                for key, _, _, index, start, size in
                struct.iter_unpack("<IBBHQQ", section_bytes(symtab))]
+    if storage:
+        assert len(data) < 4096
+        for label, kind, flags, size, alignment in (
+                (".rodata", 1, 2, 35, 32), (".data", 1, 3, 4, 4), (".bss", 8, 3, 65540, 64)):
+            section = sections[by_name[label]]
+            assert section[1:3] == (kind, flags)
+            assert section[4] % alignment == 0
+            assert section[5] == size and section[8] == alignment
+        records = list(struct.iter_unpack("<IBBHQQ", section_bytes(symtab)))
+        assert {s: (index, pos, size) for (s, index, pos, size), record in zip(symbols, records)
+                if record[1] == 0x11} == {
+            "prefix": (by_name[".rodata"], 0, 1),
+            "lookup_table": (by_name[".rodata"], 32, 3),
+            "counter": (by_name[".data"], 0, 4),
+            "workspace_bytes": (by_name[".bss"], 0, 65536),
+            "status_word": (by_name[".bss"], 65536, 4),
+        }
+        for label, target in ((".rela.eh_frame", ".eh_frame"),
+                              (".rela.debug_info", ".debug_info"),
+                              (".rela.debug_line", ".debug_line")):
+            assert sections[by_name[label]][6:8] == (symtab, by_name[target])
+        return
     assert [s for s, index, _, _ in symbols if not index] == ["", "external_mix"]
     functions = {s: (start, size) for s, index, start, size in symbols if index == text}
     kind, addend, width = {62: (4, -4, 4), 183: (283, 0, 4), 243: (19, 0, 8)}[machine]
@@ -414,7 +436,8 @@ def check_traps(arch):
 
 def check(arch):
     cpu, x, y, result, sp, pc, machine = registers(arch)
-    check_relocations(Path(sys.argv[1]) / (arch + "-module.o"), machine)
+    check_sections(Path(sys.argv[1]) / (arch + "-module.o"), machine)
+    check_sections(Path(sys.argv[1]) / f"{arch}-data.o", machine, storage=True)
     entry = load(cpu, Path(sys.argv[1]) / (arch + "-linked"), machine)
     cpu.mem_map(TOP - 4096, 12288)
     rng = random.Random(42)
@@ -729,6 +752,7 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check_traps(target)
     check_sites(target)
     check_c_entry(target, "void")
+    check_c_entry(target, "data")
     check_c_entry(target, "floating")
     # Keep independent instruction budgets for both groups of C callers.
     check_c_entry(target, "records", "run_float_records")

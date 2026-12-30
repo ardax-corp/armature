@@ -63,6 +63,61 @@ The writer resolves names when finishing the module and emits one undefined
 symbol per remaining name in first-use order. The linker resolves those
 imports. Objects with no fixups omit `.rela.text`.
 
+## Export static data on Linux
+
+An ELF module can define storage alongside its functions or on its own.
+Choose the target byte order and encode the bytes before adding them.
+For example, the following module exports a four-byte counter initialized
+to 5, a constant byte table and a zero-filled 64 KiB buffer.
+
+```coil
+use armature::Target;
+use armature::elf::Module;
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let initial: Vec<byte> = [5, 0, 0, 0];
+    let table: Vec<byte> = [7, 11, 13];
+    let _ = m.data("counter", initial, 4, true)?;
+    let _ = m.data("lookup_table", table, 32, false)?;
+    let _ = m.zeroed("workspace_bytes", 65536, 64)?;
+    let object = m.finish();
+}
+```
+
+| Method | ELF section | C declaration for this example |
+| --- | --- | --- |
+| `data(name, bytes, alignment, true)` | Writable `.data` | `extern uint32_t counter;` |
+| `data(name, bytes, alignment, false)` | Read-only `.rodata` | `extern const uint8_t lookup_table[3];` |
+| `zeroed(name, size, alignment)` | Writable `.bss` | `extern uint8_t workspace_bytes[65536];` |
+
+Both methods return the byte offset within that section. Each section
+starts at offset zero and uses the largest requested alignment. Supply a
+power of two from 1 through 4096 bytes. Invalid alignment returns
+`InvalidAlignment(index, alignment)`, where the index counts earlier
+definitions in that section. An empty initializer, nonpositive size or
+section size overflow returns `BadBody`. Treat initializer bytes as
+immutable after insertion. Zeroed objects occupy memory at load time
+without storing their contents in the file.
+
+Data shares the symbol namespace with functions, declarations and
+named call targets. Reserve distinct names. A call relocation aimed
+at data returns `BadRelocation`. Adding storage leaves function IDs
+unchanged, including for `finish_debug` and unwind tables.
+
+The [complete example](../examples/data.coil) calls a
+[C function](../tests/data.c) that accesses these symbols. For now,
+pass addresses to generated code as arguments or use a linked helper.
+The IR cannot yet materialize a named address, and initializers cannot
+contain linker relocations.
+
+```sh
+mkdir -p target
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/data.coil -- x86_64 > target/data.o
+cc -DNATIVE_TEST tests/data.c target/data.o -o target/data-test
+target/data-test
+```
+
 ## Checking call signatures
 
 The first typed definition, named call or explicit declaration establishes

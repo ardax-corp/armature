@@ -1,0 +1,50 @@
+// Target-independent layout of named, non-executable storage.
+use armature::ir::Error;
+
+enum Storage {
+    Constant,
+    Writable,
+    Zero,
+}
+
+class Item {
+    pub name: Vec<byte>,
+    pub offset: int,
+    pub size: int,
+    pub bytes: Vec<byte>,
+}
+
+class Segment {
+    pub kind: Storage,
+    pub alignment: int,
+    pub size: int,
+    pub items: Vec<Item>,
+}
+
+impl Segment {
+    pub static fn new(Storage kind) -> Segment {
+        return new Segment(kind, 1, 0, Vec::new());
+    }
+
+    pub fn append(Vec<byte> name, int alignment, int size, Vec<byte> bytes) -> Result<int, Error> {
+        if alignment <= 0 || alignment > 4096 || (alignment & (alignment - 1)) != 0 {
+            raise Error::InvalidAlignment(self.items.len(), alignment);
+        }
+        // Keep section sizes and offsets representable even when the caller
+        // requests virtual space without supplying an initializer.
+        if size <= 0 || size > 0x7fffffffffffffff - self.size {
+            raise Error::BadBody;
+        }
+        let padding = -self.size & (alignment - 1);
+        if padding > 0x7fffffffffffffff - self.size - size {
+            raise Error::BadBody;
+        }
+        let start = self.size + padding;
+        self.items.push(new Item(name, start, size, bytes));
+        self.size = start + size;
+        if alignment > self.alignment {
+            self.alignment = alignment;
+        }
+        return Ok(start);
+    }
+}

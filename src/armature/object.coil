@@ -11,7 +11,8 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::graph::Graph;
 use armature::signatures::Signatures;
-use collections::set::HashSet;
+use armature::data::Segment;
+use armature::data::Storage;
 use string::to_bytes;
 
 class Definition {
@@ -34,13 +35,20 @@ fn symbol_bytes(string name) -> Result<Vec<byte>, CompileError> {
     return Ok(symbol);
 }
 
+enum SymbolKind {
+    Function,
+    External,
+    Data,
+}
+
 class Unit {
     instruction_bytes: int,
     machine: int,
     emit: fn(Function) -> Result<Artifact, Error>,
     emit_graph: fn(Graph) -> Result<Artifact, Error>,
     patch_size: fn(int, Relocation) -> int,
-    names: HashSet<string>,
+    names: HashMap<string, SymbolKind>,
+    pub segments: Vec<Segment>,
     pub functions: Vec<Definition>,
     signatures: Signatures,
 }
@@ -59,10 +67,51 @@ impl Unit {
             emit,
             emit_graph,
             patch_size,
-            HashSet::new(),
+            HashMap::new(),
+            Vec::new(),
             Vec::new(),
             Signatures::new(),
         );
+    }
+
+    /// Return the byte offset within this storage class.
+    pub fn storage(
+        string name,
+        Storage kind,
+        int alignment,
+        int size,
+        Vec<byte> bytes,
+    ) -> Result<int, Error> {
+        let symbol = match symbol_bytes(name) {
+            Ok(valid) => valid,
+            Err(_) => {
+                raise Error::BadSymbol;
+            },
+        };
+        if self.names.contains(name) {
+            raise Error::DuplicateSymbol;
+        }
+        if kind == Storage::Zero {
+            if bytes.len() != 0 {
+                raise Error::BadBody;
+            }
+        } else if bytes.len() != size {
+            raise Error::BadBody;
+        }
+        let index = 0;
+        while index < self.segments.len() && self.segments[index].kind != kind {
+            index += 1;
+        }
+        let offset = 0;
+        if index == self.segments.len() {
+            let segment = Segment::new(kind);
+            offset = segment.append(symbol, alignment, size, bytes)?;
+            self.segments.push(segment);
+        } else {
+            offset = self.segments[index].append(symbol, alignment, size, bytes)?;
+        }
+        let _ = self.names.insert(name, SymbolKind::Data);
+        return Ok(offset);
     }
 
     /// Append a relocation-free body produced for this module's ABI.
@@ -96,11 +145,20 @@ impl Unit {
             if symbol_bytes(r.symbol).is_err() {
                 raise Error::BadSymbol;
             }
+            if self.names.get_or(r.symbol, SymbolKind::External) == SymbolKind::Data {
+                raise Error::BadRelocation;
+            }
             records.push(new Relocation(r.offset, r.kind, r.symbol, r.addend));
             end = r.offset + width;
         }
-        if !self.names.insert(name) {
+        if self.names.get_or(name, SymbolKind::External) != SymbolKind::External {
             raise Error::DuplicateSymbol;
+        }
+        let _ = self.names.insert(name, SymbolKind::Function);
+        for r in records {
+            if !self.names.contains(r.symbol) {
+                let _ = self.names.insert(r.symbol, SymbolKind::External);
+            }
         }
         let id = self.functions.len();
         self.functions.push(new Definition(name, records, symbol, body));
@@ -113,7 +171,14 @@ impl Unit {
             raise Error::BadSymbol;
         }
         check_signature(params, result)?;
-        return self.signatures.declare(name, params, result);
+        if self.names.get_or(name, SymbolKind::External) == SymbolKind::Data {
+            raise Error::DuplicateSymbol;
+        }
+        let fresh = self.signatures.declare(name, params, result)?;
+        if !self.names.contains(name) {
+            let _ = self.names.insert(name, SymbolKind::External);
+        }
+        return Ok(fresh);
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {

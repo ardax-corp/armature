@@ -1,0 +1,43 @@
+use armature::builtins::Native;
+use armature::builtins::linux_target;
+use armature::elf::Module;
+use armature::dwarf::Line;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Error;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn build(Native cpu) -> Result<Module, Error> {
+    let m = Module::unwind(cpu);
+    let _ = m.data("prefix", [42 as byte], 1, false)?;
+    let _ = m.zeroed("workspace_bytes", 65536, 64)?;
+    let _ = m.data("counter", [5 as byte, 0 as byte, 0 as byte, 0 as byte], 4, true)?;
+    let _ = m.data("lookup_table", [7 as byte, 11 as byte, 13 as byte], 32, false)?;
+    let _ = m.zeroed("status_word", 4, 4)?;
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(Node::Direct("update_counter", Vec::new(), Width::I64));
+    let _ = m.function("update", f)?;
+    return Ok(m);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected architecture";
+    }
+    let cpu = linux_target(argv[1])?;
+    match build(cpu) {
+        Ok(m) => {
+            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 21, 5)])?;
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "emission failed";
+        },
+    }
+}
