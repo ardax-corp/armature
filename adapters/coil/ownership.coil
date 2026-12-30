@@ -685,7 +685,8 @@ fn verify_elements(
                     }
                     active = -1;
                     live[0] = block.outputs[j];
-                    // The verified zero offset remains a real SSA use.
+                    // Copy via x | 0 for literal zero offsets (preserving
+                    // the SSA use), or x | x for a shifted range.
                     block.nodes[j] = Node::Apply(Binary::Or, args[0], args[1]);
                 } else if builder &&
                           (key == handler + "!reference_fill" || key == handler + "!word_extend") {

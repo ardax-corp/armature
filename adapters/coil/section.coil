@@ -1594,8 +1594,8 @@ impl Reader {
         block.outputs.push(dst);
     }
 
-    // A stopped integer Push of an unshifted Load copies a contiguous
-    // range. Host 174 returns the first uncopied index for the scalar loop.
+    // A stopped integer Push of a Load copies a contiguous range.
+    // The host uses source indices. The scalar continuation uses loop indices.
     fn copy_range(
         Source entry,
         Source block,
@@ -1619,7 +1619,7 @@ impl Reader {
         let off = self.value(w)?;
         self.expect(1)?;
         let stop = self.value(w)?;
-        if !self.zeros.contains(off) || position(entry.inputs, dst) >= 0 {
+        if position(entry.inputs, dst) >= 0 {
             raise "invalid MIR vector copy";
         }
         self.expect(52)?;
@@ -1643,10 +1643,35 @@ impl Reader {
         }
         let prior = self.builder_handle()?;
         self.expect(0)?;
-        self.vector_host(block, handler, context, trace, stop, 174, [out, src, start, end]);
+        let identity = off;
+        if self.zeros.contains(off) {
+            self.vector_host(block, handler, context, trace, stop, 174, [out, src, start, end]);
+        } else {
+            // Keep the normal checked-arithmetic and ownership passes
+            // responsible for both endpoint additions and the resume index.
+            let first = self.temporary(block, Node::Apply(Binary::Add, start, off));
+            let limit = self.temporary(block, Node::Apply(Binary::Add, end, off));
+            let absolute = self.next;
+            self.next += 1;
+            trace.derived(first, dst);
+            trace.derived(limit, dst);
+            trace.derived(absolute, dst);
+            self.vector_host(
+                block,
+                handler,
+                context,
+                trace,
+                absolute,
+                174,
+                [out, src, first, limit],
+            );
+            block.nodes.push(Node::Apply(Binary::Sub, absolute, off));
+            block.outputs.push(stop);
+            identity = out;
+        }
         // The helper mutates in place. The retain/home clear/release
         // represents one continuing owner, checked in verify_elements.
-        block.nodes.push(Node::Direct("!range_owner", [out, off, prior, slot], w));
+        block.nodes.push(Node::Direct("!range_owner", [out, identity, prior, slot], w));
         block.outputs.push(dst);
         return Ok(dst);
     }

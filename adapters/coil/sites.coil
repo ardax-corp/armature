@@ -66,6 +66,15 @@ impl Trace {
         return self.ids.get_or((self.body << 32) | value, -1);
     }
 
+    // Give checks on generated temporaries the site of the MIR
+    // operation that introduced them. Temporary IDs are body-local.
+    pub fn derived(int temporary, int origin) {
+        if self.enabled {
+            let site = self.record(origin);
+            let _ = self.ids.insert((self.body << 32) | temporary, site);
+        }
+    }
+
     pub fn record(int value) -> int {
         if !self.enabled {
             return value;

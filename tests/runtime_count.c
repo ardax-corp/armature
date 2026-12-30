@@ -40,7 +40,7 @@ extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
     if (id == 174) {
         if (!ctx || layout || count != 4 || !args[0] || !args[1] ||
-            args[0] == args[1] || args[2] || args[3] != 3) abort();
+            args[0] == args[1] || args[2] != extends || args[3] != 3 + extends) abort();
         ++extends;
         return __real_coil_native_host(ctx, id, layout, args, count);
     }

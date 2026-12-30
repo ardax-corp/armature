@@ -1272,12 +1272,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 761 allocation calls, 204 structural comparisons,
-153 string comparisons, 4540 length reads,
+elements. Link-time wrappers forward 762 allocation calls, 204 structural comparisons,
+153 string comparisons, 4541 length reads,
 102 word views, 51 packed single-precision views, 2239 indexed reads, 679 two-word reads,
-221 row conversion calls, 336 reservations, 1 range append, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 337 reservations, 2 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 211 appends, 34 reference stores, 2720 retains and 1625 release calls to the
+checks, 211 appends, 34 reference stores, 2721 retains and 1625 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1405,13 +1405,39 @@ the first source index still to process. Return the end for a complete
 copy or the start to decline without changing the vector. The compiler
 checks for a pending panic before using the result.
 
-The importer also lowers a stopped integer vector push of a contiguous
-load at offset zero to this operation. If the first request leaves work,
-that loop can issue another request for the remaining range. Coil's
-checked scalar loop resumes at the returned index. A failure at either
-request queues the latest destination handle once. The caller keeps
-the source. Other vector push expressions, shifted loads and packed
-byte destinations are outside this path.
+The importer also uses this operation to append contiguous I64 loads
+from a vector loop with a stop index. If the first request leaves work,
+that loop can issue another request for the remaining range. A failure
+at either request queues the latest destination handle once. The caller
+keeps the source. Other vector push expressions and packed byte
+destinations are outside this path.
+
+### Copy an integer slice
+
+The [buffer fixture](../adapters/fixtures/buffers.coil) includes
+`shifted(source, offset, count)`, which appends `source[i + offset]`
+for each loop index `i` starting at zero. Compile and test it with
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/buffers.coil -o target/buffers.ccoil
+scripts/archive-object.sh target/buffers.ccoil --closure shifted \
+    x86_64 target/shifted.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/test-shifted tests/self_shifted.c target/shifted.o
+```
+
+Call the generated symbol as `shifted(context, source, offset, count)`.
+It borrows the source and returns a new owned vector. For example,
+offset 2 and count 5 request source indices 2 through 6. If the host
+copies two elements and returns 4, the scalar loop resumes at loop
+index 2 and reads source index 4 next. A partial copy never changes
+the destination handle. Scalar appends can change it.
+
+The generated code checks both additions to the source bounds and the
+subtraction that converts the host result back to a loop index. The
+original scalar path handles out-of-bounds requests in loop order.
+It can append valid elements before reporting the first invalid index.
 
 The optimizer can synthesize both copy instructions without a source
 span. In that case the trap site carries the unknown file ID
