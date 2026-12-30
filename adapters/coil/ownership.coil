@@ -379,11 +379,17 @@ const REFERENCE_APPEND = 4;
 
 const SINGLE_APPEND = 8;
 
+// Format 35 shares I64 loads between bytes and words. Accept byte
+// storage for an unchanged range copy only when both paths agree.
+const INTEGER_RANGE = 16;
+
+const INTEGER_ITEM = 32;
+
 fn valid_vector_storage(int storage, int appends) -> bool {
     return match storage {
         1 => (appends & REFERENCE_APPEND) == 0,
         2 => appends == REFERENCE_APPEND,
-        3 => appends == BYTE_APPEND,
+        3 => appends == BYTE_APPEND || appends == (INTEGER_RANGE | INTEGER_ITEM),
         5 => appends == SINGLE_APPEND,
         default => false,
     };
@@ -502,6 +508,8 @@ fn verify_elements(
     // Only the entry can transfer an input before a loop. Since
     // entry re-entry is forbidden, all other blocks inherit this prefix.
     let early = 0;
+    // A copy has one builder. Either path may be visited first.
+    let copy_source = -1;
     let rooted: HashMap<int, int> = HashMap::new();
     let visited = 0;
     while work.len() > 0 {
@@ -528,6 +536,7 @@ fn verify_elements(
         };
         let fields: Vec<int> = Vec::new();
         let borrowed_row = -1;
+        let checked_input = -1;
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
         for j in 0..block.nodes.len() {
@@ -702,6 +711,7 @@ fn verify_elements(
                 } else if builder &&
                           (key == handler + "!reference_fill" ||
                            key == handler + "!word_extend" ||
+                           key == handler + "!integer_extend" ||
                            key == handler + "!single_extend") {
                     // Both hosts mutate in place. Their I64 results must
                     // never replace a live handle.
@@ -711,7 +721,17 @@ fn verify_elements(
                         raise "inactive MIR vector fill";
                     }
                     let callee = handler + "!runtime";
-                    if key == handler + "!single_extend" {
+                    if key == handler + "!integer_extend" {
+                        let source = args.pop() ?? -1;
+                        if copy_source == -1 {
+                            copy_source = source;
+                        }
+                        if source == copy_source {
+                            appends[slot] |= INTEGER_RANGE;
+                        } else {
+                            appends[slot] |= WORD_APPEND;
+                        }
+                    } else if key == handler + "!single_extend" {
                         appends[slot] |= SINGLE_APPEND;
                         callee = handler + "!single_range";
                     } else if key == handler + "!word_extend" {
@@ -842,6 +862,21 @@ fn verify_elements(
                                   Node::Convert(Conversion::Bitcast, block.outputs[j - 2]) &&
                                   block.nodes[j - 2] == Node::Convert(Conversion::Promote, -2) {
                             appends[pending_slot] |= SINGLE_APPEND;
+                        } else if !dual_builder &&
+                                  j > 0 &&
+                                  row >= 0 &&
+                                  row == args[2] &&
+                                  block.outputs[j - 1] == row {
+                            // A checked read followed immediately by its push
+                            // preserves the full word, even if storage widens.
+                            if copy_source == -1 {
+                                copy_source = checked_input;
+                            }
+                            if copy_source == checked_input {
+                                appends[pending_slot] |= INTEGER_ITEM;
+                            } else {
+                                appends[pending_slot] |= WORD_APPEND;
+                            }
                         } else if bytes.contains(args[2]) {
                             appends[pending_slot] |= BYTE_APPEND;
                         } else {
@@ -915,6 +950,7 @@ fn verify_elements(
                         }
                         if key == handler + "!checked" {
                             borrowed_row = block.outputs[j];
+                            checked_input = source;
                         }
                     }
                     if key != handler + "!len" {

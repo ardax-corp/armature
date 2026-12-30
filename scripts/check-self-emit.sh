@@ -61,7 +61,7 @@ for arch in "${targets[@]}"; do
             references) names='index_buffers,alternate,repeat_buffer,index_buffers$own,alternate$own,repeat_buffer$own'; archive=$work/buffers.ccoil ;;
             move) names=build_buffers; archive=$work/buffers.ccoil ;;
             rows) names='build_rows,build_rows$own'; archive=$work/buffers.ccoil ;;
-            shifted) names=shifted,shifted_singles,shifted_doubles; archive=$work/buffers.ccoil ;;
+            shifted) names=shifted,shifted_bytes,shifted_singles,shifted_doubles; archive=$work/buffers.ccoil ;;
             extend) names='coil::words::prepend$inst$int' ;;
             prepend) names='coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width,coil::words::prepend$inst$armature::ir::Node$own,coil::words::prepend$inst$armature::ir::Width$own' ;;
             encode) names=encode_words,shifted_flags; archive=$work/buffers.ccoil ;;
@@ -95,5 +95,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes and booleans, borrowed, consumed and moved references, generic reference copies, integer range appends, shifted integer and floating-point loads, nested constructors and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes and booleans, borrowed, consumed and moved references, generic reference copies, integer range appends, shifted byte, integer and floating-point loads, nested constructors and helper failures"
 done

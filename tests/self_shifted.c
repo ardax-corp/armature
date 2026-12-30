@@ -3,6 +3,7 @@
 typedef unsigned long word;
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
 extern word *shifted(word *, word *, long, word);
+extern word *shifted_bytes(word *, word *, long, word);
 extern word *shifted_doubles(word *, word *, long, word);
 extern word *shifted_singles(word *, word *, long, word);
 static word *(*copy_range)(word *, word *, long, word);
@@ -26,7 +27,7 @@ static word bad, held;
 
 word *coil_native_alloc(word *c, word kind, word data, word len, word tag) {
     CHECK(c == ctx && !*ctx && !held && !kind && !data && !len &&
-          tag == (copy_range == shifted_singles ? 5UL : 1UL));
+          tag == (copy_range == shifted_singles ? 5UL : copy_range == shifted_bytes ? 3UL : 1UL));
     return handles;
 }
 word coil_native_rc(word *c, word *v, word action) {
@@ -152,6 +153,14 @@ static void exercise(void) {
 int main(void) {
     copy_range = shifted;
     for (word i = 0; i < 19; ++i) input[i] = 37 * i - 480;
+    exercise();
+    copy_range = shifted_bytes;
+    for (word i = 0; i < 19; ++i) input[i] = (i * 51) & 255;
+    exercise();
+    // If the runtime widened the source, forward each entire word.
+    // Neither a partial copy nor the scalar tail may truncate it.
+    input[1] = 256;
+    input[2] = ~0UL;
     exercise();
     static const word values[] = {
         0, 1UL << 63, 0x7ff0000000000000UL, 0xfff0000000000000UL,

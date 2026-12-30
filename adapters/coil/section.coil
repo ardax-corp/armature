@@ -274,6 +274,12 @@ impl Imports {
     }
 }
 
+enum CopyMode {
+    Plain,
+    Integer,
+    Rounded,
+}
+
 enum FieldMode {
     Normal,
     Builder,
@@ -1531,7 +1537,16 @@ impl Reader {
         self.pad_word(2)?;
         self.pad_word(vector)?;
         self.pad_word(capacity)?;
-        self.vector_host(block, handler, context, trace, dst, 113, [vector, capacity], false);
+        self.vector_host(
+            block,
+            handler,
+            context,
+            trace,
+            dst,
+            113,
+            [vector, capacity],
+            CopyMode::Plain,
+        );
     }
 
     // Each bulk operation mutates the vector in place. The normal
@@ -1558,7 +1573,7 @@ impl Reader {
                 dst,
                 174,
                 [out, src, start, end],
-                false,
+                CopyMode::Plain,
             );
             return;
         }
@@ -1572,7 +1587,16 @@ impl Reader {
             raise "expected borrowed MIR reference argument";
         }
         let n = self.value(Width::I64)?;
-        self.vector_host(block, handler, context, trace, dst, 175, [vector, item, n], false);
+        self.vector_host(
+            block,
+            handler,
+            context,
+            trace,
+            dst,
+            175,
+            [vector, item, n],
+            CopyMode::Plain,
+        );
     }
 
     // Consume both private word aliases with the pointer comparison.
@@ -1663,6 +1687,13 @@ impl Reader {
         }
         let prior = self.builder_handle()?;
         self.expect(0)?;
+        let mode = if rounded {
+            CopyMode::Rounded
+        } else if lane == 1 {
+            CopyMode::Integer
+        } else {
+            CopyMode::Plain
+        };
         let identity = off;
         if self.zeros.contains(off) {
             self.vector_host(
@@ -1673,7 +1704,7 @@ impl Reader {
                 stop,
                 174,
                 [out, src, start, end],
-                rounded,
+                mode,
             );
         } else {
             // Keep the normal checked-arithmetic and ownership passes
@@ -1693,7 +1724,7 @@ impl Reader {
                 absolute,
                 174,
                 [out, src, first, limit],
-                rounded,
+                mode,
             );
             block.nodes.push(Node::Apply(Binary::Sub, absolute, off));
             block.outputs.push(stop);
@@ -1714,12 +1745,12 @@ impl Reader {
         int dst,
         int id,
         Vec<int> values,
-        bool rounded,
+        CopyMode mode,
     ) {
         let w = Width::I64;
         // Keep the view output beside the four host arguments. Both
         // buffers are local to this call and neither pointer escapes.
-        let scratch = if rounded {
+        let scratch = if mode == CopyMode::Rounded {
             16
         } else {
             0
@@ -1734,9 +1765,14 @@ impl Reader {
         let args: Vec<int> = [context, host, layout, words, count];
         let key = handler + "!runtime";
         if id == 174 || id == 175 {
-            // verify_elements consumes the extra operand before lowering.
+            // verify_elements consumes the extra operands before lowering.
+            if mode == CopyMode::Integer {
+                args.push(values[1]);
+            }
             args.push(values[0]);
-            key = handler + if rounded {
+            key = handler + if mode == CopyMode::Integer {
+                "!integer_extend"
+            } else if mode == CopyMode::Rounded {
                 "!single_extend"
             } else if id == 174 {
                 "!word_extend"

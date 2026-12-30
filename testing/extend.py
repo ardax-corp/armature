@@ -85,3 +85,33 @@ assert subprocess.run(command, capture_output=True, check=True).stdout.startswit
 for value in (1, 5, 12):
     reject("BIII", (17, 14, 21, 13), (17, 14, 21, value),
            "incompatible MIR vector storage or constructor")
+
+# A packed byte range has no cast in its scalar continuation. Its checked
+# load has to come from the same borrowed input, with no arithmetic.
+section = section.with_name("bytes.cnmir")
+subprocess.run(["target/archive-build/debug/armature-select", section.with_name("buffers.ccoil"), "--closure",
+                "shifted_bytes", section], check=True, capture_output=True)
+command[2:4] = ["shifted_bytes,Vec::with_capacity$bytes", section]
+data = section.read_bytes()
+assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+storage_error = "incompatible MIR vector storage or constructor"
+reject("BIIIB", (9, 13, 0, 12, 0), (9, 13, 21, 12, 0), "expected borrowed MIR reference argument")
+for value in (1, 4, 5, 12):
+    reject("BIII", (17, 14, 21, 13), (17, 14, 21, value), storage_error)
+for storage in (2, 5):
+    reject("BIBII", (16, 1, 0, 0, 3), (16, 1, 0, 0, storage), storage_error)
+
+# Add a second borrowed parameter. It is legal to read, but using it
+# only on the scalar path no longer proves a copy of one input.
+start = data.index(b"shifted_bytes" + struct.pack("<II", 0, 58)) + len("shifted_bytes") + 4
+types = data[start + 4:start + 4 + 58]
+params = start + 4 + len(types)
+assert data[params:params+16] == struct.pack("<4I", 3, 0, 1, 2)
+data = (data[:start] + struct.pack("<I", 59) + types + bytes([3])
+        + struct.pack("<5I", 4, 0, 1, 2, 58) + data[params+16:])
+section.write_bytes(data)
+assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+reject("BIIIB", (9, 13, 0, 12, 0), (9, 13, 58, 12, 0), storage_error)
+bulk = (66, 42, 0, 4, 2, 2, 3, 1, 2, 0, 1, 1, 43)
+reject("BIBIIBIBBIIBI", bulk, (*bulk[:9], 58, *bulk[10:]), storage_error)
+reject("BIBIIBIBBIIBI", bulk, (*bulk[:7], 3, 2, 0, 1, 3, 43), storage_error)

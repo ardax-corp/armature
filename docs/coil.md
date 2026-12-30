@@ -1272,12 +1272,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 765 allocation calls, 204 structural comparisons,
-153 string comparisons, 4546 length reads,
+elements. Link-time wrappers forward 766 allocation calls, 204 structural comparisons,
+153 string comparisons, 4547 length reads,
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
-221 row conversion calls, 340 reservations, 4 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2724 retains and 1625 release calls to the
+checks, 214 appends, 34 reference stores, 2725 retains and 1625 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1409,8 +1409,8 @@ The importer also uses this operation to append contiguous I64 or F64 loads
 from a vector loop with a stop index. If the first request leaves work,
 that loop can issue another request for the remaining range. A failure
 at either request queues the latest destination handle once. The caller
-keeps the source. Other vector push expressions and packed byte
-destinations are outside this path.
+keeps the source. The importer checks packed byte destinations separately
+when both the range and its scalar continuation copy the same source.
 
 ### Copy an integer or floating-point slice
 
@@ -1421,7 +1421,7 @@ for each loop index `i` starting at zero. Compile and test it with
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o target/buffers.ccoil
-scripts/archive-object.sh target/buffers.ccoil --closure shifted,shifted_singles,shifted_doubles \
+scripts/archive-object.sh target/buffers.ccoil --closure shifted,shifted_bytes,shifted_singles,shifted_doubles \
     x86_64 target/shifted.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/test-shifted tests/self_shifted.c target/shifted.o
@@ -1433,6 +1433,15 @@ offset 2 and count 5 request source indices 2 through 6. If the host
 copies two elements and returns 4, the scalar loop resumes at loop
 index 2 and reads source index 4 next. A partial copy never changes
 the destination handle. Scalar appends can change it.
+
+For `Vec<byte>`, call `shifted_bytes(context, source, offset, count)`.
+The new vector starts with byte storage (code 3). The archive represents
+both byte and integer loads as I64. Armature accepts a packed destination
+when the stopped loop and the scalar append both copy unmodified loads
+from the same borrowed input. Operation 174 and `coil_native_array_push`
+must preserve each word, widening the destination if a value falls outside
+0 through 255. No mask is inserted. For example, copying two elements
+from offset 1 in `[1, 255, 0]` returns `[255, 0]`.
 
 The same calling convention applies to `shifted_doubles` (Coil
 `Vec<float>`) and `shifted_singles` (`Vec<float32>`). Double copies use
@@ -1502,11 +1511,12 @@ With the matching runtime and archive type table, call
 Call `pack_buffers(context, 5)` for the same IDs and the byte sequence
 `[254, 255, 0, 1, 2]`. The example casts `i + 254` to `byte`. Coil emits
 an integer AND with 255 for that cast. Armature preserves the mask and
-checks the value before accepting the packed constructor. Each append to
-that vector must supply an integer literal from 0 through 255, a value
+checks the value before accepting the packed constructor. Outside the
+[range copy](#copy-an-integer-or-floating-point-slice)
+case, each packed append must supply an integer literal from 0 through 255, a value
 masked with such a literal or a zero-extended boolean. The check is per
-vector, so the IDs can still
-use the full integer range. The importer rejects unproven byte values
+vector, so the IDs can still use the full integer range.
+The importer rejects unproven byte values
 even when the caller expects them to fit at runtime.
 
 For a boolean slice use `--closure shifted_flags` from the same archive.
