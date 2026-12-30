@@ -19,6 +19,7 @@ extern word *maybe_pairs(word *, word *, word);
 extern word save_pairs(word *, word *, word, word *);
 extern word save_options(word *, word *, word, word *);
 extern word *build_line(word *, word *);
+extern word refresh_table(word *, word *, word, word *);
 extern word save_table(word *, word *, word, word *);
 extern word save_line(word *, word *, word, word *);
 extern word *collect_options(word *, word *);
@@ -27,6 +28,7 @@ extern word *select_choices(word *, word *, word *);
 static word saving, boxed, stored, freed, empty_input;
 static word line[5], before[3], from_field, pinned, unpinned;
 static word table[4], to_field, unique, acquired, dropped;
+static word refreshing, outer, inner, fetched;
 static word result[4], writes, owners, built, cleaned, queued;
 static word selecting, held, released, pushed, pending[2];
 static word input[3] = {23, (word)-7, 42}, reserves, reads;
@@ -53,6 +55,11 @@ word coil_native_host(word *context, word id, word layout, word *args, word coun
     return 0;
 }
 word coil_native_index(word *context, word *array, word index) {
+    if (refreshing && (array == &outer || array == data)) {
+        if (context != ctx || *ctx || index || fetched++ || acquired || pinned ||
+            (array == data ? !freed : unique)) __builtin_trap();
+        return (word)&inner;
+    }
     if (context != ctx || *ctx || array != input || index != built || index >= 3 || !reserves)
         __builtin_trap();
     ++reads;
@@ -152,6 +159,11 @@ word coil_native_store_index(word *context, word *array, word index, word *row) 
 }
 
 word coil_native_len(word *array) {
+    if (refreshing && !*ctx) {
+        if (array == &outer || (array == data && freed)) return 1;
+        if (array == &inner) return fail == 12 ? 0 : 1;
+        if (array == before && fail == 11) return 0;
+    }
     if (to_field && array == data && !acquired) __builtin_trap();
     if (from_field && array == before && !*ctx && line[4] == (word)before) return 3;
     if (from_field && array == input && !pinned) __builtin_trap();
@@ -161,6 +173,12 @@ word coil_native_len(word *array) {
 }
 
 word coil_native_lane_index(word *context, word *array, word index) {
+    if (refreshing) {
+        if (context != ctx || *ctx || array != &inner || index || fetched != 1) __builtin_trap();
+        if (fail == 13) *ctx = 2;
+        ctx[4] = fail == 14 ? 0 : 1;
+        return unique ? 47 : 29;
+    }
     if (context != ctx || *ctx || array != data || index) __builtin_trap();
     ++calls;
     ctx[4] = data[1];
@@ -392,6 +410,27 @@ int main(void) {
             pinned || !unpinned || acquired != (test >= 4) || dropped != !test ||
             reports != !!test || cleaned != !!test || cause != (test == 4 ? 5 : 0) ||
             queued != (test ? (word)(result + 3) : 0)) return 38;
+    }
+    // The common read runs either after releasing both owners or
+    // without entering the builder at all. No stale handle may escape.
+    refreshing = 1;
+    for (word rebuild = 0; rebuild < 2; ++rebuild) {
+        for (word test = 0; test < 6; ++test) {
+            if (rebuild && (test == 1 || test == 2)) continue;
+            *ctx = reports = cause = cleaned = queued = boxed = stored = freed = 0;
+            pinned = unpinned = unique = acquired = dropped = fetched = 0;
+            line[3] = !rebuild;
+            line[4] = (word)before;
+            table[3] = rebuild ? (word)before : (word)&outer;
+            fail = test == 1 ? 11 : test >= 3 ? test + 9 : 0;
+            word value = refresh_table(ctx, table, test == 2 ? 1 : 0, line);
+            word error = test >= 2 && test <= 4;
+            word expected = error ? 0 : test == 1 ? (word)-21 : test == 5 ? (word)-33 :
+                            rebuild ? 47 : 29;
+            if (value != expected || unique != rebuild || freed != rebuild || pinned || acquired ||
+                fetched != (test != 1 && test != 2) || reports != error || cleaned != error ||
+                queued || cause != (test == 2 || test == 3 ? 5 : 0)) return 39;
+        }
     }
     return 0;
 }

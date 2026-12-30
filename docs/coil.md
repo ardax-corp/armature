@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 544 allocation calls, 204 structural comparisons,
-153 string comparisons, 3504 length reads,
-102 word views, 51 packed single-precision views, 1756 indexed reads, 441 two-word reads,
-170 row conversion calls, 169 reservations, 677 two-word appends, 85 two-word stores,
-272 indexed writes, 68 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 2030 retains and 1174 release calls to the
+elements. Link-time wrappers forward 561 allocation calls, 204 structural comparisons,
+153 string comparisons, 3691 length reads,
+102 word views, 51 packed single-precision views, 1841 indexed reads, 475 two-word reads,
+187 row conversion calls, 186 reservations, 728 two-word appends, 85 two-word stores,
+289 indexed writes, 85 field uniqueness checks, 68 element uniqueness
+checks, 119 appends, 34 reference stores, 2081 retains and 1225 release calls to the
 real runtime. Of these calls, 211 retains and 149 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2278,7 +2278,7 @@ uses a shared class so Coil preserves the object handle at the call
 boundary and the test exercises the field reads.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table \
+scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table,refresh_table \
     x86_64 target/line.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2291,6 +2291,12 @@ scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save
   in `table.rows`. Pass a live, writable `Table` object. Keep it alive for
   the call and read the updated vector from the field afterward. If the
   vector was shared, another reference still sees the previous rows.
+- `refresh_table(context, table, index, line)` rebuilds the row only if
+  `line.id` is zero. Otherwise it leaves the table unchanged and returns
+  −21 immediately if the input is empty. Both paths that reach the final
+  read return the first integer in the selected row or −33 for None.
+  An empty selected row triggers a bounds failure. Check the context
+  before using the return value.
 
 Keep the line alive through the call. The capacity comes from the first
 field read. After reserving space, Armature checks the object again,
@@ -2311,6 +2317,12 @@ been released. A failure during copy-on-write, conversion or field
 validation leaves that word zero. A bounds or store failure queues
 both the builder and the destination. On success Armature releases the
 destination first and then the builder.
+
+After the paths rejoin, `refresh_table` reloads the table field and
+checks both indices. A failure during this read queues four zero words
+because neither path still owns a temporary. An indexed row can be
+borrowed for a two-word read within the same block across scalar
+calculations. Another call or a block boundary ends that borrow.
 
 ### Store and read rows of pairs or numeric options
 

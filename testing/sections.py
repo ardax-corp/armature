@@ -871,6 +871,18 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    names = ("positive_value", "forward_positive", "refresh_table")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    field = struct.pack("<B3I", 11, 42, 0, 0)
+    read = struct.pack("<B5I3Q", 45, 46, 47, 0, 44, 45, 0, 0, 0)
+    assert data.count(field) == data.count(read) == 1
+    # The common read cannot reuse an owner released in the builder
+    # or a field borrowed only on the bypass edge.
+    for source, error in [(32, "inactive MIR element"), (36, "expected rooted MIR element read")]:
+        reject(data.replace(field, struct.pack("<B3I", 11, 42, source, 0)), error, *opts)
+    reject(data.replace(read, struct.pack("<B5I3Q", 45, 46, 47, 0, 42, 45, 0, 0, 0)),
+           "wrong MIR borrowed lane row", *opts)
     names = ("positive_value", "forward_positive", "save_table")
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     opts = (",".join(names), *args, "--defer", "queue_cleanup")

@@ -150,6 +150,22 @@ shared class Table {
 }
 
 #[inline(never)]
+fn refresh_table(Table table, int dest, Line line) -> int {
+    if line.id == 0 {
+        let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
+        for x in line.xs {
+            v.push(forward_positive(x));
+        }
+        table.rows[dest] = v;
+    } else {
+        if line.xs.len() == 0 {
+            return -21;
+        }
+    }
+    return table.rows[dest][0] ?? -33;
+}
+
+#[inline(never)]
 fn save_table(Table table, int dest, Line line) {
     let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
     for x in line.xs {
@@ -247,6 +263,7 @@ fn main() {
     let line = new Line(2, [1, 2, 3]);
     let table = new Table(nested);
     save_table(table, 0, line);
+    println(refresh_table(table, 0, line).show())?;
     println(row_value(table.rows, 0, 0).show())?;
     save_line(nested, 0, line);
     save_options(nested, 0, [1, 2]);

@@ -4067,7 +4067,7 @@ impl Reader {
                     consumed = i + 5;
                     continue;
                 }
-                if builder && tag == 9 {
+                if builder && !scalar_return && tag == 9 {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
                     let source = self.word()?;
@@ -4170,8 +4170,13 @@ impl Reader {
                     self.lane_write(entry, block, handler, context, trace, false, true, -1, -1, -1)?;
                     continue;
                 }
-                if builder && tag > 7 && tag != 10 {
-                    raise "unsupported MIR lane builder effect";
+                // A scalar-returning function can bypass the builder or
+                // read the updated container after its owner is released.
+                // Decode those reads normally and verify their roots on
+                // the actual incoming edges, independent of block order.
+                let builder_read = scalar_return && (tag == 9 || tag == 11 || tag == 45);
+                if builder && tag > 7 && tag != 10 && !builder_read {
+                    raise "unsupported MIR lane builder effect " + tag.show();
                 }
                 if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
                     rows.clear();
