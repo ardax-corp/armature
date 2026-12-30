@@ -317,6 +317,13 @@ A target can reject these functions with `Error::Unsupported` or call
    Reuse and Skip apply to the final floating register too. Split sends
    both fields through the integer convention when the pair cannot fit.
 
+   For [mixed 64-bit arguments](calls.md#mixed-64-bit-struct-arguments),
+   `Reuse` requires a free register in each bank or places both fields
+   on the stack. `Skip` treats the record as two integer words. `Split`
+   uses both banks when possible and falls back to the integer convention
+   when either bank is exhausted. If these rules do not fit a new ABI,
+   provide a separate argument planner for that target.
+
    For [large records](calls.md#large-struct-arguments), classify the
    layout first, including any ABI exceptions. Use
    `large_args::LargeArgument::new(layout, passing)?` with

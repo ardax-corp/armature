@@ -566,3 +566,49 @@ test("double pairs keep typed fields and reject scalar storage and argument slot
     }
     assert!(verify(Function::new([pair], pair)).is_err());
 }
+
+test("one mixed record fills both System V register holes") {
+    let args: Vec<Argument> = Vec::new();
+    while args.len() < 5 {
+        args.push(Argument::Scalar(Width::I64));
+    }
+    while args.len() < 12 {
+        args.push(Argument::Scalar(Width::F64));
+    }
+    args.push(Argument::TwoWords);
+    args.push(Argument::F64Pair);
+    args.push(Argument::Mixed64(MixedOrder::FloatFirst));
+    let plan = word_plan(Native::SystemV64, args)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    assert!(ids[16] == 15 && ids[17] == 12);
+    let actual = plan.outgoing(f, ids)?;
+    assert!(actual.len() == 18 && f.nodes.len() == 0);
+    f.output = f.push(Node::Direct("relay", actual, Width::I64));
+    assert!(verify(f).is_ok());
+}
+
+test("mixed 64-bit records expose double fields in declaration order") {
+    let d = Width::F64;
+    let w = Width::I64;
+    let args: Vec<Argument> = [
+        Argument::Mixed64(MixedOrder::FloatFirst),
+        Argument::Mixed64(MixedOrder::IntegerFirst),
+    ];
+    for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let plan = word_plan(target, args)?;
+        let f = Function::new(plan.slots(), Width::I64);
+        let ids = plan.incoming(f);
+        let _ = f.push(Node::Float(FloatOp::Add, ids[0], ids[3]));
+        let actual = plan.outgoing(f, ids)?;
+        let carrier = if target == Native::Aapcs64 {
+            w
+        } else {
+            d
+        };
+        assert!(f.params[0] == carrier && f.params[3] == carrier);
+        assert!(f.params[1] == w && f.params[2] == w);
+        f.output = f.push(Node::Direct("relay", actual, Width::I64));
+        assert!(verify(f).is_ok());
+    }
+}

@@ -48,6 +48,44 @@ static int test_doubles(void) {
 #undef VALUES
 }
 
+struct integer_double { word key; double value; };
+struct double_integer { double value; word key; };
+
+#define G5 word i, word j, word k, word l, word m,
+#define G7 G5 word n, word o,
+#define G8 G7 word last,
+#define CHECK5 (i == 11 && j == 12 && k == 13 && l == 14 && m == 15)
+#define CHECK7 (CHECK5 && n == 16 && o == 17)
+#define REST struct integer_double p, struct double_integer q, word tag, double tail
+#define MIX64(NAME, PREFIX, OK) \
+    extern word exchange_mixed64_##NAME(PREFIX REST); \
+    word check_mixed64_##NAME(PREFIX REST) { \
+        union { double d; word bits; } zero = {q.value}; \
+        return (OK) && p.key == 0xfedcba9876543210ULL && p.value == 1.25 && \
+               zero.bits == ((word)1 << 63) && q.key == 0x8000000000000042ULL && \
+               tag == 41 && tail == -3.5; \
+    }
+MIX64(0_0, , 1)
+MIX64(5_7, G5 D7, CHECK5 && FIRST6 && g == 7)
+MIX64(7_0, G7, CHECK7)
+MIX64(0_8, D8, FIRST6 && g == 7 && h == 8)
+MIX64(7_8, G7 D8, CHECK7 && FIRST6 && g == 7 && h == 8)
+MIX64(8_0, G8, CHECK7 && last == 18)
+#undef REST
+
+static int test_mixed64(void) {
+    struct integer_double p = {0x8000000000000042ULL, -0.0};
+    struct double_integer q = {1.25, 0xfedcba9876543210ULL};
+#define VALUES p,q,41,-3.5
+    return exchange_mixed64_0_0(VALUES) &&
+           exchange_mixed64_5_7(11,12,13,14,15,1,2,3,4,5,6,7,VALUES) &&
+           exchange_mixed64_7_0(11,12,13,14,15,16,17,VALUES) &&
+           exchange_mixed64_0_8(1,2,3,4,5,6,7,8,VALUES) &&
+           exchange_mixed64_7_8(11,12,13,14,15,16,17,1,2,3,4,5,6,7,8,VALUES) &&
+           exchange_mixed64_8_0(11,12,13,14,15,16,17,18,VALUES);
+#undef VALUES
+}
+
 struct doubles make_doubles(double x, double y) {
     return (struct doubles){y, x};
 }
@@ -375,6 +413,7 @@ word check_alignment(void *first, word *small, void *second, word *other) {
 extern word local_triple(word, word, double);
 extern word local_loop(word);
 int run_records(void) {
+    if (!test_mixed64()) return __LINE__;
     if (!test_double_results()) return __LINE__;
     if (!test_doubles()) return __LINE__;
     if (!check_mixed_wide()) return __LINE__;

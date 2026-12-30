@@ -696,6 +696,50 @@ use an I64 slot for the register containing the integer and discard its
 unspecified upper bits on entry. If either bank is full, LP64D uses one
 packed integer word in a register or on the stack.
 
+### Mixed 64-bit struct arguments
+
+For a naturally aligned 16-byte C struct containing one 64-bit integer
+and one `double`, use `Argument::Mixed64` in the whole signature. Choose
+`MixedOrder::IntegerFirst` or `MixedOrder::FloatFirst` in declaration order.
+Signed and unsigned integers use the same I64 field.
+
+This wrapper accepts a 64-bit tag followed by
+`struct item { double weight; uint64_t key; }`. It exchanges the tag
+and key, then calls a function with the same signature.
+
+```coil
+use armature::builtins::{Native, word_plan};
+use armature::ir::{Function, Node, Width};
+use armature::records::MixedOrder;
+use armature::word_args::Argument;
+
+fn main() {
+    let item = Argument::Mixed64(MixedOrder::FloatFirst);
+    let tag = Argument::Scalar(Width::I64);
+    let plan = word_plan(Native::Aapcs64, [tag, item])?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let args = plan.outgoing(f, [ids[2], ids[1], ids[0]])?;
+    f.output = f.push(Node::Direct("consume", args, Width::I64));
+}
+```
+
+Use `plan.slots()` for the physical parameters of declarations and
+callback prototypes. `incoming` and `outgoing` use **declaration order**
+for both fields. In the example, the three IDs represent the tag, weight
+and key. The helpers preserve the double's exact bits when passing it
+through an integer register or stack word.
+
+| ABI | Placement |
+| --- | --- |
+| System V | Use one register of each kind if both are free. Otherwise stack both fields and leave any remaining registers for later arguments. |
+| AAPCS64 | Use two integer registers if available. Otherwise stack both fields and exhaust the integer bank. |
+| LP64D | Use one register of each kind if both are free. Otherwise pass two integer words, splitting across the last integer register and stack if necessary. |
+
+For multiple records, build one plan covering all arguments. See
+[`exchange_mixed64`](../examples/records.coil) for both field orders
+in one signature. Mixed 64-bit results by value remain unsupported.
+
 ### Mixed struct results
 
 Use `Width::I32F32` for `struct { unsigned tag; float weight; }` and

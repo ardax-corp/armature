@@ -114,6 +114,35 @@ fn reverse_pair(Native target, int count, bool full) -> Function {
     return f;
 }
 
+// Exchange fields across two mixed records in opposite declaration orders.
+// Keep trailing scalars to detect incorrectly consumed registers.
+fn exchange_mixed64(Native native, int integers, int floats) -> Result<Function, PlanError> {
+    let params: Vec<Argument> = Vec::new();
+    while params.len() < integers {
+        params.push(Argument::Scalar(Width::I64));
+    }
+    while params.len() < integers + floats {
+        params.push(Argument::Scalar(Width::F64));
+    }
+    let start = params.len();
+    params.push(Argument::Mixed64(MixedOrder::IntegerFirst));
+    params.push(Argument::Mixed64(MixedOrder::FloatFirst));
+    params.push(Argument::Scalar(Width::I64));
+    params.push(Argument::Scalar(Width::F64));
+    let plan = word_plan(native, params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let x = ids[start];
+    let y = ids[start + 1];
+    ids[start] = ids[start + 3];
+    ids[start + 1] = ids[start + 2];
+    ids[start + 2] = y;
+    ids[start + 3] = x;
+    let symbol = "check_mixed64_" + integers.show() + "_" + floats.show();
+    f.output = f.push(Node::Direct(symbol, plan.outgoing(f, ids)?, Width::I64));
+    return Ok(f);
+}
+
 // Seven integer arguments force the first fallback pair to straddle
 // a register and the stack on LP64D. A trailing float tests backfill.
 fn exchange_doubles(Native native, int count) -> Result<Function, PlanError> {
@@ -670,6 +699,19 @@ fn main() {
             if m.function(name, reorder_mixed(native, count, prefix, name)).is_err() {
                 raise "mixed argument emission failed";
             }
+        }
+    }
+    for counts in [(0, 0), (5, 7), (7, 0), (0, 8), (7, 8), (8, 0)] {
+        let (gp, fp) = counts;
+        let body = match exchange_mixed64(native, gp, fp) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "invalid mixed 64-bit signature";
+            },
+        };
+        let symbol = "exchange_mixed64_" + gp.show() + "_" + fp.show();
+        if m.function(symbol, body).is_err() {
+            raise "mixed 64-bit argument emission failed";
         }
     }
     for count in [0, 6, 7, 8] {
