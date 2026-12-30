@@ -156,6 +156,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    can allocate in separate branches, reserve capacity from a borrowed
    input length, validate cleanup slots,
    transfer a single owner through loop joins and queue it on failure.
+   Builders can [read an object field](docs/coil.md#build-a-row-from-an-object-field)
+   and retain the input across loop iterations and calls.
    A [fresh row](docs/coil.md#build-a-row-and-replace-an-existing-element)
    can replace an element of a writable outer vector before the builder
    releases its reference.

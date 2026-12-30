@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 493 allocation calls, 204 structural comparisons,
-153 string comparisons, 3096 length reads,
-102 word views, 51 packed single-precision views, 1552 indexed reads, 373 two-word reads,
-136 row conversion calls, 118 reservations, 524 two-word appends, 85 two-word stores,
-238 indexed writes, 51 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 1809 retains and 1021 release calls to the
-real runtime. Of these calls, 159 retains and 123 releases pass zero and have no effect. Of the 34 string stores,
+elements. Link-time wrappers forward 527 allocation calls, 204 structural comparisons,
+153 string comparisons, 3334 length reads,
+102 word views, 51 packed single-precision views, 1671 indexed reads, 407 two-word reads,
+153 row conversion calls, 152 reservations, 626 two-word appends, 85 two-word stores,
+255 indexed writes, 51 field uniqueness checks, 68 element uniqueness
+checks, 119 appends, 34 reference stores, 1911 retains and 1089 release calls to the
+real runtime. Of these calls, 177 retains and 132 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2269,6 +2269,35 @@ reports reason five. All three failures queue the builder for cleanup.
 The pair fixture uses one cleanup word. The option fixture uses three,
 with the two temporary call result slots empty by the time it stores the
 row. The importer checks that the conversion mask agrees with the appends.
+
+### Build a row from an object field
+
+The [lane fixture](../adapters/fixtures/lanes.coil) also accepts a
+borrowed `Line` object whose second field is `xs: Vec<int>`. The fixture
+uses a shared class so Coil preserves the object handle at the call
+boundary and the test exercises the field reads.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line \
+    x86_64 target/line.o --coil-unwind report_panic --defer queue_cleanup
+```
+
+- `build_line(context, line)` returns one owned vector of (x, x) pairs.
+  Check the context before using the result and release it once when done.
+- `save_line(context, rows, index, line)` replaces an existing row of
+  `Vec<Vec<Option<int>>>` with Some(x) for each positive x and None
+  otherwise. Pass a writable outer vector and a signed I64 index.
+
+Keep the line alive through the call. The capacity comes from the first
+field read. After reserving space, Armature checks the object again,
+reloads the field and retains that vector for the loop. It releases the
+input before returning the new vector or converting it for storage.
+
+The cleanup hook receives the current builder handle followed by the
+retained input handle. Each word is zero outside its ownership interval.
+For `save_line`, two more words follow for temporary option results.
+The scalar producer in this fixture leaves both zero. Copy the full buffer
+before returning from the hook.
 
 ### Store and read rows of pairs or numeric options
 

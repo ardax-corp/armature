@@ -1327,7 +1327,7 @@ impl Reader {
 
     // A home records the current builder for unwind. Consume the pair
     // together so a raw word alias can never escape into scalar code.
-    fn builder_home(Source block) {
+    fn builder_home(Source block, int input) -> Result<int, string> {
         self.expect(2)?;
         self.expect(0)?;
         let alias = self.value(Width::I64)?;
@@ -1344,12 +1344,53 @@ impl Reader {
         }
         let _ = self.home_words.insert(alias);
         let _ = self.home_words.insert(token);
+        if input >= 0 {
+            if source != input {
+                raise "wrong MIR builder input home";
+            }
+            return Ok(slot);
+        }
         // verify_elements consumes both markers before SSA lowering.
         block.nodes.push(Node::Direct("!builder_home", [slot, source], Width::I64));
         block.outputs.push(token);
+        return Ok(slot);
     }
 
-    fn builder_clear(Source block) {
+    // Reload the field after reservation. The earlier borrow only
+    // provided the capacity and cannot stand in for the retained input.
+    fn builder_input(
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+    ) -> Result<(int, int), string> {
+        let input = self.builder_handle()?;
+        let object = self.word()?;
+        if !self.is_borrowed_argument(entry, object) {
+            raise "expected borrowed MIR builder input object";
+        }
+        let number = self.word()?;
+        let address = self.field_address(block, object, number, handler + "!field", input, trace);
+        self.load_word(block, Width::I64, address, 0);
+        block.outputs.push(input);
+        self.expect(52)?;
+        let token = self.value(Width::Bool)?;
+        self.pad_word(input)?;
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        self.expect(6)?;
+        let home = self.builder_home(block, input)?;
+        self.runtime_count(block, handler, context, input, 0);
+        self.expect(10)?;
+        let length = self.value(Width::I64)?;
+        self.pad_word(input)?;
+        block.nodes.push(Node::Direct(handler + "!len", [input], Width::I64));
+        block.outputs.push(length);
+        return Ok((input, home));
+    }
+
+    fn builder_clear(Source block, int input_home) {
         let token = self.value(Width::Bool)?;
         let slot = self.word()?;
         let zero = self.value(Width::I64)?;
@@ -1358,6 +1399,12 @@ impl Reader {
             raise "invalid MIR builder clear";
         }
         let _ = self.home_words.insert(token);
+        if input_home >= 0 {
+            if slot != input_home {
+                raise "wrong MIR builder input clear";
+            }
+            return;
+        }
         block.nodes.push(Node::Direct("!builder_clear", [slot], Width::I64));
         block.outputs.push(token);
     }
@@ -2209,7 +2256,7 @@ impl Reader {
         block.nodes.push(Node::Const(w, 0));
         block.outputs.push(empty);
         self.expect(34)?;
-        self.builder_clear(block)?;
+        self.builder_clear(block, -1)?;
         self.expect(53)?;
         let token = self.value(Width::Bool)?;
         self.pad_word(row)?;
@@ -3694,6 +3741,8 @@ impl Reader {
         let option_builder = false;
         let tuple_builder = false;
         let stored_mask = -1;
+        let builder_input = -1;
+        let input_home = -1;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
@@ -3809,6 +3858,8 @@ impl Reader {
             // A reservation must use the length and allocation from this
             // block, even if another branch builds the same result type.
             let capacity = -1;
+            let allocation_at = 0;
+            let reserved_at = -1;
             let initial_vector = -1;
             let detached = -1;
             let lane_lo = -1;
@@ -3889,7 +3940,7 @@ impl Reader {
                 // A fresh scalar pair vector has a single owner from its
                 // initial retain through every append to the final return.
                 if tag == 16 &&
-                   (i == 0 || (i == 1 && capacity >= 0)) &&
+                   (i == 0 || (i == allocation_at && capacity >= 0)) &&
                    (count > i + 2 || n > 1) &&
                    count >= i + 2 &&
                    retention == Retention::Cleanup &&
@@ -3918,25 +3969,62 @@ impl Reader {
                    self.at + 1 < self.data.len() &&
                    self.data[self.at] as int == 2 &&
                    self.data[self.at + 1] as int == 0 {
-                    self.builder_home(block)?;
+                    let _ = self.builder_home(block, -1)?;
                     consumed = i + 2;
                     continue;
                 }
                 if builder && tag == 34 {
-                    self.builder_clear(block)?;
+                    if input_home >= 0 &&
+                       i + 1 < count &&
+                       self.at + 12 < self.data.len() &&
+                       self.data[self.at + 12] as int == 53 {
+                        self.builder_clear(block, input_home)?;
+                        self.expect(53)?;
+                        let token = self.value(Width::Bool)?;
+                        self.pad_word(builder_input)?;
+                        self.expect(0)?;
+                        let _ = self.home_words.insert(token);
+                        self.runtime_count(block, handler, context, builder_input, 1);
+                        consumed = i + 2;
+                        continue;
+                    }
+                    self.builder_clear(block, -1)?;
                     continue;
                 }
                 // A leading arraylen followed by allocation, retain and
                 // home is the with_capacity(input.len()) prologue.
-                if builder && tag == 28 && i == 5 && capacity >= 0 && initial_vector >= 0 {
+                if builder &&
+                   tag == 28 &&
+                   i == allocation_at + 4 &&
+                   capacity >= 0 &&
+                   initial_vector >= 0 {
                     self.reserve_lanes(block, handler, context, trace, initial_vector, capacity)?;
+                    reserved_at = i;
+                    continue;
+                }
+                if builder &&
+                   tag == 11 &&
+                   reserved_at >= 0 &&
+                   i == reserved_at + 1 &&
+                   i + 5 <= count &&
+                   builder_input < 0 {
+                    let (input, home) = self.builder_input(entry, block, context, handler, trace)?;
+                    if !elements.insert(input, 1) {
+                        raise "duplicate MIR builder input";
+                    }
+                    builder_input = input;
+                    input_home = home;
+                    products = true;
+                    consumed = i + 5;
                     continue;
                 }
                 if builder && tag == 9 {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
                     let source = self.word()?;
-                    self.borrowed_argument(entry, source)?;
+                    if source != builder_input {
+                        self.borrowed_argument(entry, source)?;
+                    }
                     self.runtime_index(source, block, handler, context, trace, false, dst, width)?;
                     indexed = true;
                     continue;
@@ -4458,7 +4546,8 @@ impl Reader {
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
                     let (source, external) = self.vector_source(entry, rows, allow_cross)?;
-                    if i == 0 {
+                    if i == 0 || (i == 1 && rows.fresh && rows.latest == source) {
+                        allocation_at = i + 1;
                         capacity = dst;
                     }
                     if external && source == field_value {
@@ -4974,6 +5063,11 @@ impl Reader {
             }
         }
         let element_homes = self.homes.len();
+        let pair_base = if builder_input >= 0 {
+            2
+        } else {
+            1
+        };
         if elements.len() > 0 {
             if element_homes != self.home_limit || element_homes + temporaries.len() > 4080 / 8 {
                 raise "invalid MIR element home layout";
@@ -4986,9 +5080,9 @@ impl Reader {
                     raise "inconsistent MIR builder masks";
                 }
                 element_homes = if option_builder {
-                    3
+                    pair_base + 2
                 } else {
-                    1
+                    pair_base
                 };
             }
             for id in temporaries {
@@ -5010,6 +5104,7 @@ impl Reader {
             blocks = verify_elements(
                 builder,
                 builder && !scalar_return,
+                pair_base,
                 blocks,
                 starts,
                 elements,

@@ -223,6 +223,7 @@ fn verify_owned(
 fn verify_elements(
     bool builder,
     bool returns_builder,
+    int pair_base,
     Vec<Source> blocks,
     HashMap<int, int> starts,
     HashMap<int, int> elements,
@@ -255,7 +256,7 @@ fn verify_elements(
             live.push(id);
         }
         let pushed = -1;
-        let pair_slot = 1;
+        let pair_slot = pair_base;
         let active = if builder {
             slots[index]
         } else {
@@ -351,10 +352,10 @@ fn verify_elements(
                     if key == handler + "!option_push" {
                         // Only the push guard can fail between receiving
                         // the pair and the two verified normal releases.
-                        if pair_slot != 3 {
+                        if pair_slot != pair_base + 2 {
                             raise "missing MIR option cleanup slots";
                         }
-                        pair_slot = 1;
+                        pair_slot = pair_base;
                         block.nodes[j] = Node::Direct(handler + "!lane_push", args, w);
                     }
                     pushed = block.outputs[j];
@@ -409,9 +410,8 @@ fn verify_elements(
                         // the success edge can use the returned handle.
                         if key == handler + "!bail" && pushed >= 0 {
                             live[0] = pushed;
-                            if homes == 3 {
-                                live[1] = zero;
-                                live[2] = zero;
+                            for slot in pair_base..homes {
+                                live[slot] = zero;
                             }
                             pushed = -1;
                         }
@@ -464,6 +464,11 @@ fn verify_elements(
             if live[0] == zero || block.operand != live[0] {
                 raise "wrong MIR lane builder return";
             }
+            for slot in 1..homes {
+                if live[slot] != zero {
+                    raise "unreleased MIR builder input";
+                }
+            }
             continue;
         }
         if block.successors.len() == 0 && live != empty {
@@ -493,7 +498,7 @@ fn verify_elements(
                             }
                             carried = [id];
                             for slot in 1..homes {
-                                carried.push(zero);
+                                carried.push(live[slot]);
                             }
                             renamed = true;
                         }

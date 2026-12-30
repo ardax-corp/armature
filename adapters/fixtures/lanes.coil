@@ -140,6 +140,29 @@ fn collect_options(Vec<int> xs) -> Vec<Option<int>> {
     return v;
 }
 
+shared class Line {
+    pub id: int,
+    pub xs: Vec<int>,
+}
+
+#[inline(never)]
+fn save_line(Vec<Vec<Option<int>>> rows, int dest, Line line) {
+    let v: Vec<Option<int>> = Vec::with_capacity(line.xs.len());
+    for x in line.xs {
+        v.push(forward_positive(x));
+    }
+    rows[dest] = v;
+}
+
+#[inline(never)]
+fn build_line(Line line) -> Vec<(int, int)> {
+    let v: Vec<(int, int)> = Vec::with_capacity(line.xs.len());
+    for x in line.xs {
+        v.push((x, x));
+    }
+    return v;
+}
+
 #[inline(never)]
 fn save_pairs(Vec<Vec<(int, int)>> rows, int dest, Vec<int> xs) {
     let v: Vec<(int, int)> = Vec::with_capacity(xs.len());
@@ -208,6 +231,8 @@ fn main() {
     add_row(nested, [Some(12), None]);
     set_row(nested, 0, [Some(13)]);
     println(row_value(nested, 0, 0).show())?;
+    let line = new Line(2, [1, 2, 3]);
+    save_line(nested, 0, line);
     save_options(nested, 0, [1, 2]);
     clear_entry(nested, 0, 0);
     fill_entry(nested, 0, 0, 12);
@@ -221,6 +246,7 @@ fn main() {
     add_pairs(rows, [(4, 5)]);
     save_pairs(rows, 0, [1, 2]);
     change_pair(rows, 0, 0);
+    rows.push(build_line(line));
     rows.push(collect_pairs([1, 2, 3]));
     rows.push(build_pairs(5));
     rows.push(maybe_pairs([1, 2], 1));

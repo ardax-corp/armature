@@ -871,6 +871,26 @@ def lane_writes(header, bodies):
     for host, vector, capacity in [(114, 2, 1), (113, 0, 1), (113, 2, 14)]:
         bad = struct.pack("<BIBIB3I", 28, 4, 0, host, 0, 2, vector, capacity)
         reject(data.replace(reserve, bad), "unexpected MIR cleanup word", *opts)
+    data = prefix + bodies["build_line"]
+    opts = ("build_line", *args, "--defer", "queue_cleanup")
+    field = struct.pack("<B3I", 11, 6, 0, 1)
+    keep = struct.pack("<BIIB", 52, 23, 6, 0)
+    alias = struct.pack("<BBBII", 6, 2, 0, 24, 6)
+    clear = struct.pack("<B3I", 34, 34, 1, 33)
+    drop = struct.pack("<BIIB", 53, 30, 6, 0)
+    assert data.count(field + keep + alias) == data.count(clear + drop) == 1
+    for old, bad, error in [
+        (field, struct.pack("<B3I", 11, 6, 3, 1), "expected borrowed MIR builder input object"),
+        (keep, struct.pack("<BIIB", 52, 23, 1, 0), "unexpected MIR cleanup word"),
+        (alias, struct.pack("<BBBII", 6, 2, 0, 24, 1), "wrong MIR builder input home"),
+        (clear, struct.pack("<B3I", 34, 34, 2, 33), "wrong MIR builder input clear"),
+        (drop, struct.pack("<BIIB", 53, 30, 1, 0), "unexpected MIR cleanup word"),
+    ]:
+        reject(data.replace(old, bad), error, *opts)
+    # A return of the builder cannot also transfer its retained input.
+    tail = struct.pack("<II", 3, 3) + struct.pack("<BQI", 0, 0, 33) + clear + drop
+    assert data.count(tail) == 1
+    reject(data.replace(tail, struct.pack("<II", 3, 0)), "unreleased MIR builder input", *opts)
     data = prefix + bodies["save_pairs"]
     opts = ("save_pairs", *args, "--defer", "queue_cleanup")
     box = struct.pack("<BII3Q", 48, 19, 25, 0, 0, 0)
