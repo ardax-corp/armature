@@ -26,7 +26,94 @@ use armature::wide_div::as_graph;
 use armature::scalar_graph::lower_packed_with;
 use armature::vector_packed::Packing;
 
+use armature::word_args::Argument;
+use armature::word_args::PlanError;
+use armature::word_args::WordPlan;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::large_args::LargeArgument;
+use armature::large_args::Passing;
+
 class Arm64 {}
+
+/// Plan the visible C arguments of an Apple arm64 function.
+fn word_plan(Vec<Argument> args) -> Result<WordPlan, PlanError> {
+    return WordPlan::natural(8, 8, args);
+}
+
+/// Include the leading IR result buffer without consuming a visible X register.
+fn indirect_word_plan(Vec<Argument> args) -> Result<WordPlan, PlanError> {
+    let full: Vec<Argument> = Vec::with_capacity(args.len() + 1);
+    full.push(Argument::Scalar(Width::I64));
+    for arg in args {
+        full.push(arg);
+    }
+    return WordPlan::natural(9, 8, full);
+}
+
+/// C record classification for Apple arm64. Homogeneous groups count
+/// scalar leaves, including those inside nested records and arrays.
+fn record_result(Layout layout) -> Result<Width, LayoutError> {
+    if !layout.is_record() {
+        raise LayoutError::ExpectedRecord;
+    }
+    if layout.alignment() > 8 {
+        raise LayoutError::WideMember;
+    }
+    let size = layout.size();
+    if size <= 16 && layout.all_fields(Width::F32) {
+        return Ok(
+            match size {
+                4 => Width::F32,
+                8 => Width::F32Pair,
+                12 => Width::F32TripleResult,
+                default => Width::F32QuadResult,
+            },
+        );
+    }
+    if size <= 32 && layout.all_doubles() {
+        return Ok(
+            match size {
+                8 => Width::F64,
+                16 => Width::F64Pair,
+                24 => Width::F64TripleResult,
+                default => Width::F64QuadResult,
+            },
+        );
+    }
+    if size <= 8 {
+        return Ok(Width::I64);
+    }
+    if size <= 16 {
+        return Ok(Width::I64Pair);
+    }
+    return Ok(Width::IndirectResult);
+}
+
+/// Classify inline records. Larger non-homogeneous values require
+/// explicit private storage, so never silently turn one into a pointer.
+fn record_argument(Layout layout) -> Result<Argument, LayoutError> {
+    let result = record_result(layout)?;
+    return match result {
+        Width::I64Pair => Ok(Argument::TwoWords),
+        Width::F32Pair => Ok(Argument::Floats(2)),
+        Width::F32TripleResult => Ok(Argument::Floats(3)),
+        Width::F32QuadResult => Ok(Argument::Floats(4)),
+        Width::F64Pair => Ok(Argument::F64Pair),
+        Width::F64TripleResult => Ok(Argument::HomogeneousDoubles(3)),
+        Width::F64QuadResult => Ok(Argument::HomogeneousDoubles(4)),
+        Width::IndirectResult => Err(LayoutError::RecordTooLarge(layout.size())),
+        default => Ok(Argument::Scalar(result)),
+    };
+}
+
+fn large_argument(Layout layout) -> Result<LargeArgument, LayoutError> {
+    let result = record_result(layout)?;
+    if result == Width::F64TripleResult || result == Width::F64QuadResult {
+        return LargeArgument::new(layout, Passing::HomogeneousDoubles);
+    }
+    return LargeArgument::new(layout, Passing::PrivateCopy);
+}
 
 fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
     let bytes = width_bytes(w);

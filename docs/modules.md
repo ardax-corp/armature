@@ -241,10 +241,87 @@ the pair and subsequent integer parameters go on the stack, with the
 pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
 X29 and X30 together in a frame record for non-leaf functions.
 
-Both macOS targets currently cover text and non-variadic scalar calls.
-Use scalar wrappers for aggregate arguments on Apple Silicon. Linux
-record planners assume different stack slot sizes. Mach-O output
+Both macOS targets support non-variadic calls. Mach-O output
 omits data sections, unwind tables and debug information. The Linux
 cross-link test runs both architectures in Unicorn, including
 [Apple-specific stack and wide argument cases](../tests/darwin.c).
 Native loader and system library integration remain untested.
+
+### Apple Silicon struct arguments and results
+
+Describe the C struct with a natural [LP64 layout](memory.md#c-structs-and-arrays).
+Use `darwin::record_argument(layout)?` for an inline argument and
+`darwin::record_result(layout)?` for a return type. Plan all parameters
+together so a group that cannot fit in the remaining registers moves to
+the stack as a unit.
+
+For example, this function accepts `struct point { float xy[2], z; }`,
+exchanges the first and last fields and calls `long consume(struct point)`.
+
+```coil
+use armature::darwin::{record_argument, word_plan};
+use armature::ir::{Function, Node, Width};
+use armature::layout::{Layout, LayoutError};
+use armature::macho::Module;
+use armature::word_args::{Argument, PlanError};
+
+fn point() -> Result<Argument, LayoutError> {
+    let s = Layout::scalar(Width::F32);
+    return record_argument(Layout::record([s.array(2)?, s])?);
+}
+
+fn wrapper(Argument arg) -> Result<Function, PlanError> {
+    let plan = word_plan([arg])?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let fields = plan.incoming(f);
+    let values = plan.outgoing(f, [fields[2], fields[1], fields[0]])?;
+    f.output = f.push(Node::Direct("consume", values, Width::I64));
+    return Ok(f);
+}
+
+fn main() {
+    let arg = match point() {
+        Ok(value) => value,
+        Err(_) => { raise "invalid record"; },
+    };
+    let f = match wrapper(arg) {
+        Ok(value) => value,
+        Err(_) => { raise "invalid signature"; },
+    };
+    let m = Module::arm64();
+    if m.function("reverse_and_consume", f).is_err() || m.finish().is_err() {
+        raise "generation failed";
+    }
+}
+```
+
+Include scalar arguments as
+`Argument::Scalar(width)` from `armature::word_args`. The planner accepts
+I32, I64, Bool, F32 and F64 scalars alongside structs. Keep I128 on the
+standalone scalar path. Use `plan.slots()` for declarations and definitions.
+The IDs passed to `outgoing` have the same order as those from `incoming`.
+
+| Record | IDs in the plan | Result |
+| --- | --- | --- |
+| One to four floats or doubles of the same type | One per field in declaration order, including nested arrays | One to four FP registers |
+| Other records up to 8 bytes | One I64 containing the raw bits | X0 |
+| Other records of 9 to 16 bytes | Two I64 words in memory order | X0 and X1 |
+| Other records over 16 bytes | Pointer to a private copy | Caller storage in X8 |
+
+A stacked float group keeps four-byte alignment. Integer carriers occupy
+eight bytes each. Ignore bits outside the declared layout. Use
+`WordRecord` or `WideRecord` for [integer fields](calls.md#small-structs-by-value).
+For a large argument, use `darwin::large_argument(layout)?` and add its
+`argument()` to the plan. Use its [copy helpers](calls.md#large-struct-arguments)
+before passing an object onward. The inline classifier rejects records
+that require a private copy. Both classifiers reject alignment above eight.
+
+If `ir::buffer_result(result)` is true, use
+`darwin::indirect_word_plan(visible_args)?`. The first ID is the IR
+destination and all eight ordinary integer registers remain available.
+For three or four [floats](calls.md#float-struct-results) or
+[doubles](calls.md#three-and-four-double-results), the emitter transfers
+the fields between this storage and the FP return registers. Other
+[buffer results](calls.md#indirect-struct-results) use the caller's
+destination directly. See the [linked example](../testing/darwin.coil)
+and its [C caller and callees](../tests/darwin.c).

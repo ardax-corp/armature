@@ -1,4 +1,14 @@
 // Exercise both directions of the Apple arm64 boundary in one object.
+use armature::darwin::word_plan;
+use armature::darwin::indirect_word_plan;
+use armature::darwin::record_argument;
+use armature::darwin::record_result;
+use armature::darwin::large_argument;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::word_args::Argument;
+use armature::word_args::PlanError;
+use armature::large_args::LargeArgument;
 use armature::macho::Module;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -10,6 +20,75 @@ use armature::graph::Graph;
 use armature::graph::Exit;
 use io::stdout;
 use io::sync::write_all;
+
+fn triple() -> Result<(Argument, Width), LayoutError> {
+    let s = Layout::scalar(Width::F32);
+    let layout = Layout::record([s.array(2)?, s])?;
+    return Ok((record_argument(layout)?, record_result(layout)?));
+}
+
+fn packet() -> Result<LargeArgument, LayoutError> {
+    let w = Layout::scalar(Width::I64);
+    return large_argument(Layout::record([w, w, w])?);
+}
+
+// Leave three or one FP registers free. The stacked I32 before the
+// triple makes an accidental eight-byte alignment visible to C.
+fn relay(int prefix, Argument point) -> Result<Function, PlanError> {
+    let w = Argument::Scalar(Width::I64);
+    let d = Argument::Scalar(Width::F64);
+    let i = Argument::Scalar(Width::I32);
+    let s = Argument::Scalar(Width::F32);
+    let params: Vec<Argument> = [w, w, w, w, w, w, w, w];
+    while params.len() < 8 + prefix {
+        params.push(d);
+    }
+    params.push(i);
+    params.push(point);
+    params.push(s);
+    params.push(Argument::Floats(2));
+    params.push(Argument::HomogeneousDoubles(3));
+    params.push(i);
+    let plan = word_plan(params)?;
+    let f = Function::new(plan.slots(), Width::I64);
+    let ids = plan.incoming(f);
+    let start = 9 + prefix;
+    for delta in [0, 4, 6] {
+        let first = start + delta;
+        let last = first + (if delta == 4 {
+            1
+        } else {
+            2
+        });
+        let saved = ids[first];
+        ids[first] = ids[last];
+        ids[last] = saved;
+    }
+    let args = plan.outgoing(f, ids)?;
+    f.output = f.push(Node::Direct("check_points" + prefix.show(), args, Width::I64));
+    return Ok(f);
+}
+
+// X8 holds the result destination. X7 is skipped for the pair, so
+// the pointer to the by-value record copy also goes on the stack.
+fn relay_packet(LargeArgument packet) -> Result<Function, PlanError> {
+    let w = Argument::Scalar(Width::I64);
+    let plan = indirect_word_plan([w, w, w, w, w, w, w, Argument::TwoWords, packet.argument(), w])?;
+    let f = Function::new(plan.slots(), Width::IndirectResult);
+    let ids = plan.incoming(f);
+    let saved = ids[8];
+    ids[8] = ids[9];
+    ids[9] = saved;
+    let original = ids[10];
+    let copy = packet.outgoing(f, original, None)?;
+    ids[10] = copy[0];
+    let args = plan.outgoing(f, ids)?;
+    let address = f.push(Node::Direct("check_packet", args, Width::IndirectResult));
+    let first = f.push(Node::Load(Width::I64, original));
+    let _ = f.push(Node::Store(address, first));
+    f.output = address;
+    return Ok(f);
+}
 
 fn build() -> Result<Vec<byte>, Error> {
     let m = Module::arm64();
@@ -52,6 +131,42 @@ fn build() -> Result<Vec<byte>, Error> {
     let _ = large.push(Node::Store(slot, 0));
     large.output = 11;
     let _ = m.function("large_frame", large)?;
+    let (point, result_width) = match triple() {
+        Ok(value) => value,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let make = Function::new([w, s], result_width);
+    let addr = make.push(Node::Direct("make_point", [0, 1], result_width));
+    let x = make.push(Node::Load(s, addr));
+    let z = make.push(Node::LoadAt(s, addr, 8));
+    let _ = make.push(Node::Store(addr, z));
+    let _ = make.push(Node::StoreAt(addr, 8, x));
+    make.output = addr;
+    let _ = m.function("reverse_point", make)?;
+    for prefix in [5, 7] {
+        let body = match relay(prefix, point) {
+            Ok(value) => value,
+            Err(_) => {
+                raise Error::BadBody;
+            },
+        };
+        let _ = m.function("relay_points" + prefix.show(), body)?;
+    }
+    let large_arg = match packet() {
+        Ok(value) => value,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let body = match relay_packet(large_arg) {
+        Ok(value) => value,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let _ = m.function("relay_packet", body)?;
     return m.finish();
 }
 

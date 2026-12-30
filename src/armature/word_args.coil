@@ -78,6 +78,26 @@ impl WordPlan {
         LastRegister policy,
         Vec<Argument> args,
     ) -> Result<WordPlan, PlanError> {
+        return WordPlan::build(registers, floats, policy, false, args);
+    }
+
+    /// Exhaust the register bank when an aggregate overflows. Stacked
+    /// homogeneous fields retain their natural size and alignment.
+    pub static fn natural(
+        int registers,
+        int floats,
+        Vec<Argument> args,
+    ) -> Result<WordPlan, PlanError> {
+        return WordPlan::build(registers, floats, LastRegister::Skip, true, args);
+    }
+
+    static fn build(
+        int registers,
+        int floats,
+        LastRegister policy,
+        bool natural,
+        Vec<Argument> args,
+    ) -> Result<WordPlan, PlanError> {
         if registers < 0 || floats < 0 {
             raise PlanError::InvalidRegisterCount;
         }
@@ -134,10 +154,12 @@ impl WordPlan {
                     }
                     // AAPCS64 uses one register per field when the entire
                     // group fits. LP64D only flattens groups of two.
-                    if fp >= n &&
-                       (policy == LastRegister::Skip || (policy == LastRegister::Split && n == 2)) {
+                    if natural ||
+                       (fp >= n &&
+                        (policy == LastRegister::Skip || (policy == LastRegister::Split && n == 2))) {
                         count = n;
                         width = Width::F32;
+                        required = n;
                     } else {
                         count = (n + 1) / 2;
                         let start = positions.len();

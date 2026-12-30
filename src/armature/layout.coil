@@ -104,16 +104,20 @@ impl Layout {
 
     /// Check leaf types without expanding fixed arrays.
     pub fn all_doubles() -> bool {
+        return self.all_fields(Width::F64);
+    }
+
+    pub fn all_fields(Width expected) -> bool {
         match self.shape {
             Shape::Scalar(w) => {
-                return w == Width::F64;
+                return w == expected;
             },
             Shape::Array(element, _) => {
-                return element.all_doubles();
+                return element.all_fields(expected);
             },
             Shape::Record(fields, _) => {
                 for field in fields {
-                    if !field.all_doubles() {
+                    if !field.all_fields(expected) {
                         return false;
                     }
                 }

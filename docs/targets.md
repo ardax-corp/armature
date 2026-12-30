@@ -372,6 +372,10 @@ A target can reject these functions with `Error::Unsupported` or call
    on the stack. `Split` uses FP registers only for a pair that fits and
    passes all other groups as integer words. The planner records the
    conversions so callers can work with individual F32 IDs.
+   Use `WordPlan::natural(registers, floats, args)?` with
+   `ArgumentStack::Natural` for the [Apple arm64 rule](modules.md#apple-silicon-struct-arguments-and-results).
+   It uses Skip for both banks and preserves individual F32 slots for
+   stacked homogeneous float groups.
 
    For [mixed 64-bit arguments](calls.md#mixed-64-bit-struct-arguments),
    `Reuse` requires a free register in each bank or places both fields

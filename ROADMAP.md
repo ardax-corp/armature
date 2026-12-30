@@ -162,9 +162,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 4. **Cross-compilation and SIMD.** Separate ISA, ABI, object format and
    CPU features in target descriptions. The [macOS writer](docs/modules.md#macos-x86-64)
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
-   with freestanding C code under ld64.lld. Add native macOS testing,
-   Darwin aggregate argument classification and COFF/Win64 with target
-   link tests. Keep host feature detection out of cross builds.
+   with freestanding C code under ld64.lld. Apple arm64 supports
+   [struct arguments and results](docs/modules.md#apple-silicon-struct-arguments-and-results).
+   Add native macOS testing and COFF/Win64 with target link tests. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).

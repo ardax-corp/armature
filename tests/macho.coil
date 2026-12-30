@@ -1,3 +1,10 @@
+use armature::darwin::record_argument;
+use armature::darwin::record_result;
+use armature::darwin::large_argument;
+use armature::darwin::word_plan;
+use armature::darwin::indirect_word_plan;
+use armature::word_args::Argument;
+use armature::layout::Layout;
 use armature::darwin::scalar_target;
 use armature::a64::machine;
 use armature::convention::Location;
@@ -119,4 +126,104 @@ test("arm64 Mach-O accepts only aligned ARM calls with zero addends") {
     assert!(matches!(Ok(0), m.define_artifact("source", a)));
     let data = m.finish()?;
     assert!(data[323] == 148);
+}
+
+test("Darwin classifies nested homogeneous records and integer carriers") {
+    let s = Layout::scalar(Width::F32);
+    let d = Layout::scalar(Width::F64);
+    let w = Layout::scalar(Width::I64);
+    let i = Layout::scalar(Width::I32);
+    let singles: Vec<Width> = [
+        Width::F32,
+        Width::F32Pair,
+        Width::F32TripleResult,
+        Width::F32QuadResult,
+    ];
+    let doubles: Vec<Width> = [
+        Width::F64,
+        Width::F64Pair,
+        Width::F64TripleResult,
+        Width::F64QuadResult,
+    ];
+    for n in [1, 2, 3, 4] {
+        let a = Layout::record([(Layout::record([s])?).array(n)?])?;
+        let b = Layout::record([d.array(n)?])?;
+        assert!(record_result(a)? == singles[n - 1]);
+        assert!(record_result(b)? == doubles[n - 1]);
+        assert!(record_argument(a).is_ok());
+        assert!(record_argument(b).is_ok());
+    }
+    let nested = Layout::record([s.array(2)?, Layout::record([s])?])?;
+    assert!(matches!(Argument::Floats(3), record_argument(nested)?));
+    assert!(
+        matches!(Argument::HomogeneousDoubles(4), record_argument(Layout::record([d.array(4)?])?)?),
+    );
+    assert!(matches!(Argument::Scalar(Width::I64), record_argument(Layout::record([i])?)?));
+    assert!(record_result(Layout::record([i, s])?)? == Width::I64);
+    assert!(record_result(Layout::record([w, d])?)? == Width::I64Pair);
+    assert!(matches!(Argument::TwoWords, record_argument(Layout::record([s, d])?)?));
+    assert!(record_argument(i).is_err());
+    assert!(record_result(Layout::record([Layout::scalar(Width::I128)])?).is_err());
+    for layout in [
+        Layout::record([s.array(5)?])?,
+        Layout::record([d.array(5)?])?,
+        Layout::record([w, d, d])?,
+    ] {
+        assert!(record_argument(layout).is_err());
+        assert!(record_result(layout)? == Width::IndirectResult);
+        assert!(matches!(Argument::Scalar(Width::I64), (large_argument(layout)?).argument()));
+    }
+}
+
+test("Apple float groups exhaust FP registers and keep four-byte stack alignment") {
+    let abi = scalar_target(machine()).abi;
+    let w = Argument::Scalar(Width::I64);
+    let i = Argument::Scalar(Width::I32);
+    let d = Argument::Scalar(Width::F64);
+    let s = Argument::Scalar(Width::F32);
+    for n in [2, 3, 4] {
+        let args: Vec<Argument> = [
+            w,
+            w,
+            w,
+            w,
+            w,
+            w,
+            w,
+            w,
+            d,
+            d,
+            d,
+            d,
+            d,
+            d,
+            d,
+            i,
+            Argument::Floats(n),
+            s,
+        ];
+        let p = word_plan(args)?;
+        let sig = abi.classify(p.slots(), Width::I64)?;
+        assert!(matches!(Location::Stack(0), sig.args[15]));
+        assert!(matches!(Location::Float(7), sig.args[16]));
+        let ids = p.parameters();
+        assert!(ids.len() == 17 + n);
+        let field = 0;
+        while field <= n {
+            let id = ids[16 + field];
+            assert!(p.slots()[id] == Width::F32);
+            if let Location::Stack(offset) = sig.args[id] {
+                assert!(offset == 4 + 4 * field);
+            } else {
+                assert!(false);
+            }
+            field = field + 1;
+        }
+    }
+    let plan = indirect_word_plan([w, w, w, w, w, w, w, Argument::TwoWords, i])?;
+    let sig = abi.classify(plan.slots(), Width::IndirectResult)?;
+    assert!(matches!(Location::Integer(8), sig.args[0]));
+    assert!(matches!(Location::Integer(7), sig.args[8]));
+    assert!(matches!(Location::Stack(0), sig.args[9]));
+    assert!(matches!(Location::Stack(16), sig.args[11]));
 }
