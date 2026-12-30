@@ -46,11 +46,7 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
     if !supports_products(x86, k, Some(last)) {
         return None;
     }
-    let free = if x86 {
-        0xffff
-    } else {
-        0x7fff00ff
-    };
+    let free = volatile_mask(x86);
     if shared_fp {
         // XMM14/15 are the scalar scratch pair. On Arm use V16
         // (also scratch for integer popcount) and V30. V31 stays
@@ -65,12 +61,39 @@ fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int
     return schedule_mask(k, last, free, x86);
 }
 
+fn volatile_mask(bool x86) -> int {
+    // AAPCS64 preserves the low halves of V8..V15. Reserve V31 for permute.
+    return if x86 {
+        0xffff
+    } else {
+        0x7fff00ff
+    };
+}
+
 fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> Option<Vec<int>> {
+    return allocate(k, last, free, restrict_shuffles, 0);
+}
+
+fn allocate(
+    Kernel k,
+    Vec<int> last,
+    int free,
+    bool restrict_shuffles,
+    int fixed,
+) -> Option<Vec<int>> {
     let regs = filled(last.len(), -1);
     let id = 0;
     while id < last.len() {
         if last[id] < 0 {
             id = id + 1;
+            continue;
+        }
+        // Incoming ABI registers keep their argument numbers even when
+        // earlier arguments are unused. Dead inputs remain free for reuse.
+        if id < fixed && id < k.inputs {
+            regs[id] = id;
+            free = free & ~(1 << id);
+            id += 1;
             continue;
         }
         let a = -1;
@@ -111,49 +134,19 @@ fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> O
 
 fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addresses, int result) {
     let scratch = m.abi.pointer;
-    let id = 0;
-    while id < regs.len() {
+    for id in 0..k.inputs {
         let dst = regs[id];
         if dst < 0 {
-            id = id + 1;
             continue;
         }
-        if id < k.inputs {
-            let base = reload(code, m, addresses[id + 1], scratch);
-            if x86 {
-                memory(code, dst, base, false);
-            } else {
-                code.word(0x3dc00000 | (base << 5) | dst);
-            }
+        let base = reload(code, m, addresses[id + 1], scratch);
+        if x86 {
+            memory(code, dst, base, false);
         } else {
-            let (a, b) = operands(k.steps[id - k.inputs]);
-            match k.steps[id - k.inputs] {
-                Step::Apply(op, _, _) => {
-                    if x86 {
-                        sse(code, k.shape, op, dst, regs[a], regs[b]);
-                    } else {
-                        neon(code, k.shape, op, dst, regs[a], regs[b]);
-                    }
-                },
-                Step::Float(op, _, _) => {
-                    let double = k.shape == Shape::F64x2;
-                    if x86 {
-                        sse_float(code, double, op, dst, regs[a], regs[b]);
-                    } else {
-                        neon_float(code, double, op, dst, regs[a], regs[b]);
-                    }
-                },
-                Step::Permute(_, order) => {
-                    if x86 {
-                        shuffle(code, dst, regs[a], order);
-                    } else {
-                        permute(code, k.shape, dst, regs[a], order);
-                    }
-                },
-            }
+            code.word(0x3dc00000 | (base << 5) | dst);
         }
-        id = id + 1;
     }
+    emit_steps(code, x86, k, regs);
     let base = reload(code, m, addresses[0], scratch);
     let value = regs[k.output];
     if x86 {
@@ -164,6 +157,89 @@ fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addres
     if result >= 0 && result != base {
         m.copy(code, result, base);
     }
+}
+
+fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs) {
+    for id in k.inputs..regs.len() {
+        let dst = regs[id];
+        if dst < 0 {
+            continue;
+        }
+        let (a, b) = operands(k.steps[id - k.inputs]);
+        match k.steps[id - k.inputs] {
+            Step::Apply(op, _, _) => {
+                if x86 {
+                    sse(code, k.shape, op, dst, regs[a], regs[b]);
+                } else {
+                    neon(code, k.shape, op, dst, regs[a], regs[b]);
+                }
+            },
+            Step::Float(op, _, _) => {
+                let double = k.shape == Shape::F64x2;
+                if x86 {
+                    sse_float(code, double, op, dst, regs[a], regs[b]);
+                } else {
+                    neon_float(code, double, op, dst, regs[a], regs[b]);
+                }
+            },
+            Step::Permute(_, order) => {
+                if x86 {
+                    shuffle(code, dst, regs[a], order);
+                } else {
+                    permute(code, k.shape, dst, regs[a], order);
+                }
+            },
+        }
+    }
+}
+
+// Homogeneous 128-bit vector arguments under AMD64 System V and AAPCS64.
+// This leaf never adjusts SP. Only x86 has a return address on the stack.
+fn emit_by_value(Code code, bool x86, Kernel k, Vec<int> last) -> bool {
+    if !supports_products(x86, k, Some(last)) {
+        return false;
+    }
+    if let Some(regs) = allocate(k, last, volatile_mask(x86), x86, 8) {
+        let id = 8;
+        while id < k.inputs {
+            let dst = regs[id];
+            if dst >= 0 {
+                if x86 {
+                    // MOVDQU xmm, [rsp + displacement]
+                    let offset = 8 + (id - 8) * 16;
+                    prefix(code, 0xf3, dst, 4);
+                    code.emit(0x6f);
+                    let mode = if offset < 128 {
+                        0x40
+                    } else {
+                        0x80
+                    };
+                    code.emit(mode | ((dst & 7) << 3) | 4);
+                    code.emit(0x24);
+                    if offset < 128 {
+                        code.emit(offset);
+                    } else {
+                        code.word(offset);
+                    }
+                } else {
+                    // LDR Qd, [sp, #16 * (id - 8)]
+                    code.word(0x3dc003e0 | ((id - 8) << 10) | dst);
+                }
+            }
+            id += 1;
+        }
+        emit_steps(code, x86, k, regs);
+        let src = regs[k.output];
+        if src != 0 {
+            if x86 {
+                rr(code, 0x6f, 0, src);
+            } else {
+                code.word(0x4ea01c00 | (src << 16) | (src << 5));
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 fn prefix(Code code, int mandatory, int reg, int rm) {

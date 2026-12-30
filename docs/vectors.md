@@ -93,6 +93,59 @@ changing the last argument to `aarch64` or `riscv64` for cross-compilation.
 coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil -- x86_64 > vector.o
 ```
 
+## Passing vectors by value
+
+For a standalone function that accepts and returns C vectors, choose
+`ByValue` explicitly. All inputs and the single result have the kernel's
+shape. This example exports a function that subtracts two groups of four
+floats and reverses the lanes.
+
+```coil
+use armature::Target;
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::ir::FloatOp;
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_native::ByValue;
+
+fn main() {
+    let k = Kernel::new(Shape::F32x4, 2);
+    let delta = k.push(Step::Float(FloatOp::Sub, 0, 1));
+    k.output = k.push(Step::Permute(delta, [3, 2, 1, 0]));
+    let m = Module::new(Target::SystemV64);
+    let _ = m.define("value_reverse", generate(new ByValue(Native::SystemV64), k)?)?;
+    let object = m.finish();
+}
+```
+
+With GCC or Clang, use the matching 16-byte vector type. For example,
+the call below returns `{-9, -1, -5, -1}`.
+
+```c
+typedef float singles __attribute__((vector_size(16)));
+extern singles value_reverse(singles, singles);
+
+singles example(void) {
+    return value_reverse((singles){1,-2,3,-4}, (singles){2,3,4,5});
+}
+```
+
+For AArch64 Linux, use `Target::Aapcs64` and `Native::Aapcs64` together.
+Both ABIs accept 1 to 255 vector inputs. The first eight occupy XMM0–7
+or V0–7, with further arguments in consecutive 16-byte stack slots.
+The result occupies XMM0 or V0. Unused inputs keep their ABI positions.
+See [the C tests](../tests/vector_value.c) for all six shapes.
+
+The kernel must fit the target's [packed operations](#selecting-a-lowering)
+and available volatile registers. Only live inputs need registers, including
+those loaded from the stack. Unsupported operations, excessive register
+pressure and LP64D return `Error::Unsupported`. To use the portable pointer
+interface instead, generate a separate function and change the C prototype.
+
+Use `Module.define` to export these bytes. Leave off `k.signature()`, which
+describes the pointer interface. Typed `Function` and `Graph` calls cannot
+yet express this signature. Use `Node::Vector` for inline kernels.
+
 ## Selecting a lowering
 
 `Mode::Auto` uses the requested target's baseline, independent of the host.
@@ -212,7 +265,8 @@ Implement `vector::VectorBackend` to consume the vector expression directly.
 `generate` verifies every step and calls `emit_vector(backend, k, last)`
 with a last-use table indexed by value ID. Dead values have entry −1.
 The output stays live through the store at ID `k.inputs + k.steps.len()`.
-Return relocation-free machine code implementing the pointer signature.
+Return relocation-free machine code and document the calling convention
+for your backend. The default `Linux` backend uses the pointer signature.
 See [tests/vector.coil](../tests/vector.coil) for a minimal test backend.
 
 For a backend that consumes ordinary IR, use
@@ -239,5 +293,5 @@ allow only the same or fewer kernels in that mode. A target with independent
 vector registers can ignore the flag, as in
 [the RISC-V implementation](../src/armature/rvv.coil).
 
-Passing vector values directly in function signatures or across graph
-edges and automatic loop vectorization remain future work.
+Passing vector values through typed IR calls and graph edges and automatic
+loop vectorization remain future work.

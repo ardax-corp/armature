@@ -20,6 +20,7 @@ use armature::vector::Shape;
 use armature::vector::generate;
 use armature::vector::lanes;
 use armature::vector_native::Linux;
+use armature::vector_native::ByValue;
 use armature::vector_native::Mode;
 use env::args;
 use io::stdout;
@@ -156,7 +157,39 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     return Ok(());
 }
 
+fn value_examples(Module m, Native target) -> Result<unit, Error> {
+    let abi = new ByValue(target);
+    let sum = Kernel::new(Shape::I32x4, 17);
+    sum.output = 0;
+    for i in 1..9 {
+        sum.output = sum.push(Step::Apply(Binary::Add, sum.output, i));
+    }
+    sum.output = sum.push(Step::Apply(Binary::Sub, sum.output, 16));
+    let _ = m.define("value_stack", generate(abi, sum)?)?;
+    let select = Kernel::new(Shape::I64x2, 8);
+    select.output = 7;
+    let _ = m.define("value_last", generate(abi, select)?)?;
+    let difference = Kernel::new(Shape::I8x16, 2);
+    difference.output = difference.push(Step::Apply(Binary::Sub, 1, 0));
+    let _ = m.define("value_bytes", generate(abi, difference)?)?;
+    let product = Kernel::new(Shape::I16x8, 2);
+    product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
+    let _ = m.define("value_product", generate(abi, product)?)?;
+    let reverse = Kernel::new(Shape::F32x4, 2);
+    let delta = reverse.push(Step::Float(FloatOp::Sub, 0, 1));
+    reverse.output = reverse.push(Step::Permute(delta, [3, 2, 1, 0]));
+    let _ = m.define("value_reverse", generate(abi, reverse)?)?;
+    let scale = Kernel::new(Shape::F64x2, 3);
+    let tmp = scale.push(Step::Float(FloatOp::Mul, 2, 1));
+    scale.output = scale.push(Step::Float(FloatOp::Add, tmp, 2));
+    let _ = m.define("value_scale", generate(abi, scale)?)?;
+    return Ok(());
+}
+
 fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
+    if target != Native::Lp64d {
+        value_examples(m, target)?;
+    }
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();

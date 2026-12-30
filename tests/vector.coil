@@ -33,6 +33,7 @@ use armature::vector::scalarize;
 use armature::vector::transform;
 use armature::vector::VectorBackend;
 use armature::vector_native::Linux;
+use armature::vector_native::ByValue;
 use armature::vector_native::Mode;
 
 class Probe {}
@@ -294,4 +295,39 @@ test("a later FP fallback revisits earlier kernels using shared registers") {
     let again = lower_graph(result, target, true)?;
     assert!(again.is_none());
     assert!(graph.blocks[0].nodes.len() == 2);
+}
+
+test("by-value kernels read the last stack argument at its original position") {
+    let k = Kernel::new(Shape::I32x4, 255);
+    k.output = 254;
+    let x = generate(new ByValue(Native::SystemV64), k)?;
+    // MOVDQU xmm0, [rsp + 3944] and RET.
+    let bytes = [0xf3, 0x0f, 0x6f, 0x84, 0x24, 0x68, 0x0f, 0, 0, 0xc3];
+    assert!(x.len() == bytes.len());
+    for i in 0..bytes.len() {
+        assert!(x[i] == bytes[i] as byte);
+    }
+    let a = generate(new ByValue(Native::Aapcs64), k)?;
+    // LDR q0, [sp, #3936] and RET.
+    let arm = [0xe0, 0xdb, 0xc3, 0x3d, 0xc0, 0x03, 0x5f, 0xd6];
+    assert!(a.len() == arm.len());
+    for i in 0..arm.len() {
+        assert!(a[i] == arm[i] as byte);
+    }
+}
+
+test("by-value kernels never substitute the pointer ABI") {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+    assert!(generate(new ByValue(Native::SystemV64), k).is_err());
+    assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
+    assert!(generate(new ByValue(Native::Lp64d), k).is_err());
+    let crowded = Kernel::new(Shape::F64x2, 24);
+    crowded.output = 0;
+    for i in 1..24 {
+        crowded.output = crowded.push(Step::Float(FloatOp::Add, crowded.output, i));
+    }
+    for target in [Native::SystemV64, Native::Aapcs64] {
+        assert!(generate(new ByValue(target), crowded).is_err());
+    }
 }

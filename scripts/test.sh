@@ -27,6 +27,10 @@ for arch in x86_64 aarch64 riscv64; do
     done
 done
 host=$(uname -m)
+if [[ $host == x86_64 || $host == aarch64 ]]; then
+    cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/vector_value.c "target/$host-vector.o" -o target/vector-native
+    target/vector-native
+fi
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/native.c tests/module.c \
     "target/$host"{,-flow,-typed,-blocks,-reduction,-loop,-wide,-memory,-narrow,-callback,-module}.o -o target/native
 target/native
