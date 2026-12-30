@@ -794,6 +794,27 @@ def check_vectors(arch):
         invoke("dot_pairs", p if pairs else 0, q if pairs else 0, pairs)
         assert cpu.reg_read(fp_result) & MASK == fp.bits(expected, 64), (arch, pairs, expected)
         count += 1
+    # Two I128 arguments occupy four integer registers on each target.
+    # Watch the entire local stack, excluding the x86 return address.
+    second = x86.UC_X86_REG_RDX if arch == "x86_64" else lhs
+    traffic = []
+
+    def stack_access(uc, access, addr, size, value, data):
+        traffic.append((addr, size))
+
+    end = TOP - (9 if arch == "x86_64" else 1)
+    hook = cpu.hook_add(u.UC_HOOK_MEM_READ | u.UC_HOOK_MEM_WRITE, stack_access,
+                        begin=TOP - 8192, end=end)
+    for _ in range(64):
+        lo, hi, a, b = [rng.getrandbits(64) for _ in range(4)]
+        low = ((hi + b) * a - lo) & MASK
+        high = ((lo + a) * b - hi) & MASK
+        for name, pair in [("integer_mix", (low, high)), ("integer_logic", (lo ^ a, hi ^ b))]:
+            got = invoke(name, lo, hi, a, b), cpu.reg_read(second)
+            assert got == pair, (arch, name, got, pair)
+            assert not traffic, (arch, name, traffic)
+            count += 1
+    cpu.hook_del(hook)
     print(arch, count, "vector executions passed")
 
 

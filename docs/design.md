@@ -539,6 +539,27 @@ They measure code size only.
 | AArch64 | 22272 | 21812 |
 | RV64 | 24412 | 23672 |
 
+## Vector values in integer registers
+
+For the [I128 vector interface](vectors.md#applying-a-kernel-to-existing-i128-values),
+the following sizes compare the same functions in `examples/vector.coil`
+using the lowering from `fd8f4bd` and the direct word lowering. Each cell
+shows ELF function bytes before → after, excluding alignment padding.
+`integer_mix` adds, swaps, multiplies and subtracts two I64 lanes.
+`integer_logic` combines AND, OR and XOR on 16 bytes.
+
+| Kernel | x86-64 | AArch64 | RV64 | RV64 + V |
+| --- | ---: | ---: | ---: | ---: |
+| `integer_mix` | 96 → 36 | 100 → 40 | 100 → 40 | 96 → 40 |
+| `integer_logic` | 1464 → 35 | 792 → 40 | 904 → 40 | 80 → 40 |
+
+The original byte operations exceeded the two scratch registers available
+to inline SIMD in a function with stack objects on x86-64 and AArch64.
+The scalar fallback expanded every lane. The new path uses the integer
+allocator directly. `tests/linked.py` checks both results and local stack
+traffic for these functions on the three baseline targets. These sizes
+do not establish execution speed for longer kernels.
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

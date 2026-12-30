@@ -7,6 +7,8 @@ typedef float singles __attribute__((vector_size(16)));
 typedef double doubles __attribute__((vector_size(16)));
 
 typedef unsigned __int128 bits;
+extern bits integer_mix(bits, bits);
+extern bits integer_logic(bits, bits);
 extern bits masked_bytes(bits, bits, bits);
 extern bytes value_bytes(bytes, bytes);
 extern halves value_product(halves, halves);
@@ -24,6 +26,14 @@ unsigned long long run_vector_value(void) {
     bits mask = ((bits)0xaabbccddeeff1234ULL << 64) | 0x56789abcdef01234ULL;
     bits expected = ((bits)0x3f01000100010001ULL << 64) | 0x8f000000000000ffULL;
     if (masked_bytes(x, y, mask) != (expected ^ mask)) return __LINE__;
+    if (integer_logic(x, y) != (x ^ y)) return __LINE__;
+    // Discard the carry from low to high before exchanging the two sums.
+    typedef unsigned long long lane;
+    lane lo = (lane)x, hi = (lane)(x >> 64);
+    lane b_lo = (lane)y, b_hi = (lane)(y >> 64);
+    expected = ((bits)((lo + b_lo) * b_hi - hi) << 64) | ((hi + b_hi) * b_lo - lo);
+    if (integer_mix(x, y) != expected) return __LINE__;
+    if (integer_mix((bits)-1, 1) != ((bits)1 << 64)) return __LINE__;
     bytes b = value_bytes((bytes){1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},
                           (bytes){0});
     for (unsigned i = 0; i < 16; ++i)

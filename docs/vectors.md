@@ -181,11 +181,47 @@ fn main() {
 }
 ```
 
-The wrapper uses a 16-byte aligned slot per live input and reuses the
-first slot for the result. A kernel that returns an input directly needs
-no scratch slots. The ordinary inline lowering rules apply, including
-scalar fallback. See [the generated caller](../examples/vector.coil)
-for an example that passes two I128 values and uses the returned bits.
+### Applying a kernel to existing I128 values
+
+Use `apply_i128(sink, kernel, inputs)?` with a `Function`, `Block` or
+`ssa::Builder`. Supply one existing I128 value ID per input, in kernel
+order. The returned ID belongs to the enclosing body. This example adds
+two pairs of 64-bit integers independently, swaps the sums and combines
+the result with an I128 mask.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate};
+use armature::vector::{Kernel, Shape, Step, apply_i128};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I128;
+    let f = Function::new([w, w, w], w);
+    let k = Kernel::new(Shape::I64x2, 2);
+    let sum = k.push(Step::Apply(Binary::Add, 0, 1));
+    k.output = k.push(Step::Permute(sum, [1, 0]));
+    let swapped = apply_i128(f, k, [0, 1])?;
+    f.output = f.push(Node::Apply(Binary::Xor, swapped, 2));
+    let bytes = generate(new SystemV(), f)?;
+}
+```
+
+The helper checks the kernel and argument count before appending nodes.
+Verify or generate the completed body to check IDs and types. When the
+kernel selects an input directly, the helper returns its ID unchanged.
+
+Both `apply_i128` and `as_i128` operate directly on pairs of words for
+I64x2 arithmetic, bitwise operations and permutations of complete 64-bit
+halves. For instance, F32x4 order `[2, 3, 0, 1]` exchanges halves and
+preserves the original bits. Order `[3, 2, 1, 0]` also reverses lanes
+inside each half, so it uses the ordinary inline kernel path.
+
+If any live step requires the inline path, the whole kernel uses one
+16-byte aligned slot per live input and reuses the first slot for the
+result. The ordinary packed and scalar fallback rules apply. Register
+pressure may also cause spills on either path. See
+[the generated caller](../examples/vector.coil) for a separate kernel
+called by name.
 
 ## Selecting a lowering
 

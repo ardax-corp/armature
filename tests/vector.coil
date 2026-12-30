@@ -31,6 +31,8 @@ use armature::vector::verify;
 use armature::vector::generate;
 use armature::vector::scalarize;
 use armature::vector::as_i128;
+use armature::vector::apply_i128;
+use armature::graph::Block;
 use armature::vector::transform;
 use armature::vector::VectorBackend;
 use armature::vector_native::Linux;
@@ -363,4 +365,45 @@ test("LP64D by-value kernels honor the scalar argument slot limit") {
     k.inputs = 129;
     k.output = 128;
     assert!(generate(abi, k).is_err());
+}
+
+test("apply vector operations to existing I128 IDs in blocks and SSA") {
+    let w = Width::I128;
+    let k = Kernel::new(Shape::I64x2, 2);
+    let add = k.push(Step::Apply(Binary::Add, 0, 1));
+    k.output = k.push(Step::Permute(add, [1, 0]));
+    let b = Block::new([w, w, w]);
+    assert!(apply_i128(b, k, [0]).is_err());
+    assert!(b.nodes.len() == 0);
+    let out = apply_i128(b, k, [2, 0])?;
+    assert!(b.nodes.len() == 7 && out == 9);
+    assert!(b.nodes[0] == Node::Word(2, 0) && b.nodes[2] == Node::Word(0, 0));
+    assert!(b.nodes[4] == Node::Apply(Binary::Add, 3, 5));
+    assert!(b.nodes[5] == Node::Apply(Binary::Add, 4, 6));
+    assert!(b.nodes[6] == Node::Join(8, 7));
+    let s = Builder::new([w, w]);
+    let first = apply_i128(s, k, [1, 0])?;
+    s.end(Exit::Jump(new Edge(1, [])));
+    let _ = s.begin(Vec::new());
+    let next = apply_i128(s, k, [first, 1])?;
+    s.end(Exit::Return(next));
+    let g = localize(s.finish(w))?;
+    let _ = verify_graph(g)?;
+}
+
+test("word permutations preserve whole halves only and ignore dead arithmetic") {
+    let k = Kernel::new(Shape::F32x4, 2);
+    let _ = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    k.output = k.push(Step::Permute(1, [2, 3, 2, 3]));
+    let f = as_i128(k)?;
+    assert!(f.nodes.len() == 3 && f.nodes[2] == Node::Join(3, 3));
+    let _ = verify_function(f)?;
+    let orders: Vec<Vec<int>> = [[1, 2, 0, 1], [0, 1, 3, 2], [0, 0, 1, 1]];
+    for order in orders {
+        let p = Kernel::new(Shape::I32x4, 1);
+        p.output = p.push(Step::Permute(0, order));
+        let g = as_i128(p)?;
+        assert!(g.nodes[0] == Node::AlignedSlot(16, 16));
+        let _ = verify_function(g)?;
+    }
 }

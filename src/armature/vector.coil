@@ -1,6 +1,8 @@
 // Fixed-width, homogeneous vector expressions. Inputs are snapshots and
 // the only effect is a single result written after all input reads.
 use armature::ir::Error;
+use armature::ir::Binary;
+use armature::records::Sink;
 use armature::ir::Extension;
 use armature::ir::Function;
 use armature::ir::Narrow;
@@ -95,19 +97,103 @@ fn as_i128(Kernel k) -> Result<Function, Error> {
     return Ok(integer_body(k, verify(k)?));
 }
 
+/// Append a kernel to a function, block or SSA builder. IDs in inputs
+/// belong to the caller. Check the kernel before changing the caller.
+fn apply_i128<T: Sink>(T sink, Kernel k, Vec<int> inputs) -> Result<int, Error> {
+    let last = verify(k)?;
+    if inputs.len() != k.inputs {
+        raise Error::CallArity(-1, k.inputs, inputs.len());
+    }
+    return Ok(append_kernel(sink, k, inputs, last));
+}
+
 fn integer_body(Kernel k, Vec<int> last) -> Function {
     let params: Vec<Width> = Vec::with_capacity(k.inputs);
+    let inputs: Vec<int> = Vec::with_capacity(k.inputs);
     for i in 0..k.inputs {
         params.push(Width::I128);
+        inputs.push(i);
     }
     let f = Function::new(params, Width::I128);
+    f.output = append_kernel(f, k, inputs, last);
+    return f;
+}
+
+// Each output half must be computable from whole input words. Narrow
+// arithmetic would leak carries across lanes, even within a single word.
+fn word_steps(Kernel k, Vec<int> last) -> bool {
+    if k.shape == Shape::I64x2 {
+        return true;
+    }
+    let half = lanes(k.shape) / 2;
+    for i in 0..k.steps.len() {
+        if last[k.inputs + i] < 0 {
+            continue;
+        }
+        match k.steps[i] {
+            Step::Float(_, _, _) => {
+                return false;
+            },
+            Step::Apply(op, _, _) => {
+                if op != Binary::And && op != Binary::Or && op != Binary::Xor {
+                    return false;
+                }
+            },
+            Step::Permute(_, order) => {
+                for j in 0..order.len() {
+                    let base = order[(j / half) * half];
+                    if base % half != 0 || order[j] != base + j % half {
+                        return false;
+                    }
+                }
+            },
+        }
+    }
+    return true;
+}
+
+// Keep IDs for the low and high halves together. A permutation only
+// changes the mapping, preserving every bit even for floating-point data.
+fn append_words<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> int {
+    let ids = filled(2 * last.len(), -1);
+    let half = lanes(k.shape) / 2;
+    for id in 0..last.len() {
+        if last[id] < 0 {
+            continue;
+        }
+        for part in 0..2 {
+            let at = id * 2 + part;
+            if id < k.inputs {
+                ids[at] = sink.append_node(Node::Word(inputs[id], part));
+                continue;
+            }
+            match k.steps[id - k.inputs] {
+                Step::Apply(op, a, b) => {
+                    ids[at] = sink.append_node(
+                        Node::Apply(op, ids[2 * a + part], ids[2 * b + part]),
+                    );
+                },
+                Step::Permute(a, order) => {
+                    ids[at] = ids[2 * a + order[part * half] / half];
+                },
+                // Excluded by word_steps.
+                Step::Float(_, _, _) => {},
+            }
+        }
+    }
+    return sink.append_node(Node::Join(ids[2 * k.output], ids[2 * k.output + 1]));
+}
+
+fn append_kernel<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> int {
     if k.output < k.inputs {
-        f.output = k.output;
-        return f;
+        return inputs[k.output];
+    }
+    if word_steps(k, last) {
+        return append_words(sink, k, inputs, last);
     }
     // A kernel snapshots inputs before writing. Reuse the first live
     // input's slot for the result, and avoid giving dead inputs storage.
-    let dst = f.push(Node::AlignedSlot(16, 16));
+    let dst = sink.append_node(Node::AlignedSlot(16, 16));
     let args: Vec<int> = Vec::with_capacity(k.inputs + 1);
     args.push(dst);
     let used = false;
@@ -115,16 +201,15 @@ fn integer_body(Kernel k, Vec<int> last) -> Function {
         let slot = dst;
         if last[i] >= 0 {
             if used {
-                slot = f.push(Node::AlignedSlot(16, 16));
+                slot = sink.append_node(Node::AlignedSlot(16, 16));
             }
             used = true;
-            let _ = f.push(Node::Store(slot, i));
+            let _ = sink.append_node(Node::Store(slot, inputs[i]));
         }
         args.push(slot);
     }
-    let result = f.push(Node::Vector(k, args));
-    f.output = f.push(Node::Load(Width::I128, result));
-    return f;
+    let result = sink.append_node(Node::Vector(k, args));
+    return sink.append_node(Node::Load(Width::I128, result));
 }
 
 /// Check a target-independent rewrite at both boundaries.

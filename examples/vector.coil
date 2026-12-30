@@ -189,6 +189,17 @@ fn value_examples(Module m, Native target) -> Result<unit, Error> {
     let delta_bytes = caller.push(Node::Direct("integer_bytes", [1, 0], w));
     caller.output = caller.push(Node::Apply(Binary::Xor, delta_bytes, 2));
     let _ = m.function("masked_bytes", caller)?;
+    let mix = Kernel::new(Shape::I64x2, 2);
+    let add = mix.push(Step::Apply(Binary::Add, 0, 1));
+    let swap = mix.push(Step::Permute(add, [1, 0]));
+    let mul = mix.push(Step::Apply(Binary::Mul, swap, 1));
+    mix.output = mix.push(Step::Apply(Binary::Sub, mul, 0));
+    let _ = m.function("integer_mix", as_i128(mix)?)?;
+    let logic = Kernel::new(Shape::I8x16, 2);
+    let both = logic.push(Step::Apply(Binary::And, 0, 1));
+    let either = logic.push(Step::Apply(Binary::Or, 0, 1));
+    logic.output = logic.push(Step::Apply(Binary::Xor, both, either));
+    let _ = m.function("integer_logic", as_i128(logic)?)?;
     let product = Kernel::new(Shape::I16x8, 2);
     product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
     export_value(m, target, "value_product", product)?;
