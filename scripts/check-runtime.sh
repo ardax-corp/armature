@@ -52,7 +52,7 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds owned_bounds owned_arithmetic; do
+for fixture in bounds owned_bounds owned_arithmetic owned_power; do
     reason=5
     name=samples::read_int
     site=0
@@ -73,6 +73,10 @@ for fixture in bounds owned_bounds owned_arithmetic; do
             name='ratio$own'
             reason=2
             defines=(-DOWNED=3 -DARITHMETIC)
+        elif [[ $fixture == owned_power ]]; then
+            name='powered$own'
+            reason=3
+            defines=(-DOWNED=3 -DPOWER)
         fi
     fi
     args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
@@ -91,6 +95,7 @@ path = Path(f"testing/{sys.argv[3]}.coil" if index else "adapters/fixtures/sampl
 name, expression = {
     "bounds": ("samples::read_int", b"xs[i]"),
     "owned_bounds": ("pick", b"right[i]"),
+    "owned_power": ("powered", b"x ** y"),
     "owned_arithmetic": ("ratio", b"x / y"),
 }[sys.argv[3]]
 source = path.read_bytes()

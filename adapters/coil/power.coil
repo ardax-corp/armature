@@ -7,13 +7,14 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::passes::remap_node;
-use coil::guards::{finish, failure};
+use coil::guards::{finish, failure, OWNER_SNAPSHOT};
 
 class Powers {
     pub blocks: Vec<Block>,
     pub sites: Vec<Vec<int>>,
     pub base: int,
     pub first: int,
+    pub owners: Vec<int>,
 }
 
 impl Powers {
@@ -26,31 +27,55 @@ impl Powers {
             ids.push(self.base + ids.len());
         }
         for node in b.nodes {
-            let _ = block.push(remap_node(node, ids));
+            if self.owners.len() > 0 {
+                if let Node::Apply(Binary::Mul, _, _) = node {
+                    // These are already procedure IDs. Localization carries
+                    // the live words through both paths around the loop.
+                    let _ = block.push(Node::Direct("!owners", self.owners, Width::I64));
+                    positions.push(OWNER_SNAPSHOT);
+                }
+            }
+            let local = block.push(remap_node(node, ids));
             positions.push(site);
-            ids.push(self.base + ids.len());
+            ids.push(self.base + local);
         }
         block.exit = finish(b.exit, ids);
         self.blocks.push(block);
         self.sites.push(positions);
-        self.base = self.base + ids.len();
+        self.base = self.base + b.params.len() + block.nodes.len();
     }
 
-    pub fn expand(int done, int site, string handler, int trap_site) {
+    pub fn expand(int done, int site, string handler, int trap_site, int homes) {
         let start = self.first + self.blocks.len();
         let w = Width::I64;
         let entry = Block::new([w, w]);
+        let fail = failure(handler, 3);
+        // Refer to the entry parameters so the loop needs only one
+        // incoming copy of each word, including cleared positions.
+        self.owners.clear();
+        for i in 0..homes {
+            self.owners.push(self.base + entry.params.len());
+            entry.params.push(w);
+            fail.params.push(w);
+        }
+        if self.owners.len() > 0 {
+            fail.exit = Exit::Trap(fail.params.len(), 0);
+        }
         let zero = entry.push(Node::Const(w, 0));
         let one = entry.push(Node::Const(w, 1));
         let location = entry.push(Node::Const(w, trap_site));
         let negative = entry.push(Node::Apply(Binary::LtS, 1, zero));
+        let bad: Vec<int> = [location];
+        for i in 0..self.owners.len() {
+            bad.push(2 + i);
+        }
         entry.exit = Exit::Branch(
             negative,
-            new Edge(start + 1, [location]),
+            new Edge(start + 1, bad),
             new Edge(start + 2, [0, 1, one]),
         );
         self.append(entry, site);
-        self.append(failure(handler, 3), site);
+        self.append(fail, site);
 
         // State is (factor, exponent, accumulated product).
         let test = Block::new([w, w, w]);

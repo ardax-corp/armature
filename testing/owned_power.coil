@@ -1,0 +1,18 @@
+use io::sync::println;
+
+#[inline(never)]
+fn powered(Vec<bool> flags, int x, int y, string a, string b) -> string {
+    if flags[0] {
+        if x ** y < 0 {
+            return a;
+        }
+    }
+    return b;
+}
+
+fn main() {
+    let flags: Vec<bool> = [true, false];
+    let a = flags.len().show();
+    let b = (flags.len() + 1).show();
+    println(powered(flags, 12, -1, a, b))?;
+}

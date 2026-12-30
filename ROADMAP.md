@@ -108,7 +108,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support standalone traps and runtime unwinding. [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
    and [checked arithmetic](docs/coil.md#defer-releases-after-an-arithmetic-failure)
    carry live references across failure edges and queue their releases after panic.
-   Extend ownership tracking through the exponentiation loop.
+   Exponentiation preserves the same live owners across loop iterations.
    Add managed temporaries, closures that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

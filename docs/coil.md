@@ -654,14 +654,13 @@ share the function's stack frame budget.
 This mode accepts the compiler's contiguous parameter homes in argument
 order, clears paired with unconditional decrements and a validated pad
 that releases those homes and resumes unwinding. Arbitrary user `defer`
-bodies, managed temporaries and exponentiation in owning functions
-remain unsupported. The importer rejects unrecognized cleanup code.
+bodies and managed temporaries remain unsupported. The importer rejects unrecognized cleanup code.
 
 ### Defer releases after an arithmetic failure
 
 An owning function with the same verified cleanup pad can combine scalar
 reads with checked I64 addition, subtraction, multiplication, division,
-remainder, negation and shifts. Use the same two hooks and keep the
+remainder, exponentiation, negation and shifts. Use the same two hooks and keep the
 [site table](#report-source-locations-for-traps) with the generated object.
 
 ```bash
@@ -678,6 +677,20 @@ A failed division or addition queues `[0, a, b]`. A failed vector read
 queues `[flags, a, b]`. The two arithmetic operations have separate sites.
 Division by zero reports reason 2. Signed overflow reports reason 1 at
 the division or addition that failed.
+
+The [power fixture](../testing/owned_power.coil) uses the same hooks for
+`x ** y`. The negative exponent check and both multiplication checks
+share one site for this expression. A negative exponent reports reason 3.
+Overflow while squaring the factor or multiplying the accumulator reports
+reason 1. The loop preserves the owners that were live when it started.
+In this fixture, both failures queue `[0, a, b]` exactly once.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    testing/owned_power.coil -o target/owned_power.ccoil
+scripts/archive-object.sh target/owned_power.ccoil 'powered$own' x86_64 \
+    target/powered.o --coil-unwind report_panic --defer queue_cleanup 2>target/powered.sites
+```
 
 ### Link a second object or C helper
 

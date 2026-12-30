@@ -559,8 +559,6 @@ def owned_arithmetic():
     reject(data, "unsupported owning MIR instruction", name, *opts[:2])
     div = struct.pack("<BBBIII", 3, 3, 0, 9, 1, 2)
     assert data.count(div) == 1
-    power = struct.pack("<BBBIII", 3, 10, 0, 9, 1, 2)
-    reject(data.replace(div, power), "unsupported owning MIR power", name, *opts)
     # Exercise the remaining checked operations and a binary operation
     # that cannot trap. Only the latter should lose its site.
     unary = struct.pack("<BBII", 5, 0, 9, 1)
@@ -571,6 +569,21 @@ def owned_arithmetic():
                              capture_output=True, check=True)
         assert len(run.stderr.splitlines()) == (2 if replacement[1] == 5 else 3)
     path.write_bytes(data)
+
+
+def owned_power():
+    name, data = owned_section("owned_power", "powered")
+    path = Path("target/owned-power.cnmir")
+    path.write_bytes(data)
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    source = Path("testing/owned_power.coil").read_bytes()
+    reject(data, "unsupported owning MIR instruction", name, *opts[:2])
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, name, path, *opts],
+                             capture_output=True, check=True)
+        Path(f"target/{arch}-owned-power.o").write_bytes(run.stdout)
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [source[r[4]:r[5]].strip() for r in rows] == [b"flags[0]", b"x ** y"]
 
 
 def owned_reads():
@@ -999,6 +1012,7 @@ if __name__ == "__main__":
     shared_dispatch()
     iteration()
     factories()
+    owned_power()
     owned_arithmetic()
     owned_reads()
     indexed()

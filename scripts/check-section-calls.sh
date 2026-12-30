@@ -14,7 +14,7 @@ for arch in aarch64 riscv64; do
             opts=(-DUNWIND)
         elif [[ $abi == owned-read ]]; then
             source=tests/owned_read.c
-            opts=("target/$arch-owned-arithmetic.o")
+            opts=("target/$arch-owned-arithmetic.o" "target/$arch-owned-power.o")
         fi
         clang "--target=$arch-linux-gnu" "${flags[@]}" "${opts[@]}" -fuse-ld=lld \
             -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \

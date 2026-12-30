@@ -182,6 +182,7 @@ class Split {
     pub width: Width,
     pub yes: int,
     pub no: int,
+    pub owners: Vec<int>,
 }
 
 class Source {
@@ -349,7 +350,7 @@ impl Source {
                 self.operand = number(words[3].replace_first(",", ""), "v")?;
                 let yes = number(words[4].replace_first(",", ""), "v")?;
                 let no = number(words[5], "v")?;
-                self.split = Some(new Split(false, dst, width, yes, no));
+                self.split = Some(new Split(false, dst, width, yes, no, Vec::new()));
                 self.ended = true;
                 return;
             }
@@ -417,7 +418,7 @@ impl Source {
                 let a = number(words[3].replace_first(",", ""), "v")?;
                 let b = number(words[4], "v")?;
                 if op == "ipow" {
-                    self.split = Some(new Split(true, dst, Width::I64, a, b));
+                    self.split = Some(new Split(true, dst, Width::I64, a, b, Vec::new()));
                     self.ended = true;
                     return;
                 }
@@ -539,7 +540,7 @@ fn lower(
             next = next + 1;
         }
     }
-    let powers = new Powers(Vec::new(), Vec::new(), next, blocks.len());
+    let powers = new Powers(Vec::new(), Vec::new(), next, blocks.len(), Vec::new());
     let out: Vec<Block> = Vec::with_capacity(blocks.len());
     let base = 0;
     for src in blocks {
@@ -617,8 +618,19 @@ fn lower(
             let a = lookup(values, choice.yes)?;
             let b = lookup(values, choice.no)?;
             if choice.power {
-                block.exit = Exit::Jump(new Edge(blocks.len() + powers.blocks.len(), [a, b]));
-                powers.expand(next, choice.dst, handler, trace.record(choice.dst));
+                let args: Vec<int> = [a, b];
+                for id in choice.owners {
+                    args.push(lookup(values, id)?);
+                }
+                block.exit = Exit::Jump(new Edge(blocks.len() + powers.blocks.len(), args));
+                powers
+                    .expand(
+                        next,
+                        choice.dst,
+                        handler,
+                        trace.record(choice.dst),
+                        choice.owners.len(),
+                    );
             } else {
                 block.exit = Exit::Branch(
                     lookup(values, src.operand)?,

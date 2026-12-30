@@ -21,6 +21,21 @@ fn access_owner(Vec<int> live, Vec<int> params, int value, bool release) {
     }
 }
 
+fn snapshot(Vec<int> live, Vec<int> params, int zero) -> Vec<int> {
+    let words: Vec<int> = Vec::with_capacity(params.len());
+    for k in 0..params.len() {
+        words
+            .push(
+                if live[k / 64] & (1 << (k % 64)) == 0 {
+                    zero
+                } else {
+                    params[k]
+                },
+            );
+    }
+    return words;
+}
+
 // Every predecessor must supply the same set of owners. A block therefore
 // needs only one visit, including when a back edge reaches it later.
 fn verify_owned(
@@ -34,9 +49,6 @@ fn verify_owned(
     let checked = handler + "!checked";
     let length = handler + "!len";
     let count = handler + "!count";
-    if blocks.len() != starts.len() {
-        raise "unsupported split in owned MIR body";
-    }
     if params.len() == 0 {
         raise "missing owned MIR parameters";
     }
@@ -72,14 +84,8 @@ fn verify_owned(
                         access_owner(live, params, args[1], false)?;
                     }
                     // Cleared positions must never be released a second time.
-                    for k in 0..params.len() {
-                        args.push(
-                            if live[k / 64] & (1 << (k % 64)) == 0 {
-                                zero
-                            } else {
-                                params[k]
-                            },
-                        );
+                    for word in snapshot(live, params, zero) {
+                        args.push(word);
                     }
                     block.nodes[j] = Node::Direct(target, args, Width::I64);
                 } else if target == count && args.len() == 3 {
@@ -88,6 +94,22 @@ fn verify_owned(
                     raise "unsupported owning MIR call";
                 }
             }
+        }
+        if let Some(choice) = block.split {
+            // The generated loop never changes ownership. Its sole normal
+            // continuation is the next segment of this same MIR block.
+            if !choice.power ||
+               zero < 0 ||
+               index + 1 >= blocks.len() ||
+               blocks[index + 1].label != block.label {
+                raise "unsupported split in owned MIR body";
+            }
+            choice.owners = snapshot(live, params, zero);
+            block.split = Some(choice);
+            blocks[index] = block;
+            incoming[index + 1] = live;
+            work.push(index + 1);
+            continue;
         }
         blocks[index] = block;
         if block.successors.len() == 0 {

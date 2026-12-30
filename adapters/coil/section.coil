@@ -708,10 +708,7 @@ impl Reader {
             let a = self.value(w)?;
             let b = self.value(w)?;
             if tag == 3 && w == Width::I64 && op == 10 {
-                if cleanup {
-                    raise "unsupported owning MIR power";
-                }
-                block.split = Some(new Split(true, dst, w, a, b));
+                block.split = Some(new Split(true, dst, w, a, b, Vec::new()));
                 block.ended = true;
                 return;
             }
@@ -955,7 +952,7 @@ impl Reader {
             block.operand = self.value(Width::Bool)?;
             let yes = self.choice_input(kind, w, dst)?;
             let no = self.choice_input(kind, w, dst)?;
-            block.split = Some(new Split(false, dst, w, yes, no));
+            block.split = Some(new Split(false, dst, w, yes, no, Vec::new()));
             block.ended = true;
         } else {
             raise "unsupported MIR instruction " + tag.show();
