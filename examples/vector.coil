@@ -18,6 +18,7 @@ use armature::vector::Kernel;
 use armature::vector::Step;
 use armature::vector::Shape;
 use armature::vector::generate;
+use armature::vector::as_i128;
 use armature::vector::lanes;
 use armature::vector_native::Linux;
 use armature::vector_native::ByValue;
@@ -157,39 +158,53 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     return Ok(());
 }
 
+fn export_value(Module m, Native target, string name, Kernel k) -> Result<unit, Error> {
+    if target == Native::Lp64d {
+        // Use the module's profile for both baseline and V-enabled objects.
+        let _ = m.function(name, as_i128(k)?)?;
+    } else {
+        let _ = m.define(name, generate(new ByValue(target), k)?)?;
+    }
+    return Ok(());
+}
+
 fn value_examples(Module m, Native target) -> Result<unit, Error> {
-    let abi = new ByValue(target);
     let sum = Kernel::new(Shape::I32x4, 17);
     sum.output = 0;
     for i in 1..9 {
         sum.output = sum.push(Step::Apply(Binary::Add, sum.output, i));
     }
     sum.output = sum.push(Step::Apply(Binary::Sub, sum.output, 16));
-    let _ = m.define("value_stack", generate(abi, sum)?)?;
+    export_value(m, target, "value_stack", sum)?;
     let select = Kernel::new(Shape::I64x2, 8);
     select.output = 7;
-    let _ = m.define("value_last", generate(abi, select)?)?;
+    export_value(m, target, "value_last", select)?;
     let difference = Kernel::new(Shape::I8x16, 2);
     difference.output = difference.push(Step::Apply(Binary::Sub, 1, 0));
-    let _ = m.define("value_bytes", generate(abi, difference)?)?;
+    export_value(m, target, "value_bytes", difference)?;
+    // A portable typed caller uses integer carriers for the same kernel.
+    let _ = m.function("integer_bytes", as_i128(difference)?)?;
+    let w = Width::I128;
+    let caller = Function::new([w, w, w], w);
+    let delta_bytes = caller.push(Node::Direct("integer_bytes", [1, 0], w));
+    caller.output = caller.push(Node::Apply(Binary::Xor, delta_bytes, 2));
+    let _ = m.function("masked_bytes", caller)?;
     let product = Kernel::new(Shape::I16x8, 2);
     product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
-    let _ = m.define("value_product", generate(abi, product)?)?;
+    export_value(m, target, "value_product", product)?;
     let reverse = Kernel::new(Shape::F32x4, 2);
     let delta = reverse.push(Step::Float(FloatOp::Sub, 0, 1));
     reverse.output = reverse.push(Step::Permute(delta, [3, 2, 1, 0]));
-    let _ = m.define("value_reverse", generate(abi, reverse)?)?;
+    export_value(m, target, "value_reverse", reverse)?;
     let scale = Kernel::new(Shape::F64x2, 3);
     let tmp = scale.push(Step::Float(FloatOp::Mul, 2, 1));
     scale.output = scale.push(Step::Float(FloatOp::Add, tmp, 2));
-    let _ = m.define("value_scale", generate(abi, scale)?)?;
+    export_value(m, target, "value_scale", scale)?;
     return Ok(());
 }
 
 fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
-    if target != Native::Lp64d {
-        value_examples(m, target)?;
-    }
+    value_examples(m, target)?;
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();

@@ -43,7 +43,10 @@ static int equal(const buffer *a, const buffer *b) {
 #define CHECK_INT(n) CHECK(mix##n, &b); CHECK(mul##n, &b); CHECK(reverse##n); CHECK(pick##n)
 #define CHECK_FP(n) CHECK(fadd##n,&b); CHECK(fsub##n,&b); CHECK(fmul##n,&b); CHECK(fdiv##n,&b); CHECK(freverse##n)
 
+extern unsigned long long run_vector_value(void);
+
 int check_vectors(void) {
+    if (run_vector_value()) return __LINE__;
     word state = 0x1341;
     for (int i = 0; i < 256; ++i) {
         buffer a, b;

@@ -136,15 +136,56 @@ or V0–7, with further arguments in consecutive 16-byte stack slots.
 The result occupies XMM0 or V0. Unused inputs keep their ABI positions.
 See [the C tests](../tests/vector_value.c) for all six shapes.
 
-The kernel must fit the target's [packed operations](#selecting-a-lowering)
+On these two targets the kernel must fit the [packed operations](#selecting-a-lowering)
 and available volatile registers. Only live inputs need registers, including
-those loaded from the stack. Unsupported operations, excessive register
-pressure and LP64D return `Error::Unsupported`. To use the portable pointer
+those loaded from the stack. Unsupported operations and excessive register
+pressure return `Error::Unsupported`. To use the portable pointer
 interface instead, generate a separate function and change the C prototype.
 
 Use `Module.define` to export these bytes. Leave off `k.signature()`, which
-describes the pointer interface. Typed `Function` and `Graph` calls cannot
-yet express this signature. Use `Node::Vector` for inline kernels.
+describes the pointer interface. Use `Node::Vector` for inline kernels.
+
+For fixed-size vectors on RV64 Linux, use `new ByValue(Native::Lp64d)`
+for baseline bytes. The first four vectors occupy pairs of integer
+registers a0–a7. Later vectors occupy consecutive 16-byte stack slots.
+The result arrives in a0 and a1, even for floating-point lanes. Each
+input uses two of the 256 scalar argument slots, allowing up to 128
+inputs subject to the frame limit. To enable RVV, use the typed form below.
+
+## Calling a kernel with I128 values
+
+Use `vector::as_i128(k)?` to obtain a verified kernel wrapped in an
+ordinary `Function` with one `Width::I128` per input and an I128 result.
+The least significant bits hold lane zero. This interface works with
+`Node::Direct`, typed indirect calls and graph edges. Declare the matching
+C type as `unsigned __int128` on all three Linux targets. On RV64 LP64D
+it also matches the fixed-size C vector convention above. On x86-64 and
+AArch64 use `ByValue` for the C vector convention instead.
+
+This example exports a four-lane addition for the V profile. Change
+`Rv64::with_v()` to `Rv64::baseline()` to use the same signature on
+a machine without the vector extension.
+
+```coil
+use armature::builtins::riscv64_elf;
+use armature::elf::typed_for;
+use armature::ir::Binary;
+use armature::rv64::Rv64;
+use armature::vector::{Kernel, Shape, Step, as_i128};
+
+fn main() {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let f = as_i128(k)?;
+    let object = typed_for(riscv64_elf(Rv64::with_v()), "add_words", f)?;
+}
+```
+
+The wrapper uses a 16-byte aligned slot per live input and reuses the
+first slot for the result. A kernel that returns an input directly needs
+no scratch slots. The ordinary inline lowering rules apply, including
+scalar fallback. See [the generated caller](../examples/vector.coil)
+for an example that passes two I128 values and uses the returned bits.
 
 ## Selecting a lowering
 
@@ -293,5 +334,5 @@ allow only the same or fewer kernels in that mode. A target with independent
 vector registers can ignore the flag, as in
 [the RISC-V implementation](../src/armature/rvv.coil).
 
-Passing vector values through typed IR calls and graph edges and automatic
-loop vectorization remain future work.
+First-class vector types in the IR and automatic loop vectorization remain
+future work.

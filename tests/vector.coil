@@ -30,6 +30,7 @@ use armature::vector::Step;
 use armature::vector::verify;
 use armature::vector::generate;
 use armature::vector::scalarize;
+use armature::vector::as_i128;
 use armature::vector::transform;
 use armature::vector::VectorBackend;
 use armature::vector_native::Linux;
@@ -321,7 +322,7 @@ test("by-value kernels never substitute the pointer ABI") {
     k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
     assert!(generate(new ByValue(Native::SystemV64), k).is_err());
     assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
-    assert!(generate(new ByValue(Native::Lp64d), k).is_err());
+    assert!(generate(new ByValue(Native::Lp64d), k).is_ok());
     let crowded = Kernel::new(Shape::F64x2, 24);
     crowded.output = 0;
     for i in 1..24 {
@@ -330,4 +331,36 @@ test("by-value kernels never substitute the pointer ABI") {
     for target in [Native::SystemV64, Native::Aapcs64] {
         assert!(generate(new ByValue(target), crowded).is_err());
     }
+}
+
+test("integer carriers preserve unused positions without allocating extra slots") {
+    let k = Kernel::new(Shape::F64x2, 8);
+    k.output = k.push(Step::Float(FloatOp::Sub, 7, 3));
+    let f = as_i128(k)?;
+    let _ = verify_function(f)?;
+    assert!(f.result == Width::I128 && f.params.len() == 8);
+    for w in f.params {
+        assert!(w == Width::I128);
+    }
+    assert!(f.nodes.len() == 6);
+    assert!(f.nodes[0] == Node::AlignedSlot(16, 16));
+    assert!(f.nodes[1] == Node::Store(8, 3));
+    assert!(f.nodes[2] == Node::AlignedSlot(16, 16));
+    assert!(f.nodes[3] == Node::Store(10, 7));
+    assert!(f.nodes[5] == Node::Load(Width::I128, 12));
+    k.output = 7;
+    let select = as_i128(k)?;
+    assert!(select.nodes.len() == 0 && select.output == 7);
+    let _ = k.push(Step::Float(FloatOp::Mul, 0, 100));
+    assert!(as_i128(k).is_err());
+}
+
+test("LP64D by-value kernels honor the scalar argument slot limit") {
+    let abi = new ByValue(Native::Lp64d);
+    let k = Kernel::new(Shape::I64x2, 128);
+    k.output = 127;
+    assert!(generate(abi, k).is_ok());
+    k.inputs = 129;
+    k.output = 128;
+    assert!(generate(abi, k).is_err());
 }

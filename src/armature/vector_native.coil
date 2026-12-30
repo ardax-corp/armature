@@ -12,6 +12,7 @@ use armature::x64::SystemV;
 use armature::vector::Kernel;
 use armature::vector::VectorBackend;
 use armature::vector::expand;
+use armature::vector::integer_body;
 
 enum Mode {
     Auto,
@@ -76,7 +77,7 @@ impl VectorBackend for ByValue {
             Native::SystemV64 => true,
             Native::Aapcs64 => false,
             Native::Lp64d => {
-                raise Error::Unsupported("no by-value vector ABI for LP64D");
+                return scalar(new Lp64d(), integer_body(k, last));
             },
         };
         let code = Code::reserve(16 + k.steps.len() * 5);

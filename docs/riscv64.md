@@ -123,14 +123,19 @@ also accepts an explicit profile on its command line.
 coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil -- riscv64+v > vector.o
 ```
 
-Each [vector kernel](vectors.md) reads and writes 16-byte buffers. The
+The default [vector kernel](vectors.md) interface reads and writes 16-byte buffers. The
 encoder uses `vsetivli` with LMUL 1 and the exact lane count, so even
 on wider machines a four-word operation touches four words. The vector
 registers are independent of scalar floating-point values. The allocator
 uses v1–v29, reserving v0 for masks and v30–v31 for lane permutations.
-Excessive register pressure selects the scalar fallback. Vector values
-stay inside the kernel. The standard LP64D ABI still passes pointers,
-and callers must treat vector registers, VL and VTYPE as volatile.
+Excessive register pressure selects the scalar fallback.
+
+To pass fixed 16-byte C vectors by value, use
+[`as_i128`](vectors.md#calling-a-kernel-with-i128-values) with either
+CPU profile. LP64D passes each input as a pair of integer words and
+returns the result in a0 and a1. This keeps scalable vector registers
+out of the signature. Callers must treat vector registers, VL and VTYPE
+as volatile.
 
 Both profiles use LP64D ELF flags. Use `readelf -A vector.o` to check
 `.riscv.attributes` for the 16-byte stack alignment and architecture.

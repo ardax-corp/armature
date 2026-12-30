@@ -801,8 +801,7 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check(target)
     check_limbs(target)
     check_vectors(target)
-    if target != "riscv64":
-        check_c_entry(target, "vector-value")
+    check_c_entry(target, "vector-value")
     check_traps(target)
     check_sites(target)
     check_c_entry(target, "void")

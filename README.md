@@ -62,7 +62,7 @@ to run Armature’s optional optimization passes after MIR import.
   [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   [constant folding](docs/typed.md#integer-constant-folding) and third-party backends. The built-in
   targets accept up to 256 scalar parameters per function.
-- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). Linux x86-64 and AArch64 can also [pass and return C vectors by value](docs/vectors.md#passing-vectors-by-value).
+- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). All three Linux targets can also [pass and return fixed-size C vectors by value](docs/vectors.md#passing-vectors-by-value).
 - Use [I128](docs/typed.md#128-bit-integers) for wrapping arithmetic,
   comparisons, memory operations, block parameters and [C arguments and results](docs/calls.md#128-bit-integer-arguments).
 - Use [limb arithmetic](docs/typed.md#limb-arithmetic) for carry, borrow

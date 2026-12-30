@@ -6,6 +6,8 @@ typedef unsigned long long longs __attribute__((vector_size(16)));
 typedef float singles __attribute__((vector_size(16)));
 typedef double doubles __attribute__((vector_size(16)));
 
+typedef unsigned __int128 bits;
+extern bits masked_bytes(bits, bits, bits);
 extern bytes value_bytes(bytes, bytes);
 extern halves value_product(halves, halves);
 extern words value_stack(words, words, words, words, words, words, words, words,
@@ -15,6 +17,13 @@ extern singles value_reverse(singles, singles);
 extern doubles value_scale(doubles, doubles, doubles);
 
 unsigned long long run_vector_value(void) {
+    // A borrow must stop at each byte boundary. Keep both halves of
+    // the mask live across the generated function-to-function call.
+    bits x = ((bits)0x4001000200030004ULL << 64) | 0x9000000000000010ULL;
+    bits y = ((bits)0x0100000100020003ULL << 64) | 0x0100000000000011ULL;
+    bits mask = ((bits)0xaabbccddeeff1234ULL << 64) | 0x56789abcdef01234ULL;
+    bits expected = ((bits)0x3f01000100010001ULL << 64) | 0x8f000000000000ffULL;
+    if (masked_bytes(x, y, mask) != (expected ^ mask)) return __LINE__;
     bytes b = value_bytes((bytes){1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},
                           (bytes){0});
     for (unsigned i = 0; i < 16; ++i)
