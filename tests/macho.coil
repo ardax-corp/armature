@@ -1,3 +1,6 @@
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
 use armature::darwin::record_argument;
 use armature::darwin::record_result;
 use armature::darwin::large_argument;
@@ -226,4 +229,64 @@ test("Apple float groups exhaust FP registers and keep four-byte stack alignment
     assert!(matches!(Location::Integer(7), sig.args[8]));
     assert!(matches!(Location::Stack(0), sig.args[9]));
     assert!(matches!(Location::Stack(16), sig.args[11]));
+}
+
+test("Darwin compact unwind skips opaque definitions and rejected bodies") {
+    let m = Module::unwind_x86_64();
+    let raw: Vec<byte> = [0xc3];
+    let _ = m.define("opaque", raw)?;
+    let plain = m.finish()?;
+    assert!(plain[96] == 1 as byte);
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    assert!(m.function("opaque", f).is_err());
+    assert!(m.finish()? == plain);
+    let _ = m.function("identity", f)?;
+    let obj = m.finish()?;
+    // The second section has one 32-byte record and one relocation.
+    assert!(obj[96] == 2 as byte);
+    assert!(obj[224] == 32 as byte && obj[244] == 1 as byte);
+    assert!(m.finish()? == obj);
+}
+
+test("default Apple arm64 leaves omit a frame while calls preserve the link") {
+    let w = Width::I64;
+    let m = Module::arm64();
+    let f = Function::new([w], w);
+    f.output = 0;
+    let _ = m.function("leaf", f)?;
+    f.output = f.push(Node::Direct("leaf", [0], w));
+    let _ = m.function("caller", f)?;
+    let obj = m.finish()?;
+    assert!(obj[96] == 1 as byte);
+    // RET, then 16-byte alignment, then STP X29, X30 and MOV X29, SP.
+    let start: Vec<byte> = [0xc0, 3, 0x5f, 0xd6];
+    let frame: Vec<byte> = [0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 3, 0, 0x91];
+    for i in 0..4 {
+        assert!(obj[320 + i] == start[i]);
+    }
+    for i in 0..8 {
+        assert!(obj[336 + i] == frame[i]);
+    }
+}
+
+test("Darwin terminal faults preserve the frame described by compact unwind") {
+    let b = Block::new([Width::I64, Width::I64]);
+    b.exit = Exit::Trap(0, 1);
+    let g = new Graph([b], Width::I64);
+    let arm = Module::unwind_arm64();
+    let x = Module::unwind_x86_64();
+    let _ = arm.graph("stop", g)?;
+    let _ = x.graph("stop", g)?;
+    let a = arm.finish()?;
+    let intel = x.finish()?;
+    // Text starts at 400. Neither trap pops the frame record.
+    let expected: Vec<byte> = [0x55, 0x48, 0x89, 0xe5, 0x0f, 0x0b];
+    for i in 0..6 {
+        assert!(intel[400 + i] == expected[i]);
+    }
+    let brk: Vec<byte> = [0, 0, 0x20, 0xd4];
+    for i in 0..4 {
+        assert!(a[408 + i] == brk[i]);
+    }
 }

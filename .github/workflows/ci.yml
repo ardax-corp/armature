@@ -33,6 +33,14 @@ jobs:
       - run: scripts/check-macho.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-fixtures
+          path: |
+            target/macho-arm64.o
+            target/macho-x86_64.o
+          if-no-files-found: error
+          retention-days: 1
       - name: Install AArch64 and RISC-V emulators and cross compilers
         run: |
           sudo apt-get update -qq
@@ -98,3 +106,17 @@ jobs:
           path: target
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
+  macos:
+    needs: test
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-fixtures
+          path: target
+      - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
+      - run: target/check-macos

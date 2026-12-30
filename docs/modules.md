@@ -320,10 +320,9 @@ pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
 X29 and X30 together in a frame record for non-leaf functions.
 
 Both macOS targets support non-variadic calls. Mach-O output
-omits data sections, unwind tables and debug information. The Linux
+omits data sections and source debug information. The Linux
 cross-link test runs both architectures in Unicorn, including
 [Apple-specific stack and wide argument cases](../tests/darwin.c).
-Native loader and system library integration remain untested.
 
 ### Apple Silicon struct arguments and results
 
@@ -403,6 +402,34 @@ the fields between this storage and the FP return registers. Other
 [buffer results](calls.md#indirect-struct-results) use the caller's
 destination directly. See the [linked example](../testing/darwin.coil)
 and its [C caller and callees](../tests/darwin.c).
+
+## macOS compact unwind
+
+For a system stack walk, use `armature::macho::Module::unwind_arm64()`
+or `Module::unwind_x86_64()`. Use the usual `function` and `graph`
+methods. Both constructors keep a frame pointer for every typed
+definition, including leaves. The default `arm64()` and `x86_64()`
+constructors skip the compact unwind section.
+
+The [Mach-O example](../examples/macho.coil) uses these constructors.
+Each typed function gets a 32-byte entry in `__LD,__compact_unwind`
+and an eight-byte relocation. The linker converts the records into
+`__TEXT,__unwind_info`. Intel frames save RBP and Apple Silicon frames
+save X29 and X30. As with ELF, raw bodies supplied via `define` and
+`define_artifact` get no inferred metadata. The records describe
+ordinary frames without a personality function or cleanup handlers.
+Terminal traps retain the frame record so a debugger can walk the stack.
+
+To try the native test on macOS, copy the corresponding object from
+`scripts/check-macho.sh` into `target/` and run
+
+```sh
+clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
+target/check-macos
+```
+
+The test calls the generated code from C++ and throws from a callback
+to check propagation and cleanup in the surrounding C++ frames.
 
 ## Windows x64
 

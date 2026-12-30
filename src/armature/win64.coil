@@ -25,6 +25,8 @@ use armature::wide_div::as_graph;
 use armature::x64::emit_nodes;
 use armature::x64::float_target;
 use armature::x64::machine;
+use armature::x64::setup_frame;
+use armature::x64::return_frame;
 use armature::x64::frame_change;
 use armature::x64::saturate_with;
 use armature::x64::unary_with;
@@ -54,20 +56,6 @@ fn checked_frame(Code code, int size, bool enter) {
         }
     }
     frame_change(code, size, enter);
-}
-
-// The shared COFF unwind record describes exactly this four-byte
-// prologue. RBP remains stable across local and outgoing adjustments.
-fn setup_frame(Code code) {
-    code.emit(0x55); // push rbp
-    code.emit(0x48);
-    code.emit(0x89);
-    code.emit(0xe5); // mov rbp, rsp
-}
-
-fn return_frame(Code code) {
-    code.emit(0x5d); // pop rbp
-    code.emit(0xc3);
 }
 
 fn target() -> Machine {

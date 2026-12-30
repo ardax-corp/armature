@@ -47,11 +47,25 @@ def inspect(data):
         assert address % 16 == 0 and address < size
         symbols.append((name, address))
     assert [name for name, _ in symbols] == [b"_combine", b"_add_words", b"_adjust"]
-    if ARM:
-        # Non-leaf combine must save the link and establish a frame chain.
-        assert struct.unpack_from("<2I", data, text) == (0xA9BF7BFD, 0x910003FD)
-        # The leaf add_words starts at a separate symbol and needs no record.
-        assert struct.unpack_from("<I", data, text + symbols[1][1])[0] != 0xA9BF7BFD
+    # Verify both compact-unwind records, including section-relative
+    # references, actual function lengths and the frame instructions.
+    unwind = section + 80
+    assert data[unwind:unwind+20] == b"__compact_unwind__LD"
+    addr, length, off, power, fixes, total, flags = struct.unpack_from("<2Q5I", data, unwind + 32)
+    assert (addr, length, off, power, fixes, total, flags) == (
+        (size + 7) & -8, 64, text + addr, 3, reloc + 24, 2, 0x02000000)
+    for i, (_, start) in enumerate(symbols[:2]):
+        record = struct.unpack_from("<QIIQQ", data, off + i * 32)
+        assert record == (start, record[1], 0x04000000 if ARM else 0x01000000, 0, 0)
+        assert struct.unpack_from("<II", data, fixes + (1-i) * 8) == (32*i, 0x06000001)
+        end = start + record[1]
+        assert start < end <= (symbols[1][1] if i == 0 else size)
+        if ARM:
+            assert struct.unpack_from("<2I", data, text + start) == (0xA9BF7BFD, 0x910003FD)
+            assert struct.unpack_from("<2I", data, text + end - 8) == (0xA8C17BFD, 0xD65F03C0)
+        else:
+            assert data[text + start:text + start + 4] == bytes.fromhex("55 48 89 e5")
+            assert data[text + end - 2:text + end] == bytes.fromhex("5d c3")
     previous = symbols[1][1]
     for i, target in enumerate([2, 1, 2]):
         offset, info = struct.unpack_from("<II", data, reloc + 8 * i)
@@ -77,6 +91,7 @@ def execute(data):
         elif tag == 0x80000028:  # LC_MAIN
             entry, = struct.unpack_from("<Q", data, pos + 8)
     assert base is not None and entry is not None
+    assert b"__unwind_info" in data[:struct.unpack_from("<I", data, 20)[0] + 32]
     top = 0x70000000
     cpu.mem_map(top - 0x4000, 0x5000)
     rand = random.Random(42)
@@ -98,6 +113,7 @@ def execute(data):
         else:
             cpu.mem_write(top - 8, struct.pack("<Q", top))
             cpu.reg_write(sp, top - 8)
+            cpu.reg_write(x86.UC_X86_REG_RBP, 0x12345670)
         cpu.reg_write(first, a)
         cpu.reg_write(second, b)
         cpu.emu_start(base + entry, top, count=4096)
@@ -106,6 +122,8 @@ def execute(data):
         if ARM:
             assert cpu.reg_read(arm.UC_ARM64_REG_X18) == 0x13579BDF
             assert cpu.reg_read(arm.UC_ARM64_REG_X29) == 0x12345670
+        else:
+            assert cpu.reg_read(x86.UC_X86_REG_RBP) == 0x12345670
         expected = (3 * (3 * a + (b ^ 13) + b) + (a ^ 13)) ^ (b + 1)
         assert cpu.reg_read(result) == expected & mask, (a, b, cpu.reg_read(result))
     print(f"{ARCH} Mach-O linked C calls passed for {len(cases)} inputs")

@@ -31,9 +31,9 @@ fn build(Module m) -> Result<Vec<byte>, Error> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let m = if argv.len() == 1 || (argv.len() == 2 && argv[1] == "x86_64") {
-        Module::x86_64()
+        Module::unwind_x86_64()
     } else if argv.len() == 2 && argv[1] == "arm64" {
-        Module::arm64()
+        Module::unwind_arm64()
     } else {
         raise "expected x86_64 or arm64";
     };

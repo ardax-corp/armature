@@ -1,6 +1,10 @@
 // Little-endian MH_OBJECT, one executable section. All file positions,
 // section-relative relocation offsets and symbol indices are checked
 // before reserving the output.
+use armature::darwin_unwind::arm_function as framed_arm;
+use armature::darwin_unwind::arm_graph as framed_arm_graph;
+use armature::darwin_unwind::x86_function as framed_x86;
+use armature::darwin_unwind::x86_graph as framed_x86_graph;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
@@ -40,6 +44,8 @@ fn patch_size(int cpu, Relocation r) -> int {
 class Module {
     cpu: int,
     unit: Unit,
+    compact: bool,
+    framed: Vec<int>,
 }
 
 impl Module {
@@ -47,11 +53,36 @@ impl Module {
         return new Module(
             CPU_X86_64,
             Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size),
+            false,
+            Vec::new(),
         );
     }
 
     pub static fn arm64() -> Module {
-        return new Module(CPU_ARM64, Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size));
+        return new Module(
+            CPU_ARM64,
+            Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size),
+            false,
+            Vec::new(),
+        );
+    }
+
+    pub static fn unwind_x86_64() -> Module {
+        return new Module(
+            CPU_X86_64,
+            Unit::new(1, CPU_X86_64, framed_x86, framed_x86_graph, patch_size),
+            true,
+            Vec::new(),
+        );
+    }
+
+    pub static fn unwind_arm64() -> Module {
+        return new Module(
+            CPU_ARM64,
+            Unit::new(4, CPU_ARM64, framed_arm, framed_arm_graph, patch_size),
+            true,
+            Vec::new(),
+        );
     }
 
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
@@ -67,15 +98,23 @@ impl Module {
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        return self.unit.function(name, f);
+        let id = self.unit.function(name, f)?;
+        if self.compact {
+            self.framed.push(id);
+        }
+        return Ok(id);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        return self.unit.graph(name, g);
+        let id = self.unit.graph(name, g)?;
+        if self.compact {
+            self.framed.push(id);
+        }
+        return Ok(id);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return encode(self.cpu, self.unit.functions);
+        return encode(self.cpu, self.unit.functions, self.framed);
     }
 }
 
@@ -96,7 +135,19 @@ fn header(
     int imported,
     int strings,
     int length,
+    int records,
 ) {
+    let extra = if records == 0 {
+        0
+    } else {
+        80
+    };
+    let start = TEXT_OFFSET + extra;
+    let segment_size = if records == 0 {
+        size
+    } else {
+        reloc - start
+    };
     out.word(0xfeedfacf);
     out.word(cpu);
     out.word(if cpu == CPU_ARM64 {
@@ -106,22 +157,26 @@ fn header(
     });
     out.word(1); // MH_OBJECT
     out.word(4);
-    out.word(152 + 24 + 80 + 24);
+    out.word(152 + 24 + 80 + 24 + extra);
     out.word(0x2000); // MH_SUBSECTIONS_VIA_SYMBOLS
     out.word(0);
 
     out.word(0x19); // LC_SEGMENT_64
-    out.word(152);
+    out.word(152 + extra);
     zeros(out, 64); // unnamed segment at address zero
-    out.word(size);
+    out.word(segment_size);
     out.word(0);
-    out.word(TEXT_OFFSET);
+    out.word(start);
     out.word(0);
-    out.word(size);
+    out.word(segment_size);
     out.word(0);
     out.word(7);
     out.word(7);
-    out.word(1);
+    out.word(if records == 0 {
+        1
+    } else {
+        2
+    });
     out.word(0);
     for b in to_bytes("__text") {
         out.emit(b as int);
@@ -133,7 +188,7 @@ fn header(
     zeros(out, 144);
     out.word(size);
     out.word(0);
-    out.word(TEXT_OFFSET);
+    out.word(start);
     out.word(4); // 2^4 alignment
     out.word(if count == 0 {
         0
@@ -143,6 +198,23 @@ fn header(
     out.word(count);
     out.word(0x80000400); // pure and some instructions
     zeros(out, 184);
+    if records > 0 {
+        for b in to_bytes("__compact_unwind__LD") {
+            out.emit(b as int);
+        }
+        zeros(out, 216);
+        let offset = (size + 7) & -8;
+        out.word(offset);
+        out.word(0);
+        out.word(records * 32);
+        out.word(0);
+        out.word(start + offset);
+        out.word(3); // 8-byte alignment
+        out.word(reloc + count * 8);
+        out.word(records);
+        out.word(0x02000000); // S_ATTR_DEBUG, consumed by the linker
+        zeros(out, 264);
+    }
 
     out.word(2); // LC_SYMTAB
     out.word(24);
@@ -158,13 +230,13 @@ fn header(
     out.word(defined);
     out.word(defined);
     out.word(imported);
-    zeros(out, 288);
+    zeros(out, 288 + extra);
 
     out.word(0x32); // LC_BUILD_VERSION
     out.word(24);
     out.word(1); // macOS
     out.word(0x000b0000); // minimum 11.0
-    zeros(out, TEXT_OFFSET);
+    zeros(out, start);
 }
 
 fn put_name(Code out, Vec<byte> name) {
@@ -175,7 +247,7 @@ fn put_name(Code out, Vec<byte> name) {
     out.emit(0);
 }
 
-fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
+fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error> {
     let text = text_layout(functions);
     let indices = text.indices;
     let imports = text.imports;
@@ -189,8 +261,15 @@ fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
     for name in imports {
         names = names + name.len() + 2;
     }
-    let reloc = (TEXT_OFFSET + size + 7) & -8;
-    let symbols = reloc + count * 8;
+    let records = framed.len();
+    let start = if records == 0 {
+        TEXT_OFFSET
+    } else {
+        TEXT_OFFSET + 80
+    };
+    let compact = (start + size + 7) & -8;
+    let reloc = compact + records * 32;
+    let symbols = reloc + (count + records) * 8;
     let strings = symbols + indices.len() * 16;
     let end = (strings + names + 7) & -8;
     if size > 0x7fffffff || indices.len() > 0x1000000 || end > 0xffffffff {
@@ -208,10 +287,11 @@ fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
         imports.len(),
         strings,
         end - strings,
+        records,
     );
     let i = 0;
     for f in functions {
-        while out.offset() < TEXT_OFFSET + starts[i] {
+        while out.offset() < start + starts[i] {
             if cpu == CPU_ARM64 {
                 out.word(0xd503201f); // NOP
             } else {
@@ -223,7 +303,21 @@ fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
         }
         i = i + 1;
     }
-    zeros(out, reloc);
+    zeros(out, compact);
+    for id in framed {
+        out.word(starts[id]);
+        out.word(0);
+        out.word(functions[id].body.len());
+        // UNWIND_ARM64_MODE_FRAME or UNWIND_X86_64_MODE_RBP_FRAME.
+        out.word(
+            if cpu == CPU_ARM64 {
+                0x04000000
+            } else {
+                0x01000000
+            },
+        );
+        zeros(out, out.offset() + 16); // no personality or LSDA
+    }
     // Mach-O relocations descend by address. Clear each inline addend
     // in the output copy only, preserving the producer's raw artifact.
     while i > 0 {
@@ -237,7 +331,7 @@ fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
             // Both branch relocations use type 2. The ARM field also
             // contains the BL opcode, whereas x86 patches just rel32.
             out.replace_word(
-                TEXT_OFFSET + address,
+                start + address,
                 if cpu == CPU_ARM64 {
                     0x94000000
                 } else {
@@ -247,6 +341,12 @@ fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
             out.word(address);
             out.word(0x2d000000 | indices.get_or(r.symbol, 0)); // branch, external, 4 bytes, PC relative
         }
+    }
+    i = records;
+    while i > 0 {
+        i = i - 1;
+        out.word(i * 32);
+        out.word(0x06000001); // unsigned 64-bit local reference to section 1
     }
     let name = 1;
     for f in functions {

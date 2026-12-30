@@ -168,7 +168,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [C struct](docs/modules.md#windows-x64-c-structs) calls under lld-link
    and probes large stack allocations. Typed COFF definitions carry
    [Windows unwind metadata](docs/modules.md#windows-x64-stack-walking).
-   Expand native Windows coverage and run native macOS tests. Keep host feature detection out of cross builds.
+   Expand native Windows and macOS ABI coverage. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
@@ -178,8 +178,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    during emission, including spills, outgoing calls and multiple exits.
    Check source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
-   Linux targets and the Windows test uses RtlVirtualUnwind. Add Mach-O
-   unwind information and test native debugger integration. Keep runtime panic cleanup tests separate
+   Linux targets and the Windows test uses RtlVirtualUnwind. Test native
+   debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,
    enforce write-then-execute permissions, synchronize instruction caches

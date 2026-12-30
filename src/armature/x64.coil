@@ -1003,6 +1003,20 @@ fn patch(Code code, int site, int dest) -> bool {
     return code.patch_x86(site, dest);
 }
 
+// COFF unwind info and Mach-O compact unwind describe this four-byte
+// frame prologue. The only saved register is RBP.
+fn setup_frame(Code code) {
+    code.emit(0x55); // push rbp
+    code.emit(0x48);
+    code.emit(0x89);
+    code.emit(0xe5); // mov rbp, rsp
+}
+
+fn return_frame(Code code) {
+    code.emit(0x5d); // pop rbp
+    code.emit(0xc3);
+}
+
 fn ret(Code code) {
     code.emit(0xc3);
 }

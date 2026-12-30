@@ -16,8 +16,8 @@ a cross-assembler, target SDK or linker.
 | [macOS arm64](docs/modules.md#apple-silicon) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
 | [macOS x86-64](docs/modules.md#macos-x86-64) (typed APIs) | RDI, RSI | RAX | Mach-O 64 LE |
 
-For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking)
-and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).
+For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking),
+[macOS compact unwind](docs/modules.md#macos-compact-unwind) and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).
 
 ## Compile a Coil function
 

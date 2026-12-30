@@ -175,12 +175,21 @@ fn has_calls(Vec<Node> nodes) -> bool {
 }
 
 fn lower(Graph g, Vec<Vec<Width>> types, bool calls) -> Result<Artifact, Error> {
+    return lower_with_trap(g, types, calls, trap_frame);
+}
+
+fn lower_with_trap(
+    Graph g,
+    Vec<Vec<Width>> types,
+    bool calls,
+    Code -> unit fault,
+) -> Result<Artifact, Error> {
     let m = machine();
     if calls {
         m.abi.entry_bytes = 16;
         m.abi.link = -1;
         m.ret = return_frame;
-        m.trap = trap_frame;
+        m.trap = fault;
     }
     return lower_packed_with(
         m,

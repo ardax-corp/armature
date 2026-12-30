@@ -307,8 +307,9 @@ before setting the exit. Emit an ELF object and link your own
 return value. If the handler returns, execution still traps. The bare exit
 requires no runtime symbol and works in raw code.
 
-At a trap, Linux targets restore the entry stack pointer. Windows x64
-keeps the saved RBP for [stack walking](modules.md#windows-x64-stack-walking). The first two integer argument registers hold the reason and site,
+At a trap, Linux targets restore the entry stack pointer. [Windows x64](modules.md#windows-x64-stack-walking) and
+[macOS compact unwind](modules.md#macos-compact-unwind) keep the frame
+record for stack walking. The first two integer argument registers hold the reason and site,
 respectively. The instructions are UD2 on x86-64, BRK #0 on AArch64 and
 EBREAK on RV64. Treat the fault as terminal. Resuming past it is unsupported.
 
