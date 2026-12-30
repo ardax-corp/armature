@@ -3,6 +3,7 @@ use armature::object::Unit;
 use armature::object::module_layout;
 use armature::call_relocation;
 use armature::data::Segment;
+use armature::data::Pointer;
 use armature::data::Storage;
 use armature::cfi::Frames;
 use armature::dwarf::Line;
@@ -35,6 +36,19 @@ fn encoding(RelocKind kind) -> (int, int, int) {
         RelocKind::ArmGotPair => (183, 311, 8),
         RelocKind::RvGotPair => (243, 20, 8),
     };
+}
+
+fn absolute64(int machine) -> int {
+    if machine == 62 {
+        return 1;
+    } // R_X86_64_64
+    if machine == 183 {
+        return 257;
+    } // R_AARCH64_ABS64
+    if machine == 243 {
+        return 2;
+    } // R_RISCV_64
+    return 0;
 }
 
 fn patch_size(int machine, Relocation r) -> int {
@@ -138,6 +152,28 @@ impl Writer {
         Option<Sections> debug,
         Vec<Segment> segments,
     ) -> Vec<byte> {
+        return Writer::assemble_with(
+            machine,
+            flags,
+            functions,
+            attributes,
+            frames,
+            debug,
+            segments,
+            absolute64(machine),
+        );
+    }
+
+    pub static fn assemble_with(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+        Option<Frames> frames,
+        Option<Sections> debug,
+        Vec<Segment> segments,
+        int pointer_relocation,
+    ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let count = 0;
@@ -153,6 +189,23 @@ impl Writer {
             for b in to_bytes(".rela.text\0") {
                 names.push(b);
             }
+        }
+        let data_name = names.len();
+        let pointers: Vec<Pointer> = Vec::new();
+        let writable = 0;
+        for i in 0..segments.len() {
+            if segments[i].kind == Storage::Writable {
+                writable = i;
+                pointers = segments[i].pointers;
+                break;
+            }
+        }
+        if pointers.len() > 0 {
+            for b in to_bytes(".rela.data\0") {
+                names.push(b);
+            }
+        }
+        if count > 0 || pointers.len() > 0 {
             let layout = module_layout(functions, segments);
             indices = layout.indices;
             imports = layout.imports;
@@ -280,6 +333,11 @@ impl Writer {
             num_sections += 1;
         }
         sections = (sections + 7) & -8;
+        let data_rela = sections;
+        if pointers.len() > 0 {
+            sections += pointers.len() * 24;
+            num_sections += 1;
+        }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
@@ -447,8 +505,14 @@ impl Writer {
                 }
             }
         }
-        while out.data.len() < sections {
+        while out.data.len() < data_rela {
             out.data.push(0);
+        }
+        for fix in pointers {
+            out.put(fix.offset, 8);
+            out.put(pointer_relocation, 4);
+            out.put(indices.get_or(fix.symbol, 0) + local, 4);
+            out.put(fix.addend, 8);
         }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
@@ -527,6 +591,19 @@ impl Writer {
                 0,
                 segment.alignment,
                 0,
+            );
+        }
+        if pointers.len() > 0 {
+            out.section(
+                data_name,
+                4,
+                64,
+                data_rela,
+                pointers.len() * 24,
+                2,
+                first_segment + writable,
+                8,
+                24,
             );
         }
         return out.data;
@@ -652,6 +729,11 @@ impl Module {
         if format.instruction_bytes <= 0 || 16 % format.instruction_bytes != 0 {
             raise CompileError::BadAlignment;
         }
+        if let Some(number) = format.pointer_relocation {
+            if number <= 0 || number > 0xffffffff {
+                raise CompileError::BadMachine;
+            }
+        }
         let snapshot = new ElfTarget(
             format.machine,
             format.flags,
@@ -659,6 +741,7 @@ impl Module {
             format.function,
             format.graph,
             format.attributes,
+            format.pointer_relocation,
         );
         return Ok(Module::create(snapshot));
     }
@@ -681,6 +764,23 @@ impl Module {
             Storage::Constant
         };
         return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
+    }
+
+    fn pointer_type() -> int {
+        return self.target.pointer_relocation.unwrap_or(absolute64(self.target.machine));
+    }
+
+    /// Define writable data with linker-resolved 64-bit pointer fields.
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int alignment,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        if pointers.len() > 0 && self.pointer_type() == 0 {
+            raise Error::Unsupported("unknown ELF absolute pointer relocation");
+        }
+        return self.unit.data_with_pointers(name, bytes, alignment, pointers);
     }
 
     /// Reserve zero-filled writable storage without materializing its bytes.
@@ -742,7 +842,7 @@ impl Module {
             rows,
         )?;
         return Ok(
-            Writer::assemble(
+            Writer::assemble_with(
                 self.target.machine,
                 self.target.flags,
                 self.unit.functions,
@@ -750,12 +850,13 @@ impl Module {
                 self.frames,
                 Some(sections),
                 self.unit.segments,
+                self.pointer_type(),
             ),
         );
     }
 
     pub fn finish() -> Vec<byte> {
-        return Writer::assemble(
+        return Writer::assemble_with(
             self.target.machine,
             self.target.flags,
             self.unit.functions,
@@ -763,6 +864,7 @@ impl Module {
             self.frames,
             None,
             self.unit.segments,
+            self.pointer_type(),
         );
     }
 }

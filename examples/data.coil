@@ -1,3 +1,4 @@
+use armature::data::Pointer;
 use armature::builtins::Native;
 use armature::builtins::linux_target;
 use armature::elf::Module;
@@ -29,6 +30,18 @@ fn build(Native cpu) -> Result<Module, Error> {
     let _ = f.push(Node::Store(status, next));
     f.output = f.push(Node::Direct("update_counter", Vec::new(), Width::I64));
     let _ = m.function("update", f)?;
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..40 {
+        bytes.push(0);
+    }
+    bytes[0] = 37;
+    let fields: Vec<Pointer> = [
+        new Pointer(8, "lookup_table", 1),
+        new Pointer(16, "status_word", 0),
+        new Pointer(24, "get_table", 0),
+        new Pointer(32, "external_word", 0),
+    ];
+    let _ = m.data_with_pointers("links", bytes, 8, fields)?;
     let _ = m.zeroed("status_word", 4, 4)?;
     let table = Function::new(Vec::new(), Width::I64);
     table.output = table.push(Node::Address("lookup_table"));
@@ -47,7 +60,7 @@ fn main() {
     let cpu = linux_target(argv[1])?;
     match build(cpu) {
         Ok(m) => {
-            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 22, 5)])?;
+            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 23, 5)])?;
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";
             }

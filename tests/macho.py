@@ -37,29 +37,35 @@ def inspect(data):
     size, text, align, reloc, count = struct.unpack_from("<Q4I", data, section + 40)
     assert align == 4 and text % 16 == 0 and count == (5 if ARM else 4)
     sym, n, strings, length = struct.unpack_from("<4I", data, cmds[2] + 8)
-    assert n == 8 and strings + length == len(data)
-    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 7, 7, 1)
+    assert n == 9 and strings + length == len(data)
+    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 8, 8, 1)
     symbols = []
     for i in range(n):
         index, flags, address = struct.unpack_from("<IIQ", data, sym + 16 * i)
         name = data[strings + index:].split(b"\0", 1)[0]
-        assert flags == [0x10F, 0x10F, 0x10F, 0x30F, 0x30F, 0x40F, 0x50F, 1][i]
+        assert flags == [0x10F, 0x10F, 0x10F, 0x30F, 0x30F, 0x40F, 0x40F, 0x50F, 1][i]
         if i < 3:
             assert address % 16 == 0 and address < size
         symbols.append((name, address))
     assert [name for name, _ in symbols] == [
-        b"_combine", b"_add_words", b"_get_lookup", b"_seed", b"_large_lookup", b"_change_me", b"_zero_buffer", b"_adjust"]
+        b"_combine", b"_add_words", b"_get_lookup", b"_seed", b"_large_lookup", b"_change_me", b"_static_links", b"_zero_buffer", b"_adjust"]
     assert symbols[4][1] == symbols[3][1] + 32
     for i, label, segment, length, power, index in (
             (2, b"__const", b"__TEXT", 33, 5, 3),
-            (3, b"__data", b"__DATA", 1, 0, 5),
-            (4, b"__bss", b"__DATA", 65536, 6, 6)):
-        name, group, addr, span, off, align, _, _, flags = struct.unpack_from(
+            (3, b"__data", b"__DATA", 32, 3, 5),
+            (4, b"__bss", b"__DATA", 65536, 6, 7)):
+        name, group, addr, span, off, align, fixes, total, flags = struct.unpack_from(
             "<16s16s2Q5I", data, section + i * 80)
         assert (name.rstrip(b"\0"), group.rstrip(b"\0")) == (label, segment)
         assert (addr, span, align) == (symbols[index][1], length, power)
         assert addr % (1 << power) == 0
         assert (off, flags) == ((0, 1) if i == 4 else (text + addr, 0))
+        if i == 3:
+            assert symbols[6][1] == addr + 8
+            assert struct.unpack_from("<3Q", data, off + 8) == (9, 0, 0)
+            assert total == 3
+            for j, index in enumerate([5, 2, 7]):
+                assert struct.unpack_from("<II", data, fixes + 8*j) == (24 - 8*j, 0x0E000000 | index)
     assert len(data) < 4096
     # Verify compact-unwind records, including section-relative
     # references, actual function lengths and the frame instructions.
@@ -88,7 +94,7 @@ def inspect(data):
         reloc += 8
         previous = offset
     previous = symbols[1][1]
-    for i, target in enumerate([7, 1, 7]):
+    for i, target in enumerate([8, 1, 8]):
         offset, info = struct.unpack_from("<II", data, reloc + 8 * i)
         assert 0 <= offset <= previous - 4 and info == 0x2D000000 | target
         if ARM:

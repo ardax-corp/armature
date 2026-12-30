@@ -43,6 +43,8 @@ class ElfTarget {
     pub function: fn(Function) -> Result<Artifact, Error>,
     pub graph: fn(Graph) -> Result<Artifact, Error>,
     pub attributes: Option<(string, int, Vec<byte>)>,
+    // Optional processor-specific ELF64 RELA type for absolute pointers.
+    pub pointer_relocation: Option<int>,
 }
 
 impl ElfTarget {
@@ -53,7 +55,7 @@ impl ElfTarget {
         fn(Function) -> Result<Artifact, Error> function,
         fn(Graph) -> Result<Artifact, Error> graph,
     ) -> ElfTarget {
-        return new ElfTarget(machine, flags, instruction_bytes, function, graph, None);
+        return new ElfTarget(machine, flags, instruction_bytes, function, graph, None, None);
     }
 }
 

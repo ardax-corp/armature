@@ -45,7 +45,7 @@ def check_sections(path, machine, storage=False):
     if storage:
         assert len(data) < 4096
         for label, kind, flags, size, alignment in (
-                (".rodata", 1, 2, 35, 32), (".data", 1, 3, 4, 4), (".bss", 8, 3, 65540, 64)):
+                (".rodata", 1, 2, 35, 32), (".data", 1, 3, 48, 8), (".bss", 8, 3, 65540, 64)):
             section = sections[by_name[label]]
             assert section[1:3] == (kind, flags)
             assert section[4] % alignment == 0
@@ -56,6 +56,7 @@ def check_sections(path, machine, storage=False):
             "prefix": (by_name[".rodata"], 0, 1),
             "lookup_table": (by_name[".rodata"], 32, 3),
             "counter": (by_name[".data"], 0, 4),
+            "links": (by_name[".data"], 8, 40),
             "workspace_bytes": (by_name[".bss"], 0, 65536),
             "status_word": (by_name[".bss"], 65536, 4),
         }
@@ -63,7 +64,15 @@ def check_sections(path, machine, storage=False):
         # address is also taken, it retains its call signature's ELF type.
         imports = {s: record[1] for (s, index, _, _), record in zip(symbols, records)
                    if s and not index}
-        assert imports == {"increment": 0x10, "update_counter": 0x12}
+        assert imports == {"increment": 0x10, "update_counter": 0x12, "external_word": 0x10}
+        pointers = by_name[".rela.data"]
+        assert sections[pointers][6:] == (symtab, by_name[".data"], 8, 24)
+        absolute = {62: 1, 183: 257, 243: 2}[machine]
+        assert [(site, kind, symbols[idx][0], delta) for site, kind, idx, delta in
+                struct.iter_unpack("<QIIq", section_bytes(pointers))] == [
+            (16, absolute, "lookup_table", 1), (24, absolute, "status_word", 0),
+            (32, absolute, "get_table", 0), (40, absolute, "external_word", 0)]
+        assert section_bytes(by_name[".data"])[16:] == bytes(32)
         fixes = list(struct.iter_unpack("<QIIq", section_bytes(rela)))
         high = {62: 9, 183: 311, 243: 20}[machine]
         refs = []

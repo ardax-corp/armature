@@ -151,9 +151,9 @@ the signature of an indirect call against the linked definition.
 
 The Linux and macOS targets load through the global offset table (GOT).
 Windows x64 uses RIP-relative LEA for symbols in the linked image. Use
-an import thunk for a function supplied by a DLL. Imported DLL data,
-thread-local addresses and relocations inside initializers need
-additional handling and are outside this API.
+an import thunk for a function supplied by a DLL. Imported DLL data and
+thread-local addresses are outside this API. To initialize a pointer in
+static storage, use [data_with_pointers](#initialize-pointer-fields).
 
 The [complete example](../examples/data.coil) reads an external increment,
 updates two module globals, calls a [C function](../tests/data.c) and
@@ -166,6 +166,49 @@ coil --fold-calls off --root src --root ../coil-stdlib/src examples/data.coil --
 cc -DNATIVE_TEST tests/data.c target/data.o -o target/data-test
 target/data-test
 ```
+
+## Initialize pointer fields
+
+Call `m.data_with_pointers(name, bytes, alignment, fields)?` to define a
+writable record or table containing native pointers. For example, this
+ELF object exports a C variable declared as `extern const unsigned char
+*cursor;`. Its initial value points at the second byte of `values`.
+
+```coil
+use armature::Target;
+use armature::elf::Module;
+use armature::data::Pointer;
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let initial: Vec<byte> = [0, 0, 0, 0, 0, 0, 0, 0];
+    let fields: Vec<Pointer> = [new Pointer(0, "values", 1)];
+    let _ = m.data_with_pointers("cursor", initial, 8, fields)?;
+    let values: Vec<byte> = [7, 11, 13];
+    let _ = m.data("values", values, 1, false)?;
+    let object = m.finish();
+}
+```
+
+Each `new Pointer(offset, symbol, addend)` asks the linker to put the
+symbol address plus a signed byte displacement into an eight-byte field.
+The offset is relative to the beginning of this initializer. Symbols can
+refer to functions, globals, the record itself or another object file.
+For a function pointer, use a zero addend and match the calling convention
+and signature at the call site. To initialize a null pointer, leave its
+bytes zero and omit it from the list.
+
+Use a power-of-two alignment from 8 through 4096. List fields in ascending
+offset order. Each field must be eight-byte aligned, entirely inside the
+initializer, nonoverlapping and filled with zeros. An invalid field returns
+`BadRelocation`. Empty or NUL-containing symbol names return `BadSymbol`.
+The method snapshots the field list and returns the section-relative byte
+offset of the record. A failed definition reserves neither space nor a name.
+
+The same method works on macOS and Windows. All three writers put these
+records in writable storage so the loader can relocate pointers. The
+[linked record example](../examples/data.coil) combines a scalar tag, an
+interior pointer, a zero-filled global, a function and an external variable.
 
 ## Checking call signatures
 
@@ -374,7 +417,7 @@ a graph compiler. Use 1 for variable-length instructions. The size must
 be positive and divide the 16-byte function alignment. Invalid descriptors
 return `BadMachine`, `BadFlags` or `BadAlignment` before accepting bodies.
 
-The five-argument factory leaves `attributes` set to `None`. If you used
+The five-argument factory leaves `attributes` and `pointer_relocation` set to `None`. If you used
 the positional constructor `new ElfTarget(...)`, switch to
 `ElfTarget::new(...)` with the same arguments. A target that needs ELF
 build attributes can set `attributes` to `Some((name, kind, bytes))`
@@ -382,6 +425,14 @@ before creating a module. Supply a section name without a NUL terminator,
 the ELF section type and the complete encoded payload. Armature writes
 one non-allocated section with byte alignment. The target owns the format
 and should describe the requirements of every body in the module.
+
+For [static pointer fields](#initialize-pointer-fields), built-in targets
+select the absolute 64-bit ELF relocation by machine number. On another
+machine set `format.pointer_relocation = Some(number)` before constructing
+the module. Choose a RELA type that writes the symbol address plus the
+signed addend into an eight-byte field. Valid numbers are 1 through
+0xffffffff. Invalid overrides return `BadMachine`. Without a mapping the
+module still accepts plain data and reports `Unsupported` for pointer fields.
 
 Each compiler receives a `Function` or `Graph` and returns
 `Result<armature::Artifact, armature::ir::Error>`. Have the callbacks verify their

@@ -47,13 +47,18 @@ def inspect_storage(data):
     assert sections == 6 and len(data) < 65536
     for i, label, size, flags in [(3, b".rdata", 33, 0x40600040),
                                   (4, b".bss", 65536, 0xC0700080),
-                                  (5, b".data", 1, 0xC0100040)]:
-        name, _, _, length, start, _, _, _, _, attr = struct.unpack_from("<8s6I2HI", data, 20 + i * 40)
+                                  (5, b".data", 32, 0xC0400040)]:
+        name, _, _, length, start, fixes, _, total, _, attr = struct.unpack_from("<8s6I2HI", data, 20 + i * 40)
         assert (name.rstrip(b"\0"), length, attr) == (label, size, flags)
         assert (start == 0) == (i == 4)
+        if i == 5:
+            assert (fixes, total) == (start + length, 3)
+            assert struct.unpack_from("<3Q", data, start + 8) == (9, 0, 0)
+            for j, index in enumerate([20, 17, 21]):
+                assert struct.unpack_from("<IIH", data, fixes + j * 10) == (8 + 8*j, index, 1)
     objects = [struct.unpack_from("<IhHBB", data, symbols + i * 18 + 8) for i in range(count)]
     assert [entry for entry in objects if entry[1] >= 4] == [
-        (0, 4, 0, 2, 0), (32, 4, 0, 2, 0), (0, 5, 0, 2, 0), (0, 6, 0, 2, 0)]
+        (0, 4, 0, 2, 0), (32, 4, 0, 2, 0), (0, 5, 0, 2, 0), (0, 6, 0, 2, 0), (8, 6, 0, 2, 0)]
 
 
 def execute(data):

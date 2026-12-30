@@ -526,3 +526,15 @@ symbol, UTF-8 name bytes, body and function-relative relocations. Apply
 symbol decoration, file layout and relocation numbering in the writer.
 See [Mach-O](../src/armature/macho.coil) for an example that reuses the
 x86-64 emitters and converts explicit call addends to inline displacements.
+
+For [pointer initializers](modules.md#initialize-pointer-fields), forward
+`data_with_pointers` to the unit. Use `object::module_layout(functions,
+segments)` with the segments in output symbol order. It indexes function
+definitions, storage definitions and imports, including symbols referenced
+only by data. Each `Segment.pointers` offset is already relative to the
+section. ELF writes explicit addends in `.rela.data`. Supply the
+[absolute relocation number](modules.md#custom-targets) through the
+target descriptor when adding a new ELF machine.
+For formats with implicit addends, call `segment.write_addends(out, base)`
+after writing the bytes at file position `base` and emit the corresponding
+absolute 64-bit relocation records.

@@ -1,3 +1,4 @@
+use armature::data::Pointer;
 use armature::coff::Module;
 use armature::ir::Node;
 use armature::ir::Function;
@@ -60,6 +61,16 @@ fn build() -> Result<Vec<byte>, Error> {
     let _ = m.data("large_lookup", [9 as byte], 32, false)?;
     let _ = m.zeroed("zero_buffer", 65536, 64)?;
     let _ = m.data("change_me", [3 as byte], 1, true)?;
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..24 {
+        bytes.push(0);
+    }
+    let fields: Vec<Pointer> = [
+        new Pointer(0, "zero_buffer", 9),
+        new Pointer(8, "get_lookup", 0),
+        new Pointer(16, "change_me", 0),
+    ];
+    let _ = m.data_with_pointers("static_links", bytes, 8, fields)?;
     let w = Width::I64;
     let i = Width::I32;
     let d = Width::F64;

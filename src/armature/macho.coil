@@ -9,6 +9,7 @@ use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
 use armature::data::Segment;
+use armature::data::Pointer;
 use armature::data::Storage;
 use armature::data::alignment_log;
 use armature::Code;
@@ -103,6 +104,16 @@ impl Module {
         return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
     }
 
+    /// Define writable data with linker-resolved 64-bit pointer fields.
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int alignment,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        return self.unit.data_with_pointers(name, bytes, alignment, pointers);
+    }
+
     /// Reserve zero-filled writable storage without materializing its bytes.
     pub fn zeroed(string name, int size, int alignment) -> Result<int, Error> {
         return self.unit.storage(name, Storage::Zero, alignment, size, Vec::new());
@@ -176,7 +187,7 @@ fn layout(Vec<Segment> segments, int used) -> Result<Payload, Error> {
     return Ok(new Payload(segments, bases, file, used, objects));
 }
 
-fn storage_header(Code out, Segment segment, int address, int start) {
+fn storage_header(Code out, Segment segment, int address, int start, int fixes) {
     let base = out.offset();
     let label = match segment.kind {
         Storage::Constant => "__const",
@@ -207,8 +218,12 @@ fn storage_header(Code out, Segment segment, int address, int start) {
         start + address
     });
     out.word(alignment_log(segment.alignment));
-    out.word(0);
-    out.word(0);
+    out.word(if segment.pointers.len() == 0 {
+        0
+    } else {
+        fixes
+    });
+    out.word(segment.pointers.len());
     out.word(if zero {
         1
     } else {
@@ -303,7 +318,13 @@ fn header(
     }
 
     for i in 0..payload.sections.len() {
-        storage_header(out, payload.sections[i], payload.bases[i], start);
+        storage_header(
+            out,
+            payload.sections[i],
+            payload.bases[i],
+            start,
+            reloc + (count + records) * 8,
+        );
     }
     out.word(2); // LC_SYMTAB
     out.word(24);
@@ -397,6 +418,14 @@ fn assemble(
     }
     let reloc = (start + payload.file + 7) & -8;
     let symbols = reloc + (count + records) * 8;
+    for segment in payload.sections {
+        for fix in segment.pointers {
+            if fix.offset > 0x7fffffff {
+                raise Error::Unsupported("Mach-O relocation offset exceeds format limits");
+            }
+        }
+        symbols += segment.pointers.len() * 8;
+    }
     let total = indices.len();
     let strings = symbols + total * 16;
     let end = (strings + names + 7) & -8;
@@ -458,6 +487,7 @@ fn assemble(
                     out.emit(b as int);
                 }
             }
+            segment.write_addends(out, start + payload.bases[j]);
         }
     }
     zeros(out, reloc);
@@ -501,6 +531,15 @@ fn assemble(
         i = i - 1;
         out.word(i * 32);
         out.word(0x06000001); // unsigned 64-bit local reference to section 1
+    }
+    for segment in payload.sections {
+        let j = segment.pointers.len();
+        while j > 0 {
+            j -= 1;
+            let fix = segment.pointers[j];
+            out.word(fix.offset);
+            out.word(0x0e000000 | indices.get_or(fix.symbol, 0)); // external unsigned 64-bit
+        }
     }
     let name = 1;
     for f in functions {

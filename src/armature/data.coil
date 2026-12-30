@@ -1,5 +1,14 @@
 // Target-independent layout of named, non-executable storage.
 use armature::ir::Error;
+use armature::Code;
+
+/// A 64-bit address at a byte offset within an initializer.
+/// The signed addend is in bytes relative to the named symbol.
+class Pointer {
+    pub offset: int,
+    pub symbol: string,
+    pub addend: int,
+}
 
 enum Storage {
     Constant,
@@ -20,11 +29,20 @@ class Segment {
     pub alignment: int,
     pub size: int,
     pub items: Vec<Item>,
+    pub pointers: Vec<Pointer>,
 }
 
 impl Segment {
     pub static fn new(Storage kind) -> Segment {
-        return new Segment(kind, 1, 0, Vec::new());
+        return new Segment(kind, 1, 0, Vec::new(), Vec::new());
+    }
+
+    // Mach-O and COFF store implicit addends in the output copy.
+    pub fn write_addends(Code out, int start) {
+        for fix in self.pointers {
+            out.replace_word(start + fix.offset, fix.addend);
+            out.replace_word(start + fix.offset + 4, fix.addend >> 32);
+        }
     }
 
     pub fn append(

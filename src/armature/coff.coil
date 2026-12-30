@@ -1,6 +1,7 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
 use armature::data::Segment;
+use armature::data::Pointer;
 use armature::data::Storage;
 use armature::data::alignment_log;
 use armature::Code;
@@ -49,6 +50,16 @@ impl Module {
             Storage::Constant
         };
         return self.unit.storage(name, kind, alignment, bytes.len(), bytes);
+    }
+
+    /// Define writable data with linker-resolved 64-bit pointer fields.
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int alignment,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        return self.unit.data_with_pointers(name, bytes, alignment, pointers);
     }
 
     /// Reserve zero-filled writable storage without materializing its bytes.
@@ -197,7 +208,15 @@ fn storage_header(Code out, Segment segment, int offset) {
             section(out, 0x6164722e, 0x6174, segment.size, offset, 0, 0x40000040 | align); // .rdata
         },
         Storage::Writable => {
-            section(out, 0x7461642e, 0x61, segment.size, offset, 0, 0xc0000040 | align); // .data
+            section(
+                out,
+                0x7461642e,
+                0x61,
+                segment.size,
+                offset,
+                segment.pointers.len(),
+                0xc0000040 | align,
+            ); // .data
         },
         Storage::Zero => {
             section(out, 0x7373622e, 0, segment.size, 0, 0, 0xc0000080 | align); // .bss
@@ -245,7 +264,7 @@ fn assemble(
             raise Error::Unsupported("COFF section exceeds format limits");
         }
         if segment.kind != Storage::Zero {
-            symbols += segment.size;
+            symbols += segment.size + reloc_bytes(segment.pointers.len());
         }
         for item in segment.items {
             if item.name.len() > 8 {
@@ -273,7 +292,7 @@ fn assemble(
     for segment in segments {
         storage_header(out, segment, raw);
         if segment.kind != Storage::Zero {
-            raw += segment.size;
+            raw += segment.size + reloc_bytes(segment.pointers.len());
         }
     }
     let i = 0;
@@ -314,6 +333,13 @@ fn assemble(
                 for b in item.bytes {
                     out.emit(b as int);
                 }
+            }
+            segment.write_addends(out, base);
+            overflow(out, segment.pointers.len());
+            for fix in segment.pointers {
+                out.word(fix.offset);
+                out.word(text.indices.get_or(fix.symbol, 0));
+                short(out, 1); // IMAGE_REL_AMD64_ADDR64
             }
         }
     }

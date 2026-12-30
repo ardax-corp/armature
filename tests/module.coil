@@ -1,3 +1,4 @@
+use armature::data::Pointer;
 use armature::dwarf::Line;
 use armature::elf_unwind::target as unwind_target;
 use armature::builtins::Native;
@@ -363,4 +364,60 @@ test("AArch64 address fixups reserve the entire pair") {
     output.relocations[0].offset = 0;
     output.relocations[0].addend = 4;
     assert!(matches!(Err(Error::BadRelocation), m.define_artifact("address", output)));
+}
+
+test("data-only modules validate pointer fields before reserving storage") {
+    let m = Module::new(Target::SystemV64);
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..16 {
+        bytes.push(0);
+    }
+    let before = m.finish();
+    let fields: Vec<Pointer> = [new Pointer(0, "table", 8), new Pointer(8, "dest", -8)];
+    assert!(matches!(Err(Error::BadRelocation), m.data_with_pointers("table", bytes, 4, fields)));
+    for offset in [-8, 0, 4, 9, 16, 0x7fffffffffffffff] {
+        fields[1].offset = offset;
+        assert!(
+            matches!(Err(Error::BadRelocation), m.data_with_pointers("table", bytes, 8, fields)),
+        );
+    }
+    fields[1].offset = 8;
+    fields[1].symbol = "bad\0name";
+    assert!(matches!(Err(Error::BadSymbol), m.data_with_pointers("table", bytes, 8, fields)));
+    fields[1].symbol = "dest";
+    bytes[15] = 1;
+    assert!(matches!(Err(Error::BadRelocation), m.data_with_pointers("table", bytes, 8, fields)));
+    bytes[15] = 0;
+    assert!(before == m.finish());
+    assert!(matches!(Ok(0), m.data_with_pointers("table", bytes, 8, fields)));
+    let first = m.finish();
+    // Five standard sections plus .data and .rela.data, no .rela.text.
+    assert!(first[60] == 7 as byte);
+    fields[0].addend = 123;
+    fields[1].symbol = "other";
+    assert!(m.finish() == first);
+    assert!(matches!(Ok(16), m.data_with_pointers("dest", bytes, 8, fields)));
+    let second = m.finish();
+    assert!(second.len() > first.len() && second == m.finish());
+}
+
+test("unregistered ELF machines reject pointer relocations without losing plain data") {
+    let target = linux_elf("x86_64")?;
+    target.machine = 0xff01;
+    let m = Module::with_target(target)?;
+    let bytes: Vec<byte> = [0, 0, 0, 0, 0, 0, 0, 0];
+    let fields: Vec<Pointer> = [new Pointer(0, "table", 0)];
+    assert!(matches!(Err(Error::Unsupported(_)), m.data_with_pointers("table", bytes, 8, fields)));
+    assert!(matches!(Ok(0), m.data("table", bytes, 8, true)));
+    target.pointer_relocation = Some(0x1234);
+    let custom = Module::with_target(target)?;
+    target.pointer_relocation = Some(0);
+    assert!(Module::with_target(target).is_err());
+    target.pointer_relocation = Some(1 << 32);
+    assert!(Module::with_target(target).is_err());
+    let _ = custom.data_with_pointers("table", bytes, 8, fields)?;
+    let object = custom.finish();
+    // The final RELA entry directly precedes seven section headers.
+    let kind = object.len() - 7 * 64 - 16;
+    assert!(object[kind] == 0x34 as byte && object[kind + 1] == 0x12 as byte);
 }

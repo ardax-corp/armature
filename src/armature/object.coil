@@ -13,6 +13,7 @@ use armature::ir::Width;
 use armature::graph::Graph;
 use armature::signatures::Signatures;
 use armature::data::Segment;
+use armature::data::Pointer;
 use armature::data::Storage;
 use string::to_bytes;
 
@@ -113,6 +114,46 @@ impl Unit {
         }
         let _ = self.names.insert(name, SymbolKind::Data);
         return Ok(offset);
+    }
+
+    /// Keep pointer-bearing objects writable so the loader can relocate
+    /// them without modifying executable or read-only pages.
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int alignment,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        let end = 0;
+        for fix in pointers {
+            if symbol_bytes(fix.symbol).is_err() {
+                raise Error::BadSymbol;
+            }
+            if alignment < 8 ||
+               fix.offset < end ||
+               (fix.offset & 7) != 0 ||
+               fix.offset > bytes.len() - 8 {
+                raise Error::BadRelocation;
+            }
+            end = fix.offset + 8;
+            for i in fix.offset..end {
+                if bytes[i] != 0 {
+                    raise Error::BadRelocation;
+                }
+            }
+        }
+        let start = self.storage(name, Storage::Writable, alignment, bytes.len(), bytes)?;
+        for i in 0..self.segments.len() {
+            if self.segments[i].kind == Storage::Writable {
+                for fix in pointers {
+                    self.segments[i]
+                        .pointers
+                        .push(new Pointer(start + fix.offset, fix.symbol, fix.addend));
+                }
+                break;
+            }
+        }
+        return Ok(start);
     }
 
     /// Append a relocation-free body produced for this module's ABI.
@@ -254,6 +295,15 @@ fn module_layout(Vec<Definition> functions, Vec<Segment> segments) -> Text {
                 called.push(call_relocation(r.kind));
             } else if index >= defined && call_relocation(r.kind) {
                 called[index - defined] = true;
+            }
+        }
+    }
+    for segment in segments {
+        for fix in segment.pointers {
+            if !indices.contains(fix.symbol) {
+                indices.insert(fix.symbol, defined + imports.len());
+                imports.push(to_bytes(fix.symbol));
+                called.push(false);
             }
         }
     }
