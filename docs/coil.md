@@ -2225,7 +2225,7 @@ The binary adapter supports `load8/16/32/64` and `store8/16/32/64`
 (host IDs 270–277). Narrow loads zero-extend to I64. Stores truncate
 and produce Coil's zero unit word. Accesses may be unaligned and use
 little-endian byte order. The CLI uses native loads and stores for
-ordinary memory on Linux x86-64 and AArch64. RV64 uses byte operations
+ordinary memory on all x86-64 and AArch64 targets. RV64 uses byte operations
 to avoid depending on misaligned hardware accesses.
 
 For an embedding driver, use `coil::section::import_with_memory` with
@@ -2242,7 +2242,7 @@ With `--allow-memory`, the adapter also inlines
 [`mem::raw::copy(dst, src, count)`](memory.md#overlap-safe-copies)
 (host 280). This operation accepts overlapping ranges, does nothing for
 nonpositive counts and returns the zero unit word. The CLI chooses
-`AlignedWords` for RV64 and `UnalignedWords` for Linux x86-64 and AArch64.
+`AlignedWords` for RV64 and `UnalignedWords` for all x86-64 and AArch64 targets.
 The embedding API uses `AlignedWords` in `MemoryAccess::Bytewise` mode,
 so any unaligned copy still works without unaligned hardware support.
 

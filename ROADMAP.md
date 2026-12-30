@@ -175,8 +175,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [static data](docs/modules.md#export-static-data) with separate
    constant, mutable and zero-filled storage. All six targets support
    [named addresses](docs/modules.md#take-the-address-of-a-symbol) and
-   [static pointer fields](docs/modules.md#initialize-pointer-fields). Separate ISA, ABI, object format and
-   CPU features in target descriptions. The [macOS writer](docs/modules.md#macos-x86-64)
+   [static pointer fields](docs/modules.md#initialize-pointer-fields). [Target descriptions](docs/modules.md#select-a-target-at-runtime)
+   expose the ISA, platform ABI, object format and optional RISC-V V feature. The [macOS writer](docs/modules.md#macos-x86-64)
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
    with freestanding C code under ld64.lld. Apple arm64 supports
    [struct arguments and results](docs/modules.md#apple-silicon-struct-arguments-and-results).

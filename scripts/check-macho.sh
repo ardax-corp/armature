@@ -18,7 +18,7 @@ for arch in x86_64 arm64; do
         if [[ $arch == arm64 ]]; then target=aarch64-macos; fi
         bash scripts/platform-imports.sh "$target" "$prefix"
         flags+=(-DCHECK_IMPORTS)
-        imports=("$prefix-group.o" "$prefix-series.o")
+        imports=("$prefix-group.o" "$prefix-series.o" "$prefix-memory.o")
     fi
     clang "${flags[@]}" -c tests/macho.c -o "$prefix-c.o"
     extra=()

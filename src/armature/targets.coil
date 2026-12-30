@@ -8,8 +8,9 @@ use armature::dwarf::Line;
 use armature::elf::Module as Elf;
 use armature::coff::Module as Coff;
 use armature::macho::Module as Mach;
-use armature::builtins::linux_elf;
-use armature::builtins::linux_target;
+use armature::builtins::Native;
+use armature::builtins::elf_target;
+use armature::Target;
 use armature::builtins::riscv64_elf;
 use armature::elf_unwind::riscv64_target;
 use armature::rv64::Rv64;
@@ -88,50 +89,149 @@ fn from_coff(Coff writer) -> Emitter {
     );
 }
 
-/// Select the target explicitly, independent of the build host.
-fn open_target(string arch, bool tables) -> Result<Emitter, string> {
-    if arch == "x86_64-windows" {
-        return Ok(from_coff(Coff::x86_64()));
+enum Isa {
+    X86_64,
+    Aarch64,
+    Riscv64,
+}
+
+enum ObjectFormat {
+    Elf64,
+    MachO,
+    Coff,
+}
+
+// Platform-specific calling conventions determine the instruction set
+// and object format. Derive both so they cannot disagree with the ABI.
+enum PlatformAbi {
+    LinuxSystemV,
+    LinuxAapcs64,
+    LinuxLp64d,
+    MacX86_64,
+    AppleArm64,
+    WindowsX64,
+}
+
+class TargetSpec {
+    pub abi: PlatformAbi,
+    pub riscv_v: bool,
+}
+
+impl TargetSpec {
+    pub static fn parse(string name) -> Result<TargetSpec, string> {
+        if name == "x86_64" {
+            return Ok(new TargetSpec(PlatformAbi::LinuxSystemV, false));
+        }
+        if name == "aarch64" {
+            return Ok(new TargetSpec(PlatformAbi::LinuxAapcs64, false));
+        }
+        if name == "riscv64" || name == "riscv64+v" {
+            return Ok(new TargetSpec(PlatformAbi::LinuxLp64d, name == "riscv64+v"));
+        }
+        if name == "x86_64-macos" {
+            return Ok(new TargetSpec(PlatformAbi::MacX86_64, false));
+        }
+        if name == "aarch64-macos" {
+            return Ok(new TargetSpec(PlatformAbi::AppleArm64, false));
+        }
+        if name == "x86_64-windows" {
+            return Ok(new TargetSpec(PlatformAbi::WindowsX64, false));
+        }
+        raise "unknown architecture";
     }
-    if arch == "x86_64-macos" {
-        return Ok(
-            from_macho(
-                if tables {
-                    Mach::unwind_x86_64()
-                } else {
-                    Mach::x86_64()
-                },
-            ),
-        );
+
+    pub fn isa() -> Isa {
+        return match self.abi {
+            PlatformAbi::LinuxSystemV => Isa::X86_64,
+            PlatformAbi::LinuxAapcs64 => Isa::Aarch64,
+            PlatformAbi::LinuxLp64d => Isa::Riscv64,
+            PlatformAbi::MacX86_64 => Isa::X86_64,
+            PlatformAbi::AppleArm64 => Isa::Aarch64,
+            PlatformAbi::WindowsX64 => Isa::X86_64,
+        };
     }
-    if arch == "aarch64-macos" {
-        return Ok(
-            from_macho(
-                if tables {
-                    Mach::unwind_arm64()
-                } else {
-                    Mach::arm64()
-                },
-            ),
-        );
+
+    pub fn linux_abi() -> Option<Native> {
+        return match self.abi {
+            PlatformAbi::LinuxSystemV => Some(Native::SystemV64),
+            PlatformAbi::LinuxAapcs64 => Some(Native::Aapcs64),
+            PlatformAbi::LinuxLp64d => Some(Native::Lp64d),
+            default => None,
+        };
     }
-    let built = if arch == "riscv64+v" {
-        let cpu = Rv64::with_v();
-        if tables {
-            let (format, frames) = riscv64_target(cpu);
+
+    pub fn format() -> ObjectFormat {
+        return match self.abi {
+            PlatformAbi::MacX86_64 => ObjectFormat::MachO,
+            PlatformAbi::AppleArm64 => ObjectFormat::MachO,
+            PlatformAbi::WindowsX64 => ObjectFormat::Coff,
+            default => ObjectFormat::Elf64,
+        };
+    }
+
+    /// Ordinary memory only. This does not imply atomicity.
+    pub fn unaligned_integers() -> bool {
+        return match self.isa() {
+            Isa::X86_64 => true,
+            Isa::Aarch64 => true,
+            Isa::Riscv64 => false,
+        };
+    }
+
+    pub fn open(bool tables) -> Result<Emitter, string> {
+        if self.riscv_v && self.abi != PlatformAbi::LinuxLp64d {
+            raise "V requires a RISC-V target";
+        }
+        if self.abi == PlatformAbi::WindowsX64 {
+            return Ok(from_coff(Coff::x86_64()));
+        }
+        if self.abi == PlatformAbi::MacX86_64 {
+            let writer = if tables {
+                Mach::unwind_x86_64()
+            } else {
+                Mach::x86_64()
+            };
+            return Ok(from_macho(writer));
+        }
+        if self.abi == PlatformAbi::AppleArm64 {
+            let writer = if tables {
+                Mach::unwind_arm64()
+            } else {
+                Mach::arm64()
+            };
+            return Ok(from_macho(writer));
+        }
+        let native = match self.linux_abi() {
+            Some(cpu) => cpu,
+            None => {
+                raise "unsupported target";
+            },
+        };
+        if tables && !self.riscv_v {
+            return Ok(from_elf(Elf::unwind(native)));
+        }
+        let built = if self.riscv_v && tables {
+            let (format, frames) = riscv64_target(Rv64::with_v());
             Elf::with_unwind(format, frames)
         } else {
-            Elf::with_target(riscv64_elf(cpu))
-        }
-    } else if tables {
-        return Ok(from_elf(Elf::unwind(linux_target(arch)?)));
-    } else {
-        Elf::with_target(linux_elf(arch)?)
-    };
-    return match built {
-        Ok(m) => Ok(from_elf(m)),
-        Err(_) => {
-            raise "invalid ELF target";
-        },
-    };
+            let format = match native {
+                Native::SystemV64 => elf_target(Target::SystemV64),
+                Native::Aapcs64 => elf_target(Target::Aapcs64),
+                Native::Lp64d => riscv64_elf(new Rv64(self.riscv_v)),
+            };
+            Elf::with_target(format)
+        };
+        return match built {
+            Ok(m) => Ok(from_elf(m)),
+            Err(_) => {
+                raise "invalid ELF target";
+            },
+        };
+    }
+}
+
+/// Select the target explicitly, independent of the build host.
+fn open_target(string arch, bool tables) -> Result<Emitter, string> {
+    let spec = TargetSpec::parse(arch)?;
+    return spec.open(tables);
 }

@@ -70,6 +70,33 @@ fn main() {
 }
 ```
 
+When lowering depends on the destination, parse the name once with
+`TargetSpec::parse(name)?`. Inspect the resulting spec before calling
+`spec.open(tables)?`. This opens the same writer as `open_target(name, tables)?`.
+You can also select a platform ABI directly. This example enables RISC-V V
+and requests unwind tables.
+
+```coil
+use armature::targets::{PlatformAbi, TargetSpec};
+
+fn main() {
+    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true);
+    let output = spec.open(true)?;
+    let isa = spec.isa();
+    let format = spec.format();
+    let native_loads = spec.unaligned_integers();
+}
+```
+
+The `abi` field fixes the instruction set and object format. Choose
+`LinuxSystemV`, `LinuxAapcs64`, `LinuxLp64d`, `MacX86_64`, `AppleArm64` or
+`WindowsX64` from `PlatformAbi`. The second constructor argument sets
+`riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
+`linux_abi()` returns the optional `Native` value for Linux record layout
+helpers. Use `unaligned_integers()` to decide whether ordinary memory can
+use unaligned 8-, 16-, 32- and 64-bit integer accesses. It gives no
+atomicity guarantee and excludes device memory.
+
 Pass an `Emitter` to frontend code as above. Call `declare(name, params, result)`
 to check an external prototype, `function(name, f)` or `graph(name, g)` to
 compile each definition and `finish()` to serialize the object. Run any

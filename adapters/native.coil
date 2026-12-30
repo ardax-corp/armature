@@ -6,7 +6,7 @@ use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use armature::targets::open_target;
+use armature::targets::TargetSpec;
 use coil::objects::finish_object;
 use coil::objects::debug_object;
 use coil::objects::resolve_symbols;
@@ -58,6 +58,7 @@ fn main() {
     if argv.len() < 4 {
         raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
+    let spec = TargetSpec::parse(argv[1])?;
     let at = 4;
     let handler = "";
     if at < argv.len() && !argv[at].starts_with("--") {
@@ -140,7 +141,7 @@ fn main() {
             externs.push(CBinding::parse(argv[at + 1], argv[at + 2], argv[at + 3])?);
             at += 4;
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
-            access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
+            access = if spec.unaligned_integers() {
                 MemoryAccess::Native
             } else {
                 MemoryAccess::Bytewise
@@ -206,10 +207,10 @@ fn main() {
             raise "invalid option " + argv[at];
         }
     }
-    let module = open_target(argv[1], tables)?;
-    if (runtime || unwind != "") && (argv[1].ends_with("-macos") || argv[1].ends_with("-windows")) {
+    if (runtime || unwind != "") && spec.linux_abi().is_none() {
         raise "Coil runtime bindings require Linux";
     }
+    let module = spec.open(tables)?;
     let data = match read_bytes(argv[3]) {
         Ok(bytes) => bytes,
         Err(_) => {

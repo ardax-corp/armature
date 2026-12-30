@@ -1,5 +1,9 @@
 use armature::dwarf::Line;
 use armature::targets::open_target;
+use armature::targets::Isa;
+use armature::targets::ObjectFormat;
+use armature::targets::TargetSpec;
+use armature::targets::PlatformAbi;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Node;
@@ -54,4 +58,35 @@ test("target callbacks share definitions, signatures and one unwind table") {
         }
     }
     assert!(open_target("riscv64-windows", false).is_err());
+}
+
+test("target properties come from the destination ABI and explicit features") {
+    for (name, isa, format) in [
+        ("x86_64", Isa::X86_64, ObjectFormat::Elf64),
+        ("aarch64", Isa::Aarch64, ObjectFormat::Elf64),
+        ("riscv64", Isa::Riscv64, ObjectFormat::Elf64),
+        ("riscv64+v", Isa::Riscv64, ObjectFormat::Elf64),
+        ("x86_64-macos", Isa::X86_64, ObjectFormat::MachO),
+        ("aarch64-macos", Isa::Aarch64, ObjectFormat::MachO),
+        ("x86_64-windows", Isa::X86_64, ObjectFormat::Coff),
+    ] {
+        let spec = TargetSpec::parse(name)?;
+        assert!(spec.isa() == isa);
+        assert!(spec.format() == format);
+        assert!(spec.linux_abi().is_some() == (format == ObjectFormat::Elf64));
+        assert!(spec.unaligned_integers() == (isa != Isa::Riscv64));
+        assert!(spec.riscv_v == (name == "riscv64+v"));
+        let explicit = new TargetSpec(spec.abi, spec.riscv_v);
+        let a = explicit.open(false)?;
+        let b = open_target(name, false)?;
+        let f = Function::new([Width::I64], Width::I64);
+        f.output = 0;
+        let _ = a.function("identity", f)?;
+        let _ = b.function("identity", f)?;
+        assert!(a.finish()? == b.finish()?);
+    }
+    let invalid = new TargetSpec(PlatformAbi::AppleArm64, true);
+    assert!(invalid.open(false).is_err());
+    assert!(invalid.open(true).is_err());
+    assert!(TargetSpec::parse("x86_64+v").is_err());
 }

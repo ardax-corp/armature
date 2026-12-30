@@ -1347,6 +1347,9 @@ def memory():
     header, bodies = fixture_bodies("raw")
     data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
     names = ",".join(bodies)
+    Path("target/platform-memory.cnmir").write_bytes(
+        header + struct.pack("<I", 2) + bodies["exchange64"] + bodies["move_range"]
+    )
     path = Path("target/raw.cnmir")
     path.write_bytes(data)
     reject(data, "unsupported MIR host 270", names)
