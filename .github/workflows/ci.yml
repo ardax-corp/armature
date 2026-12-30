@@ -111,7 +111,14 @@ jobs:
           path: target
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
-      - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp target/win64-atomic-calls.o target/win64-atomics.o -o target/atomic-threads.exe
+      - name: Build atomic contention test with the installed MSVC toolchain
+        shell: cmd
+        run: |
+          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > target\vs.txt
+          set /p "VSROOT="<target\vs.txt
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o
       - run: ./target/atomic-threads.exe
   macos:
     needs: test

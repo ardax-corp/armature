@@ -2279,12 +2279,22 @@ target/atomic-example
 
 To cross-compile, replace both occurrences of `x86_64` with `aarch64`,
 `aarch64-macos`, `x86_64-macos` or `x86_64-windows`. On macOS or Windows,
-copy the two objects to the destination and use the portable thread test
-with a native C++ toolchain.
+copy the two objects to the destination and use the portable thread test.
+On macOS, use Apple Clang.
 
 ```sh
-clang++ -std=c++17 -O2 tests/platform_atomics.cpp target/atomic-caller.o target/atomic-runtime.o -o target/check-atomics.exe
-./target/check-atomics.exe
+clang++ -std=c++17 -O2 tests/platform_atomics.cpp target/atomic-caller.o target/atomic-runtime.o -o target/check-atomics
+./target/check-atomics
+```
+
+On Windows, run these commands from an x64 Native Tools Command Prompt.
+Using the compiler bundled with Visual Studio keeps its version compatible
+with the installed C++ standard library. Pass the COFF files directly
+to the linker so their `.o` suffix is accepted.
+
+```bat
+cl /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\check-atomics.exe /link target\atomic-caller.o target\atomic-runtime.o
+target\check-atomics.exe
 ```
 
 For RV64 with the A
