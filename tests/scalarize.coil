@@ -109,3 +109,112 @@ test("passing a stored slot address through a promoted field keeps its backing s
     let out = transform(f, promote_slots)?;
     assert!(out.nodes.len() == 3 && out.nodes[2] == Node::Direct("read", [1], w));
 }
+
+test("join carries updated fields in the original layout across both branches") {
+    let i = Width::I32;
+    let s = Width::F32;
+    let p = Width::I64;
+    let entry = Block::new([s, i, s]);
+    let x = entry.push(Node::AlignedSlot(16, 16));
+    let _ = entry.push(Node::StoreAt(x, 4, 0));
+    let _ = entry.push(Node::Store(x, 1));
+    entry.exit = Exit::Branch(1, new Edge(2, [2, x]), new Edge(1, [x]));
+    let finish = Block::new([p]);
+    finish.exit = Exit::Return(finish.push(Node::LoadAt(s, 0, 4)));
+    let change = Block::new([s, p]);
+    let _ = change.push(Node::StoreAt(1, 4, 0));
+    change.exit = Exit::Jump(new Edge(1, [1]));
+    let g = transform_graph(new Graph([entry, finish, change], s), promote_graph_slots)?;
+    assert!(g.blocks[0].nodes.len() == 0 && g.blocks[2].nodes.len() == 0);
+    assert!(g.blocks[1].params.len() == 2 && g.blocks[1].params[0] == s);
+    assert!(g.blocks[1].params[1] == i && g.blocks[1].exit == Exit::Return(0));
+    if let Exit::Jump(edge) = g.blocks[2].exit {
+        assert!(edge.args[0] == 0 && edge.args[1] == 2);
+    } else {
+        assert!(false);
+    }
+}
+
+test("conflicting inputs, duplicate aliases and late field accesses preserve storage") {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::I32]);
+    let x = entry.push(Node::StackSlot(16));
+    let _ = entry.push(Node::Store(x, 0));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(end.push(Node::Load(w, 0)));
+    entry.exit = Exit::Branch(1, new Edge(1, [x]), new Edge(1, [0]));
+    let mismatch = transform_graph(new Graph([entry, end], w), promote_graph_slots)?;
+    assert!(mismatch.blocks[0].nodes.len() == 2);
+    entry.exit = Exit::Jump(new Edge(1, [x, x]));
+    let duplicate = Block::new([w, w]);
+    duplicate.exit = Exit::Return(duplicate.push(Node::Load(w, 0)));
+    let aliases = transform_graph(new Graph([entry, duplicate], w), promote_graph_slots)?;
+    assert!(aliases.blocks[0].nodes.len() == 2);
+    entry.exit = Exit::Jump(new Edge(1, [x]));
+    for node in [
+        Node::Direct("borrow", [0], w),
+        Node::StoreAt(0, 8, 1),
+        Node::LoadAt(w, 0, 8),
+        Node::Load(Width::F64, 0),
+    ] {
+        let copy = end;
+        let _ = copy.push(node);
+        let kept = transform_graph(new Graph([entry, copy], w), promote_graph_slots)?;
+        assert!(kept.blocks[0].nodes.len() == 2 && kept.blocks[1].nodes.len() == 2);
+    }
+}
+
+test("a late escape cancels only its own virtual parameters") {
+    let w = Width::I64;
+    let s = Width::F32;
+    let entry = Block::new([w, s]);
+    let a = entry.push(Node::StackSlot(8));
+    let b = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(a, 0));
+    let _ = entry.push(Node::Store(b, 1));
+    entry.exit = Exit::Jump(new Edge(1, [a, b]));
+    let mid = Block::new([w, w]);
+    let v = mid.push(Node::Load(s, 1));
+    mid.exit = Exit::Jump(new Edge(2, [0, v]));
+    let last = Block::new([w, s]);
+    let _ = last.push(Node::Direct("read", [0], w));
+    last.exit = Exit::Return(1);
+    let g = transform_graph(new Graph([entry, mid, last], s), promote_graph_slots)?;
+    assert!(g.blocks[0].nodes.len() == 2 && g.blocks[1].nodes.len() == 0);
+    assert!(g.blocks[1].params[0] == w && g.blocks[1].params[1] == s);
+    assert!(g.blocks[2].nodes[0] == Node::Direct("read", [0], w));
+}
+
+test("a conflicting backedge cancels both origins without changing the entry ABI") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let entry = Block::new([w, i]);
+    let x = entry.push(Node::StackSlot(8));
+    let y = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(x, 0));
+    let _ = entry.push(Node::Store(y, 0));
+    entry.exit = Exit::Jump(new Edge(1, [x, y, 1]));
+    let header = Block::new([w, w, i]);
+    header.exit = Exit::Branch(2, new Edge(1, [1, 0, 2]), new Edge(2, [0]));
+    let finish = Block::new([w]);
+    finish.exit = Exit::Return(finish.push(Node::Load(w, 0)));
+    let g = transform_graph(new Graph([entry, header, finish], w), promote_graph_slots)?;
+    assert!(g.blocks[0].nodes.len() == 4 && g.blocks[2].nodes.len() == 1);
+    entry.exit = Exit::Jump(new Edge(0, [x, 1]));
+    let back = transform_graph(new Graph([entry], w), promote_graph_slots)?;
+    assert!(back.blocks[0].nodes.len() == 2);
+}
+
+test("unreachable incoming edges keep carried slots materialized") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let p = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(p, 0));
+    entry.exit = Exit::Jump(new Edge(1, [p]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(end.push(Node::Load(w, 0)));
+    let other = Block::new([w]);
+    other.exit = Exit::Jump(new Edge(1, [0]));
+    let g = transform_graph(new Graph([entry, end, other], w), promote_graph_slots)?;
+    assert!(g.blocks[0].nodes.len() == 2 && g.blocks[1].nodes.len() == 1);
+}

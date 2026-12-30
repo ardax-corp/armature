@@ -86,7 +86,8 @@ an address or object identity. Require agreement at both ends before
 using a private convention. Preserve public C, foreign and indirect ABIs.
 
 The optional [scalar replacement pass](typed.md#promoting-stack-fields-to-ssa)
-handles private block-local fields. Run `scripts/check-precision.sh --cross`
+handles private fields within blocks and across joins and loops.
+Run `scripts/check-precision.sh --cross`
 on x86-64 Linux with Clang, LLD and QEMU user emulators for AArch64 and
 RV64. Omit `--cross` for native execution only. The script prints ELF
 function sizes and also emits objects for native macOS and Windows CI.
@@ -95,7 +96,10 @@ across a destructive C callback, forwards them in two orders through
 a branch, and compares materialized and promoted code. The
 [C reference](../tests/precision.c) distinguishes single-precision
 products and sums from double-precision accumulation rounded at return.
-These synthetic inputs exercise the typed IR independently of format 35.
+A second comparison carries a mutable I32/F32 pair around a loop for
+zero through 127 iterations, checking each result against explicit
+single-precision rounding. These synthetic inputs exercise the typed IR
+independently of format 35.
 Function size alone cannot establish compile time or peak stack use.
 
 For [issue #32](https://github.com/ardax-corp/armature/issues/32), compare

@@ -6,6 +6,7 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
 use armature::ir::Node;
+use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::ir::Conversion;
@@ -72,6 +73,36 @@ fn pressure(bool wide) -> Graph {
     return new Graph([b, finish], s);
 }
 
+// A mutable pair crossing a loop header. The materialized version
+// passes its address, the promoted one passes both fields by value.
+fn carried() -> Graph {
+    let i = Width::I32;
+    let s = Width::F32;
+    let p = Width::I64;
+    let start = Block::new([i, s, s]);
+    let pair = start.push(Node::StackSlot(8));
+    let _ = start.push(Node::Store(pair, 0));
+    let _ = start.push(Node::StoreAt(pair, 4, 1));
+    start.exit = Exit::Jump(new Edge(1, [pair, 2]));
+    let header = Block::new([p, s]);
+    let more = header.push(Node::Load(i, 0));
+    header.exit = Exit::Branch(more, new Edge(2, [1, 0]), new Edge(3, [0]));
+    let body = Block::new([s, p]);
+    let count = body.push(Node::Load(i, 1));
+    let sum = body.push(Node::LoadAt(s, 1, 4));
+    let scale = body.push(Node::Convert(Conversion::ToF32(Extension::Signed), count));
+    let term = body.push(Node::Float(FloatOp::Mul, scale, 0));
+    let updated = body.push(Node::Float(FloatOp::Add, sum, term));
+    let one = body.push(Node::Const(i, 1));
+    let next = body.push(Node::Apply(Binary::Sub, count, one));
+    let _ = body.push(Node::StoreAt(1, 4, updated));
+    let _ = body.push(Node::Store(1, next));
+    body.exit = Exit::Jump(new Edge(1, [1, 0]));
+    let finish = Block::new([p]);
+    finish.exit = Exit::Return(finish.push(Node::LoadAt(s, 0, 4)));
+    return new Graph([start, header, body, finish], s);
+}
+
 fn build(Emitter m) -> Result<Vec<byte>, Error> {
     let _ = m.declare("reset_pairs", [Width::I64, Width::F32], Width::F32)?;
     for wide in [false, true] {
@@ -88,6 +119,13 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
         }
         let _ = m.graph("ssa_" + name, promoted)?;
     }
+    let loop_graph = carried();
+    let _ = m.graph("stack_carried", loop_graph)?;
+    let compact = transform_graph(loop_graph, promote_graph_slots)?;
+    if compact.blocks[0].nodes.len() != 0 || compact.blocks[1].params.len() != 3 {
+        raise Error::BadBody;
+    }
+    let _ = m.graph("ssa_carried", compact)?;
     return m.finish();
 }
 

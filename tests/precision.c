@@ -6,6 +6,9 @@ _Static_assert(sizeof(struct pair) == 8 && __builtin_offsetof(struct pair, value
 typedef float reduction(struct pair *, int, float);
 extern reduction stack_single, ssa_single, stack_wide, ssa_wide;
 
+extern float stack_carried(int, float, float);
+extern float ssa_carried(int, float, float);
+
 static unsigned calls;
 float reset_pairs(struct pair *p, float seed) {
     ++calls;
@@ -53,6 +56,17 @@ int main(void) {
                 if (p[0].value || p[23].scale) return 9;
             }
         }
+    }
+    for (int n = 0; n < 128; ++n) {
+        float seed = n % 2 ? 16777216.0f : -0.5f;
+        float delta = n % 3 ? 0.1f : -1.25f;
+        volatile float expected = seed;
+        for (int i = n; i > 0; --i) {
+            volatile float term = i * delta;
+            expected += term;
+        }
+        if (stack_carried(n, seed, delta) != expected) return 11;
+        if (ssa_carried(n, seed, delta) != expected) return 12;
     }
     return calls == 256 && distinguished ? 0 : 10;
 }

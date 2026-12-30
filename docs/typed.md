@@ -681,13 +681,49 @@ original input. Calls may occur between stores and loads if the slot
 address stays private. The allocator can spill the surviving values.
 Measure call-heavy code before enabling this pass by default.
 
+### Carry fields through joins and loops
+
+For graph input, allocate the slot in the entry block and initialize all
+its fields before leaving that block. Pass the address as a normal I64
+edge argument. Every incoming edge for a given parameter must supply
+the same slot, including loop backedges. The pass replaces the pointer
+parameter with one parameter per field in first-store order. Each edge
+supplies the values current at its source, so different branches can
+update different fields. The public function signature stays unchanged.
+
+```coil
+use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
+use armature::ir::{Node, Width};
+use armature::scalarize::promote_graph_slots;
+
+fn main() {
+    let i = Width::I32;
+    let s = Width::F32;
+    let entry = Block::new([i, s]);
+    let pair = entry.push(Node::StackSlot(8));
+    let _ = entry.push(Node::Store(pair, 0));
+    let _ = entry.push(Node::StoreAt(pair, 4, 1));
+    entry.exit = Exit::Jump(new Edge(1, [pair]));
+    let finish = Block::new([Width::I64]);
+    finish.exit = Exit::Return(finish.push(Node::LoadAt(s, 0, 4)));
+    let g = transform_graph(new Graph([entry, finish], s), promote_graph_slots)?;
+    // Block 1 now takes [I32, F32] and returns parameter 1.
+}
+```
+
+See [the loop example](../testing/precision.coil) for a pair whose
+integer counter and F32 sum both change on each iteration. Follow
+promotion with `remove_dead_values` to prune unused field parameters.
+If the graph has unreachable blocks, the pass only promotes block-local
+slots. Remove unreachable blocks first to enable cross-block promotion.
+Slots allocated outside the entry block must stay local to be promoted.
+
 The entire slot stays in memory if fields overlap, an access is narrow
-or outside the slot, or any other operation uses the address. This
-includes pointer arithmetic, storing the pointer, passing it to a call
-or vector kernel, and passing it to another block. Loaded fields can
-cross block boundaries freely. Other slots remain independent. The pass
-preserves explicit precision changes and leaves lifetime management to
-the producer.
+or outside the slot, or the address escapes. Examples include pointer
+arithmetic, storing the pointer, passing it to a call or vector kernel,
+and passing the same address twice on one edge. Other slots remain
+independent. The pass preserves explicit precision changes and leaves
+lifetime management to the producer.
 
 ## Reusing common subexpressions
 

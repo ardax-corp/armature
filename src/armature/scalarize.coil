@@ -1,7 +1,8 @@
-// Promote private, block-local aggregate fields to their stored SSA values.
+// Promote private aggregate fields to their stored SSA values.
 // A late address escape cancels every tentative rewrite for that slot.
 use armature::flow::filled;
 use armature::graph::Block;
+use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::exit_inputs;
@@ -21,11 +22,13 @@ class Slot {
     pub fields: Vec<(int, int)>,
 }
 
-class Plan {
-    slots: Vec<Slot>,
+shared class Plan {
+    pub slots: Vec<Slot>,
     pub index: Vec<int>,
+    // Parameters record the start of their virtual fields. Loads and
+    // stores record the value that replaces their result.
     pub replacement: Vec<int>,
-    widths: Vec<Width>,
+    pub widths: Vec<Width>,
 }
 
 impl Plan {
@@ -101,17 +104,16 @@ impl Plan {
     }
 }
 
-fn rewrite(Block b) -> Option<Block> {
-    let found = false;
+fn has_slot(Block b) -> bool {
     for node in b.nodes {
         if local_slot(node).is_some() {
-            found = true;
-            break;
+            return true;
         }
     }
-    if !found {
-        return None;
-    }
+    return false;
+}
+
+fn start_plan(Block b) -> Option<Plan> {
     let widths = match infer(b.params, b.nodes) {
         Ok(types) => types,
         Err(_) => {
@@ -120,32 +122,85 @@ fn rewrite(Block b) -> Option<Block> {
     };
     let count = widths.len();
     let plan = new Plan(Vec::new(), filled(count, -1), filled(count, -1), widths);
+    return Some(plan);
+}
+
+impl Plan {
+    pub fn scan(Block b) {
+        for i in 0..b.nodes.len() {
+            self.visit(b.params.len() + i, b.nodes[i]);
+        }
+        // Edges are handled separately so a private address can become
+        // a sequence of typed arguments. Other exits expose their inputs.
+        match b.exit {
+            Exit::Jump(_) => {},
+            Exit::Branch(cond, _, _) => self.escape(cond),
+            default => {
+                for id in exit_inputs(b.exit) {
+                    self.escape(id);
+                }
+            },
+        }
+    }
+
+    pub fn edge(Edge edge, Vec<int> ids) -> Edge {
+        let args: Vec<int> = Vec::with_capacity(edge.args.len());
+        for v in edge.args {
+            let slot = self.index[v];
+            if slot < 0 {
+                args.push(ids[v]);
+            } else {
+                for field in self.slots[slot].fields {
+                    let (_, value) = field;
+                    args.push(ids[value]);
+                }
+            }
+        }
+        return new Edge(edge.target, args);
+    }
+}
+
+fn rebuild(Block b, Plan plan) -> Option<Block> {
+    let count = plan.index.len();
     let params = b.params.len();
-    for i in 0..b.nodes.len() {
-        plan.visit(params + i, b.nodes[i]);
-    }
-    for id in exit_inputs(b.exit) {
-        plan.escape(id);
-    }
-    let first = params;
+    let first = 0;
     while first < count && plan.index[first] < 0 {
         first += 1;
     }
     if first == count {
         return None;
     }
-    let ids: Vec<int> = Vec::with_capacity(count);
-    for id in 0..first {
-        ids.push(id);
-    }
+    // Virtual input IDs follow the original nodes. Each incoming slot
+    // has a contiguous range in parameter order, even after cancellation.
+    let ids = filled(plan.widths.len(), -1);
     let out = Block::new(b.params);
-    for i in 0..(first - params) {
-        out.nodes.push(b.nodes[i]);
+    if first >= params {
+        // With no promoted parameters, reuse the unmodified prefix.
+        for id in 0..first {
+            ids[id] = id;
+        }
+        for i in 0..(first - params) {
+            out.nodes.push(b.nodes[i]);
+        }
+    } else {
+        out.params = Vec::new();
+        for id in 0..params {
+            if plan.index[id] < 0 {
+                ids[id] = out.params.len();
+                out.params.push(b.params[id]);
+            } else {
+                let next = plan.replacement[id];
+                for j in 0..plan.slots[plan.index[id]].fields.len() {
+                    ids[next + j] = out.params.len();
+                    out.params.push(plan.widths[next + j]);
+                }
+            }
+        }
+        first = params;
     }
     for id in first..count {
         let node = b.nodes[id - params];
         if plan.index[id] >= 0 {
-            ids.push(-1);
             continue;
         }
         if plan.replacement[id] >= 0 {
@@ -157,14 +212,31 @@ fn rewrite(Block b) -> Option<Block> {
                 default => -1,
             };
             if base >= 0 && plan.index[base] >= 0 {
-                ids.push(ids[plan.replacement[id]]);
+                ids[id] = ids[plan.replacement[id]];
                 continue;
             }
         }
-        ids.push(out.push(remap_node(node, ids)));
+        ids[id] = out.push(remap_node(node, ids));
     }
-    out.exit = remap_exit(b.exit, ids);
+    out.exit = match b.exit {
+        Exit::Jump(e) => Exit::Jump(plan.edge(e, ids)),
+        Exit::Branch(c, y, n) => Exit::Branch(ids[c], plan.edge(y, ids), plan.edge(n, ids)),
+        default => remap_exit(b.exit, ids),
+    };
     return Some(out);
+}
+
+fn rewrite(Block b) -> Option<Block> {
+    if has_slot(b) {
+        if let Some(plan) = start_plan(b) {
+            plan.scan(b);
+            for id in exit_inputs(b.exit) {
+                plan.escape(id);
+            }
+            return rebuild(b, plan);
+        }
+    }
+    return None;
 }
 
 fn promote_slots(Function f) -> Function {
@@ -176,9 +248,190 @@ fn promote_slots(Function f) -> Function {
     return f;
 }
 
-fn promote_graph_slots(Graph g) -> Graph {
-    for i in 0..g.blocks.len() {
+fn local_graph(Graph g, int start) -> Graph {
+    for i in start..g.blocks.len() {
         if let Some(b) = rewrite(g.blocks[i]) {
+            g.blocks[i] = b;
+        }
+    }
+    return g;
+}
+
+// Propagate the first incoming origin for each parameter. Every later
+// edge must agree, including backedges. A conflict cancels both origins
+// everywhere, so there is no need to revisit previously scanned blocks.
+shared class Origins {
+    pub entry: Plan,
+    pub rows: Vec<Vec<int>>,
+    pending: Vec<int>,
+    seen: Vec<int>,
+    reached: Vec<int>,
+}
+
+impl Origins {
+    fn send(int block, Edge edge) {
+        let target = edge.target;
+        let fresh = self.reached[target] < 0;
+        if fresh {
+            self.reached[target] = 1;
+            self.pending.push(target);
+            self.rows[target] = filled(edge.args.len(), -1);
+        }
+        for j in 0..edge.args.len() {
+            let v = edge.args[j];
+            let source = if v < self.rows[block].len() {
+                self.rows[block][v]
+            } else {
+                -1
+            };
+            if fresh {
+                self.rows[target][j] = source;
+                // Two local names for one slot would need shared updates.
+                if source >= 0 {
+                    if self.seen[source] == target {
+                        self.entry.escape(source);
+                    }
+                    self.seen[source] = target;
+                }
+            } else {
+                let prior = self.rows[target][j];
+                if source != prior {
+                    self.entry.escape(source);
+                    self.entry.escape(prior);
+                }
+            }
+        }
+    }
+
+    pub fn trace(Graph g) -> bool {
+        self.reached[0] = 1;
+        for id in 0..self.entry.index.len() {
+            let source = if self.entry.index[id] >= 0 {
+                id
+            } else {
+                -1
+            };
+            self.rows[0].push(source);
+        }
+        let cursor = 0;
+        while cursor < self.pending.len() {
+            let block = self.pending[cursor];
+            cursor += 1;
+            match g.blocks[block].exit {
+                Exit::Jump(e) => self.send(block, e),
+                Exit::Branch(_, y, n) => {
+                    self.send(block, y);
+                    self.send(block, n);
+                },
+                default => {},
+            }
+        }
+        // Unreachable predecessors could still supply conflicting inputs.
+        return cursor == g.blocks.len();
+    }
+
+    pub fn prepare(int block, Block b, Plan plan) {
+        for id in 0..b.params.len() {
+            let source = self.rows[block][id];
+            if source < 0 || self.entry.index[source] < 0 {
+                continue;
+            }
+            let initial = self.entry.slots[self.entry.index[source]];
+            plan.replacement[id] = plan.widths.len();
+            let fields: Vec<(int, int)> = Vec::new();
+            for pair in initial.fields {
+                let (offset, value) = pair;
+                fields.push((offset, plan.widths.len()));
+                plan.widths.push(self.entry.widths[value]);
+            }
+            plan.index[id] = plan.slots.len();
+            plan.slots.push(new Slot(initial.bytes, fields));
+        }
+        plan.scan(b);
+        for id in 0..b.params.len() {
+            let source = self.rows[block][id];
+            if source >= 0 && self.entry.index[source] >= 0 {
+                let slot = plan.index[id];
+                let expected = self.entry.slots[self.entry.index[source]].fields.len();
+                if slot < 0 || plan.slots[slot].fields.len() != expected {
+                    self.entry.escape(source);
+                }
+            }
+        }
+        // Non-entry allocations still use the local pass.
+        for id in exit_inputs(b.exit) {
+            if id >= b.params.len() {
+                plan.escape(id);
+            }
+        }
+    }
+}
+
+fn promote_graph_slots(Graph g) -> Graph {
+    let n = g.blocks.len();
+    if n < 2 || !has_slot(g.blocks[0]) {
+        return local_graph(g, 0);
+    }
+    let entry = match start_plan(g.blocks[0]) {
+        Some(plan) => plan,
+        None => {
+            return g;
+        },
+    };
+    entry.scan(g.blocks[0]);
+    let crosses = false;
+    for id in exit_inputs(g.blocks[0].exit) {
+        if entry.index[id] >= 0 {
+            crosses = true;
+        }
+    }
+    if !crosses {
+        if let Some(first) = rebuild(g.blocks[0], entry) {
+            g.blocks[0] = first;
+        }
+        return local_graph(g, 1);
+    }
+    let rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    let plans: Vec<Option<Plan>> = [Some(entry)];
+    for i in 0..n {
+        rows.push(Vec::new());
+    }
+    let origins = new Origins(entry, rows, [0], filled(entry.index.len(), -1), filled(n, -1));
+    if !origins.trace(g) {
+        return local_graph(g, 0);
+    }
+    for i in 1..n {
+        let needed = false;
+        for source in origins.rows[i] {
+            if source >= 0 && entry.index[source] >= 0 {
+                needed = true;
+                break;
+            }
+        }
+        if needed {
+            if let Some(plan) = start_plan(g.blocks[i]) {
+                origins.prepare(i, g.blocks[i], plan);
+                plans.push(Some(plan));
+                continue;
+            }
+            return g;
+        }
+        plans.push(None);
+    }
+    for i in 0..n {
+        if let Some(plan) = plans[i] {
+            if i > 0 {
+                for j in 0..g.blocks[i].params.len() {
+                    let source = origins.rows[i][j];
+                    if source >= 0 && entry.index[source] < 0 {
+                        plan.escape(j);
+                    }
+                }
+            }
+            if let Some(b) = rebuild(g.blocks[i], plan) {
+                g.blocks[i] = b;
+            }
+        } else if let Some(b) = rewrite(g.blocks[i]) {
             g.blocks[i] = b;
         }
     }
