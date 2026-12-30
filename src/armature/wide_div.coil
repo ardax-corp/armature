@@ -1,5 +1,6 @@
 // Fixed-width restoring division. Build the loop in SSA so values live
 // across a division are threaded through it by the normal graph adapter.
+use arith::Wrapping;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Error;
@@ -39,6 +40,82 @@ fn needs_loop(Vec<Node> nodes, Vec<Width> types) -> bool {
 fn negate_if(Builder out, int x, int sign) -> int {
     let inverted = out.push(Node::Apply(Binary::Xor, x, sign));
     return out.push(Node::Apply(Binary::Sub, inverted, sign));
+}
+
+// Specialize a literal divisor without adding control flow. Work on
+// unsigned magnitudes so even signed minimum has a representable bit.
+fn literal_division(Builder out, int x, Node divisor, bool signed) -> Option<(int, int)> {
+    let (lo, hi) = match divisor {
+        Node::WideConst(a, b) => (a, b),
+        Node::Const(_, n) => (n, n >> 63),
+        default => {
+            return None;
+        },
+    };
+    let w = Width::I128;
+    if lo == 0 && hi == 0 {
+        return Some((out.push(Node::Const(w, -1)), x));
+    }
+    let negative = signed && hi < 0;
+    if negative {
+        hi = if lo == 0 {
+            hi.wrapping_neg()
+        } else {
+            ~hi
+        };
+        lo = lo.wrapping_neg();
+    }
+    if lo != 0 && hi != 0 {
+        return None;
+    }
+    let bit = lo | hi;
+    if (bit & bit.wrapping_sub(1)) != 0 {
+        return None;
+    }
+    let distance = if hi == 0 {
+        0
+    } else {
+        64
+    };
+    while (bit & 1) == 0 {
+        distance += 1;
+        bit = bit >> 1;
+    }
+    if distance == 0 {
+        let zero = out.push(Node::Const(w, 0));
+        let q = if negative {
+            out.push(Node::Apply(Binary::Sub, zero, x))
+        } else {
+            x
+        };
+        return Some((q, zero));
+    }
+    let mask_hi = if lo == 0 {
+        hi.wrapping_sub(1)
+    } else {
+        0
+    };
+    let mask = out.push(Node::WideConst(lo.wrapping_sub(1), mask_hi));
+    let count = out.push(Node::Const(w, distance));
+    if !signed {
+        let q = out.push(Node::Apply(Binary::ShrU, x, count));
+        let r = out.push(Node::Apply(Binary::And, x, mask));
+        return Some((q, r));
+    }
+    // Bias negative dividends by |d|-1 so the arithmetic shift rounds
+    // toward zero. Removing the bias restores the dividend's remainder sign.
+    let top = out.push(Node::Const(w, 127));
+    let sign = out.push(Node::Apply(Binary::ShrS, x, top));
+    let bias = out.push(Node::Apply(Binary::And, sign, mask));
+    let adjusted = out.push(Node::Apply(Binary::Add, x, bias));
+    let q = out.push(Node::Apply(Binary::ShrS, adjusted, count));
+    let low = out.push(Node::Apply(Binary::And, adjusted, mask));
+    let r = out.push(Node::Apply(Binary::Sub, low, bias));
+    if negative {
+        let zero = out.push(Node::Const(w, 0));
+        q = out.push(Node::Apply(Binary::Sub, zero, q));
+    }
+    return Some((q, r));
 }
 
 fn divide(Builder out, int loop_id, int x, int y, bool signed) -> (int, int) {
@@ -173,10 +250,22 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
                         x = a;
                         y = b;
                         signed = signed_op(op);
-                        let (q, r) = divide(out, loop_id, ids[a], ids[b], signed);
+                        let local = b - block.params.len();
+                        let specialized = if local >= 0 {
+                            literal_division(out, ids[a], block.nodes[local], signed)
+                        } else {
+                            None
+                        };
+                        let (q, r) = match specialized {
+                            Some(pair) => pair,
+                            None => {
+                                let pair = divide(out, loop_id, ids[a], ids[b], signed);
+                                loop_id += 2;
+                                pair
+                            },
+                        };
                         quotient = q;
                         remainder = r;
-                        loop_id = loop_id + 2;
                     }
                     ids.push(
                         if op == Binary::DivS || op == Binary::DivU {

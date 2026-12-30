@@ -464,11 +464,23 @@ valid quotient. See [Coil's arithmetic guards](coil.md#integer-traps).
 
 ### I128 division
 
-The built-in targets emit a 128-iteration loop directly in the function.
-Both raw code and ELF objects work without compiler runtime symbols such
-as `__divti3`. Each distinct loop adds code and takes the same number
-of iterations even for small operands. Use I64 division when both values
-fit the narrower operation.
+For a literal power of two in the same block, the built-in targets use
+shifts and masks. This works automatically in functions and graphs. Use
+`Node::Const(Width::I128, 8)` for division by eight or
+`Node::WideConst(0, 1)` for division by 2⁶⁴. The first field of
+`WideConst` holds the low word. Use `Node::WideConst(1 << 63, 0)` for
+positive 2⁶³ since `Const` sign-extends its 64-bit input.
+
+Signed operations also handle negative powers of two. The quotient rounds
+toward zero and a nonzero remainder has the dividend's sign. For example,
+−19 divided by −8 gives 2 with remainder −3. Signed minimum divided by −1
+wraps to signed minimum. A literal zero produces an all-ones quotient and
+returns the dividend as the remainder. These cases need no loop.
+
+Other divisors, including runtime parameters, use a 128-iteration loop
+inside the function. Both paths work without compiler runtime symbols
+such as `__divti3`. Use I64 division when both values fit the narrower
+operation.
 
 If you need both results, request them in the same block with the same
 operand IDs and signedness. The backend reuses the most recent I128

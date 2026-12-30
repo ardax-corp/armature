@@ -194,3 +194,32 @@ test("wide division inside a loop preserves back edges and ignores unreachable d
     assert!(generate_graph(new Aapcs(), g).is_ok());
     assert!(generate_graph(new Lp64d(), g).is_ok());
 }
+
+test("literal wide division skips loops only for zero and powers of two") {
+    let w = Width::I128;
+    for (node, signed, loops) in [
+        (Node::Const(w, 0), false, 0),
+        (Node::Const(w, -1), true, 0),
+        (Node::Const(w, -1), false, 1),
+        (Node::Const(w, 3), true, 1),
+        (Node::WideConst(0, 1), false, 0),
+        (Node::WideConst(0, -8), true, 0),
+        (Node::WideConst(0, -8), false, 1),
+        (Node::WideConst(1, 1), true, 1),
+        (Node::WideConst(-8, -2), true, 1),
+        (Node::WideConst(0, 1 << 63), true, 0),
+    ] {
+        let f = Function::new([w], w);
+        let y = f.push(node);
+        let op = if signed {
+            Binary::DivS
+        } else {
+            Binary::DivU
+        };
+        f.output = f.push(Node::Apply(op, 0, y));
+        let g = as_graph(f);
+        let lowered = expand(g, verify_graph(g)?)?;
+        assert!(lowered.blocks.len() == 1 + 2 * loops);
+        assert!(verify_graph(lowered).is_ok());
+    }
+}

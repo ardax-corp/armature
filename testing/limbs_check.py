@@ -23,6 +23,9 @@ CASES += list(product((45,), range(16, 21), (2,), DISTANCES))
 
 CASES += [(46, op, 2, 0) for op in range(3)]
 CASES += [(47, op, 2, 0) for op in range(2)]
+# Unsigned, signed positive and signed negative literal divisors.
+POWERS = list(product((46,), (0, 1, 3), (2,), range(1, 130)))
+CASES += POWERS
 
 
 def division(x, y, signed):
@@ -91,6 +94,7 @@ def check(arch):
     cpu.mem_map(BASE, DATA - BASE)
     cpu.mem_map(DATA, 8192)
     cpu.mem_map(0x40000, 3 * 4096)
+    cpu.mem_map(0x50000, (len(POWERS) * 512 + 4095) & ~4095)
     rng = random.Random(29)
     runs = pos = 0
     for i, (kind, op, limbs, field) in enumerate(CASES):
@@ -98,7 +102,11 @@ def check(arch):
         start = BASE + 512 * i
         header = 2 if kind >= 43 else 1
         length = int.from_bytes(data[pos:pos + header], "little")
-        if kind == 46:
+        literal = kind == 46 and field != 0
+        if literal:
+            start = 0x50000 + (i - (len(CASES) - len(POWERS))) * 512
+            assert 0 < length <= 512, (arch, op, field, length)
+        elif kind == 46:
             start = 0x40000 + op * 4096
             assert 0 < length <= 4096, (arch, kind, op, length)
         else:
@@ -130,11 +138,18 @@ def check(arch):
         width = 8 * size
         mask = (1 << width) - 1
         edges = [0, 1, mask, mask - 1, 1 << (width - 1), (1 << 64) - 1]
-        pairs = list(product(edges, repeat=2))
-        pairs += [(rng.getrandbits(width), rng.getrandbits(width)) for _ in range(128)]
-        if kind == 46:
-            pairs += [(rng.getrandbits(128), rng.getrandbits(n)) for n in range(129)]
-            pairs += list(product(edges, (3, mask - 2, 1 << 64, (1 << 64) + 1)))
+        if literal:
+            d = (1 << (field - 1)) & mask
+            divisor = (-d if op == 3 else d) & mask
+            around = [(s * d + offset) & mask for s in (-1, 1) for offset in (-1, 0, 1)]
+            values = edges + around + [rng.getrandbits(width) for _ in range(12)]
+            pairs = [(value, divisor) for value in values]
+        else:
+            pairs = list(product(edges, repeat=2))
+            pairs += [(rng.getrandbits(width), rng.getrandbits(width)) for _ in range(128)]
+            if kind == 46:
+                pairs += [(rng.getrandbits(128), rng.getrandbits(n)) for n in range(129)]
+                pairs += list(product(edges, (3, mask - 2, 1 << 64, (1 << 64) + 1)))
         if kind == 43 and 16 <= op <= 20:
             pairs += list(product(edges, DISTANCES))
         if kind == 43 and 21 <= op <= 29:
@@ -149,7 +164,7 @@ def check(arch):
                 cpu.mem_write(STOP - 8, struct.pack("<Q", STOP))
             else:
                 cpu.reg_write(arm.UC_ARM64_REG_LR if arch == "aarch64" else rv.UC_RISCV_REG_RA, STOP)
-            cpu.emu_start(start, STOP, count=100000 if kind == 46 else 4096)
+            cpu.emu_start(start, STOP, count=256 if literal else (100000 if kind == 46 else 4096))
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STOP
             if kind == 46:
                 q, r = division(x, y, op != 0)

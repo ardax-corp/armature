@@ -154,7 +154,24 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         };
         let f = Function::new([w], w);
         let x = f.push(Node::Load(wide, 0));
-        let y = f.push(Node::LoadAt(wide, 0, 16));
+        // Field 0 loads the divisor. Fields 1..128 encode a power of
+        // two, optionally negated (a == 3). Field 129 denotes zero.
+        let unit = if a == 3 {
+            -1
+        } else {
+            1
+        };
+        let y = if d == 0 {
+            f.push(Node::LoadAt(wide, 0, 16))
+        } else if d == 129 {
+            f.push(Node::Const(wide, 0))
+        } else if d < 64 || (d == 64 && a == 3) {
+            f.push(Node::Const(wide, unit << (d - 1)))
+        } else if d == 64 {
+            f.push(Node::WideConst(1 << 63, 0))
+        } else {
+            f.push(Node::WideConst(0, unit << (d - 65)))
+        };
         let q = f.push(Node::Apply(div, x, y));
         let _ = f.push(Node::Store(0, q));
         let r = f.push(Node::Apply(rem, x, y));
