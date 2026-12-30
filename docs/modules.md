@@ -1,6 +1,7 @@
 # Export several functions from one object
 
 For [macOS x86-64](#macos-x86-64) or [Apple Silicon](#apple-silicon), select the Mach-O module below.
+For [Windows x64](#windows-x64), select the COFF module.
 Use `armature::elf::Module` when a translation unit contains several
 C-callable functions. Choose the target once. The result is a little-endian
 ELF64 relocatable object for that target, independent of the host.
@@ -325,3 +326,70 @@ the fields between this storage and the FP return registers. Other
 [buffer results](calls.md#indirect-struct-results) use the caller's
 destination directly. See the [linked example](../testing/darwin.coil)
 and its [C caller and callees](../tests/darwin.c).
+
+## Windows x64
+
+Use `armature::coff::Module::x86_64()` for an AMD64 COFF object. This
+experimental target uses the Microsoft x64 calling convention. Pass the
+C symbol name without a prefix. For example, this definition exports
+`double forward(int tag, double value)` and calls an external function
+with the same prototype.
+
+```coil
+use armature::coff::Module;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::x86_64();
+    let d = Width::F64;
+    let f = Function::new([Width::I32, d], d);
+    f.output = f.push(Node::Direct("consume", [0, 1], d));
+    let _ = m.function("forward", f)?;
+    let object = m.finish()?;
+}
+```
+
+Use the same `declare`, `function`, `graph`, `define` and `define_artifact`
+methods as for ELF. Handle `finish()?` errors for oversized objects.
+Raw artifacts must use Win64 code and `X86Call32` fixups with addend
+-4. The writer emits `IMAGE_REL_AMD64_REL32` with an inline zero
+displacement and keeps the original code intact. Long symbol names
+go in the COFF string table. To generate the
+[complete example](../examples/coff.coil) on Linux, run
+
+```sh
+coil --fold-calls off --root src --root ../coil-stdlib/src examples/coff.coil > combine.obj
+```
+
+For raw code or artifacts pass `new Win64()` from `armature::win64` to
+`generate`, `generate_artifact`, `generate_graph` or `generate_graph_artifact`.
+Use fixed prototypes with I32, I64, Bool, F32 or F64. On Windows C
+`long` is 32 bits. Use `int64_t` or `uint64_t` for I64 values.
+
+| Source position | Integer or pointer | Floating point |
+| --- | --- | --- |
+| 1 | RCX | XMM0 |
+| 2 | RDX | XMM1 |
+| 3 | R8 | XMM2 |
+| 4 | R9 | XMM3 |
+| 5 and later | Eight-byte stack slots | Eight-byte stack slots |
+
+The example receives `tag` in RCX and `value` in XMM1. The caller
+reserves 32 bytes of home space even for a zero-argument call. The
+fifth argument starts at offset 32 from the caller's pre-call RSP.
+Integer results use RAX and floating results use XMM0. For C results
+returned via memory, use `Width::IndirectResult` with the destination
+address in the first I64 position. This shifts the visible arguments
+by one. See [the mixed callback and result example](../testing/win64.coil).
+
+Use scalar wrappers for by-value aggregate and I128 interfaces. Vector
+kernels use scalar expansion. This target emits text and call relocations.
+It does not yet provide Windows unwind records, stack probes, variadic
+calls, DLL import tables or debug information. Avoid exceptions crossing
+generated frames and functions that need to grow the committed stack.
+
+Run `scripts/check-coff.sh` with Clang, lld-link and Python Unicorn on
+Linux. The script also accepts `LLD_LINK` or the linker bundled with a
+Rust toolchain. It links a freestanding PE32+ executable without an SDK
+and checks C calls, nonvolatile registers and stack usage under emulation.
+Native Windows loader and runtime integration remain untested.

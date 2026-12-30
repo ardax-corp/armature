@@ -102,10 +102,9 @@ Use register numbers 0 through 31. Exclude fixed registers from the mask.
 Scratch registers must be distinct and outside the argument list. They may
 be allocatable in a register-only function. Graph allocation always reserves
 `pointer`, and the spill retry reserves both. Reserve any additional
-address scratch your stack encoder needs. The shared convention uses
-eight-byte stack slots, with the first overflow argument at the caller's
-stack pointer. ABIs requiring shadow space or aggregate classification
-will need additional rules.
+address scratch your stack encoder needs. The integer-only path uses
+eight-byte stack slots beginning at the caller's stack pointer. For
+shadow space or natural argument alignment use the scalar path below.
 
 When implementing a custom emitter, handle `Node::Indirect` alongside
 `Node::Call`. Both have the same pointer and argument operands.
@@ -289,6 +288,14 @@ A target can reject these functions with `Error::Unsupported` or call
    bank or their respective spill slots. The target's 64-bit `bits`
    and `to_bits` callbacks must preserve arbitrary bits. These results
    bypass the single-register `record_result` callback.
+
+   For register banks sharing argument positions select
+   `ArgumentStack::Positional`. Supply equally long integer and floating
+   lists and disable floating overflow to integer registers. Each
+   position reserves an eight-byte home slot even for shorter calls.
+   The scalar scheduler leaves holes when moving floating arguments.
+   See [Win64](../src/armature/win64.coil) for an example, including the
+   choice of volatile scratch registers and scalar vector fallback.
 
    For compact stack arguments select `ArgumentStack::Natural(access)`.
    The callback receives code, width, integer register, byte offset from

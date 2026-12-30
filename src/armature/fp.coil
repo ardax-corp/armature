@@ -416,6 +416,7 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
 fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int offset, bool store) {
     match t.abi.stack {
         ArgumentStack::Words => m.stack(code, reg, offset / 8, store),
+        ArgumentStack::Positional => m.stack(code, reg, offset / 8, store),
         ArgumentStack::Natural(access_arg) => access_arg(code, w, reg, offset, store),
     }
 }
@@ -977,6 +978,12 @@ fn arrange_mixed(
             Location::Float(r) => {
                 if w == Width::F64 {
                     doubles = doubles | (1 << r);
+                }
+                // Positional ABIs leave holes in the FP destination list.
+                if t.abi.stack == ArgumentStack::Positional {
+                    while floats.len() < i {
+                        floats.push(-1);
+                    }
                 }
                 floats.push(source(regs[v], words));
             },

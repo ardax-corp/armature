@@ -1,0 +1,72 @@
+use armature::Artifact;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::coff::Module;
+use armature::win64::Win64;
+use armature::win64::target;
+use armature::win64::scalar_target;
+use armature::convention::Location;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::generate;
+use tests::{assert, matches};
+
+test("Win64 selects register banks by position and always reserves home space") {
+    let abi = scalar_target(target()).abi;
+    let w = Width::I64;
+    let s = Width::F32;
+    let d = Width::F64;
+    let none: Vec<Width> = Vec::new();
+    let empty = abi.classify(none, w)?;
+    assert!(empty.stack_bytes == 32);
+    let sig = abi.classify([w, s, w, d, s, Width::Bool, w], d)?;
+    assert!(matches!(Location::Integer(1), sig.args[0]));
+    assert!(matches!(Location::Float(1), sig.args[1]));
+    assert!(matches!(Location::Integer(8), sig.args[2]));
+    assert!(matches!(Location::Float(3), sig.args[3]));
+    assert!(matches!(Location::Stack(32), sig.args[4]));
+    assert!(matches!(Location::Stack(40), sig.args[5]));
+    assert!(matches!(Location::Stack(48), sig.args[6]));
+    assert!(matches!(Location::Float(0), sig.result));
+    assert!(sig.stack_bytes == 56);
+    let buf = abi.classify([w, d, w, w, w], Width::IndirectResult)?;
+    assert!(matches!(Location::Integer(1), buf.args[0]));
+    assert!(matches!(Location::Float(1), buf.args[1]));
+    assert!(matches!(Location::Integer(9), buf.args[3]));
+    assert!(matches!(Location::Stack(32), buf.args[4]));
+    assert!(matches!(Location::Integer(0), buf.result));
+    assert!(abi.classify([w], Width::I64Pair).is_err());
+    assert!(abi.classify([w], Width::F32Pair).is_err());
+    let f = Function::new([Width::I128], Width::I128);
+    f.output = 0;
+    assert!(generate(new Win64(), f).is_err());
+}
+
+test("COFF validates patches and writes a deterministic copy") {
+    let m = Module::x86_64();
+    let bytes: Vec<byte> = [232, 1, 2, 3, 4, 195];
+    let a = new Artifact(bytes, [new Relocation(1, RelocKind::ArmCall26, "external", 0)]);
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("test", a)));
+    a.relocations[0].kind = RelocKind::X86Call32;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("test", a)));
+    a.relocations[0].addend = -4;
+    assert!(matches!(Ok(0), m.define_artifact("test", a)));
+    let first = m.finish()?;
+    assert!(bytes[1] == 1 && bytes[4] == 4);
+    assert!(first[60] == 232 && first[65] == 195);
+    for i in [61, 62, 63, 64] {
+        assert!(first[i] == 0);
+    }
+    assert!(first == m.finish()?);
+    let w = Width::I64;
+    let _ = m.declare("callee", [w], w)?;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("callee", [], w));
+    assert!(m.function("bad", f).is_err());
+    assert!(first == m.finish()?);
+    f.nodes[0] = Node::Direct("callee", [0], w);
+    assert!(matches!(Ok(1), m.function("bad", f)));
+    assert!(first != m.finish()?);
+}

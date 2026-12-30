@@ -1,3 +1,5 @@
+use collections::map::HashMap;
+
 // Format-independent code collection. A target supplies emission callbacks
 // and the size of each supported relocation field (zero rejects a fixup).
 use armature::Artifact;
@@ -136,4 +138,40 @@ impl Unit {
         self.signatures.commit(pending);
         return Ok(id);
     }
+}
+
+// Index all definitions before resolving forward calls. Undefined symbols
+// follow definitions in first-reference order. Each function starts at
+// a 16-byte boundary relative to the beginning of the text section.
+class Text {
+    pub indices: HashMap<string, int>,
+    pub imports: Vec<Vec<byte>>,
+    pub starts: Vec<int>,
+    pub size: int,
+    pub count: int,
+}
+
+fn text_layout(Vec<Definition> functions) -> Text {
+    let indices: HashMap<string, int> = HashMap::new();
+    let imports: Vec<Vec<byte>> = Vec::new();
+    let starts: Vec<int> = Vec::with_capacity(functions.len());
+    let size = 0;
+    let count = 0;
+    for f in functions {
+        indices.insert(f.symbol, starts.len());
+        size = (size + 15) & -16;
+        starts.push(size);
+        size = size + f.body.len();
+        count = count + f.relocations.len();
+    }
+    for f in functions {
+        for r in f.relocations {
+            if !indices.contains(r.symbol) {
+                indices.insert(r.symbol, functions.len() + imports.len());
+                let name = to_bytes(r.symbol);
+                imports.push(name);
+            }
+        }
+    }
+    return new Text(indices, imports, starts, size, count);
 }

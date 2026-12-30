@@ -21,7 +21,7 @@ fn main() {
 ```
 
 The same operation works in graph blocks. A name must be nonempty and
-contain no NUL bytes. Supply argument IDs in declaration order. For ELF, use the exact
+contain no NUL bytes. Supply argument IDs in declaration order. For ELF and [Windows x64 COFF](modules.md#windows-x64), use the exact
 linker symbol name. For [Mach-O](modules.md#macos-x86-64), use the C name
 before the platform adds its leading underscore. [Module signature checks](modules.md#checking-call-signatures)
 ensure typed calls and definitions agree within one object. Declare external
@@ -973,7 +973,8 @@ for register and stack cases.
 
 ## ABI contract
 
-These rules cover incoming and outgoing calls. See
+For [Windows x64](modules.md#windows-x64), use positional registers and the Win64 scalar subset.
+The following rules cover incoming and outgoing Linux calls. See
 [mixed scalar signatures](floating.md#register-and-stack-conventions)
 for register assignments and stack placement.
 

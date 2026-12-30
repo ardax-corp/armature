@@ -1,5 +1,6 @@
 use armature::Code;
 use armature::ir::width_bytes;
+use armature::ir::record_width;
 use armature::ir::single_result;
 use armature::ir::buffer_result;
 use armature::ir::check_signature;
@@ -43,6 +44,8 @@ enum Buffer {
 // offsets. Spills and register saves always use full machine words.
 enum ArgumentStack {
     Words,
+    // Shared argument positions, with one home word per register position.
+    Positional,
     Natural(fn(Code, Width, int, int, bool) -> unit),
 }
 
@@ -52,7 +55,7 @@ class Signature {
     pub stack_bytes: int,
 }
 
-/// Non-variadic scalar convention with independent register sequences.
+/// Non-variadic scalar convention with separate integer and FP banks.
 class Convention {
     pub integer: Abi,
     pub floats: Vec<int>,
@@ -91,6 +94,18 @@ impl Convention {
         let gp = 0;
         let fp = 0;
         let bytes = 0;
+        let positional = self.stack == ArgumentStack::Positional;
+        if positional {
+            if self.integer.args.len() != self.floats.len() || self.float_overflow_to_integer {
+                raise Error::Unsupported("positional arguments require matching register banks");
+            }
+            if record_width(result) || result == Width::I128 {
+                raise Error::Unsupported(
+                    "use an explicit scalar or result buffer for positional calls",
+                );
+            }
+            bytes = self.integer.args.len() * 8;
+        }
         let separate = -1;
         if buffer_result(result) {
             let buffer = match self.buffer {
@@ -125,6 +140,10 @@ impl Convention {
         for w in params {
             if w == Width::I128 {
                 raise Error::Unsupported("expand wide arguments before scalar classification");
+            }
+            if positional {
+                gp = args.len();
+                fp = gp;
             }
             if separate >= 0 && args.len() == 0 {
                 args.push(Location::Integer(separate));

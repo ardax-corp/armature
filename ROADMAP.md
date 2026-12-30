@@ -164,7 +164,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
    with freestanding C code under ld64.lld. Apple arm64 supports
    [struct arguments and results](docs/modules.md#apple-silicon-struct-arguments-and-results).
-   Add native macOS testing and COFF/Win64 with target link tests. Keep host feature detection out of cross builds.
+   [Windows x64](docs/modules.md#windows-x64) links scalar COFF modules
+   with Clang callers under lld-link. Add Windows unwind metadata, stack
+   probing and aggregate classification. Run native Windows and macOS
+   tests. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).

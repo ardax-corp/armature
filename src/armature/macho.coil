@@ -15,7 +15,7 @@ use armature::graph::Graph;
 use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Width;
-use collections::map::HashMap;
+use armature::object::text_layout;
 use string::to_bytes;
 
 const CPU_ARM64 = 0x0100000c;
@@ -176,29 +176,18 @@ fn put_name(Code out, Vec<byte> name) {
 }
 
 fn encode(int cpu, Vec<Definition> functions) -> Result<Vec<byte>, Error> {
-    let indices: HashMap<string, int> = HashMap::new();
-    let imports: Vec<Vec<byte>> = Vec::new();
-    let starts: Vec<int> = Vec::with_capacity(functions.len());
-    let size = 0;
-    let count = 0;
+    let text = text_layout(functions);
+    let indices = text.indices;
+    let imports = text.imports;
+    let starts = text.starts;
+    let size = text.size;
+    let count = text.count;
     let names = 1;
     for f in functions {
-        indices.insert(f.symbol, starts.len());
-        size = (size + 15) & -16;
-        starts.push(size);
-        size = size + f.body.len();
         names = names + f.name.len() + 2;
-        count = count + f.relocations.len();
     }
-    for f in functions {
-        for r in f.relocations {
-            if !indices.contains(r.symbol) {
-                indices.insert(r.symbol, functions.len() + imports.len());
-                let name = to_bytes(r.symbol);
-                names = names + name.len() + 2;
-                imports.push(name);
-            }
-        }
+    for name in imports {
+        names = names + name.len() + 2;
     }
     let reloc = (TEXT_OFFSET + size + 7) & -8;
     let symbols = reloc + count * 8;

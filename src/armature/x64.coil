@@ -863,7 +863,9 @@ fn emit_body(
                                        (divisor != -1 || op == Binary::DivU || op == Binary::RemU);
                             }
                         }
-                        implicit_pair(code, op, wide, dst, lhs, rhs, used, safe);
+                        // RSI and RDI can be nonvolatile on other x86-64 ABIs.
+                        let protected = used | (0xc0 & ~target.abi.available);
+                        implicit_pair(code, op, wide, dst, lhs, rhs, protected, safe);
                     } else if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
@@ -1267,13 +1269,26 @@ fn fp_to_bits(Code code, bool wide, int dst, int src) {
 }
 
 fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    saturate_with(14, 15, code, wide, long, ext, dst, src);
+}
+
+fn saturate_with(
+    int left,
+    int right,
+    Code code,
+    bool wide,
+    bool long,
+    Extension ext,
+    int dst,
+    int src,
+) {
     if ext == Extension::Signed {
         // CVTT returns MIN on invalid input. All nonnegative results are
         // final. Negative ordered inputs also have the desired result.
         truncate_fp(code, wide, long, dst, src);
         code.x86_rr(0x85, dst, dst, long);
         let valid = skip(code, 0x79); // JNS
-        compare_zero(code, wide, src);
+        compare_zero(code, wide, src, right);
         let nan = skip(code, 0x7a); // JP
         let negative = skip(code, 0x72); // JB
         code.x86_rr(0xff, 1, dst, long); // DEC MIN -> MAX
@@ -1286,10 +1301,10 @@ fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src)
         return;
     }
     code.x86_rr(0x33, dst, dst, false);
-    compare_zero(code, wide, src);
+    compare_zero(code, wide, src, right);
     let zero = skip(code, 0x76); // JBE also covers NaN
     if !long {
-        fp_limit(code, wide, src, 32);
+        fp_limit(code, wide, src, right, 32);
         let overflow = skip(code, 0x73); // JAE
         truncate_fp(code, wide, true, dst, src);
         let end = skip(code, 0xeb);
@@ -1298,7 +1313,7 @@ fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src)
         code.emit(255); // OR -1
         code.patch_x86_short(end);
     } else {
-        fp_limit(code, wide, src, 63);
+        fp_limit(code, wide, src, right, 63);
         let high = skip(code, 0x73);
         truncate_fp(code, wide, true, dst, src);
         let end = skip(code, 0xeb);
@@ -1306,8 +1321,8 @@ fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src)
         // Subtracting 2^63 is exact for every input in [2^63, 2^64).
         // Restore bit 63 with BTS. An already set bit indicates the
         // invalid conversion sentinel for inputs >= 2^64.
-        fp_binary(code, FloatOp::Sub, wide, 14, src, 15);
-        truncate_fp(code, wide, true, dst, 14);
+        fp_binary(code, FloatOp::Sub, wide, left, src, right);
+        truncate_fp(code, wide, true, dst, left);
         code.x86_rr(0x0fba, 5, dst, true);
         code.emit(63);
         let valid = skip(code, 0x73); // JNC
@@ -1336,25 +1351,25 @@ fn truncate_fp(Code code, bool wide, bool long, int dst, int src) {
     code.x86_rr(0x0f2c, dst, src, long);
 }
 
-fn compare_zero(Code code, bool wide, int src) {
-    code.x86_rr(0x0f57, 15, 15, false);
+fn compare_zero(Code code, bool wide, int src, int right) {
+    code.x86_rr(0x0f57, right, right, false);
     if wide {
         code.emit(0x66);
     }
-    code.x86_rr(0x0f2e, src, 15, false);
+    code.x86_rr(0x0f2e, src, right, false);
 }
 
-fn fp_limit(Code code, bool wide, int src, int power) {
+fn fp_limit(Code code, bool wide, int src, int right, int power) {
     let bits = if wide {
         (1023 + power) << 52
     } else {
         (127 + power) << 23
     };
-    fp_const(code, wide, 15, bits);
+    fp_const(code, wide, right, bits);
     if wide {
         code.emit(0x66);
     }
-    code.x86_rr(0x0f2e, src, 15, false);
+    code.x86_rr(0x0f2e, src, right, false);
 }
 
 fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {
@@ -1420,6 +1435,10 @@ fn fp_convert(Code code, bool wide, int dst, int src) {
 }
 
 fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
+    unary_with(15, code, op, wide, dst, src);
+}
+
+fn unary_with(int right, Code code, Unary op, bool wide, int dst, int src) {
     if op == Unary::Sqrt {
         code.emit(if wide {
             0xf2
@@ -1447,8 +1466,8 @@ fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
         0x0f54
     };
     if dst == src {
-        fp_const(code, wide, 15, mask);
-        code.x86_rr(opcode, dst, 15, false);
+        fp_const(code, wide, right, mask);
+        code.x86_rr(opcode, dst, right, false);
     } else {
         fp_const(code, wide, dst, mask);
         code.x86_rr(opcode, dst, src, false);

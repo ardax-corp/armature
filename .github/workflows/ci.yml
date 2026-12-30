@@ -21,6 +21,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
+      - run: scripts/check-coff.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-macho.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

@@ -1,0 +1,95 @@
+// Non-variadic Windows x64. Only the volatile registers are allocatable.
+// R10/R11 and XMM4/XMM5 are scratch. Keep XMM6-XMM15 untouched.
+use armature::Artifact;
+use armature::Code;
+use armature::convention::ArgumentStack;
+use armature::convention::Buffer;
+use armature::convention::MixedReturn;
+use armature::fp::FloatTarget;
+use armature::graph::Graph;
+use armature::graph::GraphBackend;
+use armature::graph::generate_graph_artifact;
+use armature::ir::Backend;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::generate_artifact;
+use armature::machine::Abi;
+use armature::machine::Machine;
+use armature::scalar_graph::lower_packed_with;
+use armature::vector_packed::Packing;
+use armature::wide_div::as_graph;
+use armature::x64::emit_nodes;
+use armature::x64::float_target;
+use armature::x64::machine;
+use armature::x64::saturate_with;
+use armature::x64::unary_with;
+
+class Win64 {}
+
+fn target() -> Machine {
+    let m = machine();
+    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 8, -1, []);
+    return m;
+}
+
+fn saturate(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    saturate_with(4, 5, code, wide, long, ext, dst, src);
+}
+
+fn unary(Code code, Unary op, bool wide, int dst, int src) {
+    unary_with(5, code, op, wide, dst, src);
+}
+
+fn scalar_target(Machine m) -> FloatTarget {
+    let t = float_target(m);
+    t.abi.stack = ArgumentStack::Positional;
+    t.abi.floats = [0, 1, 2, 3];
+    t.abi.buffer = Buffer::FirstAndReturn;
+    t.abi.mixed_return = MixedReturn::Unsupported;
+    t.abi.second_integer_result = -1;
+    t.abi.second_float_result = -1;
+    t.available = 15;
+    t.left = 4;
+    t.right = 5;
+    t.saturate = saturate;
+    t.unary = unary;
+    return t;
+}
+
+fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    // Expand vector kernels until the packed scheduler supports a
+    // six-register volatile bank. Internal I128 operations still lower.
+    return lower_packed_with(
+        target(),
+        g,
+        types,
+        scalar_target,
+        emit_nodes,
+        None,
+        Packing::Scalar,
+        true,
+    );
+}
+
+impl Backend for Win64 {
+    pub fn emit_function(Win64 backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+        return lower(as_graph(f), [widths]);
+    }
+}
+
+impl GraphBackend for Win64 {
+    pub fn emit_graph(Win64 backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+        return lower(g, types);
+    }
+}
+
+fn function_body(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Win64(), f);
+}
+
+fn graph_body(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Win64(), g);
+}

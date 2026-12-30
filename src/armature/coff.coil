@@ -1,0 +1,194 @@
+// AMD64 COFF object with a single executable .text section.
+use armature::Artifact;
+use armature::Code;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::object::Unit;
+use armature::object::Definition;
+use armature::object::text_layout;
+use armature::win64::function_body;
+use armature::win64::graph_body;
+use armature::graph::Graph;
+use armature::ir::Function;
+use armature::ir::Error;
+use armature::ir::Width;
+
+const AMD64 = 0x8664;
+
+const TEXT_OFFSET = 60;
+
+fn patch_size(int cpu, Relocation r) -> int {
+    if cpu == AMD64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
+        return 4;
+    }
+    return 0;
+}
+
+class Module {
+    unit: Unit,
+}
+
+impl Module {
+    pub static fn x86_64() -> Module {
+        return new Module(Unit::new(1, AMD64, function_body, graph_body, patch_size));
+    }
+
+    pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        return self.unit.define(name, body);
+    }
+
+    pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
+        return self.unit.define_artifact(name, output);
+    }
+
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.unit.declare(name, params, result);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        return self.unit.function(name, f);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        return self.unit.graph(name, g);
+    }
+
+    pub fn finish() -> Result<Vec<byte>, Error> {
+        return encode(self.unit.functions);
+    }
+}
+
+fn short(Code out, int value) {
+    out.emit(value);
+    out.emit(value >> 8);
+}
+
+fn symbol(Code out, Vec<byte> name, int offset, int section, int strings) -> int {
+    if name.len() <= 8 {
+        for b in name {
+            out.emit(b as int);
+        }
+        let n = name.len();
+        while n < 8 {
+            out.emit(0);
+            n = n + 1;
+        }
+    } else {
+        out.word(0);
+        out.word(strings);
+        strings = strings + name.len() + 1;
+    }
+    out.word(offset);
+    short(out, section);
+    short(out, 0x20); // function
+    short(out, 2); // external, no auxiliary records
+    return strings;
+}
+
+fn long_name(Code out, Vec<byte> name) {
+    if name.len() > 8 {
+        for b in name {
+            out.emit(b as int);
+        }
+        out.emit(0);
+    }
+}
+
+fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
+    let text = text_layout(functions);
+    let strings = 4;
+    for f in functions {
+        if f.name.len() > 8 {
+            strings = strings + f.name.len() + 1;
+        }
+    }
+    for name in text.imports {
+        if name.len() > 8 {
+            strings = strings + name.len() + 1;
+        }
+    }
+    let reloc = TEXT_OFFSET + text.size;
+    let count = text.count;
+    let flags = 0x60500020; // code, 16-byte alignment, executable, readable
+    if count >= 65535 {
+        count = count + 1;
+        flags = flags | 0x01000000;
+    }
+    let symbols = reloc + 10 * count;
+    let end = symbols + 18 * text.indices.len() + strings;
+    if end > 0xffffffff {
+        raise Error::Unsupported("COFF object exceeds format limits");
+    }
+    let out = Code::reserve(end);
+    short(out, AMD64);
+    short(out, 1);
+    out.word(0); // deterministic timestamp
+    out.word(symbols);
+    out.word(text.indices.len());
+    out.word(0); // no optional header or characteristics
+    out.word(0x7865742e); // .text
+    out.word(0x74);
+    out.word(0);
+    out.word(0);
+    out.word(text.size);
+    out.word(TEXT_OFFSET);
+    out.word(if count == 0 {
+        0
+    } else {
+        reloc
+    });
+    out.word(0);
+    short(out, if count >= 65535 {
+        65535
+    } else {
+        count
+    });
+    short(out, 0);
+    out.word(flags);
+    let i = 0;
+    for f in functions {
+        while out.offset() < TEXT_OFFSET + text.starts[i] {
+            out.emit(0x90);
+        }
+        for b in f.body {
+            out.emit(b as int);
+        }
+        i = i + 1;
+    }
+    if count >= 65535 {
+        // IMAGE_SCN_LNK_NRELOC_OVFL includes the count record itself.
+        out.word(count);
+        out.word(0);
+        short(out, 0);
+    }
+    i = 0;
+    for f in functions {
+        for r in f.relocations {
+            let site = text.starts[i] + r.offset;
+            // REL32 measures from the end of the field. Its implicit
+            // addend is zero for the producer's explicit -4 addend.
+            out.replace_word(TEXT_OFFSET + site, 0);
+            out.word(site);
+            out.word(text.indices.get_or(r.symbol, 0));
+            short(out, 4);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    let cursor = 4;
+    for f in functions {
+        cursor = symbol(out, f.name, text.starts[i], 1, cursor);
+        i = i + 1;
+    }
+    for name in text.imports {
+        cursor = symbol(out, name, 0, 0, cursor);
+    }
+    out.word(strings);
+    for f in functions {
+        long_name(out, f.name);
+    }
+    for name in text.imports {
+        long_name(out, name);
+    }
+    return Ok(out.finish());
+}

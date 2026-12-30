@@ -3,7 +3,7 @@
 Armature is a native compiler backend written in Coil. It compiles
 functions with integers, booleans and [F32 and F64 values](docs/floating.md),
 including [branches and loops](docs/blocks.md#floating-point-branches),
-to raw machine code or linkable ELF64 and Mach-O objects
+to raw machine code or linkable ELF64, Mach-O and COFF objects
 with one or more C-callable functions. A Linux x86-64 host can emit all listed objects without
 a cross-assembler, target SDK or linker.
 
@@ -12,6 +12,7 @@ a cross-assembler, target SDK or linker.
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
 | [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
+| [Windows x64](docs/modules.md#windows-x64) (experimental typed APIs) | RCX, RDX | RAX | COFF AMD64 |
 | [macOS arm64](docs/modules.md#apple-silicon) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
 | [macOS x86-64](docs/modules.md#macos-x86-64) (typed APIs) | RDI, RSI | RAX | Mach-O 64 LE |
 
@@ -80,7 +81,7 @@ to run Armature’s optional optimization passes after MIR import.
   Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
-- Use [ELF modules](docs/modules.md) to export several functions in one object.
+- Use [object modules](docs/modules.md) to export several functions in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [named symbols or C function pointers](docs/calls.md) for outgoing calls.
   Pass [small integer structs](docs/calls.md#small-structs-by-value),
@@ -165,6 +166,9 @@ stack writes, stack pointer restoration, wide argument lists, overlapping buffer
 
 For macOS cross-linking from Linux, run `scripts/check-macho.sh` with
 Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-64).
+
+For [Windows x64](docs/modules.md#windows-x64), run `scripts/check-coff.sh`
+with Clang, lld-link and Unicorn. Both checks run on Linux without target SDKs.
 
 ### Differential tests
 
