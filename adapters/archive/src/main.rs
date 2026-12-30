@@ -1,5 +1,7 @@
 //! Optional host tooling for trusted .ccoil files. Coil owns archive validation
 //! and serialization. Armature's Coil adapter owns all instruction lowering.
+mod setup;
+
 use compiler::native_mir::{MirAllocKind, MirBinOp, MirInst, MirTy, NativeBody, archive};
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -291,6 +293,15 @@ fn run() -> Result<(), String> {
         [flag, file, rest @ ..] if flag == "--line-map" => (Some(file), rest),
         rest => (None, rest),
     };
+    let mut bound = HashSet::new();
+    let mut args = args;
+    while let [flag, name, rest @ ..] = args {
+        if flag != "--bound-extern" {
+            break;
+        }
+        bound.insert(name.as_str());
+        args = rest;
+    }
     let (snapshot, args) = match args {
         [flag, file, prefix, rest @ ..] if flag == "--snapshot-map" || flag == "--startup-map" => {
             if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -328,7 +339,7 @@ fn run() -> Result<(), String> {
             std::mem::take(&mut debug.inline_scopes)
         };
         let state = snapshot.map(|(file, prefix, dynamic)| (file, prefix, dynamic, program.startup,
-            program.constants, program.static_word_kinds, program.static_slots));
+            program.constants, program.static_word_kinds, program.static_slots, program.externs));
         (program.native_mir, program.memory, scopes, map.map(|_| debug), state)
     };
     let (bodies, ids) = archive::decode_executable(&section, memory)?;
@@ -342,6 +353,12 @@ fn run() -> Result<(), String> {
     } else {
         let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
         let traverse = output.is_some_and(|(_, closure, _)| closure);
+        let mut state = state;
+        if let Some((_, _, true, startup, _, kinds, _, declarations)) = &mut state
+            && !declarations.is_empty()
+        {
+            *startup = setup::static_externs(&bodies, &ids, startup, kinds, declarations, &bound)?;
+        }
         let roots;
         let selection = if let Some((_, _, true, startup, ..)) = &state {
             if !traverse {
@@ -353,7 +370,7 @@ fn run() -> Result<(), String> {
             selection
         };
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
-        if let Some((file, prefix, dynamic, startup, pool, kinds, count)) = state {
+        if let Some((file, prefix, dynamic, startup, pool, kinds, count, _)) = state {
             snapshot_map(file, prefix, &selected, &startup, &pool, &kinds, count, dynamic.then_some(&ids))?;
         }
         // Preserve source coordinates separately from the executable section.

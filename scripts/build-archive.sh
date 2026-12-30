@@ -13,7 +13,7 @@ fi
 mkdir -p target/archive-driver/src
 ln -sfnT "$(realpath "$source_dir")" target/archive-driver/coil-lang
 cp adapters/archive/Cargo.toml "$source_dir/Cargo.lock" target/archive-driver/
-cp adapters/archive/src/main.rs target/archive-driver/src/
+cp adapters/archive/src/*.rs target/archive-driver/src/
 cargo build --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build
 coil package --release --fold-calls off --allow-read --root src --root adapters \
     --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/native.coil -o target/armature-emit

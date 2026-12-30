@@ -366,6 +366,34 @@ target/armature-emit "$(uname -m)" "$direct" "$work/direct.cnmir" --snapshot-map
     --host 122 test_clock i64 > "$work/direct.o"
 cc -O2 tests/startup.c "$work/direct.o" -o "$work/direct"
 "$work/direct"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc \
+    adapters/fixtures/startup_ffi.coil -o "$work/start-ffi.ccoil"
+ffi_start=(--extern labs distance_abs i64,i64 --startup demo_ --host 122 ticks i64
+           --extern fabs interval_abs f64,f64 --debug-lines --unwind-tables)
+for arch in x86_64 aarch64 riscv64 riscv64+v aarch64-macos x86_64-macos x86_64-windows; do
+    "$driver" "$work/start-ffi.ccoil" --closure distance,interval "$arch" \
+        "$work/start-ffi.o" "${ffi_start[@]}" --optimize
+    for symbol in demo_init distance_abs interval_abs ticks; do
+        grep -aq "$symbol" "$work/start-ffi.o"
+    done
+    if [[ $arch == "$(uname -m)" ]]; then
+        cc -std=c11 -O2 -Wall -Wextra -Werror tests/startup_ffi.c "$work/start-ffi.o" -o "$work/start-ffi"
+        "$work/start-ffi"
+        nm -u "$work/start-ffi.o" | awk '{ print $NF }' | sort > "$work/ffi-imports"
+        printf '%s\n' distance_abs interval_abs ticks | diff -u - "$work/ffi-imports"
+    fi
+done
+# A loader-only setup leaves an empty, callable initialization entry.
+"$driver" "$work/externs.ccoil" --closure weight x86_64 "$work/weight.o" \
+    --startup demo_ --extern labs labs i64,i64 --extern fabs fabs f64,f64
+nm "$work/weight.o" > "$work/weight-symbols"
+grep -q ' T demo_init$' "$work/weight-symbols"
+cc -O2 -DSTARTUP tests/externs.c "$work/weight.o" -lm -o "$work/check-weight"
+"$work/check-weight"
+reject "$work/start-ffi.ccoil" 'requires --extern for "fabs"' --closure distance x86_64 "$work/existing.o" \
+    --startup demo_ --host 122 ticks i64 --extern labs labs i64,i64
+reject "$work/start-ffi.ccoil" 'unsupported MIR host 122' --closure distance,interval x86_64 "$work/existing.o" \
+    --startup demo_ --extern labs labs i64,i64 --extern fabs fabs f64,f64
 reject "$work/math.ccoil" 'requires --libm' power_of x86_64 "$work/existing.o"
 reject "$work/math.ccoil" 'MIR call signature mismatch' remainder_of x86_64 "$work/existing.o" --host 132 wrong f64,i64,i64
 reject "$work/math.ccoil" 'duplicate MIR host binding' power_of x86_64 "$work/existing.o" --libm --host 110 wrong f64,f64,f64

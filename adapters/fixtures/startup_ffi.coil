@@ -1,0 +1,33 @@
+use clock::mono_nanos;
+use io::sync::println;
+
+static let started: int = mono_nanos();
+
+static let elapsed: int = mono_nanos() - started;
+
+static let positive: bool = elapsed > 0;
+
+static let seconds: float = (elapsed as float) / 1000000000.0;
+
+extern "c" {
+    fn labs(int x) -> int;
+    fn fabs(float x) -> float;
+}
+
+#[inline(never)]
+fn distance(int x) -> int {
+    return labs(x - started);
+}
+
+#[inline(never)]
+fn interval(float x) -> float {
+    if positive {
+        return fabs(x - seconds);
+    }
+    return 0.0;
+}
+
+fn main() {
+    println(distance(12).show())?;
+    println(interval(1.0).show())?;
+}

@@ -35,6 +35,7 @@ requests=()
 positions=()
 source_map=()
 snapshot=()
+externs=()
 for ((i=0; i < $#; i++)); do
     case ${options[i]} in
         --snapshot-statics|--startup)
@@ -77,11 +78,15 @@ for ((i=0; i < $#; i++)); do
             ((i+=2)) ;;
         --retain-return|--coil-unwind|--defer) ((i+=1)) ;;
         --coil-static) ((i+=2)) ;;
-        --host|--extern|--static) ((i+=3)) ;;
+        --extern)
+            externs+=(--bound-extern "${options[i+1]:-}")
+            ((i+=3)) ;;
+        --host|--static) ((i+=3)) ;;
         --callback) ((i+=4)) ;;
     esac
 done
-reply=$("$selector" "${source_map[@]}" "${snapshot[@]}" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
+if [[ ${snapshot[0]:-} != --startup-map ]]; then externs=(); fi
+reply=$("$selector" "${source_map[@]}" "${externs[@]}" "${snapshot[@]}" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
 mapfile -t lines <<< "$reply"
 if (( ${#lines[@]} != 1 + ${#positions[@]} )); then
     echo "Unexpected archive selector output. Rebuild with scripts/build-archive.sh" >&2

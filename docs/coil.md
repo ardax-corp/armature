@@ -559,7 +559,7 @@ cc -O2 tests/startup.c target/startup.o -o target/check-startup
 target/check-startup
 ```
 
-The archive driver includes all startup bodies and their dependencies,
+The archive driver follows startup bodies and their dependencies,
 even when the requested functions do not call them directly. It resolves
 the startup table by archive body ID. The generated entry runs the listed
 calls and scalar stores in order. Saved scalar words that precede all
@@ -573,11 +573,43 @@ collide if several startup objects are linked together. The startup entry
 has no source line of its own. Its imported bodies use the usual source
 maps and unwind settings.
 
-This mode supports scalar MIR and explicitly bound host calls. An
-unsupported startup operation, including runtime library loading or heap
-initialization that requires managed objects, can prevent compilation of
-the group. Use [snapshot storage](#embed-scalar-statics-from-a-snapshot)
-when the saved values alone suffice. Choose one storage mode per build.
+This mode supports scalar MIR, explicitly bound host calls and
+[statically linked C functions](#combine-startup-with-c-externs).
+Startup that requires managed objects can prevent compilation of the group.
+Use [snapshot storage](#embed-scalar-statics-from-a-snapshot) when the saved
+values alone suffice. Choose one storage mode per build.
+
+### Combine startup with C externs
+
+With `--startup`, supply [`--extern`](#link-a-scalar-c-extern) for **every
+C declaration in the archive**, including declarations outside the selected
+functions. The archive's setup normally opens libraries and looks up all
+these names. Explicit bindings let the selector keep scalar initializers in
+order and omit the compiler-generated library lookup and its error paths.
+The target linker resolves the symbols used by the selected bodies. Each
+emitted call still has its binding checked against its MIR signature.
+
+This [fixture](../adapters/fixtures/startup_ffi.coil) initializes a timestamp,
+an elapsed duration, a Boolean and a floating-point value before the first
+C call. The [caller](../tests/startup_ffi.c) supplies the clock and two
+replacement functions, so the example needs no runtime loader.
+
+```sh
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off --allow-libc \
+    adapters/fixtures/startup_ffi.coil -o target/start-ffi.ccoil
+scripts/archive-object.sh target/start-ffi.ccoil --closure distance,interval \
+    x86_64 target/start-ffi.o --startup demo_ --host 122 ticks i64 \
+    --extern labs distance_abs i64,i64 --extern fabs interval_abs f64,f64 \
+    --optimize --debug-lines --unwind-tables
+cc -std=c11 -O2 tests/startup_ffi.c target/start-ffi.o -o target/check-start-ffi
+target/check-start-ffi
+```
+
+Call `demo_init()` once even when the only setup was library lookup.
+In that case the generated entry returns immediately. Missing bindings,
+ambiguous symbols across libraries and unrecognized setup sequences fail
+the build. Use this path only if your program can rely on link-time
+resolution and does not depend on dynamic loading side effects or errors.
 
 ## Embed scalar statics from a snapshot
 
