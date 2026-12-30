@@ -149,6 +149,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    facts consumed by Armature’s `simplify::literal` helper. Its caller
    `simplify::value` checks numeric option tags and keeps a retained
    operator live through comparison selection and nested lookups.
+   [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
+   support scalar pair literals, borrowed appends and checked stores.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).

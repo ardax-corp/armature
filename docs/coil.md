@@ -1257,11 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 323 allocation calls, 204 structural comparisons,
-153 string comparisons, 1980 length reads,
-102 word views, 51 packed single-precision views, 1113 indexed reads, 85 two-word reads,
+elements. Link-time wrappers forward 357 allocation calls, 204 structural comparisons,
+153 string comparisons, 2031 length reads,
+102 word views, 51 packed single-precision views, 1113 indexed reads, 119 two-word reads,
+17 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1197 retains and 579 release calls to the
+checks, 85 appends, 34 reference stores, 1231 retains and 579 release calls to the
 real runtime. Of these calls, 35 retains and 26 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2078,7 +2079,7 @@ representation the compiler selected.
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/lanes.coil -o target/lanes.ccoil
-scripts/archive-object.sh target/lanes.ccoil choice_or,choice,sum_pair,weighted,fraction \
+scripts/archive-object.sh target/lanes.ccoil choice_or,choice,sum_pair,weighted,fraction,make_pairs,make_options,append_pair,replace_pair \
     x86_64 target/lanes.o --coil-unwind report_panic
 ```
 
@@ -2115,8 +2116,31 @@ of the callee must supply a literal zero or one in that position, or
 explicitly retain the second word of a two-word vector read before
 returning it. A matching ABI alone cannot establish this ownership.
 
-Only borrowed vector parameters are supported as lane sources. Wider
-elements, managed fields and lane stores require separate lowering.
+### Construct and update two-word vectors
+
+The same command includes these four functions. Supply the live runtime
+context first and check its panic flag after every call.
+
+| Function | Arguments after context | Effect |
+| --- | --- | --- |
+| `make_pairs` | I64 x, I64 y | Returns an owned vector containing (x, y) and (y, x) |
+| `make_options` | I64 x | Returns an owned vector containing Some(x) and None |
+| `append_pair` | Borrowed pair vector, I64 x, I64 y | Appends (x, y) |
+| `replace_pair` | Borrowed pair vector, I64 index, I64 x | Writes (x, x) at index |
+
+Release each constructor result once using the matching Coil runtime.
+The importer accepts a terminal `alloc.lanes` followed by its retain.
+It stages up to 510 scalar words in the stack frame, with consistent
+types per column. `coil_native_alloc` receives kind 8 and the word count.
+On allocation failure, the adapter skips the retain.
+
+The caller supplies a writable vector and keeps it alive for the mutation.
+Use the runtime's normal uniqueness rules before sharing or modifying it.
+Armature calls `coil_native_lane_push` or `coil_native_lane_store` and
+checks the panic flag. A negative or out-of-range index reports reason
+five before calling the store helper. Both fixture mutators return unit
+(an I64 zero). Reads and writes require borrowed vector parameters.
+Wider elements, managed fields and nonzero shape masks are unsupported.
 
 ### Return a string or row from a vector
 

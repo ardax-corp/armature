@@ -766,8 +766,40 @@ def managed_calls():
                "point_words", "--coil-rc")
 
 
+def lane_writes(header, bodies):
+    prefix = header + struct.pack("<I", 1)
+    args = ("--coil-unwind", "panic")
+    data = prefix + bodies["make_pairs"]
+    alloc = struct.pack("<BIBQBI", 16, 2, 9, 0, 0, 4)
+    assert data.count(alloc) == 1
+    for mask, more, count, error in [
+        (1 << 63, 0, 4, "unsupported MIR lane allocation shape"),
+        (0, 1, 4, "unsupported MIR lane allocation shape"),
+        (0, 0, 3, "invalid MIR lane word count"),
+        (0, 0, 512, "invalid MIR lane word count"),
+    ]:
+        bad = struct.pack("<BIBQBI", 16, 2, 9, mask, more, count)
+        reject(data.replace(alloc, bad), error, "make_pairs", *args)
+    for name, tag, fields, helper in [
+        ("append_pair", 47, [3, 0, 1, 2], "coil_native_lane_push"),
+        ("replace_pair", 46, [3, 0, 1, 2, 2], "coil_native_lane_store"),
+    ]:
+        data = prefix + bodies[name]
+        inst = struct.pack("<B" + "I" * len(fields), tag, *fields)
+        shape = struct.pack("<I3Q", 0, 0, 0, 0)
+        assert data.count(inst + shape) == 1
+        for offset in (0, 11, 19, 27):
+            bad = bytearray(shape)
+            bad[offset] = 1
+            reject(data.replace(inst + shape, inst + bad), "unsupported MIR lane write shape", name, *args)
+        reject(data.replace(inst, inst[:5] + struct.pack("<I", 1) + inst[9:]),
+               "borrowed MIR reference", name, *args)
+        reject(data, "invalid MIR unwind symbol", name, "--coil-unwind", helper)
+
+
 def lane_reads():
     header, bodies = fixture_bodies("lanes")
+    lane_writes(header, bodies)
     data = header + struct.pack("<I", 1) + bodies["choice"]
     options = ("choice", "--coil-unwind", "panic")
     read = struct.pack("<B5I3Q", 45, 2, 3, 0, 0, 1, 0, 0, 0)

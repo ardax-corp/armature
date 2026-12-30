@@ -31,7 +31,32 @@ fn fraction(Vec<(float, int)> values, int index) -> float {
     return x + (y as float);
 }
 
+#[inline(never)]
+fn make_pairs(int x, int y) -> Vec<(int, int)> {
+    return [(x, y), (y, x)];
+}
+
+#[inline(never)]
+fn make_options(int x) -> Vec<Option<int>> {
+    return [Some(x), None];
+}
+
+#[inline(never)]
+fn append_pair(Vec<(int, int)> values, int x, int y) {
+    values.push((x, y));
+}
+
+#[inline(never)]
+fn replace_pair(Vec<(int, int)> values, int i, int x) {
+    values[i] = (x, x);
+}
+
 fn main() {
+    let v = make_pairs(3, 4);
+    append_pair(v, 1, 2);
+    replace_pair(v, 0, 8);
+    println(sum_pair(v, 0).show())?;
+    println(choice_or(make_options(7), 0).show())?;
     let opts: Vec<Option<int>> = [Some(9), None];
     println(choice_or(opts, 0).show())?;
     let pairs: Vec<(int, int)> = [(2, 3)];

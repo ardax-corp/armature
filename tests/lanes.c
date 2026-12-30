@@ -9,6 +9,30 @@ extern double weighted(word *, word *, word);
 extern double fraction(word *, word *, word);
 
 static word ctx[5], data[2], calls, fail, reports, cause, retains, drops;
+extern word *make_pairs(word *, word, word);
+extern word *make_options(word *, word);
+extern word append_pair(word *, word *, word, word);
+extern word replace_pair(word *, word *, word, word);
+static word result[4], writes, owners;
+word coil_native_alloc(word *context, word kind, word *words, word count, word extra) {
+    if (context != ctx || *ctx || kind != 8 || count != 4 || extra) __builtin_trap();
+    for (int i = 0; i < 4; i++) result[i] = words[i];
+    if (fail) *ctx = 2;
+    return (word)result;
+}
+word coil_native_lane_push(word *context, word *array, word x, word y, word t, word p, word u) {
+    if (context != ctx || *ctx || array != data || t || p || u) __builtin_trap();
+    ++writes;
+    if (fail) *ctx = 2;
+    else { data[0] = x; data[1] = y; }
+    return (word)array;
+}
+word coil_native_lane_store(word *context, word *array, word i, word x, word y, word t, word p, word u) {
+    if (i) __builtin_trap();
+    coil_native_lane_push(context, array, x, y, t, p, u);
+    return 1;
+}
+
 word coil_native_len(word *array) {
     if (*ctx || array != data) __builtin_trap();
     return 1;
@@ -24,6 +48,7 @@ word coil_native_lane_index(word *context, word *array, word index) {
 
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
+    if (!action && value == (word)result) { ++owners; return 0; }
     if (action == 1) {
         if (retains != 2 || value != data[1] || drops++) __builtin_trap();
     } else if (action || retains >= 2 || value != data[retains++]) __builtin_trap();
@@ -63,5 +88,19 @@ int main(void) {
     if (choice_or(ctx, data, 0) != 123 || drops != 1) return 7;
     data[0] = data[1] = retains = drops = 0;
     if (choice_or(ctx, data, 0) != (word)-17 || drops != 1 || reports) return 8;
+    if (make_pairs(ctx, 3, 5) != result || result[0] != 3 || result[1] != 5 ||
+        result[2] != 5 || result[3] != 3 || owners != 1) return 9;
+    if (make_options(ctx, 13) != result || result[0] != 13 || result[1] != 1 ||
+        result[2] || result[3] || owners != 2) return 10;
+    if (append_pair(ctx, data, 11, 12) || data[0] != 11 || data[1] != 12) return 11;
+    if (replace_pair(ctx, data, 0, 9) || data[0] != 9 || data[1] != 9 || reports) return 12;
+    if (replace_pair(ctx, data, ~0UL, 8) || reports != 1 || cause != 5 || writes != 2) return 13;
+    *ctx = reports = 0;
+    fail = 1;
+    if (make_pairs(ctx, 2, 1) || reports != 1 || cause || owners != 2) return 14;
+    *ctx = reports = 0;
+    if (append_pair(ctx, data, 3, 4) || reports != 1 || cause || writes != 3) return 15;
+    *ctx = reports = 0;
+    if (replace_pair(ctx, data, 0, 4) || reports != 1 || cause || writes != 4) return 16;
     return 0;
 }

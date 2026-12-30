@@ -83,7 +83,9 @@ long __wrap_coil_native_len(long handle) {
 extern long __real_coil_native_alloc(long, long, long, long, long);
 long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long storage) {
     if (!ctx) abort();
-    if (kind == 2) {
+    if (kind == 8) {
+        if (!words || n != 4 || storage) abort();
+    } else if (kind == 2) {
         if (!((!n && !words && !storage) ||
               (n == 3 && words && storage == (21L << 32 | 1)) ||
               (n == 2 && words && storage == (6L << 32 | 2)) ||
@@ -101,7 +103,21 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
     return __real_coil_native_alloc(ctx, kind, words, n, storage);
 }
 
-static unsigned lanes;
+static unsigned lanes, appends, stores;
+extern long __real_coil_native_lane_push(long, long, long, long, long, long, long);
+long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t, long p, long u) {
+    if (!ctx || !handle || y != -5 || t || p || u) abort();
+    ++appends;
+    return __real_coil_native_lane_push(ctx, handle, x, y, t, p, u);
+}
+
+extern long __real_coil_native_lane_store(long, long, long, long, long, long, long, long);
+long __wrap_coil_native_lane_store(long ctx, long handle, long i, long x, long y, long t, long p, long u) {
+    if (!ctx || !handle || i || x != y || t || p || u) abort();
+    ++stores;
+    return __real_coil_native_lane_store(ctx, handle, i, x, y, t, p, u);
+}
+
 extern long __real_coil_native_lane_index(long, long, long);
 long __wrap_coil_native_lane_index(long ctx, long handle, long index) {
     if (!ctx || !handle || index < 0 || index >= __real_coil_native_len(handle)) abort();
@@ -138,7 +154,7 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
             "releases %u empty %u zero_retains %u keeps %u copies %u views %u singles %u unique %u pushes %u "
-            "replacements %u detachments %u structural %u strings %u lanes %u\n",
+            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u\n",
             allocations, lengths, reads, writes, retains, releases, empty_releases, zero_retains, keeps, copies,
-            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes);
+            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores);
 }

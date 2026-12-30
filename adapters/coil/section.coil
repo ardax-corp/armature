@@ -275,8 +275,14 @@ fn checked_index(string handler, int homes, string helper) -> Graph {
     };
     let inputs: Vec<int> = [0, 1, 2];
     let access = Block::new([w, w, w]);
-    let writing = helper == "!store";
-    if writing {
+    let extra = if helper == "!store" {
+        1
+    } else if helper == "!lane_store" {
+        5
+    } else {
+        0
+    };
+    for i in 0..extra {
         inputs.push(entry.params.len());
         entry.params.push(w);
         access.params.push(w);
@@ -297,8 +303,8 @@ fn checked_index(string handler, int homes, string helper) -> Graph {
     let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
     entry.exit = Exit::Branch(valid, new Edge(1, inputs), new Edge(2, args));
     let operands: Vec<int> = [0, 1, 2];
-    if writing {
-        operands.push(3);
+    for i in 0..extra {
+        operands.push(3 + i);
     }
     let word = access.push(Node::Direct(handler + helper, operands, w));
     access.exit = Exit::Return(word);
@@ -2351,6 +2357,57 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Only scalar tuple writes here. A boxed enum fallback would need
+    // validated tag and payload masks, even for packed input vectors.
+    fn lane_write(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        bool store,
+    ) {
+        let dst = self.word()?;
+        if store {
+            if self.width(dst)? != Width::Bool {
+                raise "expected MIR lane store token";
+            }
+        } else if dst >= self.count || self.data[self.types + dst] as int != 3 {
+            raise "expected MIR lane push handle";
+        }
+        let source = self.word()?;
+        self.borrowed_argument(entry, source)?;
+        let args: Vec<int> = [context, source];
+        if store {
+            args.push(self.value(Width::I64)?);
+            args.push(self.temporary(block, Node::Const(Width::I64, trace.record(dst))));
+        }
+        for i in 0..2 {
+            let value = self.word()?;
+            args.push(self.scalar_word(block, value, self.width(value)?));
+        }
+        for i in 0..7 {
+            if self.word()? != 0 {
+                raise "unsupported MIR lane write shape";
+            }
+        }
+        let zero = self.temporary(block, Node::Const(Width::I64, 0));
+        for i in 0..3 {
+            args.push(zero);
+        }
+        if store {
+            let raw = self.temporary(
+                block,
+                Node::Direct(handler + "!lane_writing", args, Width::I64),
+            );
+            block.nodes.push(Node::Convert(Conversion::ToBool, raw));
+        } else {
+            block.nodes.push(Node::Direct(handler + "!lane_push", args, Width::I64));
+        }
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+    }
+
     // Format 35 LaneIndex returns the low word directly and deposits
     // the high word in NATIVE_CTX_RET_HI. Read it only after the bail
     // check, before any other helper can overwrite that context slot.
@@ -2983,6 +3040,57 @@ impl Reader {
         return Ok(dst);
     }
 
+    // The allocator copies a flat sequence of words, including the
+    // high word of each pair. The length here counts words, not rows.
+    fn runtime_lanes(
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+    ) -> Result<int, string> {
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 3 {
+            raise "expected MIR lanes result";
+        }
+        self.expect(9)?;
+        if self.word()? != 0 || self.word()? != 0 || self.octet()? != 0 {
+            raise "unsupported MIR lane allocation shape";
+        }
+        let count = self.word()?;
+        if count % 2 != 0 || count > 4080 / 8 || count > (self.data.len() - self.at) / 4 {
+            raise "invalid MIR lane word count";
+        }
+        let zero = self.temporary(block, Node::Const(Width::I64, 0));
+        let words = if count == 0 {
+            zero
+        } else {
+            self.temporary(block, Node::StackSlot(count * 8))
+        };
+        let widths: Vec<Width> = [];
+        for i in 0..count {
+            let value = self.word()?;
+            let width = self.width(value)?;
+            if i < 2 {
+                widths.push(width);
+            } else if widths[i % 2] != width {
+                raise "mixed MIR lane elements";
+            }
+            let raw = self.scalar_word(block, value, width);
+            let _ = self.temporary(block, Node::StoreAt(words, i * 8, raw));
+        }
+        self.pad_word(0)?;
+        let kind = self.temporary(block, Node::Const(Width::I64, 8));
+        let length = self.temporary(block, Node::Const(Width::I64, count));
+        block
+            .nodes
+            .push(
+                Node::Direct(handler + "!alloc", [context, kind, words, length, zero], Width::I64),
+            );
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+        return Ok(dst);
+    }
+
     // coil_native_alloc copies an array from full-width words, including
     // for byte storage. The runtime owns allocation and object layout.
     fn runtime_array(Source block, string handler, int context) -> Result<int, string> {
@@ -3174,6 +3282,7 @@ impl Reader {
         let statics = false;
         let indexed = false;
         let lanes = false;
+        let lane_stores = false;
         let products = false;
         let field_stores = false;
         let mutations = 0;
@@ -3446,6 +3555,13 @@ impl Reader {
                     }
                     roots = Some(self.extern_roots()?);
                     consumed = i + 9;
+                    continue;
+                }
+                if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
+                    rows.clear();
+                    self.lane_write(entry, block, handler, context, trace, tag == 46)?;
+                    lane_stores = lane_stores || tag == 46;
+                    mutations += 1;
                     continue;
                 }
                 if tag == 45 && scalar_return && !owned && !rows.fresh && pending < 0 {
@@ -3928,6 +4044,14 @@ impl Reader {
                     break;
                 }
                 if tag == 16 && runtime && !owned && !scalar_return {
+                    if pending < 0 &&
+                       i + 2 == count &&
+                       self.at + 4 < self.data.len() &&
+                       self.data[self.at + 4] as int == 9 {
+                        pending = self.runtime_lanes(block, handler, context, trace)?;
+                        checked_helpers = true;
+                        continue;
+                    }
                     if pending < 0 &&
                        self.at + 4 < self.data.len() &&
                        self.data[self.at + 4] as int != 0 {
@@ -4504,6 +4628,18 @@ impl Reader {
                 },
             };
         }
+        if lane_stores {
+            graph = match inline_calls(
+                graph,
+                handler + "!lane_writing",
+                checked_index(handler, 0, "!lane_store"),
+            ) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR lane store";
+                },
+            };
+        }
         if lanes {
             graph = match inline_calls(
                 graph,
@@ -4887,6 +5023,40 @@ fn decode_group(
         }
         let _ = symbols.insert(handler + "!lane_keep", "coil_native_rc");
         let _ = symbols.insert(handler + "!tag_drop", "coil_native_rc");
+        let lane_word = Width::I64;
+        let push_params: Vec<Width> = [
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+        ];
+        let _ = symbols.insert(handler + "!lane_push", "coil_native_lane_push");
+        declare_import(
+            "coil_native_lane_push",
+            new Prototype(push_params, lane_word),
+            handler,
+            signatures,
+        )?;
+        let _ = symbols.insert(handler + "!lane_store", "coil_native_lane_store");
+        let store_params: Vec<Width> = [
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+            lane_word,
+        ];
+        declare_import(
+            "coil_native_lane_store",
+            new Prototype(store_params, lane_word),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!lane_index", "coil_native_lane_index");
         declare_import(
             "coil_native_lane_index",
@@ -5242,6 +5412,8 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_set_field" ||
        symbol == "coil_native_cow_field" ||
        symbol == "coil_native_array_push" ||
+       symbol == "coil_native_lane_push" ||
+       symbol == "coil_native_lane_store" ||
        symbol == "coil_native_lane_index" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_view" ||
