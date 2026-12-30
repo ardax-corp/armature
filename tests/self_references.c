@@ -2,10 +2,11 @@
 // A failed append leaves the old handle and its elements untouched.
 typedef unsigned long word;
 extern word *index_buffers(word *, word, word *);
+extern word *repeat_buffer(word *, word, word *);
 extern word *alternate(word *, word, word *, word *);
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
 static word ctx[5], ids[4], items[7], object[6], owners[2], *entries[6];
-static word paired, alias, step, fail, nids, nitems, reports, queues, kept, copied;
+static word bulk, length, paired, alias, step, fail, nids, nitems, reports, queues, kept, copied;
 
 static int failed(void) {
     if (++step != fail) return 0;
@@ -35,13 +36,26 @@ word coil_native_rc(word *c, word *v, word action) {
     return 0;
 }
 word coil_native_host(word *c, word id, word layout, word *a, word n) {
-    CHECK(c == ctx && !*ctx && id == 113 && !layout && n == 2 && a[1] == 3);
+    CHECK(c == ctx && !*ctx && !layout);
+    if (id == 175) {
+        CHECK(bulk && kept == 1 && step == 2 && n == 3 && length == 5);
+        CHECK(a[0] == (word)items && a[1] == (word)owners && a[2] == length);
+        if (!failed()) {
+            while (nitems < length) {
+                entries[nitems++] = owners;
+                ++owners[0];
+            }
+        }
+        // The helper fills in place. Its result is not a new handle.
+        return 0;
+    }
+    CHECK(id == 113 && n == 2 && a[1] == (bulk ? length : 3));
     CHECK(kept && a[0] == (word)(paired && kept == 1 ? ids : items));
     failed();
     return 0;
 }
 word *coil_native_array_push(word *c, word *v, word value) {
-    CHECK(c == ctx && !*ctx && kept == 1 + paired);
+    CHECK(c == ctx && !*ctx && !bulk && kept == 1 + paired);
     if (paired && nids == nitems) {
         CHECK(nids < 3 && v == ids + nids && value == nids);
         if (!failed()) ++nids;
@@ -99,7 +113,27 @@ static void run(void) {
         CHECK(owners[0] == 1 && owners[1] == 1);
     }
 }
+static void fills(void) {
+    bulk = 1;
+    for (length = 0; length <= 5; length += 5) {
+        for (fail = 0; fail <= (length ? 3 : 2); ++fail) {
+            *ctx = step = nitems = reports = queues = kept = 0;
+            owners[0] = 1;
+            word *v = repeat_buffer(ctx, length, owners);
+            if (fail) {
+                CHECK(!v && reports == queues && reports == (fail == 3 ? 1 : 2));
+            } else {
+                CHECK(!reports && v == items && nitems == length && owners[0] == 1 + length);
+                CHECK(step == (length ? 3 : 2));
+                release_items();
+            }
+            CHECK(owners[0] == 1);
+        }
+    }
+    bulk = 0;
+}
 int main(void) {
+    fills();
     run();
     alias = 1;
     run();

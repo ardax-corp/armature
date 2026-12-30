@@ -6,7 +6,7 @@ import sys
 
 section = Path(sys.argv[1])
 data = section.read_bytes()
-names = ("fill_buffers,pack_buffers,encode_words,index_buffers,alternate,"
+names = ("fill_buffers,pack_buffers,encode_words,index_buffers,alternate,repeat_buffer,"
          "Vec::with_capacity$scalar,Vec::with_capacity$bytes,Vec::with_capacity$ptr")
 command = ["target/armature-emit", "x86_64", names,
            section, "--coil-unwind", "panic", "--defer", "queue_cleanup"]
@@ -43,7 +43,7 @@ reject("IIIBIIB", (3, 0, 41, 52, 35, 20, 0), (3, 0, 37, 52, 35, 20, 0),
 
 # The packed constructor permits only byte-sized appends. Neither an
 # arbitrary integer nor a mask that preserves a ninth bit is sufficient.
-error = "unproven MIR scalar vector constructor"
+error = "incompatible MIR vector storage or constructor"
 # A valid append cannot hide an unmasked value at the other push site.
 reject("BIII", (17, 12, 23, 11), (17, 12, 23, 8), error)
 reject("BIII", (17, 18, 12, 17), (17, 18, 12, 15), error)
@@ -65,6 +65,15 @@ reject("BIII", (17, 10, 28, 5), (17, 10, 28, 1), error)
 reject("BIII", (17, 13, 10, 2), (17, 13, 21, 2), "inactive MIR lane builder")
 for storage in (1, 3):
     reject("BIBII", (16, 1, 0, 0, 2), (16, 1, 0, 0, storage), error)
+
+# A bulk fill has an in-place destination, borrowed element and I64 count.
+fill = (28, 26, 0, 175, 0, 3, 2, 1, 0)
+for i, bad, reason in ((3, 113, "unexpected MIR cleanup word"),
+                       (5, 2, "unexpected MIR cleanup word"),
+                       (6, 1, "inactive MIR vector fill"),
+                       (7, 2, "expected borrowed MIR reference argument"),
+                       (8, 1, "unsupported MIR type 3")):
+    reject("BIBIBIIII", fill, (*fill[:i], bad, *fill[i+1:]), reason)
 
 # Operand order does not matter. A smaller mask and a literal fit too.
 masked = struct.pack("<BBBIII", 3, 5, 0, 15, 13, 14)

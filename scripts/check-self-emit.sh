@@ -19,7 +19,7 @@ target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
     batch,choose_batch,select_batch,last_batch "$work/buffers.cnmir" >/dev/null
 python3 -B testing/buffers.py "$work/buffers.cnmir"
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
-    fill_buffers,pack_buffers,encode_words,index_buffers,alternate "$work/columns.cnmir" >/dev/null
+    fill_buffers,pack_buffers,encode_words,index_buffers,alternate,repeat_buffer "$work/columns.cnmir" >/dev/null
 python3 -B testing/columns.py "$work/columns.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
@@ -42,7 +42,7 @@ for arch in "${targets[@]}"; do
             builder) names=armature::ssa::Builder::push ;;
             buffers) names=batch,choose_batch,select_batch,last_batch; archive=$work/buffers.ccoil ;;
             columns) names=fill_buffers,pack_buffers; archive=$work/buffers.ccoil ;;
-            references) names=index_buffers,alternate; archive=$work/buffers.ccoil ;;
+            references) names=index_buffers,alternate,repeat_buffer; archive=$work/buffers.ccoil ;;
             encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;

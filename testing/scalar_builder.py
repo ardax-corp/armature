@@ -24,7 +24,7 @@ def reject(fmt, before, after, message):
 # Storage comes from the actual allocation, even if the name says scalar.
 for storage in (2, 3):
     reject("BIBII", (16, 1, 0, 0, 1), (16, 1, 0, 0, storage),
-           "unproven MIR scalar vector constructor")
+           "incompatible MIR vector storage or constructor")
 # The original constructor handle is stale at and after the loop header.
 reject("BIII", (17, 9, 3, 1), (17, 9, 2, 1), "inactive MIR lane builder")
 reject("BII", (10, 4, 3), (10, 4, 2), "inactive MIR element")

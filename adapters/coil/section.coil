@@ -1247,7 +1247,7 @@ impl Reader {
             let (key, appends) = binding;
             let storage = self.vector_constructors.get_or(symbols.get_or(key, ""), 0);
             if !valid_vector_storage(storage, appends) {
-                raise "unproven MIR scalar vector constructor";
+                raise "incompatible MIR vector storage or constructor";
             }
         }
         for key in self.tag_releases {
@@ -1476,16 +1476,51 @@ impl Reader {
         self.pad_word(2)?;
         self.pad_word(vector)?;
         self.pad_word(capacity)?;
+        self.vector_host(block, handler, context, trace, dst, 113, [vector, capacity]);
+    }
+
+    // The optimized loop uses the runtime's counted reference fill and
+    // retains its scalar fallback. Both paths use the same storage check.
+    fn fill_references(Source entry, Source block, string handler, int context, Trace trace) {
+        let dst = self.value(Width::I64)?;
+        self.expect(0)?;
+        self.pad_word(175)?; // vec_fill
+        self.expect(0)?;
+        self.pad_word(3)?;
+        let vector = self.builder_handle()?;
+        let item = self.word()?;
+        if !self.is_borrowed_argument(entry, item) {
+            raise "expected borrowed MIR reference argument";
+        }
+        let n = self.value(Width::I64)?;
+        self.vector_host(block, handler, context, trace, dst, 175, [vector, item, n]);
+    }
+
+    fn vector_host(
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int dst,
+        int id,
+        Vec<int> values,
+    ) {
         let w = Width::I64;
-        let words = self.temporary(block, Node::StackSlot(16));
-        let _ = self.temporary(block, Node::StoreAt(words, 0, vector));
-        let _ = self.temporary(block, Node::StoreAt(words, 8, capacity));
-        let host = self.temporary(block, Node::Const(w, 113));
+        let words = self.temporary(block, Node::StackSlot(8 * values.len()));
+        for i in 0..values.len() {
+            let _ = self.temporary(block, Node::StoreAt(words, i * 8, values[i]));
+        }
+        let host = self.temporary(block, Node::Const(w, id));
         let layout = self.temporary(block, Node::Const(w, 0));
-        let count = self.temporary(block, Node::Const(w, 2));
-        block
-            .nodes
-            .push(Node::Direct(handler + "!runtime", [context, host, layout, words, count], w));
+        let count = self.temporary(block, Node::Const(w, values.len()));
+        let args: Vec<int> = [context, host, layout, words, count];
+        let key = handler + "!runtime";
+        if id == 175 {
+            // verify_elements consumes the extra operand before lowering.
+            args.push(values[0]);
+            key = handler + "!reference_fill";
+        }
+        block.nodes.push(Node::Direct(key, args, w));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
     }
@@ -4640,7 +4675,7 @@ impl Reader {
                     constructors.push(key);
                     dual_builder = vector_builder;
                     if !elements.insert(id, 0) {
-                        raise "duplicate MIR scalar constructor";
+                        raise "duplicate MIR vector constructor";
                     }
                     builder = true;
                     vector_builder = true;
@@ -4687,6 +4722,10 @@ impl Reader {
                     constructed = true;
                     break;
                 }
+                if vector_builder && tag == 28 {
+                    self.fill_references(entry, block, handler, context, trace)?;
+                    continue;
+                }
                 if vector_builder && (tag == 17 || tag == 60) {
                     let dst = self.builder_handle()?;
                     let vector = self.builder_handle()?;
@@ -4704,7 +4743,7 @@ impl Reader {
                         raw = self.scalar_word(block, value, self.width(value)?);
                     }
                     if !elements.insert(dst, 0) {
-                        raise "duplicate MIR scalar append";
+                        raise "duplicate MIR vector append";
                     }
                     block
                         .nodes

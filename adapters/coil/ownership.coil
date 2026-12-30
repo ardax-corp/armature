@@ -578,6 +578,17 @@ fn verify_elements(
                         args.push(id);
                     }
                     block.nodes[j] = Node::Direct(key, args, w);
+                } else if builder && key == handler + "!reference_fill" {
+                    // Fill mutates the vector in place. Its I64 result is
+                    // a status word and must never replace a live handle.
+                    let vector = args.pop() ?? -1;
+                    let slot = position(live, vector);
+                    if slot < 0 || slot >= appends.len() || vector == zero || pushed >= 0 {
+                        raise "inactive MIR vector fill";
+                    }
+                    appends[slot] |= REFERENCE_APPEND;
+                    fields.clear();
+                    block.nodes[j] = Node::Direct(handler + "!runtime", args, w);
                 } else if builder && key == handler + "!runtime" {
                     fields.clear();
                     if active < 0 || live[0] == zero {
@@ -762,7 +773,7 @@ fn verify_elements(
                         if (pending_slot == 1 && (active < 0 || live[1] != zero)) ||
                            (pending_slot == 0 && (live != empty || active >= 0)) ||
                            pushed >= 0 {
-                            raise "overlapping MIR scalar builders";
+                            raise "overlapping MIR vector builders";
                         }
                         pushed = block.outputs[j];
                     }

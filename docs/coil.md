@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 737 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 739 allocation calls, 204 structural comparisons,
 153 string comparisons, 4529 length reads,
 102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 319 reservations, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 321 reservations, 2 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 186 appends, 34 reference stores, 2683 retains and 1600 release calls to the
+checks, 186 appends, 34 reference stores, 2685 retains and 1600 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1450,7 +1450,7 @@ verification even if the argument occupies the same machine word.
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o target/buffers.ccoil
-scripts/archive-object.sh target/buffers.ccoil --closure index_buffers,alternate \
+scripts/archive-object.sh target/buffers.ccoil --closure index_buffers,alternate,repeat_buffer \
     x86_64 target/references.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 ```
@@ -1465,11 +1465,19 @@ once. Its elements need no separate releases.
 `index_buffers(context, 3, a)` returns an owned `Indexed` instance with
 size 3, IDs `[0, 1, 2]` and items `[a, a, a]`. Release that instance once.
 
-If an append fails, cleanup receives the last successful vector handle,
+For one repeated input, `repeat_buffer(context, 5, a)` returns five
+references to `a`. Coil can lower the positive-count path to a single
+`vec_fill` call. Provide `coil_native_host` with host 175, layout zero
+and three argument words in order (vector, borrowed item, count).
+The runtime fills the vector in place and acquires one reference for
+each element. Its I64 result is separate from the vector handle. A zero
+count skips the fill. The scalar fallback uses the same storage check.
+
+If an append or bulk fill fails, cleanup receives the last successful vector handle,
 including all earlier entries. For `index_buffers`, the ID vector comes
 first and the pointer vector second. Never queue the borrowed arguments
-separately. These examples use ordinary `arraypush` loops. Consuming
-`$own` variants and bulk reference fills require different lifetime handling.
+separately. These examples require borrowed inputs. Consuming `$own`
+variants of these loops are currently unsupported.
 
 ### Construct an object from several owned results
 
