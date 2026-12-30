@@ -27,6 +27,7 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-memory adapters/fixtures/raw.coil -o "$work/raw.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/externs.coil -o "$work/externs.ccoil"
 coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern32.coil -o "$work/extern32.ccoil"
+coil compile --root "$stdlib" --fold-calls off --auto-par off --allow-libc adapters/fixtures/extern_bool.coil -o "$work/extern-bool.ccoil"
 python3 testing/externs.py "$work"
 callbacks=$work/callbacks.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/callbacks.coil -o "$callbacks"
@@ -149,7 +150,12 @@ for arch in x86_64 aarch64 riscv64; do
         for symbol in copysignf ldexpf ilogbf; do
             grep -q " $symbol " "$work/extern-relocs"
         done
+        "$driver" "$work/extern-bool.ccoil" flag,word,negative "$arch" "$work/extern-bool.o" \
+            "${flags[@]}" --extern choose_flag read_byte bool,bool,i64 --extern choose_word read_word i32,bool,i64 \
+            --extern test_double below_zero bool,f64 --debug-lines --unwind-tables
         if [[ $arch == "$(uname -m)" ]]; then
+            cc tests/extern_bool.c "$work/extern-bool.o" -o "$work/extern-bool"
+            "$work/extern-bool"
             cc tests/extern32.c "$work/extern32.o" -lm -o "$work/extern32"
             "$work/extern32"
             cc tests/externs.c "$work/externs.o" -lm -o "$work/externs"
@@ -240,6 +246,10 @@ coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtu
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines
+reject "$work/extern-bool.ccoil" 'conflicting MIR extern signatures' flag,word x86_64 "$work/existing.o" \
+    --extern choose_flag same bool,bool,i64 --extern choose_word same i32,bool,i64
+reject "$work/extern-bool.ccoil" 'extern result mismatch' flag x86_64 "$work/existing.o" \
+    --extern choose_flag read_byte i32,bool,i64
 reject "$work/extern32.ccoil" 'extern parameter mismatch' scale_two x86_64 "$work/existing.o" \
     --extern ldexpf ldexpf f32,f32,i64
 reject "$work/extern32.ccoil" 'extern result mismatch' copy_sign x86_64 "$work/existing.o" \

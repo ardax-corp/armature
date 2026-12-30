@@ -1,0 +1,28 @@
+use io::sync::println;
+
+extern "c" {
+    fn choose_flag(bool yes, int bits) -> bool;
+    fn choose_word(bool yes, int bits) -> int32;
+    fn test_double(float x) -> bool;
+}
+
+#[inline(never)]
+fn flag(bool enabled, int bits) -> bool {
+    return choose_flag(enabled, bits);
+}
+
+#[inline(never)]
+fn word(bool enabled, int bits) -> int {
+    return choose_word(enabled, bits);
+}
+
+#[inline(never)]
+fn negative(float x) -> bool {
+    return test_double(x);
+}
+
+fn main() {
+    println(flag(true, 2).show())?;
+    println(word(false, 3).show())?;
+    println(negative(-1.0).show())?;
+}

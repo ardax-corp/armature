@@ -430,7 +430,7 @@ the C ABI and library behavior. Cross builds need target libraries at
 link time only.
 
 Use the C function's argument and result widths in `--extern`.
-Coil-facing entry points keep their usual 64-bit scalar representations.
+Coil-facing entry points keep their usual scalar representations.
 
 | Coil extern type | Binding | C type | Conversion at the call |
 | --- | --- | --- | --- |
@@ -438,6 +438,14 @@ Coil-facing entry points keep their usual 64-bit scalar representations.
 | `int32` | `i32` | `int32_t` | Pass the low 32 bits and sign-extend the result |
 | `float` | `f64` | `double` | Passed directly |
 | `float32` | `f32` | `float` | Narrow the argument and widen the result to double |
+| `bool` | `bool` | `uint8_t` | Pass 0 or 1 and test the returned byte for nonzero |
+
+The `bool` rule applies to calls from Coil into C. For example,
+`--extern choose_flag read_byte bool,bool,i64` binds a declaration in
+[extern_bool.coil](../adapters/fixtures/extern_bool.coil) to
+`uint8_t read_byte(uint8_t enabled, int64_t bits)`. Both 2 and 128
+represent true. Higher bits in the return register are ignored.
+Use C `_Bool` for the [Coil-facing entry point](#pass-booleans-from-c).
 
 For example, [scale_two](../adapters/fixtures/extern32.coil) has the
 C-callable entry point `double scale_two(double x, int64_t n)`. It calls

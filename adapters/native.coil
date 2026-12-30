@@ -30,11 +30,11 @@ fn width(string tag, bool foreign) -> Result<Width, string> {
     if tag == "f64" {
         return Ok(Width::F64);
     }
-    if foreign {
-        raise "expected i32, i64, f32 or f64 for extern";
-    }
     if tag == "bool" {
         return Ok(Width::Bool);
+    }
+    if foreign {
+        raise "expected i32, i64, f32, f64 or bool for extern";
     }
     raise "expected i64, f64 or bool";
 }
