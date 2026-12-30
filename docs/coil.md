@@ -1272,12 +1272,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 762 allocation calls, 204 structural comparisons,
-153 string comparisons, 4541 length reads,
-102 word views, 51 packed single-precision views, 2239 indexed reads, 679 two-word reads,
-221 row conversion calls, 337 reservations, 2 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+elements. Link-time wrappers forward 765 allocation calls, 204 structural comparisons,
+153 string comparisons, 4546 length reads,
+102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
+221 row conversion calls, 340 reservations, 4 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 211 appends, 34 reference stores, 2721 retains and 1625 release calls to the
+checks, 214 appends, 34 reference stores, 2724 retains and 1625 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1330,15 +1330,15 @@ scripts/archive-object.sh target/driver.ccoil 'Vec::with_capacity$ptr' \
     x86_64 target/reserve.o --coil-unwind panic --defer queue_cleanup
 ```
 
-The `$scalar`, `$ptr` and `$bytes` variants take the runtime context and
-an I64 capacity. They allocate an empty vector with storage 1, 2 or 3,
+The `$scalar`, `$ptr`, `$bytes` and `$singles` variants take the runtime context
+and an I64 capacity. They allocate an empty vector with storage 1, 2, 3 or 5,
 retain it once and call `coil_native_host(context, 113, 0, args, 2)`
 with the handle and capacity in that order. The caller owns the returned
 handle. Check the context before using it. On failure the result is zero
 and the deferred cleanup hook receives one word, zero for allocation
 failure or the retained handle for reservation failure.
 
-For an empty vector without reservation, select the corresponding
+For scalar words, pointers or bytes without reservation, select the corresponding
 `Vec::new` specialization. It takes only the context. With the same flags
 it checks allocation before retaining and needs no deferred cleanup slot.
 Pointer storage is supported here because there are no elements to retain.
@@ -1405,14 +1405,14 @@ the first source index still to process. Return the end for a complete
 copy or the start to decline without changing the vector. The compiler
 checks for a pending panic before using the result.
 
-The importer also uses this operation to append contiguous I64 loads
+The importer also uses this operation to append contiguous I64 or F64 loads
 from a vector loop with a stop index. If the first request leaves work,
 that loop can issue another request for the remaining range. A failure
 at either request queues the latest destination handle once. The caller
 keeps the source. Other vector push expressions and packed byte
 destinations are outside this path.
 
-### Copy an integer slice
+### Copy an integer or floating-point slice
 
 The [buffer fixture](../adapters/fixtures/buffers.coil) includes
 `shifted(source, offset, count)`, which appends `source[i + offset]`
@@ -1421,7 +1421,7 @@ for each loop index `i` starting at zero. Compile and test it with
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o target/buffers.ccoil
-scripts/archive-object.sh target/buffers.ccoil --closure shifted \
+scripts/archive-object.sh target/buffers.ccoil --closure shifted,shifted_singles,shifted_doubles \
     x86_64 target/shifted.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/test-shifted tests/self_shifted.c target/shifted.o
@@ -1433,6 +1433,20 @@ offset 2 and count 5 request source indices 2 through 6. If the host
 copies two elements and returns 4, the scalar loop resumes at loop
 index 2 and reads source index 4 next. A partial copy never changes
 the destination handle. Scalar appends can change it.
+
+The same calling convention applies to `shifted_doubles` (Coil
+`Vec<float>`) and `shifted_singles` (`Vec<float32>`). Double copies use
+word storage. The scalar continuation treats each word as the bits of
+an F64, including negative zero.
+
+For singles, support empty array allocation with storage code 5 and
+provide `coil_native_view(source, 0, out)` with a two-word output buffer.
+Only state `-3` (packed singles) allows the range request to skip the
+loop's explicit `fround32`. The guard discards the view before the call.
+For any other state the loop restarts at the requested index and rounds
+each F64 to F32, then widens it back to F64 for the runtime append.
+This matters when a vector has widened to word storage. A raw copy
+could otherwise preserve excess precision.
 
 The generated code checks both additions to the source bounds and the
 subtraction that converts the host result back to a loop index. The
@@ -1489,10 +1503,17 @@ Call `pack_buffers(context, 5)` for the same IDs and the byte sequence
 `[254, 255, 0, 1, 2]`. The example casts `i + 254` to `byte`. Coil emits
 an integer AND with 255 for that cast. Armature preserves the mask and
 checks the value before accepting the packed constructor. Each append to
-that vector must supply an integer literal from 0 through 255 or a value
-masked with such a literal. The check is per vector, so the IDs can still
+that vector must supply an integer literal from 0 through 255, a value
+masked with such a literal or a zero-extended boolean. The check is per
+vector, so the IDs can still
 use the full integer range. The importer rejects unproven byte values
 even when the caller expects them to fit at runtime.
+
+For a boolean slice use `--closure shifted_flags` from the same archive.
+Call `shifted_flags(context, source, offset, count)` to return a fresh
+packed vector. The scalar loop checks each index and converts the input
+word to a boolean before appending exactly 0 or 1. For example, offset
+1 and count 2 on `[true, false, true]` return `[false, true]`.
 
 For a packed vector result, `encode_words(context, words)` writes the
 low two bytes of each input word in little-endian order. For example,

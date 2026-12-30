@@ -40,7 +40,7 @@ extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
     if (id == 174) {
         if (!ctx || layout || count != 4 || !args[0] || !args[1] ||
-            args[0] == args[1] || args[2] != extends || args[3] != 3 + extends) abort();
+            args[0] == args[1] || args[2] != (extends != 0) || args[3] != 3 + args[2]) abort();
         ++extends;
         return __real_coil_native_host(ctx, id, layout, args, count);
     }
@@ -69,7 +69,7 @@ long __wrap_coil_native_view(long handle, long store, long *out) {
     if (state == 1) ++views;
     else if (state == -3) ++singles;
     else abort();
-    if (!out[0] || out[1] != 7) abort();
+    if (!out[0] || out[1] != (state == -3 && singles == 1 ? 4 : 7)) abort();
     return state;
 }
 
@@ -114,7 +114,7 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
                        (n == 9 && kinds == 87382))) abort();
     } else {
         if (kind != 0 || (n == 0 ? words != 0 : (!words || (n != 2 && n != 3)))) abort();
-        if (storage != 1 && storage != 3 && !(storage == 2 && !n)) abort();
+        if (storage != 1 && storage != 3 && !((storage == 2 || storage == 5) && !n)) abort();
     }
     ++allocations;
     return __real_coil_native_alloc(ctx, kind, words, n, storage);

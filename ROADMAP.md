@@ -153,9 +153,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
    [Empty vector constructors](docs/coil.md#return-an-empty-vector-with-reserved-capacity)
-   support scalar, pointer and byte storage with checked reservation.
+   support word, pointer, byte and packed single storage with checked reservation.
    [Scalar vector loops](docs/coil.md#build-a-scalar-vector-in-a-loop)
    track a single constructor result through appends and checked reads.
+   [Range copies](docs/coil.md#copy-an-integer-or-floating-point-slice)
+   resume after partial integer or floating-point appends and preserve F32 rounding.
    A completed vector can [move into a new object](docs/coil.md#move-a-completed-vector-into-a-new-object)
    without a second retain.
    [Nested constructors](docs/coil.md#construct-an-object-from-several-owned-results)

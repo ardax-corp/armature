@@ -81,6 +81,9 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    println(shifted_flags([true, false, true], 1, 2)[1].show())?;
+    println(shifted_doubles([1.0, 2.0, 3.0], 1, 2)[1].show())?;
+    println(shifted_singles([1.0 as float32, 2.0 as float32, 3.0 as float32], 1, 2)[1].show())?;
     println(shifted([1, 2, 3], 1, 2)[1].show())?;
     println(build_rows(3, buffers(4))[2].id.show())?;
     println(build_buffers(3)[2].size.show())?;
@@ -240,6 +243,39 @@ fn prepend_numbers(int head, Vec<int> tail) -> Vec<int> {
 #[inline(never)]
 fn shifted(Vec<int> src, int offset, int n) -> Vec<int> {
     let dst: Vec<int> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        dst.push(src[i + offset]);
+        i += 1;
+    }
+    return dst;
+}
+
+#[inline(never)]
+fn shifted_singles(Vec<float32> src, int offset, int n) -> Vec<float32> {
+    let dst: Vec<float32> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        dst.push(src[i + offset]);
+        i += 1;
+    }
+    return dst;
+}
+
+#[inline(never)]
+fn shifted_doubles(Vec<float> src, int offset, int n) -> Vec<float> {
+    let dst: Vec<float> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        dst.push(src[i + offset]);
+        i += 1;
+    }
+    return dst;
+}
+
+#[inline(never)]
+fn shifted_flags(Vec<bool> src, int offset, int n) -> Vec<bool> {
+    let dst: Vec<bool> = Vec::with_capacity(n);
     let i = 0;
     while i < n {
         dst.push(src[i + offset]);

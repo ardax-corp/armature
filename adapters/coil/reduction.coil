@@ -343,3 +343,24 @@ fn bitwise_blocks(Vec<Block> blocks, Binary op) {
     blocks.push(tail);
     blocks.push(single);
 }
+
+// A raw range append can skip fround32 only for already packed input.
+// On other storage return the absolute start to retry every lane.
+fn single_range(string handler) -> Graph {
+    let w = Width::I64;
+    let params: Vec<Width> = [w, w, w, w, w];
+    let entry = Block::new(params);
+    let src = entry.push(Node::LoadAt(w, 3, 8));
+    let zero = entry.push(Node::Const(w, 0));
+    let offset = entry.push(Node::Const(w, 32));
+    let view = entry.push(Node::Apply(Binary::Add, 3, offset));
+    let state = entry.push(Node::Direct(handler + "!view", [src, zero, view], w));
+    let singles = entry.push(Node::Const(w, -3));
+    let packed = entry.push(Node::Apply(Binary::Eq, state, singles));
+    entry.exit = Exit::Branch(packed, new Edge(1, [0, 1, 2, 3, 4]), new Edge(2, [3]));
+    let bulk = Block::new(params);
+    bulk.exit = Exit::Return(bulk.push(Node::Direct(handler + "!runtime", [0, 1, 2, 3, 4], w)));
+    let retry = Block::new([w]);
+    retry.exit = Exit::Return(retry.push(Node::LoadAt(w, 0, 16)));
+    return new Graph([entry, bulk, retry], w);
+}

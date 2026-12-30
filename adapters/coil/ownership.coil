@@ -2,7 +2,7 @@ use coil::transfers::PairEntries;
 
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
-use armature::ir::{Binary, Node, Width, operands};
+use armature::ir::{Binary, Conversion, Node, Width, operands};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
 use coil::mir::Source;
@@ -377,11 +377,14 @@ const WORD_APPEND = 2;
 
 const REFERENCE_APPEND = 4;
 
+const SINGLE_APPEND = 8;
+
 fn valid_vector_storage(int storage, int appends) -> bool {
     return match storage {
         1 => (appends & REFERENCE_APPEND) == 0,
         2 => appends == REFERENCE_APPEND,
         3 => appends == BYTE_APPEND,
+        5 => appends == SINGLE_APPEND,
         default => false,
     };
 }
@@ -393,6 +396,14 @@ fn byte_values(Vec<Source> blocks) -> HashSet<int> {
     let values: HashSet<int> = HashSet::new();
     for block in blocks {
         for j in 0..block.nodes.len() {
+            // The BoolToI32 result is canonical. The explicit zero
+            // extension preserves its range in the runtime word.
+            if j > 0 &&
+               block.nodes[j] == Node::Convert(Conversion::ZeroExtend, block.outputs[j - 1]) {
+                if let Node::Convert(Conversion::BoolToI32, _) = block.nodes[j - 1] {
+                    let _ = values.insert(block.outputs[j]);
+                }
+            }
             if let Node::Const(Width::I64, value) = block.nodes[j] {
                 if value >= 0 && value <= 255 {
                     let _ = values.insert(block.outputs[j]);
@@ -689,7 +700,9 @@ fn verify_elements(
                     // the SSA use), or x | x for a shifted range.
                     block.nodes[j] = Node::Apply(Binary::Or, args[0], args[1]);
                 } else if builder &&
-                          (key == handler + "!reference_fill" || key == handler + "!word_extend") {
+                          (key == handler + "!reference_fill" ||
+                           key == handler + "!word_extend" ||
+                           key == handler + "!single_extend") {
                     // Both hosts mutate in place. Their I64 results must
                     // never replace a live handle.
                     let vector = args.pop() ?? -1;
@@ -697,13 +710,17 @@ fn verify_elements(
                     if slot < 0 || slot >= appends.len() || vector == zero || pushed >= 0 {
                         raise "inactive MIR vector fill";
                     }
-                    if key == handler + "!word_extend" {
+                    let callee = handler + "!runtime";
+                    if key == handler + "!single_extend" {
+                        appends[slot] |= SINGLE_APPEND;
+                        callee = handler + "!single_range";
+                    } else if key == handler + "!word_extend" {
                         appends[slot] |= WORD_APPEND;
                     } else {
                         appends[slot] |= REFERENCE_APPEND;
                     }
                     fields.clear();
-                    block.nodes[j] = Node::Direct(handler + "!runtime", args, w);
+                    block.nodes[j] = Node::Direct(callee, args, w);
                 } else if builder && key == handler + "!runtime" {
                     fields.clear();
                     if active < 0 || live[0] == zero {
@@ -819,6 +836,12 @@ fn verify_elements(
                         }
                         if reference {
                             appends[pending_slot] |= REFERENCE_APPEND;
+                        } else if j >= 2 &&
+                                  block.outputs[j - 1] == args[2] &&
+                                  block.nodes[j - 1] ==
+                                  Node::Convert(Conversion::Bitcast, block.outputs[j - 2]) &&
+                                  block.nodes[j - 2] == Node::Convert(Conversion::Promote, -2) {
+                            appends[pending_slot] |= SINGLE_APPEND;
                         } else if bytes.contains(args[2]) {
                             appends[pending_slot] |= BYTE_APPEND;
                         } else {

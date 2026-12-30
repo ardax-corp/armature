@@ -31,14 +31,14 @@ reject("BBBII", (6, 2, 0, 32, 6), (6, 2, 0, 32, 5), "inactive MIR vector compari
 reject("BBBIII", (4, 5, 0, 34, 32, 33), (4, 5, 0, 34, 33, 32), "unexpected MIR cleanup word")
 loop = (66, 41, 0, 29, 8, 2, 6, 1, 2, 1, 30, 1, 42)
 for i, bad, reason in [(5, 1, "unexpected MIR tag"), (6, 5, "inactive MIR vector fill"),
-                       (7, 3, "unexpected MIR tag"), (8, 0, "unexpected MIR tag"),
+                       (7, 2, "unexpected MIR tag"), (8, 0, "unexpected MIR tag"),
                        (9, 6, "expected borrowed MIR reference argument"),
                        (10, 1, "unsupported MIR type 3"), (11, 3, "unexpected MIR tag")]:
     reject("BIBIIBIBBIIBI", loop, (*loop[:i], bad, *loop[i + 1:]), reason)
 reject("BIIB", (52, 47, 41, 0), (52, 47, 6, 0), "unexpected MIR cleanup word")
 reject("BIII", (34, 56, 0, 55), (34, 56, 1, 55), "wrong MIR range owner")
 reject("BIIB", (53, 48, 5, 0), (53, 48, 6, 0), "wrong MIR range owner")
-for storage in (2, 3):
+for storage in (2, 3, 5):
     reject("BIBII", (16, 1, 0, 0, 1), (16, 1, 0, 0, storage),
            "incompatible MIR vector storage or constructor")
 
@@ -56,3 +56,32 @@ for options in ([], ["--optimize"]):
     assert all(r[2] < 58 for r in body), body
     loads = [r for r in body if r[2] == 42]
     assert len(loads) == 1 and source[loads[0][4]:loads[0][5]] == b"i + offset", loads
+
+# The stopped push and its scalar continuation both need rounding for
+# packed output. A plain double load must never bypass the check.
+section = section.with_name("singles.cnmir")
+subprocess.run(["target/archive-build/debug/armature-select", section.with_name("buffers.ccoil"), "--closure",
+                "shifted_singles", section], check=True, capture_output=True)
+command[2:4] = ["shifted_singles,Vec::with_capacity$singles", section]
+data = section.read_bytes()
+assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+single = (66, 43, 0, 4, 2, 2, 3, 3, 4, 81, 2, 0, 1, 3, 44)
+for i, bad in [(7, 1), (9, 80), (10, 1), (13, 1)]:
+    reject("BIBIIBIBBBBIIBI", single, (*single[:i], bad, *single[i + 1:]), "unexpected MIR tag")
+reject("BIII", (17, 15, 22, 14), (17, 15, 22, 13),
+       "incompatible MIR vector storage or constructor")
+for storage in (2, 3):
+    reject("BIBII", (16, 1, 0, 0, 5), (16, 1, 0, 0, storage),
+           "incompatible MIR vector storage or constructor")
+
+# A packed boolean result requires a canonical append. The unchecked
+# offset and loop index are I64 words with no byte range guarantee.
+section = section.with_name("flags.cnmir")
+subprocess.run(["target/archive-build/debug/armature-select", section.with_name("buffers.ccoil"), "--closure",
+                "shifted_flags", section], check=True, capture_output=True)
+command[2:4] = ["shifted_flags,Vec::with_capacity$bytes", section]
+data = section.read_bytes()
+assert subprocess.run(command, capture_output=True, check=True).stdout.startswith(b"\x7fELF")
+for value in (1, 5, 12):
+    reject("BIII", (17, 14, 21, 13), (17, 14, 21, value),
+           "incompatible MIR vector storage or constructor")

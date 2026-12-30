@@ -209,6 +209,9 @@ array_body READ_ROW, read_row, elements
 array_body BATCH, batch, buffers
 array_body BUILD_BUFFERS, build_buffers, buffers
 three_args SHIFTED, shifted, buffers
+three_args SHIFTED_FLAGS, shifted_flags, buffers
+three_args SHIFTED_DOUBLES, shifted_doubles, buffers
+three_args SHIFTED_SINGLES, shifted_singles, buffers
 array_body PREPEND_NUMBERS, prepend_numbers, buffers
 array_body PREPEND_OWN, prepend_rows$own, buffers
 array_body BUILD_ROWS, build_rows$own, buffers
