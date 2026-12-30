@@ -522,6 +522,23 @@ longer to compile on all three targets. Recheck on an idle host and
 measure the cost of the suffix scan for extra comparison uses when
 introducing the function-wide use tables in #6.
 
+The mixed scalar allocator also uses [integer comparison branches](blocks.md#comparison-branches).
+It retries the full graph with materialized conditions if the combined
+spill, local and result storage exceeds the frame limit. A block can fit
+on its own and still leave insufficient room for another block's locals.
+
+For a size comparison against `dd85d61`, compile the twelve functions
+in `adapters/fixtures/extrema.coil` in declaration order as one object
+with `--coil-unwind report_panic`, without optional graph passes or
+unwind tables. The figures include alignment padding in ELF `.text`.
+They measure code size only.
+
+| Target | Bytes before | Bytes after |
+| --- | ---: | ---: |
+| x86-64 | 29690 | 27129 |
+| AArch64 | 22272 | 21812 |
+| RV64 | 24412 | 23672 |
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

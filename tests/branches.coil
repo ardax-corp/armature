@@ -40,6 +40,23 @@ test("a move-free loop edge becomes one conditional jump") {
     assert!(r.len() == 8 && r[0] == 0x63 as byte && r[1] == 0x60 as byte);
 }
 
+test("integer branches fuse while carrying a floating value around a loop") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::F64]);
+    let cmp = entry.push(Node::Apply(Binary::LtU, 0, 1));
+    entry.exit = Exit::Branch(cmp, new Edge(0, [0, 1, 2]), new Edge(1, [2]));
+    let done = Block::new([Width::F64]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, done], Width::F64);
+    let x = generate_graph(new SystemV(), g)?;
+    let a = generate_graph(new Aapcs(), g)?;
+    let r = generate_graph(new Lp64d(), g)?;
+    // CMP + JB, CMP + B.LO and BLTU with no intermediate Boolean.
+    assert!(x[0] == 0x48 as byte && x[1] == 0x3b as byte && x[4] == 0x82 as byte);
+    assert!(a[3] == 0xeb as byte && a[4] == 0xe3 as byte);
+    assert!(r[0] == 0x63 as byte && r[1] == 0x60 as byte);
+}
+
 test("branch inputs survive intervening calls and shared comparisons keep their value") {
     let w = Width::I64;
     for t in targets() {
@@ -151,6 +168,12 @@ test("comparison fusion cannot push an otherwise valid block past the frame limi
     let alloc = new LocalAllocator(native_machine(Native::SystemV64));
     let (regs, frame, saved) = alloc.allocate(entry).unwrap_or((Vec::new(), 0, Vec::new()));
     assert!(frame == 4080 && regs[cmp] >= 0);
+
+    // A floating return selects the mixed allocator for the whole graph.
+    let done = Block::new([w]);
+    done.exit = Exit::Return(done.push(Node::Const(Width::F64, 0)));
+    let g = new Graph([entry, done], Width::F64);
+    assert!(generate_graph(new SystemV(), g).is_ok());
 }
 
 test("every comparison can be fused or retained for an edge") {

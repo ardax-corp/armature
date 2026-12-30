@@ -284,47 +284,25 @@ fn emit_scalar_graph(
             return emit_float(m, t, f, types[0]);
         }
     }
-    let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
-    let frame = 0;
-    let locals = 0;
-    let wide = 0;
-    for block in g.blocks {
-        let index = plans.len();
-        if block.params.len() > MAX_ARGUMENTS {
-            raise Error::TooManyParameters(block.params.len());
-        }
-        let output = match block.exit {
-            Exit::Return(id) => id,
-            default => -1,
-        };
-        let f = new Function(block.params, g.result, block.nodes, output);
-        let incoming = if index == 0 {
-            sig.args
-        } else {
-            Vec::new()
-        };
-        let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, false))?;
-        if plan.frame > frame {
-            frame = plan.frame;
-        }
-        locals = locals + plan.local_bytes;
-        wide = wide + plan.aligned_bytes;
-        if locals + wide > 4080 - frame {
-            raise Error::FrameLimit(index);
-        }
-        plans.push(plan);
-    }
-    let cursor = frame;
+    // A deferred comparison can increase peak spill pressure. Locals
+    // and result buffers share the frame across all blocks, so retry
+    // planning the whole graph before emitting any instructions.
+    let first = plan_blocks(m, t, g, types, sig, true);
+    let (plans, cursor, aligned, frame, has_locals) = match first {
+        Err(Error::FrameLimit(_)) => plan_blocks(m, t, g, types, sig, false)?,
+        Err(e) => {
+            raise e;
+        },
+        Ok(plan) => plan,
+    };
     let local_bases: Vec<(int, int)> = Vec::new();
-    if locals + wide > 0 {
+    if has_locals {
         local_bases = Vec::with_capacity(n);
     }
-    let (total, aligned) = frame_size(m, frame, locals, wide + result_bytes(sig), n - 1)?;
-    frame = total;
     let base = FIRST_SLOT + frame / 8;
     let homes: Vec<Vec<int>> = Vec::with_capacity(n);
     for plan in plans {
-        if locals + wide > 0 {
+        if has_locals {
             local_bases.push((cursor, aligned));
             aligned = aligned + plan.aligned_bytes;
             cursor = cursor + plan.local_bytes;
@@ -360,4 +338,47 @@ fn emit_scalar_graph(
         frame,
         0,
     );
+}
+
+fn plan_blocks(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Signature sig,
+    bool fuse,
+) -> Result<(Vec<ScalarPlan>, int, int, int, bool), Error> {
+    let n = g.blocks.len();
+    let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
+    let frame = 0;
+    let locals = 0;
+    let wide = 0;
+    for block in g.blocks {
+        let index = plans.len();
+        if block.params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(block.params.len());
+        }
+        let output = match block.exit {
+            Exit::Return(id) => id,
+            default => -1,
+        };
+        let f = new Function(block.params, g.result, block.nodes, output);
+        let incoming = if index == 0 {
+            sig.args
+        } else {
+            Vec::new()
+        };
+        let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, fuse))?;
+        if plan.frame > frame {
+            frame = plan.frame;
+        }
+        locals = locals + plan.local_bytes;
+        wide = wide + plan.aligned_bytes;
+        if locals + wide > 4080 - frame {
+            raise Error::FrameLimit(index);
+        }
+        plans.push(plan);
+    }
+    let (total, aligned) = frame_size(m, frame, locals, wide + result_bytes(sig), n - 1)?;
+    return Ok((plans, frame, aligned, total, locals + wide > 0));
 }

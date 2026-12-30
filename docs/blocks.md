@@ -525,8 +525,10 @@ caller available if you want to fall back to a normal call.
 ## Comparison branches
 
 Use any [integer comparison](typed.md#integer-comparisons) and pass its result to
-`Exit::Branch`. In integer-only graphs, when the branch is the comparison's only consumer, native
+`Exit::Branch`. When the branch is the comparison's only consumer, native
 lowering keeps its operands live until the exit and tests them there.
+This also works in graphs with floating-point values, calls and local
+stack storage. Floating-point comparisons still produce a Boolean first.
 A comparison passed as a call argument, consumed by another instruction
 or forwarded on either edge still produces an I32 value. If extending
 the operand lifetimes exceeds the spill limit, allocation retries with
