@@ -194,6 +194,11 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
+    return riscv64_target(Rv64::baseline());
+}
+
+/// Keep the ISA used by the emitter and the ELF attributes in sync.
+fn riscv64_target(Rv64 cpu) -> (ElfTarget, Frames) {
     let initial: Vec<byte> = [0x0c, 2, 0, 0x08, 8, 0x08, 1];
     let frames = Frames::new(57, 1, initial); // R_RISCV_32_PCREL
     let p = new Profile(
@@ -204,7 +209,7 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
         rv_float,
         rv_nodes,
         PairRule::Split,
-        Packing::Scalar,
+        cpu.packing(),
     );
-    return configure(riscv64_elf(Rv64::baseline()), frames, p);
+    return configure(riscv64_elf(cpu), frames, p);
 }

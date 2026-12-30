@@ -57,6 +57,9 @@ fn main() {
         let values: Vec<int> = [n, 32];
         println(total(values).show())?;
         println(parity(values, 2, 64).show())?;
+        let words: Vec<int> = [n, 4096, -7, n + 3, 10, 11, 12];
+        println(parity(words, 7, 64).show())?;
+        println(words[0].show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
         println(sum_float(floats, -0.125).show())?;

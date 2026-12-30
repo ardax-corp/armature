@@ -110,7 +110,13 @@ fn main() {
 ```
 
 Use the same CPU with `ir::generate` and `graph::generate_graph` or
-pass `riscv64_elf(cpu)` to `Module::with_target`. The vector example
+pass `riscv64_elf(cpu)` to `Module::with_target`. For [stack walking](modules.md#linux-stack-walking),
+obtain a fresh `(format, frames)` pair from
+`armature::elf_unwind::riscv64_target(cpu)` and pass both values to
+`Module::with_unwind(format, frames)?`. This preserves the chosen
+instruction set and architecture attributes. The [Coil archive
+driver](coil.md#reduce-an-integer-vector) accepts `riscv64+v` with
+`--unwind-tables`. The vector example
 also accepts an explicit profile on its command line.
 
 ```sh

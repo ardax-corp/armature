@@ -1,4 +1,9 @@
 // Trace the exact resume position when a reduction stops before a fault.
+#if defined(__linux__) && !defined(CROSS_ENTRY)
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 extern double sum_single(long, long, double);
 extern double product_single(long, long, long);
 extern double sum_float(long, long, double);
@@ -6,7 +11,10 @@ extern double product_float(long, long, long);
 extern long total(long, long), product(long, long);
 extern long common_bits(long, long), any_bits(long, long);
 extern long parity(long, long, long, long);
+extern long parity_range(long, long, long, long, long);
 static long data[32], length, checks, reads, trace[64];
+static long views, state, available;
+static long *storage = data;
 static long panics, reason, site, counted, word;
 #define CTX ((long)&reads)
 #define ARGS CTX, (long)data
@@ -15,6 +23,14 @@ long coil_native_len(long handle) {
     if (handle != (long)data) __builtin_trap();
     ++checks;
     return length;
+}
+long coil_native_view(long handle, long store, long *out) {
+    if (handle != (long)data || store || !out || views++) __builtin_trap();
+    if (state) {
+        out[0] = state == 1 ? (long)storage : 0;
+        out[1] = available;
+    }
+    return state;
 }
 long coil_native_index(long ctx, long handle, long i) {
     if (ctx != CTX || handle != (long)data || i < 0 || i >= length || reads >= 64)
@@ -34,7 +50,7 @@ long report_panic(long ctx, long code, long location) {
     return 0;
 }
 static void reset(void) {
-    reads = panics = checks = counted = 0;
+    views = reads = panics = checks = counted = 0;
 }
 static int success(long got, long expected, long n) {
     if (panics || got != expected || counted != 1 || word != expected || reads != n) return 0;
@@ -119,6 +135,79 @@ static int floating(void) {
         reads != 3 || counted) return 19;
     return 0;
 }
+#if defined(__linux__) && !defined(CROSS_ENTRY)
+// Trap even a single speculative lane past the end of a word view.
+static int boundary(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page < (long)sizeof data) return 34;
+    char *area = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (area == MAP_FAILED || mprotect(area + page, page, PROT_NONE)) return 35;
+    state = 1;
+    for (length = 4; length <= 32; ++length) {
+        available = length;
+        storage = (long *)(area + page - length * sizeof(long));
+        long expected = 19;
+        for (long i = 0; i < length; ++i) {
+            storage[i] = data[i];
+            expected ^= data[i];
+        }
+        reset();
+        if (parity(ARGS, length, 19) != expected || panics || reads || views != 1) return 36;
+    }
+    storage = data;
+    state = 0;
+    return munmap(area, 2 * page) ? 37 : 0;
+}
+#endif
+
+static int bitwise(void) {
+    long seed = -1234567, x = seed, bits = 0, common = -1;
+    unsigned long random = 239;
+    state = 1;
+    for (length = 0; length < 32; ++length) {
+        available = length;
+        long fast = length >= 4, n = fast ? 0 : length;
+        reset();
+        long result = common_bits(ARGS);
+        if (result != common || panics || counted != 1 || word != common || reads != n || views != fast) return 26;
+        reset();
+        result = any_bits(ARGS);
+        if (result != bits || panics || counted != 1 || word != bits || reads != n || views != fast) return 28;
+        reset();
+        result = parity(ARGS, length, seed);
+        if (result != x || panics || counted != 1 || word != x || reads != n || views != fast) return 29;
+        random = random * 6364136223846793005UL + 1;
+        data[length] = (long)random;
+        bits |= data[length];
+        common &= data[length];
+        x ^= data[length];
+    }
+    available = length;
+    for (long start = 1; start <= 8; ++start) {
+        long expected = seed;
+        for (long end = start; end <= length; ++end) {
+            reset();
+            long result = parity_range(ARGS, start, end, seed);
+            long count = end - start, fast = count >= 4;
+            if (result != expected || panics || counted != 1 || word != expected ||
+                reads != (fast ? 0 : count) || views != fast) return 32;
+            if (end < length) expected ^= data[end];
+        }
+    }
+    reset();
+    if (parity_range(ARGS, -1, 6, seed) || !panics || reason != 5 || reads || views) return 33;
+    reset();
+    if (parity(ARGS, 33, seed) || !panics || reason != 5 || site != 3 || reads != 32 || views) return 30;
+    // A short view must not commit a prefix. Packed storage is opaque.
+    available = 31;
+    for (state = 1; state >= -3; --state) {
+        reset();
+        if (!success(parity(ARGS, 32, seed), x, 32) || views != 1) return 31;
+    }
+    state = 0;
+    return 0;
+}
+
 int main(void) {
     long sum = 0, mul = 1, bits = 0, common = -1, x = 17;
     for (length = 0; length <= 24; ++length) {
@@ -159,7 +248,11 @@ int main(void) {
     reset();
     if (product(ARGS) || !panics || reason != 1 || site != 6 || reads != 3 ||
         trace[0] || trace[1] != 1 || trace[2] != 1) return 10;
-    return floating();
+    int status = bitwise();
+#if defined(__linux__) && !defined(CROSS_ENTRY)
+    if (!status) status = boundary();
+#endif
+    return status ? status : floating();
 }
 #ifdef CROSS_ENTRY
 #if defined(__riscv)

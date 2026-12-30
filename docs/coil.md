@@ -203,7 +203,7 @@ The example exits with status zero when both results match.
 ## Bring your own function
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
-Coil entry file, a plain function name and `x86_64`, `aarch64` or [`riscv64`](riscv64.md).
+Coil entry file, a plain function name and `x86_64`, `aarch64`, [`riscv64`](riscv64.md) or `riscv64+v`.
 The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
 after adding guards. The output exports that name. Match `int` with C `int64_t`,
 `bool` with `_Bool` and `float` with `double`, including the result. The script replaces the output on success.
@@ -388,7 +388,7 @@ infer indirect call targets. Unsupported instructions in any selected body
 fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
-The command accepts `x86_64`, `aarch64` or `riscv64`. After the output
+The command accepts `x86_64`, `aarch64`, `riscv64` or [`riscv64+v`](riscv64.md#opting-into-the-vector-extension). After the output
 path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--static`,
 `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing
@@ -770,8 +770,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 951 length reads,
-713 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 985 length reads, 17 read-only word views,
+713 indexed reads, 153 indexed writes, 255 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -974,13 +974,13 @@ explicit row owners require separate lowering.
 
 The [reduction example](../adapters/fixtures/reduce.coil) uses ordinary
 Coil loops. The compiler emits a `vecloop` followed by a scalar loop that
-can resume at the first unprocessed element. Compile the five integer functions
+can resume at the first unprocessed element. Compile the six integer functions
 with the [archive driver](#compile-selected-functions-from-a-coil-archive).
 
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/reduce.coil -o target/reduce.ccoil
-scripts/archive-object.sh target/reduce.ccoil total,parity,product,common_bits,any_bits \
+scripts/archive-object.sh target/reduce.ccoil total,parity,product,common_bits,any_bits,parity_range \
     x86_64 target/reduced.o --coil-unwind report_panic 2>target/reduced.sites
 ```
 
@@ -996,17 +996,40 @@ before using a result.
 | `common_bits(ctx, xs)` | Bitwise AND | −1 |
 | `any_bits(ctx, xs)` | Bitwise OR | 0 |
 | `parity(ctx, xs, n, seed)` | XOR the first `n` elements into `seed` | `seed` for nonpositive `n` |
+| `parity_range(ctx, xs, start, end, seed)` | XOR elements from `start` up to but excluding `end` into `seed` | `seed` if `end <= start` |
 
 A positive `n` larger than the vector length reports a bounds failure at
-the first missing element. The adapter checks the reduction range once
-and uses `coil_native_index` to load each element in order. If a sum or
-product would overflow, it passes the previous accumulator and failing
-position to Coil's scalar continuation. For example, summing
+the first missing element. The adapter checks the reduction range once.
+Checked sums and products use `coil_native_index` to load each element in
+order. If an operation would overflow, the adapter passes the previous
+accumulator and failing position to Coil's scalar continuation. For example, summing
 `[9223372036854775807, 1, -1]` reports overflow on the second element,
 even though the mathematical sum fits in I64.
 
-This implementation uses scalar operations on all targets. It accepts
-format 35 reductions with a stop position, one I64 load from a borrowed
+For `common_bits`, `any_bits`, `parity` and `parity_range`, link
+`coil_native_view` from the matching Coil runtime as well. A valid range of at least four elements
+requests a read-only view with `coil_native_view(xs, 0, out)`. State 1
+supplies a pointer and a word count in the two slots of `out`. If that
+count covers the requested range, the generated loop reads four words
+at a time using a [vector kernel](vectors.md), then handles up to three
+remaining words individually. The loop makes no runtime calls while using
+the pointer. It reuses the 16-byte view buffer for partial results.
+The archive driver uses SSE2 on x86-64, NEON on AArch64 and scalar
+instructions on baseline RISC-V. Short ranges, unavailable views, packed
+storage and insufficient view lengths use the indexed path.
+
+Select `riscv64+v` explicitly to pack the loop on a RISC-V V 1.0 target
+with VLEN of at least 128 bits. The archive and binary MIR drivers both
+accept this profile, including with unwind tables. The build host does
+not need vector hardware.
+
+```bash
+scripts/archive-object.sh target/reduce.ccoil parity_range riscv64+v target/parity-v.o \
+    --coil-unwind report_panic --optimize --unwind-tables --debug-lines 2>target/parity-v.sites
+readelf -A target/parity-v.o
+```
+
+The adapter accepts format 35 reductions with a stop position, one I64 load from a borrowed
 vector parameter and no stores. It preserves the compiler's optional
 final `coil_native_rc` call on the result word. Link the matching runtime
 for this call, length and index helpers, and supply the panic hook.

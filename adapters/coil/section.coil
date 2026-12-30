@@ -1788,13 +1788,14 @@ impl Reader {
             raise "MIR reduction stores unsupported";
         }
         let stop = self.value(w)?;
+        let args: Vec<int> = [context, array, start, limit, offset, init];
+        if fold >= 2 && fold < FLOAT_BASE {
+            // The caller owns the scratch across the inlined loop.
+            args.push(self.temporary(block, Node::StackSlot(16)));
+        }
         let pair = self.temporary(
             block,
-            Node::Direct(
-                handler + "!fold" + fold.show(),
-                [context, array, start, limit, offset, init],
-                Width::I128,
-            ),
+            Node::Direct(handler + "!fold" + fold.show(), args, Width::I128),
         );
         if floating {
             let bits = self.temporary(block, Node::Word(pair, 0));
@@ -2873,6 +2874,13 @@ fn decode_group(
             handler,
             signatures,
         )?;
+        let _ = symbols.insert(handler + "!view", "coil_native_view");
+        declare_import(
+            "coil_native_view",
+            new Prototype([Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!index", "coil_native_index");
         declare_import(
             "coil_native_index",
@@ -3163,6 +3171,7 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_unwind" ||
        symbol == "coil_native_defer" ||
        symbol == "coil_native_index" ||
+       symbol == "coil_native_view" ||
        symbol == "coil_native_len" ||
        symbol == "coil_native_alloc" ||
        symbol == "coil_native_rc" {

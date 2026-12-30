@@ -49,3 +49,13 @@ for arch in aarch64 riscv64; do
     done
     echo "$arch binary MIR recursive, mixed scalar, host and numeric calls passed"
 done
+# The C caller stays on the base ISA. Only Armature's view loop uses V.
+for mode in reduce reduce-opt; do
+    clang --target=riscv64-linux-gnu -march=rv64imfd -mabi=lp64d -fuse-ld=lld \
+        -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -nostdlib -static \
+        -DCROSS_ENTRY -Wl,-e,_start tests/reduce.c "target/rvv-$mode.o" -o "target/rvv-$mode"
+    for bits in 128 256 512; do
+        qemu-riscv64 -cpu "rv64,v=true,vlen=$bits,vext_spec=v1.0" "target/rvv-$mode"
+    done
+    echo "RVV $mode passed at VLEN 128, 256 and 512"
+done

@@ -10,6 +10,7 @@ use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
 use coil::guards::guard;
+use armature::vector::{Kernel, Shape, Step};
 
 // Internal expansion slots. Format 35 uses the same opcodes for
 // integer and floating-point sums and products.
@@ -44,14 +45,21 @@ fn reduction(string handler, int fold) -> Graph {
     // context, array, position, exclusive end, offset, accumulator
     let w = Width::I64;
     let params: Vec<Width> = [w, w, w, w, w, acc];
-    let entry = Block::new(params);
+    let bitwise = fold >= 2 && fold < FLOAT_BASE;
+    let initial: Vec<Width> = [w, w, w, w, w, acc];
+    let inputs: Vec<int> = [0, 1, 2, 3, 4, 5];
+    if bitwise {
+        initial.push(w);
+        inputs.push(6);
+    }
+    let entry = Block::new(initial);
     let loop_args: Vec<int> = [0, 1, 2, 3, 4, 5];
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
-    entry.exit = Exit::Branch(more, new Edge(1, loop_args), new Edge(4, [5, 2]));
+    entry.exit = Exit::Branch(more, new Edge(1, inputs), new Edge(4, [5, 2]));
 
     // Validate the complete range once. A bad range hands all work
     // back to the original checked scalar loop.
-    let range = Block::new(params);
+    let range = Block::new(initial);
     let length = range.push(Node::Direct(handler + "!len", [1], w));
     let start = range.push(Node::Apply(Binary::Add, 2, 4));
     let (overflow, _) = guard(range, Binary::Add, 2, 4, start);
@@ -61,7 +69,12 @@ fn reduction(string handler, int fold) -> Graph {
     let large = range.push(Node::Apply(Binary::GtU, count, room));
     let bad = range.push(Node::Apply(Binary::Or, overflow, outside));
     let skip = range.push(Node::Apply(Binary::Or, bad, large));
-    range.exit = Exit::Branch(skip, new Edge(4, [5, 2]), new Edge(2, loop_args));
+    let valid = if bitwise {
+        new Edge(5, [0, 1, 2, 3, 4, 5, start, count, 6])
+    } else {
+        new Edge(2, loop_args)
+    };
+    range.exit = Exit::Branch(skip, new Edge(4, [5, 2]), valid);
 
     let body = Block::new(params);
     let index = body.push(Node::Apply(Binary::Add, 2, 4));
@@ -109,5 +122,79 @@ fn reduction(string handler, int fold) -> Graph {
         0
     };
     done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
-    return new Graph([entry, range, body, advance, done], Width::I128);
+    let blocks: Vec<Block> = [entry, range, body, advance, done];
+    if bitwise {
+        bitwise_blocks(blocks, handler, op, loop_args);
+    }
+    return new Graph(blocks, Width::I128);
+}
+
+// The range check has already proved start + count <= length. Only
+// associative bitwise folds may regroup lanes. Keep the view local to
+// this call-free region and never read its output on an unknown state.
+fn bitwise_blocks(Vec<Block> blocks, string handler, Binary op, Vec<int> args) {
+    let w = Width::I64;
+    let scalar = new Edge(2, args);
+    // 5-7 carry the original arguments, start, count and scratch pointer.
+    let choose = Block::new([w, w, w, w, w, w, w, w, w]);
+    let four = choose.push(Node::Const(w, 4));
+    let full = choose.push(Node::Apply(Binary::GeU, 7, four));
+    choose.exit = Exit::Branch(full, new Edge(6, [0, 1, 2, 3, 4, 5, 6, 7, 8]), scalar);
+    let setup = Block::new([w, w, w, w, w, w, w, w, w]);
+    let slot = 8;
+    let zero = setup.push(Node::Const(w, 0));
+    let state = setup.push(Node::Direct(handler + "!view", [1, zero, slot], w));
+    let plain = setup.push(Node::Const(w, 1));
+    let words = setup.push(Node::Apply(Binary::Eq, state, plain));
+    let view = Block::new([w, w, w, w, w, w, w, w, w]);
+    let data = view.push(Node::Load(w, 6));
+    let len = view.push(Node::LoadAt(w, 6, 8));
+    let last = view.push(Node::Apply(Binary::Add, 7, 8));
+    let fits = view.push(Node::Apply(Binary::LeU, last, len));
+    let shift = view.push(Node::Const(w, 3));
+    let offset = view.push(Node::Apply(Binary::Shl, 7, shift));
+    let first = view.push(Node::Apply(Binary::Add, data, offset));
+
+    // Reuse the view's two-word output buffer for the two partials.
+    let pair = Kernel::new(Shape::I64x2, 2);
+    pair.output = pair.push(Step::Apply(op, 0, 1));
+    let group = Block::new([w, w, w, w, w]);
+    let stride = group.push(Node::Const(w, 16));
+    let second = group.push(Node::Apply(Binary::Add, 0, stride));
+    let tmp = group.push(Node::Vector(pair, [4, 0, second]));
+    let a = group.push(Node::Load(w, tmp));
+    let b = group.push(Node::LoadAt(w, tmp, 8));
+    let combined = group.push(Node::Apply(op, a, b));
+    let next = group.push(Node::Apply(op, 3, combined));
+    let cursor = group.push(Node::Apply(Binary::Add, second, stride));
+    let step = group.push(Node::Const(w, 4));
+    let left = group.push(Node::Apply(Binary::Sub, 1, step));
+    let more = group.push(Node::Apply(Binary::GeU, left, step));
+    group.exit = Exit::Branch(
+        more,
+        new Edge(8, [cursor, left, 2, next, 4]),
+        new Edge(9, [cursor, left, 2, next]),
+    );
+
+    let tail = Block::new([w, w, w, w]);
+    let empty = tail.push(Node::Const(w, 0));
+    let done = tail.push(Node::Apply(Binary::Eq, 1, empty));
+    tail.exit = Exit::Branch(done, new Edge(4, [3, 2]), new Edge(10, [0, 1, 2, 3]));
+    let single = Block::new([w, w, w, w]);
+    let element = single.push(Node::Load(w, 0));
+    let updated = single.push(Node::Apply(op, 3, element));
+    let eight = single.push(Node::Const(w, 8));
+    let ptr = single.push(Node::Apply(Binary::Add, 0, eight));
+    let one = single.push(Node::Const(w, 1));
+    let rest = single.push(Node::Apply(Binary::Sub, 1, one));
+    single.exit = Exit::Jump(new Edge(9, [ptr, rest, 2, updated]));
+
+    setup.exit = Exit::Branch(words, new Edge(7, [0, 1, 2, 3, 4, 5, slot, 6, 7]), scalar);
+    view.exit = Exit::Branch(fits, new Edge(8, [first, 8, 3, 5, 6]), scalar);
+    blocks.push(choose);
+    blocks.push(setup);
+    blocks.push(view);
+    blocks.push(group);
+    blocks.push(tail);
+    blocks.push(single);
 }

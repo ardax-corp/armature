@@ -14,7 +14,7 @@ def functions(path, machine=243):
     table = subprocess.check_output(["readelf", "-Ws", path], text=True)
     symbols = {}
     for fields in map(str.split, table.splitlines()):
-        if len(fields) == 8 and fields[3] == "FUNC":
+        if len(fields) == 8 and fields[3] == "FUNC" and fields[6] != "UND":
             section = headers + int(fields[6]) * stride
             start = struct.unpack_from("<Q", data, section + 24)[0] + int(fields[1], 16)
             symbols[fields[-1]] = data[start:start + int(fields[2])]

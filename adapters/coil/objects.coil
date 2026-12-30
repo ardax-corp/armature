@@ -9,12 +9,25 @@ use conv::parse_int;
 use armature::builtins::linux_elf;
 use armature::builtins::linux_target;
 use armature::elf::Module;
+use armature::builtins::riscv64_elf;
+use armature::elf_unwind::riscv64_target;
+use armature::rv64::Rv64;
 
 fn object_module(string arch, bool tables) -> Result<Module, string> {
-    if tables {
+    let built = if arch == "riscv64+v" {
+        let cpu = Rv64::with_v();
+        if tables {
+            let (format, frames) = riscv64_target(cpu);
+            Module::with_unwind(format, frames)
+        } else {
+            Module::with_target(riscv64_elf(cpu))
+        }
+    } else if tables {
         return Ok(Module::unwind(linux_target(arch)?));
-    }
-    return match Module::with_target(linux_elf(arch)?) {
+    } else {
+        Module::with_target(linux_elf(arch)?)
+    };
+    return match built {
         Ok(m) => Ok(m),
         Err(_) => {
             raise "invalid ELF target";

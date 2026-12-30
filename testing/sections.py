@@ -5,6 +5,7 @@ non-inlined scalar functions next to one another immediately before main.
 Keep inline scopes intact and rebuild the body count for each test.
 """
 from pathlib import Path
+from elf_functions import functions as elf_functions
 import os
 import re
 import struct
@@ -702,7 +703,7 @@ def owned_reads():
 def reductions():
     header, bodies = fixture_bodies("reduce")
     names = ["total", "parity", "product", "common_bits", "any_bits", "sum_float", "product_float",
-             "sum_single", "product_single"]
+             "sum_single", "product_single", "parity_range"]
     path = Path("target/reduce.cnmir")
     path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/reduce.coil").read_bytes()
@@ -716,13 +717,33 @@ def reductions():
         obj = Path(f"target/{arch}-reduce.o")
         obj.write_bytes(run.stdout)
         Path(f"target/{arch}-reduce-opt.o").write_bytes(optimized.stdout)
-        assert b"!fold" not in subprocess.check_output(["nm", "-u", obj])
+        for variant in (obj, Path(f"target/{arch}-reduce-opt.o")):
+            symbols = subprocess.check_output(["nm", "-u", variant])
+            assert b"!fold" not in symbols and b"coil_native_view" in symbols
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [source[r[4]:r[5]].strip() for r in rows] == [
             b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"i += 1",
             b"xs[i]", b"acc * xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
             b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
-            b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+            b"xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+    for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
+        rvv = subprocess.run(["target/test-section", "riscv64+v", ",".join(names), path,
+                              "--coil-unwind", "report_panic", *flags], capture_output=True, check=True)
+        assert rvv.stderr == run.stderr
+        obj = Path(f"target/rvv-reduce{suffix}.o")
+        obj.write_bytes(rvv.stdout)
+        attrs = subprocess.check_output(["readelf", "-A", obj])
+        assert b"_v1p0" in attrs and b"zvl128b1p0" in attrs
+        assert (b".eh_frame" in subprocess.check_output(["readelf", "-SW", obj])) == bool(flags)
+        packed = elf_functions(obj)
+        base = elf_functions(Path(f"target/riscv64-reduce{suffix}.o"))
+        for name, opcode in (("common_bits", 0x26000057), ("any_bits", 0x2a000057),
+                             ("parity", 0x2e000057), ("parity_range", 0x2e000057)):
+            # Ignore the three vector register fields in the vv encoding.
+            assert any(word & 0xfe00707f == opcode for word, in struct.iter_unpack("<I", packed[name])), name
+            assert not any(word & 0x7f == 0x57 for word, in struct.iter_unpack("<I", base[name])), name
+    parity = header + struct.pack("<I", 1) + bodies["parity"]
+    reject(parity, "invalid MIR unwind symbol", "parity", "--coil-unwind", "coil_native_view")
     rounded = header + struct.pack("<I", 1) + bodies["sum_single"]
     term = bytes([3, 5, 4, 81, 2])
     assert rounded.count(term) == 1

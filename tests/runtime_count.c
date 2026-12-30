@@ -16,6 +16,16 @@ long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, l
     return result;
 }
 
+static unsigned views;
+extern long __real_coil_native_view(long, long, long *);
+long __wrap_coil_native_view(long handle, long store, long *out) {
+    if (!handle || store || !out) abort();
+    ++views;
+    long state = __real_coil_native_view(handle, store, out);
+    if (state != 1 || !out[0] || out[1] != 7) abort();
+    return state;
+}
+
 static unsigned allocations, lengths, reads, writes, retains, releases;
 
 extern long __real_coil_native_store_index(long, long, long, long);
@@ -57,5 +67,5 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 }
 
 __attribute__((destructor)) static void report(void) {
-    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u keeps %u copies %u\n", allocations, lengths, reads, writes, retains, releases, keeps, copies);
+    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u keeps %u copies %u views %u\n", allocations, lengths, reads, writes, retains, releases, keeps, copies, views);
 }
