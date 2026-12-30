@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -15,7 +16,11 @@ arch = sys.argv[2]
 group = root / "debug-group.o"
 deps = root / "debug-deps.o"
 image = root / "debug-linked"
-run("ld.lld", "--entry=weighted_total", deps, group, "-o", image)
+linker = shutil.which("ld.lld")
+if not linker:
+    lib = Path(run("rustc", "--print", "target-libdir").strip())
+    linker = lib.parent / "bin" / "gcc-ld" / "ld.lld"
+run(linker, "--entry=weighted_total", deps, group, "-o", image)
 symbols = {}
 for row in run("readelf", "-Ws", image).splitlines():
     fields = row.split()

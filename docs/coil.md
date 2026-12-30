@@ -398,8 +398,8 @@ a newer archive, rebuild the selector using the same Coil revision as the
 producer. If the MIR version changes, the adapter needs an explicit format
 review. Run `scripts/check-archive.sh` after building to exercise all three
 targets, compare grouped and split execution on the host and test failure
-handling. The source-map tests use `ld.lld`, Python 3 and GNU binutils,
-plus GDB when available. This driver produces a C-callable object. It does not initialize
+handling. The source-map tests use Python 3, GNU binutils and `ld.lld`
+from PATH or the Rust toolchain, plus GDB when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
 
 ## Debug a Coil archive
