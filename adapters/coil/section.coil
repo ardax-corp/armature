@@ -1553,7 +1553,7 @@ impl Reader {
         if (rows.latest >= 0 && rows.accepts(source)?) || position(entry.inputs, source) >= 0 {
             return Ok((source, false));
         }
-        // Only checked element or field reads can define heap IDs in borrowed scalar
+        // Checked element reads, fields and match payloads can define heap IDs in borrowed scalar
         // bodies. Let lower() verify their definition and dominance
         // after every block is available, independent of archive order.
         if !allow_cross {
@@ -2073,6 +2073,7 @@ impl Reader {
         Trace trace,
         int start,
         int count,
+        HashSet<int> payload_refs,
     ) -> Result<Source, string> {
         let object = self.word()?;
         self.borrowed_argument(entry, object)?;
@@ -2083,7 +2084,11 @@ impl Reader {
         let ids: Vec<int> = Vec::new();
         for i in 0..count {
             let id = self.word()?;
-            let _ = self.width(id)?;
+            if id < self.count && self.data[self.types + id] as int == 3 {
+                let _ = payload_refs.insert(id);
+            } else {
+                let _ = self.width(id)?;
+            }
             ids.push(id);
         }
         let taken = self.word()?;
@@ -2127,7 +2132,12 @@ impl Reader {
         labels.push(edge.label);
         let last = self.field_address(edge, object, count - 1, handler + "!field", key, trace);
         for i in 0..count {
-            self.load_word(edge, self.width(ids[i])?, last, 8 * (i + 1 - count));
+            let width = if payload_refs.contains(ids[i]) {
+                w
+            } else {
+                self.width(ids[i])?
+            };
+            self.load_word(edge, width, last, 8 * (i + 1 - count));
             edge.outputs.push(ids[i]);
         }
         edge.successors.push(taken);
@@ -2551,6 +2561,8 @@ impl Reader {
         let folds = 0;
         let count_result = false;
         let matches = false;
+        let payload_refs: HashSet<int> = HashSet::new();
+        let payload_returns: Vec<(int, int)> = Vec::new();
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -2625,6 +2637,7 @@ impl Reader {
             }
             let retained = -1;
             let constructed = false;
+            let payload_return = false;
             // Allocations and borrowed element reads can produce a heap
             // result only when the next instruction retains that exact ID.
             let pending = -1;
@@ -2953,13 +2966,21 @@ impl Reader {
                     if i + 1 != count ||
                        retained >= self.count ||
                        self.data[self.types + retained] as int != 3 ||
-                       (pending >= 0 && retained != pending) ||
-                       (pending < 0 && position(entry.inputs, retained) < 0) {
+                       (pending >= 0 && retained != pending) {
                         raise "expected final retain of a MIR parameter or result";
+                    }
+                    if pending < 0 && position(entry.inputs, retained) < 0 {
+                        // A return block can precede its match in the archive.
+                        // Check the definition once every edge is known.
+                        if !runtime {
+                            raise "expected final retain of a MIR parameter or result";
+                        }
+                        payload_return = true;
+                        cross_read = true;
                     }
                     continue;
                 }
-                if tag == 18 && runtime && scalar_return && !owned {
+                if tag == 18 && runtime && !owned && pending < 0 {
                     payload_start = self.at - 1;
                     payload_count = count - i;
                     if payload_count > 16 {
@@ -3005,7 +3026,7 @@ impl Reader {
             if payload_count > 0 && term != 4 {
                 raise "missing MIR match terminator";
             }
-            if term == 4 && runtime && scalar_return && !owned {
+            if term == 4 && runtime && !owned && pending < 0 {
                 block = self.enum_branch(
                     entry,
                     block,
@@ -3015,6 +3036,7 @@ impl Reader {
                     trace,
                     payload_start,
                     payload_count,
+                    payload_refs,
                 )?;
                 matches = true;
                 products = products || payload_count > 0;
@@ -3045,7 +3067,10 @@ impl Reader {
                     block.operand = self.word()?;
                     returned = true;
                 } else if managed {
-                    if self.word()? != retained {
+                    let value = self.word()?;
+                    if payload_return {
+                        payload_returns.push((retained, value));
+                    } else if value != retained {
                         raise "wrong retained MIR return";
                     }
                     if runtime {
@@ -3104,6 +3129,15 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        for pair in payload_returns {
+            let (id, value) = pair;
+            if !payload_refs.contains(id) {
+                raise "expected final retain of a MIR parameter or result";
+            }
+            if value != id {
+                raise "wrong retained MIR return";
+            }
         }
         if matches {
             for edge in blocks {

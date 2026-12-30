@@ -81,6 +81,8 @@ array_body SAVED, saved, construct
 array_body IS_EMPTY, is_empty, construct
 array_body READING_VALUE, reading_value, construct
 array_body READING_FLOAT, reading_float, construct
+array_body SAVED_X, saved_x, construct
+array_body SAVED_VALUE, saved_value, construct
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

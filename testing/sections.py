@@ -735,6 +735,31 @@ def constructors():
     reject(data.replace(miss, struct.pack("<IIBBIBI", 2, 0, 2, 1, 2, 0, 0)),
            "does not dominate", "reading_value", "--coil-rc")
 
+    data = prefix + bodies["saved_value"]
+    def transfer(token, value, result):
+        return struct.pack("<BIIBBBIBI", 52, token, value, 0, 2, 1, result, 0, 0)
+    for old, new, error in [
+        (transfer(5, 2, 2), transfer(5, 1, 2), "wrong retained MIR return"),
+        (transfer(5, 2, 2), transfer(5, 2, 1), "wrong retained MIR return"),
+        (transfer(5, 2, 2), transfer(5, 4, 4), "expected final retain"),
+        (transfer(6, 1, 1), transfer(6, 2, 2), "does not dominate"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "saved_value", "--coil-rc")
+
+    # Put the return before its defining match in the serialized order.
+    # A new entry jumps past the return to the original branch.
+    bindings = struct.pack("<B3IB3I", 18, 2, 0, 0, 18, 3, 0, 1)
+    branch = struct.pack("<B7I", 4, 0, 2, 2, 2, 3, 1, 2)
+    hit = struct.pack("<II", 1, 1) + transfer(5, 2, 2)
+    original = struct.pack("<III", 3, 0, 2) + bindings + branch + hit
+    assert data.count(original) == 1
+    entry = struct.pack("<IIIBI", 4, 0, 0, 0, 3)
+    reordered = entry + hit + struct.pack("<II", 3, 2) + bindings + branch
+    path = Path("target/match-return.cnmir")
+    path.write_bytes(data.replace(original, reordered))
+    subprocess.check_output(["target/test-section", "x86_64", "saved_value", path, "--coil-rc"])
+
 
 def product_mutations():
     header, bodies = fixture_bodies("products")

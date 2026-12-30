@@ -1125,7 +1125,7 @@ it and reads retained strings and rows after replacing their original
 elements. Link-time wrappers forward 187 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 459 retains and 119 releases to the real
+checks, 85 appends, 34 reference stores, 510 retains and 119 releases to the real
 runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1246,7 +1246,7 @@ They take the runtime context and a borrowed `Event` handle. Keep the
 handle live for the duration of the call.
 
 ```bash
-scripts/archive-object.sh target/construct.ccoil is_empty,reading_value,reading_float \
+scripts/archive-object.sh target/construct.ccoil is_empty,reading_value,reading_float,saved_x,saved_value \
     x86_64 target/matches.o --coil-unwind product_bail --optimize
 ```
 
@@ -1255,6 +1255,8 @@ scripts/archive-object.sh target/construct.ccoil is_empty,reading_value,reading_
 | `is_empty(context, item)` | Bool indicating whether the item is `Event::Empty` |
 | `reading_value(context, item, fallback)` | The I64 from an active reading, otherwise the I64 fallback |
 | `reading_float(context, item)` | The F64 from any reading, otherwise `-1.0` |
+| `saved_x(context, item)` | The saved sample’s I64 field `x`, otherwise `-1` |
+| `saved_value(context, item, fallback)` | An owned reference to the saved sample or to the fallback sample |
 
 A different tag takes the ordinary miss branch without inspecting storage.
 On a hit, the adapter checks the last requested slot before loading the
@@ -1263,11 +1265,17 @@ and missing slots take the helper failure path with reason zero.
 As with other managed calls, pass a valid Coil object of the declared
 type. The runtime cannot validate an arbitrary pointer.
 
-The adapter accepts scalar-returning functions that match a boxed
-parameter. It supports unit variants and up to 16 consecutive scalar
-payload bindings (I64, F64 or Bool) immediately before the match branch.
-Reference bindings, niche-encoded options and results, and owning
-match parameters are still unsupported.
+The adapter accepts unit variants and up to 16 consecutive I64, F64,
+Bool or heap reference bindings immediately before the match branch.
+A borrowed enum keeps its payload references alive. A scalar field read
+like `saved_x` adds no retain. For `saved_value`, keep both inputs alive
+through the call and release the returned reference once when finished.
+The selected path must end with an unconditional retain of the exact
+value it returns. A failed match check transfers no ownership.
+
+Cross-block payload borrows require a read-only body. The adapter rejects
+uses outside the matching path. Niche-encoded options and results and
+owning match parameters are still unsupported.
 
 ### Read fields from borrowed objects
 

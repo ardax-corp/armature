@@ -85,12 +85,30 @@ fn reading_float(Event item) -> float {
     return -1.0;
 }
 
+#[inline(never)]
+fn saved_x(Event item) -> int {
+    if let Event::Saved(point, _) = item {
+        return point.x;
+    }
+    return -1;
+}
+
+#[inline(never)]
+fn saved_value(Event item, Sample fallback) -> Sample {
+    if let Event::Saved(point, _) = item {
+        return point;
+    }
+    return fallback;
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
     let events = [empty(), reading(1, 1.5, true), saved(a, 2)];
     println(is_empty(events[0]).show())?;
     println(reading_value(events[1], 42).show())?;
     println(reading_float(events[1]).show())?;
+    println(saved_x(events[2]).show())?;
+    println(saved_value(events[2], a).x.show())?;
     println(events.len().show())?;
     let b = sample(12, 0.125, false);
     let p = pair(a, b);

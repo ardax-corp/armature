@@ -13,6 +13,9 @@ extern _Bool is_empty(word *, word *);
 extern word reading_value(word *, word *, word);
 extern double reading_float(word *, word *);
 
+extern word saved_x(word *, word *);
+extern word *saved_value(word *, word *, word *);
+
 static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
@@ -104,5 +107,18 @@ int main(void) {
     event[0] = 3;
     event[4] = 2;
     if (reading_float(context, event) != 0.0 || failures != 6 || site != 8) return 17;
+    word *fallback = objects[2];
+    if (saved_value(context, event, fallback) != fallback || owners[2] != 2) return 18;
+    event[1] = 2;
+    values[0] = (word)p;
+    p[0] = 2;
+    p[2] = 3 << 8;
+    p[3] = 87;
+    if (saved_x(context, event) != 87 || owners[0] != 4) return 19;
+    if (saved_value(context, event, fallback) != p || owners[0] != 5 ||
+        owners[2] != 2 || failures != 6) return 20;
+    event[4] = 1;
+    if (saved_value(context, event, fallback) || failures != 7 ||
+        owners[0] != 5 || owners[2] != 2) return 21;
     return 0;
 }
