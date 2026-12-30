@@ -1,3 +1,5 @@
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
 use armature::limbs::add_carry;
 use armature::limbs::sub_borrow;
 use armature::limbs::widening_mul;
@@ -112,6 +114,31 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 48 {
+        let w = if bits == 32 {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let f = Function::new([w], Width::I32);
+        let rhs = f.push(Node::Const(w, n));
+        let sign = if a < 3 {
+            Extension::Signed
+        } else {
+            Extension::Unsigned
+        };
+        let ops = [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul];
+        let (low, flag) = checked_arithmetic(f, w, sign, ops[a % 3], 0, rhs);
+        f.output = flag;
+        if b == 1 {
+            f.result = w;
+            f.output = low;
+        }
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
     } else if op == 46 {
         let w = Width::I64;
         let wide = Width::I128;
@@ -600,7 +627,7 @@ fn main() {
             raw[i + 4] as int,
             n,
         )?;
-        // Whole I128 functions use a two-byte length.
+        // Whole I128 and checked functions use a two-byte length.
         let wide = (raw[i] as int) >= 43;
         if bytes.len() > 65535 || (!wide && bytes.len() > 255) {
             raise "oversized sequence";

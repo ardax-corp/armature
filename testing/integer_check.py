@@ -14,6 +14,7 @@ SHIFTS = range(17, 22)
 DIVISIONS = range(22, 26)
 HIGH = range(26, 28)
 UNARY = range(4)
+CHECKED = range(6)
 COUNTS = (0, 1, 7, 31, 32, 33, 63, 64, 65, -1, -32, -(1 << 63), (1 << 63) - 1)
 VALUES = (0, 1, -1, 0x8000000080000000, 0x12345678abcdef81)
 
@@ -114,6 +115,10 @@ def check(arch, ops):
                 (32, 32), (32, 33), (32, arg), (arg, 32)]
         cases = [(37, w, a, 11 if busy == 10 and max(a, d) >= 32 else busy, d, op)
                  for w, op in product((32, 64), ops) for a, d in locs]
+    if ops == CHECKED:
+        cases = [(48, w, op, low, 0, n)
+                 for w, op, low in product((32, 64), CHECKED, (0, 1))
+                 for n in (0, 1, -1, 2, -3, -(1 << (w - 1)), (1 << (w - 1)) - 1)]
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "shifts"
         path.write_bytes(b"".join(struct.pack("<5Bq", *case) for case in cases))
@@ -127,9 +132,11 @@ def check(arch, ops):
         kind, w, a, b, dst, n = case
         if kind == 36:
             regs[11] = x86.UC_X86_REG_R11
-        length = data[pos]
-        code = data[pos + 1:pos + 1 + length]
-        pos += length + 1
+        prefix = 2 if kind == 48 else 1
+        length = int.from_bytes(data[pos:pos + prefix], "little")
+        pos += prefix
+        code = data[pos:pos + length]
+        pos += length
         assert 0 < length < stride, (arch, case)
         start = CODE + i * stride
         cpu.mem_write(start, code)
@@ -140,6 +147,10 @@ def check(arch, ops):
                        (minimum, minimum), (-7, 3), (7, -3), (-7, -3), (0, 0), (-1, 0)]
         if ops == UNARY:
             inputs = [(x, 0) for x in (*VALUES, *COUNTS, *(1 << j for j in range(w)))]
+        if kind == 48:
+            sign = 1 << (w - 1)
+            inputs = [(v, 0) for v in (0, 1, -1, 2, -2, sign - 1, sign, sign + 1,
+                                      sign // 2 - 1, sign // 2, -sign // 2, -sign // 2 - 1)]
         for value, count in inputs:
             cpu.reg_write(sp, STACK)
             if kind == 37:
@@ -165,9 +176,10 @@ def check(arch, ops):
                 end = start + length
             else:
                 op, dst = a, result
-                value = count if b else value
+                swap = kind == 31 and b
+                value = count if swap else value
                 write(arg, word(value, w))
-                x, y = (n, value) if b else (value, n)
+                x, y = (n, value) if swap else (value, n)
                 saved = {}
                 end = STOP
                 if link is None:
@@ -175,17 +187,25 @@ def check(arch, ops):
                 else:
                     cpu.reg_write(link, STOP)
             cpu.emu_start(start, end, count=320 if kind == 37 else 32)
-            want = word(expected(op, w, x, y), w)
+            if kind == 48:
+                lower = -sign if op < 3 else 0
+                upper = lower + (1 << w)
+                x, y = ((v - lower) % (1 << w) + lower for v in (x, y))
+                exact = (x + y, x - y, x * y)[op % 3]
+                want = word(exact % (1 << w), w) if b else int(not lower <= exact < upper)
+            else:
+                want = word(expected(op, w, x, y), w)
             mask = MASK if arch == "riscv64" else (1 << w) - 1
             if kind == 36:
                 assert read(0) & mask == (x * y) & mask, (case, x, y, code.hex())
             assert read(dst) & mask == want, (arch, case, x, y, read(dst), want, code.hex())
             assert cpu.reg_read(pc) == end and cpu.reg_read(sp) == STACK + 8 * (
-                kind == 31 and link is None), (arch, case)
+                kind in (31, 48) and link is None), (arch, case)
             assert all(read(k) == v for k, v in saved.items()), (arch, case, saved, code.hex())
             runs += 1
     assert pos == len(data)
-    name = {UNARY: "unary", DIVISIONS: "division", HIGH: "high product", SHIFTS: "shift and rotation"}
+    name = {CHECKED: "checked arithmetic", UNARY: "unary", DIVISIONS: "division",
+            HIGH: "high product", SHIFTS: "shift and rotation"}
     print(arch, runs, name[ops], "executions passed")
 
 
@@ -194,3 +214,4 @@ for target in ("x86_64", "aarch64", "riscv64"):
     check(target, SHIFTS)
     check(target, DIVISIONS)
     check(target, HIGH)
+    check(target, CHECKED)

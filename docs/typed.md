@@ -170,6 +170,46 @@ The loops can run up to the input width in iterations. Execution time
 can depend on the input. Temporary saves can use up to 16 extra stack
 bytes on x86-64 and RV64, restored before writing a spilled result.
 
+## Checked arithmetic
+
+Use `armature::checked::checked_arithmetic(sink, width, sign, kind, x, y)`
+with a Function, Block or SSA Builder. Both inputs must have the specified
+I32 or I64 width. Choose `Arithmetic::Add`, `Arithmetic::Sub` or
+`Arithmetic::Mul` and either `Extension::Signed` or `Extension::Unsigned`.
+
+The two returned IDs name the wrapped result and an I32 flag. The flag
+is one exactly when the mathematical result is outside the chosen range.
+For example, adding one to 0xffffffff at I32 produces zero with unsigned
+overflow. Signed addition sees −1 plus one and clears the flag.
+
+This function returns the byte count for an array of eight-byte elements,
+or zero if the unsigned product overflows.
+
+```coil
+use armature::checked::{Arithmetic, checked_arithmetic};
+use armature::ir::{Extension, Node, Width};
+use armature::graph::{Block, Edge, Exit, Graph, generate_graph};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Block::new([w]);
+    let eight = f.push(Node::Const(w, 8));
+    let (bytes, overflow) = checked_arithmetic(f, w, Extension::Unsigned, Arithmetic::Mul, 0, eight);
+    let zero = f.push(Node::Const(w, 0));
+    f.exit = Exit::Branch(overflow, new Edge(1, [zero]), new Edge(1, [bytes]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let code = generate_graph(new SystemV(), new Graph([f, done], w))?;
+}
+```
+
+For diagnostics, branch on the flag to a [trap block](blocks.md#runtime-traps).
+If you already emitted the wrapping operation, use
+`overflow_bit(sink, width, sign, kind, x, y, low)` from the same module.
+Pass its exact result as `low`. The verifier cannot check that relationship.
+Both helpers emit ordinary IR, so optimization passes can inspect the checks.
+
 ## Integer comparisons
 
 Use `Node::Apply(op, left, right)` with matching I32, I64 or I128 operands.

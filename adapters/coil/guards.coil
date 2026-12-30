@@ -1,3 +1,6 @@
+use armature::checked::Arithmetic;
+use armature::checked::overflow_bit;
+use armature::ir::Extension;
 use coil::sites::Trace;
 use collections::set::HashSet;
 
@@ -75,29 +78,17 @@ fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
         let limit = b.push(Node::Const(w, 64));
         return (b.push(Node::Apply(Binary::GeU, y, limit)), -1);
     }
-    if op == Binary::Mul {
-        // A signed product fits exactly when all upper bits copy bit 63.
-        let high = b.push(Node::Apply(Binary::MulHighS, x, y));
-        let shift = b.push(Node::Const(w, 63));
-        let sign = b.push(Node::Apply(Binary::ShrS, value, shift));
-        return (b.push(Node::Apply(Binary::Ne, high, sign)), -1);
+    if op == Binary::Add || op == Binary::Sub || op == Binary::Mul {
+        let kind = match op {
+            Binary::Add => Arithmetic::Add,
+            Binary::Sub => Arithmetic::Sub,
+            default => Arithmetic::Mul,
+        };
+        return (overflow_bit(b, w, Extension::Signed, kind, x, y, value), -1);
     }
     let zero = b.push(Node::Const(w, 0));
     if op == Binary::RemS {
         return (b.push(Node::Apply(Binary::Eq, y, zero)), -1);
-    }
-    if op == Binary::Add || op == Binary::Sub {
-        // Add overflows if the result differs in sign from both operands.
-        // Subtract overflows if x differs in sign from both y and the result.
-        let first = b.push(Node::Apply(Binary::Xor, x, value));
-        let other = if op == Binary::Add {
-            value
-        } else {
-            x
-        };
-        let second = b.push(Node::Apply(Binary::Xor, y, other));
-        let signs = b.push(Node::Apply(Binary::And, first, second));
-        return (b.push(Node::Apply(Binary::LtS, signs, zero)), -1);
     }
     let min = b.push(Node::Const(w, -9223372036854775807 - 1));
     let neg = b.push(Node::Const(w, -1));

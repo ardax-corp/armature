@@ -1,5 +1,8 @@
 // Build ordinary IR so a carry can be consumed more than once, stored,
 // or passed over an edge. Hardware flags are a target-local choice.
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Extension;
@@ -8,32 +11,30 @@ use armature::records::Sink;
 
 /// Return (low I64, carry I32). The optional input is an I32 bit.
 fn add_carry<T: Sink>(T sink, int a, int b, Option<int> incoming) -> (int, int) {
-    return step(sink, Binary::Add, a, b, incoming);
+    return step(sink, Arithmetic::Add, a, b, incoming);
 }
 
 /// Return (low I64, borrow I32). One means the unsigned difference was negative.
 fn sub_borrow<T: Sink>(T sink, int a, int b, Option<int> incoming) -> (int, int) {
-    return step(sink, Binary::Sub, a, b, incoming);
+    return step(sink, Arithmetic::Sub, a, b, incoming);
 }
 
-fn step<T: Sink>(T sink, Binary op, int a, int b, Option<int> incoming) -> (int, int) {
-    let first = sink.append_node(Node::Apply(op, a, b));
-    let flag = overflow(sink, op, a, b, first);
+fn step<T: Sink>(T sink, Arithmetic op, int a, int b, Option<int> incoming) -> (int, int) {
+    let (first, flag) = checked_arithmetic(sink, Width::I64, Extension::Unsigned, op, a, b);
     if let Some(bit) = incoming {
         let extra = sink.append_node(Node::Convert(Conversion::ZeroExtend, bit));
-        let result = sink.append_node(Node::Apply(op, first, extra));
-        let second = overflow(sink, op, first, extra, result);
+        let (result, second) = checked_arithmetic(
+            sink,
+            Width::I64,
+            Extension::Unsigned,
+            op,
+            first,
+            extra,
+        );
         // A one-bit adjustment cannot wrap again if the first step wrapped.
         return (result, sink.append_node(Node::Apply(Binary::Or, flag, second)));
     }
     return (first, flag);
-}
-
-fn overflow<T: Sink>(T sink, Binary op, int a, int b, int result) -> int {
-    if op == Binary::Sub {
-        return sink.append_node(Node::Apply(Binary::LtU, a, b));
-    }
-    return sink.append_node(Node::Apply(Binary::LtU, result, a));
 }
 
 /// Return the (low, high) halves of the exact double-width product.

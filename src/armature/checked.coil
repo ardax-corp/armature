@@ -1,0 +1,82 @@
+// Keep both outputs as ordinary values. The frontend decides whether
+// overflow should trap, select a fallback or flow into another block.
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::records::Sink;
+
+enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+}
+
+/// Return (wrapped result, I32 overflow bit) for two I32 or I64 operands.
+fn checked_arithmetic<T: Sink>(
+    T sink,
+    Width w,
+    Extension sign,
+    Arithmetic kind,
+    int x,
+    int y,
+) -> (int, int) {
+    let op = match kind {
+        Arithmetic::Add => Binary::Add,
+        Arithmetic::Sub => Binary::Sub,
+        Arithmetic::Mul => Binary::Mul,
+    };
+    let low = sink.append_node(Node::Apply(op, x, y));
+    return (low, overflow_bit(sink, w, sign, kind, x, y, low));
+}
+
+/// As above, but reuse an existing wrapping result of the same operation.
+fn overflow_bit<T: Sink>(
+    T sink,
+    Width w,
+    Extension sign,
+    Arithmetic kind,
+    int x,
+    int y,
+    int low,
+) -> int {
+    if sign == Extension::Unsigned {
+        return match kind {
+            Arithmetic::Add => sink.append_node(Node::Apply(Binary::LtU, low, x)),
+            Arithmetic::Sub => sink.append_node(Node::Apply(Binary::LtU, x, y)),
+            Arithmetic::Mul => {
+                let high = sink.append_node(Node::Apply(Binary::MulHighU, x, y));
+                let zero = sink.append_node(Node::Const(w, 0));
+                sink.append_node(Node::Apply(Binary::Ne, high, zero))
+            },
+        };
+    }
+    if kind == Arithmetic::Mul {
+        // An exact product has a high half equal to the sign extension.
+        let high = sink.append_node(Node::Apply(Binary::MulHighS, x, y));
+        let shift = sink.append_node(
+            Node::Const(
+                w,
+                if w == Width::I32 {
+                    31
+                } else {
+                    63
+                },
+            ),
+        );
+        let upper = sink.append_node(Node::Apply(Binary::ShrS, low, shift));
+        return sink.append_node(Node::Apply(Binary::Ne, high, upper));
+    }
+    // For addition the result must differ in sign from both inputs.
+    // For subtraction x must differ in sign from both y and the result.
+    let zero = sink.append_node(Node::Const(w, 0));
+    let first = sink.append_node(Node::Apply(Binary::Xor, x, low));
+    let other = if kind == Arithmetic::Add {
+        low
+    } else {
+        x
+    };
+    let second = sink.append_node(Node::Apply(Binary::Xor, y, other));
+    let signs = sink.append_node(Node::Apply(Binary::And, first, second));
+    return sink.append_node(Node::Apply(Binary::LtS, signs, zero));
+}
