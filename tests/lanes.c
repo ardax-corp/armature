@@ -13,15 +13,37 @@ extern word *make_pairs(word *, word, word);
 extern word *make_options(word *, word);
 extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
-static word result[4], writes, owners;
+extern word *build_pairs(word *, word);
+static word result[4], writes, owners, built, cleaned, queued;
+word queue_cleanup(word *context, word *words, word count) {
+    if (context != ctx || !*ctx || !reports || count != 1 || cleaned++) __builtin_trap();
+    queued = words[0];
+    return 0;
+}
 word coil_native_alloc(word *context, word kind, word *words, word count, word extra) {
-    if (context != ctx || *ctx || kind != 8 || count != 4 || extra) __builtin_trap();
+    if (context != ctx || *ctx || kind != 8 || extra) __builtin_trap();
+    if (!count) {
+        if (words) __builtin_trap();
+        built = 0;
+        if (fail == 1) *ctx = 2;
+        return (word)result;
+    }
+    if (count != 4) __builtin_trap();
     for (int i = 0; i < 4; i++) result[i] = words[i];
     if (fail) *ctx = 2;
     return (word)result;
 }
 word coil_native_lane_push(word *context, word *array, word x, word y, word t, word p, word u) {
-    if (context != ctx || *ctx || array != data || t || p || u) __builtin_trap();
+    if (context != ctx || *ctx || t || p || u) __builtin_trap();
+    if (array != data) {
+        // Move the handle on each success to expose stale loop inputs.
+        if (array != result + built || x != built || y != 3 || built >= 3) __builtin_trap();
+        if (fail == 2 && built == 1) {
+            *ctx = 2;
+            return 0;
+        }
+        return (word)(result + ++built);
+    }
     ++writes;
     if (fail) *ctx = 2;
     else { data[0] = x; data[1] = y; }
@@ -102,5 +124,14 @@ int main(void) {
     if (append_pair(ctx, data, 3, 4) || reports != 1 || cause || writes != 3) return 15;
     *ctx = reports = 0;
     if (replace_pair(ctx, data, 0, 4) || reports != 1 || cause || writes != 4) return 16;
+    *ctx = reports = fail = 0;
+    if (build_pairs(ctx, 0) != result || owners != 3 || built) return 17;
+    if (build_pairs(ctx, 3) != result + 3 || owners != 4 || reports || cleaned) return 18;
+    fail = 1;
+    if (build_pairs(ctx, 3) || reports != 1 || cause || owners != 4 || cleaned != 1 || queued) return 19;
+    *ctx = reports = cleaned = 0;
+    fail = 2;
+    if (build_pairs(ctx, 3) || reports != 1 || cause || owners != 5 || cleaned != 1 ||
+        queued != (word)(result + 1)) return 20;
     return 0;
 }

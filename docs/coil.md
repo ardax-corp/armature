@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 357 allocation calls, 204 structural comparisons,
-153 string comparisons, 2031 length reads,
-102 word views, 51 packed single-precision views, 1113 indexed reads, 119 two-word reads,
-17 two-word appends, 17 two-word stores,
+elements. Link-time wrappers forward 374 allocation calls, 204 structural comparisons,
+153 string comparisons, 2048 length reads,
+102 word views, 51 packed single-precision views, 1113 indexed reads, 136 two-word reads,
+170 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1231 retains and 579 release calls to the
+checks, 85 appends, 34 reference stores, 1248 retains and 579 release calls to the
 real runtime. Of these calls, 35 retains and 26 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2139,8 +2139,33 @@ Use the runtime's normal uniqueness rules before sharing or modifying it.
 Armature calls `coil_native_lane_push` or `coil_native_lane_store` and
 checks the panic flag. A negative or out-of-range index reports reason
 five before calling the store helper. Both fixture mutators return unit
-(an I64 zero). Reads and writes require borrowed vector parameters.
+(an I64 zero). Indexed reads and writes require borrowed vector parameters.
 Wider elements, managed fields and nonzero shape masks are unsupported.
+
+### Build a pair vector in a loop
+
+Use the same archive with a cleanup hook for a function that keeps a
+fresh vector alive while appending elements.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil build_pairs x86_64 target/builder.o \
+    --coil-unwind report_panic --defer queue_cleanup
+```
+
+Call `build_pairs(context, n)` with an I64 count. The returned vector owns
+one reference and contains (i, n) for each i from zero through n minus
+one. A nonpositive count gives an empty vector. Check the context before
+using the result and release it once when finished.
+
+The importer accepts an initial pair allocation and retain, scalar
+computations, branches, joins and scalar tuple appends. Each append must
+use the latest handle. Each incoming edge to a vector phi must carry
+that edge's live handle. The return transfers the single owner without
+an extra retain. On failure, the cleanup hook receives one word, zero
+if allocation failed or the last successful handle if an append failed.
+The hook must copy that word before returning. Explicit reservation,
+compiler-generated home stores and multiple simultaneous builders
+aren't supported by this path yet.
 
 ### Return a string or row from a vector
 

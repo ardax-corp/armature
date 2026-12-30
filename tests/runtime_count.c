@@ -84,7 +84,7 @@ extern long __real_coil_native_alloc(long, long, long, long, long);
 long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long storage) {
     if (!ctx) abort();
     if (kind == 8) {
-        if (!words || n != 4 || storage) abort();
+        if (storage || (n == 0 ? words != 0 : (!words || n != 4))) abort();
     } else if (kind == 2) {
         if (!((!n && !words && !storage) ||
               (n == 3 && words && storage == (21L << 32 | 1)) ||
@@ -106,7 +106,7 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
 static unsigned lanes, appends, stores;
 extern long __real_coil_native_lane_push(long, long, long, long, long, long, long);
 long __wrap_coil_native_lane_push(long ctx, long handle, long x, long y, long t, long p, long u) {
-    if (!ctx || !handle || y != -5 || t || p || u) abort();
+    if (!ctx || !handle || (y != -5 && (x < 0 || x >= y || y > 17)) || t || p || u) abort();
     ++appends;
     return __real_coil_native_lane_push(ctx, handle, x, y, t, p, u);
 }

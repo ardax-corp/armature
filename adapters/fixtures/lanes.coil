@@ -51,7 +51,19 @@ fn replace_pair(Vec<(int, int)> values, int i, int x) {
     values[i] = (x, x);
 }
 
+#[inline(never)]
+fn build_pairs(int n) -> Vec<(int, int)> {
+    let v: Vec<(int, int)> = [];
+    for i in 0..n {
+        v.push((i, n));
+    }
+    return v;
+}
+
 fn main() {
+    let rows: Vec<Vec<(int, int)>> = [];
+    rows.push(build_pairs(5));
+    println(rows[0].len().show())?;
     let v = make_pairs(3, 4);
     append_pair(v, 1, 2);
     replace_pair(v, 0, 8);

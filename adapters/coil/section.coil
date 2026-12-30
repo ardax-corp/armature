@@ -1294,7 +1294,16 @@ impl Reader {
         block.operand = destination;
     }
 
+    fn builder_handle() -> Result<int, string> {
+        let id = self.word()?;
+        if id >= self.count || self.data[self.types + id] as int != 3 {
+            raise "expected MIR lane builder handle";
+        }
+        return Ok(id);
+    }
+
     fn instruction(
+        bool builder,
         int tag,
         Source block,
         HashMap<int, bool> flags,
@@ -1486,7 +1495,11 @@ impl Reader {
             } else {
                 scalar(kind)?
             };
-            let dst = self.choice_value(kind, w)?;
+            let dst = if builder && kind == 3 {
+                self.builder_handle()?
+            } else {
+                self.choice_value(kind, w)?
+            };
             block.params.push(w);
             block.inputs.push(dst);
             let pairs: Vec<(int, int)> = Vec::new();
@@ -1497,7 +1510,12 @@ impl Reader {
                 if !seen.insert(pred, true) {
                     raise "duplicate MIR phi predecessor";
                 }
-                pairs.push((pred, self.choice_input(kind, w, dst)?));
+                let id = if builder && kind == 3 {
+                    self.builder_handle()?
+                } else {
+                    self.choice_input(kind, w, dst)?
+                };
+                pairs.push((pred, id));
             }
             block.phis.push(pairs);
         } else if tag == 8 {
@@ -2366,6 +2384,7 @@ impl Reader {
         int context,
         Trace trace,
         bool store,
+        bool builder,
     ) {
         let dst = self.word()?;
         if store {
@@ -2375,8 +2394,13 @@ impl Reader {
         } else if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR lane push handle";
         }
-        let source = self.word()?;
-        self.borrowed_argument(entry, source)?;
+        let source = if builder {
+            self.builder_handle()?
+        } else {
+            let id = self.word()?;
+            self.borrowed_argument(entry, id)?;
+            id
+        };
         let args: Vec<int> = [context, source];
         if store {
             args.push(self.value(Width::I64)?);
@@ -3392,6 +3416,7 @@ impl Reader {
         let joins: Vec<(int, int)> = Vec::new();
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
+        let builder = false;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -3557,9 +3582,41 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                // A fresh scalar pair vector has a single owner from its
+                // initial retain through every append to the final return.
+                if tag == 16 &&
+                   index == 0 &&
+                   i == 0 &&
+                   (count > 2 || n > 1) &&
+                   count >= 2 &&
+                   retention == Retention::Cleanup &&
+                   !owned &&
+                   kind == 3 &&
+                   self.at + 4 < self.data.len() &&
+                   self.data[self.at + 4] as int == 9 {
+                    let id = self.runtime_lanes(block, handler, context, trace)?;
+                    self.expect(52)?;
+                    let token = self.value(Width::Bool)?;
+                    let _ = self.home_words.insert(token);
+                    self.pad_word(id)?;
+                    self.expect(0)?;
+                    self.runtime_count(block, handler, context, id, 0);
+                    let _ = elements.insert(id, 0);
+                    builder = true;
+                    checked_helpers = true;
+                    consumed = 2;
+                    continue;
+                }
+                if builder && tag == 47 {
+                    self.lane_write(entry, block, handler, context, trace, false, true)?;
+                    continue;
+                }
+                if builder && tag > 7 {
+                    raise "unsupported MIR lane builder effect";
+                }
                 if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
                     rows.clear();
-                    self.lane_write(entry, block, handler, context, trace, tag == 46)?;
+                    self.lane_write(entry, block, handler, context, trace, tag == 46, false)?;
                     lane_stores = lane_stores || tag == 46;
                     mutations += 1;
                     continue;
@@ -4141,10 +4198,26 @@ impl Reader {
                                     !owned &&
                                     self.at < self.data.len() &&
                                     self.data[self.at] as int < 3;
-                if managed && tag > 6 && !scalar_choice {
+                if managed && tag > 6 && !scalar_choice && !builder {
                     raise "unsupported managed MIR instruction " + tag.show() + " in " + name;
                 }
-                self.instruction(tag, block, flags, handler, wrapping, zero >= 0, symbols, trace)?;
+                self.instruction(
+                    builder,
+                    tag,
+                    block,
+                    flags,
+                    handler,
+                    wrapping,
+                    zero >= 0,
+                    symbols,
+                    trace,
+                )?;
+                if builder && tag == 7 {
+                    let id = block.inputs[block.inputs.len() - 1];
+                    if self.data[self.types + id] as int == 3 && !elements.insert(id, 0) {
+                        raise "duplicate MIR lane builder phi";
+                    }
+                }
                 if let Some(choice) = block.split {
                     blocks.push(block);
                     labels.push(-blocks.len());
@@ -4176,7 +4249,10 @@ impl Reader {
             if owned && niche_result && ((term == 2) != (retained >= 0)) {
                 raise "expected MIR niche transfer at return";
             }
-            if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
+            if builder && term > 2 {
+                raise "unsupported MIR lane builder exit";
+            }
+            if managed && !scalar_return && !owned && !builder && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
             if (last_arm && term != 2) || (payload_count > 0 && term != 4) {
@@ -4279,6 +4355,9 @@ impl Reader {
                         self.data[self.types + block.operand] as int != 3) {
                         raise "expected unwrapped MIR owner return";
                     }
+                    returned = true;
+                } else if builder {
+                    block.operand = self.builder_handle()?;
                     returned = true;
                 } else if managed {
                     let value = self.word()?;
@@ -4427,6 +4506,9 @@ impl Reader {
             if element_homes != self.home_limit || element_homes + temporaries.len() > 4080 / 8 {
                 raise "invalid MIR element home layout";
             }
+            if builder {
+                element_homes = 1;
+            }
             for id in temporaries {
                 if !matched.contains(id) {
                     raise "expected temporary MIR match owner";
@@ -4444,6 +4526,7 @@ impl Reader {
             initial.outputs = prepend(empty, initial.outputs);
             blocks[0] = initial;
             blocks = verify_elements(
+                builder,
                 blocks,
                 starts,
                 elements,

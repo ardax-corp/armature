@@ -769,6 +769,20 @@ def managed_calls():
 def lane_writes(header, bodies):
     prefix = header + struct.pack("<I", 1)
     args = ("--coil-unwind", "panic")
+    data = prefix + bodies["build_pairs"]
+    opts = ("build_pairs", *args, "--defer", "queue_cleanup")
+    phi = struct.pack("<BB6I", 7, 3, 14, 2, 0, 1, 2, 9)
+    push = struct.pack("<B5I3Q", 47, 9, 14, 4, 0, 0, 0, 0, 0)
+    ret = struct.pack("<BBIBI", 2, 1, 14, 0, 0)
+    assert data.count(phi) == data.count(push) == data.count(ret) == 1
+    reject(data.replace(phi, phi[:-4] + struct.pack("<I", 1)),
+           "wrong MIR lane builder phi input", *opts)
+    reject(data.replace(push, struct.pack("<B5I3Q", 47, 9, 1, 4, 0, 0, 0, 0, 0)),
+           "inactive MIR lane builder", *opts)
+    reject(data.replace(ret, struct.pack("<BBIBI", 2, 1, 1, 0, 0)),
+           "wrong MIR lane builder return", *opts)
+    reject(data.replace(phi, phi[:-4] + struct.pack("<I", 4)),
+           "expected MIR lane builder handle", *opts)
     data = prefix + bodies["make_pairs"]
     alloc = struct.pack("<BIBQBI", 16, 2, 9, 0, 0, 4)
     assert data.count(alloc) == 1

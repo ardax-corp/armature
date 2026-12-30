@@ -151,6 +151,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    operator live through comparison selection and nested lookups.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
+   [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
+   transfer a single owner through loop joins and queue it on failure.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
    rows across scalar computations, repeated reads and
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).
