@@ -6,6 +6,16 @@
 long unexpected_panic(long ctx, long reason, long site) { abort(); }
 long unexpected_cleanup(long ctx, long *words, long count) { abort(); }
 
+static unsigned keeps, copies;
+extern long __real_coil_native_host(long, long, long, const long *, long);
+long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
+    if (!ctx || id != 245 || layout || count != 1 || !args[0]) abort();
+    ++keeps;
+    long result = __real_coil_native_host(ctx, id, layout, args, count);
+    if (result != args[0]) ++copies;
+    return result;
+}
+
 static unsigned allocations, lengths, reads, writes, retains, releases;
 
 extern long __real_coil_native_store_index(long, long, long, long);
@@ -47,5 +57,5 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 }
 
 __attribute__((destructor)) static void report(void) {
-    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u\n", allocations, lengths, reads, writes, retains, releases);
+    fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u releases %u keeps %u copies %u\n", allocations, lengths, reads, writes, retains, releases, keeps, copies);
 }

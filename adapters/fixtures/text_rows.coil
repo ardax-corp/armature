@@ -1,0 +1,13 @@
+use io::sync::println;
+
+#[inline(never)]
+fn write_text(Vec<string> xs, int i, string v) {
+    xs[i] = v;
+}
+
+fn main() {
+    let xs: Vec<string> = ["before", "after"];
+    let v = xs.len().show();
+    write_text(xs, 0, v);
+    println(xs[0] + v)?;
+}

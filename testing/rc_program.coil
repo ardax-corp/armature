@@ -1,3 +1,5 @@
+use string::slice_bytes;
+use text_rows::write_text;
 use nested::replace;
 use writes::{write_int, write_float, write_bool, write_byte, swap};
 use io::sync::println;
@@ -20,6 +22,16 @@ fn main() {
         println(c)?;
         // This last call can transfer all three owners to the callee.
         println(sign_text(n, a, b, c))?;
+        let texts: Vec<string> = ["before", "after"];
+        let buffer = n.show();
+        for j in 0..64 {
+            buffer += "abcdefgh";
+        }
+        let piece = slice_bytes(buffer, 4, 44).unwrap_or("");
+        write_text(texts, 0, piece);
+        write_text(texts, 1, buffer);
+        println(texts[0] + piece)?;
+        println(texts[1] + buffer)?;
         let rows: Vec<Vec<int>> = [[1], [2]];
         let row: Vec<int> = [n];
         replace(rows, 0, row);

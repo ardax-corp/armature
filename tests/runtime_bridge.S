@@ -60,6 +60,13 @@ writer WRITE_FLOAT, write_float
 writer WRITE_BOOL, write_bool
 writer WRITE_BYTE, write_byte
 writer SWAP, swap
+.globl WRITE_TEXT
+WRITE_TEXT:
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "text_rows::write_text"
 .globl REPLACE
 REPLACE:
     mov %rdx, %rcx

@@ -1,0 +1,9 @@
+use io::sync::println;
+use text_rows::write_text;
+
+fn main() {
+    let xs: Vec<string> = ["before"];
+    let v = xs.len().show();
+    write_text(xs, -1, v);
+    println(xs[0] + v)?;
+}

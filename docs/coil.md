@@ -438,8 +438,10 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors and replaces a row of a
 nested vector before mutating the original row. Link-time wrappers forward
-68 allocations, 255 length reads, 102 indexed reads, 119 indexed writes,
-119 retains and 85 releases to the real runtime. These counts exclude calls within Coil's own object,
+68 allocations, 289 length reads, 102 indexed reads, 153 indexed writes,
+153 retains and 119 releases to the real runtime. Of the 34 string stores,
+17 compact a slice and 17 reuse its original buffer. These counts exclude
+calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
 
 For this fixture only, the script resolves private implementation names
@@ -592,9 +594,39 @@ of `xs`. Later mutations of the original row follow Coil's copy-on-write
 rules.
 
 The importer checks the complete single-block share, safepoint alias,
-owned store and release sequence, including the cleanup pad. String
-stores, arbitrary reference expressions and in-place uniqueness checks
-are outside this pattern.
+owned store and release sequence, including the cleanup pad. Arbitrary
+reference expressions and in-place uniqueness checks are outside this pattern.
+
+### Store a string in a vector
+
+The [string fixture](../adapters/fixtures/text_rows.coil) assigns a borrowed
+string to an element of a borrowed `Vec<string>`. Compile the checked store
+with the [archive driver](#compile-selected-functions-from-a-coil-archive).
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/text_rows.coil -o target/text_rows.ccoil
+scripts/archive-object.sh target/text_rows.ccoil write_text x86_64 \
+    target/text_rows.o --coil-unwind report_panic --defer queue_cleanup 2>target/text_rows.sites
+```
+
+Call `write_text(context, vector, index, string)` with four 64-bit words.
+Keep both handles live until return. The result is the unit word zero.
+Check the panic state before continuing. In addition to the length, store
+and reference-count helpers, link Coil's `coil_native_host` and provide
+the [panic and cleanup hooks](#defer-releases-after-an-owning-read-fails).
+
+Coil can copy a short view of a large string to avoid keeping the whole
+buffer alive. Armature retains the input and passes that extra owner to
+`string_keep` (format 35 host 245, layout zero, one argument). The returned
+handle may differ from the input. On success the vector acquires the
+returned string and the function releases its temporary owner. An invalid
+index reports reason 5 at the assignment and queues that same temporary
+handle as the only cleanup word. The vector remains unchanged.
+
+This path requires the compiler's single-block retain, keep, store and
+release-only cleanup sequence. It does not accept owning string parameters
+or arbitrary host calls on references.
 
 ### Read a temporary vector without a heap allocation
 

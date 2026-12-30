@@ -1,4 +1,5 @@
 use coil::reference::shared_store;
+use coil::reference::Sharing;
 use coil::temporary::local_array;
 use coil::temporary::Lookup;
 use coil::temporary::BoundsPath;
@@ -1370,10 +1371,11 @@ impl Reader {
     // ownership handoff. No arbitrary reference can enter scalar IR.
     fn reference_store(
         Source entry,
-        bool owned,
+        Sharing kind,
         string handler,
         Trace trace,
     ) -> Result<Graph, string> {
+        let owned = kind == Sharing::OwnRow;
         let defs: HashMap<int, int> = HashMap::new();
         for id in entry.inputs {
             if !defs.insert(id, -1) {
@@ -1391,15 +1393,29 @@ impl Reader {
         if owned {
             self.reference_home(defs, 0, array)?;
         }
-        self.expect(14)?;
-        let share = self.heap_def(defs)?;
-        self.pad_word(value)?;
-        self.expect(0)?;
-        self.pad_word(0xffffffff)?;
-        self.expect(15)?;
-        let alias = self.heap_def(defs)?;
-        self.pad_word(share)?;
-        self.reference_count(defs, 52, share)?;
+        let share = 0;
+        let alias = 0;
+        if kind == Sharing::KeepText {
+            self.reference_count(defs, 52, value)?;
+            self.expect(28)?;
+            share = self.heap_def(defs)?;
+            self.expect(0)?; // No second result
+            self.pad_word(245)?; // string_keep
+            self.expect(0)?; // Plain scalar layout.
+            self.pad_word(1)?;
+            self.pad_word(value)?;
+            alias = share;
+        } else {
+            self.expect(14)?;
+            share = self.heap_def(defs)?;
+            self.pad_word(value)?;
+            self.expect(0)?;
+            self.pad_word(0xffffffff)?;
+            self.expect(15)?;
+            alias = self.heap_def(defs)?;
+            self.pad_word(share)?;
+            self.reference_count(defs, 52, share)?;
+        }
         let slot = if owned {
             1
         } else {
@@ -1428,7 +1444,7 @@ impl Reader {
         self.pad_word(zero)?;
         self.expect(0)?;
         self.pad_word(0)?;
-        return Ok(shared_store(handler, owned, trace.record(dst)));
+        return Ok(shared_store(handler, kind, trace.record(dst)));
     }
 
     fn runtime_index(
@@ -1688,13 +1704,21 @@ impl Reader {
                result == Width::I64 &&
                scalar_return &&
                self.at < self.data.len() &&
-               ((!owned && count == 9 && self.data[self.at] as int == 14) ||
+               ((!owned && count == 8 && self.data[self.at] as int == 52) ||
+                (!owned && count == 9 && self.data[self.at] as int == 14) ||
                 (owned &&
                  count == 15 &&
                  self.data[self.at] as int == 6 &&
                  self.at + 24 < self.data.len() &&
                  self.data[self.at + 24] as int == 14)) {
-                let graph = self.reference_store(entry, owned, handler, trace)?;
+                let kind = if owned {
+                    Sharing::OwnRow
+                } else if count == 8 {
+                    Sharing::KeepText
+                } else {
+                    Sharing::BorrowRow
+                };
+                let graph = self.reference_store(entry, kind, handler, trace)?;
                 self.metadata(trace, trace.sites.len() > start)?;
                 self.cleanup(bytes, trace)?;
                 self.pad_word(0xffffffff)?;
@@ -2316,6 +2340,13 @@ fn decode_group(
     let symbols: HashMap<string, string> = HashMap::new();
     let signatures = Signatures::new();
     if retention == Retention::CoilRc || retention == Retention::Cleanup {
+        let _ = symbols.insert(handler + "!runtime", "coil_native_host");
+        declare_import(
+            "coil_native_host",
+            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
         let _ = symbols.insert(handler + "!cow", "coil_native_cow");
         declare_import(
             "coil_native_cow",

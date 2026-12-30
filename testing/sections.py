@@ -586,6 +586,30 @@ def owned_power():
         assert [source[r[4]:r[5]].strip() for r in rows] == [b"flags[0]", b"x ** y"]
 
 
+def text_writes():
+    header, bodies = fixture_bodies("text_rows")
+    section = header + struct.pack("<I", 1) + bodies["write_text"]
+    path = Path("target/text_rows.cnmir")
+    path.write_bytes(section)
+    opts = ["--coil-unwind", "report_panic", "--defer", "queue_cleanup"]
+    source = Path("adapters/fixtures/text_rows.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, "write_text", path, *opts],
+                             capture_output=True, check=True)
+        Path(f"target/{arch}-text_rows.o").write_bytes(run.stdout)
+        site, body, _, _, start, end, _ = map(int, run.stderr.split())
+        assert site == body == 0 and source[start:end] == b"xs[i] = v"
+    keep = struct.pack("<BIBIBII", 28, 5, 0, 245, 0, 1, 2)
+    store = struct.pack("<BIIIIB", 61, 3, 0, 1, 5, 0)
+    assert section.count(keep) == section.count(store) == 1
+    for host, arg in [(244, 2), (245, 0)]:
+        bad = struct.pack("<BIBIBII", 28, 5, 0, host, 0, 1, arg)
+        reject(section.replace(keep, bad), "unexpected MIR cleanup word", "write_text", *opts)
+    # Never store the input after string_keep may have consumed it.
+    reject(section.replace(store, struct.pack("<BIIIIB", 61, 3, 0, 1, 2, 0)),
+           "unexpected MIR cleanup word", "write_text", *opts)
+
+
 def nested_writes():
     header, bodies = fixture_bodies("nested")
     name, owned = owned_section("nested", "replace")
@@ -1172,6 +1196,7 @@ if __name__ == "__main__":
     owned_reads()
     owned_writes()
     nested_writes()
+    text_writes()
     indexed()
     temporary_arrays()
     small_arrays()

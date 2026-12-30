@@ -114,7 +114,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Single-use temporary vectors](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
    use checked stack storage with repeated patterns stored once, or [scalar branches](docs/coil.md#read-a-small-vector-that-coil-split-into-branches).
    [Nested vector replacement](docs/coil.md#replace-a-nested-vector) tracks a
-   copy-on-write share through a checked store. Add string stores, general
+   copy-on-write share through a checked store. [String stores](docs/coil.md#store-a-string-in-a-vector)
+   preserve runtime slice compaction for borrowed arguments. Add general
    managed temporaries, closures
    that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.

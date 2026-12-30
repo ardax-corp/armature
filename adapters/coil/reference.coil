@@ -8,16 +8,34 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Width;
 
-fn shared_store(string handler, bool owned, int site) -> Graph {
+enum Sharing {
+    BorrowRow,
+    OwnRow,
+    KeepText,
+}
+
+fn shared_store(string handler, Sharing kind, int site) -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w, w, w]);
     let zero = entry.push(Node::Const(w, 0));
     let one = entry.push(Node::Const(w, 1));
-    let share = entry.push(Node::Direct(handler + "!cow", [0, 3, zero], w));
-    let _ = entry.push(Node::Direct(handler + "!count", [0, share, zero], w));
-    if owned {
-        let _ = entry.push(Node::Direct(handler + "!count", [0, 3, one], w));
-    }
+    let owned = kind == Sharing::OwnRow;
+    let share = if kind == Sharing::KeepText {
+        // Host 245 consumes one owner. A compacted slice replaces that
+        // owner, so only the returned word can be released afterwards.
+        let _ = entry.push(Node::Direct(handler + "!count", [0, 3, zero], w));
+        let host = entry.push(Node::Const(w, 245));
+        let words = entry.push(Node::StackSlot(8));
+        let _ = entry.push(Node::Store(words, 3));
+        entry.push(Node::Direct(handler + "!runtime", [0, host, zero, words, one], w))
+    } else {
+        let row = entry.push(Node::Direct(handler + "!cow", [0, 3, zero], w));
+        let _ = entry.push(Node::Direct(handler + "!count", [0, row, zero], w));
+        if owned {
+            let _ = entry.push(Node::Direct(handler + "!count", [0, 3, one], w));
+        }
+        row
+    };
     let length = entry.push(Node::Direct(handler + "!len", [1], w));
     let valid = entry.push(Node::Apply(Binary::LtU, 2, length));
     let location = entry.push(Node::Const(w, site));

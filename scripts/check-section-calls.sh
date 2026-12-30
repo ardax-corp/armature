@@ -7,7 +7,7 @@ for arch in aarch64 riscv64; do
     if [[ $arch == riscv64 ]]; then
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
-    for abi in index unwind owned-read temporary small writes nested; do
+    for abi in index unwind owned-read temporary small writes nested text_rows; do
         source=tests/index.c
         opts=()
         if [[ $abi == unwind ]]; then
@@ -15,6 +15,9 @@ for arch in aarch64 riscv64; do
         elif [[ $abi == temporary || $abi == small ]]; then
             source=tests/temporary.c
             if [[ $abi == small ]]; then opts=(-DSMALL); fi
+        elif [[ $abi == text_rows ]]; then
+            source=tests/nested.c
+            opts=(-DTEXT_ROWS)
         elif [[ $abi == writes || $abi == nested ]]; then
             source=tests/$abi.c
         elif [[ $abi == owned-read ]]; then
