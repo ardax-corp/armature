@@ -5,11 +5,25 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
 use coil::guards::guard;
 
+// Internal expansion slots. Format 35 uses the same opcodes for
+// integer and floating-point sums and products.
+const FLOAT_BASE = 5;
+
+const FOLD_COUNT = FLOAT_BASE + 2;
+
 fn reduction(string handler, int fold) -> Graph {
+    let floating = fold >= FLOAT_BASE;
+    let acc = if floating {
+        Width::F64
+    } else {
+        Width::I64
+    };
     let op = match fold {
         0 => Binary::Add,
         1 => Binary::Mul,
@@ -19,7 +33,7 @@ fn reduction(string handler, int fold) -> Graph {
     };
     // context, array, position, exclusive end, offset, accumulator
     let w = Width::I64;
-    let params: Vec<Width> = [w, w, w, w, w, w];
+    let params: Vec<Width> = [w, w, w, w, w, acc];
     let entry = Block::new(params);
     let loop_args: Vec<int> = [0, 1, 2, 3, 4, 5];
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
@@ -42,7 +56,18 @@ fn reduction(string handler, int fold) -> Graph {
     let body = Block::new(params);
     let index = body.push(Node::Apply(Binary::Add, 2, 4));
     let element = body.push(Node::Direct(handler + "!index", [0, 1, index], w));
-    let next = body.push(Node::Apply(op, 5, element));
+    let next = if floating {
+        // Maintain source order and round after each operation.
+        let value = body.push(Node::Convert(Conversion::Bitcast, element));
+        let kind = if fold == FLOAT_BASE {
+            FloatOp::Add
+        } else {
+            FloatOp::Mul
+        };
+        body.push(Node::Float(kind, 5, value))
+    } else {
+        body.push(Node::Apply(op, 5, element))
+    };
     let commit = new Edge(3, [0, 1, 2, 3, 4, next]);
     if fold <= 1 {
         let (failed, _) = guard(body, op, 5, element, next);
@@ -58,7 +83,12 @@ fn reduction(string handler, int fold) -> Graph {
 
     // This pair stays inside the inlined graph. Neither an ABI extension
     // nor a stack slot is needed to return both values to the caller.
-    let done = Block::new([w, w]);
-    done.exit = Exit::Return(done.push(Node::Join(0, 1)));
+    let done = Block::new([acc, w]);
+    let bits = if floating {
+        done.push(Node::Convert(Conversion::Bitcast, 0))
+    } else {
+        0
+    };
+    done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
     return new Graph([entry, range, body, advance, done], Width::I128);
 }

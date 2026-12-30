@@ -32,8 +32,8 @@ runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return
 checked [scalar](docs/coil.md#read-a-vector-element) and [nested reads](docs/coil.md#read-nested-vectors),
 [retained string and row results](docs/coil.md#return-a-string-or-row-from-a-vector), [writes](docs/coil.md#write-a-scalar-vector-element),
 [nested vector replacements](docs/coil.md#replace-a-nested-vector),
-[string stores](docs/coil.md#store-a-string-in-a-vector) and
-[integer reductions](docs/coil.md#reduce-an-integer-vector)
+[string stores](docs/coil.md#store-a-string-in-a-vector),
+[integer](docs/coil.md#reduce-an-integer-vector) and [F64 reductions](docs/coil.md#reduce-a-floating-point-vector)
 inside an x86-64 Linux Coil program. The adapter can also read a
 [temporary scalar vector](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
 built from arguments and constants without allocating a heap object.

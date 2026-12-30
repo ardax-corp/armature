@@ -438,8 +438,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 815 length reads,
-577 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 883 length reads,
+645 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -642,7 +642,7 @@ explicit row owners require separate lowering.
 
 The [reduction example](../adapters/fixtures/reduce.coil) uses ordinary
 Coil loops. The compiler emits a `vecloop` followed by a scalar loop that
-can resume at the first unprocessed element. Compile the five functions
+can resume at the first unprocessed element. Compile the five integer functions
 with the [archive driver](#compile-selected-functions-from-a-coil-archive).
 
 ```bash
@@ -678,9 +678,41 @@ format 35 reductions with a stop position, one I64 load from a borrowed
 vector parameter and no stores. It preserves the compiler's optional
 final `coil_native_rc` call on the result word. Link the matching runtime
 for this call, length and index helpers, and supply the panic hook.
-The integer return value requires no caller release. Reductions with
-explicit row owners, compound lane expressions and floating-point lanes
-remain unsupported.
+The integer return value requires no caller release.
+
+### Reduce a floating-point vector
+
+Compile the floating-point functions from the [same archive](#reduce-an-integer-vector).
+
+```bash
+scripts/archive-object.sh target/reduce.ccoil sum_float,product_float x86_64 \
+    target/reduced_float.o --coil-unwind report_panic 2>target/reduced_float.sites
+```
+
+Pass a live Coil context and a borrowed `Vec<float>` handle. Keep the
+vector stable until return. Coil's `float` uses F64, equivalent to C
+`double`. Both functions return F64 and use the target's normal C ABI.
+
+| Call | Third argument | Behavior |
+| --- | --- | --- |
+| `sum_float(ctx, xs, seed)` | F64 initial sum | Adds every element to the seed. An empty vector returns the seed unchanged, including the sign of zero. |
+| `product_float(ctx, xs, n)` | Signed I64 count | Multiplies the first `n` elements starting at 1.0. A nonpositive count returns 1.0. |
+
+The adapter loads raw words with `coil_native_index` and interprets the
+bits as F64. Each operation rounds before the next element is folded,
+in source order. For example, a zero seed followed by `[2^54, −2^54, 1]`
+sums to 1.0. The [floating-point environment](floating.md) controls
+rounding and subnormal handling. Overflow under the default environment
+can produce infinity. NaN payloads can vary by target.
+
+If `n` exceeds the length, the checked scalar loop reports reason 5 at
+the first missing element. Check the panic state before using the result.
+Link the length and index helpers and the panic hook. Floating-point
+results require no reference-count calls.
+
+Both reduction paths use scalar instructions. The importer requires a
+single load matching the accumulator type. Explicit row owners, compound
+lane expressions, per-step F32 rounding and stores remain unsupported.
 
 ### Write a scalar vector element
 

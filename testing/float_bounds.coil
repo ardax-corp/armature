@@ -1,0 +1,7 @@
+use reduce::product_float;
+use io::sync::println;
+
+fn main() {
+    let xs: Vec<float> = [1.0, 2.0];
+    println(product_float(xs, 3).show())?;
+}

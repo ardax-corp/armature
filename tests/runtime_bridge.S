@@ -69,6 +69,13 @@ three_args HEAD_OR, head_or, elements
 three_args PICK_COLUMN, pick_column, elements
 three_args PROBE_ROW, probe_row, elements
 three_args PARITY, parity, reduce
+array_body PRODUCT_FLOAT, product_float, reduce
+// The floating seed stays in XMM0 while the context precedes the handle.
+.globl SUM_FLOAT
+SUM_FLOAT:
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "reduce::sum_float"
 .globl TOTAL
 TOTAL:
     mov %rdi, %rsi

@@ -1,4 +1,4 @@
-use reduce::{total, parity};
+use reduce::{total, parity, sum_float, product_float};
 use elements::{read_text, read_row, cell, size_row, name_at, adjacent, last_cell, across, head_or, pick_column, probe_row};
 use string::slice_bytes;
 use text_rows::write_text;
@@ -59,6 +59,8 @@ fn main() {
         println(parity(values, 2, 64).show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
+        println(sum_float(floats, -0.125).show())?;
+        println(product_float(floats, 2).show())?;
         let bits = flags(n < 0, n == 0);
         let bytes = octets((n + 8) as byte, 255 as byte);
         println(size(ints).show())?;

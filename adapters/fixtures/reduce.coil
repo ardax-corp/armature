@@ -55,8 +55,33 @@ fn any_bits(Vec<int> xs) -> int {
     return acc;
 }
 
+#[inline(never)]
+fn sum_float(Vec<float> xs, float seed) -> float {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        acc += xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn product_float(Vec<float> xs, int n) -> float {
+    let acc = 1.0;
+    let i = 0;
+    while i < n {
+        acc = acc * xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
 fn main() {
     let xs: Vec<int> = [1, 2, 3];
+    let floats: Vec<float> = [1.0, 2.0, 3.0];
+    println(sum_float(floats, -1.5).show())?;
+    println(product_float(floats, 2).show())?;
     println(product(xs).show())?;
     println(common_bits(xs).show())?;
     println(any_bits(xs).show())?;

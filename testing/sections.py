@@ -687,7 +687,7 @@ def owned_reads():
 
 def reductions():
     header, bodies = fixture_bodies("reduce")
-    names = ["total", "parity", "product", "common_bits", "any_bits"]
+    names = ["total", "parity", "product", "common_bits", "any_bits", "sum_float", "product_float"]
     path = Path("target/reduce.cnmir")
     path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/reduce.coil").read_bytes()
@@ -700,7 +700,21 @@ def reductions():
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
         assert [source[r[4]:r[5]].strip() for r in rows] == [
             b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"i += 1",
-            b"xs[i]", b"acc * xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+            b"xs[i]", b"acc * xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1",
+            b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+    floating = header + struct.pack("<I", 1) + bodies["sum_float"]
+    fp = struct.pack("<BIBIIBIBBBIIBII", 66, 26, 0, 2, 5, 0, 1, 3, 0, 2, 0, 19, 3, 0, 27)
+    assert floating.count(fp) == 1
+    for offset, value, error in [
+        (15, 2, "wrong type for MIR"),
+        (19, 1, "unexpected MIR tag"),
+        (20, 2, "unsupported MIR reduction"),
+        (20, 5, "unsupported MIR reduction"),
+        (30, 1, "unexpected MIR tag"),
+    ]:
+        bad = bytearray(fp)
+        bad[offset] = value
+        reject(floating.replace(fp, bad), error, "sum_float", "--coil-rc")
     single = header + struct.pack("<I", 1) + bodies["total"]
     fold = struct.pack("<BIBIIBIBBBIIBII", 66, 26, 0, 1, 5, 0, 1, 1, 0, 2, 0, 19, 1, 0, 27)
     assert single.count(fold) == 1

@@ -1,4 +1,6 @@
 use coil::reduction::reduction;
+use coil::reduction::FLOAT_BASE;
+use coil::reduction::FOLD_COUNT;
 use coil::reference::shared_store;
 use coil::reference::Sharing;
 use coil::temporary::local_array;
@@ -1505,16 +1507,29 @@ impl Reader {
         int context,
     ) -> Result<int, string> {
         let w = Width::I64;
-        let dst = self.value(w)?;
+        let dst = self.word()?;
+        let acc = self.width(dst)?;
+        if acc != w && acc != Width::F64 {
+            raise "unsupported MIR reduction accumulator";
+        }
+        let floating = acc == Width::F64;
+        let lane = if floating {
+            3
+        } else {
+            1
+        };
         self.expect(0)?; // No lane position result
         let start = self.value(w)?;
         let limit = self.value(w)?;
         self.expect(0)?; // Reduce
-        let init = self.value(w)?;
-        self.expect(1)?; // I64 lanes
+        let init = self.value(acc)?;
+        self.expect(lane)?;
         let fold = self.octet()?;
-        if fold > 4 || self.octet()? != 2 {
+        if fold > 4 || (floating && fold > 1) || self.octet()? != 2 {
             raise "unsupported MIR reduction";
+        }
+        if floating {
+            fold += FLOAT_BASE;
         }
         let array = self.word()?;
         if array >= self.count ||
@@ -1523,7 +1538,7 @@ impl Reader {
             raise "expected borrowed MIR reduction input";
         }
         let offset = self.value(w)?;
-        self.expect(1)?;
+        self.expect(lane)?;
         if self.word()? != 0 {
             raise "MIR reduction stores unsupported";
         }
@@ -1536,7 +1551,12 @@ impl Reader {
                 Width::I128,
             ),
         );
-        block.nodes.push(Node::Word(pair, 0));
+        if floating {
+            let bits = self.temporary(block, Node::Word(pair, 0));
+            block.nodes.push(Node::Convert(Conversion::Bitcast, bits));
+        } else {
+            block.nodes.push(Node::Word(pair, 0));
+        }
         block.outputs.push(dst);
         block.nodes.push(Node::Word(pair, 1));
         block.outputs.push(stop);
@@ -1889,7 +1909,7 @@ impl Reader {
                     clear = owners[home];
                     continue;
                 }
-                if tag == 66 && scalar_return && !owned && result == Width::I64 {
+                if tag == 66 && scalar_return && !owned {
                     let fold = self.read_reduction(entry, block, handler, context)?;
                     folds = folds | (1 << fold);
                     continue;
@@ -2230,7 +2250,7 @@ impl Reader {
             0
         };
         if folds != 0 {
-            for fold in 0..5 {
+            for fold in 0..FOLD_COUNT {
                 if (folds & (1 << fold)) != 0 {
                     graph = match inline_calls(
                         graph,

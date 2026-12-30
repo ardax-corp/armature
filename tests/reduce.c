@@ -1,4 +1,6 @@
 // Trace the exact resume position when a reduction stops before a fault.
+extern double sum_float(long, long, double);
+extern double product_float(long, long, long);
 extern long total(long, long), product(long, long);
 extern long common_bits(long, long), any_bits(long, long);
 extern long parity(long, long, long, long);
@@ -37,6 +39,57 @@ static int success(long got, long expected, long n) {
     for (long i = 0; i < n; ++i)
         if (trace[i] != i) return 0;
     return checks == 1 + (n > 0);
+}
+static long bits(double x) {
+    union { double value; long word; } v = {.value = x};
+    return v.word;
+}
+static int float_success(double got, double expected, long n) {
+    if (panics || counted || bits(got) != bits(expected) || reads != n) return 0;
+    for (long i = 0; i < n; ++i)
+        if (trace[i] != i) return 0;
+    return checks == 1 + (n > 0);
+}
+static int floating(void) {
+    // Volatile reference accumulators round to double at every step.
+    volatile double sum = -0.0, product = 1.0;
+    for (length = 0; length <= 24; ++length) {
+        reset();
+        if (!float_success(sum_float(ARGS, -0.0), sum, length)) return 11;
+        reset();
+        if (!float_success(product_float(ARGS, length), product, length)) return 12;
+        double x = length % 3 == 0 ? 1.1 : length % 3 == 1 ? -0.75 : 0.1;
+        data[length] = bits(x);
+        sum += x;
+        product *= x;
+    }
+    length = 3;
+    data[0] = bits(0x1p54);
+    data[1] = bits(-0x1p54);
+    data[2] = bits(1.0);
+    reset();
+    if (!float_success(sum_float(ARGS, 0.0), 1.0, 3)) return 13;
+    data[0] = bits(-0.0);
+    data[1] = bits(2.0);
+    reset();
+    if (!float_success(product_float(ARGS, 2), -0.0, 2)) return 14;
+    reset();
+    if (!float_success(product_float(ARGS, -1), 1.0, 0)) return 15;
+    data[0] = bits(0x1p-1022);
+    data[1] = bits(0.5);
+    reset();
+    if (!float_success(product_float(ARGS, 2), 0x1p-1023, 2)) return 16;
+    data[0] = bits(0x1p1023);
+    data[1] = bits(2.0);
+    reset();
+    if (!float_success(product_float(ARGS, 2), __builtin_inf(), 2)) return 17;
+    data[2] = bits(0.0);
+    reset();
+    if (!__builtin_isnan(product_float(ARGS, 3)) || reads != 3 || panics || counted) return 18;
+    reset();
+    if (bits(product_float(ARGS, 4)) || panics != 1 || reason != 5 || site != 14 ||
+        reads != 3 || counted) return 19;
+    return 0;
 }
 int main(void) {
     long sum = 0, mul = 1, bits = 0, common = -1, x = 17;
@@ -78,7 +131,7 @@ int main(void) {
     reset();
     if (product(ARGS) || !panics || reason != 1 || site != 6 || reads != 3 ||
         trace[0] || trace[1] != 1 || trace[2] != 1) return 10;
-    return 0;
+    return floating();
 }
 #ifdef CROSS_ENTRY
 #if defined(__riscv)
