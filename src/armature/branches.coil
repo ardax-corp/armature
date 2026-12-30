@@ -148,29 +148,55 @@ impl MoveSink for Code {
 // mask scheduler. For stack destinations index the readers of each home
 // so even a long permutation takes linear time.
 fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<int> homes) {
-    let sources: Vec<int> = Vec::with_capacity(edge.args.len());
-    let bound = FIRST_SLOT;
-    for id in edge.args {
-        let dst = homes[sources.len()];
-        let src = regs[id];
-        if dst < 0 || dst == src {
-            sources.push(-1);
-            continue;
+    if edge.args.len() == 1 {
+        let dst = homes[0];
+        let src = regs[edge.args[0]];
+        if dst >= 0 && dst != src {
+            sink.move_value(target, dst, src, target.abi.temporary);
         }
-        sources.push(src);
-        if dst >= bound {
-            bound = dst + 1;
-        }
-    }
-    let scratch = target.abi.pointer;
-    if bound == FIRST_SLOT {
-        parallel(sink, target, homes, sources, scratch);
         return;
     }
+    let sources: Vec<int> = Vec::with_capacity(edge.args.len());
+    for id in edge.args {
+        sources.push(regs[id]);
+    }
+    schedule(sink, target, homes, sources);
+}
+
+// Sources are disposable scratch. Homes may be shared by all predecessors.
+// Paired edges pass their expanded words directly, with no synthetic IDs.
+fn schedule<T: MoveSink>(T sink, Machine target, Vec<int> homes, Vec<int> sources) {
+    let (bound, count, first, last) = prepare_moves(homes, sources);
+    let scratch = target.abi.pointer;
+    if bound == FIRST_SLOT {
+        register_moves(sink, target, homes, sources, scratch, count);
+        return;
+    }
+    // A single high slot or FP register should not require tables for
+    // the whole frame. With two moves the only cycle is a swap.
+    let temp = target.abi.temporary;
+    if count == 1 {
+        sink.move_value(target, homes[first], sources[first], temp);
+        return;
+    }
+    if count == 2 {
+        if homes[first] == sources[last] {
+            if homes[last] == sources[first] {
+                sink.move_value(target, scratch, sources[first], temp);
+                sources[first] = scratch;
+            }
+            sink.move_value(target, homes[last], sources[last], temp);
+            sink.move_value(target, homes[first], sources[first], temp);
+        } else {
+            sink.move_value(target, homes[first], sources[first], temp);
+            sink.move_value(target, homes[last], sources[last], temp);
+        }
+        return;
+    }
+    let i = 0;
     let readers = filled(bound, 0);
     let writers = filled(bound, -1);
     let ready: Vec<int> = Vec::new();
-    let i = 0;
     for src in sources {
         if src >= 0 {
             writers[homes[i]] = i;
@@ -189,7 +215,6 @@ fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<i
     }
     // A slot-to-slot move can only occur when both blocks spill, so
     // both reserve temporary. Keep the saved cycle value in pointer.
-    let temp = target.abi.temporary;
     let cursor = 0;
     while true {
         while ready.len() > 0 {
@@ -223,16 +248,45 @@ fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<i
 // Scratch cannot be a destination. If it is a source it is consumed before
 // any cycle break, since a stalled schedule has only destination sources.
 fn parallel<T: MoveSink>(T sink, Machine target, Vec<int> args, Vec<int> sources, int scratch) {
-    let pending = 0;
-    let j = 0;
-    while j < sources.len() {
-        if sources[j] == args[j] {
-            sources[j] = -1;
-        } else if sources[j] >= 0 {
-            pending = pending + 1;
+    let (_, pending, _, _) = prepare_moves(args, sources);
+    register_moves(sink, target, args, sources, scratch, pending);
+}
+
+// Discard identities, dead arguments and positional ABI holes in place.
+// Return the location table bound, move count and first/last live indices.
+fn prepare_moves(Vec<int> homes, Vec<int> sources) -> (int, int, int, int) {
+    let bound = FIRST_SLOT;
+    let first = -1;
+    let last = -1;
+    let count = 0;
+    let i = 0;
+    while i < sources.len() {
+        let dst = homes[i];
+        if dst < 0 || dst == sources[i] || sources[i] < 0 {
+            sources[i] = -1;
+        } else {
+            if dst >= bound {
+                bound = dst + 1;
+            }
+            if count == 0 {
+                first = i;
+            }
+            last = i;
+            count = count + 1;
         }
-        j = j + 1;
+        i = i + 1;
     }
+    return (bound, count, first, last);
+}
+
+fn register_moves<T: MoveSink>(
+    T sink,
+    Machine target,
+    Vec<int> args,
+    Vec<int> sources,
+    int scratch,
+    int pending,
+) {
     while pending > 0 {
         let used = 0;
         for src in sources {

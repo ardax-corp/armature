@@ -1066,8 +1066,10 @@ unchanged. You can build values in any order.
 
 The emitters write outgoing stack arguments before moving register inputs. They
 use the same parallel copy scheduler as block transfers, with the function
-pointer as an extra destination. If several register arguments read the
-same spill slot, the scheduler [loads it once](design.md#redundant-copies-and-reloads)
+pointer as an extra destination for indirect calls. Integer-only direct
+calls reuse the target’s register list. Both forms schedule only the
+registers needed for the supplied arguments. If several register arguments
+read the same spill slot, the scheduler [loads it once](design.md#redundant-copies-and-reloads)
 and copies from that register. A scratch register breaks cycles. Only
 registers holding values needed after the call need a save and reload.
 For the `apply` example above, x86-64 saves and restores `x` once. AArch64

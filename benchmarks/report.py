@@ -54,7 +54,27 @@ def sample(arch, case, rounds, path):
     return nodes, [t / rounds for t in elapsed], rss, path.read_bytes(), Path(str(path) + ".ordered").read_bytes()
 
 
-def report(arch, case, samples, budget, path):
+def allocation_calls(arch, case, rounds, path, code):
+    def total(n):
+        run = subprocess.run(
+            ["target/count-graphs", arch, case, str(n), "target/bench-series.mir",
+             str(path), "--allocations"], capture_output=True, text=True,
+        )
+        if run.returncode or not run.stderr.startswith("allocation calls "):
+            raise ValueError(f"{arch} {case}: allocation probe failed: {run.stderr}")
+        if path.read_bytes() != code:
+            raise ValueError(f"{arch} {case}: allocation probe changed generated code")
+        return int(run.stderr.removeprefix("allocation calls "))
+
+    # Subtract fixed startup, graph construction, warmup and file IO.
+    extra = max(10, rounds)
+    delta = total(extra + 1) - total(1)
+    if delta <= 0:
+        raise ValueError(f"{arch} {case}: no allocation calls observed")
+    return delta / extra
+
+
+def report(arch, case, samples, budget, path, allocations):
     nodes, _, _, code, ordered = sample(arch, case, 1, path)
     rounds = max(1, budget // nodes)
     times = []
@@ -70,9 +90,11 @@ def report(arch, case, samples, budget, path):
     rss = str(max(peaks)) if peaks else "n/a"
     stack = stack_accesses(arch, code)
     other = stack_accesses(arch, ordered)
+    calls = (f"{allocation_calls(arch, case, rounds, path, code):.1f}"
+             if allocations else "n/a")
     timings = " ".join(f"{t:9.0f}" for t in phases)
     print(f"{arch:8} {case:9} {nodes:5} {rounds:6} {timings} {phases[3]/nodes:8.1f}"
-          f" {len(code):6} {len(ordered):7} {stack:5} {other:7} {rss:7}    n/a", flush=True)
+          f" {len(code):6} {len(ordered):7} {stack:5} {other:7} {rss:7} {calls:>8}", flush=True)
 
     return (len(code), stack), (len(ordered), other)
 
@@ -118,6 +140,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--nodes", type=int, default=50000, help="node budget per case per sample")
+    parser.add_argument("--allocations", action="store_true",
+                        help="estimate Linux allocator calls per direct compile in a separate process")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="fail on larger code or more stack accesses")
     mode.add_argument("--record", action="store_true", help="replace code-size.txt with the current counts")
@@ -131,7 +155,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         for case in CASES:
             for arch in ("x86_64", "aarch64", "riscv64"):
-                plain, ordered = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin")
+                plain, ordered = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin", args.allocations)
                 rows[arch, case] = plain
                 rows[arch, case + "-ordered"] = ordered
     if args.record:

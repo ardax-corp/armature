@@ -368,9 +368,19 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     return Ok((bytes, ordered));
 }
 
+fn probe(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
+    let expected = compile(t, g)?;
+    for i in 0..rounds {
+        if compile(t, g)? != expected {
+            raise Error::Unsupported("inconsistent allocation probe output");
+        }
+    }
+    return Ok(expected);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 6 {
+    if argv.len() != 6 && (argv.len() != 7 || argv[6] != "--allocations") {
         raise "expected ARCH CASE ROUNDS MIR_FILE OUTPUT";
     }
     let t = linux_target(argv[1])?;
@@ -415,6 +425,20 @@ fn main() {
     } else {
         raise "unknown case";
     };
+    // The allocation probe subtracts a one-round process with the same
+    // input and output. Keep all other phases out of its measured loop.
+    if argv.len() == 7 {
+        let expected = match probe(t, g, rounds) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                raise "allocation probe compilation or replay failed";
+            },
+        };
+        if write_bytes(argv[5], expected).is_err() {
+            raise "cannot save machine code";
+        }
+        return;
+    }
     let (bytes, ordered) = match bench(t, g, rounds) {
         Ok(body) => body,
         Err(_) => {

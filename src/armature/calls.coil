@@ -18,7 +18,7 @@ fn source(int loc, int words) -> int {
     return loc;
 }
 
-// The last destination holds the function pointer. Stage stack arguments
+// For indirect calls the last destination holds the pointer. Stage stack arguments
 // first so register permutations cannot overwrite their sources. If there
 // are spills the allocator has reserved both scratch registers.
 fn arrange<T: MoveSink>(
@@ -29,14 +29,17 @@ fn arrange<T: MoveSink>(
     Vec<int> inputs,
     int words,
 ) {
-    let args: Vec<int> = Vec::with_capacity(target.abi.args.len() + 1);
-    for reg in target.abi.args {
-        args.push(reg);
-    }
-    args.push(target.abi.pointer);
+    let fixed = target.abi.args.len();
     let scratch = target.abi.temporary;
-    let fixed = args.len() - 1;
-    let sources: Vec<int> = Vec::with_capacity(args.len());
+    let used = if inputs.len() < fixed {
+        inputs.len()
+    } else {
+        fixed
+    };
+    if pointer < 0 && inputs.len() == 0 {
+        return;
+    }
+    let sources: Vec<int> = Vec::with_capacity(used + 1);
     let i = 0;
     for id in inputs {
         let src = source(regs[id], words);
@@ -47,14 +50,16 @@ fn arrange<T: MoveSink>(
         }
         i = i + 1;
     }
-    while sources.len() < fixed {
-        sources.push(-1);
+    if pointer < 0 {
+        parallel(sink, target, target.abi.args, sources, scratch);
+        return;
     }
-    if pointer >= 0 {
-        sources.push(source(regs[pointer], words));
-    } else {
-        sources.push(-1);
+    let args: Vec<int> = Vec::with_capacity(used + 1);
+    while args.len() < used {
+        args.push(target.abi.args[args.len()]);
     }
+    args.push(target.abi.pointer);
+    sources.push(source(regs[pointer], words));
     parallel(sink, target, args, sources, scratch);
 }
 

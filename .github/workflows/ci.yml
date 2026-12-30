@@ -75,7 +75,7 @@ jobs:
       - run: scripts/bench-fib.sh 2
         env:
           COIL_STDLIB: .tools/stdlib/src
-      - run: scripts/bench-graphs.sh --check --samples 1 --nodes 5000
+      - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
         env:
           COIL_STDLIB: .tools/stdlib/src
   archive:

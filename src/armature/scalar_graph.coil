@@ -28,6 +28,7 @@ use armature::branches::MoveSink;
 use armature::branches::roots;
 use armature::branches::emit_layout;
 use armature::branches::transfer;
+use armature::branches::schedule;
 use armature::branches::copy_reg;
 use armature::fp::FloatTarget;
 use armature::fp::ScalarPlan;
@@ -188,10 +189,16 @@ fn move_word(Code code, Machine m, FloatTarget t, int base, int dst, int src) {
 // Single-word homes are below limit. Encode a two-word home as one
 // comparable ID for unchanged edges. Expand before scheduling so both
 // halves participate in the same parallel assignment as scalar values.
-fn transfer_words(EdgeMoves sink, Machine m, Edge edge, Vec<int> regs, Vec<int> homes, int limit) {
-    let source: Vec<int> = Vec::new();
-    let dest: Vec<int> = Vec::new();
-    let ids: Vec<int> = Vec::new();
+fn transfer_words<T: MoveSink>(
+    T sink,
+    Machine m,
+    Edge edge,
+    Vec<int> regs,
+    Vec<int> homes,
+    int limit,
+) {
+    let source: Vec<int> = Vec::with_capacity(edge.args.len() * 2);
+    let dest: Vec<int> = Vec::with_capacity(edge.args.len() * 2);
     let i = 0;
     for id in edge.args {
         let dst = homes[i];
@@ -201,17 +208,15 @@ fn transfer_words(EdgeMoves sink, Machine m, Edge edge, Vec<int> regs, Vec<int> 
         }
         let src = regs[id];
         if dst >= limit {
-            ids.push(ids.len());
             source.push((src - limit) / limit);
             dest.push((dst - limit) / limit);
             src = (src - limit) % limit;
             dst = (dst - limit) % limit;
         }
-        ids.push(ids.len());
         source.push(src);
         dest.push(dst);
     }
-    transfer(sink, m, new Edge(edge.target, ids), source, dest);
+    schedule(sink, m, dest, source);
 }
 
 impl GraphBody for ScalarBody {
@@ -246,8 +251,13 @@ impl GraphBody for ScalarBody {
         scalar_result(code, m, body.target, body.plans[index], id, w, body.entry.result);
     }
     pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
-        let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));
         let limit = body.first_float + 32;
+        // emit_layout has already excluded unchanged and dead edges.
+        if edge.args.len() == 1 && homes[0] < limit {
+            move_word(code, m, body.target, body.first_float, homes[0], regs[edge.args[0]]);
+            return;
+        }
+        let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));
         let paired = false;
         let i = 0;
         while i < edge.args.len() {

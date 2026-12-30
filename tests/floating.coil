@@ -1,3 +1,6 @@
+use armature::Code;
+use armature::fp::move_floats;
+use armature::stack::FIRST_SLOT;
 use armature::convention::MixedReturn;
 use armature::ssa::Builder;
 use armature::ssa::scheduled_graph;
@@ -368,4 +371,23 @@ test("void returns reserve no integer or floating result location") {
         assert!(matches!(Location::Void, sig.result));
         assert!(abi.classify([Width::Void], Width::I64).is_err());
     }
+}
+
+test("single FP argument moves skip holes and reload at the destination precision") {
+    let m = native_machine(Native::Lp64d);
+    let t = rv(m);
+    let a = t.abi.floats[0];
+    let b = t.abi.floats[1];
+    let c = t.abi.floats[2];
+    let code = Code::reserve(16);
+    move_floats(code, m, t, [-1, b, c], 0);
+    assert!(code.offset() == 0);
+    move_floats(code, m, t, [-1, b, a], 0);
+    move_floats(code, m, t, [a, FIRST_SLOT + 1, c], 0);
+    move_floats(code, m, t, [-1, b, FIRST_SLOT + 2], 1 << c);
+    let expected = Code::reserve(16);
+    t.copy(expected, true, c, a);
+    t.memory(expected, false, b, t.sp, 8, false);
+    t.memory(expected, true, c, t.sp, 16, false);
+    assert!(code.finish() == expected.finish());
 }

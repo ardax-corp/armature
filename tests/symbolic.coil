@@ -1,3 +1,5 @@
+use armature::calls::arrange;
+use armature::scalar_graph::transfer_words;
 use armature::branches::MoveSink;
 use armature::branches::parallel;
 use armature::machine::Machine;
@@ -182,5 +184,84 @@ test("one spill load serves repeated arguments across a blocked move and a cycle
         assert!(state.loads == 1);
         assert!(state.cells[0] == slot && state.cells[1] == 0 && state.cells[2] == slot);
         assert!(state.cells[3] == 4 && state.cells[4] == 3 && state.cells[5] == slot);
+    }
+}
+
+test("paired branch moves share cycles and fanout with scalar locations") {
+    let high = FIRST_SLOT + 509;
+    let fp = high + 1;
+    let limit = fp + 32;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let r = target.abi.args[0];
+        let cells: Vec<int> = Vec::new();
+        while cells.len() < limit {
+            cells.push(cells.len());
+        }
+        let pair = limit + r * limit + fp;
+        let dst = limit + high * limit + r;
+        // Move r -> high -> fp -> r. Duplicate both pair components
+        // before closing the cycle. A dead destination is skipped.
+        let state = new Symbols(cells);
+        let fan = limit + FIRST_SLOT * limit + fp + 1;
+        transfer_words(
+            state,
+            target,
+            new Edge(0, [1, 0, 1, 0]),
+            [high, pair],
+            [dst, fp, fan, -1],
+            limit,
+        );
+        assert!(state.cells[high] == r && state.cells[fp] == high && state.cells[r] == fp);
+        assert!(state.cells[FIRST_SLOT] == r && state.cells[fp + 1] == fp);
+        // Swap in a single packed home, then change just one half.
+        let swap = new Symbols(cells);
+        let reverse = limit + fp * limit + r;
+        transfer_words(swap, target, new Edge(0, [0]), [pair], [reverse], limit);
+        assert!(swap.cells[r] == fp && swap.cells[fp] == r);
+        let partial = new Symbols(cells);
+        let half = limit + r * limit + high;
+        transfer_words(partial, target, new Edge(0, [0]), [pair], [half], limit);
+        assert!(partial.cells[r] == r && partial.cells[high] == fp);
+    }
+}
+
+test("sparse edge moves respect both dependency orders and shared sources") {
+    let s = FIRST_SLOT + 509;
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let cells: Vec<int> = Vec::new();
+        while cells.len() <= s {
+            cells.push(cells.len());
+        }
+        let homes: Vec<int> = [s, -1, s - 1, s - 2];
+        for regs in [[s - 3, s], [s - 1, s - 3], [s - 1, s], [s - 3, s - 3]] {
+            let state = new Symbols(cells);
+            transfer(state, target, new Edge(0, [0, 0, 1, 2]), [regs[0], regs[1], s - 2], homes);
+            assert!(state.cells[s] == regs[0] && state.cells[s - 1] == regs[1]);
+            assert!(state.cells[s - 2] == s - 2);
+        }
+    }
+}
+
+test("short calls keep the pointer after the used register prefix") {
+    for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        let a = target.abi.args[0];
+        let b = target.abi.args[1];
+        let p = target.abi.pointer;
+        let cells: Vec<int> = Vec::new();
+        while cells.len() < FIRST_SLOT {
+            cells.push(cells.len());
+        }
+        let state = new Symbols(cells);
+        arrange(state, target, [a, p], 0, [1], 0);
+        assert!(state.cells[p] == a && state.cells[a] == p && state.cells[b] == b);
+        arrange(state, target, [p], 0, [], 0);
+        assert!(state.cells[p] == a);
+        arrange(state, target, [b], -1, [0], 0);
+        assert!(state.cells[a] == b && state.cells[b] == b && state.cells[p] == a);
+        arrange(state, target, [], -1, [], 0);
+        assert!(state.cells[a] == b && state.cells[p] == a);
     }
 }

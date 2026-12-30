@@ -37,6 +37,8 @@ use armature::stack::adjust;
 use armature::branches::MoveSink;
 use armature::branches::copy_reg;
 use armature::branches::parallel;
+use armature::branches::prepare_moves;
+use armature::branches::register_moves;
 use armature::calls::begin_call;
 use armature::calls::end_call;
 use armature::calls::count_live;
@@ -1025,20 +1027,31 @@ fn arrange_mixed(
 // Floating arguments and homogeneous double results both use the
 // leading FP registers. Schedule cycles and repeated sources together.
 fn move_floats(Code code, Machine m, FloatTarget t, Vec<int> floats, int doubles) {
-    if floats.len() > 0 {
-        let sink = new FloatMoves(Vec::with_capacity(floats.len() + 1));
-        parallel(sink, m, t.abi.floats, floats, t.right);
-        for step in sink.steps {
-            let dst = step % FIRST_SLOT;
-            let src = step / FIRST_SLOT;
-            if src >= FIRST_SLOT {
-                // Reload at source precision to restore the LP64D NaN box.
-                let wide = (doubles & (1 << dst)) != 0;
-                let _ = read(code, t, wide, src, dst);
-            } else {
-                t.copy(code, true, dst, src);
-            }
-        }
+    if floats.len() == 0 {
+        return;
+    }
+    let (_, count, first, _) = prepare_moves(t.abi.floats, floats);
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        float_move(code, t, t.abi.floats[first], floats[first], doubles);
+        return;
+    }
+    let sink = new FloatMoves(Vec::with_capacity(count + 1));
+    register_moves(sink, m, t.abi.floats, floats, t.right, count);
+    for step in sink.steps {
+        float_move(code, t, step % FIRST_SLOT, step / FIRST_SLOT, doubles);
+    }
+}
+
+fn float_move(Code code, FloatTarget t, int dst, int src, int doubles) {
+    if src >= FIRST_SLOT {
+        // Reload at source precision to restore the LP64D NaN box.
+        let wide = (doubles & (1 << dst)) != 0;
+        let _ = read(code, t, wide, src, dst);
+    } else {
+        t.copy(code, true, dst, src);
     }
 }
 

@@ -196,8 +196,10 @@ are unchanged.
 
 1. [#1](https://github.com/ardax-corp/armature/issues/1) has a
    [repeatable graph benchmark](../README.md#compare-graph-compilation).
-   Collect the same workload before and after each change. The current Coil
-   build reports live heap bytes but has no public cumulative allocation count.
+   Collect the same workload before and after each change. Use
+   `--allocations` on Linux to estimate host allocation calls per direct
+   compile separately from the timed phases. Coil’s live heap bytes and
+   the number of logical objects allocated are distinct measurements.
 2. [#2](https://github.com/ardax-corp/armature/issues/2) has a
    [seeded differential suite](differential.md). Keep a reduced failure and
    its seed together. Rerun the same batch when changing either emitter.
@@ -264,12 +266,41 @@ in RAX across a checked multiply introduced four stack accesses. Blocks
 without a preceding edge use the ABI order as a default. Other predecessors
 adapt to the chosen locations. There is no global assignment search.
 
-Register destinations use a bit mask. When a destination is a slot,
-count pending readers by location and drain moves with unread destinations.
-Each remaining cycle saves one old source in the pointer scratch. A
-separate temporary handles slot copies without destroying the saved word.
-The extra tables are bounded by the largest written slot and exist only
-while scheduling that edge.
+Single-word edges emit directly. For mixed records, expand both halves
+into source and destination locations and schedule those words together
+with the scalar arguments. Scheduling each field or register file separately
+could overwrite a source needed by another move. The scheduler modifies
+only the source list, so every predecessor can reuse the destination plan.
+
+Integer register destinations use a bit mask. For edges that write stack
+slots or floating-point registers, one or two pending moves need no reader
+or writer tables. Emit the reader before overwriting its source, or save
+one word in the pointer scratch for a swap. Larger transfers count pending
+readers by location and drain moves with unread destinations. Each remaining
+cycle saves one old source in the pointer scratch. A separate temporary
+handles slot copies without destroying the saved word. The tables are
+bounded by the largest written location and exist only during that edge.
+
+Floating-point call arguments and homogeneous results use their own
+register mask. Skip positional holes and unchanged registers before
+allocating a move list. A single remaining move emits directly, including
+a spill reload at the argument precision to restore RV64 NaN boxing.
+
+Compared with `1e13081` on a Linux x86-64 host with Coil 6e55327,
+the [allocation probe](../README.md#compare-graph-compilation) measured
+the following host allocator calls per direct compile. Counts agreed at
+10 and 50 extra rounds. All three targets produced identical bytes before
+and after for all nine sampled graphs.
+
+| Case | x86-64 | AArch64 | RV64 |
+| --- | ---: | ---: | ---: |
+| Checked series | 275 → 271 | 261 → 258 | 275 → 271 |
+| Callback loop | 99 → 98 | 93 → 93 | 99 → 98 |
+| 20 indirect calls | 96 → 96 | 95 → 95 | 95 → 95 |
+
+The remaining six cases (`add5`, `arguments`, `apply`, `carried`,
+`diamonds` and `nested`) had unchanged counts. Reducing the number
+of temporary elements can leave allocator call counts unchanged.
 
 The 32-value loop exchanges adjacent pairs each iteration. Static results
 for the same fixture before and after direct transfers are below.
