@@ -81,6 +81,7 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    println(build_buffers(3)[2].size.show())?;
     println(alternate(3, buffers(3), buffers(5))[2].size.show())?;
     println(index_buffers(3, buffers(3)).items[1].size.show())?;
     println(repeat_buffer(3, buffers(3))[2].size.show())?;
@@ -180,6 +181,17 @@ fn repeat_buffer(int n, Buffers item) -> Vec<Buffers> {
     let i = 0;
     while i < n {
         output.push(item);
+        i += 1;
+    }
+    return output;
+}
+
+#[inline(never)]
+fn build_buffers(int n) -> Vec<Buffers> {
+    let output: Vec<Buffers> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        output.push(buffers(n));
         i += 1;
     }
     return output;

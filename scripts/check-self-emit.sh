@@ -23,6 +23,9 @@ target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
     'index_buffers$own,alternate$own,repeat_buffer$own' "$work/owned.cnmir" >/dev/null
 python3 -B testing/columns.py "$work/columns.cnmir" "$work/owned.cnmir"
+target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
+    build_buffers "$work/move.cnmir" >/dev/null
+python3 -B testing/move.py "$work/move.cnmir" "${targets[@]}"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
 python3 -B testing/reserve.py "$work/reserve.cnmir"
@@ -37,7 +40,7 @@ python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references; do
+    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
@@ -45,6 +48,7 @@ for arch in "${targets[@]}"; do
             buffers) names=batch,choose_batch,select_batch,last_batch; archive=$work/buffers.ccoil ;;
             columns) names=fill_buffers,pack_buffers; archive=$work/buffers.ccoil ;;
             references) names='index_buffers,alternate,repeat_buffer,index_buffers$own,alternate$own,repeat_buffer$own'; archive=$work/buffers.ccoil ;;
+            move) names=build_buffers; archive=$work/buffers.ccoil ;;
             encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;
@@ -65,7 +69,7 @@ for arch in "${targets[@]}"; do
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
             case "$fixture" in
-                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references)
+                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move)
                     flags+=(--defer queue_cleanup) ;;
             esac
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi
@@ -76,5 +80,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes, borrowed and consumed references, nested constructors and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes, borrowed, consumed and moved references, nested constructors and helper failures"
 done

@@ -86,7 +86,7 @@ args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
 coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
 names=("${selected[@]/#/construct::}"
-       buffers::batch buffers::choose_batch buffers::select_batch buffers::last_batch 'buffers::workspace$own' buffers::fill_buffers buffers::pack_buffers buffers::encode_words buffers::index_buffers buffers::repeat_buffer buffers::alternate 'buffers::index_buffers$own' 'buffers::repeat_buffer$own' 'buffers::alternate$own' construct::contains_event construct::overlap construct::active_total construct::sum_heads construct::any_positive
+       buffers::batch buffers::build_buffers buffers::choose_batch buffers::select_batch buffers::last_batch 'buffers::workspace$own' buffers::fill_buffers buffers::pack_buffers buffers::encode_words buffers::index_buffers buffers::repeat_buffer buffers::alternate 'buffers::index_buffers$own' 'buffers::repeat_buffer$own' 'buffers::alternate$own' construct::contains_event construct::overlap construct::active_total construct::sum_heads construct::any_positive
        lanes::choice_or lanes::sum_pair lanes::weighted lanes::fraction lanes::make_pairs lanes::make_options lanes::append_pair lanes::replace_pair lanes::build_pairs lanes::collect_pairs lanes::maybe_pairs lanes::save_pairs lanes::save_options lanes::build_line lanes::save_line lanes::save_table lanes::refresh_table lanes::matches_choice lanes::update_matches lanes::clear_cell lanes::reset_table lanes::schedule lanes::select_choices lanes::gather_choices lanes::gather_mixed lanes::matches_mixed lanes::collect_options lanes::collect_adjusted
        lanes::add_row lanes::set_row lanes::add_pairs lanes::row_value lanes::clear_entry lanes::fill_entry lanes::change_pair lanes::clear_option
        retained::choose_text retained::sign_text 'retained::sign_text$own'
@@ -100,7 +100,7 @@ names=("${selected[@]/#/construct::}"
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point products::point_sum products::active_or)
 macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_STATUS
-        BATCH CHOOSE_BATCH SELECT_BATCH LAST_BATCH WORKSPACE FILL_BUFFERS PACK_BUFFERS ENCODE_WORDS INDEX_BUFFERS REPEAT_BUFFER ALTERNATE INDEX_OWN REPEAT_OWN ALTERNATE_OWN CONTAINS_EVENT OVERLAP ACTIVE_TOTAL SUM_HEADS ANY_POSITIVE
+        BATCH BUILD_BUFFERS CHOOSE_BATCH SELECT_BATCH LAST_BATCH WORKSPACE FILL_BUFFERS PACK_BUFFERS ENCODE_WORDS INDEX_BUFFERS REPEAT_BUFFER ALTERNATE INDEX_OWN REPEAT_OWN ALTERNATE_OWN CONTAINS_EVENT OVERLAP ACTIVE_TOTAL SUM_HEADS ANY_POSITIVE
         CHOICE_OR SUM_PAIR WEIGHTED FRACTION MAKE_PAIRS MAKE_OPTIONS APPEND_PAIR REPLACE_PAIR BUILD_PAIRS COLLECT_PAIRS MAYBE_PAIRS SAVE_PAIRS SAVE_OPTIONS BUILD_LINE SAVE_LINE SAVE_TABLE REFRESH_TABLE MATCHES_CHOICE UPDATE_MATCHES CLEAR_CELL RESET_TABLE SCHEDULE SELECT_CHOICES GATHER_CHOICES GATHER_MIXED MATCHES_MIXED COLLECT_OPTIONS COLLECT_ADJUSTED
         ADD_ROW SET_ROW ADD_PAIRS ROW_VALUE CLEAR_ENTRY FILL_ENTRY CHANGE_PAIR CLEAR_OPTION
         CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
@@ -137,7 +137,7 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_lanes_to_words,--wrap=coil_native_lane_push,--wrap=coil_native_lane_store,--wrap=coil_native_lane_index,--wrap=coil_native_eq,--wrap=coil_native_str_eq,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 744 lengths 4529 reads 2235 writes 340 retains 2691 releases 1605 empty 202 zero_retains 315 keeps 34 copies 17 views 102 singles 51 unique 187 pushes 198 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 325 fills 3 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 754 lengths 4529 reads 2235 writes 340 retains 2704 releases 1611 empty 202 zero_retains 315 keeps 34 copies 17 views 102 singles 51 unique 187 pushes 201 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 332 fills 3 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do

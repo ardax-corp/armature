@@ -4282,6 +4282,7 @@ impl Reader {
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
         let vector_builder = false;
+        let moves_child = false;
         let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
         let child_homes = 0;
@@ -4411,6 +4412,7 @@ impl Reader {
 
             let clear = -1;
             let released_inputs = 0;
+            let pending_child = -1;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
             let payload_start = -1;
@@ -4444,6 +4446,9 @@ impl Reader {
                     continue;
                 }
                 let tag = self.octet()?;
+                if pending_child >= 0 && tag != 60 {
+                    raise "expected immediate owned MIR append";
+                }
                 if i == 0 && tag == 0 {
                     leading_integer = true;
                 }
@@ -4763,6 +4768,28 @@ impl Reader {
                     constructed = true;
                     break;
                 }
+                // Only an adjacent owned push may consume this result.
+                // managed_call checks the callee contract and inserts
+                // its bailout before the new owner becomes live.
+                if vector_builder && tag == 8 && i + 1 < count {
+                    let uses: Vec<int> = Vec::new();
+                    let (child, _, _) = self.managed_call(
+                        true,
+                        uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    if uses.len() != 0 ||
+                       elements.contains(child) ||
+                       position(entry.inputs, child) >= 0 {
+                        raise "invalid MIR vector child call";
+                    }
+                    pending_child = child;
+                    continue;
+                }
                 if vector_builder && tag == 28 {
                     self.fill_references(entry, block, handler, context, trace)?;
                     continue;
@@ -4773,7 +4800,13 @@ impl Reader {
                     let value = self.word()?;
                     let helper = "!scalar_push";
                     let raw = value;
-                    if value < self.count && self.data[self.types + value] as int == 3 {
+                    if pending_child >= 0 {
+                        if value != pending_child || value == vector || value == dst {
+                            raise "wrong MIR owned append value";
+                        }
+                        moves_child = true;
+                        helper = "!move_push";
+                    } else if value < self.count && self.data[self.types + value] as int == 3 {
                         if tag != 17 || !self.is_borrowed_argument(entry, value) {
                             raise "expected borrowed MIR builder reference";
                         }
@@ -4791,6 +4824,10 @@ impl Reader {
                         .push(Node::Direct(handler + helper, [context, vector, raw], Width::I64));
                     block.outputs.push(dst);
                     self.check_bail(block, handler, context, trace, dst);
+                    if pending_child >= 0 {
+                        self.runtime_count(block, handler, context, pending_child, 1);
+                        pending_child = -1;
+                    }
                     continue;
                 }
                 if vector_builder && tag > 7 && tag != 9 && tag != 10 && tag != 34 {
@@ -6246,6 +6283,8 @@ impl Reader {
                 }
                 element_homes = if option_builder {
                     pair_base + 2
+                } else if moves_child {
+                    pair_base + 1
                 } else {
                     pair_base
                 };

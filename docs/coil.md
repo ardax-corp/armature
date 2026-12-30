@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 744 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 754 allocation calls, 204 structural comparisons,
 153 string comparisons, 4529 length reads,
 102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 325 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 332 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 198 appends, 34 reference stores, 2691 retains and 1605 release calls to the
+checks, 201 appends, 34 reference stores, 2704 retains and 1611 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1367,7 +1367,8 @@ use a verified capacity constructor. The importer checks storage in the
 callee and the current handle on each incoming loop edge, append, length
 read and return. Word storage accepts scalar values. Packed byte storage
 requires a range proof for every append. Pointer storage accepts
-[borrowed heap arguments](#build-vectors-of-borrowed-references).
+[borrowed heap arguments](#build-vectors-of-borrowed-references) and
+[owned call results](#move-an-owned-call-result-into-a-vector).
 
 ### Move a completed vector into a new object
 
@@ -1443,9 +1444,9 @@ own cleanup word before the caller queues both words.
 
 Use `--closure` to include the capacity constructors. The importer
 checks their actual allocation tags against the appends to each vector.
-A pointer vector requires a borrowed heap parameter at every append.
-A scalar, a local vector handle or an ownership transfer will fail
-verification even if the argument occupies the same machine word.
+For an ordinary reference append, pass a borrowed heap parameter.
+A scalar or a local vector handle will fail verification even if the
+argument occupies the same machine word.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
@@ -1517,6 +1518,41 @@ requires the input homes at entry and a matching sequence of clears and
 releases immediately before return or final object construction. Early
 releases inside the loop and moving an input into a single append remain
 unsupported.
+
+### Move an owned call result into a vector
+
+In the [buffer example](../adapters/fixtures/buffers.coil),
+`build_buffers` uses `output.push(buffers(n))` inside a loop. Compile the
+example with calls preserved and include the child constructor.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/buffers.coil -o target/buffers.ccoil
+scripts/archive-object.sh target/buffers.ccoil --closure build_buffers \
+    x86_64 target/build-buffers.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+Call `build_buffers(context, 3)` with the matching runtime. The result
+owns three separate `Buffers` objects. Release the vector once. Each
+successful `coil_native_array_push` retains its new element, then the
+generated code releases the temporary reference returned by `buffers`.
+
+The builder reuses one extra cleanup word across iterations. For this
+example, `queue_cleanup` receives the following words for the builder's
+frame, after any cleanup from the failed callee.
+
+| Failure | Vector word | Temporary word |
+| --- | --- | --- |
+| Initial vector construction | Zero | Zero |
+| Child construction | Last successful handle | Zero |
+| Append | Last successful handle | Child returned by the call |
+| Checked increment | Updated handle | Zero |
+
+The importer requires a direct call with a single heap result immediately
+followed by `arraypush.owned` of that result. The call may use scalar
+values and borrowed heap parameters. A different value, an intervening
+operation or a non-pointer destination fails verification.
 
 ### Construct an object from several owned results
 
