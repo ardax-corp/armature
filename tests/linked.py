@@ -580,16 +580,20 @@ def check_vectors(arch):
         n = 128 // bits
         lanes = struct.Struct(f"<{n}{fmt}")
         mask = (1 << bits) - 1
-        for op in ("mix", "reverse", "pick"):
+        for op in ("mix", "mul", "reverse", "pick"):
             name = op + str(bits)
-            if arch != "riscv64" and op == "mix":
+            packed_mul = ((arch == "x86_64" and bits == 16) or
+                          (arch == "aarch64" and bits < 64))
+            if arch != "riscv64" and (op == "mix" or (op == "mul" and packed_mul)):
                 ops = []
                 for ins in decoder.disasm(cpu.mem_read(symbols[name], 128), symbols[name]):
                     ops.append(ins.mnemonic)
                     if ins.mnemonic == "ret":
                         break
                 assert ops[-1] == "ret", ops
-                if arch == "x86_64":
+                if op == "mul":
+                    assert ("pmullw" if arch == "x86_64" else "mul") in ops, ops
+                elif arch == "x86_64":
                     suffix = {8: "b", 16: "w", 32: "d", 64: "q"}[bits]
                     assert {"padd" + suffix, "psub" + suffix, "pand", "por", "pxor"} <= set(ops), ops
                 else:
@@ -602,6 +606,8 @@ def check_vectors(arch):
                     b = [1] * n
                 if op == "mix":
                     expected = [(((x + y) & x) ^ ((x - y) | y)) & mask for x, y in zip(a, b)]
+                elif op == "mul":
+                    expected = [(x * y) & mask for x, y in zip(a, b)]
                 elif op == "reverse":
                     expected = a[::-1]
                 else:

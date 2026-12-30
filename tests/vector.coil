@@ -77,7 +77,7 @@ test("vector checks reject malformed operands even in dead steps") {
         Step::Permute(0, [0, 1, 2, -1]),
         Step::Apply(Binary::Add, 0, 1),
         Step::Apply(Binary::Add, -1, 0),
-        Step::Apply(Binary::Mul, 0, 0),
+        Step::Apply(Binary::Eq, 0, 0),
     ] {
         let f = Kernel::new(Shape::I32x4, 1);
         f.output = 0;
@@ -99,6 +99,37 @@ test("unsupported vector shapes use the selected target's scalar emitter") {
         assert!(auto == scalar);
     }
     assert!(generate(new Linux(Native::Aapcs64, Mode::RequireSimd), k).is_ok());
+}
+
+test("integer products use the same lane support in inline and leaf kernels") {
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        let k = Kernel::new(shape, 2);
+        let product = k.push(Step::Apply(Binary::Mul, 0, 1));
+        for target in [Native::SystemV64, Native::Aapcs64] {
+            let x86 = target == Native::SystemV64;
+            let packing = if x86 {
+                Packing::Sse2
+            } else {
+                Packing::Neon
+            };
+            let supported = if x86 {
+                shape == Shape::I16x8
+            } else {
+                shape != Shape::I64x2
+            };
+            let backend = new Linux(target, Mode::RequireSimd);
+            k.output = product;
+            assert!(generate(backend, k).is_ok() == supported);
+            for shared in [false, true] {
+                assert!(
+                    needs_expansion([Node::Vector(k, [0, 1, 2])], packing, shared) == !supported,
+                );
+            }
+            k.output = 0;
+            assert!(generate(backend, k).is_ok());
+            assert!(!needs_expansion([Node::Vector(k, [0, 1, 2])], packing, false));
+        }
+    }
 }
 
 test("vector pressure falls back without emitting a partial kernel") {

@@ -19,9 +19,33 @@ enum Packing {
     Custom(fn(Kernel, bool) -> bool),
 }
 
+// Without liveness information, conservatively check even unused steps.
+fn supports_products(bool x86, Kernel k, Option<Vec<int>> last) -> bool {
+    if k.shape == Shape::F32x4 ||
+       k.shape == Shape::F64x2 ||
+       k.shape == Shape::I16x8 ||
+       (!x86 && k.shape != Shape::I64x2) {
+        return true;
+    }
+    for i in 0..k.steps.len() {
+        if let Step::Apply(Binary::Mul, _, _) = k.steps[i] {
+            if let Some(uses) = last {
+                if uses[k.inputs + i] < 0 {
+                    continue;
+                }
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 // Use only volatile registers. SSE2 overwrites its left operand, so keep
 // a distinct right operand reserved until the instruction is complete.
 fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
+    if !supports_products(x86, k, Some(last)) {
+        return None;
+    }
     let free = if x86 {
         0xffff
     } else {
@@ -203,6 +227,7 @@ fn sse(Code code, Shape shape, Binary op, int dst, int a, int b) {
             0xfc + size(shape)
         },
         Binary::Sub => 0xf8 + size(shape),
+        Binary::Mul => 0xd5,
         Binary::And => 0xdb,
         Binary::Or => 0xeb,
         default => 0xef,
@@ -230,6 +255,7 @@ fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
     let opcode = match op {
         Binary::Add => 0x4e208400 | (size(shape) << 22),
         Binary::Sub => 0x6e208400 | (size(shape) << 22),
+        Binary::Mul => 0x4e209c00 | (size(shape) << 22),
         Binary::And => 0x4e201c00,
         Binary::Or => 0x4ea01c00,
         default => 0x6e201c00,

@@ -353,6 +353,7 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
                 }
                 if op != Binary::Add &&
                    op != Binary::Sub &&
+                   op != Binary::Mul &&
                    op != Binary::And &&
                    op != Binary::Or &&
                    op != Binary::Xor {

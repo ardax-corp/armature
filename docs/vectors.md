@@ -32,8 +32,10 @@ are invalid. A kernel has one shape throughout.
 | `Shape::F32x4` | 4 | `float` |
 | `Shape::F64x2` | 2 | `double` |
 
-For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `And`, `Or` or `Xor`. Arithmetic
-wraps independently in each lane.
+For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`
+or `Xor`. Arithmetic wraps independently in each lane. For example,
+`Step::Apply(Binary::Mul, 0, 1)` on `Shape::I16x8` keeps the low 16 bits
+of each of eight products. Signed and unsigned inputs give the same low bits.
 
 For floating-point shapes, use `Step::Float` with `FloatOp::Add`, `Sub`,
 `Mul` or `Div`. Each step rounds at the selected precision using the
@@ -109,6 +111,18 @@ For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass
 supports all six shapes and all permutations with up to 29 simultaneously
 live vector registers. It uses the ordinary pointer ABI and accepts stack
 arguments.
+
+Packed integer multiplication depends on the target and lane width.
+These limits apply to both standalone kernels and inline regions.
+
+| Target | Packed integer product widths | Instruction |
+| --- | --- | --- |
+| SSE2 | 16 | `pmullw` |
+| NEON | 8, 16, 32 | `mul` |
+| RISC-V V 1.0 | 8, 16, 32, 64 | `vmul.vv` |
+
+Automatic mode uses scalar arithmetic for other widths. An unused
+multiplication step does not force fallback.
 
 The SSE2 and NEON leaf paths use volatile vector registers and no stack space.
 When inputs exceed the register argument limit, a live operation is

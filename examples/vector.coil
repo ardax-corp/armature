@@ -150,6 +150,9 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
         let either = k.push(Step::Apply(Binary::Or, diff, 1));
         k.output = k.push(Step::Apply(Binary::Xor, both, either));
         export(m, target, rvv, "mix" + suffix, k)?;
+        let product = Kernel::new(shape, 2);
+        product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
+        export(m, target, rvv, "mul" + suffix, product)?;
         let reverse: Vec<int> = Vec::new();
         let gather: Vec<int> = Vec::new();
         while reverse.len() < n {

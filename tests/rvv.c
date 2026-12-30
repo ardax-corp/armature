@@ -9,7 +9,7 @@ typedef struct { word data[8]; } buffer;
 #define UNARY(name) \
     extern void *name(void *, const void *); \
     extern void *name##_scalar(void *, const void *)
-#define INTEGER(n) BINARY(mix##n); UNARY(reverse##n); UNARY(pick##n)
+#define INTEGER(n) BINARY(mix##n); BINARY(mul##n); UNARY(reverse##n); UNARY(pick##n)
 #define FLOATING(n) BINARY(fadd##n); BINARY(fsub##n); BINARY(fmul##n); BINARY(fdiv##n); UNARY(freverse##n)
 INTEGER(8);
 INTEGER(16);
@@ -38,7 +38,7 @@ static int equal(const buffer *a, const buffer *b) {
     name##_scalar(&want, &want, ##__VA_ARGS__); \
     if (!equal(&got, &want)) return __LINE__; \
 } while (0)
-#define CHECK_INT(n) CHECK(mix##n, &b); CHECK(reverse##n); CHECK(pick##n)
+#define CHECK_INT(n) CHECK(mix##n, &b); CHECK(mul##n, &b); CHECK(reverse##n); CHECK(pick##n)
 #define CHECK_FP(n) CHECK(fadd##n,&b); CHECK(fsub##n,&b); CHECK(fmul##n,&b); CHECK(fdiv##n,&b); CHECK(freverse##n)
 
 int check_vectors(void) {

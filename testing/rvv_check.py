@@ -8,7 +8,7 @@ def reference():
     yield ".option norvc"
     for bits in (8, 16, 32, 64):
         n = 128 // bits
-        names = ["mix", "reverse", "pick"]
+        names = ["mix", "mul", "reverse", "pick"]
         if bits == 8:
             names.append("broadcast")
         if bits >= 32:
@@ -56,7 +56,7 @@ subprocess.run(["clang", "--target=riscv64-linux-gnu", "-march=rv64gcv",
                input="\n".join(reference()) + "\n", text=True, check=True)
 expected = functions(path)
 actual = functions(Path("target/rvv-vector.o"))
-assert len(expected) == 23
+assert len(expected) == 27
 for name, code in expected.items():
     assert actual[name] == code, (name, code.hex(), actual[name].hex())
 for name in ("array_add", "dot_pairs", "product_delta", "double_product", "sum_nine"):

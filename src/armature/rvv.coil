@@ -97,6 +97,7 @@ fn emit_region(Code code, Machine m, Kernel k, Vec<int> args, Vec<int> homes, in
                         let opcode = match op {
                             Binary::Add => 0x02000057,
                             Binary::Sub => 0x0a000057,
+                            Binary::Mul => 0x96002057,
                             Binary::And => 0x26000057,
                             Binary::Or => 0x2a000057,
                             default => 0x2e000057,
