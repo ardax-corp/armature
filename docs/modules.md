@@ -30,6 +30,70 @@ A C caller declares these exports as `uint64_t word_add(uint64_t, uint64_t)`
 and `uint64_t identity(uint64_t)`. Match each parameter and result to the
 [ABI contract](calls.md#abi-contract).
 
+## Select a target at runtime
+
+Use `armature::targets::open_target(name, tables)` to emit typed functions
+and graphs through a single interface. Each call creates an independent
+object. The name fixes the ABI, instruction set and file format regardless
+of the host. Pass `true` for system unwind tables. Windows always emits them
+for typed definitions.
+
+| Target name | ABI | Object |
+| --- | --- | --- |
+| `x86_64` | Linux System V | ELF64 |
+| `aarch64` | Linux AAPCS64 | ELF64 |
+| `riscv64`, `riscv64+v` | Linux LP64D, [optional vector extension](riscv64.md#opting-into-the-vector-extension) | ELF64 |
+| `x86_64-macos` | macOS x86-64 | Mach-O |
+| `aarch64-macos` | Apple arm64 | Mach-O |
+| `x86_64-windows` | Windows x64 | COFF |
+
+```coil
+use armature::targets::{Emitter, open_target};
+use armature::ir::{Error, Function, Width};
+
+fn emit_identity(Emitter output) -> Result<Vec<byte>, Error> {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = 0;
+    let _ = output.function("identity", f)?;
+    return output.finish();
+}
+
+fn main() {
+    let output = open_target("aarch64-macos", true)?;
+    let bytes = match emit_identity(output) {
+        Ok(data) => data,
+        Err(_) => {
+            raise "cannot emit identity";
+        },
+    };
+}
+```
+
+Pass an `Emitter` to frontend code as above. Call `declare(name, params, result)`
+to check an external prototype, `function(name, f)` or `graph(name, g)` to
+compile each definition and `finish()` to serialize the object. Run any
+[IR passes](typed.md#validate-and-optimize) before submitting each body. Function and graph
+IDs share one sequence starting at zero. For source positions, match
+`output.lines` and use the returned `LineWriter`'s `call_sites(id)` and
+`finish_debug(rows)` in place of ordinary finalization. Only ELF supplies
+this capability today.
+
+To plug in another target, pass your configured ELF module to
+`from_elf(module)`, or construct `new Emitter(declare, function, graph,
+finish, lines)` with your own callbacks. The first three return
+`Result<bool, Error>`, `Result<int, Error>` and `Result<int, Error>`.
+The last callback returns `Result<Vec<byte>, Error>`. Supply `None` for
+`lines` when source maps are unavailable. Share one mutable writer across
+all callbacks. Coil closure captures copy ordinary values, so the built-in
+wrappers capture a shared owner. Keep a separate owner per object, including
+its symbols and frame data. No changes to the built-in name list are
+required to pass your own emitter to the same frontend.
+
+Use the format-specific modules directly for raw code and data definitions.
+You can also populate one before wrapping it with `from_elf`, `from_macho`
+or `from_coff`. Continue adding functions through the returned emitter.
+
 ## Adding definitions
 
 - `m.function(name, f)` verifies and emits a [typed function](typed.md).

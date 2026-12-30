@@ -1,7 +1,8 @@
 use coil::optimize::prepare;
 use armature::ir::Error;
 use coil::mir::import_with_handler;
-use coil::objects::object_module;
+use armature::targets::open_target;
+use coil::objects::finish_object;
 use text::Searchable;
 use env::args;
 use io::file::read_text;
@@ -31,7 +32,7 @@ fn main() {
         }
         at += 1;
     }
-    let module = object_module(argv[1], tables)?;
+    let module = open_target(argv[1], tables)?;
     let dump = match read_text(argv[3]) {
         Ok(s) => s,
         Err(_) => {
@@ -41,7 +42,7 @@ fn main() {
     let graph = import_with_handler(dump, argv[2], handler)?;
     match module.graph(argv[2], prepare(graph, optimize)?) {
         Ok(_) => {
-            if write_all(stdout(), module.finish()).is_err() {
+            if write_all(stdout(), finish_object(module)?).is_err() {
                 raise "write failed";
             }
         },

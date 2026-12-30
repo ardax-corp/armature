@@ -1,4 +1,4 @@
-# Compile a Coil function to an ELF object
+# Compile a Coil function to a native object
 
 The experimental adapter imports one optimized function from `coil dissect`
 or a [binary MIR section](#binary-mir-from-a-compiler-driver)
@@ -38,6 +38,45 @@ Running the linked executable requires the matching machine or an emulator.
 scripts/coil-object.sh adapters/fixtures/integer.coil choose aarch64 target/choose-arm.o
 readelf -hWs target/choose-arm.o
 ```
+
+## Cross-compile a Coil object
+
+Both drivers take the same [target names](modules.md#select-a-target-at-runtime).
+On a Linux host, select a different output ABI without installing a target
+SDK. For example, compile the same loop for macOS and Windows.
+
+```sh
+mkdir -p target
+for arch in aarch64-macos x86_64-macos x86_64-windows; do
+    scripts/coil-object.sh adapters/fixtures/integer.coil series "$arch" \
+        "target/$arch-series.o" --optimize --unwind-tables
+done
+```
+
+The wrappers require a `.o` suffix even for Windows COFF. Link with the
+destination platform's linker and a C caller declaring
+`int64_t series(int64_t x, int64_t n)`. Supply plain symbol names.
+The Mach-O writer adds the C leading underscore. On Windows use
+`int64_t` for Coil integers, since C `long` is only 32 bits.
+
+After [building the archive driver](#compile-selected-functions-from-a-coil-archive),
+compile a group with direct calls and mixed integer, Boolean and double
+arguments for Apple Silicon.
+
+```sh
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/group.coil -o target/group.ccoil
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
+    aarch64-macos target/group-apple.o --optimize --unwind-tables
+```
+
+Use these new targets for standalone scalar functions. The current Coil
+runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage),
+atomic helper objects and archive `--debug-lines` require Linux targets.
+On macOS `--unwind-tables` requests compact unwind records. Windows
+always emits unwind data for typed functions. The adapter does not
+retarget platform-dependent constants, library names or host-specific
+choices already made by the frontend. Check these before cross-linking.
 
 ## Emit system unwind tables
 
@@ -204,7 +243,7 @@ The example exits with status zero when both results match.
 ## Bring your own function
 
 Run `scripts/coil-object.sh SOURCE FUNCTION ARCH OUTPUT.o` with a runnable
-Coil entry file, a plain function name and `x86_64`, `aarch64`, [`riscv64`](riscv64.md) or `riscv64+v`.
+Coil entry file, a plain function name and a [target name](#cross-compile-a-coil-object).
 The wrapper applies [loop-aware layout](blocks.md#loop-aware-layout)
 after adding guards. The output exports that name. Match `int` with C `int64_t`,
 `bool` with `_Bool` and `float` with `double`, including the result. The script replaces the output on success.
@@ -390,7 +429,7 @@ infer indirect call targets. Unsupported instructions in any selected body
 fail the whole build. Omit `--closure` to require an exact list of bodies
 and catch every missing binding.
 
-The command accepts `x86_64`, `aarch64`, `riscv64` or [`riscv64+v`](riscv64.md#opting-into-the-vector-extension). After the output
+The command accepts all [built-in object targets](modules.md#select-a-target-at-runtime). After the output
 path you may pass the handler and the same `--sites`, `--host`, `--extern`, `--static`,
 `--callback`, `--function`, `--capture`,
 `--allow-memory` and `--import` options as the file driver. An error leaves any existing

@@ -1,0 +1,44 @@
+use armature::targets::open_target;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use tests::assert;
+
+test("target callbacks share definitions, signatures and one unwind table") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = 0;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("identity", [0], w)));
+    let g = new Graph([b], w);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let out = open_target(arch, true)?;
+        let _ = out.declare("identity", [w], w)?;
+        assert!(out.graph("caller", g)? == 0);
+        assert!(out.function("caller", f).is_err());
+        assert!(out.function("identity", f)? == 1);
+        assert!(out.declare("identity", [Width::Bool], w).is_err());
+        let bytes = out.finish()?;
+        assert!(bytes.len() > 100);
+        if let Some(lines) = out.lines {
+            let sites = lines.call_sites(0)?;
+            assert!(sites.len() == 1);
+            let (_, name) = sites[0];
+            assert!(name == "identity");
+            let empty = lines.call_sites(1)?;
+            assert!(empty.len() == 0);
+        }
+    }
+    assert!(open_target("riscv64-windows", false).is_err());
+}

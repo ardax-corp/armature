@@ -2,7 +2,7 @@
 # Compile one supported Coil function to a relocatable object.
 set -euo pipefail
 if [[ $# -lt 4 || $# -gt 7 ]]; then
-    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64|riscv64+v} OUTPUT.o [HANDLER] [--optimize] [--unwind-tables]" >&2
+    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64|riscv64+v|x86_64-macos|aarch64-macos|x86_64-windows} OUTPUT.o [HANDLER] [--optimize] [--unwind-tables]" >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)

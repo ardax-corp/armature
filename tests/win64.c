@@ -1,5 +1,8 @@
 // Freestanding Clang/MSVC ABI caller. This object has no CRT dependencies.
 typedef unsigned long long word;
+#ifdef CHECK_IMPORTS
+#include "platform_imports.h"
+#endif
 int _fltused;
 struct pair { word key; double value; };
 extern struct pair make_pair(word, double);
@@ -38,6 +41,9 @@ static double check(int a, double b, word c, double d, float e, _Bool f) {
 #include "static_data.h"
 
 word run_win64(word a, word b) {
+#ifdef CHECK_IMPORTS
+    if (!check_imports(a)) return 6;
+#endif
     if (!check_storage()) return 5;
     if (call_mixed(check, 1.5, -7, -4.25, -2.75f, 0xfedcba9876543210ULL, 1) != 9.75)
         return 0;

@@ -89,7 +89,7 @@ def execute(data):
             assert cpu.mem_read(base + begin, 4) == bytes.fromhex("55 48 89 e5")
             assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
             frames.append((base + begin, base + end))
-    assert len(frames) == 20
+    assert len(frames) == (24 if "--adapter" in sys.argv else 20)
     outer, inner = frames[:2]
     walked = []
     def walk(cpu, addr, size, data):

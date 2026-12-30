@@ -1,0 +1,125 @@
+// One output object per emitter. Keep IR construction and optional passes
+// independent of the platform writer. The callbacks share one module.
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::graph::Graph;
+use armature::dwarf::Line;
+use armature::elf::Module as Elf;
+use armature::coff::Module as Coff;
+use armature::macho::Module as Mach;
+use armature::builtins::linux_elf;
+use armature::builtins::linux_target;
+use armature::builtins::riscv64_elf;
+use armature::elf_unwind::riscv64_target;
+use armature::rv64::Rv64;
+
+// Capturing the module by value would give each closure a snapshot.
+// Share the owner so inserts update the same tables without cloning them.
+shared class Session<T> {
+    pub writer: T,
+}
+
+class LineWriter {
+    pub call_sites: fn(int) -> Result<Vec<(int, string)>, string>,
+    pub finish_debug: fn(Vec<Line>) -> Result<Vec<byte>, string>,
+}
+
+class Emitter {
+    pub declare: fn(string, Vec<Width>, Width) -> Result<bool, Error>,
+    pub function: fn(string, Function) -> Result<int, Error>,
+    pub graph: fn(string, Graph) -> Result<int, Error>,
+    pub finish: fn() -> Result<Vec<byte>, Error>,
+    pub lines: Option<LineWriter>,
+}
+
+fn from_elf(Elf writer) -> Emitter {
+    let m = new Session(writer);
+    let lines = new LineWriter(
+        fn (int id) use (m) => m.writer.call_sites(id),
+        fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
+    );
+    return new Emitter(
+        fn (string name, Vec<Width> params, Width result) use (m) => m
+            .writer
+            .declare(name, params, result),
+        fn (string name, Function f) use (m) => m.writer.function(name, f),
+        fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+        fn () use (m) => Ok(m.writer.finish()),
+        Some(lines),
+    );
+}
+
+fn from_macho(Mach writer) -> Emitter {
+    let m = new Session(writer);
+    return new Emitter(
+        fn (string name, Vec<Width> params, Width result) use (m) => m
+            .writer
+            .declare(name, params, result),
+        fn (string name, Function f) use (m) => m.writer.function(name, f),
+        fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+        fn () use (m) => m.writer.finish(),
+        None,
+    );
+}
+
+fn from_coff(Coff writer) -> Emitter {
+    let m = new Session(writer);
+    return new Emitter(
+        fn (string name, Vec<Width> params, Width result) use (m) => m
+            .writer
+            .declare(name, params, result),
+        fn (string name, Function f) use (m) => m.writer.function(name, f),
+        fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+        fn () use (m) => m.writer.finish(),
+        None,
+    );
+}
+
+/// Select the target explicitly, independent of the build host.
+fn open_target(string arch, bool tables) -> Result<Emitter, string> {
+    if arch == "x86_64-windows" {
+        return Ok(from_coff(Coff::x86_64()));
+    }
+    if arch == "x86_64-macos" {
+        return Ok(
+            from_macho(
+                if tables {
+                    Mach::unwind_x86_64()
+                } else {
+                    Mach::x86_64()
+                },
+            ),
+        );
+    }
+    if arch == "aarch64-macos" {
+        return Ok(
+            from_macho(
+                if tables {
+                    Mach::unwind_arm64()
+                } else {
+                    Mach::arm64()
+                },
+            ),
+        );
+    }
+    let built = if arch == "riscv64+v" {
+        let cpu = Rv64::with_v();
+        if tables {
+            let (format, frames) = riscv64_target(cpu);
+            Elf::with_unwind(format, frames)
+        } else {
+            Elf::with_target(riscv64_elf(cpu))
+        }
+    } else if tables {
+        return Ok(from_elf(Elf::unwind(linux_target(arch)?)));
+    } else {
+        Elf::with_target(linux_elf(arch)?)
+    };
+    return match built {
+        Ok(m) => Ok(from_elf(m)),
+        Err(_) => {
+            raise "invalid ELF target";
+        },
+    };
+}

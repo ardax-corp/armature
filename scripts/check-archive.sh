@@ -281,6 +281,14 @@ reject() {
     cmp "$work/group.o" "$work/existing.o"
 }
 coil compile --root "$stdlib" --fold-calls off --auto-par off -g0 adapters/fixtures/group.coil -o "$work/stripped.ccoil"
+for platform in x86_64-macos aarch64-macos x86_64-windows; do
+    "$driver" "$input" --closure weighted_total "$platform" "$work/group-platform.o" --optimize --unwind-tables
+    grep -aq weighted_total "$work/group-platform.o"
+    reject "$input" 'target does not support --debug-lines' --closure weighted_total "$platform" \
+        "$work/existing.o" --debug-lines
+    reject "$input" 'Coil runtime bindings require Linux' bump_base "$platform" "$work/existing.o" --coil-rc
+done
+reject "$input" 'unknown architecture' bump_base riscv64-windows "$work/existing.o"
 reject "$work/stripped.ccoil" 'no recorded source lines' --closure weighted_total x86_64 "$work/existing.o" --debug-lines
 reject "$input" 'repeated --debug-lines' bump_base x86_64 "$work/existing.o" --debug-lines --debug-lines
 reject "$work/clock.ccoil" 'unsupported MIR host 122)' read_elapsed x86_64 "$work/existing.o" --debug-lines

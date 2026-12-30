@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Use the two drivers and fixtures built by scripts/test.sh.
+set -euo pipefail
+target/test-section "$1" weighted_pick,weighted_total,bump_base target/group.cnmir \
+    --unwind-tables --optimize >"$2-group.o"
+target/test-import "$1" series target/series.mir --unwind-tables >"$2-series.o"

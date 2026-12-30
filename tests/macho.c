@@ -1,5 +1,8 @@
 // Freestanding macOS caller and callee. No SDK or system libraries needed.
 typedef unsigned long long word;
+#ifdef CHECK_IMPORTS
+#include "platform_imports.h"
+#endif
 #include "static_data.h"
 extern word combine(word, word);
 
@@ -8,6 +11,9 @@ word adjust(word a, word b) {
 }
 
 word run_macho(word a, word b) {
+#ifdef CHECK_IMPORTS
+    if (!check_imports(a)) return 6;
+#endif
     if (!check_storage()) return 5;
 #ifdef __arm64__
     extern _Bool check_darwin(word, word);

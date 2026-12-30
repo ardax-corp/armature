@@ -6,7 +6,8 @@ use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use coil::objects::object_module;
+use armature::targets::open_target;
+use coil::objects::finish_object;
 use coil::objects::debug_object;
 use coil::objects::resolve_calls;
 use coil::sites::CallOrigins;
@@ -205,7 +206,10 @@ fn main() {
             raise "invalid option " + argv[at];
         }
     }
-    let module = object_module(argv[1], tables)?;
+    let module = open_target(argv[1], tables)?;
+    if (runtime || unwind != "") && (argv[1].ends_with("-macos") || argv[1].ends_with("-windows")) {
+        raise "Coil runtime bindings require Linux";
+    }
     let data = match read_bytes(argv[3]) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -268,9 +272,14 @@ fn main() {
         }
     }
     let object = if source_map == "" {
-        module.finish()
+        finish_object(module)?
     } else {
-        debug_object(module, orders, source_map)?
+        match module.lines {
+            Some(lines) => debug_object(lines, orders, source_map)?,
+            None => {
+                raise "target does not support --debug-lines";
+            },
+        }
     };
     if write_all(stdout(), object).is_err() {
         raise "write failed";

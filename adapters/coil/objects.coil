@@ -6,31 +6,13 @@ use text::Searchable;
 use collections::map::HashMap;
 use io::file::read_text;
 use conv::parse_int;
-use armature::builtins::linux_elf;
-use armature::builtins::linux_target;
-use armature::elf::Module;
-use armature::builtins::riscv64_elf;
-use armature::elf_unwind::riscv64_target;
-use armature::rv64::Rv64;
+use armature::targets::{Emitter, LineWriter};
 
-fn object_module(string arch, bool tables) -> Result<Module, string> {
-    let built = if arch == "riscv64+v" {
-        let cpu = Rv64::with_v();
-        if tables {
-            let (format, frames) = riscv64_target(cpu);
-            Module::with_unwind(format, frames)
-        } else {
-            Module::with_target(riscv64_elf(cpu))
-        }
-    } else if tables {
-        return Ok(Module::unwind(linux_target(arch)?));
-    } else {
-        Module::with_target(linux_elf(arch)?)
-    };
-    return match built {
-        Ok(m) => Ok(m),
+fn finish_object(Emitter output) -> Result<Vec<byte>, string> {
+    return match output.finish() {
+        Ok(bytes) => Ok(bytes),
         Err(_) => {
-            raise "invalid ELF target";
+            raise "target cannot assemble object";
         },
     };
 }
@@ -58,7 +40,7 @@ fn resolve_calls(Graph graph, HashMap<string, CallOrigin> origins) -> Vec<(strin
 
 // A function entry has value -1. Other rows describe original MIR results.
 fn debug_object(
-    Module module,
+    LineWriter module,
     Vec<Vec<(string, int)>> orders,
     string path,
 ) -> Result<Vec<byte>, string> {

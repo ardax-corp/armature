@@ -23,13 +23,14 @@ For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stac
 
 ## Compile a Coil function
 
-The [experimental Coil adapter](docs/coil.md) targets Linux ELF and can compile individual
+The [experimental Coil adapter](docs/coil.md) can [cross-compile](docs/coil.md#cross-compile-a-coil-object) individual
 functions using `int`, [`bool`](docs/coil.md#pass-booleans-from-c) and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
-to C-callable objects.
+to C-callable ELF, Mach-O and COFF objects.
 
 ```sh
 scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
 scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend.o
+scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64-windows windows.o
 ```
 
 For several functions or separate compilation, the optional
@@ -175,6 +176,8 @@ Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-
 
 For [Windows x64](docs/modules.md#windows-x64), run `scripts/check-coff.sh`
 with Clang, lld-link and Unicorn. Both checks run on Linux without target SDKs.
+After `scripts/test.sh --cross`, append `--adapter` to either check to include
+Coil imports from both drivers in the linked C program.
 
 ### Differential tests
 
