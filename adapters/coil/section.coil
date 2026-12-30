@@ -438,6 +438,9 @@ class Reader {
     pair_producers: HashMap<string, Vec<string>>,
     pair_modes: HashMap<string, int>,
     pair_releases: Vec<string>,
+    // HeapRef alone cannot prove storage or exclusive ownership.
+    scalar_constructors: HashSet<string>,
+    scalar_builders: Vec<string>,
 }
 
 impl Reader {
@@ -1227,6 +1230,11 @@ impl Reader {
     pub fn verify_tags(HashMap<string, string> symbols, PairEntries plan) {
         if self.pair_releases.len() > 0 {
             resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases, plan)?;
+        }
+        for key in self.scalar_builders {
+            if !self.scalar_constructors.contains(symbols.get_or(key, "")) {
+                raise "unproven MIR scalar vector constructor";
+            }
         }
         for key in self.tag_releases {
             if !self.tag_producers.contains(symbols.get_or(key, "")) {
@@ -3670,7 +3678,7 @@ impl Reader {
         string handler,
         int context,
         bool empty_only,
-    ) -> Result<int, string> {
+    ) -> Result<(int, int), string> {
         let dst = self.word()?;
         if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR array result";
@@ -3714,7 +3722,7 @@ impl Reader {
                 Node::Direct(handler + "!alloc", [context, kind, words, length, extra], Width::I64),
             );
         block.outputs.push(dst);
-        return Ok(dst);
+        return Ok((dst, storage));
     }
 
     // coil_native_rc returns unit. The result of a selector is always
@@ -3982,6 +3990,7 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
+        let scalar_builder = false;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -4167,6 +4176,56 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                // A checked constructor transfers its owner on the success
+                // edge of the call. Verify the callee after group resolution.
+                if tag == 8 &&
+                   index == 0 &&
+                   n > 1 &&
+                   kind == 3 &&
+                   !owned &&
+                   retention == Retention::Cleanup &&
+                   !builder &&
+                   (i == 0 || (i == 1 && capacity >= 0)) {
+                    let (id, _, key) = self.managed_call(
+                        true,
+                        element_uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    self.scalar_builders.push(key);
+                    let _ = elements.insert(id, 0);
+                    builder = true;
+                    scalar_builder = true;
+                    checked_helpers = true;
+                    continue;
+                }
+                if scalar_builder && tag == 17 {
+                    let dst = self.builder_handle()?;
+                    let vector = self.builder_handle()?;
+                    let value = self.word()?;
+                    let raw = self.scalar_word(block, value, self.width(value)?);
+                    if !elements.insert(dst, 0) {
+                        raise "duplicate MIR scalar append";
+                    }
+                    block
+                        .nodes
+                        .push(
+                            Node::Direct(
+                                handler + "!scalar_push",
+                                [context, vector, raw],
+                                Width::I64,
+                            ),
+                        );
+                    block.outputs.push(dst);
+                    self.check_bail(block, handler, context, trace, dst);
+                    continue;
+                }
+                if scalar_builder && tag > 7 && tag != 9 && tag != 10 && tag != 34 {
+                    raise "unsupported MIR scalar builder effect";
+                }
                 // Empty Vec::with_capacity has no compiler home. Treat
                 // the retained result as one temporary cleanup root until
                 // the checked reservation transfers it to the caller.
@@ -4184,7 +4243,10 @@ impl Reader {
                     if self.width(size)? != Width::I64 {
                         raise "expected MIR integer capacity";
                     }
-                    let id = self.runtime_array(block, handler, context, true)?;
+                    let (id, storage) = self.runtime_array(block, handler, context, true)?;
+                    if storage == 1 {
+                        let _ = self.scalar_constructors.insert(name);
+                    }
                     self.check_bail(block, handler, context, trace, id);
                     self.expect(52)?;
                     let token = self.value(Width::Bool)?;
@@ -5031,7 +5093,11 @@ impl Reader {
                 }
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
-                    let (source, external) = self.vector_source(entry, rows, allow_cross)?;
+                    let (source, external) = self.vector_source(
+                        entry,
+                        rows,
+                        allow_cross || scalar_builder,
+                    )?;
                     if i == 0 || (i == 1 && rows.fresh && rows.latest == source) {
                         allocation_at = i + 1;
                         capacity = dst;
@@ -5150,7 +5216,8 @@ impl Reader {
                     if i + 2 != count {
                         raise "expected array allocation before final retain";
                     }
-                    pending = self.runtime_array(block, handler, context, false)?;
+                    let (id, _) = self.runtime_array(block, handler, context, false)?;
+                    pending = id;
                     if retention == Retention::Cleanup {
                         self.check_bail(block, handler, context, trace, pending);
                         checked_helpers = true;
@@ -6133,6 +6200,8 @@ fn decode_group(
         Vec::new(),
         HashMap::new(),
         HashMap::new(),
+        Vec::new(),
+        HashSet::new(),
         Vec::new(),
     );
     reader.header(names.len())?;

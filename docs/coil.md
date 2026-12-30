@@ -1338,6 +1338,36 @@ another retain. On a constructor failure each frame reports its own site.
 Only the constructor queues a cleanup word. The call must be the last
 instruction and its exact result must be returned.
 
+### Build a scalar vector in a loop
+
+Use the driver archive from the preceding example. Include the constructor
+body so the importer can check that it returns a fresh word vector.
+
+```bash
+scripts/archive-object.sh target/driver.ccoil --closure \
+    armature::flow::filled,armature::passes::remap_args \
+    aarch64 target/vectors.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+- `armature::flow::filled(context, size, value)` reserves space for
+  `size` elements and repeats the I64 value until the vector is full.
+- `armature::passes::remap_args(context, args, mapping)` borrows two
+  integer vectors. The result at index `i` is `mapping[args[i]]`. Both
+  reads are bounds checked.
+
+Each function returns one owned handle on success. An append can move the
+vector. Armature uses the handle returned by `coil_native_array_push` only
+after checking the context. On an append or bounds failure the cleanup hook
+receives the last successful handle. If construction fails the constructor
+reports its cleanup word first and the caller reports zero.
+
+The supported loop carries one fresh scalar vector. Its entry call must
+use a verified scalar capacity constructor. The importer checks storage
+in the callee and the current handle on each incoming loop edge, append,
+length read and return. Pointer and byte constructors cannot substitute for
+the scalar constructor even though their machine signatures match.
+
 ### Return a new class instance
 
 Build the archive driver, then compile the [constructor example](../adapters/fixtures/construct.coil).

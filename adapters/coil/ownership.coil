@@ -522,12 +522,19 @@ fn verify_elements(
                         raise "unbalanced MIR element ownership";
                     }
                 } else if builder &&
-                          (key == handler + "!lane_push" || key == handler + "!option_push") {
+                          (key == handler + "!lane_push" ||
+                           key == handler + "!option_push" ||
+                           key == handler + "!scalar_push") {
                     fields.clear();
                     if live[0] == zero || args[1] != live[0] || pushed >= 0 {
                         raise "inactive MIR lane builder";
                     }
-                    if key == handler + "!option_push" {
+                    if key == handler + "!scalar_push" {
+                        if active < 0 {
+                            raise "unrooted MIR scalar append";
+                        }
+                        block.nodes[j] = Node::Direct(handler + "!push", args, w);
+                    } else if key == handler + "!option_push" {
                         // Only the push guard can fail between receiving
                         // the pair and the two verified normal releases.
                         if pair_slot != pair_base + 2 {
@@ -613,6 +620,16 @@ fn verify_elements(
                 } else if key == handler + "!eq" ||
                           key == handler + "!str_eq" ||
                           key.starts_with(handler + "#") {
+                    // A direct constructor, like an append, changes the
+                    // live handle only after the following bailout check.
+                    if builder &&
+                       key.starts_with(handler + "#") &&
+                       elements.contains(block.outputs[j]) {
+                        if live != empty || active >= 0 || pushed >= 0 {
+                            raise "overlapping MIR scalar builders";
+                        }
+                        pushed = block.outputs[j];
+                    }
                     fields.clear();
                     for id in args {
                         let slot = elements.get_or(id, -1);

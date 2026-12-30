@@ -1,0 +1,32 @@
+"""Reject stale handles and constructors with a compatible but unsafe ABI."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+section = Path(sys.argv[1])
+data = section.read_bytes()
+names = "armature::flow::filled,Vec::with_capacity$scalar"
+command = ["target/armature-emit", "x86_64", names, section, "--coil-unwind", "panic",
+           "--defer", "queue_cleanup"]
+valid = subprocess.run(command, capture_output=True, check=True)
+assert valid.stdout.startswith(b"\x7fELF")
+
+
+def reject(fmt, before, after, message):
+    old = struct.pack("<" + fmt, *before)
+    assert data.count(old) == 1
+    section.write_bytes(data.replace(old, struct.pack("<" + fmt, *after)))
+    run = subprocess.run(command, capture_output=True)
+    assert run.returncode and not run.stdout and message.encode() in run.stderr, run
+
+
+# Storage comes from the actual allocation, even if the name says scalar.
+for storage in (2, 3):
+    reject("BIBII", (16, 1, 0, 0, 1), (16, 1, 0, 0, storage),
+           "unproven MIR scalar vector constructor")
+# The original constructor handle is stale at and after the loop header.
+reject("BIII", (17, 9, 3, 1), (17, 9, 2, 1), "inactive MIR lane builder")
+reject("BII", (10, 4, 3), (10, 4, 2), "inactive MIR element")
+reject("BBIIIIII", (7, 3, 3, 2, 0, 2, 2, 9), (7, 3, 3, 2, 0, 2, 2, 3),
+       "wrong MIR lane builder phi input")
