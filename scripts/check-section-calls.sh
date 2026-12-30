@@ -7,11 +7,13 @@ for arch in aarch64 riscv64; do
     if [[ $arch == riscv64 ]]; then
         flags=(-march=rv64imfd -mabi=lp64d)
     fi
-    for abi in index unwind owned-read; do
+    for abi in index unwind owned-read temporary; do
         source=tests/index.c
         opts=()
         if [[ $abi == unwind ]]; then
             opts=(-DUNWIND)
+        elif [[ $abi == temporary ]]; then
+            source=tests/temporary.c
         elif [[ $abi == owned-read ]]; then
             source=tests/owned_read.c
             opts=("target/$arch-owned-arithmetic.o" "target/$arch-owned-power.o")

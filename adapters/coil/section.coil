@@ -1,3 +1,4 @@
+use coil::temporary::local_array;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::guards::failure;
@@ -1188,6 +1189,108 @@ impl Reader {
         return Ok(source);
     }
 
+    fn local_def(HashSet<int> defs, Width width) -> Result<int, string> {
+        let id = self.value(width)?;
+        if !defs.insert(id) {
+            raise "duplicate MIR temporary definition";
+        }
+        return Ok(id);
+    }
+
+    // Accept one nonescaping array, one scalar read and the compiler's
+    // complete early-free sequence. No handle ever reaches the graph.
+    fn local_lookup(
+        Source entry,
+        Width result,
+        string handler,
+        Trace trace,
+    ) -> Result<Graph, string> {
+        let defs: HashSet<int> = HashSet::new();
+        for id in entry.inputs {
+            if !defs.insert(id) {
+                raise "duplicate MIR temporary parameter";
+            }
+        }
+        let array = self.word()?;
+        if !defs.insert(array) || array >= self.count || self.data[self.types + array] as int != 3 {
+            raise "expected MIR array result";
+        }
+        self.expect(0)?;
+        let count = self.word()?;
+        if count == 0 || count > 4080 || count > (self.data.len() - self.at) / 4 {
+            raise "invalid MIR temporary size";
+        }
+        let elements: Vec<int> = Vec::with_capacity(count);
+        for i in 0..count {
+            let value = position(entry.inputs, self.value(result)?);
+            if value < 1 {
+                raise "expected MIR temporary input";
+            }
+            elements.push(value);
+        }
+        let storage = self.word()?;
+        if (storage != 1 && storage != 3) ||
+           (storage == 1 && result == Width::Bool) ||
+           (storage == 3 && result == Width::F64) {
+            raise "unsupported MIR array storage";
+        }
+        self.expect(52)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(array)?;
+        self.expect(0)?;
+        self.expect(6)?;
+        self.expect(2)?;
+        self.expect(0)?;
+        let alias = self.local_def(defs, Width::I64)?;
+        self.pad_word(array)?;
+        self.expect(34)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(0)?;
+        self.pad_word(alias)?;
+        self.expect(9)?;
+        let dst = self.local_def(defs, result)?;
+        self.pad_word(array)?;
+        let index = position(entry.inputs, self.value(Width::I64)?);
+        if index < 1 || self.octet()? > 1 {
+            raise "invalid MIR temporary index";
+        }
+        self.expect(24)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(array)?;
+        self.expect(0)?;
+        self.expect(20)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(array)?;
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        let zero = self.local_def(defs, Width::I64)?;
+        self.expect(34)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(0)?;
+        self.pad_word(zero)?;
+        self.expect(53)?;
+        let _ = self.local_def(defs, Width::Bool)?;
+        self.pad_word(array)?;
+        self.expect(0)?;
+        self.expect(2)?;
+        self.expect(1)?;
+        self.pad_word(dst)?;
+        self.expect(0)?;
+        self.pad_word(0)?;
+        let _ = self.homes.insert(0);
+        self.home_limit = 1;
+        return local_array(
+            entry.params,
+            elements,
+            index,
+            result,
+            storage,
+            handler,
+            trace.record(dst),
+        );
+    }
+
     fn runtime_index(Source entry, Source block, string handler, int context, Trace trace) {
         let dst = self.word()?;
         let width = self.width(dst)?;
@@ -1315,7 +1418,7 @@ impl Reader {
         self.has_copy = false;
         self.has_capture = false;
         self.types = self.take(self.count)?;
-        if self.has_closures() || retention == Retention::Cleanup {
+        if self.has_closures() || runtime {
             self.home_words.clear();
             self.zeros.clear();
             self.homes.clear();
@@ -1416,6 +1519,19 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            if scalar_return &&
+               !owned &&
+               n == 1 &&
+               count == 10 &&
+               self.at < self.data.len() &&
+               self.data[self.at] as int == 16 {
+                self.expect(16)?;
+                let graph = self.local_lookup(entry, result, handler, trace)?;
+                self.metadata(trace, trace.sites.len() > start)?;
+                self.cleanup(bytes, trace)?;
+                self.pad_word(0xffffffff)?;
+                return Ok(graph);
+            }
             // Accept only the compiler's contiguous parameter homes. Store
             // their SSA identities and materialize the buffer only on panic.
             if cleanup &&

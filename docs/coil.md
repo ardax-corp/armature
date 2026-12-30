@@ -522,8 +522,40 @@ first index prevents both reads. A failing second index prevents the
 addition. Each operation has its own site.
 
 For a caller that can propagate Coil panics, use the [unwind mode](#propagate-a-panic-to-coil) below. Owning reads require [deferred releases](#defer-releases-after-an-owning-read-fails).
-Reference results, writes and indexing through managed temporaries remain
-unsupported.
+Reference results and writes remain unsupported. A [temporary vector](#read-a-temporary-vector-without-a-heap-allocation) can be read in the specific case below.
+
+### Read a temporary vector without a heap allocation
+
+The adapter recognizes a single-use scalar vector built from parameters,
+indexed once and immediately freed. The [sample functions](../adapters/fixtures/temporary.coil)
+return integers, floats, booleans and bytes. Compile them after building
+the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/temporary.coil -o target/temporary.ccoil
+scripts/archive-object.sh target/temporary.ccoil lookup_int,lookup_float,lookup_bool,lookup_byte \
+    x86_64 target/temporary.o --coil-unwind report_panic 2>target/temporary.sites
+nm -u target/temporary.o
+```
+
+Only `report_panic` should appear as an external dependency. For example,
+`lookup_int(context, 3, 5, 1)` returns 5. An index below zero or above
+32 in this fixture reports reason 5 at the index expression. Follow the
+[unwind calling convention](#propagate-a-panic-to-coil). Use `--coil-rc`
+instead for standalone traps. Both modes keep the leading context argument.
+
+The generated function checks bounds before filling the stack buffer.
+Elements occupy one byte for booleans and bytes, eight for integers and
+floats. The buffer shares the 4080-byte frame budget with spills.
+No temporary owner needs release on either path.
+
+This optimization requires a single MIR block with a scalar array literal,
+the compiler's retain and cleanup bookkeeping, a parameter index, early
+free and a direct return of the selected value. Keep Coil's early-free
+pass enabled. Other lowering patterns, including smaller literals that
+Coil rewrites into branches, may be rejected. The adapter validates the
+release-only cleanup pad before discarding it.
 
 ### Propagate a panic to Coil
 

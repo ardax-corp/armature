@@ -34,7 +34,17 @@ OWN:
     mov %r15, %rdi
     jmp "samples::\target"
 .endm
+#ifdef TEMPORARY
+.globl READ_INT
+READ_INT:
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "temporary::lookup_int"
+#else
 array_body READ_INT, read_int
+#endif
 #ifndef ONLY_PANIC
 array_body NUMBERS, numbers
 array_body FLAGS, flags

@@ -52,7 +52,7 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds owned_bounds owned_arithmetic owned_power; do
+for fixture in bounds temporary_bounds owned_bounds owned_arithmetic owned_power; do
     reason=5
     name=samples::read_int
     site=0
@@ -61,7 +61,10 @@ for fixture in bounds owned_bounds owned_arithmetic owned_power; do
     options=()
     extra=()
     defines=(-DONLY_PANIC)
-    if [[ $fixture != bounds ]]; then
+    if [[ $fixture == temporary_bounds ]]; then
+        name=temporary::lookup_int
+        defines+=(-DTEMPORARY)
+    elif [[ $fixture != bounds ]]; then
         name='pick$own'
         site=1
         bridge=tests/runtime_owned.S
@@ -92,7 +95,10 @@ index = int(sys.argv[2])
 rows = Path(sys.argv[1]).read_text().splitlines()
 site, body, value, file_id, start, end, scope = map(int, rows[index].split())
 path = Path(f"testing/{sys.argv[3]}.coil" if index else "adapters/fixtures/samples.coil")
+if sys.argv[3] == "temporary_bounds":
+    path = Path("adapters/fixtures/temporary.coil")
 name, expression = {
+    "temporary_bounds": ("temporary::lookup_int", b"xs[i]"),
     "bounds": ("samples::read_int", b"xs[i]"),
     "owned_bounds": ("pick", b"right[i]"),
     "owned_power": ("powered", b"x ** y"),

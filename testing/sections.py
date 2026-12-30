@@ -666,6 +666,35 @@ def indexed():
             assert obj == checked
 
 
+def temporary_arrays():
+    header, bodies = fixture_bodies("temporary")
+    names = ",".join(bodies)
+    path = Path("target/temporary.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    source = Path("adapters/fixtures/temporary.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, names, path,
+                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        obj = Path(f"target/{arch}-temporary.o")
+        obj.write_bytes(run.stdout)
+        assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"report_panic"]
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(4)]
+    single = header + struct.pack("<I", 1) + bodies["lookup_int"]
+    read = struct.pack("<BIIIB", 9, 5, 3, 2, 0)
+    free = struct.pack("<BIIB", 24, 6, 3, 0)
+    clear = struct.pack("<BII", 20, 7, 3)
+    for old, new, error in [
+        (read, struct.pack("<BIIIB", 9, 0, 3, 2, 0), "duplicate MIR temporary definition"),
+        (read, struct.pack("<BIIIB", 9, 5, 3, 9, 0), "invalid MIR temporary index"),
+        (free, struct.pack("<BIIB", 24, 6, 4, 0), "unexpected MIR cleanup word"),
+        (free, free[:-1] + bytes([1]), "unexpected MIR tag"),
+        (clear, struct.pack("<BII", 20, 7, 4), "unexpected MIR cleanup word"),
+    ]:
+        assert single.count(old) == 1
+        reject(single.replace(old, new), error, "lookup_int", "--coil-rc")
+
+
 def arrays():
     header, bodies = fixture_bodies("samples")
     # Add a Bool token to the type table for the synthetic release.
@@ -1016,6 +1045,7 @@ if __name__ == "__main__":
     owned_arithmetic()
     owned_reads()
     indexed()
+    temporary_arrays()
     arrays()
     retained()
     locations()

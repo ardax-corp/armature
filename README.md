@@ -30,7 +30,9 @@ selects optimized bodies from a trusted `.ccoil` file by name.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal)
 and [checked vector reads](docs/coil.md#read-a-vector-element)
-inside an x86-64 Linux Coil program. It checks allocations and ownership
+inside an x86-64 Linux Coil program. The adapter can also read a
+[temporary scalar vector](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
+without allocating a heap object. It checks allocations and ownership
 transfers against Coil's native runtime. The [panic test](docs/coil.md#propagate-a-panic-to-coil)
 compares bounds, division and negative exponent errors, including caller traces,
 with Coil native and Wasm.

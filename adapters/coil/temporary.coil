@@ -1,0 +1,65 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::failure;
+
+// Only the in-bounds edge materializes the values. Byte and Bool arrays
+// use a single byte per element. Keep the runtime object layout opaque.
+fn local_array(
+    Vec<Width> params,
+    Vec<int> elements,
+    int index,
+    Width result,
+    int storage,
+    string handler,
+    int site,
+) -> Result<Graph, string> {
+    let w = Width::I64;
+    let stride = if storage == 3 {
+        1
+    } else {
+        8
+    };
+    let bytes = elements.len() * stride;
+    if bytes > 4080 {
+        raise "invalid MIR temporary size";
+    }
+    let entry = Block::new(params);
+    let length = entry.push(Node::Const(w, elements.len()));
+    let valid = entry.push(Node::Apply(Binary::LtU, index, length));
+    let location = entry.push(Node::Const(w, site));
+    let args: Vec<int> = Vec::with_capacity(params.len());
+    for i in 0..params.len() {
+        args.push(i);
+    }
+    entry.exit = Exit::Branch(valid, new Edge(1, args), new Edge(2, [location]));
+    let read = Block::new(params);
+    let slot = read.push(Node::StackSlot(bytes));
+    let packed = stride == 1 && result == w;
+    for i in 0..elements.len() {
+        if packed {
+            let _ = read.push(Node::StoreNarrowAt(Narrow::Byte, slot, i, elements[i]));
+        } else {
+            let _ = read.push(Node::StoreAt(slot, stride * i, elements[i]));
+        }
+    }
+    let offset = index;
+    if stride == 8 {
+        let shift = read.push(Node::Const(w, 3));
+        offset = read.push(Node::Apply(Binary::Shl, index, shift));
+    }
+    let address = read.push(Node::Apply(Binary::Add, slot, offset));
+    let value = if packed {
+        read.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, address, 0))
+    } else {
+        read.push(Node::LoadAt(result, address, 0))
+    };
+    read.exit = Exit::Return(value);
+    return Ok(new Graph([entry, read, failure(handler, 5)], result));
+}

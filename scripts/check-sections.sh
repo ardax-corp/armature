@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples; do
+for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -44,6 +44,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwin
 target/check-unwind
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_read.c "target/$host-owned-read.o" "target/$host-owned-arithmetic.o" "target/$host-owned-power.o" -o target/check-owned-read
 target/check-owned-read
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/temporary.c "target/$host-temporary.o" -o target/check-temporary
+target/check-temporary
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
 target/check-tag
 for mode in group split; do
