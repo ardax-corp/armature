@@ -118,7 +118,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    use the runtime allocator and transfer one owner to the caller.
    [Class constructors](docs/coil.md#return-a-new-class-instance) and
    [boxed enum constructors](docs/coil.md#return-an-enum-variant) support
-   scalar and borrowed reference inputs. [Enum matches](docs/coil.md#match-a-borrowed-enum)
+   scalar and borrowed reference inputs. [Heap-backed tuple selectors](docs/coil.md#use-heap-backed-tuples)
+   check consecutive slots together and retain only the returned field.
+   [Enum matches](docs/coil.md#match-a-borrowed-enum)
    load payloads only on a hit and can retain a selected reference for return.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
    support guarded reference reads, retained payloads, tagged returns and

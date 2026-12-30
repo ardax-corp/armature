@@ -38,6 +38,38 @@ fn record(Sample point, int n, bool last) -> Record {
     return new Record(point, n, n, n, n, n, n, n, last);
 }
 
+#[inline(never)]
+fn bundle(Sample point, int n, float f, bool flag) -> (Sample, int, float, bool, Sample) {
+    return (point, n, f, flag, point);
+}
+
+#[inline(never)]
+fn bundle_number((Sample, int, float, bool, Sample) item) -> int {
+    let (a, n, f, flag, b) = item;
+    return n;
+}
+
+#[inline(never)]
+fn bundle_first((Sample, int, float, bool, Sample) item) -> Sample {
+    let (a, n, f, flag, b) = item;
+    return a;
+}
+
+#[inline(never)]
+fn bundle_last((Sample, int, float, bool, Sample) item) -> Sample {
+    let (a, n, f, flag, b) = item;
+    return b;
+}
+
+#[inline(never)]
+fn bundle_value((Sample, int, float, bool, Sample) item) -> float {
+    let (a, n, f, flag, b) = item;
+    if flag {
+        return f;
+    }
+    return -f;
+}
+
 enum Event {
     Empty,
     Reading(int, float, bool),
@@ -195,6 +227,11 @@ fn main() {
     let p = pair(a, b);
     println(p.first.x.show())?;
     println(p.second.y.show())?;
+    let items = [bundle(a, 7, 0.125, true)];
+    println(bundle_number(items[0]).show())?;
+    println(bundle_first(items[0]).x.show())?;
+    println(bundle_last(items[0]).x.show())?;
+    println(bundle_value(items[0]).show())?;
     let r = record(a, 42, true);
     println(r.point.x.show())?;
     println(r.g.show())?;

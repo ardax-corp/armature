@@ -1116,7 +1116,8 @@ the [fixture](../adapters/fixtures/words.coil) has a `triple` function
 that allocates a tuple and a `triple$words` entry that returns its fields
 directly. The binary adapter accepts the latter in standalone mode.
 Check `--list` on your archive. The compiler decides which entries to
-generate and may keep a tuple on the heap. Use `--closure` on a caller
+generate and may keep a [tuple on the heap](#use-heap-backed-tuples).
+Use `--closure` on a caller
 to follow the actual labels. Quote names containing `$` in shell commands.
 
 With the [archive tools](#compile-selected-functions-from-a-coil-archive)
@@ -1250,10 +1251,10 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 255 allocations, 1334 length reads,
+elements. Link-time wrappers forward 272 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 670 retains and 188 release calls to the
+checks, 85 appends, 34 reference stores, 721 retains and 188 release calls to the
 real runtime. Nine releases pass zero for an empty option and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1335,6 +1336,50 @@ available and reference inputs must be borrowed parameters. The
 adapter rejects missing or repeated fields, mismatched tracing
 metadata and ownership transfers during construction. It does not
 yet lower arbitrary calls or fallible expressions between field writes.
+
+### Use heap-backed tuples
+
+Use the [constructor archive](#return-a-new-class-instance) and the
+matching Coil runtime to work with a tuple that escapes into a collection
+or a class field. Select the ordinary heap-returning function by name.
+A [flattened entry](#return-three-to-sixteen-scalar-words) has a different
+signature and cannot replace a managed handle.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil \
+    bundle,bundle_number,bundle_first,bundle_last,bundle_value \
+    x86_64 target/bundle.o --coil-unwind product_bail --optimize --unwind-tables
+```
+
+In this [fixture](../adapters/fixtures/construct.coil),
+`bundle(context, point, n, f, flag)` returns one owned handle for
+`(point, n, f, flag, point)`. The allocator retains the borrowed sample
+once for each occurrence. Keep the sample live during construction.
+Check the context after each call and propagate any failure before
+using a result. The following calls borrow the tuple.
+
+| Call | Successful result |
+| --- | --- |
+| `bundle_number(context, item)` | The integer field |
+| `bundle_value(context, item)` | The floating-point field when the flag is true, its negation otherwise |
+| `bundle_first(context, item)` | One owned reference to the first sample |
+| `bundle_last(context, item)` | One owned reference to the last sample |
+
+Release the tuple and each returned reference independently, even when
+they refer to the same sample. The [runtime test](../testing/rc_program.coil)
+stores the tuple in a shared object so Coil keeps the heap representation.
+
+Format 35 uses the enum allocator with tag `0xffffffff` for these tuples.
+The adapter accepts scalar fields and borrowed references. It recognizes
+an entry block starting with consecutive reads of slots zero through
+at most fifteen from one borrowed parameter. It checks storage and the
+last slot once before reading fields. A reference selector must return
+the same field that its single unconditional retain names. That retain
+runs only after the check succeeds. Other reference fields are skipped.
+Keep the tuple rooted by the caller and pass the exact declared type.
+The storage checks cannot identify the source type of an arbitrary
+handle. Consuming selectors and nested reference destructuring require
+additional ownership handling.
 
 ### Return an enum variant
 

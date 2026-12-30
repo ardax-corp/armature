@@ -33,14 +33,39 @@ extern word *own_maybe(word *, word *, _Bool) __asm__("maybe_sample$own");
 extern word own_outcome(word *, word *, word *, _Bool) __asm__("outcome$own");
 extern word *own_status(word *, word *, _Bool) __asm__("status$own");
 
+extern word *bundle(word *, word *, word, double, _Bool);
+extern word bundle_number(word *, word *);
+extern word *bundle_first(word *, word *);
+extern word *bundle_last(word *, word *);
+extern double bundle_value(word *, word *);
+
+static word bundle_slots[5];
 static word dropped, empty_drops;
 static word tagged;
-static word context[1], objects[6][7], slots[9], owners[6], failures, site;
+static word context[1], objects[7][7], slots[9], owners[7], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
     if (ctx != context || *ctx) __builtin_trap();
     word type = (unsigned)extra;
     word kinds = extra >> 32;
+    if (kind == 2 && type == 0xffffffffUL) {
+        word *payload = (word *)data;
+        if (count != 5 || kinds != 598 || !payload || payload[0] != (word)objects[0] ||
+            payload[1] != 42 || payload[2] != 0xc002000000000000UL || payload[3] != 1 ||
+            payload[4] != payload[0]) __builtin_trap();
+        if (stop) {
+            *ctx = 2;
+            return 0;
+        }
+        for (word i = 0; i < count; ++i) bundle_slots[i] = payload[i];
+        owners[0] += 2;
+        objects[6][0] = 3;
+        objects[6][1] = type;
+        objects[6][2] = 1;
+        objects[6][3] = (word)bundle_slots;
+        objects[6][4] = count;
+        return objects[6];
+    }
     if (kind == 2) {
         word *payload = (word *)data;
         if (!((type == 0 && !count && !data && !kinds) ||
@@ -74,7 +99,7 @@ word coil_native_rc(word *ctx, word *object, word action) {
         ++tagged;
         object = (word *)((word)object ^ 1);
     }
-    for (word i = 0; i < 6; ++i) {
+    for (word i = 0; i < 7; ++i) {
         if (object == objects[i]) {
             if (action) {
                 if (!owners[i]) __builtin_trap();
@@ -190,5 +215,26 @@ int main(void) {
         owners[2] || tagged != 1) return 43;
     if (own_outcome(context, p, p, 0) != err || owners[0] != 6 ||
         dropped != 10 || empty_drops != 1 || tagged != 1) return 44;
+    if (bundle(context, p, 42, -2.25, 1) || failures != 8 || owners[0] != 6 ||
+        owners[6]) return 45;
+    *context = 0;
+    stop = 0;
+    word *tuple = bundle(context, p, 42, -2.25, 1);
+    if (tuple != objects[6] || owners[6] != 1 || owners[0] != 8 ||
+        bundle_number(context, tuple) != 42 || bundle_value(context, tuple) != -2.25) return 46;
+    bundle_slots[3] = 3;
+    if (bundle_value(context, tuple) != 2.25) return 47;
+    // Distinguish the two selectors and check one retain for each.
+    bundle_slots[4] = (word)fallback;
+    if (bundle_first(context, tuple) != p || owners[0] != 9 ||
+        bundle_last(context, tuple) != fallback || owners[2] != 1) return 48;
+    // A failed check after the early retain in MIR must not leak an owner.
+    tuple[4] = 4;
+    if (bundle_first(context, tuple) || owners[0] != 9 || failures != 9) return 49;
+    tuple[4] = 5;
+    tuple[3] = 0;
+    if (bundle_last(context, tuple) || failures != 10) return 50;
+    tuple[2] = 5 << 8;
+    if (bundle_number(context, tuple) || failures != 11) return 51;
     return 0;
 }

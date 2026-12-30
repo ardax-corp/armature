@@ -26,7 +26,7 @@ coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto
     adapters/fixtures/construct.coil -o "$work/construct.ccoil"
 constructors=(sample pair record empty reading saved is_empty reading_value reading_float
               saved_x saved_value optional_x optional_value optional_empty maybe_sample
-              result_x result_error outcome status)
+              result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value)
 owning=('optional_value$own' 'result_error$own' 'maybe_sample$own' 'outcome$own' 'status$own')
 selected=("${constructors[@]}" "${owning[@]}")
 for mode in normal optimized; do
@@ -88,14 +88,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 255 lengths 1334 reads 739 writes 187 retains 670 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 272 lengths 1334 reads 739 writes 187 retains 721 releases 188 empty 9 keeps 34 copies 17 views 102 singles 51 unique 51 pushes 85 replacements 34 detachments 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 255 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 670 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 272 allocations, 1334 length checks, 102 word views, 51 single-precision views, 739 indexed reads, 187 indexed writes, 721 retains, 188 releases (9 empty options), 51 field uniqueness checks, 85 appends, 34 reference stores, 17 element uniqueness checks and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0

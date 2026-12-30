@@ -74,6 +74,11 @@ array_body SET_ORIGIN, set_origin, products
     jmp "\module::\target"
 .endm
 // The F64 argument of sample stays in XMM0.
+three_args BUNDLE, bundle, construct
+array_body BUNDLE_NUMBER, bundle_number, construct
+array_body BUNDLE_FIRST, bundle_first, construct
+array_body BUNDLE_LAST, bundle_last, construct
+array_body BUNDLE_VALUE, bundle_value, construct
 array_body SAMPLE, sample, construct
 array_body EMPTY, empty, construct
 array_body READING, reading, construct

@@ -776,6 +776,26 @@ def constructors():
                                         path, "--coil-rc"])
     assert emit(data) == emit(data.replace(alloc, alloc[:-4] + bytes(4)))
 
+    # Tuple allocation is an enum payload with the reserved tuple tag.
+    data = prefix + bodies["bundle"]
+    layout = struct.pack("<BIB8I", 16, 4, 2, 0xffffffff, 5, 0, 1, 2, 3, 0, 598)
+    assert data.count(layout) == 1
+    reject(data.replace(layout, layout[:-4] + struct.pack("<I", 597)),
+           "payload layout", "bundle", "--coil-rc")
+    data = prefix + bodies["bundle_first"]
+    retain = struct.pack("<BIIB", 52, 6, 1, 0)
+    returned = struct.pack("<BBIBI", 2, 1, 1, 0, 0)
+    load = struct.pack("<BIII", 11, 5, 0, 4)
+    for old, new, error in [
+        (retain, struct.pack("<BIIB", 52, 6, 0, 0), "invalid MIR product retain"),
+        (retain, struct.pack("<BIIB", 52, 4, 1, 0), "duplicate MIR product retain token"),
+        (retain, struct.pack("<BIIB", 52, 6, 1, 1), "unexpected MIR tag"),
+        (load, struct.pack("<BIII", 11, 1, 0, 4), "invalid MIR product binding"),
+        (returned, struct.pack("<BBIBI", 2, 1, 5, 0, 0), "wrong retained MIR return"),
+    ]:
+        assert data.count(old) == 1
+        reject(data.replace(old, new), error, "bundle_first", "--coil-rc")
+
     data = prefix + bodies["reading_value"]
     payload = struct.pack("<B3I", 18, 3, 0, 1)
     branch = struct.pack("<B8I", 4, 0, 1, 3, 2, 3, 4, 1, 2)
