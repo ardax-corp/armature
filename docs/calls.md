@@ -1044,7 +1044,7 @@ for register assignments and stack placement.
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
 - Use fixed signatures with one result. Variadic
-  functions, void results, aggregates outside the [integer](#small-structs-by-value),
+  functions, aggregates outside the [integer](#small-structs-by-value),
   [large argument](#large-struct-arguments), [indirect result](#indirect-struct-results) and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.

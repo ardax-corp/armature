@@ -59,6 +59,34 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+static const char ffi_names[] =
+    "typed_relay,typed_notify,typed_unit,typed_stack,typed_test,"
+    "host_combine,host_record,host_stack,host_test,prototype_only";
+static int64_t ffi[] = {
+    ARM_FFI_HEADER(5, 5),
+    ARM_F64, 5, ARM_I64, ARM_I64, ARM_F32, ARM_F64, ARM_BOOL,
+    ARM_VOID, 2, ARM_I64, ARM_I64,
+    ARM_I64, 1, ARM_I64,
+    ARM_F64, 2, ARM_I64, ARM_F64,
+    ARM_BOOL, 1, ARM_F32,
+    // These five signatures have no bodies.
+    ARM_F64, 4, ARM_I64, ARM_F32, ARM_F64, ARM_BOOL,
+    ARM_VOID, 1, ARM_I64,
+    ARM_F64, 18, ARM_I64, ARM_F64, ARM_I64, ARM_F64, ARM_I64, ARM_F64,
+                 ARM_I64, ARM_F64, ARM_I64, ARM_F64, ARM_I64, ARM_F64,
+                 ARM_I64, ARM_F64, ARM_I64, ARM_F64, ARM_I64, ARM_F64,
+    ARM_BOOL, 1, ARM_F32,
+    ARM_VOID, 1, ARM_I64,
+
+    1, 2, ARM_CALL, 5, 4, 1, 2, 3, 4,
+          ARM_INDIRECT, 0, 5, 4, 1, 2, 5, 4, ARM_RETURN, 6,
+    1, 2, ARM_CALL, 6, 1, 1, ARM_INDIRECT, 0, 9, 1, 1, ARM_RETURN_VOID,
+    1, 1, ARM_CALL, 6, 1, 0, ARM_RETURN, 1,
+    1, 1, ARM_CALL, 7, 18, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+                            0, 1, 0, 1, 0, 1, 0, 1, ARM_RETURN, 2,
+    1, 1, ARM_CALL, 8, 1, 0, ARM_RETURN, 1,
+};
+
 #define ONE(name, op, t, r) +1
 #define NAME(name, op, t, r) "," #name
 #define UNARY_SIG(name, op, t, r) ARM_##r, 1, ARM_##t,
@@ -167,6 +195,42 @@ static void invalid(coil_runtime *runtime) {
     reject("x", unary, COUNT(unary), "invalid operand");
     unary[11] = 53;
     reject("x", unary, COUNT(unary), "unknown instruction");
+    int64_t foreign[] = {ARM_FFI_HEADER(1, 1), ARM_VOID, 1, ARM_I64, ARM_VOID, 0,
+                         1, 1, ARM_INDIRECT, 0, 1, 0, ARM_RETURN_VOID};
+    reject("caller", foreign, COUNT(foreign), "function count");
+    reject("x,x", foreign, COUNT(foreign), "duplicate");
+    foreign[2] = 1;
+    reject("x,y", foreign, COUNT(foreign), "version 1.2");
+    foreign[2] = 2;
+    foreign[9] = ARM_VOID;
+    reject("x,y", foreign, COUNT(foreign), "unknown scalar");
+    foreign[9] = ARM_F64;
+    reject("x,y", foreign, COUNT(foreign), "function pointer");
+    foreign[9] = ARM_I64;
+    foreign[16] = 2;
+    reject("x,y", foreign, COUNT(foreign), "unknown callee");
+    foreign[16] = 0;
+    reject("x,y", foreign, COUNT(foreign), "argument count");
+    foreign[16] = 1;
+    foreign[18] = ARM_RETURN;
+    reject("x,y", foreign, COUNT(foreign), "expected a void return");
+    foreign[18] = ARM_RETURN_VOID;
+    foreign[7] = ARM_I64;
+    reject("x,y", foreign, COUNT(foreign), "requires a void signature");
+    // A void definition with no imports and only the FFI feature.
+    int64_t empty[] = {ARM_FFI_HEADER(1, 0), ARM_VOID, 0, 1, 0, ARM_RETURN_VOID};
+    empty[3] = ARM_FEATURE_FFI;
+    coil_handle unit = armature_compile_typed_v1("x86_64", "empty", empty, COUNT(empty), 1);
+    assert(unit && armature_size_v1(unit) && coil_handle_release(unit));
+    // Imports are declarations. They have neither code nor source rows.
+    coil_handle mapped = armature_compile_typed_debug_v1("x86_64", ffi_names, ffi, COUNT(ffi),
+                                                        0, "5\t-1\t1\t1\tx");
+    assert(mapped && !armature_size_v1(mapped));
+    assert(strstr(armature_error_v1(mapped), "invalid source map body"));
+    assert(coil_handle_release(mapped));
+    int64_t mismatch[] = {ARM_FFI_HEADER(1, 1), ARM_F64, 1, ARM_F32, ARM_F64, 1, ARM_F64,
+                          1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1};
+    reject("x,helper", mismatch, COUNT(mismatch), "invalid argument 0 for helper");
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -204,6 +268,10 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "ffi")) {
+        assert(ffi[65] == ARM_CALL);
+        h = armature_compile_typed_debug_v1(argv[1], ffi_names, ffi, COUNT(ffi), flags,
+                                           "0\t65\t9\t1\tffi.coil\n");
     } else if (!strcmp(argv[3], "scalars")) {
         h = armature_compile_typed_v1(argv[1], scalar_names + 1, scalars, COUNT(scalars), flags);
     } else {

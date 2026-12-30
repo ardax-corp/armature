@@ -11,11 +11,17 @@
 #define ARM_FEATURE_SCALARS 1
 #define ARM_SCALAR_HEADER(count) 0x41524d54, 1, 1, ARM_FEATURE_SCALARS, 0, (count)
 
+/* v1.2 adds fixed C signatures. Names and signatures list definitions first. */
+#define ARM_FEATURE_FFI 2
+#define ARM_FFI_HEADER(defs, imports) \
+    0x41524d54, 1, 2, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI), 0, (defs), (imports)
+
 enum arm_scalar {
-    ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64
+    ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };
 enum arm_instruction {
     ARM_CONST = 1, ARM_CALL, ARM_PROMOTE, ARM_DEMOTE,
+    ARM_INDIRECT = 5, /* pointer ID, signature index, argument count, IDs */
     ARM_FADD = 10, ARM_FSUB, ARM_FMUL, ARM_FDIV, ARM_FEQ, ARM_FLT,
     ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT,
     /* ARM_FEATURE_SCALARS */
@@ -71,6 +77,6 @@ enum arm_instruction {
     ARM_SAT_U64 = 81,
 };
 enum arm_terminator {
-    ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP
+    ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID
 };
 #endif

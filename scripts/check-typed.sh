@@ -15,15 +15,29 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/debug.o"
         "$work/host" "$arch" "$flags" scalars >"$work/scalars.o"
         test -s "$work/scalars.o"
+        "$work/host" "$arch" "$flags" ffi >"$work/ffi.o"
+        test -s "$work/ffi.o"
         if [[ $arch != *-* ]]; then
+            readelf -Ws "$work/ffi.o" >"$work/symbols"
+            for name in host_combine host_record host_stack host_test; do
+                grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
+            done
+            if grep -q prototype_only "$work/symbols"; then
+                echo "callback signature emitted a link dependency" >&2
+                exit 1
+            fi
+            readelf -wL "$work/ffi.o" >"$work/lines"
+            grep -Eq 'ffi[.]coil[[:space:]]+9[[:space:]]' "$work/lines"
             python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o"
         fi
-        case "$arch" in
-            x86_64)
-                scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
-                scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
-                cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"
-                python3 - "$work/trap" <<'PY'
+        if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+            scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
+        fi
+        if [[ $arch == x86_64 ]]; then
+            cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"
+            python3 - "$work/trap" <<'PY'
 import resource
 import signal
 import subprocess
@@ -32,14 +46,7 @@ import sys
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 assert subprocess.run([sys.argv[1]]).returncode == -signal.SIGILL
 PY
-                ;;
-            aarch64|riscv64)
-                if [[ ${1:-} == --cross ]]; then
-                    scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
-                    scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
-                fi
-                ;;
-        esac
+        fi
     done
     echo "$arch typed standalone emission passed"
 done

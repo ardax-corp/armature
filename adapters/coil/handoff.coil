@@ -62,8 +62,11 @@ impl Input {
         return Ok(n);
     }
 
-    fn scalar() -> Result<Width, string> {
+    fn scalar(bool result) -> Result<Width, string> {
         let tag = self.word()?;
+        if tag == 6 && result && (self.features & 2) != 0 {
+            return Ok(Width::Void);
+        }
         return match tag {
             1 => Ok(Width::Bool),
             2 => Ok(Width::I32),
@@ -78,7 +81,7 @@ impl Input {
         let n = self.count(MAX_ARGUMENTS)?;
         let result: Vec<Width> = Vec::with_capacity(n);
         for i in 0..n {
-            result.push(self.scalar()?);
+            result.push(self.scalar(false)?);
         }
         return Ok(result);
     }
@@ -92,7 +95,7 @@ impl Input {
         return Ok(ids);
     }
 
-    fn header() {
+    fn header() -> Result<int, string> {
         if self.word()? != 0x41524d54 {
             raise "expected ARMT typed input";
         }
@@ -102,10 +105,13 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~1) != 0 {
+        if (features & ~3) != 0 {
             raise "unsupported required feature bits " + features.show();
         }
-        if features != 0 && minor < 1 {
+        if (features & 2) != 0 && minor < 2 {
+            raise "FFI extension requires typed version 1.2 or later";
+        }
+        if (features & 1) != 0 && minor < 1 {
             raise "scalar extension requires typed version 1.1 or later";
         }
         self.features = features;
@@ -114,7 +120,12 @@ impl Input {
             raise "expected standalone runtime 0, received " + runtime.show();
         }
         let n = self.count(self.size)?;
-        if n == 0 || n != self.names.len() {
+        let imports = if (features & 2) != 0 {
+            self.count(self.size)?
+        } else {
+            0
+        };
+        if n == 0 || n > self.names.len() || imports != self.names.len() - n {
             raise "function count does not match symbol list";
         }
         let seen: HashSet<string> = HashSet::new();
@@ -124,13 +135,21 @@ impl Input {
             }
             let _ = seen.insert(name);
             self.function = name;
-            let result = self.scalar()?;
+            let result = self.scalar(true)?;
             let params = self.params()?;
             self.signatures.push(new Prototype(params, result));
         }
+        return Ok(n);
     }
 
-    fn call(Vec<Width> widths, int key) -> Result<Node, string> {
+    fn call(Vec<Width> widths, int key, bool indirect) -> Result<Node, string> {
+        let pointer = -1;
+        if indirect {
+            pointer = self.word()?;
+            if pointer < 0 || pointer >= widths.len() || widths[pointer] != Width::I64 {
+                raise "expected an I64 function pointer";
+            }
+        }
         let index = self.word()?;
         if index < 0 || index >= self.names.len() {
             raise "unknown callee " + index.show();
@@ -146,6 +165,9 @@ impl Input {
                 raise "invalid argument " + i.show() + " for " + self.names[index];
             }
         }
+        if indirect {
+            return Ok(Node::Indirect(pointer, args, sig));
+        }
         let name = self.names[index];
         if let Some(trace) = self.trace {
             name = trace.call_key(name, key);
@@ -156,12 +178,15 @@ impl Input {
     fn instruction(Vec<Width> widths) -> Result<Node, string> {
         let op = self.word()?;
         if op == 1 {
-            let w = self.scalar()?;
+            let w = self.scalar(false)?;
             let bits = self.word()?;
             return Ok(Node::Const(w, bits));
         }
-        if op == 2 {
-            return self.call(widths, self.at - 1);
+        if op == 2 || op == 5 {
+            if op == 5 && (self.features & 2) == 0 {
+                raise "indirect call requires ARM_FEATURE_FFI";
+            }
+            return self.call(widths, self.at - 1, op == 5);
         }
         if op == 3 || op == 4 {
             let kind = if op == 3 {
@@ -173,7 +198,7 @@ impl Input {
         }
         if (op >= 25 && op <= 52) || (op >= 60 && op <= 81) {
             if (self.features & 1) == 0 {
-                raise "instruction requires scalar feature bit 1";
+                raise "instruction requires scalar feature bit 0 (ARM_FEATURE_SCALARS)";
             }
         } else if (op < 10 || op > 15) && (op < 20 || op > 24) {
             raise "unknown instruction " + op.show();
@@ -257,9 +282,11 @@ impl Input {
         return Ok(new Edge(target, args));
     }
 
-    fn terminator() -> Result<Exit, string> {
-        let tag = self.word()?;
+    fn terminator(int tag, Width result) -> Result<Exit, string> {
         if tag == 1 {
+            if result == Width::Void {
+                raise "expected a void return";
+            }
             return Ok(Exit::Return(self.word()?));
         }
         if tag == 2 {
@@ -317,7 +344,18 @@ impl Input {
                 b.nodes.push(node);
             }
             self.value = -1;
-            b.exit = self.terminator()?;
+            let tag = self.word()?;
+            if tag == 5 {
+                if sig.result != Width::Void {
+                    raise "void return requires a void signature";
+                }
+                // The core represents unit as I64 zero. Keep the synthetic
+                // value local to this block, outside the input ID space.
+                let unit = b.push(Node::Const(Width::I64, 0));
+                b.exit = Exit::Return(unit);
+            } else {
+                b.exit = self.terminator(tag, sig.result)?;
+            }
             blocks.push(b);
         }
         let graph = new Graph(blocks, sig.result);
@@ -358,11 +396,11 @@ impl Input {
         bool tables,
         Option<string> locations,
     ) -> Result<Vec<byte>, string> {
-        self.header()?;
+        let definitions = self.header()?;
         let module = spec.open(tables)?;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let traps: Vec<Vec<(int, int)>> = Vec::new();
-        for i in 0..self.names.len() {
+        for i in 0..definitions {
             self.function = self.names[i];
             self.block = -1;
             self.value = -1;

@@ -1,14 +1,16 @@
 # Typed scalar input from C
 
-Use this experimental version 1.1 profile to compile a closed group of
+Use this experimental version 1.2 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops and hard traps. A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
-This profile has no managed references, pointer operations, runtime
-dependencies, external calls or implicit cleanup. Hosts can supply
+The [FFI extension](#c-imports-and-callbacks-12) supports C imports,
+callbacks and void results. This profile has no managed references,
+memory accesses, implicit cleanup or required language runtime.
+Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
 for Coil source or archives. Coil's default compiler
@@ -65,7 +67,7 @@ readelf -hWs target/sub.o
 
 The first argument selects the [target and ABI](coil.md#cross-compile-a-coil-object).
 The second is a comma-separated UTF-8 string of distinct nonempty symbols
-in definition order. Supply a readable, aligned array of host `int64_t`
+in definition order followed by any imports. Supply a readable, aligned array of host `int64_t`
 and its length **in words**. The host must keep the array stable until
 the synchronous call returns. Armature reads it directly. No pointer
 survives the call. Use trusted compiler inputs. The word layout is a
@@ -83,7 +85,7 @@ source block and destination argument to locate a failing edge.
 
 All tags are defined in [typed.h](../adapters/typed.h). Every integer,
 count, tag and value ID occupies one word. Concatenate these records
-without padding.
+without padding. The base format below describes groups without imports.
 
 1. `ARM_TYPED_HEADER(n)` expands to the magic number `0x41524d54`,
    major 1, minor 0, required feature mask 0, runtime ID 0 and positive
@@ -192,6 +194,61 @@ int64_t words[] = {
 };
 ```
 
+## C imports and callbacks (1.2)
+
+Use `ARM_FFI_HEADER(definitions, imports)` for fixed-arity C calls. It
+writes version 1.2 with both `ARM_FEATURE_SCALARS` and `ARM_FEATURE_FFI`
+enabled. The FFI bit (mask 2) adds an import count immediately after
+the definition count. A producer that only needs the FFI bit can set
+the feature mask to 2. At least one definition is required. Zero
+imports are allowed.
+
+Supply one symbol list and one signature table. Put the definitions
+first, then the imports, in the same order in both. Write bodies **only
+for the definitions**. The first import's index is the definition count.
+Names must be unique across both groups. Use the C name on macOS and
+the linker name on Windows and Linux.
+
+| Tag | Encoding and meaning |
+| --- | --- |
+| `ARM_CALL` | Function index, argument count, argument IDs. An imported index emits a call that the target linker resolves. |
+| `ARM_INDIRECT` | I64 pointer ID, signature index, argument count, argument IDs. Call the runtime pointer using the selected definition or import's signature. Referencing only its signature creates no linker dependency. |
+| `ARM_VOID` | Signature result only. A call returning void still occupies one value ID. It denotes I64 zero. Ignoring the ID preserves the call and its effects. |
+| `ARM_RETURN_VOID` | Terminator with no operands. Use this instead of `ARM_RETURN` in a void definition. |
+
+To generate `double twice(double x)` that calls a C helper
+`double adjust(double)` twice, use this group with the host above.
+
+```c
+const char *symbols = "twice,adjust";
+int64_t words[] = {
+    ARM_FFI_HEADER(1, 1),
+    ARM_F64, 1, ARM_F64,  // definition 0
+    ARM_F64, 1, ARM_F64,  // import 1
+    1, 2,
+    ARM_CALL, 1, 1, 0,
+    ARM_CALL, 1, 1, 1,
+    ARM_RETURN, 2
+};
+```
+
+Pass `symbols` as the second argument to the compile function. Link the
+object with a definition of `adjust` for the **destination** platform.
+To call a callback instead, change the definition signature to
+`ARM_F64, 2, ARM_I64, ARM_F64` and use
+`ARM_INDIRECT, 0, 1, 1, 1` followed by `ARM_INDIRECT, 0, 1, 1, 2` and
+`ARM_RETURN, 3`. Its C signature is now
+`double twice(double (*adjust)(double), double x)`. Pass the function
+pointer when running the generated code. Embedding a host function
+address in a cross-compiled object is unsafe.
+
+The reader checks argument counts and types against the declared
+signature. It cannot verify the actual linked implementation or the
+address supplied at runtime. Follow the [C ABI contract](calls.md#abi-contract).
+Variadic calls and unwinding through these calls are unsupported.
+Source rows can target definition entries, direct calls (including
+imports) and traps. Indirect call sites have no individual row yet.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -229,6 +286,8 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
+The [FFI tests](../tests/typed_ffi_run.c) call C functions and callbacks,
+pass 18 mixed arguments and verify the order of void side effects.
 The [scalar extension tests](../tests/typed_scalar_run.c) compare generated
 functions with C at both integer and floating widths, with and without
 optimization. They exercise zero divisors, signed overflow, masked shift

@@ -43,7 +43,8 @@ accepts native MIR from a C or Rust host process. The optional
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 A separate [typed C interface](docs/handoff.md) accepts standalone
-scalar functions with native F32, explicit precision changes and
+scalar functions with native F32, explicit precision changes,
+[C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12) and
 [debug lines for calls and traps](docs/handoff.md#source-locations).
 Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)
 or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)
