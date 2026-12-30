@@ -26,6 +26,9 @@ use coil::temporary::BoundsPath;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::ownership::verify_elements;
+use coil::ownership::PAIR_RAW;
+use coil::ownership::PAIR_KEPT;
+use coil::ownership::resolve_pairs;
 use coil::guards::failure;
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
@@ -424,6 +427,7 @@ class Reader {
     // A definition is present only if each return is safe locally or
     // forwards an entire call result. Values are unresolved callee keys.
     pair_producers: HashMap<string, Vec<string>>,
+    pair_modes: HashMap<string, int>,
     pair_releases: Vec<string>,
 }
 
@@ -1212,29 +1216,33 @@ impl Reader {
     }
 
     pub fn verify_tags(HashMap<string, string> symbols) {
-        // Resolve only the summaries needed by builders, after debug
-        // aliases and forward definitions have been bound. Every reachable
-        // return must transfer both words or supply inert constants.
-        let checked: HashSet<string> = HashSet::new();
-        while self.pair_releases.len() > 0 {
-            let key = self.pair_releases.pop() ?? "";
-            let name = symbols.get_or(key, "");
-            if !checked.insert(name) {
-                continue;
-            }
-            if let Some(dependencies) = self.pair_producers.get(name) {
-                for callee in dependencies {
-                    self.pair_releases.push(callee);
-                }
-            } else {
-                raise "unproven MIR lane pair transfer";
-            }
+        if self.pair_releases.len() > 0 {
+            resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases)?;
         }
         for key in self.tag_releases {
             if !self.tag_producers.contains(symbols.get_or(key, "")) {
                 raise "unproven MIR option tag";
             }
         }
+    }
+
+    // Placeholders exist only until group resolution. A raw scalar
+    // must not reach either a normal release or a panic cleanup word.
+    pub fn pair_effect(string key, Vec<int> args, HashMap<string, string> symbols) -> Node {
+        let drop = key.starts_with("!pair_drop");
+        let prefix = if drop {
+            "!pair_drop"
+        } else {
+            "!pair_owner"
+        };
+        let name = symbols.get_or(key.replace_first(prefix, ""), "");
+        if self.pair_modes.get_or(name, -1) == PAIR_RAW {
+            return Node::Const(Width::I64, 0);
+        }
+        if drop {
+            return Node::Direct("coil_native_rc", args, Width::I64);
+        }
+        return Node::Apply(Binary::Or, args[0], args[0]);
     }
 
     pub fn pair_contract(int label, Width first, Width second) {
@@ -3522,6 +3530,7 @@ impl Reader {
         let releasable_high = high == 0 && more == 0;
         let safe_pair = runtime && releasable_high && kind == 0;
         let forwarded_pairs: Vec<string> = [];
+        let pair_mode = 0;
         let option_builder = false;
         let dropped_words: HashSet<int> = HashSet::new();
         let returned = false;
@@ -3778,6 +3787,12 @@ impl Reader {
                         raise "expected borrowed MIR option call";
                     }
                     self.pair_releases.push(key);
+                    for word in [lo, hi] {
+                        let _ = self.temporary(
+                            block,
+                            Node::Direct("!pair_owner" + key, [word], Width::I64),
+                        );
+                    }
                     self.expect(47)?;
                     self.lane_write(entry, block, handler, context, trace, false, true, lo, hi)?;
                     let one = self.temporary(block, Node::Const(Width::I64, 1));
@@ -3789,7 +3804,7 @@ impl Reader {
                         let _ = self.home_words.insert(token);
                         let _ = self.temporary(
                             block,
-                            Node::Direct(handler + "!tag_drop", [context, word, one], Width::I64),
+                            Node::Direct("!pair_drop" + key, [context, word, one], Width::I64),
                         );
                     }
                     option_builder = true;
@@ -4535,6 +4550,9 @@ impl Reader {
                             );
                         }
                     }
+                    if safe_pair && lane_lo >= 0 {
+                        pair_mode = pair_mode | PAIR_KEPT;
+                    }
                     if safe_pair && lane_lo < 0 {
                         if x == forward_lo && y == forward_hi {
                             forwarded_pairs.push(forward_key);
@@ -4542,8 +4560,17 @@ impl Reader {
                             // Zero and one cannot designate a runtime
                             // object. An arbitrary I64 can alias a handle.
                             let empty = literal(block, x, 0);
-                            safe_pair = (empty && literal(block, y, 0)) ||
-                                        ((empty || literal(block, x, 1)) && literal(block, y, 1));
+                            if literal(block, y, 1) && !empty && !literal(block, x, 1) {
+                                // Only an actual I64 parameter proves raw
+                                // provenance here. A lane read or call with
+                                // the same carrier may transfer an owner.
+                                safe_pair = position(entry.inputs, x) >= 0;
+                                pair_mode = pair_mode | PAIR_RAW;
+                            } else {
+                                safe_pair = (empty && literal(block, y, 0)) ||
+                                            ((empty || literal(block, x, 1)) &&
+                                             literal(block, y, 1));
+                            }
                         }
                     }
                     if releasable_high &&
@@ -4660,6 +4687,7 @@ impl Reader {
         }
         if safe_pair && returned {
             let _ = self.pair_producers.insert(name, forwarded_pairs);
+            let _ = self.pair_modes.insert(name, pair_mode);
         }
         if releasable_high {
             let _ = self.tag_producers.insert(name);
@@ -5280,6 +5308,7 @@ fn decode_group(
         HashSet::new(),
         Vec::new(),
         HashMap::new(),
+        HashMap::new(),
         Vec::new(),
     );
     reader.header(names.len())?;
@@ -5611,7 +5640,11 @@ fn decode_group(
             let tagged: Vec<(int, Node)> = Vec::new();
             while j < block.nodes.len() {
                 if let Node::Direct(key, args, w) = block.nodes[j] {
-                    if key != handler {
+                    if retention == Retention::Cleanup &&
+                       (key.starts_with("!pair_owner") || key.starts_with("!pair_drop")) {
+                        block.nodes[j] = reader.pair_effect(key, args, symbols);
+                        changed = true;
+                    } else if key != handler {
                         let name = symbols.get_or(key, "");
                         if name == "" {
                             if key.starts_with(handler + "@") {

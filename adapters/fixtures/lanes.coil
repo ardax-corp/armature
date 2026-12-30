@@ -106,10 +106,33 @@ fn gather_choices(Vec<int> indices, Vec<Option<int>> values) -> Vec<Option<int>>
     return v;
 }
 
+#[inline(never)]
+fn positive_value(int x) -> Option<int> {
+    if x > 0 {
+        return Some(x);
+    }
+    return None;
+}
+
+#[inline(never)]
+fn forward_positive(int x) -> Option<int> {
+    return positive_value(x);
+}
+
+#[inline(never)]
+fn collect_options(Vec<int> xs) -> Vec<Option<int>> {
+    let v: Vec<Option<int>> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push(forward_positive(x));
+    }
+    return v;
+}
+
 fn main() {
     let options: Vec<Vec<Option<int>>> = [];
     options.push(select_choices([0, 1, 0], [Some(7), None]));
     options.push(gather_choices([-2, -1, 0], [Some(9)]));
+    options.push(collect_options([3, -5, 0]));
     println(options[0].len().show())?;
     println(options[1].len().show())?;
     let rows: Vec<Vec<(int, int)>> = [];

@@ -800,6 +800,17 @@ def lane_writes(header, bodies):
         reject(data.replace(forwarded, bad), "unproven MIR lane pair transfer", *opts)
     for bad in [pair_return(1, 4), pair_return(4, 1)]:
         reject(data.replace(scalar, scalar[:13] + bad), "unproven MIR lane pair transfer", *opts)
+    # A raw parameter on one arm conflicts with the retained result of
+    # a different function on another arm, regardless of archive order.
+    zero_some = pair_return(4, 5)
+    assert data.count(zero_some) == 1
+    reject(data.replace(zero_some, pair_return(1, 5)), "unproven MIR lane pair transfer", *opts)
+    names = ("positive_value", "forward_positive", "collect_options")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    some = pair_return(0, 4)
+    assert data.count(some) == 1
+    reject(data.replace(some, pair_return(0, 0)), "unproven MIR lane pair transfer", *opts)
     data = prefix + bodies["collect_pairs"]
     opts = ("collect_pairs", *args, "--defer", "queue_cleanup")
     home = struct.pack("<BBB2IB3I", 6, 2, 0, 23, 17, 34, 24, 1, 23)

@@ -15,6 +15,7 @@ extern word append_pair(word *, word *, word, word);
 extern word replace_pair(word *, word *, word, word);
 extern word *build_pairs(word *, word);
 extern word *collect_pairs(word *, word *);
+extern word *collect_options(word *, word *);
 extern word *gather_choices(word *, word *, word *);
 extern word *select_choices(word *, word *, word *);
 static word result[4], writes, owners, built, cleaned, queued;
@@ -56,6 +57,13 @@ word coil_native_alloc(word *context, word kind, word *words, word count, word e
 }
 word coil_native_lane_push(word *context, word *array, word x, word y, word t, word p, word u) {
     if (context != ctx || *ctx || t || u) __builtin_trap();
+    if (selecting == 3) {
+        if (array != result + built || p != 2 || built >= 3) __builtin_trap();
+        word some = (long)input[built] > 0;
+        if (x != (some ? input[built] : 0) || y != some) __builtin_trap();
+        if (fail == 5 && built == 1) { *ctx = 2; return 0; }
+        return (word)(result + ++built);
+    }
     if (selecting == 2) {
         if (array != result + built || p != 2 || built >= 3 || released != 2 * built) __builtin_trap();
         if (input[built] == 0) {
@@ -115,6 +123,7 @@ word coil_native_lane_index(word *context, word *array, word index) {
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
     if (!action && value == (word)result) { ++owners; return 0; }
+    if (selecting == 3) __builtin_trap();
     if (selecting == 2) {
         if (!action) {
             if (held >= 2 || value != data[held]) __builtin_trap();
@@ -236,5 +245,16 @@ int main(void) {
     fail = 5;
     if (gather_choices(ctx, input, data) || reports != 1 || cause || cleaned != 1 ||
         queued != (word)(result + 1) || held || released != 2) return 28;
+    // A numeric payload can have the exact address of a live object.
+    // It must reach the append but never a release or cleanup word.
+    *ctx = fail = reports = cleaned = pending[0] = pending[1] = 0;
+    selecting = 3;
+    input[0] = (word)-1;
+    input[1] = (word)data;
+    input[2] = 0x7fffffffffffffffUL;
+    if (collect_options(ctx, input) != result + 3 || reports || cleaned) return 29;
+    fail = 5;
+    if (collect_options(ctx, input) || reports != 1 || cause || cleaned != 1 ||
+        queued != (word)(result + 1)) return 30;
     return 0;
 }

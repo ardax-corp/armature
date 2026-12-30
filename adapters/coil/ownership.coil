@@ -6,7 +6,66 @@ use coil::guards::reason_for;
 use coil::mir::Source;
 use coil::mir::position;
 use collections::map::HashMap;
+use collections::set::HashSet;
 use text::Searchable;
+
+// A zero/one literal is compatible with either protocol. A raw
+// parameter and a retained word require different cleanup actions.
+const PAIR_RAW = 1;
+
+const PAIR_KEPT = 2;
+
+// Only visit definitions reachable from a builder. Record reverse
+// edges so each change can propagate to forwarding callers without
+// walking the whole graph again. Cycles need no recursive traversal.
+fn resolve_pairs(
+    HashMap<string, string> symbols,
+    HashMap<string, Vec<string>> producers,
+    HashMap<string, int> modes,
+    Vec<string> roots,
+) {
+    let seen: HashSet<string> = HashSet::new();
+    let heads: HashMap<string, int> = HashMap::new();
+    let edges: Vec<(string, int)> = [];
+    let work: Vec<string> = [];
+    while roots.len() > 0 {
+        let name = symbols.get_or(roots.pop() ?? "", "");
+        if !seen.insert(name) {
+            continue;
+        }
+        let mode = modes.get_or(name, -1);
+        if mode < 0 || mode == (PAIR_RAW | PAIR_KEPT) {
+            raise "unproven MIR lane pair transfer";
+        }
+        if mode != 0 {
+            work.push(name);
+        }
+        if let Some(dependencies) = producers.get(name) {
+            for key in dependencies {
+                let target = symbols.get_or(key, "");
+                edges.push((name, heads.get_or(target, -1)));
+                let _ = heads.insert(target, edges.len() - 1);
+                roots.push(key);
+            }
+        }
+    }
+    while work.len() > 0 {
+        let name = work.pop() ?? "";
+        let mode = modes.get_or(name, 0);
+        let edge = heads.get_or(name, -1);
+        while edge >= 0 {
+            let (caller, next) = edges[edge];
+            let prior = modes.get_or(caller, 0);
+            if prior == 0 {
+                let _ = modes.insert(caller, mode);
+                work.push(caller);
+            } else if prior != mode {
+                raise "unproven MIR lane pair transfer";
+            }
+            edge = next;
+        }
+    }
+}
 
 fn access_owner(Vec<int> live, Vec<int> params, int value, bool release) {
     let index = position(params, value);
@@ -195,6 +254,7 @@ fn verify_elements(
             live.push(id);
         }
         let pushed = -1;
+        let pair_slot = 1;
         let active = if builder {
             slots[index]
         } else {
@@ -233,7 +293,17 @@ fn verify_elements(
                     active = -1;
                     continue;
                 }
-                if builder && key == handler + "!runtime" {
+                if builder && key.starts_with("!pair_owner") {
+                    if pair_slot >= homes {
+                        raise "invalid MIR option cleanup slots";
+                    }
+                    live[pair_slot] = block.outputs[j];
+                    pair_slot += 1;
+                } else if builder && key.starts_with("!pair_drop") {} else if builder &&
+                                                                              key ==
+                                                                              handler + "!runtime" {
+                    // Resolve after all callee definitions are available.
+
                     if active < 0 || live[0] == zero {
                         raise "unrooted MIR lane reservation";
                     }
@@ -269,8 +339,10 @@ fn verify_elements(
                     if key == handler + "!option_push" {
                         // Only the push guard can fail between receiving
                         // the pair and the two verified normal releases.
-                        live[1] = args[2];
-                        live[2] = args[3];
+                        if pair_slot != 3 {
+                            raise "missing MIR option cleanup slots";
+                        }
+                        pair_slot = 1;
                         block.nodes[j] = Node::Direct(handler + "!lane_push", args, w);
                     }
                     pushed = block.outputs[j];

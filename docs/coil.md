@@ -1257,12 +1257,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 425 allocation calls, 204 structural comparisons,
-153 string comparisons, 2405 length reads,
-102 word views, 51 packed single-precision views, 1266 indexed reads, 221 two-word reads,
-51 reservations, 323 two-word appends, 17 two-word stores,
+elements. Link-time wrappers forward 442 allocation calls, 204 structural comparisons,
+153 string comparisons, 2490 length reads,
+102 word views, 51 packed single-precision views, 1317 indexed reads, 221 two-word reads,
+68 reservations, 374 two-word appends, 17 two-word stores,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 1435 retains and 783 release calls to the
+checks, 85 appends, 34 reference stores, 1452 retains and 783 release calls to the
 real runtime. Of these calls, 72 retains and 80 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -2198,26 +2198,35 @@ of calls with different return paths. In this example, index −2 gives
 Some(0), other negative indices give Some(1), and an index past the
 end gives None. An in-range index returns the selected element.
 
+Use `--closure collect_options` for scalar payloads. Call it with a
+context and one borrowed `Vec<int>`. For input [9, −2, 0] it returns
+[Some(9), None, None]. The helper forwards the positive input unchanged.
+The full I64 payload reaches the vector even if its bits happen to match
+a live object address.
+
 Every return path must satisfy one of these conditions.
 
 - Return both explicitly retained I64 words of a lane read.
+- Return a scalar I64 parameter with a literal presence tag of one.
 - Return a literal pair for None, Some(0) or Some(1). Neither zero nor
   one identifies a runtime object. An arbitrary integer can alias one.
 - Return both words of the final direct call unchanged, in order.
   Its definition must be in the same group and meet these conditions.
 
-The builder must immediately push those same words with masks `0/2/0`
-(only tag one has a scalar payload), then release them in order. The
-importer checks the whole forwarding chain after resolving the group,
-independent of archive order. An imported signature alone cannot
-establish the transfer.
+The builder MIR must immediately push those same words with masks
+`0/2/0` (only tag one has a scalar payload), then release them in order.
+The importer checks the whole forwarding chain after resolving the
+group, independent of archive order. An imported signature alone cannot
+establish the transfer. A chain combining a raw parameter and a retained
+read is rejected because the two-word ABI carries no ownership flag.
 
-For this builder, `queue_cleanup` receives three words in order. The
-first is the current vector handle, or zero before acquisition. The
-other two hold the payload and tag when the append fails. They are
-zero on a failed lookup because no pair was transferred. Copy all
-three words before returning from the hook. A successful append
-releases both words through the runtime, including zero values.
+Copy all three `queue_cleanup` words before returning from the hook.
+The first is the current vector handle, or zero before acquisition.
+
+| Result source | Successful append | Remaining two cleanup words on failure |
+| --- | --- | --- |
+| Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
+| Raw parameter, optionally with inert literals | Omit both releases | Always zero |
 
 ### Return a string or row from a vector
 
