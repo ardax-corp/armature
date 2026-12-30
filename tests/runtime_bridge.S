@@ -75,6 +75,9 @@ array_body SET_ORIGIN, set_origin, products
 .endm
 // The F64 argument of sample stays in XMM0.
 array_body SAMPLE, sample, construct
+array_body EMPTY, empty, construct
+array_body READING, reading, construct
+array_body SAVED, saved, construct
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

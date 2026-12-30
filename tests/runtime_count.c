@@ -83,7 +83,11 @@ long __wrap_coil_native_len(long handle) {
 extern long __real_coil_native_alloc(long, long, long, long, long);
 long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long storage) {
     if (!ctx) abort();
-    if (kind == 3) {
+    if (kind == 2) {
+        if (!((!n && !words && !storage) ||
+              (n == 3 && words && storage == (21L << 32 | 1)) ||
+              (n == 2 && words && storage == (6L << 32 | 2)))) abort();
+    } else if (kind == 3) {
         unsigned long kinds = (unsigned long)storage >> 32;
         if (words || !((n == 3 && kinds == 21) || (n == 2 && kinds == 10) ||
                        (n == 9 && kinds == 87382))) abort();

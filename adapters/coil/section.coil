@@ -2061,6 +2061,82 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Enum payloads use the allocation helper's copy and retain path.
+    // The first sixteen words carry two bits each of tracing metadata.
+    fn runtime_enum(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int remaining,
+        HashMap<int, int> defs,
+        int dst,
+    ) -> Result<int, string> {
+        let tag = self.word()?;
+        let count = self.word()?;
+        let expected = if count == 0 {
+            1
+        } else {
+            2
+        };
+        if count > 16 || remaining != expected {
+            raise "invalid MIR enum constructor size or suffix";
+        }
+        let w = Width::I64;
+        let words = if count == 0 {
+            self.temporary(block, Node::Const(w, 0))
+        } else {
+            self.temporary(block, Node::StackSlot(8 * count))
+        };
+        let inferred = 0;
+        let bytes = 0;
+        for i in 0..count {
+            let value = self.word()?;
+            if value >= self.count || defs.get_or(value, -1) != 0 {
+                raise "invalid MIR enum payload value";
+            }
+            let stored = value;
+            let layout = 1;
+            if self.data[self.types + value] as int == 3 {
+                self.borrowed_argument(entry, value)?;
+                layout = 2;
+            } else {
+                let width = self.width(value)?;
+                stored = self.scalar_word(block, value, width);
+                if width == Width::I64 {
+                    bytes = bytes | (2 << (2 * i));
+                }
+            }
+            inferred = inferred | (layout << (2 * i));
+            let _ = self.temporary(block, Node::StoreAt(words, 8 * i, stored));
+        }
+        let kinds = self.word()?;
+        if kinds == 0 {
+            kinds = inferred;
+        }
+        // Byte (11) also travels as an integer (01).
+        if (kinds & ~bytes) != inferred {
+            raise "invalid MIR enum payload layout";
+        }
+        if count > 0 {
+            self.reference_count(defs, 52, dst)?;
+        }
+        let kind = self.temporary(block, Node::Const(w, 2));
+        let length = self.temporary(block, Node::Const(w, count));
+        let extra = self.temporary(block, Node::Const(w, (kinds << 32) | tag));
+        block
+            .nodes
+            .push(Node::Direct(handler + "!alloc", [context, kind, words, length, extra], w));
+        block.outputs.push(dst);
+        self.check_bail(block, handler, context, trace, dst);
+        // Unit variants are frozen and may be interned by the runtime.
+        if count > 0 {
+            self.runtime_count(block, handler, context, dst, 0);
+        }
+        return Ok(dst);
+    }
+
     // Format 35 instance constructors finish with Alloc, one retain and
     // an ordered store per slot. Only accept that complete suffix. No
     // fallible operations remain after the new owner has been acquired.
@@ -2080,7 +2156,13 @@ impl Reader {
             let _ = defs.insert(id, 0);
         }
         let dst = self.heap_def(defs)?;
-        self.expect(3)?;
+        let allocation = self.octet()?;
+        if allocation == 2 {
+            return self.runtime_enum(entry, block, handler, context, trace, remaining, defs, dst);
+        }
+        if allocation != 3 {
+            raise "unsupported MIR object allocation";
+        }
         let type_id = self.word()?;
         let count = self.word()?;
         if count + 2 != remaining || self.word()? != 0 {
@@ -2750,7 +2832,7 @@ impl Reader {
                 if tag == 16 && runtime && !owned && !scalar_return {
                     if pending < 0 &&
                        self.at + 4 < self.data.len() &&
-                       self.data[self.at + 4] as int == 3 {
+                       self.data[self.at + 4] as int != 0 {
                         retained = self.runtime_object(
                             entry,
                             block,

@@ -684,6 +684,28 @@ def constructors():
     assert data.count(alloc) == 1
     reject(data.replace(alloc, alloc[:-4] + struct.pack("<I", 9)),
            "object reference layout", "pair", "--coil-rc")
+    data = prefix + bodies["saved"]
+    alloc = struct.pack("<BIB5I", 16, 2, 2, 2, 2, 0, 1, 6)
+    assert data.count(alloc) == 1
+    for count, first, second, kinds, error in [
+        (17, 0, 1, 6, "constructor size"),
+        (0, 0, 1, 6, "constructor size"),
+        (2, 2, 1, 6, "payload value"),
+        (2, 0, 9, 6, "payload value"),
+        (2, 0, 1, 5, "payload layout"),
+        (2, 0, 1, 10, "payload layout"),
+        (2, 0, 1, 22, "payload layout"),
+    ]:
+        changed = struct.pack("<BIB5I", 16, 2, 2, 2, count, first, second, kinds)
+        reject(data.replace(alloc, changed), error, "saved", "--coil-rc")
+    # When no metadata is present the runtime ABI derives it from MIR types.
+    path = Path("target/enum-kinds.cnmir")
+    def emit(source):
+        path.write_bytes(source)
+        return subprocess.check_output(["target/test-section", "x86_64", "saved",
+                                        path, "--coil-rc"])
+    assert emit(data) == emit(data.replace(alloc, alloc[:-4] + bytes(4)))
+
 
 
 def product_mutations():

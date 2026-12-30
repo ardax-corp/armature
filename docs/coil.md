@@ -1122,10 +1122,10 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 136 allocations, 1334 length reads,
+elements. Link-time wrappers forward 187 allocations, 1334 length reads,
 102 word views, 51 packed single-precision views, 739 indexed reads,
 187 indexed writes, 51 field uniqueness checks, 17 element uniqueness
-checks, 85 appends, 34 reference stores, 425 retains and 119 releases to the real
+checks, 85 appends, 34 reference stores, 459 retains and 119 releases to the real
 runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1207,6 +1207,37 @@ available and reference inputs must be borrowed parameters. The
 adapter rejects missing or repeated fields, mismatched tracing
 metadata and ownership transfers during construction. It does not
 yet lower arbitrary calls or fallible expressions between field writes.
+
+### Return an enum variant
+
+Use the same [constructor archive](#return-a-new-class-instance) to emit
+three functions returning a managed `Event` handle.
+
+```bash
+scripts/archive-object.sh target/construct.ccoil empty,reading,saved \
+    x86_64 target/events.o --coil-unwind product_bail --optimize
+```
+
+| Call | Result |
+| --- | --- |
+| `empty(context)` | Frozen `Event::Empty`, which Coil can reuse |
+| `reading(context, x, y, active)` | `Event::Reading` with I64, F64 and Bool payload words |
+| `saved(context, point, n)` | `Event::Saved` with a borrowed sample and an I64 |
+
+Keep the borrowed sample live through the call. Coil's allocator copies
+the payload and retains its references. The generated code checks for
+failure before retaining the new variant for the caller. Unit variants
+skip the retain. Follow the [runtime calling convention](#retain-through-coils-native-runtime)
+and propagate any failure before using the result.
+
+The format 35 adapter accepts a final enum allocation with up to 16
+payload words, the capacity of the packed tracing metadata. It checks
+the scalar, byte and reference layouts against the inputs. If the
+archive omits the layout, the adapter derives it from the MIR types.
+Payload references must be borrowed parameters. Variants with custom
+drop handlers and specialized multi-result `$words` calls are unsupported.
+To confirm which body a caller uses, check `coil dissect --mir` for a
+single `call.heapref` result and match the label to the constructor.
 
 ### Read fields from borrowed objects
 

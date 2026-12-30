@@ -1,4 +1,4 @@
-use construct::{sample, pair, record};
+use construct::{sample, pair, record, Event, empty, reading, saved};
 use products::{Point, Series, coordinate, ordinate, enabled, element, width, origin, extend, add_float, add_flag, pick, fill, set_x, set_y, set_active, set_origin_x, set_origin, Page, append_point};
 use context_slots::{advance_counter, swap_scale, flip_flag};
 use extrema::{max_first_int, min_last_float, max_last_single};
@@ -12,11 +12,31 @@ use io::sync::println;
 use samples::{numbers, doubles, flags, octets, size, fits, read_int, read_float, read_bool, read_byte};
 use retained::{choose_text, sign_text};
 
+#[inline(never)]
+fn print_events(Vec<Event> events) {
+    if let Event::Empty = events[0] {
+        println("empty")?;
+    }
+    if let Event::Reading(x, y, active) = events[1] {
+        println(x.show())?;
+        println(y.show())?;
+        println(active.show())?;
+    }
+    if let Event::Saved(point, value) = events[2] {
+        println(point.x.show())?;
+        println(value.show())?;
+    }
+}
+
 fn main() {
     let n = -8;
     while n <= 8 {
         let left = sample(n, -1.25, n < 0);
         let right = sample(n + 10, 0.125, n > 0);
+        // Escape through a vector so the caller uses the managed result
+        // ABI even when Coil can specialize immediate matches to $words.
+        let events: Vec<Event> = [empty(), reading(n, -2.25, n < 0), saved(left, n + 4)];
+        print_events(events)?;
         let both = pair(left, left);
         let large = record(right, n + 20, n == 0);
         println(both.first.x.show())?;

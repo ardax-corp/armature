@@ -5,13 +5,25 @@ extern word *sample(word *, word, double, _Bool);
 extern word *pair(word *, word *, word *);
 extern word *record(word *, word *, word, _Bool);
 
-static word context[1], objects[3][7], slots[9], owners[3], failures, site;
+extern word *empty(word *);
+extern word *reading(word *, word, double, _Bool);
+extern word *saved(word *, word *, word);
+
+static word context[1], objects[6][7], slots[9], owners[6], failures, site;
 static word stop;
 word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra) {
-    if (ctx != context || kind != 3 || data || *ctx) __builtin_trap();
+    if (ctx != context || *ctx) __builtin_trap();
     word type = (unsigned)extra;
     word kinds = extra >> 32;
-    if (!((type == 1 && count == 3 && kinds == 21) ||
+    if (kind == 2) {
+        word *payload = (word *)data;
+        if (!((type == 0 && !count && !data && !kinds) ||
+              (type == 1 && count == 3 && kinds == 21 && data &&
+               payload[0] == ~0UL && payload[1] == (1UL << 63) && payload[2] == 1) ||
+              (type == 2 && count == 2 && kinds == 6 && data &&
+               payload[0] == (word)objects[0] && payload[1] == 42))) __builtin_trap();
+        type += 4;
+    } else if (kind != 3 || data || !((type == 1 && count == 3 && kinds == 21) ||
           (type == 2 && count == 2 && kinds == 10) ||
           (type == 3 && count == 9 && kinds == 87382))) __builtin_trap();
     if (stop) {
@@ -24,7 +36,7 @@ word *coil_native_alloc(word *ctx, word kind, word data, word count, word extra)
 }
 word coil_native_rc(word *ctx, word *object, word action) {
     if (ctx != context || *ctx || action) __builtin_trap();
-    for (word i = 0; i < 3; ++i) {
+    for (word i = 0; i < 6; ++i) {
         if (object == objects[i]) {
             ++owners[i];
             return 0;
@@ -49,8 +61,17 @@ int main(void) {
     if (r != objects[2] || slots[0] != (word)p || slots[8] != 0 ||
         owners[0] != 4 || owners[2] != 1) return 3;
     for (word i = 1; i < 8; ++i) if (slots[i] != 42) return 4;
+    if (empty(context) != objects[3] || owners[3]) return 6;
+    if (reading(context, ~0UL, -0.0, 1) != objects[4] || owners[4] != 1) return 7;
+    // The allocator owns payload retention. No extra retain of p here.
+    if (saved(context, p, 42) != objects[5] || owners[5] != 1 || owners[0] != 4) return 8;
     stop = 1;
     if (pair(context, p, p) || failures != 1 || site != 1 ||
         owners[0] != 4 || owners[1] != 1) return 5;
+    *context = 0;
+    if (saved(context, p, 42) || failures != 2 || site != 5 ||
+        owners[0] != 4 || owners[5] != 1) return 9;
+    *context = 0;
+    if (empty(context) || failures != 3 || site != 3 || owners[3]) return 10;
     return 0;
 }

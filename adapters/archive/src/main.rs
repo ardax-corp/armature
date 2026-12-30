@@ -451,6 +451,9 @@ fn main() -> ExitCode {
 // Keep adapters/coil/product.coil in sync with the linked runtime.
 const _: () = {
     let p = common::rt_layout::PRODUCT_SLOTS;
+    assert!(common::native_alloc::ALLOC_ENUM == 2);
+    assert!(common::PACKED_KIND_WORDS == 16);
+    assert!(common::WORD_SCALAR == 1 && common::WORD_POINTER == 2 && common::WORD_BYTE == 3);
     assert!(common::native_alloc::ALLOC_OBJECT == 3);
     assert!(common::rt_layout::NATIVE_CTX_BAIL == 0);
     assert!(p.kind_at == 0 && p.kind == 2 && p.enum_kind == 3);

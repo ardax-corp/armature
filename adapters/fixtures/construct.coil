@@ -38,8 +38,31 @@ fn record(Sample point, int n, bool last) -> Record {
     return new Record(point, n, n, n, n, n, n, n, last);
 }
 
+enum Event {
+    Empty,
+    Reading(int, float, bool),
+    Saved(Sample, int),
+}
+
+#[inline(never)]
+fn empty() -> Event {
+    return Event::Empty;
+}
+
+#[inline(never)]
+fn reading(int x, float y, bool active) -> Event {
+    return Event::Reading(x, y, active);
+}
+
+#[inline(never)]
+fn saved(Sample point, int n) -> Event {
+    return Event::Saved(point, n);
+}
+
 fn main() {
     let a = sample(10, -1.5, true);
+    let events = [empty(), reading(1, 1.5, true), saved(a, 2)];
+    println(events.len().show())?;
     let b = sample(12, 0.125, false);
     let p = pair(a, b);
     println(p.first.x.show())?;
