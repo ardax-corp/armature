@@ -14,17 +14,21 @@ use armature::ssa::rewrite_exit;
 use armature::passes::remap_node;
 use armature::inlining::inline_calls;
 use collections::set::HashSet;
+use collections::map::HashMap;
+use coil::sites::CallOrigins;
 use text::Searchable;
 
 shared class PairEntries {
     pub prefix: string,
     pub extra: Vec<string>,
+    // Original MIR body index for each appended implementation.
+    pub sources: Vec<int>,
     pub mixed: HashSet<string>,
 }
 
 impl PairEntries {
     pub static fn new(string prefix) -> PairEntries {
-        return new PairEntries(prefix, Vec::new(), HashSet::new());
+        return new PairEntries(prefix, Vec::new(), Vec::new(), HashSet::new());
     }
 }
 
@@ -56,12 +60,12 @@ fn release_if_kept() -> Graph {
 // An append consumes the result before the next producer call. The
 // comparison verifier enforces the same rule across split payload drops.
 // One scratch word per activation is therefore sufficient, even in loops.
-fn specialize(Graph graph, PairEntries plan, bool producer) -> Result<Graph, string> {
+fn specialize(Graph graph, HashMap<string, string> routes, bool producer) -> Result<Graph, string> {
     let calls = false;
     for block in graph.blocks {
         for node in block.nodes {
             if let Node::Direct(key, _, _) = node {
-                if plan.mixed.contains(key) {
+                if routes.contains(key) {
                     calls = true;
                 }
             }
@@ -97,9 +101,9 @@ fn specialize(Graph graph, PairEntries plan, bool producer) -> Result<Graph, str
         for original in block.nodes {
             let node = remap_node(original, ids);
             if let Node::Direct(key, args, result) = node {
-                if plan.mixed.contains(key) {
+                if let Some(target) = routes.get(key) {
                     args.push(slot);
-                    node = Node::Direct(plan.prefix + key, args, result);
+                    node = Node::Direct(target, args, result);
                 } else if key == "!pair_mask" || key == "!pair_release" {
                     let mask = out.push(Node::LoadAt(w, slot, 0));
                     if key == "!pair_mask" {
@@ -149,16 +153,35 @@ fn transfer_entries(
     Vec<Graph> graphs,
     Vec<string> names,
     PairEntries plan,
+    Option<CallOrigins> calls,
 ) -> Result<Vec<Graph>, string> {
     if plan.mixed.len() == 0 {
         return Ok(graphs);
     }
+    // Keep per-call debug aliases until the last optimization pass.
+    // Redirect their final relocation targets along with the ABI change.
+    let routes: HashMap<string, string> = HashMap::new();
+    for name in names {
+        if plan.mixed.contains(name) {
+            let _ = routes.insert(name, plan.prefix + name);
+        }
+    }
+    if let Some(origins) = calls {
+        for entry in origins.entries {
+            let origin = entry.value;
+            if plan.mixed.contains(origin.target) {
+                origin.target = plan.prefix + origin.target;
+                let _ = routes.insert(entry.key, entry.key);
+            }
+        }
+    }
     for i in 0..names.len() {
         let producer = plan.mixed.contains(names[i]);
-        let body = specialize(graphs[i], plan, producer)?;
+        let body = specialize(graphs[i], routes, producer)?;
         if producer {
             let target = plan.prefix + names[i];
             plan.extra.push(target);
+            plan.sources.push(i);
             graphs[i] = wrapper(graphs[i], target);
             graphs.push(body);
         } else {

@@ -871,6 +871,11 @@ def lane_writes(header, bodies):
     reject(data, "invalid MIR pair plan", opts[0], *args, *mixed)
     reject(data, "conflicting MIR pair hook", opts[0], *args,
            "--defer", "private_forward_mixed", *mixed)
+    # The source map names archive bodies only. A row for the first
+    # appended implementation cannot override its producer's location.
+    bogus = Path("target/rejected-mixed.tsv")
+    bogus.write_text(f"{len(names)}\t-1\t1\t1\tbogus.coil\n")
+    reject(data, "invalid source map body", *opts, *mixed, "--line-map", bogus)
     # A mixed call still has to forward the complete pair in order.
     assert data.count(forwarded) == 1
     reject(data.replace(forwarded, pair_return(1, 9)),

@@ -6,7 +6,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, import_retained, import_coil_rc_slots, import_cleanup_entries};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_debug_entries};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -15,7 +15,7 @@ use coil::startup::StaticPlan;
 use coil::startup::read_plan;
 use coil::startup::emit_startup;
 use coil::objects::finish_object;
-use coil::objects::debug_object;
+use coil::objects::debug_with_origins;
 use coil::objects::resolve_symbols;
 use coil::sites::CallOrigins;
 use coil::sites::Trace;
@@ -291,11 +291,11 @@ fn main() {
     let plan = PairEntries::new(mixed);
     let (graphs, sites) = if unwind != "" {
         locations = true;
-        import_cleanup_entries(data, names, unwind, queue, slots, plan)?
+        import_debug_entries(data, names, unwind, queue, slots, plan, trace.calls)?
     } else if runtime {
-        import_coil_rc_slots(data, names, handler, locations, slots)?
+        retained_group(data, names, Retention::CoilRc, handler, trace, slots, plan)?
     } else if retain != "" {
-        import_retained(data, names, retain, handler, locations)?
+        retained_group(data, names, Retention::Hook(retain), handler, trace, slots, plan)?
     } else {
         import_word_group(
             data,
@@ -355,7 +355,7 @@ fn main() {
         finish_object(module)?
     } else {
         match module.lines {
-            Some(lines) => debug_object(lines, orders, source_map)?,
+            Some(lines) => debug_with_origins(lines, orders, source_map, plan.sources)?,
             None => {
                 raise "target does not support --debug-lines";
             },

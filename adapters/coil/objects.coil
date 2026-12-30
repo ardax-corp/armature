@@ -51,6 +51,23 @@ fn debug_object(
     Vec<Vec<(string, int)>> orders,
     string path,
 ) -> Result<Vec<byte>, string> {
+    return debug_with_origins(module, orders, path, Vec::new());
+}
+
+// Generated implementations follow the original definitions. Reuse
+// their input locations, but emit rows with distinct object function IDs.
+fn debug_with_origins(
+    LineWriter module,
+    Vec<Vec<(string, int)>> orders,
+    string path,
+    Vec<int> sources,
+) -> Result<Vec<byte>, string> {
+    let originals = orders.len() - sources.len();
+    for source in sources {
+        if source < 0 || source >= originals {
+            raise "invalid generated source body";
+        }
+    }
     let source = match read_text(path) {
         Ok(value) => value,
         Err(_) => {
@@ -68,7 +85,7 @@ fn debug_object(
         }
         let id = parse_int(fields[0])?;
         let value = parse_int(fields[1])?;
-        if id < 0 || id >= orders.len() || value < -1 || value >= 0xffffffff {
+        if id < 0 || id >= originals || value < -1 || value >= 0xffffffff {
             raise "invalid source map body";
         }
         let row = new Line(id, 0, fields[4], parse_int(fields[2])?, parse_int(fields[3])?);
@@ -76,9 +93,14 @@ fn debug_object(
     }
     let rows: Vec<Line> = Vec::new();
     for id in 0..orders.len() {
+        let body = if id < originals {
+            id
+        } else {
+            sources[id - originals]
+        };
         let start = rows.len();
-        if let Some(entry) = locations.get(id << 32) {
-            rows.push(entry);
+        if let Some(entry) = locations.get(body << 32) {
+            rows.push(new Line(id, 0, entry.path, entry.line, entry.column));
         }
         let sites = module.symbol_sites(id)?;
         let order = orders[id];
@@ -92,12 +114,12 @@ fn debug_object(
                 raise "unexpected debug symbol target";
             }
             if value >= 0 {
-                if let Some(row) = locations.get((id << 32) | (value + 1)) {
-                    row.offset = offset;
+                if let Some(row) = locations.get((body << 32) | (value + 1)) {
+                    let located = new Line(id, offset, row.path, row.line, row.column);
                     if offset == 0 && rows.len() > start {
-                        rows[start] = row;
+                        rows[start] = located;
                     } else {
-                        rows.push(row);
+                        rows.push(located);
                     }
                 }
             }

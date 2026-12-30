@@ -32,6 +32,13 @@ for arch in "${targets[@]}"; do
             --unwind-tables --debug-lines "${flags[@]}" \
             2>"$work/$mode-mixed" || { cat "$work/$mode-mixed" >&2; exit 1; }
         scripts/run-linux-fixture.sh "$arch" "$work/mixed-pairs" tests/mixed_pairs.c "$work/mixed-pairs.o"
+        scripts/archive-object.sh "$work/lanes.ccoil" --closure gather_mixed,matches_mixed "$arch" \
+            "$work/plain-mixed.o" --coil-unwind panic --defer queue_cleanup --mixed-pairs private_ \
+            --unwind-tables "${flags[@]}" 2>"$work/plain-sites" || { cat "$work/plain-sites" >&2; exit 1; }
+        cmp "$work/plain-sites" "$work/$mode-mixed"
+        scripts/archive-object.sh "$work/lanes.ccoil" --closure forward_mixed "$arch" \
+            "$work/rc-forward.o" --coil-rc --debug-lines "${flags[@]}"
+        python3 testing/mixed_lines.py "$work" "$arch"
         scripts/archive-object.sh "$work/lanes.ccoil" --closure add_row,set_row,add_pairs,row_value,clear_entry,fill_entry,change_pair,clear_option "$arch" \
             "$work/rows.o" --coil-unwind panic --defer queue_cleanup --unwind-tables --debug-lines "${flags[@]}" \
             2>"$work/$mode-rows" || { cat "$work/$mode-rows" >&2; exit 1; }

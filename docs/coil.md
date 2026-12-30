@@ -899,6 +899,8 @@ The driver maps a function entry to its earliest known outer source
 location. Each surviving direct call, callback invocation, `--extern` or `--host`
 call with a known MIR position gets its own row. This includes calls
 across an `--import` boundary and calls whose results are discarded.
+In `--coil-rc` and `--coil-unwind` groups the same mapping covers managed direct calls,
+including calls redirected to [mixed pair implementations](#mix-raw-and-retained-option-results).
 An intrinsic lowered to instructions or an inline loop has no call
 row. For example, `--allow-memory` inlines a memory copy unless you
 supply `--host 280`.
@@ -2303,11 +2305,30 @@ and pass it as the final argument to
 Emit the returned graphs in order using the input names followed by
 `plan.extra`. Trap site body IDs continue to refer to the input names.
 The existing `import_coil_cleanup_slots` keeps the strict single-entry API.
-With `--debug-lines`, the entry location currently belongs to the public
-wrapper. The prefixed implementation has no separate source row.
-Use `--unwind-tables` for native frame information on both entries.
+Each `plan.sources[i]` gives the original body index for `plan.extra[i]`.
+With `--debug-lines`, both entries map to the earliest known location
+in that body. A breakpoint by file and line can therefore stop twice
+when a public caller enters the wrapper. Set a breakpoint on the
+prefixed symbol to stop only in the implementation. Calls inside the
+implementation have their own source rows when the archive records a
+position. Use `--unwind-tables` for native frame information on both
+entries.
 
-The table reports static function bytes for the command above with the
+To inspect the forwarding path on x86-64 Linux, run these commands
+from the repository root after compiling the lane fixture.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure gather_mixed,matches_mixed \
+    x86_64 target/mixed-debug.o --coil-unwind panic --defer queue_cleanup \
+    --mixed-pairs private_ --debug-lines --unwind-tables
+cc -g tests/mixed_pairs.c target/mixed-debug.o -o target/mixed-debug
+gdb -q -ex 'break private_forward_mixed' -ex run -ex bt target/mixed-debug
+```
+
+The first stop comes from `gather_mixed`. Its verified internal call goes
+straight to `private_forward_mixed`, bypassing the public wrapper.
+
+The table reports static function bytes for `target/mixed.o` with the
 format 35 fixture. Sum the sizes of all six defined functions from
 `nm -S --radix=d`, excluding alignment gaps and runtime helpers. Repeat
 with `--optimize` and substitute the target name for `x86_64`.
