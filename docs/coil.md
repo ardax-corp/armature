@@ -39,6 +39,23 @@ scripts/coil-object.sh adapters/fixtures/integer.coil choose aarch64 target/choo
 readelf -hWs target/choose-arm.o
 ```
 
+## Emit system unwind tables
+
+Append `--unwind-tables` to either Linux object wrapper to let system
+tools [walk generated frames](modules.md#linux-stack-walking). Place
+it after any positional handler or runtime mode. It works with
+`--optimize` in either order.
+
+```sh
+scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 target/series.o --optimize --unwind-tables
+readelf -wf target/series.o
+```
+
+For the archive driver, `--coil-unwind SYMBOL` routes Coil panics to
+your runtime hook. Add `--unwind-tables` when you also need a system
+backtrace. The flag leaves trap site numbering and the hook ABI intact.
+Continue to supply the cleanup hook where required.
+
 ## Optimize imported code
 
 Append `--optimize` to either object wrapper. With a trap handler, put

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile one supported Coil function to a relocatable object.
 set -euo pipefail
-if [[ $# != 4 && $# != 5 && ( $# != 6 || ${6:-} != --optimize ) ]]; then
-    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64} OUTPUT.o [HANDLER] [--optimize]" >&2
+if [[ $# -lt 4 || $# -gt 7 ]]; then
+    echo "usage: $0 SOURCE FUNCTION {x86_64|aarch64|riscv64} OUTPUT.o [HANDLER] [--optimize] [--unwind-tables]" >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)

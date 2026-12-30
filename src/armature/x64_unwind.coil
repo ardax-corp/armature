@@ -1,0 +1,38 @@
+// Optional System V frame-pointer lowering. RBP is outside both of
+// the scalar allocator's register banks. A stable CFA covers outgoing
+// call areas and transient pushes in implicit-register instructions.
+use armature::Code;
+use armature::cfi::Frames;
+use armature::cfi::Trace;
+
+fn table() -> Frames {
+    // R_X86_64_PC32. At entry CFA = RSP + 8, RIP = *(CFA - 8).
+    let initial: Vec<byte> = [0x0c, 7, 8, 0x90, 1, 0x08, 6];
+    return Frames::new(2, 16, initial);
+}
+
+fn setup(Trace frames, Code code) {
+    code.emit(0x55); // push rbp
+    frames.advance(code.offset());
+    let rules = mut frames.rules;
+    rules.emit(0x0e); // def_cfa_offset
+    rules.emit(16);
+    rules.emit(0x86); // saved RBP at CFA - 16
+    rules.emit(2);
+    code.emit(0x48);
+    code.emit(0x89);
+    code.emit(0xe5); // mov rbp, rsp
+    frames.advance(code.offset());
+    rules.emit(0x0d); // def_cfa_register
+    rules.emit(6);
+}
+
+fn finish_frame(Trace frames, Code code) {
+    code.emit(0x5d); // pop rbp
+    frames.advance(code.offset());
+    let rules = mut frames.rules;
+    rules.emit(0x0c); // def_cfa rsp, 8
+    rules.emit(7);
+    rules.emit(8);
+    rules.emit(0xc6); // restore rbp
+}

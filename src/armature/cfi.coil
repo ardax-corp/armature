@@ -1,0 +1,94 @@
+// DWARF call frame information for ELF64. The target supplies register
+// numbers and instruction boundaries. Each record uses a PC-relative
+// signed four-byte initial location and an unsigned byte range.
+use armature::Code;
+
+class Frames {
+    pub data: Code,
+    pub sites: Vec<(int, int)>,
+    pub relocation: int,
+    pub trace: Trace,
+}
+
+shared class Trace {
+    pub rules: Code,
+    pc: int,
+}
+
+fn pad(Code out, int start) {
+    while out.offset() % 8 != 0 {
+        out.emit(0); // DW_CFA_nop
+    }
+    out.replace_word(start, out.offset() - start - 4);
+}
+
+impl Frames {
+    /// One CIE per module. The data alignment factor is -8.
+    pub static fn new(int relocation, int ra, Vec<byte> initial) -> Frames {
+        let out = Code::reserve(64);
+        out.word(0);
+        out.word(0); // CIE identifier
+        out.emit(1);
+        out.emit(0x7a); // zR
+        out.emit(0x52);
+        out.emit(0);
+        out.emit(1);
+        out.emit(0x78); // SLEB128(-8)
+        out.emit(ra);
+        out.emit(1);
+        out.emit(0x1b); // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+        for b in initial {
+            out.emit(b as int);
+        }
+        pad(out, 0);
+        return new Frames(out, Vec::new(), relocation, new Trace(Code::reserve(16), 0));
+    }
+}
+
+impl Trace {
+    /// Start a new emission attempt, including long-branch retries.
+    pub fn begin() {
+        self.pc = 0;
+        self.rules = Code::reserve(16);
+    }
+
+    pub fn advance(int pc) {
+        let delta = pc - self.pc;
+        self.pc = pc;
+        let rules = mut self.rules;
+        if delta == 0 {
+            return;
+        }
+        if delta < 64 {
+            rules.emit(0x40 | delta);
+        } else if delta < 256 {
+            rules.emit(2);
+            rules.emit(delta);
+        } else if delta < 65536 {
+            rules.emit(3);
+            rules.emit(delta);
+            rules.emit(delta >> 8);
+        } else {
+            rules.emit(4);
+            rules.word(delta);
+        }
+    }
+}
+
+impl Frames {
+    /// Commit only after the definition passed object validation.
+    pub fn commit(int id, int size) {
+        let out = mut self.data;
+        let start = out.offset();
+        out.word(0);
+        out.word(start + 4); // distance back to CIE
+        self.sites.push((id, out.offset()));
+        out.word(0);
+        out.word(size);
+        out.emit(0); // no FDE augmentation
+        for b in self.trace.rules.finish() {
+            out.emit(b as int);
+        }
+        pad(out, start);
+    }
+}

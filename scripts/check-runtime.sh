@@ -26,7 +26,7 @@ macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLO
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
-    x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --optimize 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
+    x86_64 "$work/optimized.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --optimize --unwind-tables 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
 cmp "$work/normal-sites" "$work/optimized-sites"
 
 # Resolve only the selected private definitions in a disposable object.
@@ -146,7 +146,7 @@ for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds t
     scripts/archive-object.sh "$work/bounds.ccoil" "$name" x86_64 \
         "$work/read.o" --coil-unwind report_panic "${options[@]}" 2>"$work/sites" || { cat "$work/sites" >&2; exit 1; }
     scripts/archive-object.sh "$work/bounds.ccoil" "$name" x86_64 \
-        "$work/optimized-read.o" --coil-unwind report_panic "${options[@]}" --optimize 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
+        "$work/optimized-read.o" --coil-unwind report_panic "${options[@]}" --optimize --unwind-tables 2>"$work/optimized-sites" || { cat "$work/optimized-sites" >&2; exit 1; }
     cmp "$work/sites" "$work/optimized-sites"
     frame=$(python3 - "$work/sites" "$site" "$fixture" <<'PY'
 from pathlib import Path

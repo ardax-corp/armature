@@ -1,0 +1,15 @@
+use armature::builtins::linux_elf;
+use armature::builtins::linux_target;
+use armature::elf::Module;
+
+fn object_module(string arch, bool tables) -> Result<Module, string> {
+    if tables {
+        return Ok(Module::unwind(linux_target(arch)?));
+    }
+    return match Module::with_target(linux_elf(arch)?) {
+        Ok(m) => Ok(m),
+        Err(_) => {
+            raise "invalid ELF target";
+        },
+    };
+}

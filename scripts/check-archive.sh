@@ -115,7 +115,9 @@ for arch in x86_64 aarch64 riscv64; do
         --import "$choose" choose_amount f64,i64,i64,i64,f64
     "$driver" "$callbacks" --closure bump,scale,positive,relay_word,choose_amount "$arch" "$work/dispatch-provider.o" \
         "${contract[@]}" --callback compose_word 0 apply_word i64,i64,i64
-    "$driver" "$input" weighted_pick,weighted_total,bump_base "$arch" "$work/group.o"
+    "$driver" "$input" weighted_pick,weighted_total,bump_base "$arch" "$work/group.o" --unwind-tables
+    readelf -wf "$work/group.o" > "$work/frames"
+    test "$(grep -c ' FDE ' "$work/frames")" -eq 3
     "$driver" "$input" weighted_total "$arch" "$work/caller.o" \
         --import "$base" bump_base i64 --import "$pick" weighted_pick f64,bool,f64,i64
     "$driver" "$input" bump_base,weighted_pick "$arch" "$work/provider.o"

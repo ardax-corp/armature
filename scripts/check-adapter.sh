@@ -35,6 +35,9 @@ for name in "${functions[@]}" blend_steps guarded_scale ratio_or single_mix enco
         target/test-import "$arch" "$name" "target/$name.mir" --optimize > "target/optimized/$arch-$name.o"
     done
 done
+target/test-import x86_64 series target/series.mir --unwind-tables --optimize > target/series-frames.o
+readelf -wf target/series-frames.o > target/series-frames.txt
+test "$(grep -c ' FDE ' target/series-frames.txt)" -eq 1
 # Keep literal arithmetic in MIR even when the Coil frontend would fold it.
 # An unreachable handler reference can disappear, a proven overflow must keep it.
 cat >target/folded.mir <<'MIR'

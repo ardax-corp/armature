@@ -1,5 +1,8 @@
 pub use armature::object::{Definition, symbol_bytes};
 use armature::object::Unit;
+use armature::cfi::Frames;
+use armature::elf_unwind::target as unwind_target;
+use armature::builtins::Native;
 use armature::Artifact;
 use armature::Relocation;
 use armature::RelocKind;
@@ -88,6 +91,16 @@ impl Writer {
         Vec<Definition> functions,
         Option<(string, int, Vec<byte>)> attributes,
     ) -> Vec<byte> {
+        return Writer::with_frames(machine, flags, functions, attributes, None);
+    }
+
+    pub static fn with_frames(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+        Option<Frames> frames,
+    ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
         let count = 0;
@@ -126,6 +139,22 @@ impl Writer {
             attr_kind = kind;
             payload = data;
         }
+        let frame_name = names.len();
+        let data: Vec<byte> = Vec::new();
+        let sites: Vec<(int, int)> = Vec::new();
+        let relocation = 0;
+        let local = 1;
+        if let Some(table) = frames {
+            if table.sites.len() > 0 {
+                for b in to_bytes(".eh_frame\0.rela.eh_frame\0") {
+                    names.push(b);
+                }
+                data = table.data.finish();
+                sites = table.sites;
+                relocation = table.relocation;
+                local = 2; // local .text section symbol for non-preemptible references
+            }
+        }
         let text_size = 0;
         let size = names.len();
         for f in functions {
@@ -137,10 +166,12 @@ impl Writer {
         }
         let strings = 64 + text_size;
         let symbols = (strings + size + 7) & -8;
-        let sym_size = 24 * (1 + functions.len() + imports.len());
+        let sym_size = 24 * (local + functions.len() + imports.len());
         let rela = symbols + sym_size;
         let attr_start = rela + count * 24;
-        let sections = (attr_start + payload.len() + 7) & -8;
+        let frame_start = (attr_start + payload.len() + 7) & -8;
+        let frame_rela = frame_start + data.len();
+        let sections = frame_rela + sites.len() * 24;
         let num_sections = if count > 0 {
             6
         } else {
@@ -148,6 +179,9 @@ impl Writer {
         };
         if attributes.is_some() {
             num_sections = num_sections + 1;
+        }
+        if sites.len() > 0 {
+            num_sections = num_sections + 2;
         }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
@@ -184,6 +218,13 @@ impl Writer {
         while out.data.len() < symbols + 24 {
             out.data.push(0);
         }
+        if local == 2 {
+            out.put(0, 4);
+            out.put(3, 2); // STB_LOCAL | STT_SECTION
+            out.put(1, 2);
+            out.put(0, 8);
+            out.put(0, 8);
+        }
         let name = names.len();
         let offset = 0;
         for f in functions {
@@ -214,19 +255,33 @@ impl Writer {
                     let (arch, number, width) = encoding(r.kind);
                     out.put(offset + r.offset, 8);
                     out.put(number, 4);
-                    out.put(indices.get_or(r.symbol, 0), 4);
+                    out.put(indices.get_or(r.symbol, 0) + local - 1, 4);
                     out.put(r.addend, 8);
                 }
                 offset = offset + f.body.len();
             }
         }
         out.append(payload);
-        while out.data.len() < sections {
+        while out.data.len() < frame_start {
             out.data.push(0);
+        }
+        out.append(data);
+        let index = 0;
+        offset = 0;
+        for pair in sites {
+            let (id, site) = pair;
+            while index < id {
+                offset = (offset + functions[index].body.len() + 15) & -16;
+                index = index + 1;
+            }
+            out.put(site, 8);
+            out.put(relocation, 4);
+            out.put(1, 4);
+            out.put(offset, 8);
         }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
-        out.section(7, 2, 0, symbols, sym_size, 3, 1, 8, 24);
+        out.section(7, 2, 0, symbols, sym_size, 3, local, 8, 24);
         out.section(15, 3, 0, strings, size, 0, 0, 1, 0);
         out.section(23, 1, 0, strings, 0, 0, 0, 1, 0);
         if count > 0 {
@@ -235,6 +290,20 @@ impl Writer {
         }
         if attributes.is_some() {
             out.section(attr_name, attr_kind, 0, attr_start, payload.len(), 0, 0, 1, 0);
+        }
+        if sites.len() > 0 {
+            out.section(frame_name, 1, 2, frame_start, data.len(), 0, 0, 8, 0);
+            out.section(
+                frame_name + 10,
+                4,
+                64,
+                frame_rela,
+                sites.len() * 24,
+                2,
+                num_sections - 2,
+                8,
+                24,
+            );
         }
         return out.data;
     }
@@ -315,6 +384,7 @@ fn object_module(ElfTarget format) -> Result<Module, Error> {
 class Module {
     target: ElfTarget,
     unit: Unit,
+    frames: Option<Frames>,
 }
 
 impl Module {
@@ -326,7 +396,26 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(target, unit);
+        return new Module(target, unit, None);
+    }
+
+    /// Linux ELF64 with a frame pointer and DWARF unwind information.
+    pub static fn unwind(Native cpu) -> Module {
+        let (target, frames) = unwind_target(cpu);
+        let module = Module::create(target);
+        module.frames = Some(frames);
+        return module;
+    }
+
+    fn record(int id) -> int {
+        if let Some(frames) = self.frames {
+            // Drop the previous reference before growing the table so
+            // copy-on-write does not duplicate earlier FDEs on every append.
+            self.frames = None;
+            frames.commit(id, self.unit.functions[id].body.len());
+            self.frames = Some(frames);
+        }
+        return id;
     }
 
     pub static fn new(Target target) -> Module {
@@ -350,6 +439,16 @@ impl Module {
         return Ok(Module::create(snapshot));
     }
 
+    /// Use a fresh CFI table paired with the target's emission callbacks.
+    pub static fn with_unwind(ElfTarget format, Frames frames) -> Result<Module, CompileError> {
+        let module = Module::with_target(format)?;
+        if frames.sites.len() != 0 || frames.relocation <= 0 || frames.relocation > 0xffffffff {
+            raise CompileError::BadMachine;
+        }
+        module.frames = Some(frames);
+        return Ok(module);
+    }
+
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.unit.define(name, body);
     }
@@ -363,19 +462,22 @@ impl Module {
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        return self.unit.function(name, f);
+        let id = self.unit.function(name, f)?;
+        return Ok(self.record(id));
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        return self.unit.graph(name, g);
+        let id = self.unit.graph(name, g)?;
+        return Ok(self.record(id));
     }
 
     pub fn finish() -> Vec<byte> {
-        return Writer::encode(
+        return Writer::with_frames(
             self.target.machine,
             self.target.flags,
             self.unit.functions,
             self.target.attributes,
+            self.frames,
         );
     }
 }

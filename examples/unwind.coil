@@ -1,0 +1,56 @@
+use armature::elf::Module;
+use armature::builtins::Native;
+use armature::builtins::linux_target;
+use env::args;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use io::stdout;
+use io::sync::write_all;
+
+// System V: long call_if(int flag, long value).
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    let cpu = match linux_target(argv[1]) {
+        Ok(value) => value,
+        Err(_) => {
+            raise Error::BadBody;
+        },
+    };
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let entry = Block::new([Width::I32, w]);
+    entry.exit = Exit::Branch(0, new Edge(2, [1]), new Edge(1, [1]));
+    let skip = Block::new([w]);
+    skip.exit = Exit::Return(0);
+    let invoke = Block::new([w]);
+    let result = invoke.push(Node::Direct("forward_value", [0], w));
+    invoke.exit = Exit::Return(result);
+    let _ = m.graph("call_if", new Graph([entry, skip, invoke], w))?;
+
+    // No unwind information is inferred for opaque code.
+    let raw: Vec<byte> = match cpu {
+        Native::SystemV64 => [0xc3],
+        Native::Aapcs64 => [0xc0, 3, 0x5f, 0xd6],
+        Native::Lp64d => [0x67, 0x80, 0, 0],
+    };
+    let _ = m.define("empty_leaf", raw)?;
+
+    let f = Function::new([w], w);
+    let slot = f.push(Node::AlignedSlot(256, 16));
+    let _ = f.push(Node::Store(slot, 0));
+    // Include a stack argument as well as a local frame.
+    f.output = f.push(Node::Direct("inspect_stack", [0, 0, 0, 0, 0, 0, 0, 0, slot], w));
+    let _ = m.function("forward_value", f)?;
+    if write_all(stdout(), m.finish()).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

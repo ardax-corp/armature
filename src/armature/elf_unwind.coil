@@ -1,0 +1,210 @@
+// A target owns its frame instructions and DWARF register numbering.
+// One trace is shared only by the callbacks for the current emission.
+use armature::Artifact;
+use armature::Code;
+use armature::builtins::ElfTarget;
+use armature::builtins::Native;
+use armature::x64::machine as x_machine;
+use armature::a64::machine as a_machine;
+use armature::rv64::machine as rv_machine;
+use armature::builtins::elf_target;
+use armature::builtins::riscv64_elf;
+use armature::Target;
+use armature::cfi::Frames;
+use armature::cfi::Trace;
+use armature::fp::FloatTarget;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::machine::Machine;
+use armature::scalar_graph::lower_packed_with;
+use armature::vector_packed::Packing;
+use armature::wide_args::PairRule;
+use armature::wide_div::as_graph;
+use armature::x64::emit_nodes as x_nodes;
+use armature::x64::float_target as x_float;
+use armature::a64::emit_nodes as a_nodes;
+use armature::a64::float_target as a_float;
+use armature::rv64::Rv64;
+use armature::rv64::emit_nodes as rv_nodes;
+use armature::rv64::float_target as rv_float;
+use armature::x64_unwind::setup as x_setup;
+use armature::x64_unwind::finish_frame as x_leave;
+use armature::x64_unwind::table as x_table;
+
+shared class Profile {
+    pub machine: fn() -> Machine,
+    pub trace: Trace,
+    pub setup: fn(Trace, Code) -> unit,
+    pub leave: fn(Trace, Code) -> unit,
+    pub make_float: fn(Machine) -> FloatTarget,
+    pub nodes: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+    pub pairs: PairRule,
+    pub packing: Packing,
+}
+
+fn arm_setup(Trace trace, Code code) {
+    code.word(0xa9bf7bfd); // STP X29, X30, [SP, #-16]!
+    trace.advance(code.offset());
+    trace.rules.emit(0x0e);
+    trace.rules.emit(16);
+    trace.rules.emit(0x9d); // X29 at CFA - 16
+    trace.rules.emit(2);
+    trace.rules.emit(0x9e); // X30 at CFA - 8
+    trace.rules.emit(1);
+    code.word(0x910003fd); // MOV X29, SP
+    trace.advance(code.offset());
+    trace.rules.emit(0x0d);
+    trace.rules.emit(29);
+}
+
+fn arm_leave(Trace trace, Code code) {
+    code.word(0xa8c17bfd); // LDP X29, X30, [SP], #16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0c);
+    trace.rules.emit(31);
+    trace.rules.emit(0);
+    trace.rules.emit(0xdd);
+    trace.rules.emit(0xde);
+}
+
+fn rv_setup(Trace trace, Code code) {
+    code.word(0xff010113); // ADDI sp, sp, -16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0e);
+    trace.rules.emit(16);
+    code.word(0x00113423); // SD ra, 8(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x81);
+    trace.rules.emit(1);
+    code.word(0x00813023); // SD s0, 0(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x88);
+    trace.rules.emit(2);
+    code.word(0x01010413); // ADDI s0, sp, 16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0c); // s0 is the entry SP
+    trace.rules.emit(8);
+    trace.rules.emit(0);
+}
+
+fn rv_leave(Trace trace, Code code) {
+    code.word(0x00813083); // LD ra, 8(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0xc1);
+    code.word(0x00013403); // LD s0, 0(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x0c);
+    trace.rules.emit(2);
+    trace.rules.emit(16);
+    trace.rules.emit(0xc8);
+    code.word(0x01010113); // ADDI sp, sp, 16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0e);
+    trace.rules.emit(0);
+}
+
+fn enter(Profile p, Code code) {
+    p.trace.begin();
+    p.setup(p.trace, code);
+}
+
+fn exit_frame(Profile p, Code code, Code -> unit last) {
+    // Restore the active frame rules at the next block in layout order.
+    p.trace.advance(code.offset());
+    p.trace.rules.emit(0x0a); // DW_CFA_remember_state
+    p.leave(p.trace, code);
+    last(code);
+    p.trace.advance(code.offset());
+    p.trace.rules.emit(0x0b); // DW_CFA_restore_state
+}
+
+fn scalar(Profile p, Machine m) -> FloatTarget {
+    let t = p.make_float(m);
+    t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
+    return t;
+}
+
+fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    let m = p.machine();
+    // The prologue saves the incoming return address once for the body.
+    m.abi.entry_bytes = 16;
+    m.abi.link = -1;
+    let ret = m.ret;
+    let trap = m.trap;
+    m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
+    m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
+    return lower_packed_with(
+        m,
+        g,
+        types,
+        fn (Machine target) use (p) => scalar(p, target),
+        p.nodes,
+        Some(p.pairs),
+        p.packing,
+        true,
+    );
+}
+
+fn function(Profile p, Function f) -> Result<Artifact, Error> {
+    return lower(p, as_graph(f), [verify(f)?]);
+}
+
+fn graph(Profile p, Graph g) -> Result<Artifact, Error> {
+    return lower(p, g, verify_graph(g)?);
+}
+
+fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames) {
+    format.function = fn (Function f) use (p) => function(p, f);
+    format.graph = fn (Graph g) use (p) => graph(p, g);
+    return (format, frames);
+}
+
+fn target(Native cpu) -> (ElfTarget, Frames) {
+    if cpu == Native::SystemV64 {
+        let frames = x_table();
+        let p = new Profile(
+            x_machine,
+            frames.trace,
+            x_setup,
+            x_leave,
+            x_float,
+            x_nodes,
+            PairRule::Consecutive,
+            Packing::Sse2,
+        );
+        return configure(elf_target(Target::SystemV64), frames, p);
+    }
+    if cpu == Native::Aapcs64 {
+        let initial: Vec<byte> = [0x0c, 31, 0, 0x08, 29, 0x08, 30];
+        let frames = Frames::new(261, 30, initial); // R_AARCH64_PREL32
+        let p = new Profile(
+            a_machine,
+            frames.trace,
+            arm_setup,
+            arm_leave,
+            a_float,
+            a_nodes,
+            PairRule::Even,
+            Packing::Neon,
+        );
+        return configure(elf_target(Target::Aapcs64), frames, p);
+    }
+    let initial: Vec<byte> = [0x0c, 2, 0, 0x08, 8, 0x08, 1];
+    let frames = Frames::new(57, 1, initial); // R_RISCV_32_PCREL
+    let p = new Profile(
+        rv_machine,
+        frames.trace,
+        rv_setup,
+        rv_leave,
+        rv_float,
+        rv_nodes,
+        PairRule::Split,
+        Packing::Scalar,
+    );
+    return configure(riscv64_elf(Rv64::baseline()), frames, p);
+}

@@ -1,3 +1,6 @@
+use armature::elf_unwind::target as unwind_target;
+use armature::builtins::Native;
+use armature::x64_unwind::table;
 use armature::graph::Edge;
 use armature::graph::Block;
 use armature::graph::Graph;
@@ -179,4 +182,51 @@ test("ELF module snapshots optional attributes with and without relocations") {
     let _ = plain.function("entry", f)?;
     assert!(tagged.finish()[60] == 7 as byte);
     assert!(plain.finish()[60] == 6 as byte);
+}
+
+test("ELF frame tables follow only committed typed definitions") {
+    let m = Module::unwind(Native::SystemV64);
+    let bytes: Vec<byte> = [0xc3];
+    let _ = m.define("opaque", bytes)?;
+    assert!(m.finish()[60] == 5 as byte);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = 0;
+    assert!(matches!(Ok(1), m.function("identity", f)));
+    let before = m.finish();
+    assert!(before[60] == 7 as byte);
+    assert!(m.function("opaque", f).is_err());
+    assert!(m.finish() == before);
+    let b = Block::new([w]);
+    b.exit = Exit::Trap(0, 0);
+    let _ = m.graph("stop", new Graph([b], w))?;
+    let after = m.finish();
+    assert!(after.len() > before.len() && after == m.finish());
+}
+
+test("DWARF location deltas use the smallest encoding and reset on retry") {
+    let trace = table().trace;
+    trace.advance(63);
+    trace.advance(127);
+    trace.advance(383);
+    trace.advance(65919);
+    let expected: Vec<byte> = [0x7f, 2, 64, 3, 0, 1, 4, 0, 0, 1, 0];
+    assert!(trace.rules.finish() == expected);
+    trace.begin();
+    trace.advance(0);
+    trace.advance(1);
+    assert!(trace.rules.offset() == 1 && trace.rules.finish()[0] == 0x41 as byte);
+}
+
+test("custom ELF emission can supply target frame rules") {
+    let (format, frames) = unwind_target(Native::Lp64d);
+    let custom = Module::with_unwind(format, frames)?;
+    let builtin = Module::unwind(Native::Lp64d);
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let _ = custom.function("id", f)?;
+    let _ = builtin.function("id", f)?;
+    assert!(custom.finish() == builtin.finish());
+    frames.commit(0, 4);
+    assert!(Module::with_unwind(format, frames).is_err());
 }

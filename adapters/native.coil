@@ -4,8 +4,7 @@ use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
-use armature::builtins::linux_elf;
-use armature::elf::Module;
+use coil::objects::object_module;
 use text::Searchable;
 use coil::optimize::prepare;
 use env::args;
@@ -49,7 +48,7 @@ fn main() {
         return;
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--unwind-tables] [--sites] [--allow-memory] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let at = 4;
     let handler = "";
@@ -89,11 +88,15 @@ fn main() {
     let factories: Vec<Factory> = Vec::new();
     let queue = "";
     let optimize = false;
+    let tables = false;
     let locations = false;
     let access = MemoryAccess::Disabled;
     while at < argv.len() {
         if argv[at] == "--optimize" && !optimize {
             optimize = true;
+            at += 1;
+        } else if argv[at] == "--unwind-tables" && !tables {
+            tables = true;
             at += 1;
         } else if argv[at] == "--sites" && !locations {
             locations = true;
@@ -105,7 +108,7 @@ fn main() {
             }
             at += 2;
         } else if runtime || retain != "" || unwind != "" {
-            raise "retained returns only support --sites and --optimize";
+            raise "retained returns only support --sites, --unwind-tables and --optimize";
         } else if argv[at] == "--allow-memory" && access == MemoryAccess::Disabled {
             access = if argv[1] == "x86_64" || argv[1] == "aarch64" {
                 MemoryAccess::Native
@@ -173,7 +176,7 @@ fn main() {
             raise "invalid option " + argv[at];
         }
     }
-    let target = linux_elf(argv[1])?;
+    let module = object_module(argv[1], tables)?;
     let data = match read_bytes(argv[3]) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -205,12 +208,6 @@ fn main() {
             names.push(env.symbol);
         }
     }
-    let module = match Module::with_target(target) {
-        Ok(m) => m,
-        Err(_) => {
-            raise "invalid ELF target";
-        },
-    };
     let i = 0;
     for graph in graphs {
         if module.graph(names[i], prepare(graph, optimize)?).is_err() {

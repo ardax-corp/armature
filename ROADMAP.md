@@ -177,8 +177,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.
    Check source stepping and backtraces across generated and C frames.
-   Test ELF and Mach-O call frame information and Windows x64 unwind
-   tables against platform tools. Keep runtime panic cleanup tests separate
+   [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
+   Linux targets and the Windows test uses RtlVirtualUnwind. Add Mach-O
+   unwind information and test native debugger integration. Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,
    enforce write-then-execute permissions, synchronize instruction caches

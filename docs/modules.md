@@ -147,6 +147,60 @@ The test executable enters at `run_module` with registers and a return
 address supplied by the emulator. For a normal application, link the object
 with your program's usual startup files and runtime.
 
+## Linux stack walking
+
+For a system backtrace through generated code, construct the module with
+`Module::unwind(cpu)`. Choose `Native::SystemV64`, `Native::Aapcs64`
+or `Native::Lp64d` from `armature::builtins`. For a command-line
+architecture, use `linux_target(arch)?` from the same package.
+
+```coil
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("callback", [0], w));
+    let _ = m.function("invoke", f)?;
+    let object = m.finish();
+}
+```
+
+Use the ordinary `function` and `graph` methods. Link the object with
+the platform toolchain and retain `.eh_frame`. The table covers each
+typed definition, including multiple exits. A shared common information
+entry describes the initial register rules. Each function has its own
+frame description with a PC-relative reference to the local text section.
+Raw definitions from `define` and `define_artifact` get no inferred rules.
+
+| Linux target | Frame pointer | Extra saved state at entry |
+| --- | --- | --- |
+| x86-64 | RBP | Caller RBP, 8 bytes |
+| AArch64 | X29 | Caller X29 and X30, 16 bytes |
+| RV64 lp64d | s0 | Caller s0 and ra, 16 bytes |
+
+This mode uses the mixed scalar allocator and keeps the frame pointer
+stable across stack arguments and local storage. It adds instructions
+and metadata even to leaf functions. The ordinary module constructors
+keep their existing lowering and omit unwind tables. The RISC-V profile
+uses the baseline ISA. Construct a separate module per compilation worker.
+
+A backtrace can recover caller registers and return addresses. These
+tables do not supply source lines, catch handlers, garbage collector
+roots or automatic resource cleanup. Use the [Coil adapter options](coil.md#emit-system-unwind-tables)
+for Coil code. Avoid propagating foreign exceptions across managed
+frames that depend on language cleanup.
+
+Run `scripts/check-unwind.sh` on Linux with Coil, binutils and C and
+C++ compilers. It generates [the example](../examples/unwind.coil) for
+all three targets, walks two generated frames with `_Unwind_Backtrace`
+and tests C++ exception propagation on the host. On x86-64, add
+`--cross` with QEMU user mode and AArch64 and RISC-V Linux GCC cross
+toolchains (including static libc) to run both guest stack walks.
+
 ## Custom targets
 
 Call `Module::with_target(format)` with an
@@ -171,6 +225,29 @@ input through `generate_artifact` and `generate_graph_artifact` with your backen
 The module snapshots the descriptor at construction. As with built-in
 targets, raw definitions must already match the ABI and be relocation-free.
 See [adding a native target](targets.md) for the shared lowering interface.
+
+### Custom unwind rules
+
+Use `Module::with_unwind(format, frames)?` with a fresh
+`armature::cfi::Frames::new(relocation, ra, initial)` for each module.
+This writer supports little-endian ELF64, byte instruction offsets,
+eight-byte stack words, a single-byte DWARF return register number
+(0–127) and a signed PC-relative four-byte relocation. Supply the ELF
+relocation number for that field, the return register number and the
+initial DWARF rules as bytes. For example, on x86-64 the relocation is
+2, the return register is 16 and the initial rules define the caller's
+stack pointer as RSP + 8 and the return address at RSP.
+
+Capture `frames.trace` in the function and graph callbacks. Call
+`trace.begin()` before emitting each body, including retries. At each
+change call `trace.advance(code.offset())` with the byte offset immediately
+after the instruction, then append DWARF instructions to `trace.rules`
+with `emit`. Offsets must be nondecreasing. Restore the active frame
+rules when layout continues past an exit. The module commits the rules
+on successful definition. Supplying a previously committed table or an
+invalid relocation number returns `BadMachine`. The target owns the
+correctness of the DWARF instructions. See the [x86-64 rules](../src/armature/x64_unwind.coil)
+and [callback setup](../src/armature/elf_unwind.coil).
 
 ## macOS x86-64
 
