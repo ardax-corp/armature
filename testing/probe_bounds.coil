@@ -1,0 +1,7 @@
+use elements::probe_row;
+use io::sync::println;
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[1, 2], [3]];
+    println(probe_row(rows, 0, 3).show())?;
+}

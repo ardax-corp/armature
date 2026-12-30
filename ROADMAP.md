@@ -109,7 +109,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    traps and runtime unwinding. [Retained element reads](docs/coil.md#return-a-string-or-row-from-a-vector)
    transfer one owner of the selected string or nested vector.
    [Nested reads](docs/coil.md#read-nested-vectors) borrow intermediate
-   rows across scalar computations and repeated reads within a block. [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
+   rows across scalar computations, repeated reads and
+   [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).
+   [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)
    and [writes](docs/coil.md#write-through-an-owned-vector-parameter)
    as well as [checked arithmetic](docs/coil.md#defer-releases-after-an-arithmetic-failure)
    carry live references across failure edges and queue their releases after panic.

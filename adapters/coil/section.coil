@@ -1234,17 +1234,25 @@ impl Reader {
         return id;
     }
 
-    fn vector_source(Source entry, RowBorrows rows) -> Result<int, string> {
+    fn vector_source(
+        Source entry,
+        RowBorrows rows,
+        bool allow_cross,
+    ) -> Result<(int, bool), string> {
         let source = self.word()?;
-        if rows.latest >= 0 && rows.accepts(source)? {
-            return Ok(source);
-        }
-        if source >= self.count ||
-           self.data[self.types + source] as int != 3 ||
-           position(entry.inputs, source) < 0 {
+        if source >= self.count || self.data[self.types + source] as int != 3 {
             raise "expected borrowed MIR heap parameter";
         }
-        return Ok(source);
+        if (rows.latest >= 0 && rows.accepts(source)?) || position(entry.inputs, source) >= 0 {
+            return Ok((source, false));
+        }
+        // Only checked reads can define heap IDs in borrowed scalar
+        // bodies. Let lower() verify their definition and dominance
+        // after every block is available, independent of archive order.
+        if !allow_cross {
+            raise "expected borrowed MIR heap parameter";
+        }
+        return Ok((source, true));
     }
 
     fn local_def(HashMap<int, int> defs, Width width) -> Result<int, string> {
@@ -1727,6 +1735,8 @@ impl Reader {
         let arms: HashMap<int, int> = HashMap::new();
         let joins: Vec<(int, int)> = Vec::new();
         let rows = new RowBorrows(-1, false, None);
+        let allow_cross = scalar_return && !owned && n > 1;
+        let cross_read = false;
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -1834,19 +1844,20 @@ impl Reader {
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
                     let dst = self.word()?;
                     let width = self.width(dst)?;
-                    let source = self.vector_source(entry, rows)?;
+                    let (source, _) = self.vector_source(entry, rows, false)?;
                     self.runtime_index(source, block, handler, context, trace, true, dst, width)?;
                     writes = true;
                     continue;
                 }
                 if tag == 9 && runtime && (!owned || zero >= 0) && pending < 0 {
                     let dst = self.word()?;
-                    let source = self.vector_source(entry, rows)?;
+                    let (source, external) = self.vector_source(entry, rows, allow_cross)?;
+                    cross_read = cross_read || external;
                     rows.fresh = false;
                     let width = if !owned &&
                                    dst < self.count &&
                                    self.data[self.types + dst] as int == 3 {
-                        if i + 1 == count || position(entry.inputs, dst) >= 0 {
+                        if (!allow_cross && i + 1 == count) || position(entry.inputs, dst) >= 0 {
                             raise "expected fresh MIR element with immediate use";
                         }
                         if !scalar_return && i + 2 == count {
@@ -1864,7 +1875,8 @@ impl Reader {
                 }
                 if tag == 10 && runtime && pending < 0 {
                     let dst = self.value(Width::I64)?;
-                    let source = self.vector_source(entry, rows)?;
+                    let (source, external) = self.vector_source(entry, rows, allow_cross)?;
+                    cross_read = cross_read || external;
                     rows.fresh = false;
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
@@ -1970,13 +1982,14 @@ impl Reader {
                     block.inputs.push(choice.dst);
                 }
             }
-            if rows.fresh {
+            let term = self.octet()?;
+            if rows.fresh && (!allow_cross || term == 2) {
                 raise "unused borrowed MIR vector";
             }
             if rows.latest >= 0 {
+                rows.fresh = false;
                 rows.clear();
             }
-            let term = self.octet()?;
             if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
@@ -2058,6 +2071,11 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        // A store on another path or a loop backedge can invalidate
+        // the borrow, even when it occurs later in the byte stream.
+        if cross_read && writes {
+            raise "cross-block MIR row borrow requires a read-only body";
         }
         if owned {
             blocks = verify_owned(blocks, starts, owners, !scalar_return, handler, zero)?;

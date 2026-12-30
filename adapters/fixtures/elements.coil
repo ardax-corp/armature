@@ -46,10 +46,44 @@ fn across(Vec<Vec<int>> xs, int i, int j) -> int {
     return xs[i][0] + xs[j][0] + xs[i][1];
 }
 
+#[inline(never)]
+fn head_or(Vec<Vec<int>> xs, int i, int fallback) -> int {
+    let row = xs[i];
+    if row.len() == 0 {
+        return fallback;
+    }
+    return row[0];
+}
+
+#[inline(never)]
+fn pick_column(Vec<Vec<int>> xs, int i, bool flag) -> int {
+    let row = xs[i];
+    if flag {
+        return row[0];
+    }
+    return row[1];
+}
+
+#[inline(never)]
+fn probe_row(Vec<Vec<int>> xs, int i, int n) -> int {
+    let row = xs[i];
+    let j = 0;
+    while j < n {
+        if row[j] == 0 {
+            return j;
+        }
+        j += 1;
+    }
+    return -1;
+}
+
 fn main() {
     let texts: Vec<string> = ["hello", "there"];
     let rows: Vec<Vec<int>> = [[1, 2], [3]];
     let names: Vec<Vec<string>> = [texts];
+    println(head_or(rows, 1, -1).show())?;
+    println(pick_column(rows, 0, false).show())?;
+    println(probe_row(rows, 0, 2).show())?;
     println(adjacent(rows, 0, 0).show())?;
     println(last_cell(rows, 1).show())?;
     println(across(rows, 0, 1).show())?;

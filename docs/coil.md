@@ -438,8 +438,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 612 length reads,
-391 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 747 length reads,
+509 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -586,11 +586,11 @@ Keep the outer vector and its contents stable during the call. Only the
 returned string in this example gains an owner. Release that owner as
 described above.
 
-The first index or length operation after borrowing a row must use that
-row. Scalar computations may intervene. Subsequent reads in the same MIR
-block can reuse the row, even after reading another row. A store, call,
-selection or block boundary ends the borrow. The importer rejects uses of
-a stale handle.
+Within a MIR block, the first index or length operation after borrowing
+a row must use that row. Scalar computations may intervene. Subsequent
+reads can reuse the row, even after reading another row. Stores invalidate
+borrowed rows. See [branches and loops](#borrow-a-row-across-branches-and-loops)
+for the conditions on reads in other blocks.
 
 For example, `adjacent(context, xs, i, j)` loads the row once and reads
 two elements without retaining or releasing the row. If only the first
@@ -603,6 +603,40 @@ invalid `i` reports `xs[i]` before any element load. An invalid `j`
 reports `xs[i][j]` after loading the selected row and checking its
 actual length. Both failures skip all remaining reads and retains.
 Check the panic state before consuming the result.
+
+### Borrow a row across branches and loops
+
+Compile three more functions from the [nested vector example](../adapters/fixtures/elements.coil)
+using the same archive.
+
+```bash
+scripts/archive-object.sh target/elements.ccoil head_or,pick_column,probe_row x86_64 \
+    target/row_flow.o --coil-unwind report_panic 2>target/row_flow.sites
+```
+
+All three take a live runtime context, a borrowed `Vec<Vec<int>>` handle,
+a signed I64 row index and one further argument. Each returns I64.
+Keep the vector and its rows stable until the call finishes. Check the
+panic state before using the result.
+
+| Function | Final argument | Behavior |
+| --- | --- | --- |
+| `head_or` | I64 fallback | Returns the fallback for an empty row, otherwise the first element. |
+| `pick_column` | Bool flag | Reads only column 0 when true or column 1 when false. |
+| `probe_row` | I64 limit | Searches positions starting at zero and below the limit. Returns the first position containing zero or −1 if none matches. |
+
+Each function checks the outer index once, even if `probe_row` receives a
+nonpositive limit. The loop borrows the selected row without retaining it.
+A limit larger than the row length is safe if the search finds zero first.
+Otherwise the first missing position reports reason 5 at `row[j]`.
+
+The adapter supports cross-block reads and length queries in read-only,
+scalar-returning functions with borrowed parameters. The row definition
+must dominate the use, meaning every path to the read must execute the
+definition first. A vector store anywhere in the function rules out this
+form of borrowing, including stores on loop backedges. Managed calls,
+merging row handles through phi nodes and vectorized reductions with
+explicit row owners require separate lowering.
 
 ### Write a scalar vector element
 

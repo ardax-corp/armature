@@ -688,7 +688,8 @@ def owned_reads():
 def retained_elements():
     header, bodies = fixture_bodies("elements")
     path = Path("target/elements.cnmir")
-    names = ["read_text", "read_row", "cell", "size_row", "deep", "name_at", "adjacent", "last_cell", "across"]
+    names = ["read_text", "read_row", "cell", "size_row", "deep", "name_at", "adjacent", "last_cell", "across",
+             "head_or", "pick_column", "probe_row"]
     path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
     source = Path("adapters/fixtures/elements.coil").read_bytes()
     for arch in ("x86_64", "aarch64", "riscv64"):
@@ -706,7 +707,26 @@ def retained_elements():
             (15, 7, b"xs[i]"), (16, 7, b"xs[i][xs[i].len() - 1]"),
             (17, 7, b"xs[i].len() - 1"), (18, 8, b"xs[i]"), (19, 8, b"xs[i][0]"),
             (20, 8, b"xs[j]"), (21, 8, b"xs[j][0]"), (22, 8, b"xs[i][1]"),
-            (23, 8, b"xs[i][0] + xs[j][0]"), (24, 8, b"xs[i][0] + xs[j][0] + xs[i][1]")]
+            (23, 8, b"xs[i][0] + xs[j][0]"), (24, 8, b"xs[i][0] + xs[j][0] + xs[i][1]"),
+            (25, 9, b"xs[i]"), (26, 9, b"row[0]"),
+            (27, 10, b"xs[i]"), (28, 10, b"row[1]"), (29, 10, b"row[0]"),
+            (30, 11, b"xs[i]"), (31, 11, b"row[j]"), (32, 11, b"j += 1")]
+    pick = header + struct.pack("<I", 1) + bodies["pick_column"]
+    # Move the row definition into only one arm. The sibling still
+    # uses it, so merely finding a definition in the body is insufficient.
+    load_row = struct.pack("<BIIIB", 9, 3, 0, 1, 0)
+    branch = struct.pack("<BIII", 1, 2, 2, 1)
+    before = struct.pack("<I", 1) + load_row + branch + struct.pack("<II", 1, 2)
+    after = struct.pack("<I", 0) + branch + struct.pack("<II", 1, 3) + load_row
+    assert pick.count(before) == 1
+    reject(pick.replace(before, after), "value does not dominate its use", "pick_column", "--coil-rc")
+    # A store decoded after the borrowing arm must still close the path.
+    read = struct.pack("<BIIIB", 9, 6, 3, 5, 0)
+    store = struct.pack("<BIIIIB", 55, 6, 0, 1, 5, 0)
+    assert pick.count(read) == 1
+    reject(pick.replace(read, store), "requires a read-only body", "pick_column", "--coil-rc")
+    reject(pick.replace(read, struct.pack("<BIIIB", 9, 6, 7, 5, 0)),
+           "missing MIR value v7", "pick_column", "--coil-rc")
     # Replace a scalar constant with a store. The old row cannot be
     # reused after a possible mutation of the enclosing vector.
     adjacent = header + struct.pack("<I", 1) + bodies["adjacent"]

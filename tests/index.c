@@ -45,6 +45,9 @@ __asm__(".text\n.globl _start\n_start:\nbl main\n.globl finish\nfinish:\nmov x8,
 #ifdef UNWIND
 extern long read_text(long, long, long);
 extern long read_row(long, long, long);
+extern long head_or(long, long, long, long);
+extern long pick_column(long, long, long, _Bool);
+extern long probe_row(long, long, long, long);
 extern long adjacent(long, long, long, long);
 extern long across(long, long, long, long);
 extern long last_cell(long, long, long);
@@ -146,7 +149,21 @@ int main(void) {
     length = 0;
     if (last_cell(ctx, (long)rows, 1) || reason != 5 || site != 16 || reads != 16) return 33;
     if (panics != 3 || retains != 3) return 34;
+    reads = panics = 0;
+    if (head_or(ctx, (long)rows, 1, -42) != -42 || reads != 1) return 35;
     length = 3;
+    data[0] = 3;
+    data[1] = 0;
+    if (head_or(ctx, (long)rows, 1, -42) != 3 || reads != 3) return 36;
+    if (pick_column(ctx, (long)rows, 0, 1) != 11 || reads != 5 || panics) return 37;
+    if (pick_column(ctx, (long)rows, 0, 0) || reason != 5 || site != 28 || reads != 6) return 38;
+    if (probe_row(ctx, (long)rows, 1, 100) != 1 || reads != 9) return 39;
+    if (probe_row(ctx, (long)rows, 1, 0) != -1 || reads != 10) return 40;
+    data[1] = 8;
+    if (probe_row(ctx, (long)rows, 1, 3) != -1 || reads != 14) return 41;
+    if (probe_row(ctx, (long)rows, 1, 4) || reason != 5 || site != 31 || reads != 18) return 42;
+    if (probe_row(ctx, (long)rows, 2, 0) || reason != 5 || site != 30 || reads != 18) return 43;
+    if (panics != 3 || retains != 3) return 44;
     panics = 0;
     if (read_float(INPUT, 3) != 0.0 || panics != 1 || reason != 5 || site != 1) return 10;
     if (read_bool(INPUT, -1) || reason != 5 || site != 2 || panics != 2) return 11;
