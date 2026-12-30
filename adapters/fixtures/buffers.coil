@@ -1,0 +1,31 @@
+use io::sync::println;
+
+shared class Buffers {
+    pub size: int,
+    pub ids: Vec<int>,
+    pub bytes: Vec<byte>,
+}
+
+#[inline(never)]
+fn buffers(int n) -> Buffers {
+    let ids: Vec<int> = Vec::with_capacity(n);
+    let bytes: Vec<byte> = Vec::with_capacity(n);
+    return new Buffers(n, ids, bytes);
+}
+
+shared class Batch {
+    pub first: Buffers,
+    pub count: int,
+    pub second: Buffers,
+    pub offset: int,
+    pub third: Buffers,
+}
+
+#[inline(never)]
+fn batch(int n, int offset) -> Batch {
+    return new Batch(buffers(n), n, buffers(n), offset, buffers(n));
+}
+
+fn main() {
+    println(batch(3, 5).third.size.show())?;
+}

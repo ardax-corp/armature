@@ -3533,6 +3533,87 @@ impl Reader {
         return Ok(dst);
     }
 
+    // A straight-line constructor roots each intermediate call result.
+    // The final child has no compiler home because the field store moves
+    // it. Keep a cleanup word for it until allocation succeeds as well.
+    fn nested_object(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int count,
+    ) -> Result<(int, int), string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        let empty = self.temporary(block, Node::Const(Width::I64, 0));
+        let children: Vec<int> = Vec::new();
+        let uses: Vec<int> = Vec::new();
+        let remaining = count;
+        while true {
+            // The object tracing mask describes at most sixteen fields.
+            if children.len() >= 16 || remaining < 4 {
+                raise "invalid MIR child constructor count";
+            }
+            let (id, _, _) = self.managed_call(true, uses, entry, block, context, handler, trace)?;
+            if uses.len() != 0 || !defs.insert(id, 0) {
+                raise "invalid MIR child constructor call";
+            }
+            children.push(id);
+            remaining -= 1;
+            if self.at < self.data.len() && self.data[self.at] as int == 16 {
+                self.expect(16)?;
+                break;
+            }
+            self.reference_home(defs, children.len() - 1, id)?;
+            self.expect(8)?;
+            remaining -= 2;
+        }
+        let clears = 3 * (children.len() - 1);
+        let dst = self.runtime_object(
+            entry,
+            block,
+            handler,
+            context,
+            trace,
+            remaining - clears,
+            false,
+            children,
+            defs,
+        )?;
+        for slot in 0..children.len() - 1 {
+            self.clear_reference(defs, slot)?;
+            self.reference_count(defs, 53, children[slot])?;
+            self.runtime_count(block, handler, context, children[slot], 1);
+        }
+        // Every call guard sees only its already completed predecessors.
+        // The last guard belongs to the outer object allocation.
+        let completed = 0;
+        for i in 0..block.nodes.len() {
+            if let Node::Direct(key, args, w) = block.nodes[i] {
+                if key == handler + "!bail" {
+                    for slot in 0..children.len() {
+                        args.push(
+                            if slot < completed {
+                                children[slot]
+                            } else {
+                                empty
+                            },
+                        );
+                    }
+                    block.nodes[i] = Node::Direct(key, args, w);
+                    completed += 1;
+                }
+            }
+        }
+        if completed != children.len() + 1 {
+            raise "invalid MIR constructor guard count";
+        }
+        return Ok((dst, children.len()));
+    }
+
     // Format 35 instance constructors finish with Alloc, one retain and
     // an ordered store per slot. Only accept that complete suffix. No
     // fallible operations remain after the new owner has been acquired.
@@ -3544,8 +3625,9 @@ impl Reader {
         Trace trace,
         int remaining,
         bool wrap_builder,
+        Vec<int> children,
+        HashMap<int, int> defs,
     ) -> Result<int, string> {
-        let defs: HashMap<int, int> = HashMap::new();
         for id in entry.inputs {
             let _ = defs.insert(id, 0);
         }
@@ -3554,7 +3636,7 @@ impl Reader {
         }
         let dst = self.heap_def(defs)?;
         let allocation = self.octet()?;
-        if allocation == 2 && !wrap_builder {
+        if allocation == 2 && !wrap_builder && children.len() == 0 {
             return self.runtime_enum(entry, block, handler, context, trace, remaining, defs, dst);
         }
         if allocation != 3 {
@@ -3568,6 +3650,10 @@ impl Reader {
         let kinds = self.word()?;
         if wrap_builder && (count != 1 || kinds != 2) {
             raise "expected single MIR builder reference field";
+        }
+        let child = 0;
+        if children.len() > 0 && count > 16 {
+            raise "missing MIR constructor field layout";
         }
         self.reference_count(defs, 52, dst)?;
         let w = Width::I64;
@@ -3620,7 +3706,18 @@ impl Reader {
                 let _ = self.temporary(block, Node::Direct("!move_field", [dst, value], w));
                 continue;
             }
-            if tag == 13 {
+            if children.len() > 0 && (tag == 13 || tag == 62) {
+                if child >= children.len() ||
+                   value != children[child] ||
+                   layout != 2 ||
+                   (tag == 62) != (child + 1 == children.len()) {
+                    raise "invalid MIR child field ownership";
+                }
+                if tag == 13 {
+                    self.runtime_count(block, handler, context, value, 0);
+                }
+                child += 1;
+            } else if tag == 13 {
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
                     raise "invalid MIR object reference layout";
@@ -3637,6 +3734,9 @@ impl Reader {
                 raise "unsupported MIR object initializer";
             }
             let _ = self.temporary(block, Node::StoreAt(base, start + 8 * i, stored));
+        }
+        if child != children.len() {
+            raise "missing MIR child field";
         }
         return Ok(dst);
     }
@@ -4012,6 +4112,7 @@ impl Reader {
         let elements: HashMap<int, int> = HashMap::new();
         let builder = false;
         let scalar_builder = false;
+        let child_homes = 0;
         let cleared: Vec<(int, int)> = Vec::new();
         let parents: HashMap<int, int> = HashMap::new();
         let matched: HashSet<int> = HashSet::new();
@@ -4201,6 +4302,27 @@ impl Reader {
                     consumed = i + 9;
                     continue;
                 }
+                if tag == 8 &&
+                   i == 0 &&
+                   n == 1 &&
+                   count > 1 &&
+                   kind == 3 &&
+                   !owned &&
+                   retention == Retention::Cleanup {
+                    let (object, slots) = self.nested_object(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        count,
+                    )?;
+                    retained = object;
+                    child_homes = slots;
+                    checked_helpers = true;
+                    constructed = true;
+                    break;
+                }
                 // A checked constructor transfers its owner on the success
                 // edge of the call. Verify the callee after group resolution.
                 if tag == 8 &&
@@ -4230,7 +4352,17 @@ impl Reader {
                 // The only remaining operations after moving the vector
                 // into a fresh object are a home clear and the return.
                 if scalar_builder && tag == 16 && i + 5 == count {
-                    retained = self.runtime_object(entry, block, handler, context, trace, 3, true)?;
+                    retained = self.runtime_object(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        3,
+                        true,
+                        Vec::new(),
+                        HashMap::new(),
+                    )?;
                     self.expect(0)?;
                     self.pad_word(0)?;
                     self.pad_word(0)?;
@@ -5246,6 +5378,8 @@ impl Reader {
                             trace,
                             count - i,
                             false,
+                            Vec::new(),
+                            HashMap::new(),
                         )?;
                         // This suffix initializes fresh storage or returns a
                         // frozen variant. It ends in a return and cannot
@@ -5818,7 +5952,9 @@ impl Reader {
         if self.word()? != 0xffffffff {
             raise "paired MIR body unsupported";
         }
-        let live_homes = if elements.len() > 0 {
+        let live_homes = if child_homes > 0 {
+            child_homes
+        } else if elements.len() > 0 {
             element_homes
         } else if zero >= 0 {
             owners.len()

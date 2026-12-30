@@ -99,9 +99,10 @@ long __wrap_coil_native_alloc(long ctx, long kind, long words, long n, long stor
     } else if (kind == 3) {
         unsigned long kinds = (unsigned long)storage >> 32;
         if (words || !((n == 3 && kinds == 21) || (n == 2 && kinds == 10) ||
+                       (n == 3 && kinds == 41) || (n == 5 && kinds == 614) ||
                        (n == 9 && kinds == 87382))) abort();
     } else {
-        if (kind != 0 || !words || (n != 2 && n != 3)) abort();
+        if (kind != 0 || (n == 0 ? words != 0 : (!words || (n != 2 && n != 3)))) abort();
         if (storage != 1 && storage != 3) abort();
     }
     ++allocations;
