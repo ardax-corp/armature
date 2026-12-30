@@ -289,6 +289,21 @@ are unsupported. The [complete example](../examples/records.coil)
 passes a struct as the ninth argument and calls a [C function](../tests/records.c)
 that returns another struct by value.
 
+### Planning fixed pairs as single values
+
+Call `armature::pair_args::plan_pairs(abi, params)?` with a
+`PlatformAbi` and the logical parameter widths. Use ordinary scalar
+widths and any combination of `I64Pair`, `F64Pair`, `I64F64` and
+`F64I64`. A scalar-only signature returns `None`. For a returned
+`PairPlan`, use `plan.slots` for the physical parameter list and
+`plan.incoming(block)` at the start of the entry block to get logical
+IDs. Use `plan.outgoing(block, values)?` to append any required
+conversions or copies and obtain IDs for a named or indirect call.
+Each pair occupies one ID in `values`. Construct it with `Node::Words`
+and read its fields with `Node::Word`. The caller must pass values in
+the declared types and order. The result convention is independent
+of this argument plan.
+
 ### Two-word integer arguments
 
 Use `Argument::TwoWords` for naturally aligned integer-only C structs

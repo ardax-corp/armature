@@ -19,7 +19,13 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/ffi.o"
         "$work/host" "$arch" "$flags" pairs >"$work/pairs.o"
         test -s "$work/pairs.o"
+        "$work/host" "$arch" "$flags" args >"$work/args.o"
+        test -s "$work/args.o"
         if [[ $arch != *-* ]]; then
+            readelf -wL "$work/args.o" >"$work/args.lines"
+            for line in 10 11 12; do
+                grep -Eq "args[.]coil[[:space:]]+$line[[:space:]]" "$work/args.lines"
+            done
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
                 grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
@@ -33,6 +39,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 "$work/ffi-plain.o" "$work/ffi.o"
         fi
         if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+            scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"

@@ -44,7 +44,7 @@ runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 A separate [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
-[two-field results](docs/handoff.md#two-field-results-13),
+[two-field results](docs/handoff.md#two-field-results-13) and [arguments](docs/handoff.md#by-value-pair-arguments-14),
 [C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12) and
 [debug lines for calls and traps](docs/handoff.md#source-locations).
 Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)

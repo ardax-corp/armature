@@ -59,6 +59,40 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+#define ITEM ARM_PAIR(ARM_I64, ARM_F64)
+#define REVERSED ARM_PAIR(ARM_F64, ARM_I64)
+#define WORDS ARM_PAIR(ARM_I64, ARM_I64)
+#define DOUBLES ARM_PAIR(ARM_F64, ARM_F64)
+#define MIX_SIG ITEM, 2, ITEM, REVERSED
+#define FIVE_SIG ARM_I64, 7, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, WORDS, ARM_I64
+#define SEVEN_SIG ARM_I64, 9, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, WORDS, ARM_I64
+#define FP_SIG ARM_F64, 9, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, DOUBLES, ARM_F64
+static const char arg_names[] =
+    "typed_mix,typed_map,typed_five,typed_seven,typed_fp,typed_repeat,"
+    "host_mix,host_five,host_seven,host_fp";
+static int64_t pair_args[] = {
+    ARM_PAIR_ARGS_HEADER(6, 4),
+    MIX_SIG, ITEM, 3, ARM_I64, ITEM, REVERSED, FIVE_SIG, SEVEN_SIG, FP_SIG,
+    ITEM, 2, ARM_I32, ITEM,
+    MIX_SIG, FIVE_SIG, SEVEN_SIG, FP_SIG,
+
+    1, 7, ARM_FIELD, 0, 0, ARM_FIELD, 1, 1, ARM_ADD, 2, 3,
+          ARM_FIELD, 0, 1, ARM_FIELD, 1, 0, ARM_FSUB, 5, 6,
+          ARM_MAKE_PAIR, 4, 7, ARM_RETURN, 8,
+    // Preserve the second input and the callback across a named call.
+    1, 3, ARM_CALL, 6, 2, 1, 2, ARM_INDIRECT, 0, 6, 2, 3, 2,
+          ARM_CALL, 0, 2, 4, 2, ARM_RETURN, 5,
+    // Permute the scalars while the record straddles a register boundary.
+    1, 1, ARM_CALL, 7, 7, 6, 1, 2, 3, 4, 5, 0, ARM_RETURN, 7,
+    1, 1, ARM_CALL, 8, 9, 8, 1, 2, 3, 4, 5, 6, 7, 0, ARM_RETURN, 9,
+    1, 1, ARM_CALL, 9, 9, 8, 1, 2, 3, 4, 5, 6, 7, 0, ARM_RETURN, 9,
+    // Only external entry decodes the pair. Backedges pass the updated ID.
+    2, 7, ARM_CONST, ARM_I32, 1, ARM_SUB, 0, 2, ARM_FIELD, 1, 0,
+          ARM_CONST, ARM_I64, 3, ARM_ADD, 4, 5, ARM_FIELD, 1, 1, ARM_MAKE_PAIR, 6, 7,
+          ARM_BRANCH, 0, 0, 2, 3, 8, 1, 1, 1,
+       1, ITEM, 0, ARM_RETURN, 0,
+};
+
 static const char pair_names[] =
     "typed_words,typed_doubles,typed_item,typed_flip,typed_join,typed_live,host_item";
 static int64_t pairs[] = {
@@ -303,6 +337,19 @@ static void invalid(coil_runtime *runtime) {
     local[23] = ARM_F64;
     local[24] = ARM_I64;
     reject("join_pair", local, COUNT(local), "wrong type at edge");
+    int64_t by_value[] = {ARM_PAIR_ARGS_HEADER(1, 1), ARM_I64, 1, ITEM, ARM_I64, 1, ITEM,
+                          1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 2};
+    // The logical call is ID 1. Its physical field IDs must stay private.
+    reject("caller,callee", by_value, COUNT(by_value), "unknown terminator value 2");
+    by_value[2] = 3;
+    reject("caller,callee", by_value, COUNT(by_value), "version 1.4");
+    by_value[2] = 4;
+    by_value[3] = ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_FFI;
+    reject("caller,callee", by_value, COUNT(by_value), "ARM_FEATURE_PAIRS");
+    by_value[3] |= ARM_FEATURE_PAIRS;
+    by_value[15] = ARM_F64;
+    by_value[16] = ARM_I64;
+    reject("caller,callee", by_value, COUNT(by_value), "invalid argument 0 for callee");
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -340,6 +387,12 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "args")) {
+        assert(pair_args[147] == ARM_CALL && pair_args[152] == ARM_INDIRECT);
+        h = armature_compile_typed_debug_v1(argv[1], arg_names, pair_args, COUNT(pair_args), flags,
+                                           "1\t147\t10\t1\targs.coil\n"
+                                           "1\t152\t11\t1\targs.coil\n"
+                                           "1\t158\t12\t1\targs.coil\n");
     } else if (!strcmp(argv[3], "pairs")) {
         h = armature_compile_typed_v1(argv[1], pair_names, pairs, COUNT(pairs), flags);
     } else if (!strcmp(argv[3], "ffi")) {

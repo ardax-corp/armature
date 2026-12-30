@@ -32,8 +32,8 @@ particular frontend. The following rules guide new APIs.
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
 in-process interface. The [typed profile](handoff.md) implements
 the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
-calls (1.2, bit 1) and two-field results (1.3, bit 2) in the Linux
-shared library. The pair extension encodes each field type in order.
+calls (1.2, bit 1), two-field results (1.3, bit 2) and by-value
+pair arguments (1.4, bit 3) in the Linux shared library. The pair extension encodes each field type in order.
 The adapter lowers construction and extraction to `Node::Words` and
 `Node::Word`. The target owns result placement and temporary storage.
 Readers reject unknown required bits before processing individual
@@ -47,6 +47,29 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Two-field argument lowering
+
+The adapter plans each signature before reading bodies. For calls with
+pair arguments, the reader checks logical IDs against that signature
+before expanding arguments into physical slots. It remaps subsequent
+IDs within the block, keeping temporary fields inaccessible to the
+producer. Source keys still refer to word indices in the original input.
+The graph verifier checks physical calls before optimization.
+
+For a definition, the adapter reconstructs one pair per logical parameter
+at entry. A backedge to block zero requires a separate external entry
+block so a loop can carry updated fields without repeating incoming
+loads or decoding register carriers twice.
+
+The [by-value fixture](../tests/typed_arg_run.c) combines an I64/F64
+pair and an F64/I64 pair in `typed_mix`. With flags 1, the initial
+Linux bodies are 25 bytes on x86-64, 44 on AArch64 and 32 on RV64.
+All three use registers throughout. The x86-64 and RV64 emitters move
+the floating result out of the return register and back. AArch64
+also copies integer inputs before addition. Use the `args` group in
+the typed host to check future field projection and register allocation
+changes against this baseline.
 
 ### Two-field result cost
 

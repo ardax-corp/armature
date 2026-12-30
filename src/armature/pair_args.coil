@@ -1,0 +1,219 @@
+// Fixed 16-byte C arguments, with one logical ID per pair. Plan the
+// complete signature once. The result ABI is handled by the emitter.
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::two_fields;
+use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::remap_exit;
+use armature::passes::remap_node;
+use armature::inlining::redirect;
+use armature::targets::PlatformAbi;
+use armature::word_args::Argument;
+use armature::word_args::WordPlan;
+use armature::word_args::PlanError;
+use armature::records::MixedOrder;
+use armature::builtins::Native;
+use armature::builtins::word_plan;
+use armature::darwin::word_plan as apple_plan;
+
+class PairPlan {
+    logical: Vec<Width>,
+    pub slots: Vec<Width>,
+    words: Option<WordPlan>,
+}
+
+fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, PlanError> {
+    let found = false;
+    for w in params {
+        if two_fields(w) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    if abi == PlatformAbi::WindowsX64 {
+        let slots: Vec<Width> = Vec::new();
+        for w in params {
+            slots
+                .push(
+                    if two_fields(w) {
+                        Width::I64
+                    } else {
+                        w
+                    },
+                );
+        }
+        return Ok(Some(new PairPlan(params, slots, None)));
+    }
+    let args: Vec<Argument> = Vec::new();
+    for w in params {
+        args.push(
+            match w {
+                Width::I64Pair => Argument::TwoWords,
+                Width::F64Pair => Argument::F64Pair,
+                Width::I64F64 => Argument::Mixed64(MixedOrder::IntegerFirst),
+                Width::F64I64 => Argument::Mixed64(MixedOrder::FloatFirst),
+                default => Argument::Scalar(w),
+            },
+        );
+    }
+    let plan = match abi {
+        PlatformAbi::LinuxSystemV => word_plan(Native::SystemV64, args)?,
+        PlatformAbi::MacX86_64 => word_plan(Native::SystemV64, args)?,
+        PlatformAbi::LinuxAapcs64 => word_plan(Native::Aapcs64, args)?,
+        PlatformAbi::LinuxLp64d => word_plan(Native::Lp64d, args)?,
+        PlatformAbi::AppleArm64 => apple_plan(args)?,
+        PlatformAbi::WindowsX64 => {
+            raise PlanError::InvalidRegisterCount;
+        },
+    };
+    return Ok(Some(new PairPlan(params, plan.slots(), Some(plan))));
+}
+
+fn returns_to_entry(Graph g) -> bool {
+    for b in g.blocks {
+        match b.exit {
+            Exit::Jump(e) => {
+                if e.target == 0 {
+                    return true;
+                }
+            },
+            Exit::Branch(_, y, n) => {
+                if y.target == 0 || n.target == 0 {
+                    return true;
+                }
+            },
+            default => {},
+        }
+    }
+    return false;
+}
+
+impl PairPlan {
+    pub fn incoming(Block b) -> Vec<int> {
+        let ids: Vec<int> = Vec::new();
+        if let Some(plan) = self.words {
+            let fields = plan.incoming(b);
+            let at = 0;
+            for w in self.logical {
+                if two_fields(w) {
+                    ids.push(b.push(Node::Words(fields[at], fields[at + 1])));
+                    at += 2;
+                } else {
+                    ids.push(fields[at]);
+                    at += 1;
+                }
+            }
+        } else {
+            for i in 0..self.logical.len() {
+                let w = self.logical[i];
+                if two_fields(w) {
+                    let first = if w == Width::F64Pair || w == Width::F64I64 {
+                        Width::F64
+                    } else {
+                        Width::I64
+                    };
+                    let second = if w == Width::F64Pair || w == Width::I64F64 {
+                        Width::F64
+                    } else {
+                        Width::I64
+                    };
+                    let x = b.push(Node::LoadAt(first, i, 0));
+                    let y = b.push(Node::LoadAt(second, i, 8));
+                    ids.push(b.push(Node::Words(x, y)));
+                } else {
+                    ids.push(i);
+                }
+            }
+        }
+        return ids;
+    }
+
+    pub fn outgoing(Block b, Vec<int> values) -> Result<Vec<int>, PlanError> {
+        if values.len() != self.logical.len() {
+            raise PlanError::ValueCount(self.logical.len(), values.len());
+        }
+        let fields: Vec<int> = Vec::new();
+        for i in 0..values.len() {
+            let id = values[i];
+            if two_fields(self.logical[i]) {
+                let x = b.push(Node::Word(id, 0));
+                let y = b.push(Node::Word(id, 1));
+                if self.words.is_some() {
+                    fields.push(x);
+                    fields.push(y);
+                } else {
+                    // Win64 requires a private aligned copy for each argument.
+                    let copy = b.push(Node::AlignedSlot(16, 16));
+                    let _ = b.push(Node::StoreAt(copy, 0, x));
+                    let _ = b.push(Node::StoreAt(copy, 8, y));
+                    fields.push(copy);
+                }
+            } else {
+                fields.push(id);
+            }
+        }
+        if let Some(plan) = self.words {
+            return plan.outgoing(b, fields);
+        }
+        return Ok(fields);
+    }
+
+    /// The caller has checked the logical arguments against the prototype.
+    pub fn lower_call(Block b, Node node) -> Result<Node, PlanError> {
+        if let Some(input) = call_inputs(node) {
+            let (pointer, values) = input;
+            let ids = self.outgoing(b, values)?;
+            let result = call_result(node);
+            if let Node::Direct(name, _, _) = node {
+                return Ok(Node::Direct(name, ids, result));
+            }
+            let sig = new Prototype(self.slots, result);
+            if let Node::IndirectAt(
+                _,
+                _,
+                _,
+                key,
+                log,
+            ) = node {
+                return Ok(Node::IndirectAt(pointer, ids, sig, key, log));
+            }
+            return Ok(Node::Indirect(pointer, ids, sig));
+        }
+        raise PlanError::InvalidScalar(-1);
+    }
+
+    /// Apply to a checked graph with logical entry parameters. Backedges
+    /// must bypass the external ABI conversions on subsequent iterations.
+    pub fn lower_entry(Graph g) -> Graph {
+        let entry = Block::new(self.slots);
+        let ids = self.incoming(entry);
+        if returns_to_entry(g) {
+            let targets: Vec<int> = Vec::new();
+            for i in 0..g.blocks.len() {
+                targets.push(i + 1);
+            }
+            entry.exit = Exit::Jump(new Edge(1, ids));
+            let blocks: Vec<Block> = [entry];
+            for block in g.blocks {
+                blocks.push(new Block(block.params, block.nodes, redirect(block.exit, targets)));
+            }
+            return new Graph(blocks, g.result);
+        }
+        let original = g.blocks[0];
+        for node in original.nodes {
+            ids.push(entry.push(remap_node(node, ids)));
+        }
+        entry.exit = remap_exit(original.exit, ids);
+        g.blocks[0] = entry;
+        return g;
+    }
+}

@@ -1,0 +1,62 @@
+use armature::pair_args::plan_pairs;
+use armature::targets::PlatformAbi;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::validate_graph;
+use tests::{assert, matches};
+
+test("pair argument plans respect register banks and reconstruct both orders") {
+    let i = Width::I64;
+    let d = Width::F64;
+    for abi in [
+        PlatformAbi::LinuxSystemV,
+        PlatformAbi::LinuxAapcs64,
+        PlatformAbi::LinuxLp64d,
+        PlatformAbi::AppleArm64,
+        PlatformAbi::MacX86_64,
+        PlatformAbi::WindowsX64,
+    ] {
+        let scalar = plan_pairs(abi, [i, d])?;
+        assert!(scalar.is_none());
+        let params: Vec<Width> = [Width::I64F64, Width::F64I64];
+        if let Some(plan) = plan_pairs(abi, params)? {
+            let b = Block::new(plan.slots);
+            let ids = plan.incoming(b);
+            assert!(ids.len() == 2);
+            let args = plan.outgoing(b, ids)?;
+            assert!(args.len() == plan.slots.len());
+            if abi == PlatformAbi::WindowsX64 {
+                assert!(args.len() == 2 && args[0] != args[1]);
+                for id in args {
+                    assert!(matches!(Node::AlignedSlot(16, 16), b.nodes[id - 2]));
+                }
+            } else if abi == PlatformAbi::LinuxAapcs64 || abi == PlatformAbi::AppleArm64 {
+                let expected: Vec<Width> = [i, i, i, i];
+                assert!(plan.slots == expected);
+            } else {
+                let expected: Vec<Width> = [i, d, d, i];
+                assert!(plan.slots == expected);
+            }
+            assert!(plan.outgoing(b, [ids[0]]).is_err());
+            let result = b.push(Node::Direct("consume", args, i));
+            b.exit = Exit::Return(result);
+            let _ = validate_graph(new Graph([b], i))?;
+        } else {
+            raise "expected a pair plan";
+        }
+    }
+}
+
+test("expanded signatures honor the physical slot limit") {
+    let args: Vec<Width> = Vec::new();
+    for i in 0..128 {
+        args.push(Width::I64Pair);
+    }
+    assert!(plan_pairs(PlatformAbi::LinuxSystemV, args).is_ok());
+    args.push(Width::I64);
+    assert!(plan_pairs(PlatformAbi::LinuxSystemV, args).is_err());
+    assert!(plan_pairs(PlatformAbi::WindowsX64, args).is_ok());
+}

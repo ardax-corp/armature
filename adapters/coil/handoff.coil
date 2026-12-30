@@ -1,6 +1,13 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use armature::graph::TrapLog;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::pair_args::PairPlan;
+use armature::pair_args::plan_pairs;
+use armature::ir::result_value;
+use armature::ir::call_result;
+use armature::passes::remap_node;
 use armature::CallLog;
 use coil::sites::Trace;
 use coil::sites::CallOrigins;
@@ -71,6 +78,8 @@ shared class Input {
     trace: Option<Trace>,
     log: Option<TrapLog>,
     callbacks: Option<CallLog>,
+    plans: Vec<Option<PairPlan>>,
+    next_plan: Option<PairPlan>,
 }
 
 impl Input {
@@ -142,7 +151,7 @@ impl Input {
         return Ok(ids);
     }
 
-    fn header() -> Result<int, string> {
+    fn header(TargetSpec spec) -> Result<int, string> {
         if self.word()? != 0x41524d54 {
             raise "expected ARMT typed input";
         }
@@ -152,8 +161,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~7) != 0 {
+        if (features & ~15) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 8) != 0 && (minor < 4 || (features & 4) == 0) {
+            raise "pair arguments require typed version 1.4 and ARM_FEATURE_PAIRS";
         }
         if (features & 4) != 0 && minor < 3 {
             raise "pair extension requires typed version 1.3 or later";
@@ -186,7 +198,16 @@ impl Input {
             let _ = seen.insert(name);
             self.function = name;
             let result = self.value_type(true, true)?;
-            let params = self.params(false)?;
+            let params = self.params((features & 8) != 0)?;
+            if (features & 8) != 0 {
+                let plan = match plan_pairs(spec.abi, params) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        raise "cannot place pair arguments within the target ABI slot limit";
+                    },
+                };
+                self.plans.push(plan);
+            }
             self.signatures.push(new Prototype(params, result));
         }
         return Ok(n);
@@ -214,6 +235,9 @@ impl Input {
             if v < 0 || v >= widths.len() || widths[v] != sig.params[i] {
                 raise "invalid argument " + i.show() + " for " + self.names[index];
             }
+        }
+        if self.plans.len() != 0 {
+            self.next_plan = self.plans[index];
         }
         if indirect {
             if let Some(calls) = self.callbacks {
@@ -384,6 +408,7 @@ impl Input {
         }
         let blocks: Vec<Block> = Vec::new();
         let widths: Vec<Width> = Vec::new();
+        let ids: Vec<int> = Vec::new();
         for i in 0..n {
             self.block = i;
             self.value = -1;
@@ -397,18 +422,45 @@ impl Input {
             for w in params {
                 widths.push(w);
             }
+            // Start remapping only at the first expanded call. Operand
+            // validation always uses the producer's logical value IDs.
+            ids.clear();
+            let expanded = false;
             let count = self.count(self.size)?;
             for j in 0..count {
                 self.value = widths.len();
                 let node = self.instruction(widths)?;
-                let width = match node_width(widths, widths.len(), node) {
-                    Ok(w) => w,
-                    Err(_) => {
-                        raise "invalid operand or scalar width";
-                    },
-                };
-                widths.push(width);
-                b.nodes.push(node);
+                if let Some(plan) = self.next_plan {
+                    self.next_plan = None;
+                    if !expanded {
+                        for v in 0..widths.len() {
+                            ids.push(v);
+                        }
+                        expanded = true;
+                    }
+                    // call() already verified every logical argument.
+                    let lowered = match plan.lower_call(b, remap_node(node, ids)) {
+                        Ok(call) => call,
+                        Err(_) => {
+                            raise "cannot lower pair call";
+                        },
+                    };
+                    widths.push(result_value(call_result(node)));
+                    ids.push(b.push(lowered));
+                } else {
+                    let width = match node_width(widths, widths.len(), node) {
+                        Ok(w) => w,
+                        Err(_) => {
+                            raise "invalid operand or scalar width";
+                        },
+                    };
+                    widths.push(width);
+                    if expanded {
+                        ids.push(b.push(remap_node(node, ids)));
+                    } else {
+                        b.nodes.push(node);
+                    }
+                }
             }
             self.value = -1;
             let tag = self.word()?;
@@ -421,7 +473,17 @@ impl Input {
                 let unit = b.push(Node::Const(Width::I64, 0));
                 b.exit = Exit::Return(unit);
             } else {
-                b.exit = self.terminator(tag, sig.result)?;
+                let exit = self.terminator(tag, sig.result)?;
+                if expanded {
+                    for v in exit_inputs(exit) {
+                        if v < 0 || v >= ids.len() {
+                            raise "unknown terminator value " + v.show();
+                        }
+                    }
+                    b.exit = remap_exit(exit, ids);
+                } else {
+                    b.exit = exit;
+                }
             }
             blocks.push(b);
         }
@@ -454,6 +516,11 @@ impl Input {
             }
         }
         self.block = -1;
+        if self.plans.len() != 0 {
+            if let Some(plan) = self.plans[index] {
+                return Ok(plan.lower_entry(graph));
+            }
+        }
         return Ok(graph);
     }
 
@@ -463,7 +530,7 @@ impl Input {
         bool tables,
         Option<string> locations,
     ) -> Result<Vec<byte>, string> {
-        let definitions = self.header()?;
+        let definitions = self.header(spec)?;
         let module = spec.open(tables)?;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
@@ -536,6 +603,8 @@ fn compile_typed(
         -1,
         None,
         None,
+        None,
+        Vec::new(),
         None,
     );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, locations) {

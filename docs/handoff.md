@@ -1,9 +1,11 @@
 # Typed input from C
 
-Use this experimental version 1.3 profile to compile a group of
+Use this experimental version 1.4 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
-loops, [two-field results](#two-field-results-13) and hard traps. A producer can pass the fields of a small aggregate
+loops, [two-field results](#two-field-results-13),
+[by-value pair arguments](#by-value-pair-arguments-14) and hard traps.
+A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
@@ -294,11 +296,46 @@ the same logical pair. Pass its ID across an edge to a matching pair
 parameter, extract either field, or return it directly. Keep separate
 scalar IDs when no pair is needed.
 
-This extension does not encode by-value struct **arguments**, nested
-records, packed fields, managed references or arbitrary layouts. To
-pass a pair to a private function that expects two scalar parameters,
-extract both fields first. A C function taking a struct by value
-requires [target-specific argument classification](calls.md#two-word-integer-arguments).
+## By-value pair arguments (1.4)
+
+Use `ARM_PAIR_ARGS_HEADER(definitions, imports)` to allow the same
+two-field structs in fixed C parameter lists. This header enables
+all four extensions. The new bit `ARM_FEATURE_PAIR_ARGS` (mask 8)
+requires `ARM_FEATURE_PAIRS` (mask 4) and minor version 4 or later.
+The FFI bit still controls the presence of the import count.
+
+Each pair counts as **one argument** in the signature and the call.
+Use one ID for the entire struct, including when a callback takes it
+by value. For example, to export `double weight(struct item value)`
+using the C declaration of `struct item` above, pass `"weight"` as the
+symbol and supply these words.
+
+```c
+int64_t words[] = {
+    ARM_PAIR_ARGS_HEADER(1, 0),
+    ARM_F64, 1, ARM_PAIR(ARM_I64, ARM_F64),
+    1, 1, ARM_FIELD, 0, 1, ARM_RETURN, 1
+};
+```
+
+For a call with that signature at function index 2 and a pair at value
+ID 5, write `ARM_CALL, 2, 1, 5`. For a callback at ID 3 with the same
+signature, write `ARM_INDIRECT, 3, 2, 1, 5`. Each produces a single F64.
+Use the same signature in every object, including the field order.
+Passing two scalar arguments instead can change register and stack
+placement.
+
+The target plans the entire signature, including scalar arguments
+after a pair. It handles register exhaustion, stack placement, and
+the private aligned copies required by Windows x64. Keep padding,
+copies and hidden pointers out of the input. The limit of 256 ABI
+slots applies **after** expansion and padding, so a group may fit on
+one target and exceed the limit on another. Loop edges to block zero
+pass the original logical values.
+
+Both pair extensions support naturally aligned I64 and F64 fields.
+Nested records, packed fields, managed references and arbitrary layouts
+are outside this profile.
 
 ## Source locations
 
@@ -338,6 +375,8 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
+The [pair argument tests](../tests/typed_arg_run.c) cover both register
+banks, stack placement, callbacks and a loop back to block zero.
 The [pair tests](../tests/typed_pair_run.c) check all four field orders,
 a join, two results live across a callback, signed zero and NaN payloads.
 The [FFI tests](../tests/typed_ffi_run.c) call C functions and callbacks,

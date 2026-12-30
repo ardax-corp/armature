@@ -23,6 +23,12 @@
     0, (defs), (imports)
 #define ARM_PAIR(first, second) 7, (first), (second)
 
+/* v1.4 allows ARM_PAIR in fixed C argument lists. */
+#define ARM_FEATURE_PAIR_ARGS 8
+#define ARM_PAIR_ARGS_HEADER(defs, imports) \
+    0x41524d54, 1, 4, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
+                      ARM_FEATURE_PAIR_ARGS), 0, (defs), (imports)
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };
