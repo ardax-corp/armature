@@ -1368,6 +1368,29 @@ in the callee and the current handle on each incoming loop edge, append,
 length read and return. Pointer and byte constructors cannot substitute for
 the scalar constructor even though their machine signatures match.
 
+### Move a completed vector into a new object
+
+A loop can also return a new class instance whose single reference field
+takes ownership of the vector. To compile Armature's scratch table for
+common subexpression elimination, use the same driver archive.
+
+```bash
+scripts/archive-object.sh target/driver.ccoil --closure armature::cse::scratch \
+    x86_64 target/scratch.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+Call `armature::cse::scratch(context)` with a runtime that uses the
+archive's type table. It fills a 64-element integer vector with −1 and
+returns an owned `Candidates` instance. Release the instance once.
+The vector belongs to the instance and requires no separate release.
+
+The importer requires an owned store into slot zero of the freshly
+allocated object, followed by clearing the vector's cleanup slot and
+returning that object. If object allocation fails, the deferred cleanup
+hook receives the completed vector and the function returns zero.
+An earlier append failure queues the last successful vector handle.
+
 ### Return a new class instance
 
 Build the archive driver, then compile the [constructor example](../adapters/fixtures/construct.coil).

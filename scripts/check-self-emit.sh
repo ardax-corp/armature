@@ -17,7 +17,7 @@ target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
 python3 -B testing/reserve.py "$work/reserve.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
-    armature::flow::filled "$work/fill.cnmir" >/dev/null
+    armature::flow::filled,armature::cse::scratch "$work/fill.cnmir" >/dev/null
 python3 -B testing/scalar_builder.py "$work/fill.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
@@ -37,7 +37,7 @@ for arch in "${targets[@]}"; do
             value) names=armature::simplify::value ;;
             reserve) names='Vec::with_capacity$scalar,Vec::with_capacity$ptr,Vec::with_capacity$bytes,Vec::new$scalar,Vec::new$ptr,Vec::new$bytes,string::formatting::begin' ;;
             flow) names=armature::simplify::Flow::send ;;
-            fill) names=armature::flow::filled,armature::passes::remap_args ;;
+            fill) names=armature::flow::filled,armature::passes::remap_args,armature::cse::scratch ;;
         esac
         for mode in normal optimized; do
             flags=()

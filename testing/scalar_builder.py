@@ -6,7 +6,7 @@ import sys
 
 section = Path(sys.argv[1])
 data = section.read_bytes()
-names = "armature::flow::filled,Vec::with_capacity$scalar"
+names = "armature::flow::filled,armature::cse::scratch,Vec::with_capacity$scalar"
 command = ["target/armature-emit", "x86_64", names, section, "--coil-unwind", "panic",
            "--defer", "queue_cleanup"]
 valid = subprocess.run(command, capture_output=True, check=True)
@@ -30,3 +30,11 @@ reject("BIII", (17, 9, 3, 1), (17, 9, 2, 1), "inactive MIR lane builder")
 reject("BII", (10, 4, 3), (10, 4, 2), "inactive MIR element")
 reject("BBIIIIII", (7, 3, 3, 2, 0, 2, 2, 9), (7, 3, 3, 2, 0, 2, 2, 3),
        "wrong MIR lane builder phi input")
+
+# Only the final vector may be moved into the fresh object's reference slot.
+reject("BIIII", (62, 13, 11, 2, 0), (62, 13, 11, 1, 0), "inactive MIR builder field transfer")
+reject("BIIII", (62, 13, 11, 2, 0), (13, 13, 11, 2, 0), "expected owned MIR builder field transfer")
+reject("BIIII", (62, 13, 11, 2, 0), (62, 13, 11, 2, 1), "invalid MIR object initializer value or slot")
+reject("IIIBIIB", (1, 0, 2, 52, 19, 11, 0), (1, 0, 1, 52, 19, 11, 0),
+       "expected single MIR builder reference field")
+reject("BBII", (2, 1, 11, 0), (2, 1, 2, 0), "wrong MIR lane builder return")

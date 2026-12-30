@@ -156,6 +156,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support scalar, pointer and byte storage with checked reservation.
    [Scalar vector loops](docs/coil.md#build-a-scalar-vector-in-a-loop)
    track a single constructor result through appends and checked reads.
+   A completed vector can [move into a new object](docs/coil.md#move-a-completed-vector-into-a-new-object)
+   without a second retain.
    [Pair vector builders](docs/coil.md#build-a-pair-vector-in-a-loop)
    can allocate in separate branches, reserve capacity from a borrowed
    input length, validate cleanup slots,

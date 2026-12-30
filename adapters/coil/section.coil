@@ -3543,6 +3543,7 @@ impl Reader {
         int context,
         Trace trace,
         int remaining,
+        bool wrap_builder,
     ) -> Result<int, string> {
         let defs: HashMap<int, int> = HashMap::new();
         for id in entry.inputs {
@@ -3553,7 +3554,7 @@ impl Reader {
         }
         let dst = self.heap_def(defs)?;
         let allocation = self.octet()?;
-        if allocation == 2 {
+        if allocation == 2 && !wrap_builder {
             return self.runtime_enum(entry, block, handler, context, trace, remaining, defs, dst);
         }
         if allocation != 3 {
@@ -3565,13 +3566,21 @@ impl Reader {
             raise "invalid MIR object initializer count";
         }
         let kinds = self.word()?;
+        if wrap_builder && (count != 1 || kinds != 2) {
+            raise "expected single MIR builder reference field";
+        }
         self.reference_count(defs, 52, dst)?;
         let w = Width::I64;
         let kind = self.temporary(block, Node::Const(w, 3));
         let zero = self.temporary(block, Node::Const(w, 0));
         let length = self.temporary(block, Node::Const(w, count));
         let extra = self.temporary(block, Node::Const(w, (kinds << 32) | type_id));
-        block.nodes.push(Node::Direct(handler + "!alloc", [context, kind, zero, length, extra], w));
+        let helper = if wrap_builder {
+            "!wrap"
+        } else {
+            "!alloc"
+        };
+        block.nodes.push(Node::Direct(handler + helper, [context, kind, zero, length, extra], w));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
         self.runtime_count(block, handler, context, dst, 0);
@@ -3599,6 +3608,18 @@ impl Reader {
             // The first sixteen slots have two bits of tracing metadata.
             let layout = (kinds >> (2 * (i & 15))) & 3;
             let stored = value;
+            if wrap_builder {
+                if tag != 62 ||
+                   self.data[self.types + value] as int != 3 ||
+                   result == value ||
+                   value == dst {
+                    raise "expected owned MIR builder field transfer";
+                }
+                // Validate the live owner on the incoming edge before
+                // lowering this marker to a store into the fresh slot.
+                let _ = self.temporary(block, Node::Direct("!move_field", [dst, value], w));
+                continue;
+            }
             if tag == 13 {
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
@@ -4097,6 +4118,7 @@ impl Reader {
             // A reservation must use the length and allocation from this
             // block, even if another branch builds the same result type.
             let capacity = -1;
+            let leading_integer = false;
             let allocation_at = 0;
             let reserved_at = -1;
             let initial_vector = -1;
@@ -4146,6 +4168,9 @@ impl Reader {
                     continue;
                 }
                 let tag = self.octet()?;
+                if i == 0 && tag == 0 {
+                    leading_integer = true;
+                }
                 if last_arm && tag > 6 {
                     raise "expected scalar MIR final arm";
                 }
@@ -4185,7 +4210,7 @@ impl Reader {
                    !owned &&
                    retention == Retention::Cleanup &&
                    !builder &&
-                   (i == 0 || (i == 1 && capacity >= 0)) {
+                   (i == 0 || (i == 1 && (capacity >= 0 || leading_integer))) {
                     let (id, _, key) = self.managed_call(
                         true,
                         element_uses,
@@ -4202,7 +4227,22 @@ impl Reader {
                     checked_helpers = true;
                     continue;
                 }
-                if scalar_builder && tag == 17 {
+                // The only remaining operations after moving the vector
+                // into a fresh object are a home clear and the return.
+                if scalar_builder && tag == 16 && i + 5 == count {
+                    retained = self.runtime_object(entry, block, handler, context, trace, 3, true)?;
+                    self.expect(0)?;
+                    self.pad_word(0)?;
+                    self.pad_word(0)?;
+                    let zero_id = self.value(Width::I64)?;
+                    block.nodes.push(Node::Const(Width::I64, 0));
+                    block.outputs.push(zero_id);
+                    self.expect(34)?;
+                    self.builder_clear(block, -1)?;
+                    constructed = true;
+                    break;
+                }
+                if scalar_builder && (tag == 17 || tag == 60) {
                     let dst = self.builder_handle()?;
                     let vector = self.builder_handle()?;
                     let value = self.word()?;
@@ -5205,6 +5245,7 @@ impl Reader {
                             context,
                             trace,
                             count - i,
+                            false,
                         )?;
                         // This suffix initializes fresh storage or returns a
                         // frozen variant. It ends in a return and cannot
@@ -5339,6 +5380,9 @@ impl Reader {
             }
             if owned && niche_result && ((term == 2) != (retained >= 0)) {
                 raise "expected MIR niche transfer at return";
+            }
+            if scalar_builder && constructed && term != 2 {
+                raise "expected MIR builder object return";
             }
             if builder && term > 2 {
                 raise "unsupported MIR lane builder exit";
