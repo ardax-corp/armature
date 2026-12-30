@@ -81,6 +81,7 @@ fn workspace(Vec<int> ids) -> Workspace {
 }
 
 fn main() {
+    println(build_rows(3, buffers(4))[2].id.show())?;
     println(build_buffers(3)[2].size.show())?;
     println(alternate(3, buffers(3), buffers(5))[2].size.show())?;
     println(index_buffers(3, buffers(3)).items[1].size.show())?;
@@ -192,6 +193,24 @@ fn build_buffers(int n) -> Vec<Buffers> {
     let i = 0;
     while i < n {
         output.push(buffers(n));
+        i += 1;
+    }
+    return output;
+}
+
+shared class SampleRow {
+    pub owner: Buffers,
+    pub id: int,
+    pub limit: int,
+    pub active: bool,
+}
+
+#[inline(never)]
+fn build_rows(int n, Buffers owner) -> Vec<SampleRow> {
+    let output: Vec<SampleRow> = Vec::with_capacity(n);
+    let i = 0;
+    while i < n {
+        output.push(new SampleRow(owner, i, n, i == 0));
         i += 1;
     }
     return output;

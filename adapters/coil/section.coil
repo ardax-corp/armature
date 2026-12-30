@@ -277,6 +277,7 @@ enum FieldMode {
     Normal,
     Builder,
     TwoBuilders,
+    Element,
     Shared(int),
 }
 
@@ -3799,7 +3800,9 @@ impl Reader {
         let zero = self.temporary(block, Node::Const(w, 0));
         let length = self.temporary(block, Node::Const(w, count));
         let extra = self.temporary(block, Node::Const(w, (kinds << 32) | type_id));
-        let helper = if wrap_builder {
+        let helper = if mode == FieldMode::Element {
+            "!child_alloc"
+        } else if wrap_builder {
             "!wrap"
         } else {
             "!alloc"
@@ -3881,7 +3884,10 @@ impl Reader {
                 // for each occurrence, including repeated arguments.
                 self.runtime_count(block, handler, context, value, 0);
             } else if tag == 54 {
-                if defs.get_or(value, -1) != 0 || (i < 16 && layout != 1 && layout != 3) {
+                // Loop indices and invariant scalars can come from
+                // dominating blocks. SSA validation checks their uses.
+                if (mode != FieldMode::Element && defs.get_or(value, -1) != 0) ||
+                   (i < 16 && layout != 1 && layout != 3) {
                     raise "invalid MIR object scalar initializer";
                 }
                 stored = self.scalar_word(block, value, self.width(value)?);
@@ -4727,6 +4733,38 @@ impl Reader {
                    tag != 0 &&
                    !(dual_builder && tag == 16 && released_inputs == owners.len()) {
                     raise "use after MIR builder input release";
+                }
+                // Distinguish an inline element from a final wrapper.
+                // Format 35 has 21 bytes after the allocation opcode,
+                // a 10-byte retain, then 17 bytes per ordered store.
+                if vector_builder &&
+                   tag == 16 &&
+                   released_inputs == 0 &&
+                   self.at + 31 < self.data.len() &&
+                   self.data[self.at + 4] as int == 3 {
+                    let start = self.at;
+                    self.at += 9;
+                    let fields = self.word()?;
+                    self.at = start;
+                    let push = start + 31 + 17 * fields;
+                    if fields <= 16 &&
+                       i + fields + 2 < count &&
+                       push < self.data.len() &&
+                       self.data[push] as int == 60 {
+                        pending_child = self.runtime_object(
+                            entry,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            fields + 2,
+                            FieldMode::Element,
+                            Vec::new(),
+                            HashMap::new(),
+                        )?;
+                        consumed = i + fields + 2;
+                        continue;
+                    }
                 }
                 // Two builders finish with a copy, a move and a release.
                 // A single builder moves directly before its home clear.

@@ -26,6 +26,9 @@ python3 -B testing/columns.py "$work/columns.cnmir" "$work/owned.cnmir"
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
     build_buffers "$work/move.cnmir" >/dev/null
 python3 -B testing/move.py "$work/move.cnmir" "${targets[@]}"
+target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
+    build_rows "$work/rows.cnmir" >/dev/null
+python3 -B testing/rows.py "$work/rows.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
 python3 -B testing/reserve.py "$work/reserve.cnmir"
@@ -40,7 +43,7 @@ python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move; do
+    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move rows; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
@@ -49,6 +52,7 @@ for arch in "${targets[@]}"; do
             columns) names=fill_buffers,pack_buffers; archive=$work/buffers.ccoil ;;
             references) names='index_buffers,alternate,repeat_buffer,index_buffers$own,alternate$own,repeat_buffer$own'; archive=$work/buffers.ccoil ;;
             move) names=build_buffers; archive=$work/buffers.ccoil ;;
+            rows) names='build_rows,build_rows$own'; archive=$work/buffers.ccoil ;;
             encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
             block) names=insert; archive=$work/block.ccoil ;;
@@ -69,7 +73,7 @@ for arch in "${targets[@]}"; do
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
             case "$fixture" in
-                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move)
+                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move|rows)
                     flags+=(--defer queue_cleanup) ;;
             esac
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi

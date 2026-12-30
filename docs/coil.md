@@ -1259,12 +1259,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 754 allocation calls, 204 structural comparisons,
+elements. Link-time wrappers forward 758 allocation calls, 204 structural comparisons,
 153 string comparisons, 4529 length reads,
 102 word views, 51 packed single-precision views, 2235 indexed reads, 679 two-word reads,
-221 row conversion calls, 332 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 333 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 201 appends, 34 reference stores, 2704 retains and 1611 release calls to the
+checks, 204 appends, 34 reference stores, 2711 retains and 1615 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1368,7 +1368,7 @@ callee and the current handle on each incoming loop edge, append, length
 read and return. Word storage accepts scalar values. Packed byte storage
 requires a range proof for every append. Pointer storage accepts
 [borrowed heap arguments](#build-vectors-of-borrowed-references) and
-[owned call results](#move-an-owned-call-result-into-a-vector).
+[fresh objects](#move-a-fresh-object-into-a-vector).
 
 ### Move a completed vector into a new object
 
@@ -1519,7 +1519,7 @@ releases immediately before return or final object construction. Early
 releases inside the loop and moving an input into a single append remain
 unsupported.
 
-### Move an owned call result into a vector
+### Move a fresh object into a vector
 
 In the [buffer example](../adapters/fixtures/buffers.coil),
 `build_buffers` uses `output.push(buffers(n))` inside a loop. Compile the
@@ -1546,13 +1546,33 @@ frame, after any cleanup from the failed callee.
 | --- | --- | --- |
 | Initial vector construction | Zero | Zero |
 | Child construction | Last successful handle | Zero |
-| Append | Last successful handle | Child returned by the call |
+| Append | Last successful handle | Initialized child |
 | Checked increment | Updated handle | Zero |
 
-The importer requires a direct call with a single heap result immediately
-followed by `arraypush.owned` of that result. The call may use scalar
-values and borrowed heap parameters. A different value, an intervening
-operation or a non-pointer destination fails verification.
+To construct each element directly inside the loop, select `build_rows`
+from the same archive.
+
+```bash
+scripts/archive-object.sh target/buffers.ccoil --closure 'build_rows,build_rows$own' \
+    x86_64 target/rows.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+```
+
+Pass a live `Buffers` handle as the final argument to
+`build_rows(context, 3, owner)`. Each row stores its own reference to
+`owner`, its index, the limit and a boolean indicating the first row.
+The caller keeps its original reference. The `$own` variant consumes
+one reference instead and adds a third cleanup word for that input.
+Releasing the resulting vector drops the rows and their field references
+when they have no other owners.
+
+Both forms require an immediate `arraypush.owned` of the fresh result
+into a pointer vector. A direct call may use scalar values and borrowed
+heap parameters. An inline class initializer must retain the new object
+and write its fields once in slot order, with up to 16 fields. Scalars
+can include loop variables. Reference fields must copy entry parameters.
+A failed allocation leaves the temporary word empty. A failed append
+queues the initialized object, including its field references, as one owner.
 
 ### Construct an object from several owned results
 
