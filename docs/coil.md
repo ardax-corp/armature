@@ -107,6 +107,33 @@ with the destination architecture and use its C toolchain for the link.
 On RV64 select the [LP64D calling convention](riscv64.md) with F and D
 instructions enabled.
 
+## Preserve float32 rounding
+
+Coil represents `float32` as an F64 value with explicit single-precision
+rounding instructions in this MIR format. Use C `double` for arguments and
+results of these imported functions. For an actual C `float` signature,
+use the core [F32 API](floating.md).
+
+```sh
+scripts/coil-object.sh adapters/fixtures/floating.coil single_mix "$(uname -m)" target/single.o --optimize
+cat > target/use-single.c <<'EOF_C'
+#include <stdio.h>
+extern double single_mix(double a, double b);
+int main(void) {
+    printf("%.0f\n", single_mix(16777217.0, 1.0));
+    return 0;
+}
+EOF_C
+cc target/use-single.c target/single.o -o target/use-single
+target/use-single
+```
+
+The program prints `33554432` with default rounding. The first argument
+rounds to 16777216 on entry. The expression `a * b + a` rounds the product
+and then the sum separately. Both importers lower each `fround32.f64.f64`
+to an F64-to-F32 conversion followed by exact widening back to F64.
+This preserves the rounding points even with `--optimize`.
+
 ## Pass Booleans from C
 
 Use C `_Bool` for Coil `bool` arguments and results on all three Linux targets.
@@ -164,7 +191,7 @@ by the installed compiler. This prototype accepts the following subset.
 | Conditions | Integer `icmp` with `eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt` or `uge` |
 | Floating expressions | `fconst.f64 bits=…`, `fneg`, `fadd`, `fsub`, `fmul`, `fdiv` |
 | Floating conditions | `fcmp.oeq`, `fcmp.une`, `fcmp.olt`, `fcmp.ole`, `fcmp.ogt`, `fcmp.oge` |
-| Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64` |
+| Numeric casts | `fcvt.f64.i64`, `ftrunc.i64.f64`, `fround32.f64.f64` |
 | Selection | `select.i64`, `select.bool`, `select.f64` with a Boolean condition and two values of the specified type |
 | Control flow | `phi.i64`, `phi.f64`, `phi.bool`, `jump`, `brif`, `return` |
 
@@ -188,7 +215,7 @@ toward zero, clamps overflow to the signed 64-bit range and maps NaN to
 zero. See the [floating-point environment](floating.md#operations) for
 rounding and exception assumptions.
 
-The default importer rejects calls. Runtime-managed values, memory operations, F32 signatures
+The default importer rejects calls. Runtime-managed values, memory operations, native C `float` signatures
 and other unlisted instructions are unsupported. Each MIR phi becomes a
 block parameter. The adapter maps sparse MIR IDs to dense
 [function-wide IDs](blocks.md#function-wide-value-ids) and verifies
@@ -478,8 +505,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 883 length reads,
-645 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 951 length reads,
+713 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -750,9 +777,23 @@ the first missing element. Check the panic state before using the result.
 Link the length and index helpers and the panic hook. Floating-point
 results require no reference-count calls.
 
-Both reduction paths use scalar instructions. The importer requires a
-single load matching the accumulator type. Explicit row owners, compound
-lane expressions, per-step F32 rounding and stores remain unsupported.
+For a borrowed `Vec<float32>`, select the single-precision versions.
+
+```sh
+scripts/archive-object.sh target/reduce.ccoil sum_single,product_single x86_64 \
+    target/reduced_single.o --coil-unwind report_panic 2>target/reduced_single.sites
+```
+
+Use the same argument and result conventions as the table above.
+`sum_single` rounds the seed even for an empty vector. Both functions
+round each load and each accumulator update to single precision. With
+default rounding, a seed of 2²⁴ and elements [1, −2²⁴] produce zero.
+Rounding only the final result would give one.
+
+Both precisions use scalar instructions. The importer accepts one direct
+load, optionally rounded to F32, and follows the MIR accumulator rounding
+independently. Explicit row owners, other compound lane expressions and
+stores remain unsupported.
 
 ### Write a scalar vector element
 

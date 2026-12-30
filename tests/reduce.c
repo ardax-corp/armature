@@ -1,4 +1,6 @@
 // Trace the exact resume position when a reduction stops before a fault.
+extern double sum_single(long, long, double);
+extern double product_single(long, long, long);
 extern double sum_float(long, long, double);
 extern double product_float(long, long, long);
 extern long total(long, long), product(long, long);
@@ -53,16 +55,42 @@ static int float_success(double got, double expected, long n) {
 static int floating(void) {
     // Volatile reference accumulators round to double at every step.
     volatile double sum = -0.0, product = 1.0;
+    volatile float sum32 = -0.0f, product32 = 1.0f;
     for (length = 0; length <= 24; ++length) {
         reset();
         if (!float_success(sum_float(ARGS, -0.0), sum, length)) return 11;
         reset();
         if (!float_success(product_float(ARGS, length), product, length)) return 12;
+        reset();
+        if (!float_success(sum_single(ARGS, -0.0), sum32, length)) return 20;
+        reset();
+        if (!float_success(product_single(ARGS, length), product32, length)) return 21;
         double x = length % 3 == 0 ? 1.1 : length % 3 == 1 ? -0.75 : 0.1;
         data[length] = bits(x);
         sum += x;
         product *= x;
+        sum32 += (float)x;
+        product32 *= (float)x;
     }
+    // A rounded seed and the first add both lose a unit at 2^24.
+    length = 2;
+    data[0] = bits(1.0);
+    data[1] = bits(-0x1p24);
+    reset();
+    if (!float_success(sum_single(ARGS, 16777217.0), 0.0, 2)) return 22;
+    // A generic vector can supply a full word requiring input rounding.
+    length = 1;
+    data[0] = bits(16777217.0);
+    reset();
+    if (!float_success(sum_single(ARGS, -0x1p24), 0.0, 1)) return 25;
+    length = 2;
+    data[0] = bits(0x1p-126);
+    data[1] = bits(0.5);
+    reset();
+    if (!float_success(product_single(ARGS, 2), 0x1p-127, 2)) return 23;
+    reset();
+    if (bits(product_single(ARGS, 3)) || panics != 1 || reason != 5 || site != 18 ||
+        reads != 2 || counted) return 24;
     length = 3;
     data[0] = bits(0x1p54);
     data[1] = bits(-0x1p54);

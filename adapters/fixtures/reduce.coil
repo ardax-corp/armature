@@ -77,7 +77,32 @@ fn product_float(Vec<float> xs, int n) -> float {
     return acc;
 }
 
+#[inline(never)]
+fn sum_single(Vec<float32> xs, float32 seed) -> float32 {
+    let acc = seed;
+    let i = 0;
+    while i < xs.len() {
+        acc += xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn product_single(Vec<float32> xs, int n) -> float32 {
+    let acc: float32 = 1.0;
+    let i = 0;
+    while i < n {
+        acc = acc * xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
 fn main() {
+    let singles: Vec<float32> = [1.0, 2.0, 3.0];
+    println(sum_single(singles, -1.5).show())?;
+    println(product_single(singles, 2).show())?;
     let xs: Vec<int> = [1, 2, 3];
     let floats: Vec<float> = [1.0, 2.0, 3.0];
     println(sum_float(floats, -1.5).show())?;

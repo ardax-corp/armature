@@ -237,11 +237,15 @@ def float_word(value):
     return int.from_bytes(struct.pack("<d", value), "little")
 
 
+def round_single(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
 def check_imported_floats(arch):
     rng = random.Random(351)
     top = STOP + 4096
     runs = 0
-    for name in ("blend_steps", "ratio_or", "guarded_scale", "pick_float"):
+    for name in ("blend_steps", "ratio_or", "guarded_scale", "pick_float", "single_mix"):
         if arch == "x86_64":
             cpu = Uc(UC_ARCH_X86, UC_MODE_64)
             fp, arg, result = UC_X86_REG_XMM0, UC_X86_REG_RDI, UC_X86_REG_RAX
@@ -261,6 +265,8 @@ def check_imported_floats(arch):
                  (-0., 0., 0), (2., 2., 3), (3.5, 1., -1), (2.**64, 1., 0)]
         cases.extend((rng.uniform(-20, 20), rng.uniform(1, 10), rng.randrange(12))
                      for _ in range(256))
+        if name == "single_mix":
+            cases.extend([(16777217., 1., 0), (2.**-149, -0.5, 0), (2.**24, 2.**-24, 0)])
         if name == "guarded_scale":
             cases.append((1., 1., (1 << 63) - 1))
         if name == "pick_float":
@@ -295,7 +301,10 @@ def check_imported_floats(arch):
                 expected = float_word(a if a < b else b) ^ (1 << 63)
                 assert cpu.reg_read(fp) & MASK == expected, (arch, name, a, b)
                 continue
-            if name == "blend_steps":
+            if name == "single_mix":
+                x, y = round_single(a), round_single(b)
+                expected = round_single(round_single(x * y) + x)
+            elif name == "blend_steps":
                 expected = -a
                 for _ in range(n):
                     expected = expected * 1.5 + b if expected < b else expected * 0.5 - b

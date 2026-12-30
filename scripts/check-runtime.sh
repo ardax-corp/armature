@@ -19,10 +19,10 @@ names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        writes::write_int writes::write_float writes::write_bool writes::write_byte writes::swap 'nested::replace$own' text_rows::write_text elements::read_text elements::read_row
        elements::cell elements::size_row elements::name_at elements::adjacent elements::last_cell elements::across
        elements::head_or elements::pick_column elements::probe_row reduce::total reduce::parity
-       reduce::sum_float reduce::product_float)
+       reduce::sum_float reduce::product_float reduce::sum_single reduce::product_single)
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
-        HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT)
+        HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY SUM_FLOAT PRODUCT_FLOAT SUM_SINGLE PRODUCT_SINGLE)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
@@ -48,14 +48,14 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 68 lengths 883 reads 645 writes 153 retains 238 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 68 lengths 951 reads 713 writes 153 retains 238 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/armature.out"
 done
-echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 883 length checks, 645 indexed reads, 153 indexed writes, 238 retains, 119 releases and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 951 length checks, 713 indexed reads, 153 indexed writes, 238 retains, 119 releases and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0

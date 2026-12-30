@@ -70,6 +70,12 @@ three_args PICK_COLUMN, pick_column, elements
 three_args PROBE_ROW, probe_row, elements
 three_args PARITY, parity, reduce
 array_body PRODUCT_FLOAT, product_float, reduce
+array_body PRODUCT_SINGLE, product_single, reduce
+.globl SUM_SINGLE
+SUM_SINGLE:
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "reduce::sum_single"
 // The floating seed stays in XMM0 while the context precedes the handle.
 .globl SUM_FLOAT
 SUM_FLOAT:

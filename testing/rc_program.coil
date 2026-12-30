@@ -1,4 +1,4 @@
-use reduce::{total, parity, sum_float, product_float};
+use reduce::{total, parity, sum_float, product_float, sum_single, product_single};
 use elements::{read_text, read_row, cell, size_row, name_at, adjacent, last_cell, across, head_or, pick_column, probe_row};
 use string::slice_bytes;
 use text_rows::write_text;
@@ -61,6 +61,9 @@ fn main() {
         let floats = doubles(n as float, 0.25);
         println(sum_float(floats, -0.125).show())?;
         println(product_float(floats, 2).show())?;
+        let singles: Vec<float32> = [n as float32, 0.1];
+        println(sum_single(singles, -0.125).show())?;
+        println(product_single(singles, 2).show())?;
         let bits = flags(n < 0, n == 0);
         let bytes = octets((n + 8) as byte, 255 as byte);
         println(size(ints).show())?;

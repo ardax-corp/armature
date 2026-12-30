@@ -115,7 +115,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [read-only branches and loops](docs/coil.md#borrow-a-row-across-branches-and-loops).
    [Integer reductions](docs/coil.md#reduce-an-integer-vector) support ordered
    scalar execution and precise resumption after overflow.
-   [F64 sums and products](docs/coil.md#reduce-a-floating-point-vector)
+   [F64 and float32 sums and products](docs/coil.md#reduce-a-floating-point-vector)
    round at each step. Add SIMD lowering that preserves the first failing
    lane and floating-point evaluation order.
    [Owning reads](docs/coil.md#defer-releases-after-an-owning-read-fails)

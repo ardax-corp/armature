@@ -17,6 +17,7 @@ extern int64_t difference(int64_t, int64_t);
 
 extern double blend_steps(double, double, int64_t);
 extern int64_t guarded_scale(double, int64_t);
+extern double single_mix(double, double);
 extern double ratio_or(double, double);
 
 extern uint32_t flag_check(uint32_t, int64_t, int64_t);
@@ -51,6 +52,9 @@ int main(void) {
             printf("%" PRId64 "\n", right_shift(a, b + 2));
         }
     }
+    printf("%" PRId64 "\n", (int64_t)single_mix(16777216.0, 0x1p-24));
+    if (single_mix(16777217.0, 1.0) != 33554432.0) return 1;
+    if (single_mix(0x1p-149, -0.5) != 0x1p-149) return 2;
     for (int i = -10; i <= 10; ++i) {
         double a = i * 0.25;
         for (int n = 0; n < 8; ++n) {

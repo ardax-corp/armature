@@ -20,9 +20,9 @@ coil package --release --fold-calls off --root "$stdlib" "$fixture" -o target/co
 functions=(choose series unpack split_words divide modulo left_shift product power sum difference negate right_shift)
 objects=()
 optimized=()
-for name in "${functions[@]}" blend_steps guarded_scale ratio_or flag_check flag_flip flag_loop flag_test flag_cmp pick_int pick_float pick_bool; do
+for name in "${functions[@]}" blend_steps guarded_scale ratio_or single_mix flag_check flag_flip flag_loop flag_test flag_cmp pick_int pick_float pick_bool; do
     case "$name" in
-        blend_steps|guarded_scale|ratio_or) source_file=$floats ;;
+        blend_steps|guarded_scale|ratio_or|single_mix) source_file=$floats ;;
         pick_*) source_file=$picks ;;
         flag_*) source_file=$flags ;;
         *) source_file=$fixture ;;

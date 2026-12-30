@@ -15,7 +15,17 @@ use coil::guards::guard;
 // integer and floating-point sums and products.
 const FLOAT_BASE = 5;
 
-const FOLD_COUNT = FLOAT_BASE + 2;
+// Floating slots use bit 0 for multiply and two independent rounding bits.
+const ROUND_ACC = 2;
+
+const ROUND_INPUT = 4;
+
+const FOLD_COUNT = FLOAT_BASE + 8;
+
+fn round_single(Block body, int id) -> int {
+    let narrow = body.push(Node::Convert(Conversion::Demote, id));
+    return body.push(Node::Convert(Conversion::Promote, narrow));
+}
 
 fn reduction(string handler, int fold) -> Graph {
     let floating = fold >= FLOAT_BASE;
@@ -59,12 +69,21 @@ fn reduction(string handler, int fold) -> Graph {
     let next = if floating {
         // Maintain source order and round after each operation.
         let value = body.push(Node::Convert(Conversion::Bitcast, element));
-        let kind = if fold == FLOAT_BASE {
+        let flags = fold - FLOAT_BASE;
+        if (flags & ROUND_INPUT) != 0 {
+            value = round_single(body, value);
+        }
+        let kind = if (flags & 1) == 0 {
             FloatOp::Add
         } else {
             FloatOp::Mul
         };
-        body.push(Node::Float(kind, 5, value))
+        let updated = body.push(Node::Float(kind, 5, value));
+        if (flags & ROUND_ACC) != 0 {
+            round_single(body, updated)
+        } else {
+            updated
+        }
     } else {
         body.push(Node::Apply(op, 5, element))
     };

@@ -33,7 +33,13 @@ fn ratio_or(float a, float b) -> float {
     return -0.5;
 }
 
+#[inline(never)]
+fn single_mix(float32 a, float32 b) -> float32 {
+    return a * b + a;
+}
+
 fn main() {
+    println((single_mix(16777216.0, 0.00000005960464477539063) as int).show())?;
     let i = -10;
     while i <= 10 {
         let a = (i as float) * 0.25;
