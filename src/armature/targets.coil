@@ -1,5 +1,7 @@
 // One output object per emitter. Keep IR construction and optional passes
 // independent of the platform writer. The callbacks share one module.
+use armature::Artifact;
+use armature::data::Pointer;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Error;
@@ -35,8 +37,27 @@ class Emitter {
     pub lines: Option<LineWriter>,
 }
 
+// Keep the typed emitter usable on its own. Frontends which also supply
+// initializers or target-specific code can opt into this larger interface.
+class ObjectWriter {
+    pub code: Emitter,
+    pub data: fn(string, Vec<byte>, int, bool) -> Result<int, Error>,
+    pub data_with_pointers: fn(string, Vec<byte>, int, Vec<Pointer>) -> Result<int, Error>,
+    pub zeroed: fn(string, int, int) -> Result<int, Error>,
+    pub define_artifact: fn(string, Artifact) -> Result<int, Error>,
+}
+
+impl ObjectWriter {
+    pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
+        return self.define_artifact(name, new Artifact(body, Vec::new()));
+    }
+}
+
 fn from_elf(Elf writer) -> Emitter {
-    let m = new Session(writer);
+    return elf_code(new Session(writer));
+}
+
+fn elf_code(Session<Elf> m) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
@@ -53,8 +74,26 @@ fn from_elf(Elf writer) -> Emitter {
     );
 }
 
-fn from_macho(Mach writer) -> Emitter {
+fn object_from_elf(Elf writer) -> ObjectWriter {
     let m = new Session(writer);
+    return new ObjectWriter(
+        elf_code(m),
+        fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
+            .writer
+            .data(name, bytes, align, writable),
+        fn (string name, Vec<byte> bytes, int align, Vec<Pointer> fields) use (m) => m
+            .writer
+            .data_with_pointers(name, bytes, align, fields),
+        fn (string name, int size, int align) use (m) => m.writer.zeroed(name, size, align),
+        fn (string name, Artifact body) use (m) => m.writer.define_artifact(name, body),
+    );
+}
+
+fn from_macho(Mach writer) -> Emitter {
+    return macho_code(new Session(writer));
+}
+
+fn macho_code(Session<Mach> m) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
@@ -71,8 +110,26 @@ fn from_macho(Mach writer) -> Emitter {
     );
 }
 
-fn from_coff(Coff writer) -> Emitter {
+fn object_from_macho(Mach writer) -> ObjectWriter {
     let m = new Session(writer);
+    return new ObjectWriter(
+        macho_code(m),
+        fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
+            .writer
+            .data(name, bytes, align, writable),
+        fn (string name, Vec<byte> bytes, int align, Vec<Pointer> fields) use (m) => m
+            .writer
+            .data_with_pointers(name, bytes, align, fields),
+        fn (string name, int size, int align) use (m) => m.writer.zeroed(name, size, align),
+        fn (string name, Artifact body) use (m) => m.writer.define_artifact(name, body),
+    );
+}
+
+fn from_coff(Coff writer) -> Emitter {
+    return coff_code(new Session(writer));
+}
+
+fn coff_code(Session<Coff> m) -> Emitter {
     let lines = new LineWriter(
         fn (int id) use (m) => m.writer.call_sites(id),
         fn (Vec<Line> rows) use (m) => m.writer.finish_debug(rows),
@@ -86,6 +143,21 @@ fn from_coff(Coff writer) -> Emitter {
         fn (string name, Graph g) use (m) => m.writer.graph(name, g),
         fn () use (m) => m.writer.finish(),
         Some(lines),
+    );
+}
+
+fn object_from_coff(Coff writer) -> ObjectWriter {
+    let m = new Session(writer);
+    return new ObjectWriter(
+        coff_code(m),
+        fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
+            .writer
+            .data(name, bytes, align, writable),
+        fn (string name, Vec<byte> bytes, int align, Vec<Pointer> fields) use (m) => m
+            .writer
+            .data_with_pointers(name, bytes, align, fields),
+        fn (string name, int size, int align) use (m) => m.writer.zeroed(name, size, align),
+        fn (string name, Artifact body) use (m) => m.writer.define_artifact(name, body),
     );
 }
 
@@ -110,6 +182,12 @@ enum PlatformAbi {
     MacX86_64,
     AppleArm64,
     WindowsX64,
+}
+
+enum Destination {
+    Linux(Elf),
+    Apple(Mach),
+    Windows(Coff),
 }
 
 class TargetSpec {
@@ -179,11 +257,27 @@ impl TargetSpec {
     }
 
     pub fn open(bool tables) -> Result<Emitter, string> {
+        return match self.destination(tables)? {
+            Destination::Linux(m) => Ok(from_elf(m)),
+            Destination::Apple(m) => Ok(from_macho(m)),
+            Destination::Windows(m) => Ok(from_coff(m)),
+        };
+    }
+
+    pub fn open_object(bool tables) -> Result<ObjectWriter, string> {
+        return match self.destination(tables)? {
+            Destination::Linux(m) => Ok(object_from_elf(m)),
+            Destination::Apple(m) => Ok(object_from_macho(m)),
+            Destination::Windows(m) => Ok(object_from_coff(m)),
+        };
+    }
+
+    fn destination(bool tables) -> Result<Destination, string> {
         if self.riscv_v && self.abi != PlatformAbi::LinuxLp64d {
             raise "V requires a RISC-V target";
         }
         if self.abi == PlatformAbi::WindowsX64 {
-            return Ok(from_coff(Coff::x86_64()));
+            return Ok(Destination::Windows(Coff::x86_64()));
         }
         if self.abi == PlatformAbi::MacX86_64 {
             let writer = if tables {
@@ -191,7 +285,7 @@ impl TargetSpec {
             } else {
                 Mach::x86_64()
             };
-            return Ok(from_macho(writer));
+            return Ok(Destination::Apple(writer));
         }
         if self.abi == PlatformAbi::AppleArm64 {
             let writer = if tables {
@@ -199,7 +293,7 @@ impl TargetSpec {
             } else {
                 Mach::arm64()
             };
-            return Ok(from_macho(writer));
+            return Ok(Destination::Apple(writer));
         }
         let native = match self.linux_abi() {
             Some(cpu) => cpu,
@@ -208,7 +302,7 @@ impl TargetSpec {
             },
         };
         if tables && !self.riscv_v {
-            return Ok(from_elf(Elf::unwind(native)));
+            return Ok(Destination::Linux(Elf::unwind(native)));
         }
         let built = if self.riscv_v && tables {
             let (format, frames) = riscv64_target(Rv64::with_v());
@@ -222,7 +316,7 @@ impl TargetSpec {
             Elf::with_target(format)
         };
         return match built {
-            Ok(m) => Ok(from_elf(m)),
+            Ok(m) => Ok(Destination::Linux(m)),
             Err(_) => {
                 raise "invalid ELF target";
             },
@@ -234,4 +328,10 @@ impl TargetSpec {
 fn open_target(string arch, bool tables) -> Result<Emitter, string> {
     let spec = TargetSpec::parse(arch)?;
     return spec.open(tables);
+}
+
+/// Select a writer for both typed IR and object-level definitions.
+fn open_object(string arch, bool tables) -> Result<ObjectWriter, string> {
+    let spec = TargetSpec::parse(arch)?;
+    return spec.open_object(tables);
 }

@@ -1,3 +1,6 @@
+use armature::data::Pointer;
+use armature::targets::open_object;
+use armature::Artifact;
 use armature::dwarf::Line;
 use armature::targets::open_target;
 use armature::targets::Isa;
@@ -89,4 +92,50 @@ test("target properties come from the destination ABI and explicit features") {
     assert!(invalid.open(false).is_err());
     assert!(invalid.open(true).is_err());
     assert!(TargetSpec::parse("x86_64+v").is_err());
+}
+
+test("object callbacks share names, raw function IDs and storage across snapshots") {
+    let code = Function::new(Vec::new(), Width::I64);
+    code.output = code.push(Node::Address("value"));
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let writer = open_object(arch, true)?;
+        let emitter = writer.code;
+        let spec = TargetSpec::parse(arch)?;
+        let body: Vec<byte> = match spec.isa() {
+            Isa::X86_64 => [0xc3 as byte],
+            Isa::Aarch64 => [0xc0 as byte, 0x03 as byte, 0x5f as byte, 0xd6 as byte],
+            Isa::Riscv64 => [0x67 as byte, 0x80 as byte, 0 as byte, 0 as byte],
+        };
+        assert!(writer.define("leaf", body)? == 0);
+        assert!(writer.zeroed("leaf", 16, 8).is_err());
+        assert!(writer.data("value", [5 as byte], 1, false)? == 0);
+        assert!(emitter.function("value", code).is_err());
+        assert!(emitter.function("address", code)? == 1);
+        let before = emitter.finish()?;
+        assert!(writer.define_artifact("second", new Artifact(body, Vec::new()))? == 2);
+        assert!(writer.zeroed("scratch", 65536, 16)? == 0);
+        assert!(writer.data("flag", [1 as byte], 1, true)? == 0);
+        let init: Vec<byte> = Vec::new();
+        for i in 0..8 {
+            init.push(0);
+        }
+        let fields: Vec<Pointer> = [new Pointer(0, "leaf", 0)];
+        assert!(writer.data_with_pointers("link", init, 4, fields).is_err());
+        assert!(writer.data_with_pointers("link", init, 8, fields)? == 8);
+        let after = emitter.finish()?;
+        assert!(after.len() > before.len() && after.len() < 65536);
+        assert!(writer.code.finish()? == after);
+        if let Some(lines) = emitter.lines {
+            let debug = lines.finish_debug([new Line(1, 0, "data.coil", 8, 1)])?;
+            assert!(debug.len() > after.len());
+        }
+    }
 }

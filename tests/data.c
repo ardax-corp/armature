@@ -1,27 +1,28 @@
+typedef unsigned long long word;
 extern const unsigned char prefix, lookup_table[3];
 extern unsigned char workspace_bytes[65536];
 extern unsigned int counter, status_word;
-extern unsigned long update(void);
+extern word update(void);
 extern const unsigned char *get_table(void);
-extern unsigned long (*get_callback(void))(void);
+extern word (*get_callback(void))(void);
 unsigned int increment = 1;
-unsigned long external_word = 99;
+word external_word = 99;
 extern struct {
-    unsigned long tag;
+    word tag;
     const unsigned char *element;
     unsigned int *status;
     const unsigned char *(*lookup)(void);
-    unsigned long *external;
+    word *external;
 } links;
 
-unsigned long update_counter(void) {
+word update_counter(void) {
     if (counter != status_word) return 0;
     workspace_bytes[65535] = lookup_table[1];
     return status_word;
 }
 
-unsigned long run_data(void) {
-    if ((unsigned long)lookup_table % 32 || (unsigned long)workspace_bytes % 64) return __LINE__;
+word run_data(void) {
+    if ((word)lookup_table % 32 || (word)workspace_bytes % 64) return __LINE__;
     if (prefix != 42 || lookup_table[0] != 7 || lookup_table[2] != 13) return __LINE__;
     if (links.tag != 37 || links.element != lookup_table + 1 || *links.element != 11) return __LINE__;
     if (links.status != &status_word || links.lookup != get_table || links.lookup() != lookup_table)

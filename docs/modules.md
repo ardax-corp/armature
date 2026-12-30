@@ -123,9 +123,59 @@ wrappers capture a shared owner. Keep a separate owner per object, including
 its symbols and frame data. No changes to the built-in name list are
 required to pass your own emitter to the same frontend.
 
-Use the format-specific modules directly for raw code and data definitions.
-You can also populate one before wrapping it with `from_elf`, `from_macho`
-or `from_coff`. Continue adding functions through the returned emitter.
+## Mix typed code, raw code and data
+
+Call `armature::targets::open_object(name, tables)?` or
+`spec.open_object(tables)?` for a single `ObjectWriter` covering all three
+object formats. Its `code` field is an ordinary `Emitter`. You can pass that
+field to a frontend before adding data. Both handles see the same definitions.
+
+```coil
+use armature::targets::{ObjectWriter, open_object};
+use armature::ir::{Error, Function, Node, Width};
+
+fn emit_counter(ObjectWriter object) -> Result<Vec<byte>, Error> {
+    let code = object.code;
+    let read = Function::new(Vec::new(), Width::I64);
+    let ptr = read.push(Node::Address("counter"));
+    read.output = read.push(Node::Load(Width::I64, ptr));
+    let _ = code.function("read_counter", read)?;
+    let _ = object.zeroed("counter", 8, 8)?;
+    return code.finish();
+}
+
+fn main() {
+    let object = open_object("aarch64-macos", true)?;
+    let bytes = match emit_counter(object) {
+        Ok(data) => data,
+        Err(_) => {
+            raise "cannot emit counter";
+        },
+    };
+}
+```
+
+| Operation | Return value on success |
+| --- | --- |
+| `object.data(name, bytes, alignment, writable)` | Offset within read-only or writable data |
+| `object.data_with_pointers(name, bytes, alignment, fields)` | Offset within writable data, including [pointer relocations](#initialize-pointer-fields) |
+| `object.zeroed(name, size, alignment)` | Offset within zero-filled storage |
+| `object.define(name, bytes)` | Function ID for relocation-free machine code |
+| `object.define_artifact(name, artifact)` | Function ID for machine code with relocation records |
+
+All five operations return `Result<int, Error>`. Raw and typed functions share
+the same ID sequence. Data offsets are in bytes and do not consume function
+IDs. All definitions share a symbol namespace. Use `object.code.finish()?`
+or the emitter's `LineWriter` to take a snapshot. Raw code must match the
+destination ABI. Only typed definitions get automatic unwind records.
+
+To wrap a configured module, use `object_from_elf`, `object_from_macho`
+or `object_from_coff` from `armature::targets`. For a custom format,
+construct `new ObjectWriter(code, data, data_with_pointers, zeroed, define_artifact)`
+with callbacks sharing one writer. The `define` method supplies an empty
+relocation list to `define_artifact`. Frontends that only need typed code
+can keep using `open_target`, `from_elf`, `from_macho` or `from_coff`
+without allocating these extra callbacks.
 
 ## Adding definitions
 
@@ -254,7 +304,8 @@ static storage, use [data_with_pointers](#initialize-pointer-fields).
 
 The [complete example](../examples/data.coil) reads an external increment,
 updates two module globals, calls a [C function](../tests/data.c) and
-returns addresses of a constant table and a function. Run it on Linux
+returns addresses of a constant table and a function. It uses the same
+driver for every [target name](#select-a-target-at-runtime). Run it on Linux
 x86-64 with these commands.
 
 ```sh

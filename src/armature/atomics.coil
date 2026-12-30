@@ -3,11 +3,9 @@
 // alignment and uses atomic operations for all concurrent accesses.
 use armature::Code;
 use armature::elf::Module;
-use armature::coff::Module as Coff;
-use armature::macho::Module as Mach;
+use armature::targets::object_from_elf;
 use armature::targets::TargetSpec;
 use armature::targets::PlatformAbi;
-use armature::targets::ObjectFormat;
 use armature::targets::Isa;
 use armature::builtins::linux_elf;
 use armature::rv64::Rv64;
@@ -127,47 +125,26 @@ fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, strin
     let compare = emit(Operation::CompareExchange);
     let increment = emit(Operation::FetchAdd);
     // These are stackless leaves. Use raw definitions without frame records.
-    if spec.format() == ObjectFormat::Coff {
-        let writer = Coff::x86_64();
-        if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
-            raise "invalid or duplicate atomic symbol";
-        }
-        return match writer.finish() {
-            Ok(bytes) => Ok(bytes),
-            Err(_) => {
-                raise "cannot emit atomic COFF object";
-            },
-        };
-    }
-    if spec.format() == ObjectFormat::MachO {
-        let writer = if spec.isa() == Isa::Aarch64 {
-            Mach::arm64()
-        } else {
-            Mach::x86_64()
-        };
-        if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
-            raise "invalid or duplicate atomic symbol";
-        }
-        return match writer.finish() {
-            Ok(bytes) => Ok(bytes),
-            Err(_) => {
-                raise "cannot emit atomic Mach-O object";
-            },
-        };
-    }
-    let target = linux_elf(name)?;
-    if atomic_rv {
+    let writer = if atomic_rv {
+        let target = linux_elf(name)?;
         let isa = "rv64i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0";
         target.attributes = Some((".riscv.attributes", 0x70000003, Rv64::isa_attributes(isa)));
-    }
-    let module = match Module::with_target(target) {
-        Ok(m) => m,
-        Err(_) => {
-            raise "invalid atomic target";
-        },
+        match Module::with_target(target) {
+            Ok(m) => object_from_elf(m),
+            Err(_) => {
+                raise "invalid atomic target";
+            },
+        }
+    } else {
+        spec.open_object(false)?
     };
-    if module.define(cas, compare).is_err() || module.define(add, increment).is_err() {
+    if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
         raise "invalid or duplicate atomic symbol";
     }
-    return Ok(module.finish());
+    return match writer.code.finish() {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            raise "cannot emit atomic object";
+        },
+    };
 }

@@ -172,7 +172,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
 4. **Cross-compilation and SIMD.** A [shared emitter](docs/modules.md#select-a-target-at-runtime)
    lets both Coil import drivers and other frontends select any built-in
-   object target, with an extension point for custom writers. ELF, Mach-O and COFF modules export
+   object target, with an extension point for custom writers. A shared
+   [object writer](docs/modules.md#mix-typed-code-raw-code-and-data) also
+   accepts raw functions and data. ELF, Mach-O and COFF modules export
    [static data](docs/modules.md#export-static-data) with separate
    constant, mutable and zero-filled storage. All six targets support
    [named addresses](docs/modules.md#take-the-address-of-a-symbol) and

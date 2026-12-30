@@ -29,6 +29,7 @@ jobs:
           name: win64-fixture
           path: |
             target/win64.dll
+            target/x86_64-windows-data.o
             target/win64-atomics.o
             target/win64-atomic-calls.o
           if-no-files-found: error
@@ -41,6 +42,8 @@ jobs:
           name: macos-fixtures
           path: |
             target/macho-arm64.o
+            target/aarch64-macos-data.o
+            target/x86_64-macos-data.o
             target/macho-x86_64.o
             target/macho-*-atomics.o
             target/macho-*-atomic-calls.o
@@ -111,6 +114,8 @@ jobs:
           path: target
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
+      - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
+      - run: ./target/check-data.exe
       - name: Build atomic contention test with the installed MSVC toolchain
         shell: cmd
         run: |
@@ -134,5 +139,11 @@ jobs:
           path: target
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
+      - name: Check initialized and zero-filled data and pointer relocations
+        run: |
+          arch=$(uname -m)
+          if [[ $arch == arm64 ]]; then arch=aarch64; fi
+          clang -O2 -DNATIVE_TEST tests/data.c "target/$arch-macos-data.o" -o target/check-data
+          target/check-data
       - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp "target/macho-$(uname -m)-atomic-calls.o" "target/macho-$(uname -m)-atomics.o" -o target/atomic-threads
       - run: target/atomic-threads

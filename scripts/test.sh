@@ -13,13 +13,18 @@ coil --fold-calls off --root src --root "$stdlib" examples/custom-elf.coil > tar
 header=$(LC_ALL=C readelf -h target/custom-elf.o)
 grep -E 'Machine: +RISC-V' <<< "$header"
 grep -E 'Flags: +0x4, double-float ABI' <<< "$header"
+# One driver emits the same data/relocation fixture for every object format.
+coil package --release --fold-calls off --root src --root "$stdlib" examples/data.coil -o target/emit-data
+for arch in x86_64 aarch64 riscv64 x86_64-macos aarch64-macos x86_64-windows; do
+    target/emit-data "$arch" > "target/$arch-data.o"
+done
 for arch in x86_64 aarch64 riscv64; do
     if [[ $arch != riscv64 ]]; then
         coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" > "target/$arch.o"
         coil --fold-calls off --root src --root "$stdlib" examples/emit.coil -- "$arch" flow > "target/$arch-flow.o"
         readelf -Ws "target/$arch.o" | grep 'FUNC .*GLOBAL .* example$'
     fi
-    for example in typed blocks memory narrow callback module data void traps floating records limbs vector; do
+    for example in typed blocks memory narrow callback module void traps floating records limbs vector; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
     for case in reduction loop wide; do

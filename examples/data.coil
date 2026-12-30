@@ -1,7 +1,7 @@
 use armature::data::Pointer;
-use armature::builtins::Native;
-use armature::builtins::linux_target;
-use armature::elf::Module;
+use armature::targets::ObjectWriter;
+use armature::targets::Emitter;
+use armature::targets::open_object;
 use armature::dwarf::Line;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -12,8 +12,8 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn build(Native cpu) -> Result<Module, Error> {
-    let m = Module::unwind(cpu);
+fn build(ObjectWriter m) -> Result<Emitter, Error> {
+    let code = m.code;
     let _ = m.data("prefix", [42 as byte], 1, false)?;
     let _ = m.zeroed("workspace_bytes", 65536, 64)?;
     let _ = m.data("counter", [5 as byte, 0 as byte, 0 as byte, 0 as byte], 4, true)?;
@@ -29,7 +29,7 @@ fn build(Native cpu) -> Result<Module, Error> {
     let status = f.push(Node::Address("status_word"));
     let _ = f.push(Node::Store(status, next));
     f.output = f.push(Node::Direct("update_counter", Vec::new(), Width::I64));
-    let _ = m.function("update", f)?;
+    let _ = code.function("update", f)?;
     let bytes: Vec<byte> = Vec::new();
     for i in 0..40 {
         bytes.push(0);
@@ -45,11 +45,11 @@ fn build(Native cpu) -> Result<Module, Error> {
     let _ = m.zeroed("status_word", 4, 4)?;
     let table = Function::new(Vec::new(), Width::I64);
     table.output = table.push(Node::Address("lookup_table"));
-    let _ = m.function("get_table", table)?;
+    let _ = code.function("get_table", table)?;
     let callback = Function::new(Vec::new(), Width::I64);
     callback.output = callback.push(Node::Address("update_counter"));
-    let _ = m.function("get_callback", callback)?;
-    return Ok(m);
+    let _ = code.function("get_callback", callback)?;
+    return Ok(code);
 }
 
 fn main() {
@@ -57,10 +57,16 @@ fn main() {
     if argv.len() != 2 {
         raise "expected architecture";
     }
-    let cpu = linux_target(argv[1])?;
-    match build(cpu) {
-        Ok(m) => {
-            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 23, 5)])?;
+    let object = open_object(argv[1], true)?;
+    match build(object) {
+        Ok(code) => {
+            let lines = match code.lines {
+                Some(writer) => writer,
+                None => {
+                    raise "target has no source map writer";
+                },
+            };
+            let bytes = lines.finish_debug([new Line(0, 0, "examples/data.coil", 23, 5)])?;
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";
             }
