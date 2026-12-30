@@ -387,6 +387,7 @@ enum Node {
     Const(Width, int),
     WideConst(int, int),
     Join(int, int),
+    Address(string),
     // A distinct, uninitialized, eight-byte aligned object per invocation.
     StackSlot(int),
     AlignedSlot(int, int),
@@ -437,6 +438,7 @@ fn variable_inputs(Node node) -> Option<(int, Vec<int>)> {
 // A store returns the original input value, including any truncated bits.
 fn operands(Node node) -> (int, int) {
     return match node {
+        Node::Address(_) => (-1, -1),
         Node::StackSlot(_) => (-1, -1),
         Node::AlignedSlot(_, _) => (-1, -1),
         Node::Const(_, _) => (-1, -1),
@@ -694,6 +696,17 @@ fn call_value(Vec<Width> widths, Vec<int> args, Width result) -> Result<Width, E
     return Ok(result_value(result));
 }
 
+fn check_symbol(string name) {
+    if name == "" {
+        raise Error::BadSymbol;
+    }
+    for byte_value in to_bytes(name) {
+        if byte_value == 0 {
+            raise Error::BadSymbol;
+        }
+    }
+}
+
 /// Check one instruction against a table of available widths. For global
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
@@ -753,6 +766,10 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             return Ok(Width::I64);
         },
+        Node::Address(name) => {
+            check_symbol(name)?;
+            return Ok(Width::I64);
+        },
         Node::StackSlot(bytes) => {
             if bytes <= 0 {
                 raise Error::InvalidSlot(id, bytes);
@@ -777,14 +794,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(Width::I64);
         },
         Node::Direct(name, args, w) => {
-            if name == "" {
-                raise Error::BadSymbol;
-            }
-            for byte_value in to_bytes(name) {
-                if byte_value == 0 {
-                    raise Error::BadSymbol;
-                }
-            }
+            check_symbol(name)?;
             for arg in args {
                 check_argument(widths, id, arg)?;
             }

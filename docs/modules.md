@@ -119,11 +119,46 @@ named call targets. Reserve distinct names. A call relocation aimed
 at data returns `BadRelocation`. Adding storage leaves function IDs
 unchanged, including for `finish_debug` and unwind tables.
 
-The [complete example](../examples/data.coil) calls a
-[C function](../tests/data.c) that accesses these symbols. For now,
-pass addresses to generated code as arguments or use a linked helper.
-The IR cannot yet materialize a named address, and initializers cannot
-contain linker relocations.
+## Take the address of a symbol
+
+`Node::Address(name)` returns the address of a global or function as
+an I64. Pass a C symbol name without any platform prefix. The symbol
+can be defined later in this module or supplied by the linker. The
+example below exports `uint32_t read_counter(void)` and its counter.
+
+```coil
+use armature::Target;
+use armature::elf::Module;
+use armature::ir::{Function, Node, Width};
+
+fn main() {
+    let m = Module::new(Target::SystemV64);
+    let read = Function::new(Vec::new(), Width::I32);
+    let ptr = read.push(Node::Address("counter"));
+    read.output = read.push(Node::Load(Width::I32, ptr));
+    let _ = m.function("read_counter", read)?;
+    let _ = m.zeroed("counter", 4, 4)?;
+    let object = m.finish();
+}
+```
+
+The address itself has no side effects. Optimization may remove an
+unused address and its linker reference. A load or store through the
+address must match the storage size, alignment and write permissions.
+Use `Node::Indirect` with the correct prototype for a function pointer.
+The verifier checks the name but cannot infer a pointee type or verify
+the signature of an indirect call against the linked definition.
+
+The Linux and macOS targets load through the global offset table (GOT).
+Windows x64 uses RIP-relative LEA for symbols in the linked image. Use
+an import thunk for a function supplied by a DLL. Imported DLL data,
+thread-local addresses and relocations inside initializers need
+additional handling and are outside this API.
+
+The [complete example](../examples/data.coil) reads an external increment,
+updates two module globals, calls a [C function](../tests/data.c) and
+returns addresses of a constant table and a function. Run it on Linux
+x86-64 with these commands.
 
 ```sh
 mkdir -p target
@@ -184,6 +219,14 @@ Other consumers can process the same records independently.
 | `X86Call32` | Four bytes after the call opcode | `R_X86_64_PLT32` | −4 |
 | `ArmCall26` | BL instruction | `R_AARCH64_CALL26` | 0 |
 | `RvCallPair` | AUIPC followed by JALR | `R_RISCV_CALL_PLT` | 0 |
+| `X86Got32` | RIP-relative MOV displacement | `R_X86_64_GOTPCREL` | −4 |
+| `X86Address32` | RIP-relative LEA displacement | `R_X86_64_PC32` for raw artifacts | −4 |
+| `ArmGotPair` | ADRP followed by LDR | `R_AARCH64_ADR_GOT_PAGE` and `R_AARCH64_LD64_GOT_LO12_NC` | 0 |
+| `RvGotPair` | AUIPC followed by LD | `R_RISCV_GOT_HI20` and `R_RISCV_PCREL_LO12_I` | 0 |
+
+A pair occupies eight bytes in the artifact. Its offset points at the
+first instruction. The RISC-V low relocation refers to a local symbol
+at that AUIPC. `Module.call_sites(id)` skips address fixups.
 
 Only execute the code after all patches have been resolved. The byte-only
 `generate` and `generate_graph` helpers return `Error::UnresolvedRelocations`
@@ -395,7 +438,7 @@ Pass source-level C names to declarations, definitions and calls. The
 writer adds the Darwin underscore once, so `adjust` becomes `_adjust`.
 The methods for adding definitions and checking signatures are the same
 as for ELF. Use `finish()?` to handle format limits on file offsets,
-symbol counts and section sizes. For raw artifacts, only `X86Call32`
+symbol counts and section sizes. For raw artifacts, only `X86Call32` and `X86Got32`
 relocations with addend -4 are accepted. The writer sets the four-byte
 displacement to zero in its output copy for the Mach-O linker.
 
@@ -428,7 +471,8 @@ For raw code or artifacts, pass `new Arm64()` from
 or `generate_graph_artifact`. Use `Module::arm64()` with the same
 undecorated C names and `finish()?` as on x86-64. Each raw definition
 must contain whole four-byte instructions. A named call uses an
-aligned `ArmCall26` relocation with zero addend. The writer emits
+aligned `ArmCall26` relocation with zero addend. An address uses
+`ArmGotPair` with zero addend and both instruction immediates cleared. The writer emits
 `ARM64_RELOC_BRANCH26` on a BL instruction.
 
 Pass scalar parameters in source order. Armature assigns integer and
@@ -576,7 +620,7 @@ fn main() {
 
 Use the same `declare`, `function`, `graph`, `define` and `define_artifact`
 methods as for ELF. Handle `finish()?` errors for oversized objects.
-Raw artifacts must use Win64 code and `X86Call32` fixups with addend
+Raw artifacts must use Win64 code and `X86Call32` or `X86Address32` fixups with addend
 -4. The writer emits `IMAGE_REL_AMD64_REL32` with an inline zero
 displacement and keeps the original code intact. Long symbol names
 go in the COFF string table. To generate the

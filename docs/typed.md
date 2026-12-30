@@ -54,6 +54,7 @@ that change definition order.
 | `Node::StoreNarrow(size, address, value)` | Write the low byte or halfword and return the full input |
 | `Node::LoadAt(w, p, off)`, `Node::StoreAt(p, off, v)` | Access a [fixed byte offset](memory.md#constant-byte-offsets) from p |
 | `Node::LoadNarrowAt(size, ext, w, p, off)`, `Node::StoreNarrowAt(size, p, off, v)` | Access a byte or halfword at a fixed offset |
+| `Node::Address(name)` | Get a [global or function address](modules.md#take-the-address-of-a-symbol) as I64 |
 | `Node::Direct(name, args, result)` | Call a [linker symbol](calls.md#calling-by-name) with integer arguments |
 | `Node::Indirect(pointer, args, prototype)` | Invoke a [typed C callback](calls.md#calling-through-a-function-pointer) with checked argument types |
 | `Node::Call(pointer, args, result)` | Invoke a [C function pointer](calls.md) with the supplied argument IDs |
@@ -639,7 +640,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `InvalidSlot(id, bytes)` | A [local object](memory.md#local-stack-storage) needs a positive byte count |
 | `InvalidAlignment(id, alignment)` | Use 8 or 16 bytes and check the target stack alignment |
 | `FrameLimit(id)` | Spills, local objects and padding exceed the 4,080-byte fixed frame limit |
-| `BadSymbol` | The export name is empty or contains a NUL |
+| `BadSymbol` | A symbol name is empty or contains a NUL |
 | `Unsupported(reason)` | A target declined a feature |
 
 ## Stack use

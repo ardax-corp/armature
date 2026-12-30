@@ -298,6 +298,7 @@ fn check_with(
                     raise "two-address operation overwrites right operand";
                 }
             },
+            Node::Address(_) => {},
             Node::StackSlot(_) => {
                 raise "stack objects require the scalar frame planner";
             },

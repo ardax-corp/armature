@@ -110,6 +110,7 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
             off,
         ) => Node::LoadNarrowAt(size, ext, w, ids[p], off),
         Node::StoreNarrowAt(size, p, off, v) => Node::StoreNarrowAt(size, ids[p], off, ids[v]),
+        Node::Address(name) => Node::Address(name),
         Node::StackSlot(bytes) => Node::StackSlot(bytes),
         Node::AlignedSlot(bytes, a) => Node::AlignedSlot(bytes, a),
         Node::Const(w, n) => Node::Const(w, n),

@@ -3,6 +3,7 @@ use collections::map::HashMap;
 // Format-independent code collection. A target supplies emission callbacks
 // and the size of each supported relocation field (zero rejects a fixup).
 use armature::Artifact;
+use armature::call_relocation;
 use armature::Relocation;
 use armature::CompileError;
 use armature::ir::check_signature;
@@ -105,10 +106,10 @@ impl Unit {
         let offset = 0;
         if index == self.segments.len() {
             let segment = Segment::new(kind);
-            offset = segment.append(symbol, alignment, size, bytes)?;
+            offset = segment.append(name, symbol, alignment, size, bytes)?;
             self.segments.push(segment);
         } else {
-            offset = self.segments[index].append(symbol, alignment, size, bytes)?;
+            offset = self.segments[index].append(name, symbol, alignment, size, bytes)?;
         }
         let _ = self.names.insert(name, SymbolKind::Data);
         return Ok(offset);
@@ -145,7 +146,8 @@ impl Unit {
             if symbol_bytes(r.symbol).is_err() {
                 raise Error::BadSymbol;
             }
-            if self.names.get_or(r.symbol, SymbolKind::External) == SymbolKind::Data {
+            if call_relocation(r.kind) &&
+               self.names.get_or(r.symbol, SymbolKind::External) == SymbolKind::Data {
                 raise Error::BadRelocation;
             }
             records.push(new Relocation(r.offset, r.kind, r.symbol, r.addend));
@@ -156,7 +158,7 @@ impl Unit {
         }
         let _ = self.names.insert(name, SymbolKind::Function);
         for r in records {
-            if !self.names.contains(r.symbol) {
+            if call_relocation(r.kind) && !self.names.contains(r.symbol) {
                 let _ = self.names.insert(r.symbol, SymbolKind::External);
             }
         }
@@ -211,12 +213,19 @@ impl Unit {
 class Text {
     pub indices: HashMap<string, int>,
     pub imports: Vec<Vec<byte>>,
+    pub called: Vec<bool>,
     pub starts: Vec<int>,
     pub size: int,
     pub count: int,
 }
 
 fn text_layout(Vec<Definition> functions) -> Text {
+    return module_layout(functions, Vec::new());
+}
+
+// Both code and data definitions precede imports in the symbol index.
+// Address-only references may resolve to either kind of definition.
+fn module_layout(Vec<Definition> functions, Vec<Segment> segments) -> Text {
     let indices: HashMap<string, int> = HashMap::new();
     let imports: Vec<Vec<byte>> = Vec::new();
     let starts: Vec<int> = Vec::with_capacity(functions.len());
@@ -229,14 +238,24 @@ fn text_layout(Vec<Definition> functions) -> Text {
         size = size + f.body.len();
         count = count + f.relocations.len();
     }
+    for segment in segments {
+        for item in segment.items {
+            indices.insert(item.symbol, indices.len());
+        }
+    }
+    let defined = indices.len();
+    let called: Vec<bool> = Vec::new();
     for f in functions {
         for r in f.relocations {
-            if !indices.contains(r.symbol) {
-                indices.insert(r.symbol, functions.len() + imports.len());
-                let name = to_bytes(r.symbol);
-                imports.push(name);
+            let index = indices.get_or(r.symbol, -1);
+            if index < 0 {
+                indices.insert(r.symbol, defined + imports.len());
+                imports.push(to_bytes(r.symbol));
+                called.push(call_relocation(r.kind));
+            } else if index >= defined && call_relocation(r.kind) {
+                called[index - defined] = true;
             }
         }
     }
-    return new Text(indices, imports, starts, size, count);
+    return new Text(indices, imports, called, starts, size, count);
 }

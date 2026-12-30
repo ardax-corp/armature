@@ -59,6 +59,27 @@ def check_sections(path, machine, storage=False):
             "workspace_bytes": (by_name[".bss"], 0, 65536),
             "status_word": (by_name[".bss"], 65536, 4),
         }
+        # Undefined data has no implied function type. When a function's
+        # address is also taken, it retains its call signature's ELF type.
+        imports = {s: record[1] for (s, index, _, _), record in zip(symbols, records)
+                   if s and not index}
+        assert imports == {"increment": 0x10, "update_counter": 0x12}
+        fixes = list(struct.iter_unpack("<QIIq", section_bytes(rela)))
+        high = {62: 9, 183: 311, 243: 20}[machine]
+        refs = []
+        for i, (site, kind, symbol, addend) in enumerate(fixes):
+            if kind != high:
+                continue
+            refs.append(symbols[symbol][0])
+            assert addend == (-4 if machine == 62 else 0)
+            if machine == 183:
+                assert fixes[i + 1] == (site + 4, 312, symbol, 0)
+            if machine == 243:
+                anchor = fixes[i + 1][2]
+                assert fixes[i + 1] == (site + 4, 24, anchor, 0)
+                assert symbols[anchor][1:] == (text, site, 0)
+                assert records[anchor][1] == 0
+        assert refs == ["counter", "increment", "status_word", "lookup_table", "update_counter"]
         for label, target in ((".rela.eh_frame", ".eh_frame"),
                               (".rela.debug_info", ".debug_info"),
                               (".rela.debug_line", ".debug_line")):

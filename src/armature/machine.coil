@@ -56,6 +56,7 @@ class Machine {
     pub trap: fn(Code) -> unit,
     // Canonicalize an incoming C _Bool in place, including call results.
     pub import_bool: fn(Code, int) -> unit,
+    pub address: fn(Code, int, string) -> unit,
 }
 
 impl Inputs for Machine {

@@ -8,6 +8,7 @@ enum Storage {
 }
 
 class Item {
+    pub symbol: string,
     pub name: Vec<byte>,
     pub offset: int,
     pub size: int,
@@ -26,7 +27,13 @@ impl Segment {
         return new Segment(kind, 1, 0, Vec::new());
     }
 
-    pub fn append(Vec<byte> name, int alignment, int size, Vec<byte> bytes) -> Result<int, Error> {
+    pub fn append(
+        string symbol,
+        Vec<byte> name,
+        int alignment,
+        int size,
+        Vec<byte> bytes,
+    ) -> Result<int, Error> {
         if alignment <= 0 || alignment > 4096 || (alignment & (alignment - 1)) != 0 {
             raise Error::InvalidAlignment(self.items.len(), alignment);
         }
@@ -40,7 +47,7 @@ impl Segment {
             raise Error::BadBody;
         }
         let start = self.size + padding;
-        self.items.push(new Item(name, start, size, bytes));
+        self.items.push(new Item(symbol, name, start, size, bytes));
         self.size = start + size;
         if alignment > self.alignment {
             self.alignment = alignment;

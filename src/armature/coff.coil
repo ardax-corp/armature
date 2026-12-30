@@ -8,7 +8,7 @@ use armature::Relocation;
 use armature::RelocKind;
 use armature::object::Unit;
 use armature::object::Definition;
-use armature::object::text_layout;
+use armature::object::module_layout;
 use armature::win64::function_body;
 use armature::win64::graph_body;
 use armature::graph::Graph;
@@ -23,7 +23,9 @@ const ADDR32NB = 3; // image-relative RVA
 const READ_DATA = 0x40300040; // read-only initialized data, aligned to four
 
 fn patch_size(int cpu, Relocation r) -> int {
-    if cpu == AMD64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
+    if cpu == AMD64 &&
+       (r.kind == RelocKind::X86Call32 || r.kind == RelocKind::X86Address32) &&
+       r.addend == -4 {
         return 4;
     }
     return 0;
@@ -208,7 +210,7 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    let text = text_layout(functions);
+    let text = module_layout(functions, segments);
     let strings = 4;
     for f in functions {
         if f.name.len() > 8 {
@@ -245,7 +247,6 @@ fn assemble(
         if segment.kind != Storage::Zero {
             symbols += segment.size;
         }
-        total += segment.items.len();
         for item in segment.items {
             if item.name.len() > 8 {
                 strings += item.name.len() + 1;
@@ -321,8 +322,18 @@ fn assemble(
         cursor = symbol(out, f.name, text.starts[i], 1, cursor, 0x20);
         i = i + 1;
     }
-    for name in text.imports {
-        cursor = symbol(out, name, 0, 0, cursor, 0x20);
+    for j in 0..segments.len() {
+        for item in segments[j].items {
+            cursor = symbol(out, item.name, item.offset, first_storage + j, cursor, 0);
+        }
+    }
+    for j in 0..text.imports.len() {
+        let kind = if text.called[j] {
+            0x20
+        } else {
+            0
+        };
+        cursor = symbol(out, text.imports[j], 0, 0, cursor, kind);
     }
     if n > 0 {
         out.word(0x6164782e);
@@ -332,22 +343,17 @@ fn assemble(
         short(out, 0);
         short(out, 3); // section-local .xdata symbol
     }
-    for j in 0..segments.len() {
-        for item in segments[j].items {
-            cursor = symbol(out, item.name, item.offset, first_storage + j, cursor, 0);
-        }
-    }
     out.word(strings);
     for f in functions {
         long_name(out, f.name);
-    }
-    for name in text.imports {
-        long_name(out, name);
     }
     for segment in segments {
         for item in segment.items {
             long_name(out, item.name);
         }
+    }
+    for name in text.imports {
+        long_name(out, name);
     }
     return Ok(out.finish());
 }

@@ -452,6 +452,7 @@ fn emit_body(
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
+            Node::Address(name) => target.address(code, dst, name),
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
             Node::WideConst(_, _) => {},
@@ -733,7 +734,14 @@ fn machine() -> Machine {
         resolve,
         trap,
         import_bool,
+        symbol_address,
     );
+}
+
+fn symbol_address(Code code, int dst, string name) {
+    code.relocate(RelocKind::ArmGotPair, name, 0);
+    code.word(0x90000000 | dst); // ADRP Xd, :got:name
+    code.word(0xf9400000 | (dst << 5) | dst); // LDR Xd, [Xd, :got_lo12:name]
 }
 
 fn import_bool(Code code, int reg) {

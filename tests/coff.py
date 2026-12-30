@@ -51,9 +51,9 @@ def inspect_storage(data):
         name, _, _, length, start, _, _, _, _, attr = struct.unpack_from("<8s6I2HI", data, 20 + i * 40)
         assert (name.rstrip(b"\0"), length, attr) == (label, size, flags)
         assert (start == 0) == (i == 4)
-    for i, (offset, section) in enumerate([(0, 4), (32, 4), (0, 5), (0, 6)]):
-        record = struct.unpack_from("<IhHBB", data, symbols + (count - 4 + i) * 18 + 8)
-        assert record == (offset, section, 0, 2, 0)
+    objects = [struct.unpack_from("<IhHBB", data, symbols + i * 18 + 8) for i in range(count)]
+    assert [entry for entry in objects if entry[1] >= 4] == [
+        (0, 4, 0, 2, 0), (32, 4, 0, 2, 0), (0, 5, 0, 2, 0), (0, 6, 0, 2, 0)]
 
 
 def execute(data):
@@ -84,7 +84,7 @@ def execute(data):
             assert cpu.mem_read(base + begin, 4) == bytes.fromhex("55 48 89 e5")
             assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
             frames.append((base + begin, base + end))
-    assert len(frames) == 19
+    assert len(frames) == 20
     outer, inner = frames[:2]
     walked = []
     def walk(cpu, addr, size, data):

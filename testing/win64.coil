@@ -111,6 +111,9 @@ fn build() -> Result<Vec<byte>, Error> {
         };
         let _ = m.function("relay" + n.show(), body)?;
     }
+    let pointer = Function::new(Vec::new(), w);
+    pointer.output = pointer.push(Node::Address("large_lookup"));
+    let _ = m.function("get_lookup", pointer)?;
     return m.finish();
 }
 

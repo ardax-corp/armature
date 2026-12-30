@@ -34,6 +34,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/void.c "target/$host-v
 target/void-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/data.c "target/$host-data.o" -o target/data-native
 target/data-native
+cc -fPIC -shared -Wl,-z,defs,-z,text -O2 tests/data.c "target/$host-data.o" -o target/data-shared.so
+python3 -c 'import ctypes; assert ctypes.CDLL("./target/data-shared.so").run_data() == 0'
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/floating.c "target/$host-floating.o" -o target/float-native
 target/float-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/records.c "target/$host-records.o" -o target/records-native

@@ -29,6 +29,9 @@ fn build(Module m) -> Result<Vec<byte>, Error> {
     let add = Function::new([w, w], w);
     add.output = add.push(Node::Apply(Binary::Add, 0, 1));
     let _ = m.function("add_words", add)?;
+    let pointer = Function::new(Vec::new(), w);
+    pointer.output = pointer.push(Node::Address("large_lookup"));
+    let _ = m.function("get_lookup", pointer)?;
     return m.finish();
 }
 

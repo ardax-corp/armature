@@ -634,6 +634,7 @@ fn emit_body(
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
+            Node::Address(name) => target.address(code, dst, name),
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
             Node::WideConst(_, _) => {},
@@ -926,7 +927,32 @@ fn machine() -> Machine {
         patch,
         trap,
         import_bool,
+        symbol_address,
     );
+}
+
+fn symbol_address(Code code, int dst, string name) {
+    rip_address(code, dst, name, true);
+}
+
+fn rip_address(Code code, int dst, string name, bool got) {
+    code.emit(0x48 | ((dst >> 3) << 2));
+    code.emit(if got {
+        0x8b
+    } else {
+        0x8d
+    }); // MOV from GOT or LEA
+    code.emit(5 | ((dst & 7) << 3));
+    code.relocate(
+        if got {
+            RelocKind::X86Got32
+        } else {
+            RelocKind::X86Address32
+        },
+        name,
+        -4,
+    );
+    code.word(0);
 }
 
 fn import_bool(Code code, int reg) {

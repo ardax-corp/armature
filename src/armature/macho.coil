@@ -22,7 +22,7 @@ use armature::graph::Graph;
 use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Width;
-use armature::object::text_layout;
+use armature::object::module_layout;
 use string::to_bytes;
 
 const CPU_ARM64 = 0x0100000c;
@@ -35,8 +35,13 @@ const TEXT_OFFSET = 320;
 fn patch_size(int cpu, Relocation r) -> int {
     // X86_64_RELOC_BRANCH measures from the end of the field. The
     // object stores the residual addend inline, which is zero here.
-    if cpu == CPU_X86_64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
+    if cpu == CPU_X86_64 &&
+       (r.kind == RelocKind::X86Call32 || r.kind == RelocKind::X86Got32) &&
+       r.addend == -4 {
         return 4;
+    }
+    if cpu == CPU_ARM64 && r.kind == RelocKind::ArmGotPair && r.addend == 0 {
+        return 8;
     }
     if cpu == CPU_ARM64 && r.kind == RelocKind::ArmCall26 && r.addend == 0 {
         return 4;
@@ -153,28 +158,22 @@ class Payload {
 }
 
 fn layout(Vec<Segment> segments, int used) -> Result<Payload, Error> {
-    let order: Vec<Segment> = Vec::new();
     let bases: Vec<int> = Vec::new();
     let file = used;
     let objects = 0;
-    for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
-        for segment in segments {
-            if segment.kind == kind {
-                used = (used + segment.alignment - 1) & -segment.alignment;
-                if segment.size > 0xffffffff - used {
-                    raise Error::Unsupported("Mach-O storage exceeds format limits");
-                }
-                order.push(segment);
-                bases.push(used);
-                used += segment.size;
-                objects += segment.items.len();
-                if kind != Storage::Zero {
-                    file = used;
-                }
-            }
+    for segment in segments {
+        used = (used + segment.alignment - 1) & -segment.alignment;
+        if segment.size > 0xffffffff - used {
+            raise Error::Unsupported("Mach-O storage exceeds format limits");
+        }
+        bases.push(used);
+        used += segment.size;
+        objects += segment.items.len();
+        if segment.kind != Storage::Zero {
+            file = used;
         }
     }
-    return Ok(new Payload(order, bases, file, used, objects));
+    return Ok(new Payload(segments, bases, file, used, objects));
 }
 
 fn storage_header(Code out, Segment segment, int address, int start) {
@@ -347,12 +346,29 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    let text = text_layout(functions);
+    let order: Vec<Segment> = Vec::new();
+    for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
+        for segment in segments {
+            if segment.kind == kind {
+                order.push(segment);
+            }
+        }
+    }
+    let text = module_layout(functions, order);
     let indices = text.indices;
     let imports = text.imports;
     let starts = text.starts;
     let size = text.size;
     let count = text.count;
+    if cpu == CPU_ARM64 && count > 0 {
+        for f in functions {
+            for r in f.relocations {
+                if r.kind == RelocKind::ArmGotPair {
+                    count += 1;
+                }
+            }
+        }
+    }
     let names = 1;
     for f in functions {
         names = names + f.name.len() + 2;
@@ -373,7 +389,7 @@ fn assemble(
     } else {
         compact - start + records * 32
     };
-    let payload = layout(segments, used)?;
+    let payload = layout(order, used)?;
     for segment in payload.sections {
         for item in segment.items {
             names += item.name.len() + 2;
@@ -381,7 +397,7 @@ fn assemble(
     }
     let reloc = (start + payload.file + 7) & -8;
     let symbols = reloc + (count + records) * 8;
-    let total = indices.len() + payload.objects;
+    let total = indices.len();
     let strings = symbols + total * 16;
     let end = (strings + names + 7) & -8;
     if size > 0x7fffffff || total > 0x1000000 || end > 0xffffffff {
@@ -455,22 +471,29 @@ fn assemble(
             j = j - 1;
             let r = records[j];
             let address = starts[i] + r.offset;
-            // Both branch relocations use type 2. The ARM field also
-            // contains the BL opcode, whereas x86 patches just rel32.
-            out.replace_word(
-                start + address,
-                if cpu == CPU_ARM64 {
-                    0x94000000
-                } else {
-                    0
-                },
-            );
-            out.word(address);
             let index = indices.get_or(r.symbol, 0);
-            if index >= functions.len() {
-                index += payload.objects;
+            if r.kind == RelocKind::ArmGotPair {
+                // The load follows ADRP, so its relocation must come first.
+                out.word(address + 4);
+                out.word(0x6c000000 | index); // GOT_LOAD_PAGEOFF12
+                out.word(address);
+                out.word(0x5d000000 | index); // GOT_LOAD_PAGE21
+            } else if r.kind == RelocKind::X86Got32 {
+                out.replace_word(start + address, 0);
+                out.word(address);
+                out.word(0x3d000000 | index); // GOT_LOAD
+            } else {
+                out.replace_word(
+                    start + address,
+                    if cpu == CPU_ARM64 {
+                        0x94000000
+                    } else {
+                        0
+                    },
+                );
+                out.word(address);
+                out.word(0x2d000000 | index); // branch
             }
-            out.word(0x2d000000 | index); // branch, external, 4 bytes, PC relative
         }
     }
     i = records;

@@ -23,6 +23,7 @@ use armature::scalar_graph::lower_packed_with;
 use armature::vector_packed::Packing;
 use armature::wide_div::as_graph;
 use armature::x64::emit_nodes;
+use armature::x64::rip_address;
 use armature::x64::float_target;
 use armature::x64::machine;
 use armature::x64::setup_frame;
@@ -58,8 +59,13 @@ fn checked_frame(Code code, int size, bool enter) {
     frame_change(code, size, enter);
 }
 
+fn symbol_address(Code code, int dst, string name) {
+    rip_address(code, dst, name, false);
+}
+
 fn target() -> Machine {
     let m = machine();
+    m.address = symbol_address;
     m.frame = checked_frame;
     m.ret = return_frame;
     m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 16, -1, []);

@@ -35,25 +35,25 @@ def inspect(data):
     assert data[section:section + 7] == b"__text\0"
     assert data[section + 16:section + 23] == b"__TEXT\0"
     size, text, align, reloc, count = struct.unpack_from("<Q4I", data, section + 40)
-    assert align == 4 and text % 16 == 0 and count == 3
+    assert align == 4 and text % 16 == 0 and count == (5 if ARM else 4)
     sym, n, strings, length = struct.unpack_from("<4I", data, cmds[2] + 8)
-    assert n == 7 and strings + length == len(data)
-    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 6, 6, 1)
+    assert n == 8 and strings + length == len(data)
+    assert struct.unpack_from("<6I", data, cmds[11] + 8) == (0, 0, 0, 7, 7, 1)
     symbols = []
     for i in range(n):
         index, flags, address = struct.unpack_from("<IIQ", data, sym + 16 * i)
         name = data[strings + index:].split(b"\0", 1)[0]
-        assert flags == [0x10F, 0x10F, 0x30F, 0x30F, 0x40F, 0x50F, 1][i]
-        if i < 2:
+        assert flags == [0x10F, 0x10F, 0x10F, 0x30F, 0x30F, 0x40F, 0x50F, 1][i]
+        if i < 3:
             assert address % 16 == 0 and address < size
         symbols.append((name, address))
     assert [name for name, _ in symbols] == [
-        b"_combine", b"_add_words", b"_seed", b"_large_lookup", b"_change_me", b"_zero_buffer", b"_adjust"]
-    assert symbols[3][1] == symbols[2][1] + 32
+        b"_combine", b"_add_words", b"_get_lookup", b"_seed", b"_large_lookup", b"_change_me", b"_zero_buffer", b"_adjust"]
+    assert symbols[4][1] == symbols[3][1] + 32
     for i, label, segment, length, power, index in (
-            (2, b"__const", b"__TEXT", 33, 5, 2),
-            (3, b"__data", b"__DATA", 1, 0, 4),
-            (4, b"__bss", b"__DATA", 65536, 6, 5)):
+            (2, b"__const", b"__TEXT", 33, 5, 3),
+            (3, b"__data", b"__DATA", 1, 0, 5),
+            (4, b"__bss", b"__DATA", 65536, 6, 6)):
         name, group, addr, span, off, align, _, _, flags = struct.unpack_from(
             "<16s16s2Q5I", data, section + i * 80)
         assert (name.rstrip(b"\0"), group.rstrip(b"\0")) == (label, segment)
@@ -61,27 +61,34 @@ def inspect(data):
         assert addr % (1 << power) == 0
         assert (off, flags) == ((0, 1) if i == 4 else (text + addr, 0))
     assert len(data) < 4096
-    # Verify both compact-unwind records, including section-relative
+    # Verify compact-unwind records, including section-relative
     # references, actual function lengths and the frame instructions.
     unwind = section + 80
     assert data[unwind:unwind+20] == b"__compact_unwind__LD"
     addr, length, off, power, fixes, total, flags = struct.unpack_from("<2Q5I", data, unwind + 32)
     assert (addr, length, off, power, fixes, total, flags) == (
-        (size + 7) & -8, 64, text + addr, 3, reloc + 24, 2, 0x02000000)
-    for i, (_, start) in enumerate(symbols[:2]):
+        (size + 7) & -8, 96, text + addr, 3, reloc + count * 8, 3, 0x02000000)
+    for i, (_, start) in enumerate(symbols[:3]):
         record = struct.unpack_from("<QIIQQ", data, off + i * 32)
         assert record == (start, record[1], 0x04000000 if ARM else 0x01000000, 0, 0)
-        assert struct.unpack_from("<II", data, fixes + (1-i) * 8) == (32*i, 0x06000001)
+        assert struct.unpack_from("<II", data, fixes + (2-i) * 8) == (32*i, 0x06000001)
         end = start + record[1]
-        assert start < end <= (symbols[1][1] if i == 0 else size)
+        assert start < end <= (symbols[i + 1][1] if i < 2 else size)
         if ARM:
             assert struct.unpack_from("<2I", data, text + start) == (0xA9BF7BFD, 0x910003FD)
             assert struct.unpack_from("<2I", data, text + end - 8) == (0xA8C17BFD, 0xD65F03C0)
         else:
             assert data[text + start:text + start + 4] == bytes.fromhex("55 48 89 e5")
             assert data[text + end - 2:text + end] == bytes.fromhex("5d c3")
+    previous = size
+    kinds = [0x6C000004, 0x5D000004] if ARM else [0x3D000004]
+    for kind in kinds:
+        offset, info = struct.unpack_from("<II", data, reloc)
+        assert info == kind and symbols[2][1] <= offset <= previous - 4
+        reloc += 8
+        previous = offset
     previous = symbols[1][1]
-    for i, target in enumerate([6, 1, 6]):
+    for i, target in enumerate([7, 1, 7]):
         offset, info = struct.unpack_from("<II", data, reloc + 8 * i)
         assert 0 <= offset <= previous - 4 and info == 0x2D000000 | target
         if ARM:

@@ -323,3 +323,44 @@ test("function names and call destinations cannot alias data in either order") {
     assert!(matches!(Err(Error::DuplicateSymbol), other.zeroed("declared", 8, 8)));
     assert!(matches!(Ok(1), other.define("shared", [195 as byte])));
 }
+
+test("symbol addresses survive remapping and stay out of call site maps") {
+    let w = Width::I64;
+    let f = Function::new(Vec::new(), w);
+    f.output = f.push(Node::Address(""));
+    assert!(matches!(Err(Error::BadSymbol), verify(f)));
+    f.nodes[0] = Node::Address("bad\0name");
+    assert!(matches!(Err(Error::BadSymbol), verify(f)));
+    f.nodes[0] = Node::Address("unused");
+    let ptr = f.push(Node::Address("global"));
+    f.output = f.push(Node::Direct("take_pointer", [ptr], w));
+    let live = remove_unused(forward_loads(f));
+    assert!(live.nodes.len() == 2);
+    assert!(matches!(Err(Error::UnresolvedRelocations), generate(new SystemV(), live)));
+    let output = generate_artifact(new SystemV(), live)?;
+    assert!(output.relocations.len() == 2);
+    assert!(output.relocations[0].kind == RelocKind::X86Got32);
+    assert!(output.relocations[0].symbol == "global");
+    let m = Module::new(Target::SystemV64);
+    let id = m.function("get", live)?;
+    let calls = m.call_sites(id)?;
+    assert!(calls.len() == 1);
+    let (at, symbol) = calls[0];
+    assert!(symbol == "take_pointer" && at + 1 == output.relocations[1].offset);
+    let _ = m.zeroed("global", 16, 8)?;
+    let _ = m.function("again", live)?;
+    assert!(m.finish() == m.finish());
+}
+
+test("AArch64 address fixups reserve the entire pair") {
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(Node::Address("value"));
+    let output = generate_artifact(new Aapcs(), f)?;
+    assert!(output.relocations[0].kind == RelocKind::ArmGotPair);
+    let m = Module::new(Target::Aapcs64);
+    output.relocations[0].offset = output.bytes.len() - 4;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("address", output)));
+    output.relocations[0].offset = 0;
+    output.relocations[0].addend = 4;
+    assert!(matches!(Err(Error::BadRelocation), m.define_artifact("address", output)));
+}

@@ -3,6 +3,7 @@ use armature::builtins::linux_target;
 use armature::elf::Module;
 use armature::dwarf::Line;
 use armature::ir::Node;
+use armature::ir::Binary;
 use armature::ir::Width;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -16,10 +17,25 @@ fn build(Native cpu) -> Result<Module, Error> {
     let _ = m.zeroed("workspace_bytes", 65536, 64)?;
     let _ = m.data("counter", [5 as byte, 0 as byte, 0 as byte, 0 as byte], 4, true)?;
     let _ = m.data("lookup_table", [7 as byte, 11 as byte, 13 as byte], 32, false)?;
-    let _ = m.zeroed("status_word", 4, 4)?;
+
     let f = Function::new(Vec::new(), Width::I64);
+    let address = f.push(Node::Address("counter"));
+    let value = f.push(Node::Load(Width::I32, address));
+    let delta = f.push(Node::Address("increment"));
+    let step = f.push(Node::Load(Width::I32, delta));
+    let next = f.push(Node::Apply(Binary::Add, value, step));
+    let _ = f.push(Node::Store(address, next));
+    let status = f.push(Node::Address("status_word"));
+    let _ = f.push(Node::Store(status, next));
     f.output = f.push(Node::Direct("update_counter", Vec::new(), Width::I64));
     let _ = m.function("update", f)?;
+    let _ = m.zeroed("status_word", 4, 4)?;
+    let table = Function::new(Vec::new(), Width::I64);
+    table.output = table.push(Node::Address("lookup_table"));
+    let _ = m.function("get_table", table)?;
+    let callback = Function::new(Vec::new(), Width::I64);
+    callback.output = callback.push(Node::Address("update_counter"));
+    let _ = m.function("get_callback", callback)?;
     return Ok(m);
 }
 
@@ -31,7 +47,7 @@ fn main() {
     let cpu = linux_target(argv[1])?;
     match build(cpu) {
         Ok(m) => {
-            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 21, 5)])?;
+            let bytes = m.finish_debug([new Line(0, 0, "examples/data.coil", 22, 5)])?;
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";
             }

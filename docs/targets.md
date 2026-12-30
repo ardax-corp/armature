@@ -133,9 +133,14 @@ bytes. Register and offset arguments are Coil integers.
 | `resolve(code, site, destination)` | Patch a short conditional jump. Return false on a range miss |
 | `trap(code)` | Emit a synchronous trap instruction. Preserve the first two integer argument registers |
 | `import_bool(code, reg)` | Normalize an incoming C Boolean to I32 zero or one in place without disturbing other registers |
+| `address(code, dst, name)` | Emit a named address into the destination register and record the fixup |
 
-Append `import_bool` after `trap` when migrating an existing machine.
-Use an empty callback if the ABI already guarantees a widened zero or one.
+When migrating an existing machine, append `address` after `import_bool`.
+The address callback must preserve all other live registers. Record a
+[relocation](modules.md#code-and-relocation-records) for the displacement
+or instruction pair. A custom backend without symbol support should
+reject `Node::Address` before emission. For `import_bool`, use an empty
+callback if the ABI already guarantees a widened zero or one.
 For a target with
 one branch range, use the same patch function for `resolve` and `patch`.
 

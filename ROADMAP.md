@@ -165,8 +165,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
 4. **Cross-compilation and SIMD.** ELF, Mach-O and COFF modules export
    [static data](docs/modules.md#export-static-data) with separate
-   constant, mutable and zero-filled storage. Add address materialization
-   and data relocations. Separate ISA, ABI, object format and
+   constant, mutable and zero-filled storage. All six targets support
+   [named addresses](docs/modules.md#take-the-address-of-a-symbol). Add
+   relocations inside data initializers. Separate ISA, ABI, object format and
    CPU features in target descriptions. The [macOS writer](docs/modules.md#macos-x86-64)
    links x86-64 and [Apple Silicon](docs/modules.md#apple-silicon) objects
    with freestanding C code under ld64.lld. Apple arm64 supports

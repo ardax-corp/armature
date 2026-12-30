@@ -153,7 +153,14 @@ fn machine() -> Machine {
         resolve,
         trap,
         import_bool,
+        symbol_address,
     );
+}
+
+fn symbol_address(Code code, int dst, string name) {
+    code.relocate(RelocKind::RvGotPair, name, 0);
+    code.word(0x17 | (dst << 7)); // AUIPC rd, %got_pcrel_hi(name)
+    i_type(code, 0x3003, dst, dst, 0); // LD rd, %pcrel_lo(anchor)(rd)
 }
 
 // LP64D widens unsigned byte arguments and results to XLEN.
@@ -538,6 +545,7 @@ fn emit_range(
             },
             // The public entry points dispatch floating-point IR separately.
             Node::Word(_, _) => {},
+            Node::Address(name) => target.address(code, dst, name),
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
             Node::WideConst(_, _) => {},

@@ -59,6 +59,17 @@ enum RelocKind {
     X86Call32,
     ArmCall26,
     RvCallPair,
+    X86Got32,
+    X86Address32,
+    ArmGotPair,
+    RvGotPair,
+}
+
+/// Only control-transfer fixups describe calls or require a function symbol.
+fn call_relocation(RelocKind kind) -> bool {
+    return kind == RelocKind::X86Call32 ||
+           kind == RelocKind::ArmCall26 ||
+           kind == RelocKind::RvCallPair;
 }
 
 class Relocation {
