@@ -1272,12 +1272,12 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 760 allocation calls, 204 structural comparisons,
-153 string comparisons, 4537 length reads,
+elements. Link-time wrappers forward 761 allocation calls, 204 structural comparisons,
+153 string comparisons, 4540 length reads,
 102 word views, 51 packed single-precision views, 2239 indexed reads, 679 two-word reads,
-221 row conversion calls, 335 reservations, 3 bulk fills, 932 two-word appends, 119 two-word stores,
+221 row conversion calls, 336 reservations, 1 range append, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 210 appends, 34 reference stores, 2719 retains and 1625 release calls to the
+checks, 211 appends, 34 reference stores, 2720 retains and 1625 release calls to the
 real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -1382,6 +1382,40 @@ read and return. Word storage accepts scalar values. Packed byte storage
 requires a range proof for every append. Pointer storage accepts
 [borrowed heap arguments](#build-vectors-of-borrowed-references) and
 [fresh objects](#move-a-fresh-object-into-a-vector).
+
+### Append an integer range
+
+Armature's `prepend<int>` specialization takes a runtime context, an
+I64 head and a borrowed integer vector. It returns a new owned vector
+containing the head followed by every element of the input. With the
+driver archive above, compile and exercise it on Linux using
+
+```bash
+scripts/archive-object.sh target/driver.ccoil --closure \
+    'coil::words::prepend$inst$int' x86_64 target/extend.o \
+    --coil-unwind panic --defer queue_cleanup --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/test-extend tests/self_extend.c target/extend.o
+```
+
+A runtime providing `coil_native_host` must support operation 174
+(`vec_extend_range`) with layout zero and four argument words in order.
+Pass the current destination handle, source handle, inclusive start
+and exclusive end. The operation appends in place. Its I64 result is
+the first source index still to process. Return the end for a complete
+copy or the start to decline without changing the vector. The compiler
+checks for a pending panic before using the result.
+
+The importer also lowers a stopped integer vector push of a contiguous
+load at offset zero to this operation. If the first request leaves work,
+that loop can issue another request for the remaining range. Coil's
+checked scalar loop resumes at the returned index. A failure at either
+request queues the latest destination handle once. The caller keeps
+the source. Other vector push expressions, shifted loads and packed
+byte destinations are outside this path.
+
+The optimizer can synthesize both copy instructions without a source
+span. In that case the trap site carries the unknown file ID
+`0xffffffff`. The scalar index and append still have their own sites.
 
 ### Move a completed vector into a new object
 

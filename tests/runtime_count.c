@@ -35,16 +35,22 @@ long __wrap_coil_native_array_push(long ctx, long array, long value) {
     return __real_coil_native_array_push(ctx, array, value);
 }
 
-static unsigned keeps, copies, reserves, fills;
+static unsigned keeps, copies, reserves, fills, extends;
 extern long __real_coil_native_host(long, long, long, const long *, long);
 long __wrap_coil_native_host(long ctx, long id, long layout, const long *args, long count) {
+    if (id == 174) {
+        if (!ctx || layout || count != 4 || !args[0] || !args[1] ||
+            args[0] == args[1] || args[2] || args[3] != 3) abort();
+        ++extends;
+        return __real_coil_native_host(ctx, id, layout, args, count);
+    }
     if (id == 175) {
         if (!ctx || layout || count != 3 || !args[0] || !args[1] || args[2] != 5) abort();
         ++fills;
         return __real_coil_native_host(ctx, id, layout, args, count);
     }
     if (id == 113) {
-        if (!ctx || layout || count != 2 || !args[0] || (args[1] != 3 && args[1] != 5)) abort();
+        if (!ctx || layout || count != 2 || !args[0] || (args[1] < 3 || args[1] > 5)) abort();
         ++reserves;
         return __real_coil_native_host(ctx, id, layout, args, count);
     }
@@ -175,7 +181,7 @@ long __wrap_coil_native_rc(long ctx, long word, long how) {
 __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "Armature allocations %u lengths %u reads %u writes %u retains %u "
             "releases %u empty %u zero_retains %u keeps %u copies %u views %u singles %u unique %u pushes %u "
-            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u reserves %u fills %u conversions %u\n",
+            "replacements %u detachments %u structural %u strings %u lanes %u appends %u stores %u reserves %u fills %u extends %u conversions %u\n",
             allocations, lengths, reads, writes, retains, releases, empty_releases, zero_retains, keeps, copies,
-            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores, reserves, fills, conversions);
+            views, singles, unique, pushes, replacements, detachments, structural, strings, lanes, appends, stores, reserves, fills, extends, conversions);
 }

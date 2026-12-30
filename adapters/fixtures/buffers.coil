@@ -225,3 +225,13 @@ fn prepend_rows(Vec<int> head, Vec<Vec<int>> tail) -> Vec<Vec<int>> {
     }
     return values;
 }
+
+#[inline(never)]
+fn prepend_numbers(int head, Vec<int> tail) -> Vec<int> {
+    let values: Vec<int> = Vec::with_capacity(tail.len() + 1);
+    values.push(head);
+    for value in tail {
+        values.push(value);
+    }
+    return values;
+}

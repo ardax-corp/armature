@@ -33,6 +33,9 @@ target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     'coil::words::prepend$inst$armature::ir::Node' "$work/prepend.cnmir" >/dev/null
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     'coil::words::prepend$inst$armature::ir::Node$own' "$work/prepend-own.cnmir" >/dev/null
+target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
+    'coil::words::prepend$inst$int' "$work/extend.cnmir" >/dev/null
+python3 -B testing/extend.py "$work/extend.cnmir"
 python3 -B testing/prepend.py "$work/prepend.cnmir" "$work/prepend-own.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
@@ -48,7 +51,7 @@ python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
-    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move rows prepend; do
+    for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move rows prepend extend; do
         archive=$work/driver.ccoil
         case "$fixture" in
             emit) names=$emit ;;
@@ -58,6 +61,7 @@ for arch in "${targets[@]}"; do
             references) names='index_buffers,alternate,repeat_buffer,index_buffers$own,alternate$own,repeat_buffer$own'; archive=$work/buffers.ccoil ;;
             move) names=build_buffers; archive=$work/buffers.ccoil ;;
             rows) names='build_rows,build_rows$own'; archive=$work/buffers.ccoil ;;
+            extend) names='coil::words::prepend$inst$int' ;;
             prepend) names='coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width,coil::words::prepend$inst$armature::ir::Node$own,coil::words::prepend$inst$armature::ir::Width$own' ;;
             encode) names=encode_words; archive=$work/buffers.ccoil ;;
             new) names='armature::graph::Block::new,armature::graph::Block::new$own' ;;
@@ -79,7 +83,7 @@ for arch in "${targets[@]}"; do
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
             case "$fixture" in
-                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move|rows|prepend)
+                new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move|rows|prepend|extend)
                     flags+=(--defer queue_cleanup) ;;
             esac
             if [[ $mode == optimized ]]; then flags+=(--optimize); fi
@@ -90,5 +94,5 @@ for arch in "${targets[@]}"; do
         done
         cmp "$work/normal" "$work/optimized"
     done
-    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes, borrowed, consumed and moved references, generic reference copies, nested constructors and helper failures"
+    echo "$arch passed Armature byte, word and constant emission, branch patching, register encoding, retained buffers, shared block construction, block and SSA insertion, call result selection, width normalization, operand queries, retained element scans, wide division detection, literal folding, integer comparisons, flow propagation, vector constructors, single and dual builder loops, packed bytes, borrowed, consumed and moved references, generic reference copies, integer range appends, nested constructors and helper failures"
 done

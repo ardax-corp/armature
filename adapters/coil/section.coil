@@ -1533,13 +1533,28 @@ impl Reader {
         self.vector_host(block, handler, context, trace, dst, 113, [vector, capacity]);
     }
 
-    // The optimized loop uses the runtime's counted reference fill and
-    // retains its scalar fallback. Both paths use the same storage check.
-    fn fill_references(Source entry, Source block, string handler, int context, Trace trace) {
+    // Each bulk operation mutates the vector in place. The normal
+    // scalar fallback remains available if a range cannot be copied.
+    fn bulk_append(Source entry, Source block, string handler, int context, Trace trace) {
         let dst = self.value(Width::I64)?;
         self.expect(0)?;
-        self.pad_word(175)?; // vec_fill
+        let host = self.word()?;
         self.expect(0)?;
+        if host == 174 {
+            self.pad_word(4)?;
+            let out = self.builder_handle()?;
+            let src = self.builder_handle()?;
+            if !self.is_borrowed_argument(entry, src) {
+                raise "expected borrowed MIR reference argument";
+            }
+            let start = self.value(Width::I64)?;
+            let end = self.value(Width::I64)?;
+            self.vector_host(block, handler, context, trace, dst, 174, [out, src, start, end]);
+            return;
+        }
+        if host != 175 {
+            raise "unexpected MIR cleanup word";
+        }
         self.pad_word(3)?;
         let vector = self.builder_handle()?;
         let item = self.word()?;
@@ -1548,6 +1563,92 @@ impl Reader {
         }
         let n = self.value(Width::I64)?;
         self.vector_host(block, handler, context, trace, dst, 175, [vector, item, n]);
+    }
+
+    // Consume both private word aliases with the pointer comparison.
+    // The addresses must not escape to ordinary integer expressions.
+    fn vector_distinct(Source entry, Source block, HashMap<int, bool> flags) {
+        self.expect(2)?;
+        self.expect(0)?;
+        let a = self.value(Width::I64)?;
+        let out = self.builder_handle()?;
+        self.expect(6)?;
+        self.expect(2)?;
+        self.expect(0)?;
+        let b = self.value(Width::I64)?;
+        let src = self.builder_handle()?;
+        if !self.is_borrowed_argument(entry, src) {
+            raise "expected borrowed MIR reference argument";
+        }
+        self.expect(4)?;
+        self.expect(5)?;
+        self.expect(0)?;
+        let dst = self.value(Width::Bool)?;
+        self.pad_word(a)?;
+        self.pad_word(b)?;
+        if !self.home_words.insert(a) || !self.home_words.insert(b) {
+            raise "duplicate MIR vector comparison alias";
+        }
+        let _ = flags.insert(dst, false);
+        block.nodes.push(Node::Direct("!distinct", [out, src], Width::I64));
+        block.outputs.push(dst);
+    }
+
+    // A stopped integer Push of an unshifted Load copies a contiguous
+    // range. Host 174 returns the first uncopied index for the scalar loop.
+    fn copy_range(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+    ) -> Result<int, string> {
+        let w = Width::I64;
+        let dst = self.builder_handle()?;
+        self.expect(0)?;
+        let start = self.value(w)?;
+        let end = self.value(w)?;
+        self.expect(2)?;
+        let out = self.builder_handle()?;
+        self.expect(1)?;
+        self.expect(2)?;
+        let src = self.builder_handle()?;
+        if !self.is_borrowed_argument(entry, src) {
+            raise "expected borrowed MIR reference argument";
+        }
+        let off = self.value(w)?;
+        self.expect(1)?;
+        let stop = self.value(w)?;
+        if !self.zeros.contains(off) || position(entry.inputs, dst) >= 0 {
+            raise "invalid MIR vector copy";
+        }
+        self.expect(52)?;
+        let retain = self.value(Width::Bool)?;
+        self.pad_word(dst)?;
+        self.expect(0)?;
+        self.expect(0)?;
+        self.pad_word(0)?;
+        self.pad_word(0)?;
+        let zero = self.value(w)?;
+        self.expect(34)?;
+        let clear = self.value(Width::Bool)?;
+        let slot = self.word()?;
+        self.pad_word(zero)?;
+        self.expect(53)?;
+        let release = self.value(Width::Bool)?;
+        for token in [retain, zero, clear, release] {
+            if !self.home_words.insert(token) {
+                raise "duplicate MIR vector copy token";
+            }
+        }
+        let prior = self.builder_handle()?;
+        self.expect(0)?;
+        self.vector_host(block, handler, context, trace, stop, 174, [out, src, start, end]);
+        // The helper mutates in place. The retain/home clear/release
+        // represents one continuing owner, checked in verify_elements.
+        block.nodes.push(Node::Direct("!range_owner", [out, off, prior, slot], w));
+        block.outputs.push(dst);
+        return Ok(dst);
     }
 
     fn vector_host(
@@ -1569,10 +1670,14 @@ impl Reader {
         let count = self.temporary(block, Node::Const(w, values.len()));
         let args: Vec<int> = [context, host, layout, words, count];
         let key = handler + "!runtime";
-        if id == 175 {
+        if id == 174 || id == 175 {
             // verify_elements consumes the extra operand before lowering.
             args.push(values[0]);
-            key = handler + "!reference_fill";
+            key = handler + if id == 174 {
+                "!word_extend"
+            } else {
+                "!reference_fill"
+            };
         }
         block.nodes.push(Node::Direct(key, args, w));
         block.outputs.push(dst);
@@ -5010,8 +5115,26 @@ impl Reader {
                     pending_child = child;
                     continue;
                 }
+                if vector_builder &&
+                   !dual_builder &&
+                   !owned &&
+                   tag == 6 &&
+                   i + 3 <= count &&
+                   self.at + 10 < self.data.len() &&
+                   self.data[self.at + 10] as int == 6 {
+                    self.vector_distinct(entry, block, flags)?;
+                    consumed = i + 3;
+                    continue;
+                }
+                if vector_builder && !dual_builder && !owned && tag == 66 && i + 5 == count {
+                    let copied = self.copy_range(entry, block, handler, context, trace)?;
+                    if !elements.insert(copied, 0) {
+                        raise "duplicate MIR vector copy";
+                    }
+                    break;
+                }
                 if vector_builder && tag == 28 {
-                    self.fill_references(entry, block, handler, context, trace)?;
+                    self.bulk_append(entry, block, handler, context, trace)?;
                     continue;
                 }
                 if vector_builder && (tag == 17 || tag == 60) {
