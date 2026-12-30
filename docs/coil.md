@@ -72,8 +72,8 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
 
 Use these new targets for standalone scalar functions. The current Coil
 runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
-and atomic helper objects require Linux targets. Archive `--debug-lines`
-supports Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
+requires Linux. [Atomic helpers](#link-atomic-word-operations) and archive `--debug-lines`
+support Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
 On macOS `--unwind-tables` requests compact unwind records. Windows
 always emits unwind data for typed functions. The adapter does not
 retarget platform-dependent constants, library names or host-specific
@@ -2276,7 +2276,17 @@ cc -O2 -pthread tests/atomics.c target/atomic-caller.o target/atomic-runtime.o -
 target/atomic-example
 ```
 
-Use `aarch64` for both objects on Linux AArch64. For RV64 with the A
+To cross-compile, replace both occurrences of `x86_64` with `aarch64`,
+`aarch64-macos`, `x86_64-macos` or `x86_64-windows`. On macOS or Windows,
+copy the two objects to the destination and use the portable thread test
+with a native C++ toolchain.
+
+```sh
+clang++ -std=c++17 -O2 tests/platform_atomics.cpp target/atomic-caller.o target/atomic-runtime.o -o target/check-atomics.exe
+./target/check-atomics.exe
+```
+
+For RV64 with the A
 extension use `riscv64+a` for the runtime and `riscv64` for the caller.
 Link with the target toolchain. Run `scripts/check-atomics.sh` after
 `scripts/check-sections.sh` to compare helper bytes with Clang and run the

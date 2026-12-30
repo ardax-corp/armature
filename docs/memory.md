@@ -74,7 +74,7 @@ such accesses. Both modes copy the last partial chunk byte by byte.
 ## Atomic word operations
 
 Use `armature::atomics::atomic_object(arch, cas_name, add_name)` to
-generate one Linux ELF object containing two C-callable functions. The
+generate one ELF, Mach-O or COFF object with two C-callable functions. The
 result is a `Result<Vec<byte>, string>`. Give the functions distinct
 nonempty symbol names and link the object once per program. The helpers
 need no external library. They are separate calls, so callers pay the
@@ -106,9 +106,16 @@ is independent of the build machine.
 
 | Target | Implementation |
 |---|---|
-| `x86_64` | Locked CMPXCHG and XADD |
-| `aarch64` | LDAXR and STLXR loops without an LSE requirement |
+| `x86_64`, `x86_64-macos` | Locked CMPXCHG and XADD with System V registers |
+| `x86_64-windows` | Locked CMPXCHG and XADD with Windows x64 registers |
+| `aarch64`, `aarch64-macos` | LDAXR and STLXR loops without an LSE requirement |
 | `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD.D.AQRL |
+
+These helpers are leaf functions. They preserve the stack pointer and
+do not need a frame. Pass C symbol names without a leading underscore
+on macOS. Use 64-bit integer types for expected values, new values,
+deltas and results on every platform, including Windows where C `long`
+is 32 bits.
 
 The RISC-V helper requires the A extension. The ordinary `riscv64`
 profile is rejected for helper generation. The linker merges the helper's

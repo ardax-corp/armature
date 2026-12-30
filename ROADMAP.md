@@ -89,7 +89,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    can share explicitly initialized storage with C or use the checked
    [per-context table](docs/coil.md#use-per-context-coil-statics). [Raw loads and stores](docs/coil.md#compile-raw-memory-operations)
    have opt-in native lowering. [Atomic word operations](docs/coil.md#link-atomic-word-operations)
-   use reusable target objects. [Function parameters](docs/coil.md#dispatch-function-parameters)
+   use reusable ELF, Mach-O and COFF helpers. [Function parameters](docs/coil.md#dispatch-function-parameters)
    support scalar indirect calls through explicit runtime dispatchers,
    [borrowed closures with scalar captures](docs/coil.md#borrow-a-closure-with-scalar-captures),
    [closure factories and forwarding wrappers with caller storage](docs/coil.md#return-a-closure-to-its-caller),

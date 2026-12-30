@@ -3,6 +3,12 @@
 // alignment and uses atomic operations for all concurrent accesses.
 use armature::Code;
 use armature::elf::Module;
+use armature::coff::Module as Coff;
+use armature::macho::Module as Mach;
+use armature::targets::TargetSpec;
+use armature::targets::PlatformAbi;
+use armature::targets::ObjectFormat;
+use armature::targets::Isa;
 use armature::builtins::linux_elf;
 use armature::rv64::Rv64;
 
@@ -11,25 +17,49 @@ enum Operation {
     FetchAdd,
 }
 
-fn system_v(Operation op) -> Vec<byte> {
+fn x86(Operation op, bool windows) -> Vec<byte> {
     let code = Code::reserve(9);
-    // Expected value or delta in RSI. Both instructions leave the old
-    // value in RAX, including on a failed compare.
+    // Copy expected or delta to RAX, which receives the previous word.
     code.emit(0x48);
     code.emit(0x89);
-    code.emit(0xf0); // mov rax,rsi
+    code.emit(if windows {
+        0xd0
+    } else {
+        0xf0
+    }); // RDX or RSI
     code.emit(0xf0); // lock
-    code.emit(0x48);
+    let compare = op == Operation::CompareExchange;
+    code.emit(if windows && compare {
+        0x4c
+    } else {
+        0x48
+    }); // REX.R for R8
     code.emit(0x0f);
-    if op == Operation::CompareExchange {
+    if compare {
         code.emit(0xb1);
-        code.emit(0x17); // cmpxchg [rdi],rdx
+        code.emit(if windows {
+            0x01
+        } else {
+            0x17
+        }); // [rcx],r8 or [rdi],rdx
     } else {
         code.emit(0xc1);
-        code.emit(0x07); // xadd [rdi],rax
+        code.emit(if windows {
+            0x01
+        } else {
+            0x07
+        }); // [rcx],rax or [rdi],rax
     }
     code.emit(0xc3);
     return code.finish();
+}
+
+fn system_v(Operation op) -> Vec<byte> {
+    return x86(op, false);
+}
+
+fn win64(Operation op) -> Vec<byte> {
+    return x86(op, true);
 }
 
 fn aapcs(Operation op) -> Vec<byte> {
@@ -76,32 +106,67 @@ fn lp64d_a(Operation op) -> Vec<byte> {
 /// Link one copy of this object per program. The symbol names are supplied
 /// by the embedding driver. Keep the RV64 A requirement off baseline objects.
 fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, string> {
-    let target = linux_elf(
-        if arch == "riscv64+a" {
-            "riscv64"
+    let atomic_rv = arch == "riscv64+a";
+    let name = if atomic_rv {
+        "riscv64"
+    } else {
+        arch
+    };
+    let spec = TargetSpec::parse(name)?;
+    if spec.isa() == Isa::Riscv64 && !atomic_rv {
+        raise "atomic operations require riscv64+a";
+    }
+    let emit = match spec.abi {
+        PlatformAbi::LinuxSystemV => system_v,
+        PlatformAbi::MacX86_64 => system_v,
+        PlatformAbi::WindowsX64 => win64,
+        PlatformAbi::LinuxAapcs64 => aapcs,
+        PlatformAbi::AppleArm64 => aapcs,
+        PlatformAbi::LinuxLp64d => lp64d_a,
+    };
+    let compare = emit(Operation::CompareExchange);
+    let increment = emit(Operation::FetchAdd);
+    // These are stackless leaves. Use raw definitions without frame records.
+    if spec.format() == ObjectFormat::Coff {
+        let writer = Coff::x86_64();
+        if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
+            raise "invalid or duplicate atomic symbol";
+        }
+        return match writer.finish() {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                raise "cannot emit atomic COFF object";
+            },
+        };
+    }
+    if spec.format() == ObjectFormat::MachO {
+        let writer = if spec.isa() == Isa::Aarch64 {
+            Mach::arm64()
         } else {
-            arch
-        },
-    )?;
-    let emit = if arch == "x86_64" {
-        system_v
-    } else if arch == "aarch64" {
-        aapcs
-    } else if arch == "riscv64+a" {
+            Mach::x86_64()
+        };
+        if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
+            raise "invalid or duplicate atomic symbol";
+        }
+        return match writer.finish() {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                raise "cannot emit atomic Mach-O object";
+            },
+        };
+    }
+    let target = linux_elf(name)?;
+    if atomic_rv {
         let isa = "rv64i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0";
         target.attributes = Some((".riscv.attributes", 0x70000003, Rv64::isa_attributes(isa)));
-        lp64d_a
-    } else {
-        raise "atomic operations require riscv64+a";
-    };
+    }
     let module = match Module::with_target(target) {
         Ok(m) => m,
         Err(_) => {
             raise "invalid atomic target";
         },
     };
-    if module.define(cas, emit(Operation::CompareExchange)).is_err() ||
-       module.define(add, emit(Operation::FetchAdd)).is_err() {
+    if module.define(cas, compare).is_err() || module.define(add, increment).is_err() {
         raise "invalid or duplicate atomic symbol";
     }
     return Ok(module.finish());

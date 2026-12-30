@@ -4,7 +4,7 @@ import struct
 import subprocess
 
 from elf_functions import functions
-from sections import fixture_bodies, reject
+from sections import reject
 
 
 def assembly(arch):
@@ -62,14 +62,41 @@ def check(arch, machine):
     print(arch, "atomic helpers match Clang")
 
 
+def coff_text(data):
+    # Both producers emit the code section first, without an optional header.
+    assert struct.unpack_from("<H", data)[0] == 0x8664
+    assert data[20:28] == b".text\0\0\0"
+    size, start = struct.unpack_from("<II", data, 36)
+    return data[start:start + size]
+
+
+def check_win64():
+    # The Win64 argument registers differ from System V. Check the LOCK
+    # prefixes too, since single-threaded emulation cannot observe them.
+    source = """.text
+movq %rdx,%rax
+lock cmpxchgq %r8,(%rcx)
+ret
+.fill 7,1,0x90
+movq %rdx,%rax
+lock xaddq %rax,(%rcx)
+ret
+"""
+    ref = Path("target/win64-atomic-ref.obj")
+    subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-x", "assembler",
+                    "-c", "-", "-o", ref], input=source, text=True, check=True)
+    obj = subprocess.check_output([driver, "x86_64-windows", "--atomic-runtime"])
+    assert coff_text(obj) == coff_text(ref.read_bytes())
+    print("Win64 atomic helpers match Clang")
+
+
 driver = "target/test-section"
-header, bodies = fixture_bodies("atomic")
-names = ",".join(bodies)
+names = "compare_word,increment_word,publish_word"
 path = Path("target/atomic.cnmir")
-data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
-path.write_bytes(data)
+data = path.read_bytes()
 reject(data, "unsupported MIR host 278", names, "--allow-memory")
 baseline = subprocess.run([driver, "riscv64", "--atomic-runtime"], capture_output=True)
 assert baseline.returncode and not baseline.stdout and b"riscv64+a" in baseline.stderr
 for arch, machine in [("x86_64", 62), ("aarch64", 183), ("riscv64", 243)]:
     check(arch, machine)
+check_win64()

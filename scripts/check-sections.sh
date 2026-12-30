@@ -19,6 +19,8 @@ coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_arit
 coil compile --auto-par off --fold-calls off --root "$stdlib" testing/owned_power.coil -o target/owned_power.ccoil
 coil compile --auto-par off --fold-calls off --early-free off --root "$stdlib" \
     adapters/fixtures/temporary.coil -o target/temporary-late.ccoil
+coil compile --allow-memory --auto-par off --fold-calls off --root "$stdlib" \
+    adapters/fixtures/atomic.coil -o target/atomic.ccoil
 python3 -B testing/sections.py
 for engine in native wasm; do
     coil --engine "$engine" --auto-par off --fold-calls off --root "$stdlib" \

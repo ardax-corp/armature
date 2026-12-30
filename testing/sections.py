@@ -1408,6 +1408,11 @@ if __name__ == "__main__":
     hosts()
     numeric()
     memory()
+    header, bodies = fixture_bodies("atomic")
+    assert list(bodies) == ["compare_word", "increment_word", "publish_word"]
+    Path("target/atomic.cnmir").write_bytes(
+        header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    )
     callbacks()
     choices()
     captures()

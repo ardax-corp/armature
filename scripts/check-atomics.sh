@@ -3,13 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
-coil compile --allow-memory --auto-par off --fold-calls off --root "${COIL_STDLIB:-../coil-stdlib/src}" \
-    adapters/fixtures/atomic.coil -o target/atomic.ccoil
 LC_ALL=C python3 -B testing/atomic_check.py
 host=$(uname -m)
 cc -O2 -Wall -Wextra -Werror -pthread tests/atomics.c "target/$host-atomic-calls.o" \
     "target/$host-atomics.o" -o target/atomic-threads
 target/atomic-threads
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread tests/platform_atomics.cpp \
+    "target/$host-atomic-calls.o" "target/$host-atomics.o" -o target/platform-atomics
+target/platform-atomics
 echo "$host concurrent compare-exchange and fetch-add passed"
 for arch in aarch64 riscv64; do
     flags=()

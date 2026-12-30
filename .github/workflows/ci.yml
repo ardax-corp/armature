@@ -27,7 +27,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: win64-fixture
-          path: target/win64.dll
+          path: |
+            target/win64.dll
+            target/win64-atomics.o
+            target/win64-atomic-calls.o
           if-no-files-found: error
           retention-days: 1
       - run: scripts/check-macho.sh --adapter
@@ -39,6 +42,8 @@ jobs:
           path: |
             target/macho-arm64.o
             target/macho-x86_64.o
+            target/macho-*-atomics.o
+            target/macho-*-atomic-calls.o
           if-no-files-found: error
           retention-days: 1
       - name: Install AArch64 and RISC-V emulators and cross compilers
@@ -106,6 +111,8 @@ jobs:
           path: target
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
+      - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp target/win64-atomic-calls.o target/win64-atomics.o -o target/atomic-threads.exe
+      - run: ./target/atomic-threads.exe
   macos:
     needs: test
     strategy:
@@ -120,3 +127,5 @@ jobs:
           path: target
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
+      - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp "target/macho-$(uname -m)-atomic-calls.o" "target/macho-$(uname -m)-atomics.o" -o target/atomic-threads
+      - run: target/atomic-threads
