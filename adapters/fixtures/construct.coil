@@ -70,6 +70,12 @@ fn bundle_value((Sample, int, float, bool, Sample) item) -> float {
     return -f;
 }
 
+#[inline(never)]
+fn bundle_x((Sample, int, float, bool, Sample) item) -> int {
+    let (a, n, f, flag, b) = item;
+    return a.x + b.x;
+}
+
 enum Event {
     Empty,
     Reading(int, float, bool),
@@ -232,6 +238,7 @@ fn main() {
     println(bundle_first(items[0]).x.show())?;
     println(bundle_last(items[0]).x.show())?;
     println(bundle_value(items[0]).show())?;
+    println(bundle_x(items[0]).show())?;
     let r = record(a, 42, true);
     println(r.point.x.show())?;
     println(r.g.show())?;

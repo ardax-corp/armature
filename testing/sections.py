@@ -782,6 +782,11 @@ def constructors():
     assert data.count(layout) == 1
     reject(data.replace(layout, layout[:-4] + struct.pack("<I", 597)),
            "payload layout", "bundle", "--coil-rc")
+    data = prefix + bodies["bundle_x"]
+    read = struct.pack("<BIII", 11, 6, 1, 0)
+    assert data.count(read) == 1
+    reject(data.replace(read, struct.pack("<BIII", 11, 6, 2, 0)),
+           "expected borrowed MIR heap parameter", "bundle_x", "--coil-rc")
     data = prefix + bodies["bundle_first"]
     retain = struct.pack("<BIIB", 52, 6, 1, 0)
     returned = struct.pack("<BBIBI", 2, 1, 1, 0, 0)

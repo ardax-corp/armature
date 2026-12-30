@@ -79,6 +79,7 @@ array_body BUNDLE_NUMBER, bundle_number, construct
 array_body BUNDLE_FIRST, bundle_first, construct
 array_body BUNDLE_LAST, bundle_last, construct
 array_body BUNDLE_VALUE, bundle_value, construct
+array_body BUNDLE_X, bundle_x, construct
 array_body SAMPLE, sample, construct
 array_body EMPTY, empty, construct
 array_body READING, reading, construct

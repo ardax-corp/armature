@@ -37,6 +37,7 @@ extern word *bundle(word *, word *, word, double, _Bool);
 extern word bundle_number(word *, word *);
 extern word *bundle_first(word *, word *);
 extern word *bundle_last(word *, word *);
+extern word bundle_x(word *, word *);
 extern double bundle_value(word *, word *);
 
 static word bundle_slots[5];
@@ -228,6 +229,12 @@ int main(void) {
     bundle_slots[4] = (word)fallback;
     if (bundle_first(context, tuple) != p || owners[0] != 9 ||
         bundle_last(context, tuple) != fallback || owners[2] != 1) return 48;
+    // Reading both fields borrows the samples, even if they alias.
+    word second[] = {2, 0, 3 << 8, 39, 0, 0};
+    bundle_slots[4] = (word)second;
+    if (bundle_x(context, tuple) != 126) return 52;
+    bundle_slots[4] = (word)p;
+    if (bundle_x(context, tuple) != 174 || owners[0] != 9) return 53;
     // A failed check after the early retain in MIR must not leak an owner.
     tuple[4] = 4;
     if (bundle_first(context, tuple) || owners[0] != 9 || failures != 9) return 49;
@@ -236,5 +243,13 @@ int main(void) {
     if (bundle_last(context, tuple) || failures != 10) return 50;
     tuple[2] = 5 << 8;
     if (bundle_number(context, tuple) || failures != 11) return 51;
+    tuple[2] = 1;
+    tuple[3] = (word)bundle_slots;
+    bundle_slots[4] = 0;
+    if (bundle_x(context, tuple) || failures != 12 || owners[0] != 9) return 54;
+    word last_site = site;
+    bundle_slots[0] = 0;
+    bundle_slots[4] = 1; // inaccessible, the first failure must exit
+    if (bundle_x(context, tuple) || failures != 13 || site == last_site) return 55;
     return 0;
 }

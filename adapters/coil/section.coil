@@ -773,6 +773,8 @@ impl Reader {
     // before reading the rest. Delay that retain until all checks succeed.
     fn unpack_product(
         Source entry,
+        RowBorrows rows,
+        bool allow_cross,
         int count,
         bool scalar,
         string handler,
@@ -785,6 +787,7 @@ impl Reader {
         let ids: Vec<int> = Vec::new();
         let used = 0;
         while used < count && ids.len() < 16 {
+            let before = self.at;
             if used > 0 {
                 if self.at >= self.data.len() || self.data[self.at] as int != 11 {
                     break;
@@ -796,6 +799,11 @@ impl Reader {
             let slot = self.word()?;
             if used == 0 {
                 object = src;
+            }
+            if src != object && scalar {
+                // A nested read belongs to the ordinary borrow checker.
+                self.at = before;
+                break;
             }
             if src != object || slot != ids.len() {
                 self.at = start;
@@ -830,14 +838,18 @@ impl Reader {
         if token >= 0 && (position(ids, token) >= 0 || position(entry.inputs, token) >= 0) {
             raise "duplicate MIR product retain token";
         }
-        // Checking the final slot covers every earlier offset. Reference
-        // fields other than the selected result never enter scalar SSA.
+        // Checking the final slot covers every earlier offset. A scalar
+        // body may keep these references borrowed during further reads.
         let last = ids.len() - 1;
         let address = self.field_address(entry, object, last, handler + "!field", ids[last], trace);
         for i in 0..ids.len() {
             let id = ids[i];
             if self.data[self.types + id] as int == 3 {
-                if id != retained {
+                if scalar && (used < count || allow_cross) {
+                    rows.remember(id);
+                    // The tuple owns all fields throughout the read region.
+                    rows.fresh = false;
+                } else if id != retained {
                     continue;
                 }
                 self.load_word(entry, Width::I64, address, (i - last) * 8);
@@ -3278,6 +3290,8 @@ impl Reader {
                    (scalar_return || n == 1) {
                     let (used, selected) = self.unpack_product(
                         block,
+                        rows,
+                        allow_cross,
                         count,
                         scalar_return,
                         handler,

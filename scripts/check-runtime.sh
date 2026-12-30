@@ -26,7 +26,7 @@ coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto
     adapters/fixtures/construct.coil -o "$work/construct.ccoil"
 constructors=(sample pair record empty reading saved is_empty reading_value reading_float
               saved_x saved_value optional_x optional_value optional_empty maybe_sample
-              result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value)
+              result_x result_error outcome status bundle bundle_number bundle_first bundle_last bundle_value bundle_x)
 owning=('optional_value$own' 'result_error$own' 'maybe_sample$own' 'outcome$own' 'status$own')
 selected=("${constructors[@]}" "${owning[@]}")
 for mode in normal optimized; do

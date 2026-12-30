@@ -1347,7 +1347,7 @@ signature and cannot replace a managed handle.
 
 ```bash
 scripts/archive-object.sh target/construct.ccoil \
-    bundle,bundle_number,bundle_first,bundle_last,bundle_value \
+    bundle,bundle_number,bundle_first,bundle_last,bundle_value,bundle_x \
     x86_64 target/bundle.o --coil-unwind product_bail --optimize --unwind-tables
 ```
 
@@ -1362,6 +1362,7 @@ using a result. The following calls borrow the tuple.
 | --- | --- |
 | `bundle_number(context, item)` | The integer field |
 | `bundle_value(context, item)` | The floating-point field when the flag is true, its negation otherwise |
+| `bundle_x(context, item)` | Sum of the two samples’ `x` fields with checked addition |
 | `bundle_first(context, item)` | One owned reference to the first sample |
 | `bundle_last(context, item)` | One owned reference to the last sample |
 
@@ -1375,11 +1376,15 @@ an entry block starting with consecutive reads of slots zero through
 at most fifteen from one borrowed parameter. It checks storage and the
 last slot once before reading fields. A reference selector must return
 the same field that its single unconditional retain names. That retain
-runs only after the check succeeds. Other reference fields are skipped.
+runs only after the check succeeds. Other reference fields are skipped
+in this case. Scalar functions can borrow several fields at once. For
+example, `bundle_x` checks each sample before reading its coordinate,
+without retaining either sample. This also works when both fields
+refer to the same object. A failed read exits before the next read.
 Keep the tuple rooted by the caller and pass the exact declared type.
 The storage checks cannot identify the source type of an arbitrary
-handle. Consuming selectors and nested reference destructuring require
-additional ownership handling.
+handle. Consuming selectors and returning a reference from inside a
+nested object still require additional ownership handling.
 
 ### Return an enum variant
 
