@@ -74,6 +74,16 @@ fn scalar(int tag) -> Result<Width, string> {
     raise "unsupported MIR type " + tag.show();
 }
 
+// A Boolean in a two-word MIR result occupies an entire word. Keep
+// its source type in the contract until every call has been checked.
+fn pair_field(Width w) -> Width {
+    return if w == Width::Bool {
+        Width::I64
+    } else {
+        w
+    };
+}
+
 fn pair_result(Width first, Width second) -> Result<Width, string> {
     if let Some(pair) = word_pair_width(first, second) {
         return Ok(pair);
@@ -372,6 +382,7 @@ class Reader {
     access: MemoryAccess,
     globals: HashMap<int, StaticBinding>,
     contracts: HashMap<int, Vec<byte>>,
+    pair_flags: HashMap<int, int>,
     next: int,
     has_copy: bool,
     has_capture: bool,
@@ -1071,6 +1082,35 @@ impl Reader {
         }
     }
 
+    pub fn pair_contract(int label, Width first, Width second) {
+        // Target signatures independently check the I64/F64 carriers.
+        let flags = 0;
+        if first == Width::Bool {
+            flags = 1;
+        }
+        if second == Width::Bool {
+            flags += 2;
+        }
+        if let Some(prior) = self.pair_flags.get(label) {
+            if prior != flags {
+                raise "MIR call signature mismatch in Boolean pair";
+            }
+        } else {
+            let _ = self.pair_flags.insert(label, flags);
+        }
+    }
+
+    fn unpack_field(Source block, int pair, int index, int dst, Width w) {
+        let field = Node::Word(pair, index);
+        if w == Width::Bool {
+            let raw = self.temporary(block, field);
+            block.nodes.push(Node::Convert(Conversion::ToBool, raw));
+        } else {
+            block.nodes.push(field);
+        }
+        block.outputs.push(dst);
+    }
+
     fn instruction(
         int tag,
         Source block,
@@ -1285,11 +1325,14 @@ impl Reader {
             } else {
                 self.width(dst)?
             };
+            let first = result;
+            let second = Width::I64;
             let high = -1;
             let extra = self.octet()?;
             if extra == 1 && !heap {
                 high = self.word()?;
-                result = pair_result(result, self.width(high)?)?;
+                second = self.width(high)?;
+                result = pair_result(pair_field(first), pair_field(second))?;
             } else if extra != 0 {
                 raise "invalid MIR call result layout";
             }
@@ -1325,11 +1368,10 @@ impl Reader {
             // Resolve once the section's forward definitions are known.
             let call = Node::Direct(key, args, result);
             if high >= 0 {
+                self.pair_contract(target, first, second)?;
                 let pair = self.temporary(block, call);
-                block.nodes.push(Node::Word(pair, 0));
-                block.outputs.push(dst);
-                block.nodes.push(Node::Word(pair, 1));
-                block.outputs.push(high);
+                self.unpack_field(block, pair, 0, dst, first);
+                self.unpack_field(block, pair, 1, high, second);
             } else {
                 block.nodes.push(call);
                 block.outputs.push(dst);
@@ -2750,7 +2792,11 @@ impl Reader {
             if managed || self.factory.is_some() {
                 raise "multiple managed MIR results unsupported";
             }
-            result = pair_result(first, scalar(high)?)?;
+            let second = scalar(high)?;
+            if label_id != 0xffffffff {
+                self.pair_contract(label_id, first, second)?;
+            }
+            result = pair_result(pair_field(first), pair_field(second))?;
         }
         if self.word()? != 0 {
             raise "more than two MIR results unsupported";
@@ -2771,7 +2817,7 @@ impl Reader {
         let flags: HashMap<int, bool> = HashMap::new();
         let wrapping: HashSet<int> = HashSet::new();
         let is_factory = self.factories.contains(label_id);
-        let tags_only = result == Width::I64Pair || result == Width::F64I64;
+        let tags_only = high == 0;
         let returned = false;
         // A join may precede its incoming blocks in the section. Defer
         // matching the returned phi until every arm has been decoded.
@@ -3382,6 +3428,12 @@ impl Reader {
                     if tags_only && !literal(block, y, 0) && !literal(block, y, 1) {
                         tags_only = false;
                     }
+                    if first == Width::Bool {
+                        x = self.scalar_word(block, x, first);
+                    }
+                    if high == 2 {
+                        y = self.scalar_word(block, y, Width::Bool);
+                    }
                     block.operand = self.temporary(block, Node::Words(x, y));
                 } else {
                     block.operand = self.value(result)?;
@@ -3645,6 +3697,16 @@ class Binding {
     pub signature: Prototype,
 }
 
+/// A two-word result whose MIR field types remain distinct from the
+/// platform ABI. Use this for Boolean fields in separate compilation.
+class PairBinding {
+    pub label: int,
+    pub symbol: string,
+    pub params: Vec<Width>,
+    pub first: Width,
+    pub second: Width,
+}
+
 /// A driver-provided C shim for a scalar HostInvoke in this toolkit.
 class HostBinding {
     pub id: int,
@@ -3703,6 +3765,7 @@ fn decode_group(
     Retention retention,
     Trace trace,
     Vec<CBinding> externs,
+    Vec<PairBinding> pairs,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -3878,6 +3941,7 @@ fn decode_group(
         access,
         globals,
         HashMap::new(),
+        HashMap::new(),
         0,
         false,
         false,
@@ -3982,7 +4046,22 @@ fn decode_group(
         let _ = symbols.insert(handler + "!count", retain);
         declare_import(retain, new Prototype([Width::I64], Width::I64), handler, signatures)?;
     }
-    for item in options.bindings {
+    // Append normalized declarations to a private list, so reusing the
+    // caller's Imports across groups never accumulates bindings.
+    let bindings = options.bindings;
+    if pairs.len() > 0 {
+        bindings = Vec::with_capacity(options.bindings.len() + pairs.len());
+        for item in options.bindings {
+            bindings.push(item);
+        }
+        for item in pairs {
+            let w = pair_result(pair_field(item.first), pair_field(item.second))?;
+            reader.pair_contract(item.label, item.first, item.second)?;
+            bindings.push(new Binding(item.label, item.symbol, new Prototype(item.params, w)));
+        }
+    }
+    for i in 0..bindings.len() {
+        let item = bindings[i];
         if item.label < 0 || item.label >= 0xffffffff {
             raise "invalid MIR import label";
         }
@@ -3996,6 +4075,10 @@ fn decode_group(
             raise "MIR capture dispatcher aliases import";
         }
         if two_fields(item.signature.result) {
+            // A plain pair binding declares two numeric fields.
+            if i < options.bindings.len() {
+                reader.pair_contract(item.label, Width::I64, Width::I64)?;
+            }
             for w in item.signature.params {
                 if !scalar_width(w) {
                     raise "invalid MIR import parameter";
@@ -4120,7 +4203,7 @@ fn decode_group(
             raise "missing or incompatible MIR function target";
         }
     }
-    reader.verify_callbacks(options.bindings, options.hosts)?;
+    reader.verify_callbacks(bindings, options.hosts)?;
     if !reader.done() {
         raise "trailing MIR bytes";
     }
@@ -4206,6 +4289,7 @@ fn import_group(
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
         Retention::Disabled,
         Trace::new(false),
+        Vec::new(),
         Vec::new(),
     );
 }
@@ -4360,6 +4444,7 @@ fn retained_group(
         new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
         retention,
         trace,
+        Vec::new(),
         Vec::new(),
     )?;
     return Ok((graphs, trace.sites));
@@ -4519,6 +4604,30 @@ fn import_c_group(
     Trace trace,
     Vec<CBinding> externs,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_typed_group(
+        section,
+        names,
+        options,
+        functions,
+        captures,
+        contracts,
+        trace,
+        externs,
+        Vec::new(),
+    );
+}
+
+fn import_typed_group(
+    Vec<byte> section,
+    Vec<string> names,
+    Imports options,
+    Vec<FunctionBinding> functions,
+    Vec<CaptureBinding> captures,
+    FactoryBindings contracts,
+    Trace trace,
+    Vec<CBinding> externs,
+    Vec<PairBinding> pairs,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let graphs = decode_group(
         section,
         names,
@@ -4529,6 +4638,7 @@ fn import_c_group(
         Retention::Disabled,
         trace,
         externs,
+        pairs,
     )?;
     return Ok((graphs, trace.sites));
 }

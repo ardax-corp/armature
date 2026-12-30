@@ -70,7 +70,7 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
     aarch64-macos target/group-apple.o --optimize --unwind-tables
 ```
 
-Use these new targets for standalone scalar functions and [two-word results](#return-two-numeric-words). The current Coil
+Use these new targets for standalone scalar functions and [two-word results](#return-two-scalar-words). The current Coil
 runtime bridge (`--coil-rc`, `--coil-unwind` and per-context storage)
 requires Linux. [Atomic helpers](#link-atomic-word-operations) and archive `--debug-lines`
 support Linux, [macOS](#debug-a-macos-archive) and [Windows](#debug-a-windows-archive).
@@ -441,7 +441,7 @@ runtime integration work.
 ## Compile selected functions from a Coil archive
 
 Use this optional Linux driver to compile selected functions from a trusted
-`.ccoil` file, including [two-word results](#return-two-numeric-words). It calls Coil's archive reader, checks the
+`.ccoil` file, including [two-word results](#return-two-scalar-words). It calls Coil's archive reader, checks the
 memory strategy bindings and passes the selected bodies to the
 [binary MIR adapter](#binary-mir-from-a-compiler-driver). This avoids
 formatting and parsing diagnostic text. The selector reads the archive
@@ -1014,7 +1014,7 @@ A driver using Coil's `compiler/src/mir/archive.rs` can encode one or more
 optimized `NativeBody` values with their body ID map and inline scopes. Send
 the resulting `CNMIR` bytes unchanged. The reader accepts **format 35**
 and rejects other versions. Supply a verified body with entry block zero,
-scalar arguments and one scalar result or [two numeric words](#return-two-numeric-words). The inner name must match the
+scalar arguments and one scalar result or [two scalar words](#return-two-scalar-words). The inner name must match the
 public key after removing an applicable owning suffix and any
 [fixed overload suffix](#compile-selected-functions-from-a-coil-archive).
 It supports the integer, floating-point, Boolean, phi and select operations
@@ -1050,9 +1050,9 @@ Use the [archive driver](#compile-selected-functions-from-a-coil-archive)
 for real archives. The Python helper in the adapter tests assumes known
 adjacent bodies and is only suitable for those controlled fixtures.
 
-### Return two numeric words
+### Return two scalar words
 
-The binary driver can export two I64 or F64 words in either order and
+The binary driver can export two I64, F64 or Boolean fields in any order and
 call another function returning them. Use a C struct with the same two
 fields in declaration order. For example, `values` in
 [pairs.coil](../adapters/fixtures/pairs.coil) returns `(int, float)`.
@@ -1069,12 +1069,23 @@ built, run the [C checks](../tests/pairs.c) on x86-64 Linux.
 ```sh
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/pairs.coil -o target/pairs.ccoil
-scripts/archive-object.sh target/pairs.ccoil \
-    choice,reading,chosen,read_or,integers,distance,doubles,difference,values,combine_pair,reversed \
+roots=chosen,read_or,distance,difference,combine_pair,reversed
+scripts/archive-object.sh target/pairs.ccoil --closure \
+    "$roots,check_flags,flag_or,mark_word,number_flag" \
     x86_64 target/pairs.o --optimize --unwind-tables --debug-lines
 cc tests/pairs.c target/pairs.o -o target/check-pairs
 target/check-pairs
 ```
+
+A Boolean **inside a two-word result** occupies an entire 64-bit word,
+zero for false or one for true. Declare that field as `int64_t` in C.
+Individual Boolean parameters and single Boolean results still use
+`_Bool`. For example, `swap_flags` takes two `_Bool` arguments and
+returns a struct with two `int64_t` fields. The importer checks each
+field's MIR type before accepting a call. When compiling `check_flags`
+separately, use `--import @swap_flags swap_flags bool+bool,bool,bool`.
+A numeric import cannot stand in for a Boolean pair even when both use
+the same registers.
 
 For separate compilation use `--import LABEL values i64+f64,i64,f64`
 when emitting `combine_pair`. Substitute the entry label from `--list`.
@@ -1082,12 +1093,12 @@ The plus joins result words only. Each parameter remains a scalar.
 The target selects the C result registers or the hidden Windows buffer.
 Call via the declared struct type on every platform.
 
-The format 35 fixture also returns numeric options from `choice` and
-`reading`. Their first word holds the payload and their second is an
+The format 35 fixture returns options from `choice`, `reading` and
+`maybe_flag`. Their first word holds the payload and their second is an
 integer tag (1 for Some, 0 for None). This describes these MIR layouts
-only. Compile `chosen` with `choice` and `read_or` with `reading` in the
-same group. Coil emits a release on the second word. The importer can
-discard that operation when a direct call in the same block supplies
+only. Compile `chosen` with `choice`, `read_or` with `reading` and `flag_or`
+with `maybe_flag` in the same group. Coil emits a release on the second
+word. The importer can discard that operation when a direct call in the same block supplies
 the word and every producer return uses a literal zero or one. A typed
 import alone cannot establish that property.
 
@@ -2333,12 +2344,22 @@ or a C implementation with the same behavior and ABI. The driver must
 ensure the linked provider implements that contract.
 
 The command-line equivalent is `--import LABEL SYMBOL RESULT[,PARAM...]`.
-Repeat the option for each binding. Scalar types are `i64`, `bool` and `f64`.
-For a [two-word result](#return-two-numeric-words) use `i64+i64`,
-`i64+f64`, `f64+i64` or `f64+f64` as the first field. The corresponding
-prototype result widths are `I64Pair`, `I64F64`, `F64I64` and `F64Pair`.
-Omit the comma and parameters for a zero-argument function. The fixture
-scripts above write the current compilation's arguments to `target/caller.args`.
+Repeat the option for each binding. Omit the comma and parameters for a
+zero-argument function. Scalar types are `i64`, `bool` and `f64`.
+For a [two-word result](#return-two-scalar-words), join the two scalar
+result types with `+`. The numeric combinations `i64+i64`, `i64+f64`,
+`f64+i64` and `f64+f64` use prototype result widths `I64Pair`,
+`I64F64`, `F64I64` and `F64Pair`.
+
+For Boolean fields, call `coil::section::import_typed_group` with the
+same arguments as `import_c_group`, followed by a `Vec<PairBinding>`.
+For example, use `new PairBinding(label, "swap_flags", [Width::Bool,
+Width::Bool], Width::Bool, Width::Bool)`. The last two widths describe
+the fields in declaration order. Supply each label once, either in this
+list or in `options.bindings`. Ordinary `Binding` prototypes describe
+numeric pairs only.
+
+The fixture scripts above write the current compilation's arguments to `target/caller.args`.
 
 ```sh
 read -r -a imports < target/caller.args

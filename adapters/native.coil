@@ -1,9 +1,9 @@
 use coil::externs::CBinding;
 use coil::section::StaticBinding;
-use coil::section::pair_result;
+use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_c_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_typed_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -42,17 +42,15 @@ fn signature(string types) -> Result<Prototype, string> {
     if parts.len() == 0 {
         raise "missing MIR import signature";
     }
-    let fields = parts[0].split("+");
-    let result = if fields.len() == 2 {
-        pair_result(width(fields[0])?, width(fields[1])?)?
-    } else {
-        width(parts[0])?
-    };
+    return Ok(new Prototype(parameters(parts)?, width(parts[0])?));
+}
+
+fn parameters(Vec<string> parts) -> Result<Vec<Width>, string> {
     let params: Vec<Width> = Vec::new();
     for i in 1..parts.len() {
         params.push(width(parts[i])?);
     }
-    return Ok(new Prototype(params, result));
+    return Ok(params);
 }
 
 fn main() {
@@ -97,6 +95,7 @@ fn main() {
         at += 2;
     }
     let bindings: Vec<Binding> = Vec::new();
+    let pairs: Vec<PairBinding> = Vec::new();
     let externs: Vec<CBinding> = Vec::new();
     let slots: Vec<(int, Width)> = Vec::new();
     let globals: Vec<StaticBinding> = Vec::new();
@@ -220,11 +219,24 @@ fn main() {
         } else if (argv[at] == "--import" || argv[at] == "--host") && at + 3 < argv.len() {
             let id = parse_int(argv[at + 1])?;
             let symbol = argv[at + 2];
-            let sig = signature(argv[at + 3])?;
-            if argv[at] == "--host" {
-                hosts.push(new HostBinding(id, symbol, sig));
+            let parts = argv[at + 3].split(",");
+            if parts.len() == 0 {
+                raise "missing MIR import signature";
+            }
+            let fields = parts[0].split("+");
+            let params = parameters(parts)?;
+            if argv[at] == "--import" && fields.len() == 2 {
+                pairs
+                    .push(
+                        new PairBinding(id, symbol, params, width(fields[0])?, width(fields[1])?),
+                    );
             } else {
-                bindings.push(new Binding(id, symbol, sig));
+                let sig = new Prototype(params, width(parts[0])?);
+                if argv[at] == "--host" {
+                    hosts.push(new HostBinding(id, symbol, sig));
+                } else {
+                    bindings.push(new Binding(id, symbol, sig));
+                }
             }
             at = at + 4;
         } else {
@@ -267,7 +279,7 @@ fn main() {
     } else if retain != "" {
         import_retained(data, names, retain, handler, locations)?
     } else {
-        import_c_group(
+        import_typed_group(
             data,
             names,
             options,
@@ -276,6 +288,7 @@ fn main() {
             new FactoryBindings(factories, wrappers, external),
             trace,
             externs,
+            pairs,
         )?
     };
     let dispatchers: HashSet<string> = HashSet::new();

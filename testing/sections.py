@@ -101,8 +101,9 @@ def recursion():
 
 def pair_results():
     header, bodies = fixture_bodies("pairs")
-    providers = ["choice", "reading", "integers", "doubles", "values", "chosen", "read_or"]
-    consumers = ["distance", "difference", "combine_pair", "reversed"]
+    providers = ["choice", "reading", "integers", "doubles", "values", "chosen", "read_or",
+                 "swap_flags", "maybe_flag", "flag_or", "mark_word", "flagged_number"]
+    consumers = ["distance", "difference", "combine_pair", "reversed", "check_flags", "number_flag"]
     def section(names):
         return header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     def label(name):
@@ -110,7 +111,9 @@ def pair_results():
     imports = []
     for name, result, args in [("integers", "i64+i64", "i64,i64"),
                                ("doubles", "f64+f64", "f64,f64"),
-                               ("values", "i64+f64", "i64,f64")]:
+                               ("values", "i64+f64", "i64,f64"),
+                               ("swap_flags", "bool+bool", "bool,bool"),
+                               ("flagged_number", "bool+f64", "f64,bool")]:
         imports.extend(["--import", str(label(name)), name, result + "," + args])
     for suffix, names, flags in [
         ("pairs", consumers + providers, []),
@@ -120,6 +123,8 @@ def pair_results():
     ]:
         path = Path(f"target/{suffix}.cnmir")
         path.write_bytes(section(names))
+        if suffix == "pairs-opt":
+            path.with_suffix(".names").write_text(",".join(names) + "\n")
         for arch in ("x86_64", "aarch64", "riscv64"):
             obj = Path(f"target/{arch}-{suffix}.o")
             obj.write_bytes(subprocess.check_output(
@@ -147,7 +152,21 @@ def pair_results():
            "unproven MIR option tag", "chosen,choice")
     reject(section(["chosen"]), "unproven MIR option tag", "chosen",
            "--import", str(label("choice")), "choice", "i64+i64,i64,bool")
-    print("Two-word numeric returns, tag checks and split imports checked")
+    reject(section(["check_flags"]), "signature mismatch", "check_flags",
+           "--import", str(label("swap_flags")), "swap_flags", "i64+i64,bool,bool")
+    reject(section(["number_flag"]), "signature mismatch", "number_flag",
+           "--import", str(label("flagged_number")), "flagged_number", "i64+f64,f64,bool")
+    reject(section(["flag_or"]), "unproven MIR option tag", "flag_or",
+           "--import", str(label("maybe_flag")), "maybe_flag", "bool+i64,bool,bool")
+    # Redirect a Bool/Bool call to Bool/I64 with identical ABI carriers.
+    def flag_call(name):
+        return struct.pack("<BIBIII", 8, 2, 1, 3, 0, label(name))
+    for names in [["check_flags", "maybe_flag"], ["maybe_flag", "check_flags"]]:
+        data = section(names)
+        assert data.count(flag_call("swap_flags")) == 1
+        reject(data.replace(flag_call("swap_flags"), flag_call("maybe_flag")),
+               "signature mismatch", ",".join(names))
+    print("Two-word scalar returns, tag checks and split imports checked")
 
 
 def group():

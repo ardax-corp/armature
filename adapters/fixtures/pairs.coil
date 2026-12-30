@@ -65,7 +65,55 @@ fn distance(int x, int y) -> int {
     return a ^ b;
 }
 
+#[inline(never)]
+fn swap_flags(bool a, bool b) -> (bool, bool) {
+    return (b, a);
+}
+
+#[inline(never)]
+fn check_flags(bool a, bool b) -> bool {
+    let (x, y) = swap_flags(a, b);
+    return x && !y;
+}
+
+#[inline(never)]
+fn maybe_flag(bool x, bool keep) -> Option<bool> {
+    if keep {
+        return Some(x);
+    }
+    return None;
+}
+
+#[inline(never)]
+fn flag_or(bool x, bool keep, bool fallback) -> bool {
+    return maybe_flag(x, keep) ?? fallback;
+}
+
+#[inline(never)]
+fn mark_word(int x, bool mark) -> (int, bool) {
+    return (x, mark);
+}
+
+#[inline(never)]
+fn flagged_number(float x, bool mark) -> (bool, float) {
+    return (mark, x);
+}
+
+#[inline(never)]
+fn number_flag(float x, bool mark) -> (float, bool) {
+    let (yes, value) = flagged_number(x, mark);
+    return (value, yes);
+}
+
 fn main() {
+    println(check_flags(false, true).show())?;
+    println(flag_or(false, false, true).show())?;
+    let (n, ok) = mark_word(42, true);
+    println(n.show())?;
+    let (f, flag) = number_flag(3.125, ok);
+    println(f.show())?;
+    println(flag.show())?;
+
     println(chosen(42, true, -1).show())?;
     println(read_or(2.5, false, 1.5).show())?;
     println(difference(5.5, 1.0).show())?;
