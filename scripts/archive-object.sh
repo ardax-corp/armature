@@ -76,7 +76,7 @@ for ((i=0; i < $#; i++)); do
                 requests+=("forward:@${options[i+offset]:-}")
             done
             ((i+=2)) ;;
-        --retain-return|--coil-unwind|--defer) ((i+=1)) ;;
+        --retain-return|--coil-unwind|--defer|--mixed-pairs) ((i+=1)) ;;
         --coil-static) ((i+=2)) ;;
         --extern)
             externs+=(--bound-extern "${options[i+1]:-}")

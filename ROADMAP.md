@@ -171,6 +171,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    forwarded pairs across calls. Proven scalar payloads bypass reference
    counting and never enter cleanup buffers, including arithmetic on
    matched enum fields and joins of scalar values.
+   [Mixed option returns](docs/coil.md#mix-raw-and-retained-option-results)
+   use an opt-in ownership mask for direct calls. The bootstrap test now
+   runs `simplify::Flow::send` with both scalar and retained inputs.
    [Option equality](docs/coil.md#compare-a-numeric-option-returned-by-a-call)
    verifies that each comparison arm releases a retained payload once.
    [Rows of pairs or options](docs/coil.md#store-and-read-rows-of-pairs-or-numeric-options)

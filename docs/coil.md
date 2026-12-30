@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 612 allocation calls, 204 structural comparisons,
-153 string comparisons, 4371 length reads,
-102 word views, 51 packed single-precision views, 2181 indexed reads, 611 two-word reads,
-221 row conversion calls, 237 reservations, 881 two-word appends, 119 two-word stores,
+elements. Link-time wrappers forward 629 allocation calls, 204 structural comparisons,
+153 string comparisons, 4524 length reads,
+102 word views, 51 packed single-precision views, 2232 indexed reads, 679 two-word reads,
+221 row conversion calls, 254 reservations, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 136 appends, 34 reference stores, 2438 retains and 1480 release calls to the
-real runtime. Of these calls, 313 retains and 200 releases pass zero and have no effect. Of the 34 string stores,
+checks, 136 appends, 34 reference stores, 2523 retains and 1548 release calls to the
+real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -1987,7 +1987,11 @@ checks the lifetime of the borrowed fields across the intervening length
 query. The [comparison test](../tests/self_value.c) runs `simplify::value`
 for all ten integer comparisons. It checks signed and unsigned boundaries,
 equal operand IDs, missing facts, and nested panic cleanup during either
-lookup.
+lookup. The [flow test](../tests/self_flow.c) runs `simplify::Flow::send`
+with [mixed option returns](#mix-raw-and-retained-option-results).
+It builds the first row, checks unchanged inputs, clears invalidated
+facts and checks that a queued destination is never queued twice.
+It also checks the cleanup buffer after each possible failed append.
 Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
@@ -2241,8 +2245,9 @@ The builder MIR must immediately push those same words with masks
 `0/2/0` (only tag one has a scalar payload), then release them in order.
 The importer checks the whole forwarding chain after resolving the
 group, independent of archive order. An imported signature alone cannot
-establish the transfer. A chain combining a raw scalar and a retained
-read is rejected because the two-word ABI carries no ownership flag.
+establish the transfer. By default a chain combining a raw scalar and
+a retained read is rejected because the two-word ABI carries no ownership
+flag. Use [mixed returns](#mix-raw-and-retained-option-results) for such a group.
 
 Copy all three `queue_cleanup` words before returning from the hook.
 The first is the current vector handle, or zero before acquisition.
@@ -2251,6 +2256,68 @@ The first is the current vector handle, or zero before acquisition.
 | --- | --- | --- |
 | Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
 | Raw scalar, optionally with inert literals | Omit both releases | Always zero |
+
+### Mix raw and retained option results
+
+Use `--mixed-pairs PREFIX` with `--coil-unwind` and `--defer` when a
+function returns a scalar on one path and a retained pair on another.
+Include the entire producer chain in the same object. The importer
+still verifies each return, each forwarder and each consuming operation.
+Choose a prefix that is unique across your linked objects.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil --closure gather_mixed,matches_mixed \
+    x86_64 target/mixed.o --coil-unwind report_panic --defer queue_cleanup \
+    --mixed-pairs private_
+nm -S --radix=d target/mixed.o
+```
+
+- `gather_mixed(context, xs, values)` borrows a vector of integers and a
+  vector of numeric options. An input of 0 reads `values[0]`, −1 yields
+  None and any other x yields Some(x). For [0, 7, −1] and [Some(7)] it
+  returns an owned [Some(7), Some(7), None]. Check the context before
+  use and release the result once.
+- `matches_mixed(context, values, i, x)` compares `values[i]` with the
+  same choice for x. Both indices must be valid when accessed. Check the
+  context before reading the Boolean result.
+
+The public signatures stay unchanged. Each mixed producer has a wrapper
+and a prefixed implementation symbol. Reserve those symbols for the
+generated group. The implementation takes a final pointer to an eight-byte
+word. On success it writes all ones for a retained pair or zero for a raw
+pair. Forwarders propagate the mask. Only verified consumers use it to
+release words or put them in the cleanup buffer. The public wrapper
+discards the mask, so external callers still need the source function's
+ownership contract. The two returned words alone cannot distinguish
+ownership. A failing call never consumes the mask.
+
+One stack word per calling frame is reused across iterations. The
+importer permits reuse because an append or comparison must finish
+consuming its pair before another producer can run. This protocol adds
+no heap allocations. Producers with a uniform ownership contract keep
+their existing entry points.
+
+For the Coil API, create a fresh `coil::transfers::PairEntries::new("private_")`
+and pass it as the final argument to
+`coil::section::import_cleanup_entries(section, names, panic, queue, slots, plan)`.
+Emit the returned graphs in order using the input names followed by
+`plan.extra`. Trap site body IDs continue to refer to the input names.
+The existing `import_coil_cleanup_slots` keeps the strict single-entry API.
+With `--debug-lines`, the entry location currently belongs to the public
+wrapper. The prefixed implementation has no separate source row.
+Use `--unwind-tables` for native frame information on both entries.
+
+The table reports static function bytes for the command above with the
+format 35 fixture. Sum the sizes of all six defined functions from
+`nm -S --radix=d`, excluding alignment gaps and runtime helpers. Repeat
+with `--optimize` and substitute the target name for `x86_64`.
+The last column counts both wrappers together in either build.
+
+| Linux target | Default | Optimized | Wrapper bytes included |
+| --- | ---: | ---: | ---: |
+| x86_64 | 5704 | 4127 | 78 |
+| aarch64 | 5140 | 3868 | 88 |
+| riscv64 | 5476 | 4188 | 104 |
 
 ### Compare a numeric option returned by a call
 

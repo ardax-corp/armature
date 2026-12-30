@@ -1,0 +1,169 @@
+// A mixed producer has two entry points. The public wrapper discards
+// the ownership mask. Verified consumers call the implementation with
+// a trailing address, keeping both returned words bit-for-bit intact.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+use armature::ssa::rewrite_exit;
+use armature::passes::remap_node;
+use armature::inlining::inline_calls;
+use collections::set::HashSet;
+use text::Searchable;
+
+shared class PairEntries {
+    pub prefix: string,
+    pub extra: Vec<string>,
+    pub mixed: HashSet<string>,
+}
+
+impl PairEntries {
+    pub static fn new(string prefix) -> PairEntries {
+        return new PairEntries(prefix, Vec::new(), HashSet::new());
+    }
+}
+
+fn wrapper(Graph body, string target) -> Graph {
+    let block = Block::new(body.blocks[0].params);
+    let args: Vec<int> = [];
+    for i in 0..block.params.len() {
+        args.push(i);
+    }
+    args.push(block.push(Node::StackSlot(8)));
+    block.exit = Exit::Return(block.push(Node::Direct(target, args, body.result)));
+    return new Graph([block], body.result);
+}
+
+// Do not even call RC with a raw word. Its bits may name a live object.
+fn release_if_kept() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let kept = entry.push(Node::Apply(Binary::Ne, 3, zero));
+    entry.exit = Exit::Branch(kept, new Edge(1, [0, 1, 2]), new Edge(2, [zero]));
+    let drop = Block::new([w, w, w]);
+    drop.exit = Exit::Return(drop.push(Node::Direct("coil_native_rc", [0, 1, 2], w)));
+    let skip = Block::new([w]);
+    skip.exit = Exit::Return(0);
+    return new Graph([entry, drop, skip], w);
+}
+
+// An append consumes the result before the next producer call. The
+// comparison verifier enforces the same rule across split payload drops.
+// One scratch word per activation is therefore sufficient, even in loops.
+fn specialize(Graph graph, PairEntries plan, bool producer) -> Result<Graph, string> {
+    let calls = false;
+    for block in graph.blocks {
+        for node in block.nodes {
+            if let Node::Direct(key, _, _) = node {
+                if plan.mixed.contains(key) {
+                    calls = true;
+                }
+            }
+        }
+    }
+    if !producer && !calls {
+        return Ok(graph);
+    }
+    let w = Width::I64;
+    let params = graph.blocks[0].params;
+    let destination = params.len();
+    if producer {
+        params.push(w);
+    }
+    let out = Builder::new(params);
+    let slot = if calls {
+        out.push(Node::StackSlot(8))
+    } else {
+        -1
+    };
+    let drops = false;
+    for i in 0..graph.blocks.len() {
+        let block = graph.blocks[i];
+        let base = if i == 0 {
+            0
+        } else {
+            out.begin(block.params)
+        };
+        let ids: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
+        while ids.len() < block.params.len() {
+            ids.push(base + ids.len());
+        }
+        for original in block.nodes {
+            let node = remap_node(original, ids);
+            if let Node::Direct(key, args, result) = node {
+                if plan.mixed.contains(key) {
+                    args.push(slot);
+                    node = Node::Direct(plan.prefix + key, args, result);
+                } else if key == "!pair_mask" || key == "!pair_release" {
+                    let mask = out.push(Node::LoadAt(w, slot, 0));
+                    if key == "!pair_mask" {
+                        node = Node::Apply(Binary::And, args[0], mask);
+                    } else {
+                        args.push(mask);
+                        drops = true;
+                        node = Node::Direct(key, args, w);
+                    }
+                } else if key.starts_with("!pair_result") {
+                    let mask = if key == "!pair_result_forward" {
+                        out.push(Node::LoadAt(w, slot, 0))
+                    } else {
+                        let bits = if key == "!pair_result_kept" {
+                            -1
+                        } else {
+                            0
+                        };
+                        out.push(Node::Const(w, bits))
+                    };
+                    let _ = out.push(Node::StoreAt(destination, 0, mask));
+                    node = Node::Words(args[0], args[1]);
+                }
+            }
+            ids.push(out.push(node));
+        }
+        out.end(rewrite_exit(block.exit, ids, Vec::new()));
+    }
+    let ready = match localize(out.finish(graph.result)) {
+        Ok(g) => g,
+        Err(_) => {
+            raise "invalid MIR ownership mask";
+        },
+    };
+    if drops {
+        return match inline_calls(ready, "!pair_release", release_if_kept()) {
+            Ok(g) => Ok(g),
+            Err(_) => {
+                raise "invalid MIR conditional release";
+            },
+        };
+    }
+    return Ok(ready);
+}
+
+fn transfer_entries(
+    Vec<Graph> graphs,
+    Vec<string> names,
+    PairEntries plan,
+) -> Result<Vec<Graph>, string> {
+    if plan.mixed.len() == 0 {
+        return Ok(graphs);
+    }
+    for i in 0..names.len() {
+        let producer = plan.mixed.contains(names[i]);
+        let body = specialize(graphs[i], plan, producer)?;
+        if producer {
+            let target = plan.prefix + names[i];
+            plan.extra.push(target);
+            graphs[i] = wrapper(graphs[i], target);
+            graphs.push(body);
+        } else {
+            graphs[i] = body;
+        }
+    }
+    return Ok(graphs);
+}

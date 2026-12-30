@@ -108,6 +108,8 @@ FILL_ENTRY:
 array_body COLLECT_OPTIONS, collect_options, lanes
 array_body COLLECT_ADJUSTED, collect_adjusted, lanes
 array_body GATHER_CHOICES, gather_choices, lanes
+array_body GATHER_MIXED, gather_mixed, lanes
+three_args MATCHES_MIXED, matches_mixed, lanes
 array_body SELECT_CHOICES, select_choices, lanes
 array_body COLLECT_PAIRS, collect_pairs, lanes
 array_body MAYBE_PAIRS, maybe_pairs, lanes

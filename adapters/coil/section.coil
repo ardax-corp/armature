@@ -1,4 +1,9 @@
-use coil::words::{DoubleResults, WordBinding, prepend, result_width};
+use coil::transfers::PairEntries;
+use coil::transfers::transfer_entries;
+use coil::words::DoubleResults;
+use coil::words::WordBinding;
+use coil::words::prepend;
+use coil::words::result_width;
 use armature::ir::{word_pair_width, two_fields};
 use coil::niche::Unwrap;
 use coil::niche::verify_unwraps;
@@ -1218,9 +1223,9 @@ impl Reader {
         raise "unsupported MIR tag release";
     }
 
-    pub fn verify_tags(HashMap<string, string> symbols) {
+    pub fn verify_tags(HashMap<string, string> symbols, PairEntries plan) {
         if self.pair_releases.len() > 0 {
-            resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases)?;
+            resolve_pairs(symbols, self.pair_producers, self.pair_modes, self.pair_releases, plan)?;
         }
         for key in self.tag_releases {
             if !self.tag_producers.contains(symbols.get_or(key, "")) {
@@ -1231,6 +1236,21 @@ impl Reader {
 
     // Placeholders exist only until group resolution. A raw scalar
     // must not reach either a normal release or a panic cleanup word.
+    pub fn transfer_key(string key, HashMap<string, string> symbols, PairEntries plan) -> string {
+        if key.starts_with("!pair_result_forward") {
+            let target = symbols.get_or(key.replace_first("!pair_result_forward", ""), "");
+            if plan.mixed.contains(target) {
+                return "!pair_result_forward";
+            }
+            return if self.pair_modes.get_or(target, 0) == PAIR_KEPT {
+                "!pair_result_kept"
+            } else {
+                "!pair_result_raw"
+            };
+        }
+        return key;
+    }
+
     pub fn pair_effect(string key, Vec<int> args, HashMap<string, string> symbols) -> Node {
         let drop = key.starts_with("!pair_drop");
         let prefix = if drop {
@@ -5288,7 +5308,18 @@ impl Reader {
                     if high == 2 {
                         y = self.scalar_word(block, y, Width::Bool);
                     }
-                    block.operand = self.temporary(block, Node::Words(x, y));
+                    let pair = Node::Words(x, y);
+                    if safe_pair && retention == Retention::Cleanup {
+                        let outcome = if lane_lo >= 0 {
+                            "!pair_result_kept"
+                        } else if x == forward_lo && y == forward_hi {
+                            "!pair_result_forward" + forward_key
+                        } else {
+                            "!pair_result_raw"
+                        };
+                        pair = Node::Direct(outcome, [x, y], Width::I64Pair);
+                    }
+                    block.operand = self.temporary(block, pair);
                     returned = true;
                 } else if scalar_return {
                     block.operand = self.value(result)?;
@@ -5824,6 +5855,7 @@ fn decode_group(
     Vec<PairBinding> pairs,
     Vec<WordBinding> words,
     DoubleResults doubles,
+    PairEntries plan,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -6356,7 +6388,21 @@ fn decode_group(
             let _ = symbols.insert(entry.key, origin.target);
         }
     }
-    reader.verify_tags(symbols)?;
+    reader.verify_tags(symbols, plan)?;
+    if plan.mixed.len() > 0 {
+        let used: HashSet<string> = HashSet::new();
+        for entry in symbols {
+            if entry.value.starts_with("!pair_") {
+                raise "reserved MIR pair symbol";
+            }
+            let _ = used.insert(entry.value);
+        }
+        for name in names {
+            if plan.mixed.contains(name) && used.contains(plan.prefix + name) {
+                raise "conflicting MIR pair implementation";
+            }
+        }
+    }
     let pending = Signatures::new();
     let i = 0;
     while i < graphs.len() {
@@ -6368,8 +6414,33 @@ fn decode_group(
             let tagged: Vec<(int, Node)> = Vec::new();
             while j < block.nodes.len() {
                 if let Node::Direct(key, args, w) = block.nodes[j] {
-                    if retention == Retention::Cleanup &&
-                       (key.starts_with("!pair_owner") || key.starts_with("!pair_drop")) {
+                    if retention == Retention::Cleanup && key.starts_with("!pair_result") {
+                        if plan.mixed.contains(names[i]) {
+                            let outcome = reader.transfer_key(key, symbols, plan);
+                            tagged.push((j, Node::Direct(outcome, args, w)));
+                        }
+                        block.nodes[j] = Node::Words(args[0], args[1]);
+                        changed = true;
+                    } else if retention == Retention::Cleanup &&
+                              (key.starts_with("!pair_owner") || key.starts_with("!pair_drop")) {
+                        if plan.mixed.len() > 0 {
+                            let drop = key.starts_with("!pair_drop");
+                            let prefix = if drop {
+                                "!pair_drop"
+                            } else {
+                                "!pair_owner"
+                            };
+                            if plan
+                                .mixed
+                                .contains(symbols.get_or(key.replace_first(prefix, ""), "")) {
+                                let marker = if drop {
+                                    "!pair_release"
+                                } else {
+                                    "!pair_mask"
+                                };
+                                tagged.push((j, Node::Direct(marker, args, w)));
+                            }
+                        }
                         block.nodes[j] = reader.pair_effect(key, args, symbols);
                         changed = true;
                     } else if key != handler {
@@ -6411,7 +6482,7 @@ fn decode_group(
     for group in groups {
         graphs.push(capture_dispatch(group, symbols, handler, reader));
     }
-    return Ok(graphs);
+    return transfer_entries(graphs, names, plan);
 }
 
 fn import_group(
@@ -6434,6 +6505,7 @@ fn import_group(
         Vec::new(),
         Vec::new(),
         DoubleResults::Unspecified,
+        PairEntries::new(""),
     );
 }
 
@@ -6449,7 +6521,15 @@ fn import_retained(
     if retain == "" {
         raise "missing retain symbol";
     }
-    return retained_group(section, names, Retention::Hook(retain), handler, locations, Vec::new());
+    return retained_group(
+        section,
+        names,
+        Retention::Hook(retain),
+        handler,
+        locations,
+        Vec::new(),
+        PairEntries::new(""),
+    );
 }
 
 /// Native Coil runtime ABI. Each graph takes a leading I64 context.
@@ -6469,7 +6549,15 @@ fn import_coil_rc_slots(
     bool locations,
     Vec<(int, Width)> slots,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    return retained_group(section, names, Retention::CoilRc, handler, locations, slots);
+    return retained_group(
+        section,
+        names,
+        Retention::CoilRc,
+        handler,
+        locations,
+        slots,
+        PairEntries::new(""),
+    );
 }
 
 /// Runtime callers check the context after each call. The driver maps
@@ -6547,6 +6635,25 @@ fn import_coil_cleanup_slots(
     string queue,
     Vec<(int, Width)> slots,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_cleanup_entries(section, names, symbol, queue, slots, PairEntries::new(""));
+}
+
+/// Supply a fresh plan for this group. Emit plan.extra after names in
+/// order. Each extra implementation accepts a trailing mask address.
+fn import_cleanup_entries(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    if plan.extra.len() != 0 ||
+       plan.mixed.len() != 0 ||
+       (plan.prefix != "" &&
+        (queue == "" || plan.prefix.contains("\0") || plan.prefix.starts_with("!pair_"))) {
+        raise "invalid MIR pair plan";
+    }
     check_hook(names, symbol)?;
     let mode = Retention::CoilRc;
     if queue != "" {
@@ -6556,12 +6663,17 @@ fn import_coil_cleanup_slots(
         }
         mode = Retention::Cleanup;
     }
-    let (graphs, sites) = retained_group(section, names, mode, "", true, slots)?;
+    let (graphs, sites) = retained_group(section, names, mode, "", true, slots, plan)?;
+    for extra in plan.extra {
+        if extra == symbol || extra == queue {
+            raise "conflicting MIR pair hook";
+        }
+    }
     for i in 0..graphs.len() {
         graphs[i] = route_unwind(
             graphs[i],
             symbol,
-            if names[i].ends_with("$own") || has_cleanup_words(graphs[i]) {
+            if (i < names.len() && names[i].ends_with("$own")) || has_cleanup_words(graphs[i]) {
                 queue
             } else {
                 ""
@@ -6578,6 +6690,7 @@ fn retained_group(
     string handler,
     bool locations,
     Vec<(int, Width)> slots,
+    PairEntries plan,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
@@ -6599,6 +6712,7 @@ fn retained_group(
         Vec::new(),
         Vec::new(),
         DoubleResults::Unspecified,
+        plan,
     )?;
     return Ok((graphs, trace.sites));
 }
@@ -6822,6 +6936,7 @@ fn import_word_group(
         pairs,
         words,
         doubles,
+        PairEntries::new(""),
     )?;
     return Ok((graphs, trace.sites));
 }

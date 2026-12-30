@@ -1,3 +1,5 @@
+use coil::transfers::PairEntries;
+
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
 use armature::ir::{Binary, Node, Width};
@@ -95,6 +97,7 @@ fn resolve_pairs(
     HashMap<string, Vec<string>> producers,
     HashMap<string, int> modes,
     Vec<string> roots,
+    PairEntries plan,
 ) {
     let seen: HashSet<string> = HashSet::new();
     let heads: HashMap<string, int> = HashMap::new();
@@ -106,7 +109,7 @@ fn resolve_pairs(
             continue;
         }
         let mode = modes.get_or(name, -1);
-        if mode < 0 || mode == (PAIR_RAW | PAIR_KEPT) {
+        if mode < 0 {
             raise "unproven MIR lane pair transfer";
         }
         if mode != 0 {
@@ -124,15 +127,19 @@ fn resolve_pairs(
     while work.len() > 0 {
         let name = work.pop() ?? "";
         let mode = modes.get_or(name, 0);
+        if mode == (PAIR_RAW | PAIR_KEPT) {
+            if plan.prefix == "" {
+                raise "unproven MIR lane pair transfer";
+            }
+            let _ = plan.mixed.insert(name);
+        }
         let edge = heads.get_or(name, -1);
         while edge >= 0 {
             let (caller, next) = edges[edge];
             let prior = modes.get_or(caller, 0);
-            if prior == 0 {
-                let _ = modes.insert(caller, mode);
+            if (prior | mode) != prior {
+                let _ = modes.insert(caller, prior | mode);
                 work.push(caller);
-            } else if prior != mode {
-                raise "unproven MIR lane pair transfer";
             }
             edge = next;
         }
@@ -614,6 +621,7 @@ fn verify_elements(
                         }
                     }
                 } else if !key.starts_with("!pair_drop") &&
+                          !key.starts_with("!pair_result") &&
                           key != handler + "!alloc" &&
                           key != handler + "!lane_keep" &&
                           key != handler + "!tag_drop" {

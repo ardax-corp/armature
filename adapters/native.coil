@@ -1,3 +1,4 @@
+use coil::transfers::PairEntries;
 use coil::words::WordBinding;
 use coil::words::DoubleResults;
 use coil::externs::CBinding;
@@ -5,7 +6,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, import_retained, import_coil_rc_slots, import_coil_cleanup_slots};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, import_retained, import_coil_rc_slots, import_cleanup_entries};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -110,6 +111,7 @@ fn main() {
     let wrappers: Vec<FactoryWrapper> = Vec::new();
     let factories: Vec<Factory> = Vec::new();
     let queue = "";
+    let mixed = "";
     let libm = false;
     let optimize = false;
     let tables = false;
@@ -133,6 +135,12 @@ fn main() {
         } else if argv[at] == "--sites" && !locations {
             locations = true;
             at = at + 1;
+        } else if argv[at] == "--mixed-pairs" && unwind != "" && mixed == "" && at + 1 < argv.len() {
+            mixed = argv[at + 1];
+            if mixed == "" {
+                raise "missing MIR pair prefix";
+            }
+            at += 2;
         } else if argv[at] == "--defer" && unwind != "" && queue == "" && at + 1 < argv.len() {
             queue = argv[at + 1];
             if queue == "" || queue.starts_with("--") {
@@ -280,9 +288,10 @@ fn main() {
     if source_map != "" {
         trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
     }
+    let plan = PairEntries::new(mixed);
     let (graphs, sites) = if unwind != "" {
         locations = true;
-        import_coil_cleanup_slots(data, names, unwind, queue, slots)?
+        import_cleanup_entries(data, names, unwind, queue, slots, plan)?
     } else if runtime {
         import_coil_rc_slots(data, names, handler, locations, slots)?
     } else if retain != "" {
@@ -306,6 +315,9 @@ fn main() {
             },
         )?
     };
+    for extra in plan.extra {
+        names.push(extra);
+    }
     let dispatchers: HashSet<string> = HashSet::new();
     for env in captures {
         if dispatchers.insert(env.symbol) {

@@ -863,6 +863,26 @@ def lane_writes(header, bodies):
     zero_some = pair_return(4, 5)
     assert data.count(zero_some) == 1
     reject(data.replace(zero_some, pair_return(1, 5)), "unproven MIR lane pair transfer", *opts)
+    names = ("mixed_choice", "forward_mixed", "gather_mixed", "matches_mixed")
+    data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
+    opts = (",".join(names), *args, "--defer", "queue_cleanup")
+    reject(data, "unproven MIR lane pair transfer", *opts)
+    mixed = ("--mixed-pairs", "private_")
+    reject(data, "invalid MIR pair plan", opts[0], *args, *mixed)
+    reject(data, "conflicting MIR pair hook", opts[0], *args,
+           "--defer", "private_forward_mixed", *mixed)
+    # A mixed call still has to forward the complete pair in order.
+    assert data.count(forwarded) == 1
+    reject(data.replace(forwarded, pair_return(1, 9)),
+           "unproven MIR lane pair transfer", *opts, *mixed)
+    # A lane read missing the two keeps cannot claim either mode.
+    read = struct.pack("<B5I3Q", 45, 6, 7, 0, 0, 5, 0, 0, 0)
+    keeps = struct.pack("<BIIBBIIB", 52, 10, 6, 0, 52, 11, 7, 0)
+    zero = struct.pack("<BQI", 0, 0, 5)
+    body = struct.pack("<I", 4) + zero + read + keeps
+    assert data.count(body) == 1
+    reject(data.replace(body, struct.pack("<I", 2) + zero + read),
+           "unproven MIR lane pair transfer", *opts, *mixed)
     names = ("positive_value", "forward_positive", "collect_options")
     data = header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names)
     opts = (",".join(names), *args, "--defer", "queue_cleanup")
