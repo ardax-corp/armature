@@ -4,16 +4,23 @@ import random
 import struct
 import sys
 
-from unicorn import UC_HOOK_MEM_READ, Uc, UC_ARCH_X86, UC_MODE_64
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, Uc, UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as x86
 
 
 def inspect(data):
     machine, sections, stamp, symbols, count, opt, flags = struct.unpack_from("<HHIIIHH", data)
-    assert (machine, sections, stamp, count, opt, flags) == (0x8664, 1, 0, 3, 0, 0)
+    assert (machine, sections, stamp, count, opt, flags) == (0x8664, 3, 0, 4, 0, 0)
     name, _, _, size, text, reloc, _, n, _, attr = struct.unpack_from("<8s6I2HI", data, 20)
     assert name == b".text\0\0\0" and attr == 0x60500020
-    assert n == 3 and reloc == text + size and symbols == reloc + 10 * n
+    assert n == 3 and text == 140 and reloc == text + size
+    for offset, label, length, fields in [(60, b".xdata", 8, 0), (100, b".pdata", 24, 6)]:
+        name, _, _, raw, start, fixes, _, total, _, flags = struct.unpack_from("<8s6I2HI", data, offset)
+        assert name.rstrip(b"\0") == label and flags == 0x40300040
+        assert (raw, total) == (length, fields)
+    assert symbols == fixes + 60 and fixes == start + 24
+    for i, target in enumerate([0, 0, 3, 1, 1, 3]):
+        assert struct.unpack_from("<IIH", data, fixes + 10 * i) == (4 * i, target, 3)
     strings = symbols + count * 18
     assert strings + struct.unpack_from("<I", data, strings)[0] == len(data)
     for i, expected in enumerate([b"combine", b"add_words", b"adjust_value"]):
@@ -45,11 +52,40 @@ def execute(data):
     base, = struct.unpack_from("<Q", data, opt + 24)
     size, = struct.unpack_from("<I", data, opt + 56)
     cpu = Uc(UC_ARCH_X86, UC_MODE_64)
+    image_size = size
     cpu.mem_map(base, size)
     for i in range(n):
         addr, size, start = struct.unpack_from("<III", data, opt + length + i * 40 + 12)
         if size:
             cpu.mem_write(base + addr, data[start:start + size])
+    # IMAGE_DIRECTORY_ENTRY_EXCEPTION. Check linked ranges, including
+    # the end addends, then walk two live frames at add_words + 4.
+    table, length = struct.unpack_from("<II", data, opt + 112 + 3 * 8)
+    frames = []
+    last = 0
+    for begin, end, info in struct.iter_unpack("<III", cpu.mem_read(base + table, length)):
+        assert last <= begin < end
+        last = end
+        if cpu.mem_read(base + info, 8) == bytes([1, 4, 2, 5, 4, 3, 1, 0x50]):
+            assert cpu.mem_read(base + begin, 4) == bytes.fromhex("55 48 89 e5")
+            assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
+            frames.append((base + begin, base + end))
+    assert len(frames) == 19
+    outer, inner = frames[:2]
+    walked = []
+    def walk(cpu, addr, size, data):
+        bp = cpu.reg_read(x86.UC_X86_REG_RBP)
+        assert bp == cpu.reg_read(x86.UC_X86_REG_RSP)
+        parent, pc = struct.unpack("<QQ", cpu.mem_read(bp, 16))
+        assert outer[0] < pc < outer[1] and parent > bp + 32
+        # Resolve the suspended caller's direct call independently.
+        assert cpu.mem_read(pc - 5, 1) == bytes([0xe8])
+        assert pc + struct.unpack("<i", cpu.mem_read(pc - 4, 4))[0] == inner[0]
+        _, caller = struct.unpack("<QQ", cpu.mem_read(parent, 16))
+        assert base <= caller < base + image_size
+        walked.append(pc)
+
+    cpu.hook_add(UC_HOOK_CODE, walk, begin=inner[0] + 4, end=inner[0] + 4)
     top = 0x70000000
     cpu.mem_map(top - 0x8000, 0x9000)
     rng = random.Random(42)
@@ -88,6 +124,7 @@ def execute(data):
         assert cpu.reg_read(x86.UC_X86_REG_RAX) == expected & mask, (a, b, cpu.reg_read(x86.UC_X86_REG_RAX))
         for reg, value in preserved.items():
             assert cpu.reg_read(reg) == value, (reg, value)
+    assert len(walked) == len(cases)
     print(f"Win64 linked C calls passed for {len(cases)} inputs")
 
 

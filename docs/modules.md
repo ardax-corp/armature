@@ -384,10 +384,24 @@ by one. See [the mixed callback and result example](../testing/win64.coil).
 
 Use scalar wrappers for I128 interfaces. Vector kernels use scalar
 expansion. Large local and outgoing allocations probe the stack in
-steps of at most 2 KiB before moving RSP. This target emits text and
-call relocations. Windows unwind records, variadic calls, DLL import
-tables and debug information are still pending. Avoid exceptions
-crossing generated frames.
+steps of at most 2 KiB before moving RSP. Variadic calls, DLL import
+tables and source debug information are still pending.
+
+### Windows x64 stack walking
+
+Use `m.function` or `m.graph` to include a sorted range in `.pdata`
+for each generated body. The linker resolves the start, exclusive end
+and shared `.xdata` address with image-relative relocations. The
+version 1 unwind record describes the saved RBP and the frame pointer
+established before locals and outgoing argument space. Each typed
+function currently spends one stack word on the saved RBP, including
+leaf functions. A terminal trap keeps the saved RBP for stack walking.
+
+`define` and `define_artifact` accept opaque machine code. They do
+not infer unwind records. Supply separate metadata for raw framed code
+or use the typed methods. For dynamically loaded bytes the host still
+has to register function tables. Stack walking does not install language
+exception handlers or perform Coil resource cleanup.
 
 ### Windows x64 C structs
 
@@ -457,4 +471,13 @@ Run `scripts/check-coff.sh` with Clang, lld-link and Python Unicorn on
 Linux. The script also accepts `LLD_LINK` or the linker bundled with a
 Rust toolchain. It links a freestanding PE32+ executable without an SDK
 and checks C calls, nonvolatile registers and stack usage under emulation.
-Native Windows loader and runtime integration remain untested.
+The same script builds `target/win64.dll`. Copy it to that path on
+Windows x64 and run the native test with Clang and the Windows SDK.
+
+```powershell
+clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
+./target/windows.exe
+```
+
+This loads the DLL, checks 256 inputs and uses `RtlVirtualUnwind` to
+walk from a C callback through generated code back to its C caller.

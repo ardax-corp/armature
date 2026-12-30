@@ -307,8 +307,8 @@ before setting the exit. Emit an ELF object and link your own
 return value. If the handler returns, execution still traps. The bare exit
 requires no runtime symbol and works in raw code.
 
-At the trap instruction the stack pointer is back at its function entry
-value. The first two integer argument registers hold the reason and site,
+At a trap, Linux targets restore the entry stack pointer. Windows x64
+keeps the saved RBP for [stack walking](modules.md#windows-x64-stack-walking). The first two integer argument registers hold the reason and site,
 respectively. The instructions are UD2 on x86-64, BRK #0 on AArch64 and
 EBREAK on RV64. Treat the fault as terminal. Resuming past it is unsupported.
 
@@ -464,7 +464,7 @@ One [spill frame](typed.md#stack-use) covers the largest block spill requirement
 plus [local objects](memory.md#local-stack-storage) from all blocks.
 It stays in place across jumps. Back edges to block zero skip the prologue,
 so they cannot overwrite or reload the caller's arguments. Calls can still
-use temporary space. Returns and traps restore the entry stack pointer. See
+use temporary space. Returns restore the entry stack pointer. See
 [wide_graph](../examples/pressure.coil) for a 19-word rotation.
 Use `armature::elf::graph_for(format, name, g)` with a descriptor from
 `armature::builtins::linux_elf` for an ELF64 object.

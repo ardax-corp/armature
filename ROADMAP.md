@@ -166,8 +166,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [struct arguments and results](docs/modules.md#apple-silicon-struct-arguments-and-results).
    [Windows x64](docs/modules.md#windows-x64) links scalar and
    [C struct](docs/modules.md#windows-x64-c-structs) calls under lld-link
-   and probes large stack allocations. Add Windows unwind metadata. Run native Windows and macOS
-   tests. Keep host feature detection out of cross builds.
+   and probes large stack allocations. Typed COFF definitions carry
+   [Windows unwind metadata](docs/modules.md#windows-x64-stack-walking).
+   Expand native Windows coverage and run native macOS tests. Keep host feature detection out of cross builds.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).

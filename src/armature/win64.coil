@@ -56,10 +56,25 @@ fn checked_frame(Code code, int size, bool enter) {
     frame_change(code, size, enter);
 }
 
+// The shared COFF unwind record describes exactly this four-byte
+// prologue. RBP remains stable across local and outgoing adjustments.
+fn setup_frame(Code code) {
+    code.emit(0x55); // push rbp
+    code.emit(0x48);
+    code.emit(0x89);
+    code.emit(0xe5); // mov rbp, rsp
+}
+
+fn return_frame(Code code) {
+    code.emit(0x5d); // pop rbp
+    code.emit(0xc3);
+}
+
 fn target() -> Machine {
     let m = machine();
     m.frame = checked_frame;
-    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 8, -1, []);
+    m.ret = return_frame;
+    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 16, -1, []);
     return m;
 }
 
@@ -73,6 +88,7 @@ fn unary(Code code, Unary op, bool wide, int dst, int src) {
 
 fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
+    t.abi.setup = Some(setup_frame);
     t.abi.stack = ArgumentStack::Positional;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;

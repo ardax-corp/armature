@@ -1,4 +1,4 @@
-// AMD64 COFF object with a single executable .text section.
+// AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
 use armature::Code;
 use armature::Relocation;
@@ -15,7 +15,9 @@ use armature::ir::Width;
 
 const AMD64 = 0x8664;
 
-const TEXT_OFFSET = 60;
+const ADDR32NB = 3; // image-relative RVA
+
+const READ_DATA = 0x40300040; // read-only initialized data, aligned to four
 
 fn patch_size(int cpu, Relocation r) -> int {
     if cpu == AMD64 && r.kind == RelocKind::X86Call32 && r.addend == -4 {
@@ -26,11 +28,12 @@ fn patch_size(int cpu, Relocation r) -> int {
 
 class Module {
     unit: Unit,
+    framed: Vec<int>,
 }
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(Unit::new(1, AMD64, function_body, graph_body, patch_size));
+        return new Module(Unit::new(1, AMD64, function_body, graph_body, patch_size), Vec::new());
     }
 
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
@@ -46,15 +49,19 @@ impl Module {
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        return self.unit.function(name, f);
+        let id = self.unit.function(name, f)?;
+        self.framed.push(id);
+        return Ok(id);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        return self.unit.graph(name, g);
+        let id = self.unit.graph(name, g)?;
+        self.framed.push(id);
+        return Ok(id);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return encode(self.unit.functions);
+        return encode(self.unit.functions, self.framed);
     }
 }
 
@@ -94,7 +101,71 @@ fn long_name(Code out, Vec<byte> name) {
     }
 }
 
-fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
+fn section(Code out, int name, int suffix, int size, int start, int count, int flags) {
+    out.word(name);
+    out.word(suffix);
+    out.word(0);
+    out.word(0);
+    out.word(size);
+    out.word(start);
+    out.word(if count == 0 {
+        0
+    } else {
+        start + size
+    });
+    out.word(0);
+    if count >= 65535 {
+        short(out, 65535);
+        flags = flags | 0x01000000;
+    } else {
+        short(out, count);
+    }
+    short(out, 0);
+    out.word(flags);
+}
+
+fn reloc_bytes(int count) -> int {
+    return 10 * if count >= 65535 {
+        count + 1
+    } else {
+        count
+    };
+}
+
+fn overflow(Code out, int count) {
+    if count >= 65535 {
+        out.word(count + 1);
+        out.word(0);
+        short(out, 0);
+    }
+}
+
+fn rva(Code out, int offset, int index) {
+    out.word(offset);
+    out.word(index);
+    short(out, ADDR32NB);
+}
+
+fn unwind(Code out, Vec<Definition> functions, Vec<int> framed, int index) {
+    // UNWIND_INFO v1. Reverse prologue order, offsets after each instruction.
+    out.word(0x05020401); // RBP, two codes, prologue length four
+    out.word(0x50010304); // SET_FPREG at 4, PUSH_NONVOL RBP at 1
+    for id in framed {
+        out.word(0);
+        out.word(functions[id].body.len());
+        out.word(0);
+    }
+    overflow(out, framed.len() * 3);
+    let offset = 0;
+    for id in framed {
+        rva(out, offset, id);
+        rva(out, offset + 4, id);
+        rva(out, offset + 8, index);
+        offset = offset + 12;
+    }
+}
+
+fn encode(Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error> {
     let text = text_layout(functions);
     let strings = 4;
     for f in functions {
@@ -107,47 +178,40 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
             strings = strings + name.len() + 1;
         }
     }
-    let reloc = TEXT_OFFSET + text.size;
-    let count = text.count;
-    let flags = 0x60500020; // code, 16-byte alignment, executable, readable
-    if count >= 65535 {
-        count = count + 1;
-        flags = flags | 0x01000000;
+    let n = framed.len();
+    let sections = if n > 0 {
+        3
+    } else {
+        1
+    };
+    let start = 20 + 40 * sections;
+    let xdata = start + text.size + reloc_bytes(text.count);
+    let pdata = xdata + 8;
+    let symbols = xdata;
+    let total = text.indices.len();
+    if n > 0 {
+        symbols = pdata + 12 * n + reloc_bytes(3 * n);
+        total = total + 1;
     }
-    let symbols = reloc + 10 * count;
-    let end = symbols + 18 * text.indices.len() + strings;
+    let end = symbols + 18 * total + strings;
     if end > 0xffffffff {
         raise Error::Unsupported("COFF object exceeds format limits");
     }
     let out = Code::reserve(end);
     short(out, AMD64);
-    short(out, 1);
-    out.word(0); // deterministic timestamp
+    short(out, sections);
+    out.word(0);
     out.word(symbols);
-    out.word(text.indices.len());
-    out.word(0); // no optional header or characteristics
-    out.word(0x7865742e); // .text
-    out.word(0x74);
+    out.word(total);
     out.word(0);
-    out.word(0);
-    out.word(text.size);
-    out.word(TEXT_OFFSET);
-    out.word(if count == 0 {
-        0
-    } else {
-        reloc
-    });
-    out.word(0);
-    short(out, if count >= 65535 {
-        65535
-    } else {
-        count
-    });
-    short(out, 0);
-    out.word(flags);
+    section(out, 0x7865742e, 0x74, text.size, start, text.count, 0x60500020);
+    if n > 0 {
+        section(out, 0x6164782e, 0x6174, 8, xdata, 0, READ_DATA); // .xdata
+        section(out, 0x6164702e, 0x6174, 12 * n, pdata, n * 3, READ_DATA); // .pdata
+    }
     let i = 0;
     for f in functions {
-        while out.offset() < TEXT_OFFSET + text.starts[i] {
+        while out.offset() < start + text.starts[i] {
             out.emit(0x90);
         }
         for b in f.body {
@@ -155,19 +219,14 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
         }
         i = i + 1;
     }
-    if count >= 65535 {
-        // IMAGE_SCN_LNK_NRELOC_OVFL includes the count record itself.
-        out.word(count);
-        out.word(0);
-        short(out, 0);
-    }
+    overflow(out, text.count);
     i = 0;
     for f in functions {
         for r in f.relocations {
             let site = text.starts[i] + r.offset;
             // REL32 measures from the end of the field. Its implicit
             // addend is zero for the producer's explicit -4 addend.
-            out.replace_word(TEXT_OFFSET + site, 0);
+            out.replace_word(start + site, 0);
             out.word(site);
             out.word(text.indices.get_or(r.symbol, 0));
             short(out, 4);
@@ -175,6 +234,9 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
         i = i + 1;
     }
     i = 0;
+    if n > 0 {
+        unwind(out, functions, framed, text.indices.len());
+    }
     let cursor = 4;
     for f in functions {
         cursor = symbol(out, f.name, text.starts[i], 1, cursor);
@@ -182,6 +244,14 @@ fn encode(Vec<Definition> functions) -> Result<Vec<byte>, Error> {
     }
     for name in text.imports {
         cursor = symbol(out, name, 0, 0, cursor);
+    }
+    if n > 0 {
+        out.word(0x6164782e);
+        out.word(0x6174);
+        out.word(0);
+        short(out, 2);
+        short(out, 0);
+        short(out, 3); // section-local .xdata symbol
     }
     out.word(strings);
     for f in functions {

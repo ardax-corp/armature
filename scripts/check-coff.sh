@@ -16,3 +16,6 @@ clang "${flags[@]}" -c tests/win64.s -o target/win64-asm.obj
 "$linker" /machine:x64 /nodefaultlib /entry:run_win64 /subsystem:console \
     /out:target/win64.exe target/win64{,-abi,-c,-asm}.obj
 python3 tests/coff.py target/win64.obj target/win64.exe
+# Also produce the DLL consumed by tests/windows.c on native Windows.
+"$linker" /machine:x64 /nodefaultlib /dll /noentry /export:run_win64 /export:call_mixed \
+    /out:target/win64.dll target/win64{,-abi,-c,-asm}.obj

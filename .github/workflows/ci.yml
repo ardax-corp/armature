@@ -24,6 +24,12 @@ jobs:
       - run: scripts/check-coff.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-fixture
+          path: target/win64.dll
+          if-no-files-found: error
+          retention-days: 1
       - run: scripts/check-macho.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
@@ -79,3 +85,14 @@ jobs:
           scripts/build-archive.sh
           scripts/check-archive.sh
           scripts/check-runtime.sh
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: win64-fixture
+          path: target
+      - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
+      - run: ./target/windows.exe
