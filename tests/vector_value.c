@@ -7,6 +7,8 @@ typedef float singles __attribute__((vector_size(16)));
 typedef double doubles __attribute__((vector_size(16)));
 
 typedef unsigned __int128 bits;
+extern bits integer_products(bits, bits, bits, bits);
+extern bits integer_products_blocks(bits, bits, bits, bits);
 extern bits integer_mix(bits, bits);
 extern bits integer_logic(bits, bits);
 extern bits masked_bytes(bits, bits, bits);
@@ -44,6 +46,14 @@ unsigned long long run_vector_value(void) {
     bits mask = ((bits)0xaabbccddeeff1234ULL << 64) | 0x56789abcdef01234ULL;
     bits expected = ((bits)0x3f01000100010001ULL << 64) | 0x8f000000000000ffULL;
     if (masked_bytes(x, y, mask) != (expected ^ mask)) return __LINE__;
+    bits products = 0;
+    for (unsigned shift = 0; shift < 128; shift += 32) {
+        unsigned int a = x >> shift, b = y >> shift;
+        unsigned int c = mask >> shift, d = expected >> shift;
+        products |= (bits)(a * b + c * d) << shift;
+    }
+    if (integer_products(x, y, mask, expected) != products) return __LINE__;
+    if (integer_products_blocks(x, y, mask, expected) != products) return __LINE__;
     if (integer_logic(x, y) != (x ^ y)) return __LINE__;
     // Discard the carry from low to high before exchanging the two sums.
     typedef unsigned long long lane;

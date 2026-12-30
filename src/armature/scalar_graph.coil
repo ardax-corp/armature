@@ -93,6 +93,20 @@ fn lower_packed_with(
     Packing packing,
     bool scalar,
 ) -> Result<Artifact, Error> {
+    return lower_banked(target, g, types, make_float, emit_nodes, pairs, packing, scalar, None);
+}
+
+fn lower_banked(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    fn(Machine) -> FloatTarget make_float,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    Option<PairRule> pairs,
+    Packing packing,
+    bool scalar,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+) -> Result<Artifact, Error> {
     for row in types {
         if has_wide(row) {
             let policy: Option<Policy> = None;
@@ -105,6 +119,11 @@ fn lower_packed_with(
         }
     }
     let mixed = scalar || needs_scalar_graph(g, types);
+    if mixed {
+        if let Some(full) = unshared {
+            return lower_ranges(target, g, types, make_float(target), full, packing);
+        }
+    }
     if let Some(lowered) = lower_graph(g, packing, mixed)? {
         g = lowered;
         types = verify_graph(g)?;
@@ -141,17 +160,59 @@ fn lower_classified(
             break;
         }
     }
-    let shared = needs_float(types);
+    return lower_ranges(target, g, types, t, unshared, packing);
+}
+
+fn lower_ranges(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    FloatTarget t,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    Packing packing,
+) -> Result<Artifact, Error> {
+    let shared = shares_graph_bank(g, types);
     if let Some(lowered) = lower_graph(g, packing, shared)? {
         g = lowered;
         types = verify_graph(g)?;
         // A scalarized floating kernel can introduce the first FP value.
-        shared = shared || needs_float(types);
+        shared = shared || shares_graph_bank(g, types);
     }
     if !shared {
-        t.integer = unshared;
+        let full = t;
+        full.integer = unshared;
+        return emit_scalar_graph(target, full, g, types);
     }
     return emit_scalar_graph(target, t, g, types);
+}
+
+// A legalized I128 return joins its two integer halves after the
+// last kernel. Only that final instruction can claim an FP register.
+// Keep incoming pairs and all intermediate pairs on the shared path.
+// Returns (requires scalar allocation, shares registers with kernels).
+fn bank_usage(Vec<Node> nodes, Vec<Width> widths) -> (bool, bool) {
+    for i in 0..widths.len() {
+        let w = widths[i];
+        if floating(w) {
+            if w == Width::I64Pair && i + 1 == widths.len() && nodes.len() > 0 {
+                if let Node::Words(_, _) = nodes[nodes.len() - 1] {
+                    return (true, false);
+                }
+            }
+            return (true, true);
+        }
+    }
+    return (false, false);
+}
+
+fn shares_graph_bank(Graph g, Vec<Vec<Width>> types) -> bool {
+    for i in 0..types.len() {
+        let (_, shared) = bank_usage(g.blocks[i].nodes, types[i]);
+        if shared {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {

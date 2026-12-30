@@ -315,10 +315,13 @@ inside each half, so it uses the ordinary inline kernel path.
 
 If any live step requires the inline path, the whole kernel uses one
 16-byte aligned slot per live input and reuses the first slot for the
-result. The ordinary packed and scalar fallback rules apply. Register
-pressure may also cause spills on either path. See
-[the generated caller](../examples/vector.coil) for a separate kernel
-called by name.
+result. These slots leave the volatile SIMD registers available for
+packed execution. Register pressure may still cause spills. See
+[`integer_products` and `integer_products_blocks`](../examples/vector.coil)
+for the same I32x4 operation on four I128 arguments in a function and
+in a graph. Both compute `x*y + z*w` modulo 2³² per lane. On x86-64
+System V the fourth I128 arrives on the stack. On AArch64 Linux the
+eight argument words arrive in registers.
 
 ## Selecting a lowering
 
@@ -422,17 +425,20 @@ between iterations can overwrite data needed by the next iteration.
 Inline operations use automatic lowering. Their pointers can come from
 registers or stack slots, so the standalone packed input limits above
 do not apply. Packed intermediates stay within a single node.
-On x86-64 and AArch64, scalar floating-point values and register
-pairs limit each vector operation to two scratch registers. Some
-targets also apply this limit for local storage or indirect results. This keeps live scalar values safe. Armature
-expands each unsupported kernel to scalar IR and keeps other kernels packed
+On x86-64 and AArch64, scalar floating-point values and
+records that share the SIMD bank limit each vector operation to
+two scratch registers. Local storage and indirect result buffers alone
+leave the full volatile bank available. So does a final `Node::Words`
+that builds an I64Pair after the last kernel, as in an I128 return.
+An incoming pair or an intermediate pair still reserves registers.
+Armature expands each unsupported kernel to scalar IR and keeps other kernels packed
 where possible. Expanding floating-point lanes can reduce the available
 vector registers across the entire function, including earlier blocks.
 Baseline RV64 expands all kernels. The V profile has a separate vector
 register file.
 
-Windows x64 inline kernels can use XMM0–5 when the function has no
-scalar floating-point or register-pair values. For example,
+Windows x64 inline kernels can use XMM0–5 when scalar code leaves
+the bank available. For example,
 [`inline_words`](../testing/platform_vectors.coil) takes a destination
 and four input pointers. It reads all four vectors before writing the
 result, even when the last input aliases the destination. The I32x4

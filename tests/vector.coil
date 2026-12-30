@@ -1,3 +1,6 @@
+use armature::scalar_graph::bank_usage;
+use armature::builtins::linux_elf;
+use armature::wide_div::as_graph;
 use armature::vector_packed::win_inline;
 use armature::vector_abi::PlatformValue;
 use armature::targets::PlatformAbi;
@@ -521,4 +524,36 @@ test("Win64 shared vector regions reserve both volatile scratch registers") {
         k.output = k.push(Step::Apply(Binary::ShrU, 0, 1));
         assert!(needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
     }
+}
+
+test("aligned integer carriers leave SIMD registers available in functions and graphs") {
+    let k = Kernel::new(Shape::I32x4, 4);
+    let x = k.push(Step::Apply(Binary::Mul, 0, 1));
+    let y = k.push(Step::Apply(Binary::Mul, 2, 3));
+    k.output = k.push(Step::Apply(Binary::Add, x, y));
+    let f = as_i128(k)?;
+    let scalar = expand_function(f)?;
+    for arch in ["x86_64", "aarch64"] {
+        let target = linux_elf(arch)?;
+        let packed = target.function(f)?;
+        let expanded = target.function(scalar)?;
+        assert!(packed.bytes.len() < expanded.bytes.len());
+        let graph = target.graph(as_graph(f))?;
+        let unpacked = target.graph(as_graph(scalar))?;
+        assert!(graph.bytes.len() < unpacked.bytes.len());
+    }
+}
+
+test("only a final integer join can borrow the pair register for SIMD") {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let join = Node::Words(0, 1);
+    let (allocate, shared) = bank_usage([join], [w, w, pair]);
+    assert!(allocate && !shared);
+    let (_, incoming) = bank_usage([], [pair]);
+    assert!(incoming);
+    let (_, earlier) = bank_usage([join, join], [w, w, pair, pair]);
+    assert!(earlier);
+    let (_, scalar) = bank_usage([join], [w, w, Width::F32, pair]);
+    assert!(scalar);
 }

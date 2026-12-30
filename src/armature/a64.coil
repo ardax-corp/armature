@@ -1,6 +1,6 @@
 use armature::ir::buffer_result;
 use armature::vector_packed::emit_inline;
-use armature::scalar_graph::lower_packed_for;
+use armature::scalar_graph::lower_banked;
 use armature::vector_packed::Packing;
 use armature::vector_lower::lower_function;
 use armature::convention::Buffer;
@@ -16,7 +16,7 @@ use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
-use armature::ir::has_float;
+use armature::scalar_graph::bank_usage;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
@@ -73,7 +73,7 @@ impl Backend for Aapcs {
         let target = machine();
         if has_wide(widths) {
             if needs_loop(f.nodes, widths) {
-                return lower_packed_for(
+                return lower_banked(
                     target,
                     as_graph(f),
                     [widths],
@@ -81,6 +81,8 @@ impl Backend for Aapcs {
                     emit_nodes,
                     Some(PairRule::Even),
                     Packing::Neon,
+                    false,
+                    Some(full_range),
                 );
             }
             f = expand_function_for(
@@ -90,14 +92,22 @@ impl Backend for Aapcs {
             )?;
             widths = verify(f)?;
         }
-        let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
-        if let Some(lowered) = lower_function(f, Packing::Neon, mixed)? {
+        let (fp, shared) = bank_usage(f.nodes, widths);
+        if let Some(lowered) = lower_function(f, Packing::Neon, shared)? {
             f = lowered;
             widths = verify(f)?;
-            mixed = mixed || has_float(widths);
+            if !shared {
+                let (uses, overlaps) = bank_usage(f.nodes, widths);
+                fp = uses;
+                shared = overlaps;
+            }
         }
-        if mixed {
-            return emit_float(target, float_target(target), f, widths);
+        if fp || buffer_result(f.result) || needs_scalar_nodes(f.nodes) {
+            let t = float_target(target);
+            if !shared {
+                t.integer = full_range;
+            }
+            return emit_float(target, t, f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
         let code = Code::reserve(4 * f.nodes.len() + 8);
@@ -704,7 +714,7 @@ fn emit_body(
 
 impl GraphBackend for Aapcs {
     pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-        return lower_packed_for(
+        return lower_banked(
             machine(),
             g,
             types,
@@ -712,6 +722,8 @@ impl GraphBackend for Aapcs {
             emit_nodes,
             Some(PairRule::Even),
             Packing::Neon,
+            false,
+            Some(full_range),
         );
     }
 }

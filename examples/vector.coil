@@ -19,6 +19,7 @@ use armature::vector::Step;
 use armature::vector::Shape;
 use armature::vector::generate;
 use armature::vector::as_i128;
+use armature::vector::apply_i128;
 use armature::vector::lanes;
 use armature::vector_native::Linux;
 use armature::vector_native::ByValue;
@@ -184,6 +185,19 @@ fn value_examples(Module m, Native target) -> Result<unit, Error> {
     // A portable typed caller uses integer carriers for the same kernel.
     let _ = m.function("integer_bytes", as_i128(difference)?)?;
     let w = Width::I128;
+    // Four integer carriers fill eight argument words. On System V
+    // the last carrier arrives on the stack, above the local slots.
+    let products = Kernel::new(Shape::I32x4, 4);
+    let xy = products.push(Step::Apply(Binary::Mul, 0, 1));
+    let zw = products.push(Step::Apply(Binary::Mul, 2, 3));
+    products.output = products.push(Step::Apply(Binary::Add, xy, zw));
+    let _ = m.function("integer_products", as_i128(products)?)?;
+    let entry = Block::new([w, w, w, w]);
+    let result = apply_i128(entry, products, [0, 1, 2, 3])?;
+    entry.exit = Exit::Jump(new Edge(1, [result]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let _ = m.graph("integer_products_blocks", new Graph([entry, done], w))?;
     let caller = Function::new([w, w, w], w);
     let delta_bytes = caller.push(Node::Direct("integer_bytes", [1, 0], w));
     caller.output = caller.push(Node::Apply(Binary::Xor, delta_bytes, 2));

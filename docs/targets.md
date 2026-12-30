@@ -328,6 +328,23 @@ A target can reject these functions with `Error::Unsupported` or call
    can introduce scalar register use. See [Win64](../src/armature/win64.coil)
    and the [framed ELF targets](../src/armature/elf_unwind.coil).
 
+   Targets with a separate integer fast path can use
+   `scalar_graph::lower_banked`. Pass the arguments to `lower_packed_with`
+   followed by `Some(unshared)`. With `scalar = false`, the dispatcher
+   constructs a `FloatTarget` only when required. For example, a graph
+   with aligned local storage needs the frame planner but can still use
+   the alternate SIMD range emitter. Passing `None` preserves the
+   conservative behavior of `lower_packed_with`.
+
+   For straight-line code, `scalar_graph::bank_usage(nodes, widths)`
+   returns two flags. The first indicates whether any value needs
+   floating-point allocation. The second indicates whether to restrict
+   inline SIMD to scratch registers. The flags differ for a final
+   `Node::Words` joining two integers when no earlier value uses the FP
+   bank. Recheck after expanding vector operations. Local slots and
+   indirect results independently require scalar frame planning. See
+   [the System V function emitter](../src/armature/x64.coil).
+
    For a fixed entry sequence, set `setup` to `Some(callback)` taking a
    `Code`. The scalar emitter calls it once before allocating locals.
    Include any stack adjustment in `Abi.entry_bytes`, restore it in the
