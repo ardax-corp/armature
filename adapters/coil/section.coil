@@ -494,22 +494,75 @@ impl Reader {
     // A fixed overload has a public key like sum#2.0. Its inner
     // MIR body and cleanup pad use the bare name. Only accept the
     // compiler's canonical decimal u32 fields.
-    fn overload_field(Vec<byte> bytes, int start, int end) -> Result<int, string> {
+    fn key_field(Vec<byte> bytes, int start, int end, string error) -> Result<int, string> {
         if start >= end || (end - start > 1 && bytes[start] as int == 48) {
-            raise "invalid MIR overload key";
+            raise error;
         }
         let value = 0;
         for i in start..end {
             let digit = (bytes[i] as int) - 48;
             if digit < 0 || digit > 9 {
-                raise "invalid MIR overload key";
+                raise error;
             }
             value = value * 10 + digit;
             if value > 4294967295 {
-                raise "invalid MIR overload key";
+                raise error;
             }
         }
         return Ok(value);
+    }
+
+    // Generic clones keep the base MIR name. Suffixes distinguish
+    // symbols only. Read all types from the body and call contracts.
+    fn specialization(Vec<byte> bytes, int start) -> Result<bool, string> {
+        if start + 6 >= bytes.len() {
+            return Ok(false);
+        }
+        let numeric = bytes[start + 1] as int == 109;
+        let marker = if numeric {
+            to_bytes("$mono$")
+        } else {
+            to_bytes("$inst$")
+        };
+        for i in 0..6 {
+            if bytes[start + i] != marker[i] {
+                return Ok(false);
+            }
+        }
+        if numeric {
+            // Definition ID followed by one or more type IDs.
+            let field = start + 6;
+            for i in field..bytes.len() {
+                if bytes[i] as int == 36 {
+                    let _ = self.key_field(bytes, field, i, "invalid MIR specialization key")?;
+                    field = i + 1;
+                }
+            }
+            let _ = self.key_field(bytes, field, bytes.len(), "invalid MIR specialization key")?;
+            return Ok(field > start + 6);
+        }
+        let first = true;
+        let colon = false;
+        for i in start + 6..bytes.len() {
+            let b = bytes[i] as int;
+            if b == 58 {
+                if first && !colon {
+                    return Ok(false);
+                }
+                first = colon;
+                colon = !colon;
+            } else {
+                if colon ||
+                   !((b >= 65 && b <= 90) ||
+                     (b >= 97 && b <= 122) ||
+                     b == 95 ||
+                     (!first && b >= 48 && b <= 57)) {
+                    return Ok(false);
+                }
+                first = false;
+            }
+        }
+        return Ok(!colon && !first);
     }
 
     fn name(Vec<byte> expected) {
@@ -1524,6 +1577,56 @@ impl Reader {
         block.nodes.push(Node::Direct(key, args, w));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
+    }
+
+    fn share_child(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int indexed_value,
+        HashMap<int, int> elements,
+    ) -> Result<int, string> {
+        let share = self.builder_handle()?;
+        let input = self.builder_handle()?;
+        if (indexed_value >= 0 && input != indexed_value) ||
+           (indexed_value < 0 && !self.is_borrowed_argument(entry, input)) ||
+           share == input ||
+           position(entry.inputs, share) >= 0 ||
+           elements.contains(share) {
+            raise "invalid MIR append share";
+        }
+        self.expect(0)?;
+        self.pad_word(0xffffffff)?;
+        self.expect(15)?;
+        let alias = self.builder_handle()?;
+        if alias == share ||
+           alias == input ||
+           position(entry.inputs, alias) >= 0 ||
+           elements.contains(alias) {
+            raise "invalid MIR shared append alias";
+        }
+        self.pad_word(share)?;
+        self.expect(52)?;
+        let token = self.value(Width::Bool)?;
+        let _ = self.home_words.insert(token);
+        self.pad_word(share)?;
+        self.expect(0)?;
+        let action = self.temporary(block, Node::Const(Width::I64, 0));
+        block
+            .nodes
+            .push(Node::Direct(handler + "!child_share", [context, input, action], Width::I64));
+        block.outputs.push(alias);
+        self.check_bail(block, handler, context, trace, share);
+        self.runtime_count(block, handler, context, alias, 0);
+        return Ok(alias);
+    }
+
+    fn is_heap_index() -> Result<bool, string> {
+        let dst = self.word()?;
+        self.at -= 4;
+        return Ok(dst < self.count && self.data[self.types + dst] as int == 3);
     }
 
     fn builder_handle() -> Result<int, string> {
@@ -4073,15 +4176,19 @@ impl Reader {
         let inner = self.word()?;
         let overload = -1;
         if inner != bytes.len() {
-            if initializer || inner == 0 || inner >= bytes.len() || bytes[inner] as int != 35 {
+            if initializer || inner == 0 || inner >= bytes.len() {
                 raise "wrong MIR function name";
             }
-            let dot = inner + 1;
-            while dot < bytes.len() && bytes[dot] as int != 46 {
-                dot += 1;
+            if bytes[inner] as int == 35 {
+                let dot = inner + 1;
+                while dot < bytes.len() && bytes[dot] as int != 46 {
+                    dot += 1;
+                }
+                overload = self.key_field(bytes, inner + 1, dot, "invalid MIR overload key")?;
+                let _ = self.key_field(bytes, dot + 1, bytes.len(), "invalid MIR overload key")?;
+            } else if !self.specialization(bytes, inner)? {
+                raise "wrong MIR function name";
             }
-            overload = self.overload_field(bytes, inner + 1, dot)?;
-            let _ = self.overload_field(bytes, dot + 1, bytes.len())?;
             while bytes.len() > inner {
                 let _ = bytes.pop();
             }
@@ -4674,7 +4781,9 @@ impl Reader {
                    (!owned || (zero >= 0 && !niche && owners.len() > 0)) &&
                    retention == Retention::Cleanup &&
                    ((!builder &&
-                     (i == 0 || (!owned && i == 1 && (capacity >= 0 || leading_integer)))) ||
+                     (i == 0 ||
+                      (!owned && i == 1 && (capacity >= 0 || leading_integer)) ||
+                      (!owned && i == 3 && capacity >= 0 && block.nodes.len() == 3))) ||
                     (vector_builder && i == 3 && self.homes.len() == owners.len() + 1)) {
                     let (id, _, key) = self.managed_call(
                         true,
@@ -4733,6 +4842,48 @@ impl Reader {
                    tag != 0 &&
                    !(dual_builder && tag == 16 && released_inputs == owners.len()) {
                     raise "use after MIR builder input release";
+                }
+                // A share may return a copy. Only its safepoint alias
+                // can move, and an indexed borrow must be used at once.
+                if vector_builder &&
+                   (tag == 14 ||
+                    (tag == 9 && self.at + 4 <= self.data.len() && self.is_heap_index()?)) {
+                    let indexed_value = -1;
+                    if tag == 9 {
+                        indexed_value = self.builder_handle()?;
+                        let source = self.builder_handle()?;
+                        self.borrowed_argument(entry, source)?;
+                        self.runtime_index(
+                            source,
+                            block,
+                            handler,
+                            context,
+                            trace,
+                            false,
+                            indexed_value,
+                            Width::I64,
+                        )?;
+                        indexed = true;
+                        self.expect(14)?;
+                    }
+                    consumed = i + if tag == 9 {
+                        4
+                    } else {
+                        3
+                    };
+                    if consumed >= count {
+                        raise "missing MIR shared append";
+                    }
+                    pending_child = self.share_child(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        indexed_value,
+                        elements,
+                    )?;
+                    continue;
                 }
                 // Distinguish an inline element from a final wrapper.
                 // Format 35 has 21 bytes after the allocation opcode,

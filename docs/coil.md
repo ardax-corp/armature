@@ -488,7 +488,7 @@ overloads. Each retains its own linker symbol and signature.
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/overloads.coil -o target/overloads.ccoil
 scripts/archive-object.sh target/overloads.ccoil --list | grep adjust
-scripts/archive-object.sh target/overloads.ccoil --closure apply_both \
+scripts/archive-object.sh target/overloads.ccoil --closure pick_inputs \
     x86_64 target/overloads.o --optimize --debug-lines
 cc -O2 tests/overloads.c target/overloads.o -o target/check-overloads
 target/check-overloads
@@ -496,6 +496,19 @@ target/check-overloads
 
 The reader verifies the base name against the inner MIR body and the
 arity against its parameter list. Rest-argument overloads are unsupported.
+
+For a generic specialization, quote the entire public key from `--list`.
+The reader accepts a `$inst$` suffix with simple ASCII identifiers and
+`::` paths, such as `prepend$inst$armature::ir::Node`. Coil also emits
+`$mono$<definition ID>$<type ID>` with one or more type IDs separated
+by `$`. These decimal IDs are local to the build. Select a stable wrapper
+like `pick_inputs` with `--closure` to include both its integer and
+floating-point clones without embedding IDs in your build script.
+The body and cleanup pad still use the base name. Each specialization keeps its own
+symbol and call signature. Parameter and result types come from the MIR
+body. Nested type expressions and dictionary suffixes are unsupported.
+See [sharing vector elements](#share-elements-while-building-a-vector)
+for an example that links two specializations together.
 
 The archive driver accepts `@NAME` in place of a numeric entry label in
 `--import`, `--function` and `--capture`. Use the exact archive name,
@@ -1023,7 +1036,7 @@ scalar arguments and a scalar, [two-word](#return-two-scalar-words) or
 [larger flattened result](#return-three-to-sixteen-scalar-words).
 The inner name must match the
 public key after removing an applicable owning suffix and any
-[fixed overload suffix](#compile-selected-functions-from-a-coil-archive).
+[fixed overload or simple specialization suffix](#compile-selected-functions-from-a-coil-archive).
 It supports the integer, floating-point, Boolean, phi and select operations
 described above, including the [numeric intrinsics](#numeric-intrinsics).
 [Explicit dispatchers](#dispatch-function-parameters)
@@ -1478,6 +1491,37 @@ If an append or bulk fill fails, cleanup receives the last successful vector han
 including all earlier entries. For `index_buffers`, the ID vector comes
 first and the pointer vector second. Never queue the borrowed arguments
 separately.
+
+### Share elements while building a vector
+
+Armature's [generic prepend helper](../adapters/coil/words.coil) takes a
+head element and a tail vector. These two specializations build a new
+pointer vector while borrowing both arguments. To try them with a test
+runtime on x86-64 Linux, build the archive driver first, then run
+
+```bash
+coil compile --root src --root adapters --root ../coil-stdlib/src \
+    --fold-calls off --auto-par off --allow-read adapters/native.coil \
+    -o target/driver.ccoil
+scripts/archive-object.sh target/driver.ccoil --closure \
+    'coil::words::prepend$inst$armature::ir::Node,coil::words::prepend$inst$armature::ir::Width' \
+    x86_64 target/prepend.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/test-prepend tests/self_prepend.c target/prepend.o
+```
+
+Call either symbol with `(context, head, tail)`. The caller owns the
+returned vector and keeps both arguments. The helper checks
+`tail.len() + 1` for overflow before allocation and checks each index
+even if MIR marks it safe.
+
+For a `cow.share` append, the source must be a parameter or an element
+just read from a parameter. The runtime can return a copy. Armature
+retains the returned handle after checking for failure and uses it for
+the immediately following owned append. A failed share queues only the
+current vector. A failed append queues that vector and the shared handle.
+The two cleanup slots are reused every iteration. This form does not
+cover early release of consuming inputs.
 
 ### Transfer input references to a vector builder
 

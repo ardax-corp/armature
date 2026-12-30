@@ -546,6 +546,15 @@ fn verify_elements(
                     }
                     live[pair_slot] = block.outputs[j];
                     pair_slot += 1;
+                } else if builder && key == handler + "!child_share" {
+                    if live[0] == zero ||
+                       child >= 0 ||
+                       wrapper >= 0 ||
+                       (args[1] != row && position(blocks[0].inputs, args[1]) < 0) {
+                        raise "unrooted MIR vector share";
+                    }
+                    child = block.outputs[j];
+                    block.nodes[j] = Node::Direct(handler + "!cow", args, w);
                 } else if builder && key == handler + "!child_alloc" {
                     if live[0] == zero || child >= 0 || wrapper >= 0 {
                         raise "unrooted MIR vector child";

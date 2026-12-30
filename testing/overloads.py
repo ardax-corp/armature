@@ -1,4 +1,4 @@
-"""Check fixed-arity overload keys against the inner name and parameter list."""
+"""Keep overloads and generic clones distinct while checking inner names."""
 from pathlib import Path
 import struct
 import subprocess
@@ -7,10 +7,13 @@ import sys
 work = Path(sys.argv[1])
 archive = work / "overloads.ccoil"
 driver = "scripts/archive-object.sh"
-names = ["adjust#1.0", "adjust#1.1"]
+entries = subprocess.check_output([driver, archive, "--list"], text=True).splitlines()
+clones = [line.split("\t")[1] for line in entries if "\tpick_value$mono$" in line]
+assert len(clones) == 2 and clones[0] != clones[1], entries
+names = ["adjust#1.0", "adjust#1.1", *clones]
 for arch in ("x86_64", "aarch64", "riscv64", "x86_64-macos", "aarch64-macos", "x86_64-windows"):
     obj = work / f"{arch}-overloads.o"
-    subprocess.run([driver, archive, "--closure", "apply_both", arch, obj,
+    subprocess.run([driver, archive, "--closure", "pick_inputs", arch, obj,
                     "--debug-lines", "--optimize"], check=True)
     data = obj.read_bytes()
     for name in names:
@@ -41,4 +44,19 @@ for key, diagnostic in [
     path.write_bytes(body[:at] + field(key) + body[at + len(field(names[0])):])
     run = subprocess.run(["target/armature-emit", "x86_64", key, path], capture_output=True)
     assert run.returncode and not run.stdout and diagnostic.encode() in run.stderr, (key, run)
-print("Overload calls, symbols and invalid keys checked")
+# Neither definition nor substitution IDs are stable across builds.
+# Check the grammar independently of their values.
+clone = clones[0]
+body = subprocess.check_output(["target/archive-build/debug/armature-select", archive, clone])
+at = body.rindex(field(clone))
+key = "pick_value$mono$0$1$4294967295"
+path.write_bytes(body[:at] + field(key) + body[at + len(field(clone)):])
+run = subprocess.run(["target/armature-emit", "x86_64", key, path], capture_output=True, check=True)
+assert run.stdout.startswith(b"\x7fELF") and key.encode() + b"\0" in run.stdout
+for suffix in ("", "1", "1$", "$0", "1$$2", "1$00", "01$2", "1$-1", "1$4294967296",
+               "4294967296$0", "1$1x", "1$2$"):
+    key = "pick_value$mono$" + suffix
+    path.write_bytes(body[:at] + field(key) + body[at + len(field(clone)):])
+    run = subprocess.run(["target/armature-emit", "x86_64", key, path], capture_output=True)
+    assert run.returncode and not run.stdout and b"MIR" in run.stderr, (key, run)
+print("Overload and generic calls, symbols and invalid keys checked")

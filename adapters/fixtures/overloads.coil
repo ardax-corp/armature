@@ -16,6 +16,20 @@ fn apply_both(int x, float y) -> float {
     return (adjust(x) as float) + adjust(y);
 }
 
+#[inline(never)]
+fn pick_value<T>(bool first, T a, T b) -> T {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn pick_inputs(bool first, int x, float y) -> float {
+    return apply_both(pick_value(first, x, 8), pick_value(first, 25.0, y));
+}
+
 fn main() {
+    println(pick_inputs(false, 3, 4.0).show())?;
     println(apply_both(8, 25.0).show())?;
 }
