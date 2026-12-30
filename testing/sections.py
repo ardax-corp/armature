@@ -685,6 +685,43 @@ def owned_reads():
         reject(section.replace(old, new), error, name, *opts)
 
 
+def reductions():
+    header, bodies = fixture_bodies("reduce")
+    names = ["total", "parity", "product", "common_bits", "any_bits"]
+    path = Path("target/reduce.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(names)) + b"".join(bodies[n] for n in names))
+    source = Path("adapters/fixtures/reduce.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, ",".join(names), path,
+                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        obj = Path(f"target/{arch}-reduce.o")
+        obj.write_bytes(run.stdout)
+        assert b"!fold" not in subprocess.check_output(["nm", "-u", obj])
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [source[r[4]:r[5]].strip() for r in rows] == [
+            b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"i += 1",
+            b"xs[i]", b"acc * xs[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"]
+    single = header + struct.pack("<I", 1) + bodies["total"]
+    fold = struct.pack("<BIBIIBIBBBIIBII", 66, 26, 0, 1, 5, 0, 1, 1, 0, 2, 0, 19, 1, 0, 27)
+    assert single.count(fold) == 1
+    for offset, value, error in [
+        (19, 2, "unexpected MIR tag"),
+        (20, 5, "unsupported MIR reduction"),
+        (21, 3, "unsupported MIR reduction"),
+        (22, 1, "expected borrowed MIR reduction input"),
+        (30, 2, "unexpected MIR tag"),
+        (31, 1, "MIR reduction stores unsupported"),
+        (35, 26, "duplicate definition"),
+    ]:
+        bad = bytearray(fold)
+        bad[offset] = value
+        reject(single.replace(fold, bad), error, "total", "--coil-rc")
+    retain = struct.pack("<BIIB", 52, 30, 17, 0)
+    assert single.count(retain) == 1
+    reject(single.replace(retain, struct.pack("<BIIB", 52, 30, 1, 0)),
+           "wrong MIR reduction return", "total", "--coil-rc")
+
+
 def retained_elements():
     header, bodies = fixture_bodies("elements")
     path = Path("target/elements.cnmir")
@@ -1283,6 +1320,7 @@ if __name__ == "__main__":
     text_writes()
     indexed()
     retained_elements()
+    reductions()
     temporary_arrays()
     small_arrays()
     indexed_writes()

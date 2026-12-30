@@ -1,0 +1,64 @@
+// Format 35 stop-capable folds. Commit a lane only after all its checks
+// pass. The original scalar continuation owns the diagnostic on failure.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::guard;
+
+fn reduction(string handler, int fold) -> Graph {
+    let op = match fold {
+        0 => Binary::Add,
+        1 => Binary::Mul,
+        2 => Binary::And,
+        3 => Binary::Or,
+        default => Binary::Xor,
+    };
+    // context, array, position, exclusive end, offset, accumulator
+    let w = Width::I64;
+    let params: Vec<Width> = [w, w, w, w, w, w];
+    let entry = Block::new(params);
+    let loop_args: Vec<int> = [0, 1, 2, 3, 4, 5];
+    let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
+    entry.exit = Exit::Branch(more, new Edge(1, loop_args), new Edge(4, [5, 2]));
+
+    // Validate the complete range once. A bad range hands all work
+    // back to the original checked scalar loop.
+    let range = Block::new(params);
+    let length = range.push(Node::Direct(handler + "!len", [1], w));
+    let start = range.push(Node::Apply(Binary::Add, 2, 4));
+    let (overflow, _) = guard(range, Binary::Add, 2, 4, start);
+    let outside = range.push(Node::Apply(Binary::GeU, start, length));
+    let count = range.push(Node::Apply(Binary::Sub, 3, 2));
+    let room = range.push(Node::Apply(Binary::Sub, length, start));
+    let large = range.push(Node::Apply(Binary::GtU, count, room));
+    let bad = range.push(Node::Apply(Binary::Or, overflow, outside));
+    let skip = range.push(Node::Apply(Binary::Or, bad, large));
+    range.exit = Exit::Branch(skip, new Edge(4, [5, 2]), new Edge(2, loop_args));
+
+    let body = Block::new(params);
+    let index = body.push(Node::Apply(Binary::Add, 2, 4));
+    let element = body.push(Node::Direct(handler + "!index", [0, 1, index], w));
+    let next = body.push(Node::Apply(op, 5, element));
+    let commit = new Edge(3, [0, 1, 2, 3, 4, next]);
+    if fold <= 1 {
+        let (failed, _) = guard(body, op, 5, element, next);
+        body.exit = Exit::Branch(failed, new Edge(4, [5, 2]), commit);
+    } else {
+        body.exit = Exit::Jump(commit);
+    }
+    let advance = Block::new(params);
+    let one = advance.push(Node::Const(w, 1));
+    let pos = advance.push(Node::Apply(Binary::Add, 2, one));
+    let again = advance.push(Node::Apply(Binary::LtS, pos, 3));
+    advance.exit = Exit::Branch(again, new Edge(2, [0, 1, pos, 3, 4, 5]), new Edge(4, [5, pos]));
+
+    // This pair stays inside the inlined graph. Neither an ABI extension
+    // nor a stack slot is needed to return both values to the caller.
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Join(0, 1)));
+    return new Graph([entry, range, body, advance, done], Width::I128);
+}

@@ -561,6 +561,9 @@ fn lower(
                 Node::StackSlot(bytes) => {
                     let _ = block.push(Node::StackSlot(bytes));
                 },
+                Node::Word(v, part) => {
+                    let _ = block.push(Node::Word(lookup(values, v)?, part));
+                },
                 Node::LoadAt(w, p, off) => {
                     let _ = block.push(Node::LoadAt(w, lookup(values, p)?, off));
                 },

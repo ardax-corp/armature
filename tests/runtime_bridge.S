@@ -68,6 +68,12 @@ three_args ACROSS, across, elements
 three_args HEAD_OR, head_or, elements
 three_args PICK_COLUMN, pick_column, elements
 three_args PROBE_ROW, probe_row, elements
+three_args PARITY, parity, reduce
+.globl TOTAL
+TOTAL:
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "reduce::total"
 array_body LAST_CELL, last_cell, elements
 three_args NAME_AT, name_at, elements
 array_body SIZE_ROW, size_row, elements

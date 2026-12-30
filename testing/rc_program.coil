@@ -1,3 +1,4 @@
+use reduce::{total, parity};
 use elements::{read_text, read_row, cell, size_row, name_at, adjacent, last_cell, across, head_or, pick_column, probe_row};
 use string::slice_bytes;
 use text_rows::write_text;
@@ -53,6 +54,9 @@ fn main() {
         println(probe_row(rows, 0, 2).show())?;
         let names: Vec<Vec<string>> = [texts];
         println(name_at(names, 0, 1))?;
+        let values: Vec<int> = [n, 32];
+        println(total(values).show())?;
+        println(parity(values, 2, 64).show())?;
         let ints = numbers(n, n + 1);
         let floats = doubles(n as float, 0.25);
         let bits = flags(n < 0, n == 0);

@@ -438,8 +438,8 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 68 allocations, 747 length reads,
-509 indexed reads, 153 indexed writes, 204 retains and 119 releases to the real runtime. Of the 34 string stores,
+elements. Link-time wrappers forward 68 allocations, 815 length reads,
+577 indexed reads, 153 indexed writes, 238 retains and 119 releases to the real runtime. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -637,6 +637,50 @@ definition first. A vector store anywhere in the function rules out this
 form of borrowing, including stores on loop backedges. Managed calls,
 merging row handles through phi nodes and vectorized reductions with
 explicit row owners require separate lowering.
+
+### Reduce an integer vector
+
+The [reduction example](../adapters/fixtures/reduce.coil) uses ordinary
+Coil loops. The compiler emits a `vecloop` followed by a scalar loop that
+can resume at the first unprocessed element. Compile the five functions
+with the [archive driver](#compile-selected-functions-from-a-coil-archive).
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/reduce.coil -o target/reduce.ccoil
+scripts/archive-object.sh target/reduce.ccoil total,parity,product,common_bits,any_bits \
+    x86_64 target/reduced.o --coil-unwind report_panic 2>target/reduced.sites
+```
+
+Pass a live Coil context and a borrowed `Vec<int>` handle as the first
+two words. Keep the vector stable for the duration of the call. All
+results and additional arguments are signed I64. Check the panic state
+before using a result.
+
+| Call | Operation | Empty input |
+| --- | --- | --- |
+| `total(ctx, xs)` | Checked sum | 0 |
+| `product(ctx, xs)` | Checked product | 1 |
+| `common_bits(ctx, xs)` | Bitwise AND | −1 |
+| `any_bits(ctx, xs)` | Bitwise OR | 0 |
+| `parity(ctx, xs, n, seed)` | XOR the first `n` elements into `seed` | `seed` for nonpositive `n` |
+
+A positive `n` larger than the vector length reports a bounds failure at
+the first missing element. The adapter checks the reduction range once
+and uses `coil_native_index` to load each element in order. If a sum or
+product would overflow, it passes the previous accumulator and failing
+position to Coil's scalar continuation. For example, summing
+`[9223372036854775807, 1, -1]` reports overflow on the second element,
+even though the mathematical sum fits in I64.
+
+This implementation uses scalar operations on all targets. It accepts
+format 35 reductions with a stop position, one I64 load from a borrowed
+vector parameter and no stores. It preserves the compiler's optional
+final `coil_native_rc` call on the result word. Link the matching runtime
+for this call, length and index helpers, and supply the panic hook.
+The integer return value requires no caller release. Reductions with
+explicit row owners, compound lane expressions and floating-point lanes
+remain unsupported.
 
 ### Write a scalar vector element
 

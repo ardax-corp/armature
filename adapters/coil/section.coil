@@ -1,3 +1,4 @@
+use coil::reduction::reduction;
 use coil::reference::shared_store;
 use coil::reference::Sharing;
 use coil::temporary::local_array;
@@ -1497,6 +1498,51 @@ impl Reader {
         return Ok(shared_store(handler, kind, trace.record(dst)));
     }
 
+    fn read_reduction(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+    ) -> Result<int, string> {
+        let w = Width::I64;
+        let dst = self.value(w)?;
+        self.expect(0)?; // No lane position result
+        let start = self.value(w)?;
+        let limit = self.value(w)?;
+        self.expect(0)?; // Reduce
+        let init = self.value(w)?;
+        self.expect(1)?; // I64 lanes
+        let fold = self.octet()?;
+        if fold > 4 || self.octet()? != 2 {
+            raise "unsupported MIR reduction";
+        }
+        let array = self.word()?;
+        if array >= self.count ||
+           self.data[self.types + array] as int != 3 ||
+           position(entry.inputs, array) < 0 {
+            raise "expected borrowed MIR reduction input";
+        }
+        let offset = self.value(w)?;
+        self.expect(1)?;
+        if self.word()? != 0 {
+            raise "MIR reduction stores unsupported";
+        }
+        let stop = self.value(w)?;
+        let pair = self.temporary(
+            block,
+            Node::Direct(
+                handler + "!fold" + fold.show(),
+                [context, array, start, limit, offset, init],
+                Width::I128,
+            ),
+        );
+        block.nodes.push(Node::Word(pair, 0));
+        block.outputs.push(dst);
+        block.nodes.push(Node::Word(pair, 1));
+        block.outputs.push(stop);
+        return Ok(fold);
+    }
+
     fn runtime_index(
         int source,
         Source block,
@@ -1737,6 +1783,8 @@ impl Reader {
         let rows = new RowBorrows(-1, false, None);
         let allow_cross = scalar_return && !owned && n > 1;
         let cross_read = false;
+        let folds = 0;
+        let count_result = false;
         for index in 0..n {
             self.output = -1;
             let label = self.word()?;
@@ -1839,6 +1887,20 @@ impl Reader {
                         raise "invalid MIR owner clear";
                     }
                     clear = owners[home];
+                    continue;
+                }
+                if tag == 66 && scalar_return && !owned && result == Width::I64 {
+                    let fold = self.read_reduction(entry, block, handler, context)?;
+                    folds = folds | (1 << fold);
+                    continue;
+                }
+                if tag == 52 && scalar_return && !owned && result == Width::I64 && i + 1 == count {
+                    // Coil can conservatively count a word flowing from a
+                    // reduction. Preserve that event on the normal return.
+                    let _ = self.value(Width::Bool)?;
+                    retained = self.value(Width::I64)?;
+                    self.expect(0)?;
+                    count_result = true;
                     continue;
                 }
                 if tag == 55 && runtime && ((!owned && scalar_return) || zero >= 0) {
@@ -1990,6 +2052,9 @@ impl Reader {
                 rows.fresh = false;
                 rows.clear();
             }
+            if scalar_return && retained >= 0 && term != 2 {
+                raise "expected MIR return after reduction retain";
+            }
             if managed && !scalar_return && !owned && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
@@ -2009,6 +2074,12 @@ impl Reader {
                 self.expect(1)?;
                 if scalar_return {
                     block.operand = self.value(result)?;
+                    if retained >= 0 {
+                        if block.operand != retained {
+                            raise "wrong MIR reduction return";
+                        }
+                        self.runtime_count(block, handler, context, retained, 0);
+                    }
                     returned = true;
                 } else if owned {
                     block.operand = self.word()?;
@@ -2071,6 +2142,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if count_result && folds == 0 {
+            raise "unexpected MIR scalar retain";
         }
         // A store on another path or a loop backedge can invalidate
         // the borrow, even when it occurs later in the byte stream.
@@ -2155,6 +2229,22 @@ impl Reader {
         } else {
             0
         };
+        if folds != 0 {
+            for fold in 0..5 {
+                if (folds & (1 << fold)) != 0 {
+                    graph = match inline_calls(
+                        graph,
+                        handler + "!fold" + fold.show(),
+                        reduction(handler, fold),
+                    ) {
+                        Ok(expanded) => expanded,
+                        Err(_) => {
+                            raise "invalid MIR reduction";
+                        },
+                    };
+                }
+            }
+        }
         if writes {
             graph = match inline_calls(
                 graph,

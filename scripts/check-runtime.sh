@@ -18,10 +18,10 @@ names=(retained::choose_text retained::sign_text 'retained::sign_text$own'
        samples::read_int samples::read_float samples::read_bool samples::read_byte
        writes::write_int writes::write_float writes::write_bool writes::write_byte writes::swap 'nested::replace$own' text_rows::write_text elements::read_text elements::read_row
        elements::cell elements::size_row elements::name_at elements::adjacent elements::last_cell elements::across
-       elements::head_or elements::pick_column elements::probe_row)
+       elements::head_or elements::pick_column elements::probe_row reduce::total reduce::parity)
 macros=(CHOOSE SIGN OWN NUMBERS DOUBLES FLAGS OCTETS SIZE FITS READ_INT READ_FLOAT READ_BOOL READ_BYTE
         WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP REPLACE WRITE_TEXT READ_TEXT READ_ROW CELL SIZE_ROW NAME_AT ADJACENT LAST_CELL ACROSS
-        HEAD_OR PICK_COLUMN PROBE_ROW)
+        HEAD_OR PICK_COLUMN PROBE_ROW TOTAL PARITY)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${names[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
 
@@ -43,12 +43,12 @@ cc "${defines[@]}" tests/runtime_bridge.S tests/runtime_count.c \
     "$work/runtime.o" "$work/armature.o" -Wl,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
     -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
 "$work/mixed" > "$work/actual" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-grep -Fxq 'Armature allocations 68 lengths 747 reads 509 writes 153 retains 204 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
+grep -Fxq 'Armature allocations 68 lengths 815 reads 577 writes 153 retains 238 releases 119 keeps 34 copies 17' "$work/log" || { cat "$work/log" >&2; exit 1; }
 for engine in native wasm; do
     coil --engine "$engine" "${args[@]}" > "$work/$engine"
     diff -u "$work/$engine" "$work/actual"
 done
-echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 747 length checks, 509 indexed reads, 153 indexed writes, 204 retains, 119 releases and 17 compacted slices in 34 string stores"
+echo "Coil runtime and Armature matched native and Wasm with 68 allocations, 815 length checks, 577 indexed reads, 153 indexed writes, 238 retains, 119 releases and 17 compacted slices in 34 string stores"
 # Compare a real panic including its caller frame and process exit status.
 check_panic() {
     local label=$1 status=0
@@ -57,7 +57,7 @@ check_panic() {
     [[ $status == 1 && ! -s "$work/$label.out" ]] || { cat "$work/$label.err" >&2; exit 1; }
     grep -Fxq "$frame" "$work/$label.err"
 }
-for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds text_bounds element_bounds inner_bounds adjacent_bounds probe_bounds owned_bounds owned_write owned_arithmetic owned_power; do
+for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds text_bounds element_bounds inner_bounds adjacent_bounds probe_bounds reduce_overflow owned_bounds owned_write owned_arithmetic owned_power; do
     reason=5
     name=samples::read_int
     site=0
@@ -69,6 +69,12 @@ for fixture in bounds temporary_bounds small_bounds write_bounds nested_bounds t
     if [[ $fixture == temporary_bounds || $fixture == small_bounds ]]; then
         name=${fixture%_bounds}::lookup_int
         defines+=("-DTEMPORARY=\"$name\"")
+    elif [[ $fixture == reduce_overflow ]]; then
+        name=reduce::total
+        reason=1
+        site=1
+        defines+=("-DTEMPORARY=\"$name\"")
+        extra=(--globalize-symbol=coil_native_rc)
     elif [[ $fixture == probe_bounds ]]; then
         name=elements::probe_row
         site=1
@@ -140,11 +146,14 @@ if sys.argv[3] in ("temporary_bounds", "small_bounds", "nested_bounds"):
     path = Path("adapters/fixtures") / (sys.argv[3].split("_")[0] + ".coil")
 if sys.argv[3] in ("element_bounds", "inner_bounds", "adjacent_bounds", "probe_bounds"):
     path = Path("adapters/fixtures/elements.coil")
+if sys.argv[3] == "reduce_overflow":
+    path = Path("adapters/fixtures/reduce.coil")
 if sys.argv[3] == "text_bounds":
     path = Path("adapters/fixtures/text_rows.coil")
 if sys.argv[3] == "write_bounds":
     path = Path("adapters/fixtures/writes.coil")
 name, expression = {
+    "reduce_overflow": ("reduce::total", b"acc += xs[i]"),
     "probe_bounds": ("elements::probe_row", b"row[j]"),
     "adjacent_bounds": ("elements::adjacent", b"row[j + 1]"),
     "inner_bounds": ("elements::cell", b"xs[i][j]"),

@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested text_rows elements; do
+for fixture in integer floating boolean select recursion group numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested text_rows elements reduce; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -41,6 +41,8 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/reduce.c "target/$host-reduce.o" -o target/check-reduce
+target/check-reduce
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/index.c "target/$host-index.o" -o target/check-index
 target/check-index
 cc -std=c11 -O2 -Wall -Wextra -Werror -DUNWIND tests/index.c "target/$host-unwind.o" "target/$host-elements.o" -o target/check-unwind
