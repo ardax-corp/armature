@@ -13,6 +13,7 @@ use coil::guards::failure;
 // use a single byte per element. Keep the runtime object layout opaque.
 fn local_array(
     Vec<Width> params,
+    Vec<Node> constants,
     Vec<int> elements,
     int index,
     Width result,
@@ -40,6 +41,9 @@ fn local_array(
     }
     entry.exit = Exit::Branch(valid, new Edge(1, args), new Edge(2, [location]));
     let read = Block::new(params);
+    for node in constants {
+        let _ = read.push(node);
+    }
     let slot = read.push(Node::StackSlot(bytes));
     let packed = stride == 1 && result == w;
     for i in 0..elements.len() {

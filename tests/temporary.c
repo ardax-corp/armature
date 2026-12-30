@@ -3,6 +3,11 @@ extern double lookup_float(long, double, double, long);
 extern _Bool lookup_bool(long, _Bool, _Bool, long);
 extern long lookup_byte(long, long, long, long);
 
+extern long table(long, long, long);
+extern double weights(long, double, long);
+extern _Bool mask(long, _Bool, long);
+extern long octets(long, long, long);
+
 static long trapped = -1;
 #define CTX ((long)&trapped)
 
@@ -14,6 +19,13 @@ long report_panic(long ctx, long reason, long site) {
 
 int main(void) {
     for (long i = 0; i < 33; ++i) {
+        long j = i % 3;
+        if (table(CTX, 99, i) != (j == 0 ? -77 : j == 1 ? 99 : 45)) return 9;
+        double f = weights(CTX, -2.5, i);
+        if (f != (j == 0 ? -0.0 : j == 1 ? -2.5 : 1.25) ||
+            (j == 0 && !__builtin_signbit(f))) return 10;
+        if (mask(CTX, 0, i) != (j == 0) || mask(CTX, 1, i) != (j != 2)) return 11;
+        if (octets(CTX, 7, i) != (j == 0 ? 255 : j == 1 ? 7 : 0)) return 12;
         if (lookup_int(CTX, -42, 55, i) != (i % 2 ? 55 : -42)) return 1;
         if (lookup_byte(CTX, 255, 1, i) != (i % 2 ? 1 : 255)) return 2;
         if (lookup_bool(CTX, 0, 1, i) != i % 2) return 3;
@@ -26,7 +38,15 @@ int main(void) {
     trapped = -1;
     if (lookup_bool(CTX, 1, 1, 0x7fffffffffffffffL) || trapped != 2) return 8;
     trapped = -1;
-    return lookup_byte(CTX, 1, 2, 33) || trapped != 3;
+    if (lookup_byte(CTX, 1, 2, 33) || trapped != 3) return 13;
+    trapped = -1;
+    if (table(CTX, 99, -1) || trapped != 4) return 14;
+    trapped = -1;
+    if (weights(CTX, 1.25, 33) || trapped != 5) return 15;
+    trapped = -1;
+    if (mask(CTX, 1, -1) || trapped != 6) return 16;
+    trapped = -1;
+    return octets(CTX, 7, 33) || trapped != 7;
 }
 
 #ifdef CROSS_ENTRY

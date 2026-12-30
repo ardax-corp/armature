@@ -160,7 +160,171 @@ fn lookup_byte(byte a, byte b, int i) -> byte {
     return xs[i];
 }
 
+#[inline(never)]
+fn table(int a, int i) -> int {
+    let xs: Vec<int> = [
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+        -77,
+        a,
+        45,
+    ];
+    return xs[i];
+}
+
+#[inline(never)]
+fn weights(float a, int i) -> float {
+    let xs: Vec<float> = [
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+        -0.0,
+        a,
+        1.25,
+    ];
+    return xs[i];
+}
+
+#[inline(never)]
+fn mask(bool a, int i) -> bool {
+    let xs: Vec<bool> = [
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+        true,
+        a,
+        false,
+    ];
+    return xs[i];
+}
+
+#[inline(never)]
+fn octets(byte a, int i) -> byte {
+    let xs: Vec<byte> = [
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+        255 as byte,
+        a,
+        0 as byte,
+    ];
+    return xs[i];
+}
+
 fn main() {
+    println(octets(7 as byte, 1).show())?;
+    println(mask(true, 1).show())?;
+    println(weights(1.5, 1).show())?;
+    println(table(3, 1).show())?;
     println(lookup_int(3, 5, 1).show())?;
     println(lookup_float(1.5, -0.25, 1).show())?;
     println(lookup_bool(false, true, 1).show())?;

@@ -1189,9 +1189,9 @@ impl Reader {
         return Ok(source);
     }
 
-    fn local_def(HashSet<int> defs, Width width) -> Result<int, string> {
+    fn local_def(HashMap<int, int> defs, Width width) -> Result<int, string> {
         let id = self.value(width)?;
-        if !defs.insert(id) {
+        if !defs.insert(id, -1) {
             raise "duplicate MIR temporary definition";
         }
         return Ok(id);
@@ -1206,14 +1206,27 @@ impl Reader {
         string handler,
         Trace trace,
     ) -> Result<Graph, string> {
-        let defs: HashSet<int> = HashSet::new();
-        for id in entry.inputs {
-            if !defs.insert(id) {
+        // IDs in the success block consist of parameters followed by
+        // scalar constants. Cleanup-only definitions have no graph ID.
+        let defs: HashMap<int, int> = HashMap::new();
+        for i in 0..entry.inputs.len() {
+            if !defs.insert(entry.inputs[i], i) {
                 raise "duplicate MIR temporary parameter";
             }
         }
+        for i in 0..entry.nodes.len() {
+            if let Node::Const(_, _) = entry.nodes[i] {
+                if !defs.insert(entry.outputs[i], entry.params.len() + i) {
+                    raise "duplicate MIR temporary definition";
+                }
+            } else {
+                raise "expected MIR temporary constant";
+            }
+        }
         let array = self.word()?;
-        if !defs.insert(array) || array >= self.count || self.data[self.types + array] as int != 3 {
+        if !defs.insert(array, -1) ||
+           array >= self.count ||
+           self.data[self.types + array] as int != 3 {
             raise "expected MIR array result";
         }
         self.expect(0)?;
@@ -1223,7 +1236,7 @@ impl Reader {
         }
         let elements: Vec<int> = Vec::with_capacity(count);
         for i in 0..count {
-            let value = position(entry.inputs, self.value(result)?);
+            let value = defs.get_or(self.value(result)?, -1);
             if value < 1 {
                 raise "expected MIR temporary input";
             }
@@ -1285,6 +1298,7 @@ impl Reader {
         self.home_limit = 1;
         return local_array(
             entry.params,
+            entry.nodes,
             elements,
             index,
             result,
@@ -1522,19 +1536,6 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
-            if scalar_return &&
-               !owned &&
-               n == 1 &&
-               (count == 8 || count == 10) &&
-               self.at < self.data.len() &&
-               self.data[self.at] as int == 16 {
-                self.expect(16)?;
-                let graph = self.local_lookup(entry, count == 10, result, handler, trace)?;
-                self.metadata(trace, trace.sites.len() > start)?;
-                self.cleanup(bytes, trace)?;
-                self.pad_word(0xffffffff)?;
-                return Ok(graph);
-            }
             // Accept only the compiler's contiguous parameter homes. Store
             // their SSA identities and materialize the buffer only on panic.
             if cleanup &&
@@ -1598,6 +1599,18 @@ impl Reader {
                     block.nodes.push(Node::Direct(handler + "!len", [source], Width::I64));
                     block.outputs.push(dst);
                     continue;
+                }
+                if tag == 16 &&
+                   scalar_return &&
+                   !owned &&
+                   n == 1 &&
+                   i == entry.nodes.len() &&
+                   (count - i == 8 || count - i == 10) {
+                    let graph = self.local_lookup(entry, count - i == 10, result, handler, trace)?;
+                    self.metadata(trace, trace.sites.len() > start)?;
+                    self.cleanup(bytes, trace)?;
+                    self.pad_word(0xffffffff)?;
+                    return Ok(graph);
                 }
                 if tag == 16 && runtime && !owned && !scalar_return {
                     if i + 2 != count {

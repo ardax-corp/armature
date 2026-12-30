@@ -526,33 +526,37 @@ Reference results and writes remain unsupported. A [temporary vector](#read-a-te
 
 ### Read a temporary vector without a heap allocation
 
-The adapter recognizes a single-use scalar vector built from parameters,
-indexed once and released before return. The [sample functions](../adapters/fixtures/temporary.coil)
+The adapter recognizes a single-use scalar vector built from parameters
+and scalar constants, indexed once and released before return. The [sample functions](../adapters/fixtures/temporary.coil)
 return integers, floats, booleans and bytes. Compile them after building
 the archive driver.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/temporary.coil -o target/temporary.ccoil
-scripts/archive-object.sh target/temporary.ccoil lookup_int,lookup_float,lookup_bool,lookup_byte \
+scripts/archive-object.sh target/temporary.ccoil lookup_int,weights,mask,octets \
     x86_64 target/temporary.o --coil-unwind report_panic 2>target/temporary.sites
 nm -u target/temporary.o
 ```
 
 Only `report_panic` should appear as an external dependency. For example,
-`lookup_int(context, 3, 5, 1)` returns 5. An index below zero or above
+`lookup_int(context, 3, 5, 1)` returns 5. The `weights` function repeats
+the pattern `[-0.0, a, 1.25]` eleven times. Calling
+`weights(context, 2.5, 0)` preserves the negative zero, while index 1
+returns 2.5. An index below zero or above
 32 in this fixture reports reason 5 at the index expression. Follow the
 [unwind calling convention](#propagate-a-panic-to-coil). Use `--coil-rc`
 instead for standalone traps. Both modes keep the leading context argument.
 
-The generated function checks bounds before filling the stack buffer.
+The generated function checks bounds before materializing constants
+and filling the stack buffer. Repeated constants share one IR value.
 Elements occupy one byte for booleans and bytes, eight for integers and
 floats. The buffer shares the 4080-byte frame budget with spills.
 No temporary owner needs release on either path.
 
-This optimization requires a single MIR block with a scalar array literal,
-the compiler's retain and cleanup bookkeeping, a parameter index and
-a direct return of the selected value. Both `--early-free on` and
+This optimization requires a single MIR block with optional scalar constants,
+a scalar array literal, the compiler's retain and cleanup bookkeeping,
+a parameter index and a direct return of the selected value. Both `--early-free on` and
 `--early-free off` produce the same object code and panic sites.
 Other lowering patterns, including smaller literals that
 Coil rewrites into branches, may be rejected. The adapter validates the

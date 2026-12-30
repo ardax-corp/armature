@@ -32,8 +32,9 @@ runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return
 and [checked vector reads](docs/coil.md#read-a-vector-element)
 inside an x86-64 Linux Coil program. The adapter can also read a
 [temporary scalar vector](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
-without allocating a heap object. It checks allocations and ownership
-transfers against Coil's native runtime. The [panic test](docs/coil.md#propagate-a-panic-to-coil)
+built from arguments and constants without allocating a heap object.
+The integration test checks ownership transfers against Coil's native
+runtime. The [panic test](docs/coil.md#propagate-a-panic-to-coil)
 compares bounds, division and negative exponent errors, including caller traces,
 with Coil native and Wasm.
 It also checks that [deferred releases](docs/coil.md#defer-releases-after-an-owning-read-fails)

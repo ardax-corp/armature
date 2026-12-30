@@ -686,7 +686,14 @@ def temporary_arrays():
         obj.write_bytes(run.stdout)
         assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"report_panic"]
         rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
-        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(4)]
+        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(len(bodies))]
+    mixed = header + struct.pack("<I", 1) + bodies["table"]
+    constant = struct.pack("<BqI", 0, -77, 2)
+    assert mixed.count(constant) == 1
+    reject(mixed.replace(constant, struct.pack("<BqI", 0, -77, 0)),
+           "duplicate MIR temporary definition", "table", "--coil-rc")
+    reject(mixed.replace(constant, struct.pack("<BqI", 0, -77, 4)),
+           "expected MIR temporary input", "table", "--coil-rc")
     delayed_single = late_header + struct.pack("<I", 1) + late["lookup_int"]
     release = struct.pack("<BIIB", 53, 9, 3, 0)
     assert delayed_single.count(release) == 1
