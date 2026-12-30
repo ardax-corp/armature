@@ -1,4 +1,6 @@
 use coil::temporary::local_array;
+use coil::temporary::Lookup;
+use coil::temporary::BoundsPath;
 use coil::unwind::route_unwind;
 use coil::ownership::verify_owned;
 use coil::guards::failure;
@@ -1201,11 +1203,10 @@ impl Reader {
     // complete cleanup sequence. No handle ever reaches the graph.
     fn local_lookup(
         Source entry,
-        bool early_free,
+        bool fallback,
+        int instructions,
         Width result,
-        string handler,
-        Trace trace,
-    ) -> Result<Graph, string> {
+    ) -> Result<Lookup, string> {
         // IDs in the success block consist of parameters followed by
         // scalar constants. Cleanup-only definitions have no graph ID.
         let defs: HashMap<int, int> = HashMap::new();
@@ -1219,7 +1220,7 @@ impl Reader {
                 if !defs.insert(entry.outputs[i], entry.params.len() + i) {
                     raise "duplicate MIR temporary definition";
                 }
-            } else {
+            } else if !fallback {
                 raise "expected MIR temporary constant";
             }
         }
@@ -1243,9 +1244,18 @@ impl Reader {
             elements.push(value);
         }
         let storage = self.word()?;
-        if (storage != 1 && storage != 3) ||
-           (storage == 1 && result == Width::Bool) ||
-           (storage == 3 && result == Width::F64) {
+        if fallback {
+            if storage != 0 ||
+               instructions != (if result == Width::I64 {
+                9
+            } else {
+                8
+            }) {
+                raise "invalid MIR array fallback";
+            }
+        } else if (storage != 1 && storage != 3) ||
+                  (storage == 1 && result == Width::Bool) ||
+                  (storage == 3 && result == Width::F64) {
             raise "unsupported MIR array storage";
         }
         self.expect(52)?;
@@ -1268,7 +1278,12 @@ impl Reader {
         if index < 1 || self.octet()? > 1 {
             raise "invalid MIR temporary index";
         }
-        if early_free {
+        if fallback && result == Width::I64 {
+            self.expect(52)?;
+            let _ = self.local_def(defs, Width::Bool)?;
+            self.pad_word(dst)?;
+            self.expect(0)?;
+        } else if !fallback && instructions == 10 {
             self.expect(24)?;
             let _ = self.local_def(defs, Width::Bool)?;
             self.pad_word(array)?;
@@ -1289,23 +1304,9 @@ impl Reader {
         let _ = self.local_def(defs, Width::Bool)?;
         self.pad_word(array)?;
         self.expect(0)?;
-        self.expect(2)?;
-        self.expect(1)?;
-        self.pad_word(dst)?;
-        self.expect(0)?;
-        self.pad_word(0)?;
         let _ = self.homes.insert(0);
         self.home_limit = 1;
-        return local_array(
-            entry.params,
-            entry.nodes,
-            elements,
-            index,
-            result,
-            storage,
-            handler,
-            trace.record(dst),
-        );
+        return Ok(new Lookup(elements, index, storage, dst));
     }
 
     fn runtime_index(Source entry, Source block, string handler, int context, Trace trace) {
@@ -1478,6 +1479,7 @@ impl Reader {
         let kind = self.octet()?;
         let start = trace.sites.len();
         let indexed = false;
+        let fallback: Option<BoundsPath> = None;
         let cleanup = owned && retention == Retention::Cleanup;
         let zero = -1;
         let scalar_return = runtime && kind != 3;
@@ -1606,11 +1608,42 @@ impl Reader {
                    n == 1 &&
                    i == entry.nodes.len() &&
                    (count - i == 8 || count - i == 10) {
-                    let graph = self.local_lookup(entry, count - i == 10, result, handler, trace)?;
+                    let read = self.local_lookup(entry, false, count - i, result)?;
+                    self.expect(2)?;
+                    self.expect(1)?;
+                    self.pad_word(read.dst)?;
+                    self.expect(0)?;
+                    self.pad_word(0)?;
+                    let graph = local_array(
+                        entry.params,
+                        entry.nodes,
+                        read.elements,
+                        read.index,
+                        result,
+                        read.storage,
+                        handler,
+                        trace.record(read.dst),
+                    )?;
                     self.metadata(trace, trace.sites.len() > start)?;
                     self.cleanup(bytes, trace)?;
                     self.pad_word(0xffffffff)?;
                     return Ok(graph);
+                }
+                if tag == 16 && scalar_return && !owned && index > 0 && i == 0 && fallback.is_none() {
+                    let read = self.local_lookup(entry, true, count, result)?;
+                    fallback = Some(
+                        new BoundsPath(
+                            blocks.len(),
+                            read.index,
+                            read.elements.len(),
+                            trace.record(read.dst),
+                        ),
+                    );
+                    // Preserve the typed definition until the fallback edges
+                    // and all original phi inputs have been verified.
+                    block.nodes.push(Node::Const(result, 0));
+                    block.outputs.push(read.dst);
+                    break;
                 }
                 if tag == 16 && runtime && !owned && !scalar_return {
                     if i + 2 != count {
@@ -1651,7 +1684,12 @@ impl Reader {
                     }
                     continue;
                 }
-                if managed && tag > 6 {
+                let scalar_phi = tag == 7 &&
+                                 scalar_return &&
+                                 !owned &&
+                                 self.at < self.data.len() &&
+                                 self.data[self.at] as int < 3;
+                if managed && tag > 6 && !scalar_phi {
                     raise "unsupported managed MIR instruction";
                 }
                 self.instruction(tag, block, flags, handler, wrapping, zero >= 0)?;
@@ -1800,7 +1838,13 @@ impl Reader {
             self.forwarding.dispatch(slot, symbol)?;
             let _ = symbols.insert(handler + "$" + slot.show(), symbol);
         }
+        if let Some(path) = fallback {
+            path.verify(blocks)?;
+        }
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
+        if let Some(path) = fallback {
+            path.install(graph, handler);
+        }
         if self.has_capture && n > 1 {
             graph = plan_captures(graph);
         }

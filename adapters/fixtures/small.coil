@@ -1,0 +1,32 @@
+use io::sync::println;
+
+#[inline(never)]
+fn lookup_int(int a, int b, int i) -> int {
+    let xs: Vec<int> = [a, b, a, b];
+    return xs[i];
+}
+
+#[inline(never)]
+fn lookup_float(float a, float b, int i) -> float {
+    let xs: Vec<float> = [a, b, a, b];
+    return xs[i];
+}
+
+#[inline(never)]
+fn lookup_bool(bool a, bool b, int i) -> bool {
+    let xs: Vec<bool> = [a, b, a, b];
+    return xs[i];
+}
+
+#[inline(never)]
+fn lookup_byte(byte a, byte b, int i) -> byte {
+    let xs: Vec<byte> = [a, b, a, b];
+    return xs[i];
+}
+
+fn main() {
+    println(lookup_int(3, 5, 1).show())?;
+    println(lookup_float(1.5, -0.25, 1).show())?;
+    println(lookup_bool(false, true, 1).show())?;
+    println(lookup_byte(1 as byte, 255 as byte, 1).show())?;
+}

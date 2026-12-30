@@ -1,3 +1,4 @@
+use coil::mir::{Source, position};
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -66,4 +67,68 @@ fn local_array(
     };
     read.exit = Exit::Return(value);
     return Ok(new Graph([entry, read, failure(handler, 5)], result));
+}
+
+class Lookup {
+    pub elements: Vec<int>,
+    pub index: int,
+    pub storage: int,
+    pub dst: int,
+}
+
+// A scalarized literal retains a fallback allocation in the original MIR.
+// Do not assume it is unreachable for valid indices based on its shape.
+class BoundsPath {
+    pub block: int,
+    pub index: int,
+    pub length: int,
+    pub site: int,
+}
+
+impl BoundsPath {
+    pub fn verify(Vec<Source> blocks) {
+        let label = blocks[self.block].label;
+        let entry = blocks[0];
+        let id = entry.inputs[self.index];
+        let seen = false;
+        for src in blocks {
+            for arm in 0..src.successors.len() {
+                if src.successors[arm] != label {
+                    continue;
+                }
+                if arm != 0 || src.successors.len() != 2 || src.split.is_some() {
+                    raise "unguarded MIR array fallback";
+                }
+                let pos = position(src.outputs, src.operand);
+                if pos < 0 {
+                    raise "unguarded MIR array fallback";
+                }
+                if let Node::Apply(op, a, b) = src.nodes[pos] {
+                    let limit = position(entry.outputs, b);
+                    if a == id && limit >= 0 {
+                        let bound = entry.nodes[limit];
+                        if (op == Binary::LtS && bound == Node::Const(Width::I64, 0)) ||
+                           (op == Binary::GeS && bound == Node::Const(Width::I64, self.length)) {
+                            seen = true;
+                            continue;
+                        }
+                    }
+                }
+                raise "unguarded MIR array fallback";
+            }
+        }
+        if !seen {
+            raise "missing MIR array bounds check";
+        }
+    }
+
+    // lower() has now checked dominance, both phi arms and all types.
+    // Preserve the local signature so existing incoming edges stay valid.
+    pub fn install(Graph g, string handler) {
+        let b = Block::new(g.blocks[self.block].params);
+        let site = b.push(Node::Const(Width::I64, self.site));
+        b.exit = Exit::Jump(new Edge(g.blocks.len(), [site]));
+        g.blocks[self.block] = b;
+        g.blocks.push(failure(handler, 5));
+    }
 }

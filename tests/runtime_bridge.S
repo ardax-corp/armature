@@ -41,7 +41,7 @@ READ_INT:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp "temporary::lookup_int"
+    jmp TEMPORARY
 #else
 array_body READ_INT, read_int
 #endif

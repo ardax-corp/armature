@@ -110,7 +110,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    carry live references across failure edges and queue their releases after panic.
    Exponentiation preserves the same live owners across loop iterations.
    [Single-use temporary vectors](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
-   use checked stack storage. Add general managed temporaries, closures
+   use checked stack storage or [scalar branches](docs/coil.md#read-a-small-vector-that-coil-split-into-branches).
+   Add general managed temporaries, closures
    that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** Reuse per-function scratch buffers.

@@ -666,6 +666,34 @@ def indexed():
             assert obj == checked
 
 
+def small_arrays():
+    header, bodies = fixture_bodies("small")
+    path = Path("target/small.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    source = Path("adapters/fixtures/small.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        run = subprocess.run(["target/test-section", arch, ",".join(bodies), path,
+                              "--coil-unwind", "report_panic"], capture_output=True, check=True)
+        obj = Path(f"target/{arch}-small.o")
+        obj.write_bytes(run.stdout)
+        assert subprocess.check_output(["nm", "-u", obj]).split() == [b"U", b"report_panic"]
+        rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+        assert [(r[1], source[r[4]:r[5]]) for r in rows] == [(i, b"xs[i]") for i in range(4)]
+    single = header + struct.pack("<I", 1) + bodies["lookup_int"]
+    lo = struct.pack("<BBBIII", 4, 0, 0, 5, 2, 3)
+    hi = struct.pack("<BBBIII", 4, 3, 0, 6, 2, 4)
+    branch = struct.pack("<BIII", 1, 5, 10, 1)
+    retain = struct.pack("<BIIB", 52, 33, 24, 0)
+    for old, new, error in [
+        (lo, struct.pack("<BBBIII", 4, 1, 0, 5, 2, 3), "unguarded MIR array fallback"),
+        (hi, struct.pack("<BBBIII", 4, 3, 0, 6, 1, 4), "unguarded MIR array fallback"),
+        (branch, struct.pack("<BIII", 1, 5, 1, 10), "unguarded MIR array fallback"),
+        (retain, struct.pack("<BIIB", 52, 33, 22, 0), "unexpected MIR cleanup word"),
+    ]:
+        assert single.count(old) == 1
+        reject(single.replace(old, new), error, "lookup_int", "--coil-rc")
+
+
 def temporary_arrays():
     header, bodies = fixture_bodies("temporary")
     names = ",".join(bodies)
@@ -1065,6 +1093,7 @@ if __name__ == "__main__":
     owned_reads()
     indexed()
     temporary_arrays()
+    small_arrays()
     arrays()
     retained()
     locations()

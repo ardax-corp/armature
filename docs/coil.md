@@ -554,13 +554,36 @@ Elements occupy one byte for booleans and bytes, eight for integers and
 floats. The buffer shares the 4080-byte frame budget with spills.
 No temporary owner needs release on either path.
 
-This optimization requires a single MIR block with optional scalar constants,
+Stack lowering requires a single MIR block with optional scalar constants,
 a scalar array literal, the compiler's retain and cleanup bookkeeping,
 a parameter index and a direct return of the selected value. Both `--early-free on` and
 `--early-free off` produce the same object code and panic sites.
-Other lowering patterns, including smaller literals that
-Coil rewrites into branches, may be rejected. The adapter validates the
-release-only cleanup pad before discarding it.
+
+### Read a small vector that Coil split into branches
+
+For [these four-element literals](../adapters/fixtures/small.coil), Coil
+selects a scalar directly on the valid paths. Armature keeps those branches
+and their merged values. It replaces the fallback allocation and read with
+a bounds trap at the original index expression. This form needs neither a
+heap object nor an array on the stack.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/small.coil -o target/small.ccoil
+scripts/archive-object.sh target/small.ccoil lookup_int,lookup_float,lookup_bool,lookup_byte \
+    x86_64 target/small.o --coil-unwind report_panic 2>target/small.sites
+```
+
+For example, `lookup_int(context, 3, 5, 3)` returns 5. Index 4 invokes
+`report_panic(context, 5, 0)` for this selection order. Use a separate
+object for each example because their function names overlap.
+
+The adapter accepts one fallback block. Every edge into it must be the
+true arm of a signed comparison of the same index parameter against zero
+(`i < 0`) or the literal length (`i >= length`). The constants must come
+from the entry block. A different guard, extra predecessor without proof
+or unrecognized cleanup sequence causes an import error. Both vector
+forms require the compiler's release-only cleanup pad.
 
 ### Propagate a panic to Coil
 

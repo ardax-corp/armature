@@ -1,0 +1,6 @@
+use small::lookup_int;
+use io::sync::println;
+
+fn main() {
+    println(lookup_int(3, 5, 4).show())?;
+}
