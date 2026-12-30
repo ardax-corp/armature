@@ -1,0 +1,80 @@
+use tests::assert;
+use armature::cse::reuse_values;
+use armature::cse::reuse_graph_values;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+
+test("reuse commutative expressions and their dependent expressions") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let a = f.push(Node::Apply(Binary::Mul, 0, 1));
+    let b = f.push(Node::Apply(Binary::Mul, 1, 0));
+    let x = f.push(Node::Apply(Binary::Sub, a, 1));
+    let y = f.push(Node::Apply(Binary::Sub, b, 1));
+    f.output = f.push(Node::Apply(Binary::Add, x, y));
+    let out = transform(f, reuse_values)?;
+    assert!(f.nodes.len() == 5 && f.output == 6);
+    assert!(out.nodes.len() == 3 && out.output == 4);
+    assert!(out.nodes[2] == Node::Apply(Binary::Add, 3, 3));
+}
+
+test("collisions and noncommutative operations are distinct") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let _ = f.push(Node::Const(w, 1));
+    let _ = f.push(Node::Const(w, 65));
+    let _ = f.push(Node::Const(Width::I32, 65));
+    let _ = f.push(Node::Apply(Binary::Sub, 0, 1));
+    let _ = f.push(Node::Apply(Binary::Sub, 1, 0));
+    f.output = f.push(Node::Apply(Binary::Add, 1, 0));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes == f.nodes);
+}
+
+test("preserve memory, allocations and call boundaries") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::Apply(Binary::Mul, 0, 0));
+    let _ = f.push(Node::Direct("work", [0], w));
+    let _ = f.push(Node::Direct("work", [0], w));
+    f.output = f.push(Node::Apply(Binary::Mul, 0, 0));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes == f.nodes);
+}
+
+test("rewritten IDs reach calls, edges and trap exits without crossing blocks") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let _ = entry.push(Node::Const(w, 5));
+    let b = entry.push(Node::Const(w, 5));
+    let c = entry.push(Node::Direct("test_flag", [b], Width::I32));
+    entry.exit = Exit::Branch(c, new Edge(1, [b]), new Edge(2, [0]));
+    let ok = Block::new([w]);
+    ok.exit = Exit::Return(0);
+    let fail = Block::new([w]);
+    let reason = fail.push(Node::Const(w, 5));
+    let site = fail.push(Node::Const(w, 5));
+    fail.exit = Exit::Trap(reason, site);
+    let g = new Graph([entry, ok, fail], w);
+    let out = transform_graph(g, reuse_graph_values)?;
+    assert!(out.blocks[0].nodes[1] == Node::Direct("test_flag", [1], Width::I32));
+    if let Exit::Branch(cond, yes, no) = out.blocks[0].exit {
+        assert!(cond == 2 && yes.args[0] == 1 && no.args[0] == 0);
+    } else {
+        assert!(false);
+    }
+    assert!(out.blocks[2].nodes.len() == 1 && out.blocks[2].exit == Exit::Trap(1, 1));
+    assert!(g.blocks[2].exit == Exit::Trap(1, 2));
+}

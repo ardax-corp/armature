@@ -56,7 +56,9 @@ order of analysis, correctness checks and allocator changes.
 The postfix API now supports word comparisons, structured branches and
 loops. The [typed API](docs/typed.md) supports straight-line Bool, I32, I64, F32 and F64
 functions, reusable values, verification, optional optimization passes
-and independently implemented targets. All three native backends use last-use
+and independently implemented targets.
+[Local common subexpression elimination](docs/typed.md#reusing-common-subexpressions)
+reuses repeated calculations with a bounded lookup table. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
 add block parameters, jumps, loops, local definition checks and unreachable
 block elimination. Optional passes [simplify branches locally or across

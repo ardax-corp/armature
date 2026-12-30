@@ -424,6 +424,27 @@ def propagated_conditions(arch, path):
             raise RuntimeError(f"{arch} partial join constants: {failure}")
 
 
+def reused_products(arch, path):
+    block = Block(5)
+    a = block.push("mul", 64, 0, 1)
+    b = block.push("mul", 64, 1, 0)
+    block.value = block.push("add", 64, a, b)
+    for seed in range(4):
+        failure = check(arch, [block], inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} repeated product: {failure}")
+    command = ["target/test-compile", arch, path, "0"]
+    plain = subprocess.check_output(command)
+    optimized = subprocess.check_output([*command, "--prune"])
+    single = Block(5)
+    value = single.push("mul", 64, 0, 1)
+    single.value = single.push("add", 64, value, value)
+    path.write_text(encode([single]))
+    if optimized != subprocess.check_output(command) or len(optimized) >= len(plain):
+        raise RuntimeError(f"{arch} repeated product survived optimization")
+    print(f"{arch} repeated product: {len(plain)} -> {len(optimized)} bytes")
+
+
 def forwarded_diamond(arch, path):
     # The two permutations cancel. The optimized code should match a
     # straight subtraction, with no remaining comparison or edge copies.
@@ -515,6 +536,7 @@ def main():
             literal_divisions(arch, path)
             constant_branches(arch, path)
             propagated_conditions(arch, path)
+            reused_products(arch, path)
             forwarded_diamond(arch, path)
             forwarded_loop(arch, path)
             dead_loop(arch, path)

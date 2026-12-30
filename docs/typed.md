@@ -652,6 +652,41 @@ bitcasts stay unchanged. The original IDs and operation order remain
 valid. Run `remove_unused` or `remove_dead_values` afterwards if later
 passes need a compact list. These cleanup passes can change IDs.
 
+## Reusing common subexpressions
+
+Use `armature::cse::reuse_values` to share repeated calculations within
+a function. For graphs, use `transform_graph(g, reuse_graph_values)?`
+with `reuse_graph_values` from the same module. Run it after merging
+blocks and reducing divisions so newly exposed repetitions can match.
+
+```coil
+use armature::cse::reuse_values;
+use armature::ir::{Binary, Function, Node, Width, transform};
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let xy = f.push(Node::Apply(Binary::Mul, 0, 1));
+    let yx = f.push(Node::Apply(Binary::Mul, 1, 0));
+    f.output = f.push(Node::Apply(Binary::Add, xy, yx));
+    let compact = transform(f, reuse_values)?;
+    // compact computes one product and adds it to itself.
+}
+```
+
+The pass compares literals including their widths and bit patterns,
+integer and Boolean binary operations, unary operations except square
+root, and word packing and extraction. It recognizes swapped operands
+for commutative operations. A match also lets later expressions reuse
+the shared result. Value IDs can change.
+
+Each block starts fresh. Calls end reuse to avoid keeping additional
+values live across calls. Loads, stores, stack allocations, symbol
+addresses, floating-point arithmetic and conversions stay separate.
+A 64-entry table bounds lookup storage for the whole graph. Collisions
+can evict a candidate, so the pass may leave some duplicates. It builds
+an ID map only for blocks where it finds a match.
+
 ## Validate and optimize
 
 `armature::ir::verify(f)` returns one inferred width per ID. It checks all
