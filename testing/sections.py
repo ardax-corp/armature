@@ -788,6 +788,21 @@ def lane_rows(header, bodies):
         reject(data.replace(old, bad), "unexpected MIR cleanup word", *opts)
     for hook in ("coil_native_lanes_to_words", "coil_native_cow", "coil_native_store_index"):
         reject(data, "invalid MIR unwind symbol", "add_row", "--coil-unwind", hook)
+    data = prefix + bodies["clear_cell"]
+    opts = ("clear_cell", "--coil-unwind", "panic", "--defer", "queue_cleanup")
+    for fmt, good, bad in [
+        ("<B3I", (11, 10, 0, 0), (11, 10, 0, 1)),
+        ("<B3IB", (9, 11, 10, 1, 0), (9, 11, 7, 1, 0)),
+        ("<B3IB", (9, 11, 10, 1, 0), (9, 11, 10, 2, 0)),
+        ("<BIIB", (52, 16, 11, 0), (52, 16, 8, 0)),
+    ]:
+        old = struct.pack(fmt, *good)
+        assert data.count(old) == 1
+        reject(data.replace(old, struct.pack(fmt, *bad)), "unexpected MIR cleanup word", *opts)
+    point = struct.pack("<BII", 15, 9, 8)
+    assert data.count(point) == 1
+    reject(data.replace(point, struct.pack("<BII", 15, 9, 5)),
+           "invalid MIR mutation safepoint", *opts)
     data = prefix + bodies["clear_entry"]
     opts = ("clear_entry", "--coil-unwind", "panic", "--defer", "queue_cleanup")
     retain = struct.pack("<BIIB", 52, 10, 5, 0)

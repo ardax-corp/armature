@@ -22,6 +22,8 @@ extern word *build_line(word *, word *);
 extern _Bool matches_choice(word *, word *, word, word);
 extern _Bool update_matches(word *, word *, word, word *);
 extern word refresh_table(word *, word *, word, word *);
+extern word clear_cell(word *, word *, word, word);
+extern word reset_table(word *, word *, word, word *);
 extern word save_table(word *, word *, word, word *);
 extern word save_line(word *, word *, word, word *);
 extern word *collect_options(word *, word *);
@@ -32,10 +34,27 @@ static word line[5], before[3], from_field, pinned, unpinned;
 static word table[4], to_field, unique, acquired, dropped;
 static word refreshing, outer, inner, fetched;
 static word comparing, lhs[2], rhs[2], keeps, releases;
+static word cell, detached, retained, released_row;
 static word result[4], writes, owners, built, cleaned, queued;
 static word selecting, held, released, pushed, pending[2];
 static word input[3] = {23, (word)-7, 42}, reserves, reads;
+word coil_native_cow_index(word *context, word *array, word index) {
+    if (!cell || context != ctx || *ctx || array != &outer || !unique || index ||
+        detached++) __builtin_trap();
+    // Require a fresh field load and a fresh index after detachment.
+    table[3] = (word)data;
+    if (fail == 2) *ctx = 2;
+    return (word)&outer;
+}
+
 word coil_native_cow_field(word *context, word *object, word slot) {
+    if (cell) {
+        if (context != ctx || *ctx || object != table || slot || unique++ ||
+            table[3] != (word)before) __builtin_trap();
+        table[3] = (word)&outer;
+        if (fail == 1) *ctx = 2;
+        return (word)object;
+    }
     if (!to_field || context != ctx || *ctx || object != table || slot || unique++ ||
         !unpinned || boxed || table[3] != (word)before) __builtin_trap();
     table[3] = (word)data;
@@ -58,6 +77,11 @@ word coil_native_host(word *context, word id, word layout, word *args, word coun
     return 0;
 }
 word coil_native_index(word *context, word *array, word index) {
+    if (cell) {
+        if (context != ctx || *ctx || array != data || index || !detached || fetched++)
+            __builtin_trap();
+        return (word)&inner;
+    }
     if (refreshing && (array == &outer || array == data)) {
         if (context != ctx || *ctx || index || fetched++ || acquired || pinned ||
             (array == data ? !freed : unique)) __builtin_trap();
@@ -70,7 +94,11 @@ word coil_native_index(word *context, word *array, word index) {
 }
 word queue_cleanup(word *context, word *words, word count) {
     if (context != ctx || !*ctx || !reports || cleaned++) __builtin_trap();
-    if (from_field) {
+    if (cell) {
+        if (count != (cell == 1 ? 1UL : 4UL)) __builtin_trap();
+        for (word i = 0; i < count; ++i)
+            if (words[i] != (i == cell - 1 && retained ? (word)&inner : 0)) __builtin_trap();
+    } else if (from_field) {
         if (count != (selecting ? 4UL : 2UL) || words[1] != (pinned ? (word)input : acquired ? (word)data : 0) ||
             (selecting && (words[2] || words[3]))) __builtin_trap();
     } else if (selecting) {
@@ -138,6 +166,12 @@ word coil_native_lane_push(word *context, word *array, word x, word y, word t, w
     return (word)array;
 }
 word coil_native_lane_store(word *context, word *array, word i, word x, word y, word t, word p, word u) {
+    if (cell) {
+        if (context != ctx || *ctx || array != &inner || !retained || i || x || y ||
+            t || p != 2 || u || stored++) __builtin_trap();
+        if (fail == 5) *ctx = 2;
+        return 0;
+    }
     if (i) __builtin_trap();
     coil_native_lane_push(context, array, x, y, t, p, u);
     return 1;
@@ -162,6 +196,13 @@ word coil_native_store_index(word *context, word *array, word index, word *row) 
 }
 
 word coil_native_len(word *array) {
+    if (cell) {
+        if (*ctx) __builtin_trap();
+        if (array == before && !unique) return 1;
+        if (array == data && detached) return fail != 3;
+        if (array == &inner && retained) return fail != 4;
+        __builtin_trap();
+    }
     if (comparing && array == lhs && !*ctx) return 2;
     if (refreshing && !*ctx) {
         if (array == &outer || (array == data && freed)) return 1;
@@ -198,6 +239,13 @@ word coil_native_lane_index(word *context, word *array, word index) {
 
 word coil_native_rc(word *context, word value, word action) {
     if (context != ctx || *ctx) __builtin_trap();
+    if (cell) {
+        if (value != (word)&inner || !fetched || action != retained || released_row ||
+            (action && !stored)) __builtin_trap();
+        retained = !action;
+        released_row = action;
+        return 0;
+    }
     if (comparing) {
         if (action == 0) {
             if (keeps >= 2 || value != rhs[keeps++]) __builtin_trap();
@@ -468,6 +516,19 @@ int main(void) {
         word expected = lhs[1] == rhs[1] && (!lhs[1] || lhs[0] == rhs[0]);
         if (matches_choice(ctx, lhs, 0, 1) != expected || keeps != 2 || releases != 2 ||
             reports || cleaned) return 41;
+    }
+    for (cell = 1; cell <= 2; ++cell) {
+        for (fail = 0; fail <= 5; ++fail) {
+            *ctx = reports = cause = cleaned = queued = unique = detached = fetched = 0;
+            retained = released_row = stored = 0;
+            line[4] = table[3] = (word)before;
+            word value = cell == 1 ? clear_cell(ctx, table, 0, 0) : reset_table(ctx, table, 0, line);
+            if (value || reports != !!fail || cleaned != !!fail || unique != 1 ||
+                detached != (fail != 1) || fetched != (!fail || fail >= 4) ||
+                stored != (!fail || fail == 5) || released_row != !fail ||
+                retained != (fail >= 4) || cause != (fail == 3 || fail == 4 ? 5 : 0))
+                return 42;
+        }
     }
     return 0;
 }

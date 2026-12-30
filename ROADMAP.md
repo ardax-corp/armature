@@ -159,6 +159,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Builders can [read an object field](docs/coil.md#build-a-row-from-an-object-field)
    and retain the input across loop iterations and calls. Destination
    fields support copy-on-write and checked replacement of a row.
+   Individual cell updates reload the field after row detachment and
+   retain the selected row until the store succeeds or cleanup takes over.
    A conditional builder can rejoin a read-only path and reload the row.
    A [fresh row](docs/coil.md#build-a-row-and-replace-an-existing-element)
    can replace an element of a writable outer vector before the builder

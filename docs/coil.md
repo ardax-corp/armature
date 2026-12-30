@@ -1257,13 +1257,13 @@ The [test program](../testing/rc_program.coil) builds strings at runtime,
 borrows them for two calls and transfers ownership on the last call.
 It also updates four kinds of scalar vectors, mutates a row after sharing
 it and reads retained strings and rows after replacing their original
-elements. Link-time wrappers forward 561 allocation calls, 204 structural comparisons,
-153 string comparisons, 3776 length reads,
-102 word views, 51 packed single-precision views, 1875 indexed reads, 526 two-word reads,
-187 row conversion calls, 186 reservations, 728 two-word appends, 85 two-word stores,
-289 indexed writes, 85 field uniqueness checks, 68 element uniqueness
-checks, 119 appends, 34 reference stores, 2115 retains and 1259 release calls to the
-real runtime. Of these calls, 211 retains and 149 releases pass zero and have no effect. Of the 34 string stores,
+elements. Link-time wrappers forward 578 allocation calls, 204 structural comparisons,
+153 string comparisons, 4099 length reads,
+102 word views, 51 packed single-precision views, 2028 indexed reads, 594 two-word reads,
+204 row conversion calls, 203 reservations, 779 two-word appends, 119 two-word stores,
+306 indexed writes, 136 field uniqueness checks, 102 element uniqueness
+checks, 119 appends, 34 reference stores, 2336 retains and 1412 release calls to the
+real runtime. Of these calls, 313 retains and 200 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -2306,7 +2306,7 @@ uses a shared class so Coil preserves the object handle at the call
 boundary and the test exercises the field reads.
 
 ```bash
-scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table,refresh_table \
+scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save_table,refresh_table,clear_cell,reset_table \
     x86_64 target/line.o --coil-unwind report_panic --defer queue_cleanup
 ```
 
@@ -2325,6 +2325,12 @@ scripts/archive-object.sh target/lanes.ccoil --closure build_line,save_line,save
   read return the first integer in the selected row or −33 for None.
   An empty selected row triggers a bounds failure. Check the context
   before using the return value.
+- `clear_cell(context, table, i, j)` writes None to `table.rows[i][j]`.
+  Pass signed I64 indices. Keep the table alive and read the field again
+  after the call because either vector may have changed.
+- `reset_table(context, table, index, line)` rebuilds the row for a zero
+  line ID. Otherwise it clears column zero if the input is nonempty.
+  Both mutation routines return unit. Check the context for failure.
 
 Keep the line alive through the call. The capacity comes from the first
 field read. After reserving space, Armature checks the object again,
@@ -2351,6 +2357,15 @@ checks both indices. A failure during this read queues four zero words
 because neither path still owns a temporary. An indexed row can be
 borrowed for a two-word read within the same block across scalar
 calculations. Another call or a block boundary ends that borrow.
+
+For a cell update, Armature makes the field unique, reads it, asks the
+runtime to detach the indexed row, then reloads the field before checking
+the outer index. It retains the current row through the column check and
+store. Either bounds check reports reason 5. A runtime bailout reports
+reason 0. On failure, `clear_cell` queues one word and `reset_table`
+queues four. On the cell path only the first word of `clear_cell` or the
+second word of `reset_table` can be nonzero. It holds the retained row
+if the column check or store failed.
 
 ### Store and read rows of pairs or numeric options
 

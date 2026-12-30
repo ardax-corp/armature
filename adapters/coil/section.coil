@@ -1474,7 +1474,7 @@ impl Reader {
                 raise "invalid MIR Boolean";
             }
             let dst = self.value(w)?;
-            if self.has_closures() && w == Width::I64 && bits == 0 {
+            if (builder || self.has_closures()) && w == Width::I64 && bits == 0 {
                 let _ = self.zeros.insert(dst);
             }
             block.outputs.push(dst);
@@ -2723,6 +2723,111 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Skip the 13-byte CowField operands and optional safepoint.
+    // ProductLoad occupies 13 bytes including its opcode.
+    fn cell_update() -> bool {
+        let next = self.at + 13;
+        if next < self.data.len() && self.data[next] as int == 15 {
+            next += 9;
+        }
+        return next + 13 < self.data.len() &&
+               self.data[next] as int == 11 &&
+               self.data[next + 13] as int == 58;
+    }
+
+    fn cell_field(
+        Source block,
+        string handler,
+        Trace trace,
+        int object,
+        int slot,
+    ) -> Result<int, string> {
+        self.expect(11)?;
+        let vector = self.builder_handle()?;
+        self.pad_word(object)?;
+        self.pad_word(slot)?;
+        let address = self.field_address(block, object, slot, handler + "!field", vector, trace);
+        self.load_word(block, Width::I64, address, 0);
+        block.outputs.push(vector);
+        return Ok(vector);
+    }
+
+    // Detaching a row may change the storage of the outer vector.
+    // Re-read the same field and index before taking the temporary owner.
+    fn retain_cell(
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+        HashMap<int, int> elements,
+        bool builder,
+    ) -> Result<(int, int, int), string> {
+        let size = 12;
+        let unique = self.builder_handle()?;
+        let object = self.word()?;
+        if !self.is_borrowed_argument(entry, object) {
+            raise "expected borrowed MIR cell owner";
+        }
+        self.expect(1)?;
+        let slot = self.word()?;
+        if slot == 0xffffffff {
+            raise "expected MIR unique field slot";
+        }
+        let w = Width::I64;
+        let number = self.temporary(block, Node::Const(w, slot));
+        block.nodes.push(Node::Direct(handler + "!cell_unique", [context, object, number], w));
+        block.outputs.push(unique);
+        self.check_bail(block, handler, context, trace, unique);
+        if self.at < self.data.len() && self.data[self.at] as int == 15 {
+            self.safepoint(block, unique)?;
+            size += 1;
+        }
+        let vector = self.cell_field(block, handler, trace, object, slot)?;
+        self.expect(58)?;
+        let detached = self.builder_handle()?;
+        self.pad_word(vector)?;
+        let index = self.value(w)?;
+        block.nodes.push(Node::Direct(handler + "!cell_detach", [context, vector, index], w));
+        block.outputs.push(detached);
+        self.check_bail(block, handler, context, trace, detached);
+        if self.at < self.data.len() && self.data[self.at] as int == 15 {
+            self.safepoint(block, detached)?;
+            size += 1;
+        }
+        let reloaded = self.cell_field(block, handler, trace, object, slot)?;
+        self.expect(9)?;
+        let row = self.builder_handle()?;
+        self.pad_word(reloaded)?;
+        self.pad_word(index)?;
+        if self.octet()? > 1 {
+            raise "invalid MIR index flag";
+        }
+        let site = self.temporary(block, Node::Const(w, trace.record(row)));
+        block.nodes.push(Node::Direct(handler + "!checked", [context, reloaded, index, site], w));
+        block.outputs.push(row);
+        self.expect(52)?;
+        let token = self.value(Width::Bool)?;
+        self.pad_word(row)?;
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        self.expect(6)?;
+        let home = self.builder_home(block, row)?;
+        if !elements
+            .insert(
+                row,
+                if builder {
+                    1
+                } else {
+                    home
+                },
+            ) {
+            raise "duplicate MIR cell owner";
+        }
+        self.runtime_count(block, handler, context, row, 0);
+        return Ok((size, row, home));
+    }
+
     // Option pushes must immediately consume both transferred call
     // results. The runtime needs the payload mask for boxed fallback.
     fn lane_write(
@@ -2779,7 +2884,8 @@ impl Reader {
                 // Require a canonical None or a proven Some discriminator.
                 if !integers ||
                    !(literal(block, args[5], 1) ||
-                     (literal(block, args[4], 0) && literal(block, args[5], 0))) {
+                     (literal(block, args[4], 0) && literal(block, args[5], 0)) ||
+                     (args[4] == args[5] && self.zeros.contains(args[4]))) {
                     raise "invalid MIR option store";
                 }
                 option = true;
@@ -4156,6 +4262,48 @@ impl Reader {
                     }
                     option_builder = true;
                     consumed = i + 4;
+                    continue;
+                }
+                if tag == 14 &&
+                   scalar_return &&
+                   !owned &&
+                   retention == Retention::Cleanup &&
+                   i + 12 <= count &&
+                   self.cell_update() {
+                    let (size, row, home) = self.retain_cell(
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                        elements,
+                        builder,
+                    )?;
+                    if i + size > count {
+                        raise "incomplete MIR cell update";
+                    }
+                    self.expect(46)?;
+                    self.lane_write(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        true,
+                        false,
+                        -1,
+                        -1,
+                        row,
+                    )?;
+                    self.release_builder_word(block, handler, context, row, home)?;
+                    consumed = i + size;
+                    rows.fresh = false;
+                    rows.clear();
+                    destination_field = true;
+                    products = true;
+                    indexed = true;
+                    lane_stores = true;
+                    mutations += 1;
                     continue;
                 }
                 if builder && scalar_return && (tag == 48 || tag == 14) {
