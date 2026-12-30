@@ -1,0 +1,99 @@
+use tests::{assert, matches};
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::transform;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+use armature::fold::fold_constants;
+use armature::fold::fold_graph_constants;
+use armature::passes::remove_unused;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::ir::Extension;
+use armature::simplify::propagate_branches;
+use armature::merge::merge_blocks;
+use armature::dead::remove_dead_values;
+
+test("fold a chain using low I32 bits, retain IDs and leave the input unchanged") {
+    let w = Width::I32;
+    let f = Function::new([w], Width::I64);
+    let a = f.push(Node::Const(w, 4294967295));
+    let b = f.push(Node::Const(w, 2));
+    let m = f.push(Node::Apply(Binary::Mul, a, b));
+    let x = f.push(Node::Convert(Conversion::ZeroExtend, m));
+    let y = f.push(Node::Convert(Conversion::SignExtend, m));
+    f.output = f.push(Node::Apply(Binary::Sub, x, y));
+    let out = transform(f, fold_constants)?;
+    assert!(f.nodes[2] == Node::Apply(Binary::Mul, a, b));
+    assert!(out.nodes[2] == Node::Const(w, -2));
+    assert!(out.nodes[5] == Node::Const(Width::I64, 4294967296));
+    assert!(out.output == f.output);
+    let compact = transform(out, remove_unused)?;
+    assert!(compact.nodes.len() == 1 && compact.output == 1);
+}
+
+test("a known signed overflow still reaches the trap after folding") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let max = entry.push(Node::Const(w, 9223372036854775807));
+    let two = entry.push(Node::Const(w, 2));
+    let (low, bad) = checked_arithmetic(entry, w, Extension::Signed, Arithmetic::Mul, max, two);
+    entry.exit = Exit::Branch(bad, new Edge(1, [two, 0]), new Edge(2, [low]));
+    let fail = Block::new([w, w]);
+    fail.exit = Exit::Trap(0, 1);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, fail, done], w);
+    let folded = transform_graph(g, fold_graph_constants)?;
+    assert!(matches!(Node::Apply(_, _, _), g.blocks[0].nodes[low - 1]));
+    assert!(folded.blocks[0].nodes[low - 1] == Node::Const(w, -2));
+    assert!(folded.blocks[0].nodes[bad - 1] == Node::Const(Width::I32, 1));
+    let branched = transform_graph(folded, propagate_branches)?;
+    let merged = transform_graph(branched, merge_blocks)?;
+    let out = transform_graph(merged, remove_dead_values)?;
+    assert!(out.blocks.len() == 1 && out.blocks[0].exit == Exit::Trap(1, 0));
+}
+
+test("constant folding respects effect order and dynamic values") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let one = f.push(Node::Const(w, 1));
+    let two = f.push(Node::Apply(Binary::Add, one, one));
+    let _ = f.push(Node::Store(0, two));
+    let value = f.push(Node::Load(w, 0));
+    f.output = f.push(Node::Direct("consume", [value, two], w));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes[1] == Node::Const(w, 2));
+    for i in 2..5 {
+        assert!(out.nodes[i] == f.nodes[i]);
+    }
+}
+
+test("avoid folding floating point operations or truncating wide arithmetic to a word") {
+    let f = Function::new(Vec::new(), Width::I128);
+    let a = f.push(Node::Const(Width::F64, 0));
+    let _ = f.push(Node::Float(FloatOp::Div, a, a));
+    let b = f.push(Node::Const(Width::I128, 9223372036854775807));
+    f.output = f.push(Node::Apply(Binary::Add, b, b));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes == f.nodes);
+}
+
+test("fold boolean conversions and bit operations using declared widths") {
+    let f = Function::new(Vec::new(), Width::I32);
+    let n = f.push(Node::Const(Width::I64, 4294967296));
+    let low = f.push(Node::Convert(Conversion::Truncate, n));
+    let a = f.push(Node::Convert(Conversion::ToBool, low));
+    let b = f.push(Node::Convert(Conversion::ToBool, n));
+    let c = f.push(Node::Apply(Binary::Xor, a, b));
+    f.output = f.push(Node::Convert(Conversion::BoolToI32, c));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes[5] == Node::Const(Width::I32, 1));
+}

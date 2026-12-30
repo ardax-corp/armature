@@ -1,0 +1,261 @@
+// Fold verified, block-local expressions in definition order. Keep the
+// original IDs so later guards and observable operations stay in place.
+use arith::{Wrapping, INT_MAX};
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::is_comparison;
+use armature::ir::is_shift;
+use armature::ir::is_division;
+use armature::ir::is_high_product;
+use armature::simplify::compare;
+use armature::simplify::signed_value;
+
+const MASK32 = 4294967295;
+
+fn logical(int x, int n) -> int {
+    if n == 0 {
+        return x;
+    }
+    return (x >> n) & (INT_MAX >> (n - 1));
+}
+
+fn unsigned(Width w, int x) -> int {
+    if w == Width::I32 {
+        return x & MASK32;
+    }
+    return x;
+}
+
+fn shift(Binary op, Width w, int x, int y) -> int {
+    let bits = if w == Width::I32 {
+        32
+    } else {
+        64
+    };
+    let n = y & (bits - 1);
+    if n == 0 {
+        return x;
+    }
+    let u = unsigned(w, x);
+    return match op {
+        Binary::Shl => x << n,
+        Binary::ShrS => x >> n,
+        Binary::ShrU => logical(u, n),
+        Binary::RotL => (x << n) | logical(u, bits - n),
+        default => logical(u, n) | (x << (bits - n)),
+    };
+}
+
+// The high half of a full unsigned product, using four 32-bit products.
+// Each cross product plus the incoming carry fits in an unsigned word.
+fn high64(int x, int y) -> int {
+    let a = x & MASK32;
+    let b = logical(x, 32);
+    let c = y & MASK32;
+    let d = logical(y, 32);
+    let carry = logical(a.wrapping_mul(c), 32);
+    let left = b.wrapping_mul(c).wrapping_add(carry);
+    let right = a.wrapping_mul(d).wrapping_add(left & MASK32);
+    return b.wrapping_mul(d).wrapping_add(logical(left, 32)).wrapping_add(logical(right, 32));
+}
+
+fn high(Binary op, Width w, int x, int y) -> int {
+    if w == Width::I32 {
+        if op == Binary::MulHighS {
+            return (x * y) >> 32;
+        }
+        return (x & MASK32).wrapping_mul(y & MASK32) >> 32;
+    }
+    let upper = high64(x, y);
+    if op == Binary::MulHighS {
+        if x < 0 {
+            upper = upper.wrapping_sub(y);
+        }
+        if y < 0 {
+            upper = upper.wrapping_sub(x);
+        }
+    }
+    return upper;
+}
+
+// y is nonzero. If its top bit is set the quotient is at most one.
+// Otherwise divide half the dividend and correct the low quotient bit.
+fn quotient(int x, int y) -> int {
+    if y < 0 {
+        return if x < 0 && x >= y {
+            1
+        } else {
+            0
+        };
+    }
+    if x >= 0 {
+        return x / y;
+    }
+    let q = (logical(x, 1) / y) << 1;
+    let r = x.wrapping_sub(q.wrapping_mul(y));
+    if r < 0 || r >= y {
+        return q.wrapping_add(1);
+    }
+    return q;
+}
+
+fn divide(Binary op, Width w, int x, int y) -> int {
+    let rem = op == Binary::RemS || op == Binary::RemU;
+    if y == 0 {
+        return if rem {
+            x
+        } else {
+            -1
+        };
+    }
+    if op == Binary::DivS || op == Binary::RemS {
+        if y == -1 {
+            return if rem {
+                0
+            } else {
+                x.wrapping_neg()
+            };
+        }
+        return if rem {
+            x % y
+        } else {
+            x / y
+        };
+    }
+    let a = unsigned(w, x);
+    let b = unsigned(w, y);
+    let q = quotient(a, b);
+    return if rem {
+        a.wrapping_sub(q.wrapping_mul(b))
+    } else {
+        q
+    };
+}
+
+fn binary(Binary op, Width w, int x, int y) -> Option<Node> {
+    if is_comparison(op) {
+        let flag = if compare(op, x, y) {
+            1
+        } else {
+            0
+        };
+        return Some(Node::Const(Width::I32, flag));
+    }
+    if w != Width::I32 && w != Width::I64 && w != Width::Bool {
+        return None;
+    }
+    let result = if is_shift(op) {
+        shift(op, w, x, y)
+    } else if is_division(op) {
+        divide(op, w, x, y)
+    } else if is_high_product(op) {
+        high(op, w, x, y)
+    } else {
+        match op {
+            Binary::Add => x.wrapping_add(y),
+            Binary::Sub => x.wrapping_sub(y),
+            Binary::Mul => x.wrapping_mul(y),
+            Binary::And => x & y,
+            Binary::Or => x | y,
+            Binary::Xor => x ^ y,
+            default => {
+                return None;
+            },
+        }
+    };
+    return Some(Node::Const(w, signed_value(w, result)));
+}
+
+fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
+    if let Node::Apply(op, a, b) = node {
+        if a >= base && b >= base {
+            if let Node::Const(w, x) = nodes[a - base] {
+                if let Node::Const(_, y) = nodes[b - base] {
+                    return binary(op, w, signed_value(w, x), signed_value(w, y));
+                }
+            }
+        }
+    }
+    if let Node::Convert(kind, a) = node {
+        if a >= base {
+            if let Node::Const(w, x) = nodes[a - base] {
+                return match kind {
+                    Conversion::Truncate => Some(
+                        Node::Const(Width::I32, signed_value(Width::I32, x)),
+                    ),
+                    Conversion::SignExtend => Some(Node::Const(Width::I64, signed_value(w, x))),
+                    Conversion::ZeroExtend => Some(Node::Const(Width::I64, x & MASK32)),
+                    Conversion::BoolToI32 => Some(Node::Const(Width::I32, x)),
+                    Conversion::ToBool => {
+                        let bit = if signed_value(w, x) == 0 {
+                            0
+                        } else {
+                            1
+                        };
+                        Some(Node::Const(Width::Bool, bit))
+                    },
+                    default => None,
+                };
+            }
+        }
+    }
+    return None;
+}
+
+// Allocate only on the first replacement. Until then every instruction
+// reads the original list. The new prefix doubles as the constant table.
+fn fold_nodes(int base, Vec<Node> nodes) -> Option<Vec<Node>> {
+    let out: Vec<Node> = Vec::new();
+    for i in 0..nodes.len() {
+        let node = nodes[i];
+        if out.len() > 0 {
+            out.push(evaluate(out, base, node) ?? node);
+        } else if let Some(n) = evaluate(nodes, base, node) {
+            out = Vec::with_capacity(nodes.len());
+            for j in 0..i {
+                out.push(nodes[j]);
+            }
+            out.push(n);
+        }
+    }
+    if out.len() > 0 {
+        return Some(out);
+    }
+    return None;
+}
+
+/// Use with transform, optionally followed by remove_unused.
+fn fold_constants(Function f) -> Function {
+    if let Some(nodes) = fold_nodes(f.params.len(), f.nodes) {
+        return new Function(f.params, f.result, nodes, f.output);
+    }
+    return f;
+}
+
+/// Use with transform_graph before branch propagation and dead value removal.
+fn fold_graph_constants(Graph g) -> Graph {
+    let blocks: Vec<Block> = Vec::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Some(nodes) = fold_nodes(b.params.len(), b.nodes) {
+            if blocks.len() == 0 {
+                blocks = Vec::with_capacity(g.blocks.len());
+                for j in 0..i {
+                    blocks.push(g.blocks[j]);
+                }
+            }
+            blocks.push(new Block(b.params, nodes, b.exit));
+        } else if blocks.len() > 0 {
+            blocks.push(b);
+        }
+    }
+    if blocks.len() == 0 {
+        return g;
+    }
+    return new Graph(blocks, g.result);
+}

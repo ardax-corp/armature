@@ -49,7 +49,7 @@ run once for the references still owned at failure.
 - Use [typed functions](docs/typed.md) for [Bool](docs/typed.md#booleans), I32 and I64 parameters, reusable
   values, [checked arithmetic](docs/typed.md#checked-arithmetic),
   [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
-  optimization passes and third-party backends. The built-in
+  [constant folding](docs/typed.md#integer-constant-folding) and third-party backends. The built-in
   targets accept up to 256 scalar parameters per function.
 - Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs).
 - Use [I128](docs/typed.md#128-bit-integers) for wrapping arithmetic,

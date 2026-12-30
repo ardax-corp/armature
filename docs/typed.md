@@ -561,6 +561,50 @@ Constants shared across register uses, supplied to a call, used directly
 by memory operations or passed across block edges still need a location.
 They can still consume [stack space](#stack-use).
 
+## Integer constant folding
+
+Use `armature::fold::fold_constants` to evaluate literal expressions before
+generating a function. This example turns the product of two constants
+into 42 and keeps the runtime addition. The result wraps at 64 bits.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate, transform};
+use armature::fold::fold_constants;
+use armature::passes::remove_unused;
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let six = f.push(Node::Const(w, 6));
+    let seven = f.push(Node::Const(w, 7));
+    let product = f.push(Node::Apply(Binary::Mul, six, seven));
+    f.output = f.push(Node::Apply(Binary::Add, 0, product));
+    let folded = transform(f, fold_constants)?;
+    let compact = transform(folded, remove_unused)?;
+    let code = generate(new SystemV(), compact)?;
+}
+```
+
+For graphs, use `transform_graph(g, fold_graph_constants)?` from the same
+module. Run it before [propagating branch conditions](blocks.md#propagating-branch-conditions-across-blocks)
+so the next pass sees constant arguments. Each block is scanned in
+definition order. A folded result can feed another fold in that block.
+Block parameters and values read from memory remain dynamic.
+
+The pass folds all binary I32 and I64 operations, including high products,
+comparisons, shifts, rotations, and [total division](#division-and-remainder).
+A zero divisor produces an all-ones quotient and leaves the dividend as
+the remainder. A [checked operation](#checked-arithmetic) retains its
+overflow flag and the graph retains any explicit trap paths.
+
+It also handles binary Bool operations, integer truncation, sign and zero
+extension from I32, conversions to and from Bool, and comparisons between
+I128 literals. I128 arithmetic, unary operations, floating point and
+bitcasts stay unchanged. The original IDs and operation order remain
+valid. Run `remove_unused` or `remove_dead_values` afterwards if later
+passes need a compact list. These cleanup passes can change IDs.
+
 ## Validate and optimize
 
 `armature::ir::verify(f)` returns one inferred width per ID. It checks all

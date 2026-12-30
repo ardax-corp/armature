@@ -406,7 +406,9 @@ back to entry. A loop that first supplies true and later false keeps its
 dynamic test.
 
 The worklist tracks literals, forwarded parameters and integer comparisons
-of known operands. Arithmetic, loads and calls do not produce known values.
+of known operands. To evaluate arithmetic on literals, run
+[`fold_graph_constants`](typed.md#integer-constant-folding) first.
+Loads and calls do not produce known values.
 The pass rewrites only exits and waits for all reachable paths to agree.
 Storage scales with the number of blocks and reachable parameters. Use
 the local pass to skip the worklist when compile time matters most.

@@ -10,7 +10,8 @@ import capstone as cs
 import unicorn as u
 from unicorn import riscv_const as rv, arm64_const as arm, x86_const as x86
 
-from cases import Block, CALLBACK, COMPARISONS, DATA, combine, decode, encode, generate, inputs, interpret
+from cases import (Block, CALLBACK, COMPARISONS, DATA, DIVISIONS, HIGH_PRODUCTS, SHIFTS,
+                   combine, decode, encode, generate, inputs, interpret)
 
 BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
 TARGETS = ("x86_64", "aarch64", "riscv64")
@@ -310,6 +311,30 @@ def constant_chain(arch, path):
         raise RuntimeError(f"{arch} constant chain failed: {failure}")
 
 
+def folded_arithmetic(arch, path):
+    # Observe every operation separately. A checksum could hide two
+    # different mistakes, particularly for quotient/remainder pairs.
+    ops = ["add", "sub", "mul", "and", "or", "xor", *SHIFTS, *DIVISIONS, *HIGH_PRODUCTS]
+    for width in (32, 64):
+        sign = 1 << (width - 1)
+        pairs = ((-sign, -1), (-sign, 0), (-sign, 1), (-sign, sign - 1),
+                 (-1, -1), (-1, -sign), (-1, 3), (-1, sign - 1), (-1, 1),
+                 (sign - 1, 1), (sign - 1, -3), (-7, 3), (7, -3), (-7, -3),
+                 (-sign + 11, width), (-sign + 11, width + 1),
+                 (-0x123456789abcdef, 0x234567891abcdef))
+        for x, y in pairs:
+            b = Block(5)
+            left = b.push("const", width, x)
+            right = b.push("const", width, y)
+            for op in ops:
+                result = b.push(op, width, left, right)
+                b.push("store", width, result)
+            b.value = b.push("sext", 64, result) if width == 32 else result
+            failure = check(arch, [b], inputs(0), path)
+            if failure:
+                raise RuntimeError(f"{arch} folded {width} {x} {y}: {failure}")
+
+
 def constant_branches(arch, path):
     # Compare both target execution paths to the independent interpreter.
     # Both edges land in the same block but carry different values.
@@ -405,6 +430,7 @@ def main():
         for arch in TARGETS:
             probe(arch, path)
             constant_chain(arch, path)
+            folded_arithmetic(arch, path)
             constant_branches(arch, path)
             propagated_conditions(arch, path)
             dead_loop(arch, path)

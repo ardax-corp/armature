@@ -23,10 +23,14 @@ The [generator and interpreter](../testing/cases.py) use Python integers
 with explicit wrapping and signed comparisons. The [Coil test driver](../testing/compile.coil)
 constructs the same IR and calls `generate` or `generate_graph`. It compiles
 each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. Each case runs as supplied and again after
+[folding constants](typed.md#integer-constant-folding),
 [propagating branch conditions, merging blocks and removing dead values](blocks.md#propagating-branch-conditions-across-blocks). Both runs
 use the original interpreter result. The driver only reads fixtures created by this harness. Its integer records are
 private test data and have no compatibility guarantee.
 
+- Arithmetic fixtures store each result separately, including high products,
+  shifts by negative and oversized counts, division by zero, and signed
+  minimum divided by −1. The interpreter checks the full sequence of stores.
 - Fixed cases exercise all ten integer comparisons at both widths. A
   store before each branch checks effect preservation, and the two edges
   pass different arguments to a shared destination. Cross-block cases cover
