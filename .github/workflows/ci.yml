@@ -145,7 +145,7 @@ jobs:
         shell: bash
         run: |
           arch=x86_64-windows
-          scripts/run-typed-records.sh "$arch" target/typed-fixtures
+          scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
@@ -182,7 +182,7 @@ jobs:
         run: |
           arch=x86_64-macos
           if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
-          scripts/run-typed-records.sh "$arch" target/typed-fixtures
+          scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
       - name: Check fixed vector calls with native Clang

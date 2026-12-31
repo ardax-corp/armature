@@ -54,10 +54,41 @@ The adapter reads a borrowed word array, verifies signatures before lowering
 bodies, and emits one function at a time. An optional source map keys
 entries, calls and traps by function and input word. The managed records,
 materialized layouts and richer source origins below remain a proposal. The
-[archive and source bridge](coil.md#compile-in-process-on-linux) still
-uses format 35.
+[archive and source bridge](coil.md#compile-in-process-on-linux) uses
+format 35 by default.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Direct scalar producer
+
+The optional [Rust producer](../adapters/archive/src/typed.rs) connects
+Coil compiler bodies to the public 1.1 typed protocol. It converts MIR
+phi operands into incoming edge arguments and propagates other uses
+backward to their defining blocks. Sorted live-ins follow the phis in
+each block signature. A local ID table is reused across blocks. Call
+origins are recorded only when the caller requests source lines, using
+absolute word offsets after any extra precision or boolean conversions.
+Instruction selection, optimizations, ABI placement and object emission
+remain in the Coil library. No target code depends on Coil MIR.
+
+The [fixture](../adapters/fixtures/direct.coil) exercises an invariant
+call, a join, loop-carried values and explicit single-precision rounding.
+The Linux ELF symbol sizes below are bytes for `typed_accumulate`,
+using the same Coil capture with `--optimize --unwind-tables --debug-lines`.
+The other four functions have equal sizes under both handoffs on each
+target. These are static observations, not timing or memory measurements.
+
+| Target | Format 35 | Typed |
+| --- | ---: | ---: |
+| x86-64 | 294 | 284 |
+| AArch64 | 224 | 216 |
+| RV64 | 260 | 252 |
+
+Run the [source example](coil.md#send-coil-scalars-directly-to-the-typed-interface)
+with and without `--typed` and inspect `readelf -Ws target/direct.o`
+after each build. The test compares behavior between the two handoffs.
+Within the typed path it also checks byte equality between captured and
+archived inputs for this target-independent source.
 
 ### Opaque handle verification
 

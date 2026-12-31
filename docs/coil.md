@@ -1078,6 +1078,53 @@ object contains no local variable descriptions. Request `--unwind-tables`
 separately for stack walking. Omit `--debug-lines` to skip collecting
 the full source map in source mode.
 
+### Send Coil scalars directly to the typed interface
+
+After [building the host](#build-and-try-the-rust-host), pass `--typed`
+to send a closed group of scalar functions through Armature's
+[typed interface](handoff.md). With `--source`, this avoids encoding
+or decoding a native MIR archive section. For example, compile and run
+the [rounding and loop fixture](../adapters/fixtures/direct.coil) on
+x86-64 Linux.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+roots=typed_accumulate,typed_compare,typed_scale,typed_different
+"$host" --source adapters/fixtures/direct.coil "$roots" x86_64 \
+    --typed --optimize --unwind-tables --debug-lines >target/direct.o
+cc -std=c11 -O2 tests/typed_direct_run.c target/direct.o -o target/direct
+target/direct
+readelf -wL target/direct.o
+```
+
+The test exits zero on success. `typed_round` is included automatically
+because `typed_accumulate` calls it. To cross-compile, replace
+`x86_64` with the [destination name](#cross-compile-a-coil-object)
+and use the destination's linker and runner. A trusted archive is also
+accepted in place of `--source FILE.coil`. It is decoded once and the
+selected bodies then use the same typed path.
+
+The experimental producer accepts single-result functions with
+`int`, `float` and `bool` machine types. Supported operations include
+constants, scalar comparisons, integer AND/OR/XOR, floating addition,
+subtraction, multiplication, division and negation, signed integer to
+float conversion, explicit float32 rounding, direct calls, branches,
+joins and loops. Coil currently represents `float32` as a rounded
+double. The producer emits an explicit F32 demotion and F64 promotion
+at each rounding point. The external ABI still uses C `double`.
+
+The exact compiled MIR determines eligibility. Checked integer arithmetic,
+managed operations, indirect calls, multiword results, cleanup bodies
+and runtime trap handlers are outside this subset. An unsupported
+operation fails the group with a diagnostic and no object. Omit
+`--typed` to use the existing format 35 path when it supports that group.
+There is no automatic retry. Coil's default backend is unchanged.
+
+Run `scripts/check-direct.sh --cross` after building the host to compare
+both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
+for host execution and cross-emission only. Set `COIL` to the matching
+compiler binary if it is outside your path.
+
 ### Use captured bodies in a Rust driver
 
 A host that already owns Coil compiler bodies can skip the outer archive.
@@ -1085,8 +1132,10 @@ See [bridge.rs](../adapters/archive/src/bridge.rs). Create one
 `Backend::new()?` per attached host thread. Call
 `backend.compile(&bodies, &ids, &scopes, target, handler, optimize, tables)`
 with a closed group of optimized bodies, the producer's body ID map and
-its inline scopes. This returns `Result<Vec<u8>, String>`. The bridge
-encodes the section once and releases each result handle after copying
+its inline scopes. For the direct scalar path use
+`backend.compile_typed(&bodies, debug.as_ref(), target, optimize, tables)`
+where `debug` is an `Option<common::ProgramDebug>`. Both methods return `Result<Vec<u8>, String>`. The bridge
+releases each result handle after copying
 its bytes or diagnostic. Drop the backend on the same thread. Keep that
 runtime attached and avoid concurrent calls or nesting other runtimes.
 

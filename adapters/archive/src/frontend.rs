@@ -19,7 +19,7 @@ fn triple(target: &str) -> Result<&'static str, String> {
 }
 
 pub fn compile(
-    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool,
+    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool,
 ) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, common::ProgramDebug), String> {
     let mut pipeline = Pipeline::new();
     let mut grants = pipeline.host_grants().clone();
@@ -40,6 +40,8 @@ pub fn compile(
     // Avoid reading source files again unless the host requested lines.
     let mut debug = if lines {
         pipeline.program_debug_full()
+    } else if typed {
+        common::ProgramDebug::default()
     } else {
         common::ProgramDebug {
             inline_scopes: pipeline.compiler().inline_scopes(),
@@ -47,7 +49,9 @@ pub fn compile(
             ..Default::default()
         }
     };
-    let ids = std::mem::take(&mut debug.fn_symbols).into_iter()
+    // The typed protocol names calls by group index, not archive body ID.
+    let symbols = std::mem::take(&mut debug.fn_symbols);
+    let ids = symbols.into_iter().filter(|_| !typed)
         .map(|symbol| (symbol.name, symbol.body_id)).collect();
     Ok((bodies, ids, debug))
 }

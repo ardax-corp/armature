@@ -3,8 +3,10 @@
 set -euo pipefail
 arch=$1
 fixtures=$2
+groups=(args pairs compact memory slots handles fallible acquire cleanup)
+if [[ ${3:-} == --direct ]]; then groups+=(direct); fi
 for flags in 0 3; do
-    for group in args pairs compact memory slots handles fallible acquire cleanup; do
+    for group in "${groups[@]}"; do
         output="$fixtures/$arch-$group-$flags.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror "tests/typed_${group%s}_run.c" \
             "$fixtures/$arch-$group-$flags.o" -o "$output"

@@ -19,6 +19,13 @@ unsafe extern "C" {
         target: *const c_char, names: *const c_char, input: *const u8, size: i64,
         handler: *const c_char, flags: i64, locations: *const c_char,
     ) -> u64;
+    fn armature_compile_typed_v1(
+        target: *const c_char, names: *const c_char, input: *const i64, count: i64, flags: i64,
+    ) -> u64;
+    fn armature_compile_typed_debug_v1(
+        target: *const c_char, names: *const c_char, input: *const i64, count: i64,
+        flags: i64, locations: *const c_char,
+    ) -> u64;
     fn armature_size_v1(result: u64) -> i64;
     fn armature_error_v1(result: u64) -> *const c_char;
     fn armature_copy_v1(result: u64, output: *mut u8, capacity: i64) -> i64;
@@ -79,10 +86,7 @@ impl Backend {
         self.emit(bodies, ids, &debug.inline_scopes, target, handler, optimize, tables, Some(&map))
     }
 
-    fn emit(
-        &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, scopes: &[common::InlineScope],
-        target: &str, handler: &str, optimize: bool, tables: bool, locations: Option<&CStr>,
-    ) -> Result<Vec<u8>, String> {
+    fn arguments(bodies: &[NativeBody], target: &str) -> Result<(CString, CString), String> {
         let mut names = String::new();
         for body in bodies {
             if body.name.is_empty() || body.name.contains(',') {
@@ -96,7 +100,45 @@ impl Backend {
         let string = |s: &str| CString::new(s).map_err(|_| "embedded NUL in argument".to_owned());
         let target = string(target)?;
         let names = string(&names)?;
-        let handler = string(handler)?;
+        Ok((target, names))
+    }
+
+    pub fn compile_typed(
+        &mut self, bodies: &[NativeBody], debug: Option<&common::ProgramDebug>,
+        target: &str, optimize: bool, tables: bool,
+    ) -> Result<Vec<u8>, String> {
+        let (target, names) = Self::arguments(bodies, target)?;
+        let group = crate::typed::Group::encode(bodies, debug.is_some())?;
+        let words = group.words.as_ptr();
+        let count = group.words.len() as i64;
+        let flags = i64::from(optimize) | (i64::from(tables) << 1);
+        // All exports borrow aligned words synchronously. Map call origins
+        // after the encoder has assigned absolute instruction positions.
+        let handle = if let Some(debug) = debug {
+            let mut rows = Vec::new();
+            crate::locations::write_mapped(&mut rows, bodies, debug, |id, dest| {
+                group.sites.get(&(id, dest)).copied()
+                    .ok_or_else(|| format!("missing call origin for {id}:{dest}"))
+            })?;
+            let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
+            unsafe {
+                armature_compile_typed_debug_v1(
+                    target.as_ptr(), names.as_ptr(), words, count, flags, map.as_ptr(),
+                )
+            }
+        } else {
+            unsafe { armature_compile_typed_v1(target.as_ptr(), names.as_ptr(), words, count, flags) }
+        };
+        drop(group);
+        self.collect(handle)
+    }
+
+    fn emit(
+        &mut self, bodies: &[NativeBody], ids: &HashMap<String, u32>, scopes: &[common::InlineScope],
+        target: &str, handler: &str, optimize: bool, tables: bool, locations: Option<&CStr>,
+    ) -> Result<Vec<u8>, String> {
+        let (target, names) = Self::arguments(bodies, target)?;
+        let handler = CString::new(handler).map_err(|_| "embedded NUL in handler")?;
         let section = archive::encode(bodies, ids, scopes);
         let flags = i64::from(optimize) | (i64::from(tables) << 1);
         // All input buffers live until the call returns. No export retains them.
@@ -113,6 +155,10 @@ impl Backend {
             }
         };
         drop(section);
+        self.collect(handle)
+    }
+
+    fn collect(&mut self, handle: u64) -> Result<Vec<u8>, String> {
         if handle == 0 {
             return Err(runtime_error());
         }

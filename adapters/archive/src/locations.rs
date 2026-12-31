@@ -6,6 +6,13 @@ use std::io::Write;
 pub fn write(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
 ) -> Result<(), String> {
+    write_mapped(rows, selected, debug, |_, dest| Ok(dest.0 as i64))
+}
+
+pub fn write_mapped(
+    rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
+    key: impl Fn(usize, compiler::native_mir::ValueId) -> Result<i64, String>,
+) -> Result<(), String> {
     for (id, body) in selected.iter().enumerate() {
         let position = |loc| {
             let (_, outer) = debug.inline_frames(loc);
@@ -41,7 +48,7 @@ pub fn write(
                 _ => continue,
             };
             if let Some(loc) = position(mir.op_loc(dest)) {
-                record(dest.0 as i64, loc)?;
+                record(key(id, dest)?, loc)?;
             }
         }
     }

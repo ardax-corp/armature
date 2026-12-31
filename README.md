@@ -42,7 +42,9 @@ accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
-A separate [typed C interface](docs/handoff.md) accepts standalone
+Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
+to send selected scalar functions directly from Coil's frontend.
+The [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
 [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
 [aligned local storage](docs/handoff.md#local-stack-storage-17),

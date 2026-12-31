@@ -19,8 +19,9 @@ callbacks and void results. Hosts can supply their own object operations
 through ordinary imports. There is no implicit cleanup or required language runtime.
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
-Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
-for Coil source or archives. Coil's default compiler
+For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
+uses the 1.1 subset. The [format 35 bridge](coil.md#compile-in-process-on-linux)
+covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
 ## Build a host

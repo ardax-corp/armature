@@ -1,0 +1,44 @@
+#[inline(never)]
+fn typed_round(float x, float y) -> float {
+    let a = x as float32;
+    let b = y as float32;
+    return ((a + b) - a) as float;
+}
+
+#[inline(never)]
+fn typed_accumulate(float n, float x, float y) -> float {
+    let sum = 0.0;
+    while n > 0.0 {
+        sum = sum + typed_round(x, y);
+        n = n - 1.0;
+    }
+    return sum;
+}
+
+#[inline(never)]
+fn typed_compare(int left, int right) -> bool {
+    return left < right;
+}
+
+#[inline(never)]
+fn typed_scale(int n, float x) -> float {
+    return -(n as float) / x;
+}
+
+#[inline(never)]
+fn typed_different(float x, float y) -> bool {
+    return x != y;
+}
+
+#[inline(never)]
+fn typed_checked_add(int x, int y) -> int {
+    return x + y;
+}
+
+fn main() {
+    let _ = typed_checked_add(7, 2);
+    let _ = typed_scale(5, 2.5);
+    let _ = typed_different(1.0, 0.0);
+    let _ = typed_accumulate(3.0, 16777216.0, 1.0);
+    let _ = typed_compare(-3, 5);
+}

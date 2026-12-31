@@ -3,6 +3,7 @@ mod bridge;
 mod frontend;
 mod locations;
 mod selection;
+mod typed;
 
 use compiler::native_mir::archive;
 use std::collections::HashSet;
@@ -25,23 +26,28 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
     let mut tables = false;
     let mut lines = false;
+    let mut typed = false;
     for (i, option) in options.iter().enumerate() {
         match option.as_str() {
             "--optimize" => optimize = true,
             "--unwind-tables" => tables = true,
+            "--typed" => typed = true,
             "--debug-lines" => lines = true,
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
+    if typed && !handler.is_empty() {
+        return Err("--typed does not support a runtime trap handler".into());
+    }
     let (bodies, ids, debug) = if source {
-        frontend::compile(path, target, roots, lines)?
+        frontend::compile(path, target, roots, lines, typed)?
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
@@ -58,7 +64,10 @@ fn run() -> Result<(), String> {
     };
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
-    let object = if lines {
+    let object = if typed {
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, optimize, tables)
+            .map_err(|e| format!("typed handoff: {e}"))?
+    } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?
     } else {
         backend.compile(&bodies, &ids, &debug.inline_scopes, target, handler, optimize, tables)?

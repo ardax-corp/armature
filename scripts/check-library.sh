@@ -93,3 +93,4 @@ C
 "$work/run"
 echo "embedded object linked and ran 201 calls"
 scripts/check-typed.sh
+scripts/check-direct.sh
