@@ -210,7 +210,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    check the lifetime of the retained source and propagate cleanup through
    field layout and bounds checks.
    [One-word options and results](docs/coil.md#use-one-word-options-and-results)
-   support guarded reference reads, retained payloads, tagged returns and
+   support guarded reference reads, retained payloads, tagged returns,
+   [forwarding unchanged words](docs/coil.md#return-an-option-or-result-unchanged) and
    [ownership transfers](docs/coil.md#consume-an-option-or-result).
    [Length reads](docs/coil.md#read-a-vector-length) use the runtime helper
    with a liveness check for owned inputs. [Borrowed scalar reads](docs/coil.md#read-a-vector-element)

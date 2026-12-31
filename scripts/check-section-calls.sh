@@ -31,8 +31,8 @@ for arch in aarch64 riscv64; do
             -DCROSS_ENTRY -Wl,-e,_start "$source" "target/$arch-$abi.o" -o "target/$arch-$abi"
         "qemu-$arch" "target/$arch-$abi"
     done
-    for mode in niche niche-opt; do
-        scripts/run-linux-fixture.sh "$arch" "target/$arch-$mode" tests/niche.c "target/$arch-$mode.o"
+    for mode in niche niche-opt forward forward-opt; do
+        scripts/run-linux-fixture.sh "$arch" "target/$arch-$mode" "tests/${mode%-opt}.c" "target/$arch-$mode.o"
     done
     for mode in pairs pairs-opt split; do
         objects=("target/$arch-$mode.o")

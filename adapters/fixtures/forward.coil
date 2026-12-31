@@ -1,0 +1,42 @@
+use io::sync::println;
+
+shared class Token {
+    pub x: int,
+}
+
+#[inline(never)]
+fn pick_option(Option<Token> a, Option<Token> b, bool first) -> Option<Token> {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn pick_result(Result<Token, Token> a, Result<Token, Token> b, bool first) -> Result<Token, Token> {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+fn main() {
+    let a = new Token(7);
+    let b = new Token(9);
+    let some: Option<Token> = Some(a);
+    let none: Option<Token> = None;
+    let good: Result<Token, Token> = Ok(a);
+    let bad: Result<Token, Token> = Err(b);
+    if let Some(point) = pick_option(some, none, true) {
+        println(point.x.show())?;
+    }
+    if let Err(point) = pick_result(good, bad, false) {
+        println(point.x.show())?;
+    }
+    if let Some(point) = pick_option(none, some, false) {
+        println(point.x.show())?;
+    }
+    if let Ok(point) = pick_result(bad, good, false) {
+        println(point.x.show())?;
+    }
+}

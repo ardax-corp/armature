@@ -159,6 +159,10 @@ array_body OWN_ERROR, result_error$own, construct
 array_body OWN_MAYBE, maybe_sample$own, construct
 three_args OWN_OUTCOME, outcome$own, construct
 array_body OWN_STATUS, status$own, construct
+three_args PICK_OPTION, pick_option, forward
+three_args PICK_RESULT, pick_result, forward
+three_args TAKE_OPTION, pick_option$own, forward
+three_args TAKE_RESULT, pick_result$own, forward
 array_body PAIR, pair, construct
 three_args RECORD, record, construct
 three_args APPEND_POINT, append_point, products

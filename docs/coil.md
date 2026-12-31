@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2725 retains and 1625 release calls to the
-real runtime. Of these calls, 315 retains and 202 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 2759 retains and 1659 release calls to the
+real runtime. Of these calls, 324 retains and 210 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3731,10 +3731,40 @@ alone cannot guard the first iteration.
 The [branch fixture](../testing/sections.py) exercises these forms with
 Coil format 35 archives. The [runtime test](../tests/niche.c) checks the
 selected references and retain counts. The guard adds no runtime calls.
-A returned reference must wrap a borrowed parameter and end with an
+A newly wrapped borrowed parameter must end with an
 unconditional retain of the encoded word. A zero literal needs no retain
 in `niche_opt` returns.
 Multiword results are still unsupported.
+
+#### Return an option or result unchanged
+
+The [forwarding example](../adapters/fixtures/forward.coil) selects one of
+two one-word inputs. Build both calling conventions in the same object.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/forward.coil -o target/forward.ccoil
+scripts/archive-object.sh target/forward.ccoil \
+    'pick_option,pick_result,pick_option$own,pick_result$own' \
+    x86_64 target/forward.o --coil-rc --optimize
+```
+
+Call each function with `(context, a, b, first)`. Pass the encoded words
+unchanged and use C `_Bool` for `first`. True selects `a` and false selects
+`b`. The return preserves the entire selected word, including zero for
+`None` and the error bit for `Err`.
+
+* `pick_option` and `pick_result` borrow both inputs and retain the selected
+  word. The caller keeps its original references.
+* The `$own` entries take both inputs, release the other word and transfer
+  the selected owner. If both words refer to the same object, supply two
+  owners.
+
+Release each nonzero result once. Coil's reference counter accepts a
+zero word for either operation. The adapter checks that the returned
+parameter has the declared MIR encoding. A plain heap reference or a
+different tag layout cannot substitute for it. See the [C test](../tests/forward.c)
+for calls with aliased inputs.
 
 #### Consume an option or result
 

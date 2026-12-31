@@ -1365,6 +1365,59 @@ def constructors():
     reject(data.replace(miss, wrong), "does not dominate", "saved_value", "--coil-rc")
 
 
+def niche_owned_body(archive, name):
+    # These consuming variants have no cleanup pad. Bound each at its
+    # absent paired body after the fixed-width type and label header.
+    key = struct.pack("<I", len(name)) + name.encode()
+    start = archive.index(key, archive.index(b"CNMIR"))
+    end = archive.index(b"\xff" * 4, start + len(key) + 8) + 4
+    return archive[start:end]
+
+
+def forward_checks():
+    header, bodies = fixture_bodies("forward")
+    archive = Path("target/forward.ccoil").read_bytes()
+    prefix = header + struct.pack("<I", 1)
+    for name, kind, opposite in [("pick_option", 4, 5), ("pick_result", 5, 4)]:
+        own = name + "$own"
+        bodies[own] = niche_owned_body(archive, own)
+        # Block 1 returns v1. Borrowed bodies retain it, consuming bodies
+        # drop v0. Neither may substitute a non-parameter or a different
+        # tag encoding even though all these words are the same width.
+        types = struct.pack("<I7B", 7, kind, kind, 2, kind, kind, 2, 2)
+        ret = struct.pack("<BBIBI", 2, 1, 1, 0, 0)
+        for symbol, op, token, arg in [(name, 52, 5, 1), (own, 53, 6, 0)]:
+            data = prefix + bodies[symbol]
+            action = struct.pack("<IIBIIB", 1, 1, op, token, arg, 0)
+            assert data.count(action + ret) == data.count(action) == data.count(types) == 1
+            for other in (3, opposite):
+                wrong = struct.pack("<I7B", 7, kind, other, 2, kind, kind, 2, 2)
+                reject(data.replace(types, wrong), "expected MIR niche parameter",
+                       symbol, "--coil-rc")
+            forged = struct.pack("<IIBIIB", 1, 1, op, token, 3 if symbol == name else 0, 0)
+            forged += struct.pack("<BBIBI", 2, 1, 3, 0, 0)
+            reject(data.replace(action + ret, forged), "expected MIR niche parameter",
+                   symbol, "--coil-rc")
+            missing = "unreleased MIR parameter" if symbol == own else "expected exactly one retain"
+            reject(data.replace(action, struct.pack("<II", 1, 0)), missing, symbol, "--coil-rc")
+            wrong = struct.pack("<IIBIIB", 1, 1, op, token, 1 - arg, 0)
+            error = "already consumed" if symbol == own else "wrong retained MIR return"
+            reject(data.replace(action, wrong), error, symbol, "--coil-rc")
+            reject(data.replace(action, action[:-1] + b"\x01"), "unexpected MIR tag",
+                   symbol, "--coil-rc")
+            doubled = struct.pack("<II", 1, 2) + action[8:] * 2
+            error = "already consumed" if symbol == own else "unsupported MIR niche producer"
+            reject(data.replace(action, doubled), error, symbol, "--coil-rc")
+
+    path = Path("target/forward.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            obj = subprocess.check_output(["target/test-section", arch, ",".join(bodies),
+                                           path, "--coil-rc", *flags])
+            Path(f"target/{arch}-forward{suffix}.o").write_bytes(obj)
+
+
 def niche_checks():
     header, bodies = fixture_bodies("construct")
     prefix = header + struct.pack("<I", 1)
@@ -1469,14 +1522,9 @@ def niche_checks():
         assert data.count(old) == 1
         reject(data.replace(old, new), error, "outcome", "--coil-rc")
 
-    # The consuming variants have no cleanup pad. Bound each at its
-    # absent paired body after the fixed-width type and label header.
     archive = Path("target/construct.ccoil").read_bytes()
     def consuming(name):
-        key = struct.pack("<I", len(name)) + name.encode()
-        start = archive.index(key, archive.index(b"CNMIR"))
-        end = archive.index(b"\xff" * 4, start + len(key) + 8) + 4
-        data = prefix + archive[start:end]
+        data = prefix + niche_owned_body(archive, name)
         path = Path("target/niche-owned.cnmir")
         path.write_bytes(data)
         subprocess.check_output(["target/test-section", "x86_64", name, path, "--coil-rc"])
@@ -2370,6 +2418,7 @@ if __name__ == "__main__":
     lane_reads()
     constructors()
     niche_checks()
+    forward_checks()
     product_mutations()
     nested_writes()
     text_writes()

@@ -3517,6 +3517,17 @@ impl Reader {
         return Ok(false);
     }
 
+    // A forwarded word must already carry the declared tag encoding.
+    // The owning verifier tracks an unchanged parameter by its own ID.
+    fn niche_parameter(Source entry, int kind, int id) -> Result<int, string> {
+        if id >= self.count ||
+           self.data[self.types + id] as int != kind ||
+           position(entry.inputs, id) < 0 {
+            raise "expected MIR niche parameter";
+        }
+        return Ok(id);
+    }
+
     // A one-word result wraps an argument, optionally setting the error
     // bit. Return the source owner separately from the encoded word.
     // A zero result carries no owner.
@@ -5951,6 +5962,13 @@ impl Reader {
                     constructed = source < 0;
                     break;
                 }
+                if niche_result && !owned && tag == 52 && i + 1 == count {
+                    let _ = self.value(Width::Bool)?;
+                    let source = self.word()?;
+                    self.expect(0)?;
+                    retained = self.niche_parameter(entry, kind, source)?;
+                    continue;
+                }
                 if niche_result && tag > 5 && !(owned && tag == 53) {
                     raise "unsupported MIR niche producer";
                 }
@@ -6473,7 +6491,7 @@ impl Reader {
             if scalar_return && retained >= 0 && term != 2 {
                 raise "expected MIR return after reduction retain";
             }
-            if owned && niche_result && ((term == 2) != (retained >= 0)) {
+            if owned && niche_result && term != 2 && retained >= 0 {
                 raise "expected MIR niche transfer at return";
             }
             if consuming_constructor && term != 2 {
@@ -6620,6 +6638,9 @@ impl Reader {
                     block.operand = self.word()?;
                     if consuming_constructor && block.operand != retained {
                         raise "wrong shared MIR constructor result";
+                    }
+                    if niche_result && retained < 0 {
+                        retained = self.niche_parameter(entry, kind, block.operand)?;
                     }
                     if niche_result && block.operand != retained {
                         raise "wrong MIR niche transfer result";
