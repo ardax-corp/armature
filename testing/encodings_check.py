@@ -44,8 +44,8 @@ def cases(arm):
         for d, n in product(regs, CONSTANTS):
             yield 0, w, 0, 0, d, n
         for op, a, b, d in product(range(1, 10), regs, regs, regs):
-            if not arm and op <= 6 and d == b and a != b:
-                continue  # invalid destructive two-address assignment
+            if not arm and op == 2 and d == b and a != b and 11 in (a, b):
+                continue  # SUB reserves R11 to save the aliased right input
             yield op, w, a, b, d, 0
         # Include future x86 callee-saved bases, SIB and forced disp8 forms.
         bases = regs if arm else range(16)
@@ -146,6 +146,11 @@ def arithmetic(arm, op, w, a, b, d, postfix=False):
     if op == 1 and d != a:
         return [f"lea {z}, [{xreg(a)} + {xreg(b)}]"]
     mnemonic = "add sub imul and or xor".split()[op - 1]
+    if d == b and a != b:
+        if op == 2:
+            tmp = xreg(11, w)
+            return [f"mov {tmp}, {y}", f"mov {z}, {x}", f"sub {z}, {tmp}"]
+        return [f"{mnemonic} {z}, {x}"]
     return ([] if a == d else [f"mov {z}, {x}"]) + [f"{mnemonic} {z}, {y}"]
 
 
@@ -313,7 +318,21 @@ def check(arch):
         want = expected(arm, *case)
         if length != consumed or actual != want:
             raise AssertionError((arch, case, code.hex(), want, actual))
-        op, w, _, _, dst, n = case
+        op, w, lhs, rhs, dst, n = case
+        if not arm and 1 <= op <= 6 and dst == rhs and lhs != rhs:
+            # Promoting a reused spill slot can put the result in the
+            # right input's register. Check both operand order and width.
+            x, y = 0xa579def123456789, 0x9182736455463728
+            left = getattr(x86, "UC_X86_REG_" + xreg(lhs).upper())
+            right = getattr(x86, "UC_X86_REG_" + xreg(rhs).upper())
+            cpu.reg_write(left, x)
+            cpu.reg_write(right, y)
+            cpu.mem_write(pc, code)
+            cpu.emu_start(pc, pc + length, count=4)
+            value = (x + y, x - y, x * y, x & y, x | y, x ^ y)[op - 1] & ((1 << w) - 1)
+            if cpu.reg_read(right) != value or cpu.reg_read(left) != x:
+                raise AssertionError((arch, case, code.hex(), value, cpu.reg_read(right)))
+            pc += 32
         if op == 0:
             reg = (getattr(arm64, f"UC_ARM64_REG_X{dst}") if arm else
                    getattr(x86, "UC_X86_REG_" + xreg(dst).upper()))

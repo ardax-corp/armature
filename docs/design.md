@@ -1408,6 +1408,16 @@ Over eight iterations the total falls from 113 to 57 on x86-64 and
 96 to 40 on AArch64 and RV64. One iteration stays at 15, 12 and 12
 respectively.
 
+A function that makes calls can still spend most of its time in a
+loop without calls. The global rename frees some volatile registers.
+In a reducible loop, Armature can reuse each such register for an
+integer spill slot in a block with no calls. It skips the entry block
+and reserved registers. All values sharing a slot move together.
+Matching register assignments on adjacent loop blocks can also remove
+copies along the connecting edge. This reuses the register ranking
+table and leaves the frame size, save list and floating-point slots
+unchanged.
+
 In a leaf graph with a spill and a backward edge, Armature checks whether
 a reachable loop uses spill slots. A slot can hold several values over
 time. Moving the whole slot to a register preserves their disjoint

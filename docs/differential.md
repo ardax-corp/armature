@@ -160,8 +160,12 @@ out-of-range values and noncommutative operations too.
 
 The matrix covers typed arithmetic and comparisons, conversions, loads,
 stores, indirect calls, stack operations, constants, branches and postfix
-operations at different stack depths. It tests destructive x86 instructions
-only with valid register assignments. Addressing cases also exercise all
+operations at different stack depths. On x86-64 a promoted spill slot
+can give a result the same register as a right operand on its last use.
+The harness executes these assignments for add, subtract, multiply and
+bitwise operations, checking the result and the unchanged left operand.
+Subtraction needs R11 for the saved input, so those cases exclude R11
+as a source. Addressing cases also exercise all
 16 x86 base registers, including bases the current allocator reserves.
 Testing the encoding of a register does not enable its use by the allocator.
 

@@ -1,5 +1,6 @@
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::is_comparison;
+use armature::ir::is_shift;
 use armature::overflow::candidate;
 use armature::preserve::function_plan;
 use armature::machine::Machine;
@@ -358,13 +359,20 @@ fn check_with(
                 if imm < 0 && regs[rhs] != REMATERIALIZE {
                     read(cells, regs, rhs)?;
                 }
+                // Promotion can turn a recycled RHS slot into the result
+                // register. Commutative operations swap operands. SUB and
+                // variable shifts preserve the RHS in R11 before copying
+                // the LHS. Any later read of a clobbered value must fail.
                 if imm < 0 &&
                    t == Native::SystemV64 &&
                    dst < FIRST_SLOT &&
                    dst == regs[rhs] &&
                    a != rhs &&
-                   !is_comparison(op) {
-                    raise "two-address operation overwrites right operand";
+                   (op == Binary::Sub || is_shift(op)) {
+                    if regs[a] == scratch || dst == scratch {
+                        raise "right operand save aliases scratch";
+                    }
+                    cells[scratch] = -1;
                 }
             },
             Node::Address(_) => {},

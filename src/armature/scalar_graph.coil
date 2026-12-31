@@ -54,6 +54,7 @@ use armature::flow::filled;
 use armature::loops::layout;
 use armature::loop_homes::align_loop_homes;
 use armature::loop_homes::mismatch;
+use armature::loop_homes::reclaim;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
@@ -661,6 +662,25 @@ fn preserve_loop_inputs(
         // halves of pairs. Edge scheduling sees the final locations.
         for i in 0..plans.len() {
             rename(plans[i].gp, plans[i].gp_live, scores, removed);
+        }
+        let free = removed & m.abi.available & ~m.abi.reserved();
+        if free != 0 && frame > 0 {
+            for id in 1..plans.len() {
+                if plans[id].frame > 0 &&
+                   plans[id].gp_live.len() == 0 &&
+                   plans[id].fp_live.len() == 0 {
+                    reclaim(
+                        g,
+                        loops,
+                        id,
+                        plans[id].gp,
+                        plans[id - 1].gp,
+                        free,
+                        m.abi.reserved(),
+                        scores,
+                    );
+                }
+            }
         }
     }
     return Ok(kept);

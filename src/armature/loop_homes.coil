@@ -177,3 +177,83 @@ fn align_region(
         }
     }
 }
+
+// Saving across calls renames selected volatile registers everywhere,
+// including in call-free blocks. Reuse those vacated names for whole GP
+// spill slots in loop blocks. The caller excludes entry and call blocks,
+// so neither ABI imports nor call save masks can change. One slot always
+// maps to one distinct register. No frame or floating-point offset moves.
+//
+// Reuse the now-dead score table for both permutations. The work per
+// block is linear in homes and incoming arguments plus one register bank.
+fn reclaim(
+    Graph g,
+    Layout loops,
+    int id,
+    Vec<int> row,
+    Vec<int> previous,
+    int free,
+    int reserved,
+    Vec<int> scratch,
+) {
+    let h = loops.header[id];
+    if id == 0 || h < 0 || loops.irreducible[h] || row.len() == 0 {
+        return;
+    }
+    // GP spills may follow a variable-sized FP bank.
+    let base = -1;
+    for loc in row {
+        if loc >= FIRST_SLOT && (base < 0 || loc < base) {
+            base = loc;
+        }
+    }
+    if base < 0 {
+        return;
+    }
+    // A custom location provider may occupy a scratch register. Never
+    // spread that special-purpose assignment to other live ranges.
+    let used = occupied(row);
+    if (used & reserved) != 0 {
+        return;
+    }
+    free &= ~(used | reserved);
+    if free == 0 {
+        return;
+    }
+    let count = 0;
+    let r = 0;
+    while free != 0 && r < FIRST_SLOT {
+        if (free & 1) != 0 {
+            scratch[count] = r;
+            count += 1;
+        }
+        free >>= 1;
+        r += 1;
+    }
+    for i in 0..row.len() {
+        let loc = row[i];
+        if loc >= base && loc < base + count {
+            row[i] = scratch[loc - base];
+        }
+    }
+    // Match the preceding loop block's edge without widening the set of
+    // registers touched. Never align a header to a cold incoming edge.
+    if id == h || loops.header[id - 1] != h || previous.len() == 0 {
+        return;
+    }
+    match g.blocks[id - 1].exit {
+        Exit::Jump(e) => {
+            if e.target == id {
+                align_edge(e, previous, row, occupied(row), scratch);
+            }
+        },
+        Exit::Branch(_, yes, no) => {
+            if yes.target == id {
+                align_edge(yes, previous, row, occupied(row), scratch);
+            } else if no.target == id {
+                align_edge(no, previous, row, occupied(row), scratch);
+            }
+        },
+        default => {},
+    }
+}

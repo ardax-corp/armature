@@ -5,6 +5,7 @@ use armature::loops::simple_region;
 use armature::loop_homes::align_region;
 use armature::loop_homes::align_loop_homes;
 use armature::loop_homes::mismatch;
+use armature::loop_homes::reclaim;
 use armature::overflow::candidate;
 use armature::ir::buffer_result;
 use armature::wide::has_wide;
@@ -777,6 +778,7 @@ fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placement
         }
         scores = filled(FIRST_SLOT, 0);
         tally(scores, plan.saves[0], repeated);
+        let _ = preserve_calls(plan, target, scores);
     } else {
         let flow = analyze_flow(g.blocks)?;
         let loops = layout(flow);
@@ -784,17 +786,39 @@ fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placement
         for id in flow.order {
             tally(scores, plan.saves[id], loops.depth[id] > 0);
         }
+        let removed = preserve_calls(plan, target, scores);
+        let free = removed & target.abi.available & ~target.abi.reserved();
+        if free != 0 && plan.frame > 0 {
+            for id in 1..g.blocks.len() {
+                if plan.sizes[id] > 0 && plan.saves[id].len() == 0 {
+                    reclaim(
+                        g,
+                        loops,
+                        id,
+                        plan.regs[id],
+                        plan.regs[id - 1],
+                        free,
+                        target.abi.reserved(),
+                        scores,
+                    );
+                }
+            }
+        }
     }
+    return Ok(plan);
+}
+
+fn preserve_calls(Placements plan, Machine target, Vec<int> scores) -> int {
     let (count, removed) = choose(target.abi, scores, plan.frame);
     if count > 0 {
         plan.kept = count;
         let i = 0;
-        while i < g.blocks.len() {
+        while i < plan.regs.len() {
             rename(plan.regs[i], plan.saves[i], scores, removed);
             i = i + 1;
         }
     }
-    return Ok(plan);
+    return removed;
 }
 
 // Reload before comparing, with no moves or frame changes between the
