@@ -128,8 +128,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [string compaction](docs/coil.md#handle-failed-string-compaction) and
    [fallible reads](docs/coil.md#handle-a-failed-row-length-or-read)
    release live owners before reporting runtime failures. Linux
-   x86-64 tests rethrow the original error from the reporter. Extend
-   cleanup to calls that unwind directly while owners are still live.
+   x86-64 tests rethrow the original error from the reporter. [Direct hook exceptions](docs/coil.md#release-handles-when-a-hook-throws)
+   can release outstanding owners on all three baseline Linux targets.
    Both paths can emit source lines and unwind tables. The [typed C
    interface](docs/handoff.md) accepts I32, I64, I128, Bool, native F32 and F64,
    [vector values](docs/handoff.md#vector-values-119) and [buffer kernels](docs/handoff.md#vector-kernels-115),
@@ -144,8 +144,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
-   [Managed records and implicit unwind cleanup](docs/design.md#direct-coil-handoff)
-   remain a proposal for that interface.
+   [Exceptional cleanup](docs/handoff.md#handle-cleanup-on-unwind-122)
+   is opt-in for scalar calls. Extend this to managed records and
+   definitions with conditional transfers.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)

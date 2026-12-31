@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -45,6 +45,7 @@ fn run() -> Result<(), String> {
             "--optimize" => optimize = true,
             "--balance-switches" => imports.balance_switches = true,
             "--unwind-tables" => tables = true,
+            "--cleanup-on-unwind" => imports.cleanup_on_unwind = true,
             "--typed" => typed = true,
             "--allow-libc" => libc = true,
             "--allow-memory" => imports.memory = true,
@@ -99,6 +100,7 @@ fn run() -> Result<(), String> {
     if imports.balance_switches && !typed {
         return Err("--balance-switches requires --typed".into());
     }
+    imports.check_cleanup(typed, tables, target)?;
     imports.check_options(optimize)?;
     if !typed && (!imports.bindings.is_empty() || libc || imports.memory || imports.managed()) {
         return Err("foreign and handle options require --typed in the in-process host".into());

@@ -134,6 +134,13 @@ enum arm_shape {
 #define ARM_SWITCH_HEADER(defs, imports) \
     0x41524d54, 1, 21, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_SWITCH), \
     0, (defs), (imports)
+/* v1.22: Linux ELF owner cleanup. Requires compile flag 2 (unwind tables).
+ * release is the absolute symbol index of a nonthrowing void(owner) import. */
+#define ARM_FEATURE_CLEANUP 2097152
+#define ARM_CLEANUP_HEADER(defs, imports, release) \
+    0x41524d54, 1, 22, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_CLEANUP), 0, (defs), (imports), (release)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

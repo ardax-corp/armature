@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.21
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.22
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -68,6 +68,7 @@ pub(crate) const STORE: i64 = 91;
 const FEATURE_MEMORY: i64 = 32;
 const FEATURE_MOVE: i64 = 524288;
 const FEATURE_SWITCH: i64 = 1048576;
+const FEATURE_CLEANUP: i64 = 2097152;
 const SWITCH: i64 = 8;
 const FEATURE_SLOTS: i64 = 64;
 const FEATURE_TRY_OWNER: i64 = 256;
@@ -320,6 +321,7 @@ pub struct Imports {
     pub memory: bool,
     pub atomic_runtime: bool,
     pub balance_switches: bool,
+    pub cleanup_on_unwind: bool,
     pub libm: bool,
     retain: Option<String>,
     release: Option<String>,
@@ -357,6 +359,17 @@ impl Imports {
             "--capture" => self.functions.add_capture(target, false, dispatcher),
             _ => Err("unknown capture option".into()),
         }
+    }
+
+    pub fn check_cleanup(&self, typed: bool, tables: bool, arch: &str) -> Result<(), String> {
+        if !self.cleanup_on_unwind { return Ok(()); }
+        if !typed { return Err("--cleanup-on-unwind requires --typed".into()); }
+        if !tables { return Err("--cleanup-on-unwind requires --unwind-tables".into()); }
+        if self.release.is_none() { return Err("--cleanup-on-unwind requires --release".into()); }
+        if !matches!(arch, "x86_64" | "aarch64" | "riscv64") {
+            return Err("--cleanup-on-unwind requires Linux x86_64, aarch64 or riscv64".into());
+        }
+        Ok(())
     }
 
     pub fn check_options(&self, optimize: bool) -> Result<(), String> {
@@ -591,6 +604,11 @@ impl Group {
             sites: HashMap::new(),
             extra_sites: HashMap::new(),
         };
+        if imports.cleanup_on_unwind {
+            // Reserve the hook index before assigning any absolute instruction offsets.
+            group.words[3] |= FEATURE_CLEANUP;
+            group.words.push(-1);
+        }
         let managed = imports.managed();
         if managed { group.words[3] |= FEATURE_HANDLES; }
         if imports.try_share.is_some() || imports.try_keep.is_some() {
@@ -726,7 +744,10 @@ impl Group {
         calls.dispatchers.emit(&mut group, &imports.callbacks, &calls.named, lines)?;
         // Keep groups readable by the earliest compatible reader.
         if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
-        if group.words[3] & FEATURE_SWITCH != 0 {
+        if imports.cleanup_on_unwind {
+            group.words[2] = 22;
+            group.words[7] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
+        } else if group.words[3] & FEATURE_SWITCH != 0 {
             group.words[2] = 21;
         } else if group.words[3] & FEATURE_MOVE != 0 {
             group.words[2] = 20;
@@ -1543,6 +1564,46 @@ mod tests {
         });
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
         NativeBody { name: "atomic".into(), entry: None, mir: f }
+    }
+
+    #[test]
+    fn cleanup_requires_typed_linux_tables_and_release() {
+        let mut imports = Imports::default();
+        imports.check_cleanup(false, false, "x86_64-windows").unwrap();
+        imports.cleanup_on_unwind = true;
+        assert!(imports.check_cleanup(false, true, "x86_64").unwrap_err().contains("--typed"));
+        assert!(imports.check_cleanup(true, false, "x86_64").unwrap_err().contains("--unwind-tables"));
+        assert!(imports.check_cleanup(true, true, "x86_64").unwrap_err().contains("--release"));
+        imports.hook("--release", "drop_owner").unwrap();
+        for arch in ["x86_64", "aarch64", "riscv64"] {
+            imports.check_cleanup(true, true, arch).unwrap();
+        }
+        for arch in ["x86_64-macos", "aarch64-macos", "x86_64-windows", "unknown"] {
+            assert!(imports.check_cleanup(true, true, arch).unwrap_err().contains("Linux"));
+        }
+    }
+
+    #[test]
+    fn cleanup_header_uses_absolute_release_index_and_shifts_debug_sites() {
+        let bodies = [atomic_body(common::MEM_FETCH_ADD64_ID, vec![ValueId(1), ValueId(0)])];
+        let mut imports = Imports { memory: true, atomic_runtime: true, ..Default::default() };
+        imports.hook("--retain-return", "retain").unwrap();
+        imports.hook("--release", "drop_owner").unwrap();
+        imports.hook("--array-len", "length").unwrap();
+        let encode = |opts: &Imports| Group::encode(&bodies, true, true, opts, "x86_64", false).unwrap();
+        let plain = encode(&imports);
+        imports.cleanup_on_unwind = true;
+        let cleanup = encode(&imports);
+        assert_eq!(plain.words[2], 11);
+        assert_eq!(plain.words[3] & FEATURE_CLEANUP, 0);
+        assert_eq!(cleanup.words[2], 22);
+        assert_eq!(cleanup.words[3], plain.words[3] | FEATURE_CLEANUP);
+        assert_eq!(cleanup.imports, ["armature_fetch_add64", "retain", "drop_owner", "length"]);
+        // One definition, then reporter, atomic helper, retain, release, length.
+        assert_eq!(&cleanup.words[5..8], &[1, 5, 4]);
+        assert_eq!(&cleanup.words[8..], &plain.words[7..]);
+        let key = (0, ValueId(3));
+        assert_eq!(cleanup.sites[&key], plain.sites[&key] + 1);
     }
 
     #[test]

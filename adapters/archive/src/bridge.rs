@@ -108,6 +108,7 @@ impl Backend {
         arch: &str, handler: &str, optimize: bool, tables: bool,
         imports: &crate::typed::Imports,
     ) -> Result<Vec<u8>, String> {
+        imports.check_cleanup(true, tables, arch)?;
         let (target, mut names) = Self::arguments(bodies, arch)?;
         let report = !handler.is_empty();
         if report && (handler.contains([',', '\0', '\n', '\r']) || bodies.iter().any(|b| b.name == handler)) {

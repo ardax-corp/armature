@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.21 profile to compile a group of
+Use this experimental version 1.22 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
@@ -20,7 +20,8 @@ that choice and must preserve any public ABI.
 
 The [FFI extension](#c-imports-and-callbacks-12) supports C imports,
 callbacks and void results. Hosts can supply their own object operations
-through ordinary imports. There is no implicit cleanup or required language runtime.
+through ordinary imports. Handle cleanup on exceptions is
+[opt-in](#handle-cleanup-on-unwind-122).
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
@@ -261,7 +262,8 @@ address in a cross-compiled object is unsafe.
 The reader checks argument counts and types against the declared
 signature. It cannot verify the actual linked implementation or the
 address supplied at runtime. Follow the [C ABI contract](calls.md#abi-contract).
-Variadic calls and unwinding through these calls are unsupported.
+Variadic calls are unsupported. See
+[handle cleanup on unwind](#handle-cleanup-on-unwind-122) before allowing exceptions to escape.
 Source rows can target definition entries, direct calls (including
 imports), indirect calls and traps. Use the caller's definition index
 for a callback site, even when its signature comes from an import.
@@ -716,7 +718,8 @@ both new and reused handle values.
 
 These exits are ordinary C returns. They neither roll back writes nor
 run implicit destructors. Emit cleanup calls in the required order.
-Do not allow foreign exceptions to escape through a generated frame.
+Keep foreign exceptions inside the import unless you enable
+[handle cleanup on unwind](#handle-cleanup-on-unwind-122).
 
 ## Checked arithmetic (1.11)
 
@@ -1255,3 +1258,53 @@ The [switch builder](switches.md) merges adjacent cases with identical
 edges and generates a balanced comparison tree. Each generated block
 can receive up to 256 distinct inputs including the selector. No extra
 host permission, runtime symbol or jump table is required.
+
+## Handle cleanup on unwind (1.22)
+
+On Linux `x86_64`, `aarch64` and `riscv64`, use
+`ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
+(unwind tables). The release index counts from zero across all definitions
+and imports. It must name a nonthrowing imported `void release(int64_t)`
+with the typed signature `ARM_VOID, 1, ARM_OWNER`. When combining extensions,
+set minor 22 and include `ARM_FEATURE_CLEANUP` (2097152),
+`ARM_FEATURE_HANDLES` and `ARM_FEATURE_FFI`. Insert the release index
+immediately after the import count, before the signatures.
+
+This example takes one owner and calls a host function that may throw.
+On success, the explicit release consumes the owner. On exception a
+landing pad releases the owner and resumes propagation of the original
+exception. Link with a C++ driver and supply the two imports with C linkage.
+
+```c
+const char *names = "invoke,probe,release";
+int64_t words[] = {
+    ARM_CLEANUP_HEADER(1, 2, 2),
+    ARM_I64, 1, ARM_OWNER,
+    ARM_I64, 0,
+    ARM_VOID, 1, ARM_OWNER,
+    1, 2,
+    ARM_CALL, 1, 0,
+    ARM_CALL, 2, 1, 0,
+    ARM_RETURN, 1
+};
+```
+
+The verifier identifies the obligations that remain with the caller at
+each scalar call. Cleanup runs in descending local value ID order.
+Block parameters precede instruction results. Order block parameters
+accordingly if the release sequence matters.
+
+| At the throwing call | Who owns the handle |
+| --- | --- |
+| Live local owner or an owner lent as `ARM_BORROW` | The generated caller releases it |
+| Incoming borrow | The original lender remains responsible |
+| Argument transferred as `ARM_OWNER` | The callee must consume it even if it throws |
+| Argument passed as `ARM_ON_SUCCESS` | The generated caller releases it. The import must leave it valid on throw |
+| New call result | No result exists on the exceptional path |
+
+Conditional inputs are supported on imports only in this mode. Protected
+calls require scalar arguments and a scalar or void result. A release hook
+must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
+to the system unwinder. The feature does not add cleanup to hard traps,
+zero returns, or ordinary control flow. Keep explicit releases on those
+paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).

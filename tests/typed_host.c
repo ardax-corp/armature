@@ -1078,7 +1078,49 @@ static void invalid_wide(void) {
     assert(coil_handle_release(h));
 }
 
+static void cleanup_contract(void) {
+    const char *symbols = "invoke,callback,drop_ref";
+    // The indirect callback borrows nothing. The caller must still
+    // release its handle when the callback throws.
+    int64_t v[] = {
+        ARM_CLEANUP_HEADER(1, 2, 2),
+        ARM_I64, 2, ARM_OWNER, ARM_I64,
+        ARM_I64, 0,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 2, ARM_INDIRECT, 1, 1, 0, ARM_CALL, 2, 1, 0, ARM_RETURN, 2,
+    };
+    for (int flags = 2; flags <= 3; ++flags) {
+        coil_handle h = armature_compile_typed_v1("x86_64", symbols, v, COUNT(v), flags);
+        assert(h && armature_size_v1(h) > 0);
+        assert(coil_handle_release(h));
+    }
+    reject(symbols, v, COUNT(v), "unwind tables");
+    v[2] = 21;
+    reject_flags(symbols, v, COUNT(v), "version 1.22", 2);
+    v[2] = 22;
+    v[3] &= ~ARM_FEATURE_HANDLES;
+    reject_flags(symbols, v, COUNT(v), "ARM_FEATURE_HANDLES", 2);
+    v[3] |= ARM_FEATURE_HANDLES;
+    for (int i = -1; i <= 3; ++i) {
+        v[7] = i;
+        if (i != 2) reject_flags(symbols, v, COUNT(v), i == 1 ? "release signature" : "imported release", 2);
+    }
+    v[7] = 2;
+    v[16] = ARM_I64;
+    reject_flags(symbols, v, COUNT(v), "release signature", 2);
+    v[16] = ARM_OWNER;
+    reject_flags("invoke,callback,_Unwind_Resume", v, COUNT(v), "reserved", 2);
+    for (int i = 0; i < COUNT(v); ++i) reject_flags(symbols, v, i, "", 2);
+    // A local conditional definition may already have consumed its
+    // input when another operation throws. Reject ambiguous ownership.
+    v[3] |= ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE;
+    v[8] = ARM_TRY_OWNER;
+    v[10] = ARM_ON_SUCCESS;
+    reject_flags(symbols, v, COUNT(v), "ARM_ON_SUCCESS", 2);
+}
+
 static void invalid(coil_runtime *runtime) {
+    cleanup_contract();
     invalid_checked();
     invalid_failure();
     invalid_fallible();
@@ -1150,7 +1192,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 2097152;
+    tiny[3] = 4194304;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1367,6 +1409,20 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "throwing")) {
+        // The inner frame takes owner 1 unconditionally, then lends it
+        // to the callback. The outer frame retains owner 0 throughout.
+        int64_t input[] = {
+            ARM_CLEANUP_HEADER(2, 2, 3),
+            ARM_I64, 3, ARM_OWNER, ARM_OWNER, ARM_I64,
+            ARM_I64, 2, ARM_OWNER, ARM_I64,
+            ARM_I64, 1, ARM_BORROW,
+            ARM_VOID, 1, ARM_OWNER,
+            1, 2, ARM_CALL, 1, 2, 1, 2, ARM_CALL, 3, 1, 0, ARM_RETURN, 3,
+            1, 2, ARM_INDIRECT, 1, 2, 1, 0, ARM_CALL, 3, 1, 0, ARM_RETURN, 2,
+        };
+        h = armature_compile_typed_v1(argv[1], "outer,inner,callback,drop_ref", input,
+                                      COUNT(input), flags);
     } else if (!strcmp(argv[3], "widths")) {
         checked_widths[3] |= ARM_FEATURE_MEMORY | ARM_FEATURE_POWER | ARM_FEATURE_BOUNDS;
         h = armature_compile_typed_v1(argv[1],

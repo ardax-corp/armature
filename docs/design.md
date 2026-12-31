@@ -223,6 +223,17 @@ loop needs no iterative dataflow pass. Ordinary scalar groups skip these
 checks. Opaque handles become I64 operands in core IR. They carry no
 implicit uniqueness, alias or purity guarantees.
 
+The [1.22 extension](handoff.md#handle-cleanup-on-unwind-122) snapshots
+caller obligations after checking each call. A conditional transfer
+remains with the caller on throw. Newly produced owners exist only on
+normal return. A per-block cursor scans new values and compacts the
+outstanding owner list. The adapter tags protected calls with private
+operands so graph passes can move or remove them together with their
+owner uses. After optimization it restores the original call signature,
+including callback debug information, and gives the resulting local IDs
+to [ELF cleanup](modules.md#release-a-local-owner-outside-the-argument-list).
+The ordinary typed path keeps its existing emitter.
+
 The [direct producer](coil.md#pass-managed-handles-directly) maps
 `HeapRef` parameters to borrows or to owners for consuming twins.
 A retained return uses the retain hook's result ID. The original

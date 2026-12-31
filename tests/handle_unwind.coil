@@ -1,0 +1,97 @@
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::handles::{Handles, OWNER, BORROW, TRY_OWNER, ON_SUCCESS};
+use tests::assert;
+
+fn signature(Handles h, Vec<int> params, int result) -> Result<int, string> {
+    let index = h.results.len();
+    h.pending = params;
+    h.signature(result, true, true)?;
+    return Ok(index);
+}
+
+fn after_call(Handles h, int callee, Vec<int> args) -> Result<Vec<int>, string> {
+    let call = Node::Direct("hook", args, Width::I64);
+    h.callee = callee;
+    h.instruction(call)?;
+    return h.unwind_owners(call);
+}
+
+test("unwind keeps live owners in reverse order excluding moves, borrows and the new result") {
+    let h = Handles::new();
+    let entry = signature(h, [OWNER, BORROW, OWNER, 0], 0)?;
+    let acquire = signature(h, [BORROW], OWNER)?;
+    let inspect = signature(h, [BORROW, BORROW], 0)?;
+    let replace = signature(h, [OWNER], OWNER)?;
+    let drop = signature(h, [OWNER], 0)?;
+    h.begin(entry, 0);
+    let initial: Vec<int> = [2, 0];
+    assert!(after_call(h, acquire, [1])? == initial); // owner 4 only on normal return
+    let owners: Vec<int> = [4, 2, 0];
+    assert!(after_call(h, inspect, [4, 4])? == owners); // two borrows, one obligation
+    let remaining: Vec<int> = [4, 0];
+    assert!(after_call(h, replace, [2])? == remaining);
+    let newer: Vec<int> = [6, 4, 0];
+    let indirect = Node::Call(3, [1, 4], Width::I64);
+    h.callee = inspect;
+    h.instruction(indirect)?;
+    assert!(h.unwind_owners(indirect)? == newer);
+    assert!(h.unwind_owners(indirect)? == newer);
+    let _ = after_call(h, drop, [6])?;
+    let _ = after_call(h, drop, [4])?;
+    assert!((after_call(h, drop, [0])?).len() == 0);
+    h.finish(entry, 0, Exit::Return(3))?;
+}
+
+test("conditional transfers survive unwinding without corrupting either checked edge") {
+    let h = Handles::new();
+    let entry = signature(h, [OWNER, OWNER, OWNER, OWNER, BORROW], 0)?;
+    let probe = signature(h, [BORROW], 0)?;
+    let attempt = signature(h, [ON_SUCCESS, OWNER, BORROW, ON_SUCCESS], TRY_OWNER)?;
+    h.begin(entry, 0);
+    let _ = after_call(h, probe, [0])?;
+    let expected: Vec<int> = [3, 2, 0];
+    // Positions 0 and 3 transfer only on success. Owner 1 moved
+    // unconditionally. The exception produces no owner at value 6.
+    assert!(after_call(h, attempt, [0, 1, 2, 3])? == expected);
+    assert!(h.instruction(Node::Const(Width::I64, 0)).is_err());
+    let id = h.checked(0, new Edge(1, [2, 6]), new Edge(2, [0, 2, 3]))?;
+    assert!(id == 6);
+    h.pending = [OWNER, OWNER];
+    h.begin(entry, 1);
+    let success: Vec<int> = [1, 0];
+    assert!(after_call(h, probe, [0])? == success);
+    h.pending = [OWNER, OWNER, OWNER];
+    h.begin(entry, 2);
+    let failure: Vec<int> = [2, 1, 0];
+    assert!(after_call(h, probe, [1])? == failure);
+    h.verify()?;
+}
+
+test("only caller-owned conditional inputs need exceptional cleanup") {
+    let h = Handles::new();
+    let entry = signature(h, [ON_SUCCESS, OWNER], TRY_OWNER)?;
+    let attempt = signature(h, [ON_SUCCESS, ON_SUCCESS], TRY_OWNER)?;
+    h.begin(entry, 0);
+    let expected: Vec<int> = [1];
+    assert!(after_call(h, attempt, [1, 0])? == expected);
+    let _ = h.checked(0, new Edge(1, [2]), new Edge(2, [0, 1]))?;
+}
+
+test("empty fast path still exposes a newly returned owner to the next call") {
+    let h = Handles::new();
+    let entry = signature(h, [BORROW], OWNER)?;
+    let acquire = signature(h, [BORROW], OWNER)?;
+    let visit = signature(h, [], 0)?;
+    let take = signature(h, [OWNER], OWNER)?;
+    h.begin(entry, 0);
+    assert!((after_call(h, acquire, [0])?).len() == 0);
+    let first: Vec<int> = [1];
+    assert!(after_call(h, visit, Vec::new())? == first);
+    assert!((after_call(h, take, [1])?).len() == 0);
+    let second: Vec<int> = [3];
+    assert!(after_call(h, visit, Vec::new())? == second);
+    h.finish(entry, 0, Exit::Return(3))?;
+}

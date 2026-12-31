@@ -1628,7 +1628,8 @@ unconditional releases, retains immediately before returning the same
 reference, and calls forwarding managed arguments or results.
 For branches that retain a selected vector, see
 [temporary owners](#use-a-temporary-vector-owner). Guarded reference
-counts and implicit cleanup remain unsupported. A missing hook fails
+counts remain unsupported. For exception cleanup see
+[throwing hooks](#release-handles-when-a-hook-throws). A missing hook fails
 compilation before any object is written.
 
 Run `scripts/check-direct-handles.sh --cross` to also exercise a mixed
@@ -2157,7 +2158,37 @@ Run `scripts/check-direct-try-keep.sh` to inject failures. The
 inside the hook and returns zero. The reporter rethrows the saved
 exception after cleanup. Run `scripts/check-direct-keep-unwind.sh` on
 Linux x86-64 to check that the caller can reuse the vector after catching
-the exception. Never unwind out of the keep hook with a live owner.
+the exception. In this mode keep exceptions inside the hook until the
+reporter runs.
+
+### Release handles when a hook throws
+
+On Linux x86-64, AArch64 and RV64, add `--cleanup-on-unwind` to a typed
+build with `--unwind-tables` and `--release SYMBOL`. For example, after
+[building the host](#build-and-try-the-rust-host), run
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/text_rows.coil write_text x86_64 report --typed \
+    --array-len test_length --array-replace test_replace --try-keep-text try_keep \
+    --retain-return test_retain --release test_release --debug-lines --optimize \
+    --unwind-tables --cleanup-on-unwind >target/throwing.o
+c++ -std=c++17 -O2 tests/direct_cleanup.cpp target/throwing.o -o target/throwing
+target/throwing
+```
+
+If `try_keep` throws, it must leave the retained input valid. The generated
+caller releases that input. If `test_length` throws after preparation
+succeeds, the caller releases the prepared handle instead. Both paths
+resume the same exception without invoking the trap reporter. A zero
+return from `try_keep` still takes the explicit failure path.
+
+The release hook must never throw. An unconditional owner transfer makes
+the callee responsible even if it throws. See the
+[typed ownership contract](handoff.md#handle-cleanup-on-unwind-122)
+for restrictions. Run `scripts/check-direct-cleanup.sh --cross` with
+QEMU user mode and the AArch64 and RV64 Linux cross-C++ toolchains to
+exercise all three targets.
 
 ### Use captured bodies in a Rust driver
 

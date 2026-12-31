@@ -1,0 +1,176 @@
+// Preserve exceptional uses across typed graph rewrites. Private operands
+// are ordinary SSA uses until the final layout, never ABI arguments.
+use armature::elf::Module;
+use armature::elf::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::targets::Session;
+use armature::targets::TargetSpec;
+use armature::targets::Emitter;
+use armature::targets::elf_code;
+use coil::handles::{Handles, OWNER, ON_SUCCESS};
+use collections::map::HashMap;
+
+// Commas separate producer names and cannot appear in a real symbol.
+const PREFIX = ",unwind:";
+
+shared class CleanupCalls {
+    pub release: int,
+    symbol: string,
+    session: Session<Module>,
+    tags: HashMap<string, (Node, int)>,
+}
+
+impl CleanupCalls {
+    pub static fn open(
+        TargetSpec spec,
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<CleanupCalls, string> {
+        let cpu = match spec.linux_abi() {
+            Some(value) => value,
+            None => {
+                raise "handle cleanup requires a Linux ELF target";
+            },
+        };
+        if spec.riscv_v {
+            raise "handle cleanup requires baseline riscv64";
+        }
+        for name in names {
+            if name == "_Unwind_Resume" || name == "__gcc_personality_v0" {
+                raise "reserved handle cleanup symbol " + name;
+            }
+        }
+        if release < definitions || release >= names.len() {
+            raise "handle cleanup requires an imported release function";
+        }
+        let roles = h.signatures[release];
+        if roles.len() != 1 || roles[0] != OWNER || signatures[release].result != Width::Void {
+            raise "release signature must be ARM_VOID(ARM_OWNER)";
+        }
+        // A definition could consume a conditional argument and then
+        // unwind. Its caller would still believe it owns that argument.
+        for i in 0..definitions {
+            for role in h.signatures[i] {
+                if role == ON_SUCCESS {
+                    raise "handle cleanup requires ARM_ON_SUCCESS parameters to be imported";
+                }
+            }
+        }
+        let session = new Session(Module::unwind(cpu));
+        return Ok(new CleanupCalls(release, names[release], session, HashMap::new()));
+    }
+
+    pub fn emitter() -> Emitter {
+        return elf_code(self.session);
+    }
+
+    // Use a unique symbol so block merging, edge splitting and dead-block
+    // removal can renumber the call without changing its ownership record.
+    pub fn attach(Block b, Vec<int> ids, Vec<int> owners, int key) {
+        let index = b.nodes.len() - 1;
+        let node = b.nodes[index];
+        if let Some(pair) = call_inputs(node) {
+            let (pointer, args) = pair;
+            let count = args.len();
+            if pointer >= 0 {
+                args.push(pointer);
+            }
+            for owner in owners {
+                args.push(
+                    if ids.len() == 0 {
+                        owner
+                    } else {
+                        ids[owner]
+                    },
+                );
+            }
+            let tag = PREFIX + key.show();
+            let _ = self.tags.insert(tag, (node, count));
+            b.nodes[index] = Node::Direct(tag, args, call_result(node));
+        }
+    }
+
+    pub fn restore(Graph g) -> Result<Vec<ReleaseValue>, string> {
+        let actions: Vec<ReleaseValue> = Vec::new();
+        for b in 0..g.blocks.len() {
+            let block = g.blocks[b];
+            for i in 0..block.nodes.len() {
+                if let Node::Direct(tag, inputs, _) = block.nodes[i] {
+                    if let Some(item) = self.tags.get(tag) {
+                        let (original, n) = item;
+                        let args: Vec<int> = Vec::with_capacity(n);
+                        for j in 0..n {
+                            args.push(inputs[j]);
+                        }
+                        let start = n;
+                        block.nodes[i] = match original {
+                            Node::Direct(name, _, result) => Node::Direct(name, args, result),
+                            Node::Indirect(_, _, proto) => {
+                                start += 1;
+                                Node::Indirect(inputs[n], args, proto)
+                            },
+                            Node::IndirectAt(
+                                _,
+                                _,
+                                proto,
+                                site,
+                                log,
+                            ) => {
+                                start += 1;
+                                Node::IndirectAt(inputs[n], args, proto, site, log)
+                            },
+                            default => {
+                                raise "unexpected protected call";
+                            },
+                        };
+                        for j in start..inputs.len() {
+                            actions
+                                .push(
+                                    new ReleaseValue(
+                                        b,
+                                        block.params.len() + i,
+                                        inputs[j],
+                                        self.symbol,
+                                    ),
+                                );
+                        }
+                    }
+                }
+            }
+            g.blocks[b] = block;
+        }
+        self.tags.clear();
+        return Ok(actions);
+    }
+
+    pub fn emit(string name, Graph g, Vec<ReleaseValue> actions) -> Result<int, string> {
+        return match self.session.writer.graph_cleanup_values(name, g, actions) {
+            Ok(id) => Ok(id),
+            Err(_) => {
+                raise "cannot emit handle cleanup for this call signature or frame";
+            },
+        };
+    }
+
+    // Landing pads follow the body and have no producer source position.
+    pub fn debug_order(int id, Vec<(string, int)> order) -> Result<Vec<(string, int)>, string> {
+        let sites = self.session.writer.symbol_sites(id)?;
+        for i in order.len()..sites.len() {
+            let (_, name) = sites[i];
+            if name != self.symbol && name != "_Unwind_Resume" {
+                raise "unexpected cleanup symbol";
+            }
+            order.push((name, -1));
+        }
+        return Ok(order);
+    }
+}

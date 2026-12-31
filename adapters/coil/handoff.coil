@@ -9,9 +9,10 @@ use armature::copy::Access;
 use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
 use coil::handles::Handles;
-use coil::guards::GuardKind;
-use coil::guards::GuardSite;
-use coil::guards::explicit_checks;
+use coil::handle_cleanup::CleanupCalls;
+use armature::ir::call_inputs;
+use armature::elf::ReleaseValue;
+use coil::guards::{GuardKind, GuardSite, explicit_checks};
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
@@ -228,6 +229,7 @@ shared class Input {
     guards: Vec<GuardSite>,
     definitions: int,
     has_move: bool,
+    cleanups: Option<CleanupCalls>,
 }
 
 impl Input {
@@ -347,7 +349,7 @@ impl Input {
         return Ok(ids);
     }
 
-    fn header(TargetSpec spec, bool memory) -> Result<int, string> {
+    fn header(TargetSpec spec, bool memory, bool tables) -> Result<int, string> {
         if self.word()? != 0x41524d54 {
             raise "expected ARMT typed input";
         }
@@ -357,8 +359,16 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~2097151) != 0 {
+        if (features & ~4194303) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 2097152) != 0 {
+            if minor < 22 || (features & 128) == 0 {
+                raise "unwind cleanup requires typed version 1.22 and ARM_FEATURE_HANDLES";
+            }
+            if !tables {
+                raise "handle cleanup requires unwind tables";
+            }
         }
         if (features & 1048576) != 0 && minor < 21 {
             raise "switches require typed version 1.21";
@@ -445,6 +455,11 @@ impl Input {
         if n == 0 || n > self.names.len() || imports != self.names.len() - n {
             raise "function count does not match symbol list";
         }
+        let release = if (features & 2097152) != 0 {
+            self.word()?
+        } else {
+            -1
+        };
         let seen: HashSet<string> = HashSet::new();
         for name in self.names {
             if name == "" || seen.contains(name) {
@@ -483,6 +498,13 @@ impl Input {
                 self.plans.push(plan);
             }
             self.signatures.push(new Prototype(params, result));
+        }
+        if (features & 2097152) != 0 {
+            if let Some(h) = self.handles {
+                self.cleanups = Some(
+                    CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                );
+            }
         }
         return Ok(n);
     }
@@ -1038,6 +1060,7 @@ impl Input {
             let count = self.count(self.size)?;
             for j in 0..count {
                 self.value = widths.len();
+                let key = self.at;
                 let node = self.instruction(widths, b.nodes.len())?;
                 if let Some(h) = self.handles {
                     h.instruction(node)?;
@@ -1083,6 +1106,19 @@ impl Input {
                         ids.push(b.push(remap_node(node, ids)));
                     } else {
                         b.nodes.push(node);
+                    }
+                }
+                if let Some(cleanups) = self.cleanups {
+                    if let Some(h) = self.handles {
+                        if let Some(pair) = call_inputs(node) {
+                            let (pointer, _) = pair;
+                            if h.callee >= 0 && (pointer >= 0 || h.callee != cleanups.release) {
+                                let owners = h.unwind_owners(node)?;
+                                if owners.len() > 0 {
+                                    cleanups.attach(b, ids, owners, key);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1207,9 +1243,12 @@ impl Input {
         bool memory,
         Option<string> locations,
     ) -> Result<Vec<byte>, string> {
-        let definitions = self.header(spec, memory)?;
+        let definitions = self.header(spec, memory, tables)?;
         self.definitions = definitions;
-        let module = spec.open(tables)?;
+        let module = match self.cleanups {
+            Some(c) => c.emitter(),
+            None => spec.open(tables)?,
+        };
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
         for i in 0..definitions {
@@ -1230,12 +1269,21 @@ impl Input {
                 self.has_move = false;
             }
             let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
+            let actions: Vec<ReleaseValue> = Vec::new();
+            if let Some(cleanups) = self.cleanups {
+                actions = cleanups.restore(ready)?;
+            }
             if let Some(trace) = self.trace {
                 if let Some(origins) = trace.calls {
                     orders.push(resolve_symbols(ready, origins));
                 }
             }
-            if module.graph(self.function, ready).is_err() {
+            if let Some(cleanups) = self.cleanups {
+                let id = cleanups.emit(self.function, ready, actions)?;
+                if locations.is_some() && actions.len() > 0 {
+                    orders[i] = cleanups.debug_order(id, orders[i])?;
+                }
+            } else if module.graph(self.function, ready).is_err() {
                 raise "target cannot emit typed function";
             }
             if let Some(log) = self.log {
@@ -1292,6 +1340,7 @@ fn compile_typed(
         [],
         0,
         false,
+        None,
     );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {
         Ok(bytes) => Ok(bytes),
