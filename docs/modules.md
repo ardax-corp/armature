@@ -763,6 +763,40 @@ indirect calls, and conditional cleanup. Run
 to check call ranges and throw through the generated functions on all
 three Linux targets.
 
+#### Release a local owner outside the argument list
+
+Use `Module.graph_cleanup_values` with `ReleaseValue` from
+`armature::elf` when a call can unwind past a live handle. For example,
+`probe(index)` takes only an index, but the caller also owns a row.
+This function releases the row only if `probe` throws.
+
+```coil
+let w = Width::I64;
+let b = Block::new([w, w]);
+let call = b.push(Node::Direct("probe", [1], w));
+b.exit = Exit::Return(call);
+let id = m.graph_cleanup_values("probe_row", new Graph([b], w), [
+    new ReleaseValue(0, call, 0, "release_row"),
+])?;
+```
+
+The third field is the owner's **local value ID** in the call's block.
+Here it means parameter zero of `probe_row`. You can also use the ID
+returned by an earlier `Block.push`. Pass owners from other blocks as
+block parameters. Include any owners passed to the callee in this same
+list by their local IDs. Each call accepts up to 256 distinct I64 owners
+in the desired release order, independent of its argument count.
+The release and exception rules are the same as for `ReleaseArg`.
+
+Finish graph transformations before choosing IDs. This API requires
+I128 and SIMD values and vector kernels that need expansion to be
+lowered first. Keep the owner definitions intact during optimization,
+even when cleanup is their only use. Armature extends liveness through
+the protected call and saves owners before placing arguments. It leaves
+the callee prototype and the original graph unchanged. See `pressure`
+in [the example](../examples/graph_cleanup.coil) for a case with more
+owners than available registers.
+
 ### Supply a landing pad in machine code
 
 For a custom emitter, begin a fresh trace with `m.frame_trace()` and

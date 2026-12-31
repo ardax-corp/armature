@@ -3,6 +3,7 @@ use env::args;
 use armature::elf::Module;
 use armature::elf::OnUnwind;
 use armature::elf::ReleaseArg;
+use armature::elf::ReleaseValue;
 use armature::ir::Binary;
 use armature::ir::FloatOp;
 use armature::ir::Prototype;
@@ -112,6 +113,21 @@ fn main() {
             ],
         )?;
     }
+    // Only x is passed to probe. The 32 computed tokens and the original
+    // owner are needed solely on the exceptional edge, in reverse order.
+    let pressure = Block::new([w, w]);
+    let owners: Vec<int> = [0];
+    for i in 1..33 {
+        let mask = pressure.push(Node::Const(w, i));
+        owners.push(pressure.push(Node::Apply(Binary::Xor, 0, mask)));
+    }
+    let probe = pressure.push(Node::Direct("probe", [1], w));
+    pressure.exit = Exit::Return(probe);
+    let drops: Vec<ReleaseValue> = Vec::new();
+    for i in 0..owners.len() {
+        drops.push(new ReleaseValue(0, probe, owners[owners.len() - 1 - i], "drop_value"));
+    }
+    let _ = m.graph_cleanup_values("pressure", new Graph([pressure], w), drops)?;
     if write_all(stdout(), m.finish()).is_err() {
         raise Error::Unsupported("write failed");
     }

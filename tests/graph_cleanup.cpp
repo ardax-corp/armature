@@ -7,11 +7,12 @@
 #include <iterator>
 
 using Word = int64_t;
+extern "C" Word pressure(Word owner, Word x);
 extern "C" Word process(Word owner, Word x);
 extern "C" Word choose(Word owner, Word x);
 extern "C" Word batch(Word, Word, Word, Word, Word, Word);
 
-enum Event { Step, LeaveStep, First, Second, Last, Middle, LeaveCaller, Caught, Destroyed };
+enum Event { Step, LeaveStep, First, Second, Last, Middle, Released, LeaveCaller, Caught, Destroyed };
 static Event events[10];
 static unsigned count;
 static Word handle, input;
@@ -104,6 +105,20 @@ static Word run_wide(Word owner, Word x) {
     return static_cast<Word>(result);
 }
 
+extern "C" Word probe(Word x) {
+    return step(handle, x);
+}
+
+// The last release is the original owner (mask zero). No generated
+// parameter or computed token is passed to probe except the scalar x.
+static unsigned dropped;
+extern "C" void drop_value(Word owner) noexcept {
+    assert(std::uncaught_exceptions() == 1 && dropped < 33);
+    assert(count == 2 && events[1] == LeaveStep);
+    assert(owner == (handle ^ (32 - dropped)));
+    if (++dropped == 33) record(Released);
+}
+
 using Graph = Word (*)(Word, Word);
 static void normal(Graph graph) {
     throw_on = 0;
@@ -147,5 +162,8 @@ int main() {
         check(run_batch, wide + 13, 1, ordered);
         check(run_wide<false>, wide + 19, 1, ordered);
         check(run_wide<true>, -wide - 23, 1, ordered);
+        dropped = 0;
+        check(pressure, wide - 11, 1, {Step, LeaveStep, Released, LeaveCaller, Caught, Destroyed});
+        assert(dropped == 33);
     }
 }

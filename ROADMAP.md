@@ -377,8 +377,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    release explicit owners and resume system exceptions on x86-64,
    AArch64 and RV64. [Scalar graph calls](docs/modules.md#stack-arguments-and-indirect-calls)
    can [release several arguments in order](docs/modules.md#release-several-arguments-on-unwind).
-   Direct and indirect calls support stack arguments. Extend cleanup to
-   owners outside the argument list, aggregates and other target ABIs. Test native
+   Direct and indirect calls support stack arguments and
+   [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list).
+   Extend cleanup to aggregates and other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,

@@ -603,7 +603,7 @@ A target can reject these functions with `Error::Unsupported` or call
    Pass `None` as the final `FloatTarget` constructor argument after
    `integer` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,
-   prepare, record))` from `armature::fp`. The emitter calls
+   prepare, record, None))` from `armature::fp`. The emitter calls
    `reserve(name)` once per non-packed call in layout order, with an
    empty name for pointer calls. Return zero to skip that site or a
    positive count of eight-byte slots. After placing arguments it calls
@@ -614,6 +614,18 @@ A target can reject these functions with `Error::Unsupported` or call
    the call. Reset any per-layout state in `abi.setup` for branch retries.
    See [ELF cleanup](modules.md#stack-arguments-and-indirect-calls)
    for a use of these callbacks.
+
+   To read local values before argument placement, replace the final
+   `None` with `Some(new CallUses(allocation, capture))`. In this mode
+   `capture(code, machine, gp, words, base)` replaces `prepare`. The
+   allocation graph must retain the input block order, IDs and original
+   operands. Append extra local IDs only to call inputs for liveness.
+   Never emit this extended argument list. The original graph determines
+   the ABI and call instruction. Read an integer value's location with
+   `armature::calls::source(gp[id], words)` to adjust spilled values
+   for the outgoing frame. Write only the reserved slots starting at
+   `base` and preserve all argument sources. See
+   [local owner cleanup](modules.md#release-a-local-owner-outside-the-argument-list).
 
    Put `local_address(code, dst, offset)` between `record_result` and
    `integer`. Compute the address of the fixed frame's stack pointer

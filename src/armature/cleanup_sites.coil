@@ -1,6 +1,8 @@
 // Bind cleanup regions to scalar calls in final layout order. Each owner
-// is copied from its ABI argument location before control passes to the
-// callee, which may overwrite the outgoing stack arguments.
+// is saved from an allocated local before argument shuffling, or from an
+// ABI argument after shuffling. Both use the same landing-pad layout.
+use armature::calls::source;
+use armature::stack::reload;
 use armature::convention::Location;
 use armature::convention::Signature;
 use armature::Artifact;
@@ -19,8 +21,9 @@ shared class Sites {
 }
 
 impl Sites {
-    /// Sorted by scalar call ordinal. Each call lists (argument, release)
-    /// pairs in cleanup order, independent of register order.
+    /// Sorted by scalar call ordinal. Each call lists (index, release)
+    /// pairs in cleanup order. capture uses local IDs, prepare uses ABI
+    /// argument positions.
     pub static fn new(Vec<(int, string, Vec<(int, string)>)> plan) -> Sites {
         return new Sites(plan, 0, -1, Vec::with_capacity(plan.len()));
     }
@@ -41,11 +44,32 @@ impl Sites {
         if next < self.plan.len() {
             let (expected, callee, owners) = self.plan[next];
             if ordinal == expected && name == callee && owners.len() != 0 {
-                self.base = -2; // awaiting argument placement
+                self.base = -2; // awaiting owner saves
                 return owners.len() + 1;
             }
         }
         return 0;
+    }
+
+    /// After begin_call, block spills are above the temporary call frame.
+    /// Save owners before argument placement can overwrite their registers.
+    pub fn capture(Code code, Machine m, Vec<int> gp, int words, int base) {
+        if self.base != -2 || base < 0 || words <= base {
+            return;
+        }
+        let (_, _, owners) = self.plan[self.ranges.len()];
+        if owners.len() >= words - base {
+            return; // no space for the exception after the owners
+        }
+        for i in 0..owners.len() {
+            let (id, _) = owners[i];
+            if id < 0 || id >= gp.len() || gp[id] < 0 {
+                return;
+            }
+            let reg = reload(code, m, source(gp[id], words), m.abi.temporary);
+            m.stack(code, reg, base + i, true);
+        }
+        self.base = base;
     }
 
     /// The cleanup slots follow the caller's outgoing argument area and

@@ -8,6 +8,7 @@ use armature::dwarf::Line;
 use armature::elf::Module;
 use armature::elf::OnUnwind;
 use armature::elf::ReleaseArg;
+use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Exit;
@@ -182,4 +183,57 @@ test("AArch64 stack adjustments encode both page and residual bytes") {
     m.frame(code, 4112, false);
     let expected: Vec<byte> = [0xff, 0x07, 0x40, 0xd1, 0xff, 0x07, 0x40, 0x91, 0xff, 0x43, 0x00, 0x91];
     assert!(code.artifact().bytes == expected);
+}
+
+test("cleanup-only operands do not consume the callee argument budget") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let inputs: Vec<int> = Vec::new();
+    for i in 0..256 {
+        inputs.push(1);
+    }
+    let call = b.push(Node::Direct("many", inputs, w));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_values("invoke", g, [new ReleaseValue(0, call, 0, "drop_ref")])?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 3);
+        let _ = m.graph("plain", g)?;
+    }
+}
+
+test("cleanup values reach a located indirect call with no ABI arguments") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let log = new CallLog(Vec::new());
+    let proto = new Prototype(Vec::new(), w);
+    let call = b.push(Node::IndirectAt(1, [], proto, 123, log));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    let m = Module::unwind(Native::SystemV64);
+    let before = m.finish();
+    let invalid = new ReleaseValue(0, call, call, "invalid");
+    assert!(m.graph_cleanup_values("invoke", g, [invalid]).is_err());
+    assert!(before == m.finish() && log.sites.len() == 0);
+    let _ = m.declare("invalid", Vec::new(), w)?;
+    let id = m.graph_cleanup_values("invoke", g, [new ReleaseValue(0, call, 0, "release")])?;
+    let sites = m.call_sites(id)?;
+    assert!(sites.len() == 2 && log.sites.len() == 1);
+    let (key, pc) = log.sites[0];
+    let (pad, symbol) = sites[0];
+    assert!(key == 123 && pc < pad && symbol == "release");
+}
+
+test("single call entry can use a stack parameter only on unwind") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w, w, w, w, w, w]);
+    let call = b.push(Node::Direct("tick", [], w));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let _ = m.graph_cleanup_values("invoke", g, [new ReleaseValue(0, call, 8, "release")])?;
+    }
 }

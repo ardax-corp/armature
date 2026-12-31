@@ -1,0 +1,157 @@
+// Extra owner uses are visible only to register allocation. Emission must
+// retain the original call prototype, argument list and debug log.
+use collections::sort_by;
+use armature::cleanup_plan::scalar_inputs;
+use armature::cleanup_plan::check_call;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_result;
+use armature::ir::check_symbol;
+use collections::set::HashSet;
+
+/// Both value and owner are local IDs including the block parameters.
+/// The owner need not be an argument of the protected call.
+class ReleaseValue {
+    pub block: int,
+    pub value: int,
+    pub owner: int,
+    pub release: string,
+}
+
+// Validate in one pass. Already ordered actions need no additional storage.
+fn sites_for(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<ReleaseValue> actions,
+) -> Result<Vec<ReleaseValue>, Error> {
+    if actions.len() == 0 {
+        raise Error::Unsupported("expected at least one unwind cleanup");
+    }
+    let sorted = true;
+    let last_block = -1;
+    let last_value = -1;
+    for action in actions {
+        let b = action.block;
+        let v = action.value;
+        let owner = action.owner;
+        if b < 0 || b >= g.blocks.len() || v < g.blocks[b].params.len() || v >= types[b].len() {
+            raise Error::InvalidLocal(b, v);
+        }
+        if owner < 0 || owner >= v {
+            raise Error::InvalidLocal(b, owner);
+        }
+        if types[b][owner] != Width::I64 {
+            raise Error::Unsupported("unwind cleanup requires an I64 owner");
+        }
+        check_symbol(action.release)?;
+        if b < last_block || (b == last_block && v < last_value) {
+            sorted = false;
+        }
+        last_block = b;
+        last_value = v;
+    }
+    if sorted {
+        return Ok(actions);
+    }
+    // Stable sorts preserve the requested order among owners of one call.
+    let local = sort_by(actions, fn (ReleaseValue item) => item.value);
+    return Ok(sort_by(local, fn (ReleaseValue item) => item.block));
+}
+
+/// Use verify_graph's widths for the original graph. The returned graph
+/// includes synthetic uses and is only for liveness and register planning.
+fn plan_values(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<ReleaseValue> actions,
+) -> Result<(Vec<(int, string, Vec<(int, string)>)>, Graph), Error> {
+    let sites = sites_for(g, types, actions)?;
+    let plan: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
+    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
+    let seen: HashSet<int> = HashSet::new();
+    let ordinal = 0;
+    let next = 0;
+    for b in 0..g.blocks.len() {
+        let block = g.blocks[b];
+        if next == sites.len() || sites[next].block != b {
+            if next < sites.len() {
+                for node in block.nodes {
+                    if scalar_inputs(node).is_some() {
+                        ordinal += 1;
+                    }
+                }
+            }
+            blocks.push(block);
+            continue;
+        }
+        let nodes = block.nodes;
+        for i in 0..nodes.len() {
+            let value = block.params.len() + i;
+            let node = nodes[i];
+            let inputs = scalar_inputs(node);
+            if next < sites.len() && sites[next].block == b && sites[next].value == value {
+                let (pointer, args) = match inputs {
+                    Some(pair) => pair,
+                    None => {
+                        raise Error::Unsupported("unwind cleanup requires a scalar call");
+                    },
+                };
+                check_call(node, args, types[b])?;
+                let start = next;
+                while next < sites.len() && sites[next].block == b && sites[next].value == value {
+                    next += 1;
+                }
+                let count = next - start;
+                if count > MAX_ARGUMENTS {
+                    raise Error::TooManyArguments(count);
+                }
+                let releases: Vec<(int, string)> = Vec::with_capacity(count);
+                seen.clear();
+                for j in start..next {
+                    let owner = sites[j].owner;
+                    if !seen.insert(owner) {
+                        raise Error::Unsupported("duplicate unwind cleanup for owner");
+                    }
+                    releases.push((owner, sites[j].release));
+                }
+                // Real operands are already live. Append only missing uses,
+                // retaining the complete original argument prefix.
+                if pointer >= 0 {
+                    let _ = seen.remove(pointer);
+                }
+                for arg in args {
+                    let _ = seen.remove(arg);
+                }
+                let name = match node {
+                    Node::Direct(symbol, _, _) => symbol,
+                    default => "",
+                };
+                if !seen.is_empty() {
+                    let merged = args;
+                    for j in start..next {
+                        let owner = sites[j].owner;
+                        if seen.contains(owner) {
+                            merged.push(owner);
+                        }
+                    }
+                    let result = call_result(node);
+                    nodes[i] = if pointer < 0 {
+                        Node::Direct(name, merged, result)
+                    } else {
+                        Node::Call(pointer, merged, result)
+                    };
+                }
+                plan.push((ordinal, name, releases));
+            }
+            if inputs.is_some() {
+                ordinal += 1;
+            }
+        }
+        blocks.push(new Block(block.params, nodes, block.exit));
+    }
+    return Ok((plan, new Graph(blocks, g.result)));
+}

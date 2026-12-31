@@ -49,14 +49,14 @@ fn scalar(Width w) -> bool {
            w == Width::Bool;
 }
 
-fn checked(
-    Node node,
-    Vec<int> args,
-    Vec<Width> widths,
-    Vec<ReleaseArg> sites,
-    int start,
-    int end,
-) -> Result<Vec<(int, string)>, Error> {
+fn scalar_inputs(Node node) -> Option<(int, Vec<int>)> {
+    if is_packed_call(node) {
+        return None;
+    }
+    return call_inputs(node);
+}
+
+fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error> {
     if args.len() > MAX_ARGUMENTS {
         raise Error::TooManyArguments(args.len());
     }
@@ -69,6 +69,18 @@ fn checked(
     if !scalar(result) && result != Width::Void {
         raise Error::Unsupported("unwind cleanup requires a scalar or void result");
     }
+    return Ok(());
+}
+
+fn checked(
+    Node node,
+    Vec<int> args,
+    Vec<Width> widths,
+    Vec<ReleaseArg> sites,
+    int start,
+    int end,
+) -> Result<Vec<(int, string)>, Error> {
+    check_call(node, args, widths)?;
     if end - start > args.len() {
         raise Error::Unsupported("more unwind cleanups than call arguments");
     }
@@ -129,11 +141,7 @@ fn plan(
         let value = block.params.len();
         for node in block.nodes {
             let action = sites[next];
-            let inputs = if is_packed_call(node) {
-                None
-            } else {
-                call_inputs(node)
-            };
+            let inputs = scalar_inputs(node);
             if action.block == b && action.value == value {
                 let (_, args) = match inputs {
                     Some(pair) => pair,

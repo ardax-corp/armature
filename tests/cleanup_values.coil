@@ -1,0 +1,123 @@
+use armature::CallLog;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::plan_values;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use tests::assert;
+
+test("local cleanup values only extend the allocator view and preserve release order") {
+    let w = Width::I64;
+    let a = Block::new([w, w]);
+    let _ = a.push(Node::Direct("init", [], Width::Void));
+    a.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::PackedCall(1, []));
+    let owner = b.push(Node::Call(1, [], w));
+    let first = b.push(Node::Direct("probe", [1], Width::F64));
+    let log = new CallLog(Vec::new());
+    let proto = new Prototype([Width::F64], w);
+    let last = b.push(Node::IndirectAt(1, [first], proto, 7, log));
+    b.exit = Exit::Return(last);
+    let g = new Graph([a, b], w);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseValue> = [
+        new ReleaseValue(1, last, owner, "drop"),
+        new ReleaseValue(1, first, owner, "drop"),
+        new ReleaseValue(1, first, 1, "already_live"),
+        new ReleaseValue(1, first, 0, "drop_outer"),
+    ];
+    let (sites, alloc) = plan_values(g, types, actions)?;
+    assert!(sites.len() == 2);
+    let (ordinal, callee, releases) = sites[0];
+    let expected: Vec<(int, string)> = [(owner, "drop"), (1, "already_live"), (0, "drop_outer")];
+    assert!(ordinal == 2 && callee == "probe" && releases == expected);
+    let (second, name, owners) = sites[1];
+    assert!(second == 3 && name == "" && owners.len() == 1 && owners[0] == (owner, "drop"));
+    assert!(alloc.blocks[1].nodes[2] == Node::Direct("probe", [1, owner, 0], Width::F64));
+    assert!(alloc.blocks[1].nodes[3] == Node::Call(1, [first, owner], w));
+    assert!(g.blocks[1].nodes[2] == Node::Direct("probe", [1], Width::F64));
+    if let Node::IndirectAt(
+        pointer,
+        args,
+        _,
+        key,
+        _,
+    ) = g.blocks[1].nodes[3] {
+        assert!(pointer == 1 && args.len() == 1 && args[0] == first && key == 7);
+    } else {
+        assert!(false);
+    }
+    assert!(log.sites.len() == 0 && alloc.result == w);
+    assert!(verify_graph(alloc)? == types);
+}
+
+test("local owner IDs must precede the scalar call in its own block") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::I32]);
+    let packed = b.push(Node::PackedDirect("vec", [], new Prototype([], Width::I8x16)));
+    let pair = b.push(Node::Call(0, [], Width::I64Pair));
+    let call = b.push(Node::Direct("read", [], w));
+    let later = b.push(Node::Const(w, 1));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    assert!(plan_values(g, types, Vec::new()).is_err());
+    for item in [
+        new ReleaseValue(-1, call, 0, "release"),
+        new ReleaseValue(1, call, 0, "release"),
+        new ReleaseValue(0, 1, 0, "release"),
+        new ReleaseValue(0, later, 0, "release"),
+        new ReleaseValue(0, packed, 0, "release"),
+        new ReleaseValue(0, pair, 0, "release"),
+        new ReleaseValue(0, call, -1, "release"),
+        new ReleaseValue(0, call, 1, "release"),
+        new ReleaseValue(0, call, call, "release"),
+        new ReleaseValue(0, call, later, "release"),
+        new ReleaseValue(0, call, 0, ""),
+        new ReleaseValue(0, call, 0, "bad\0name"),
+    ] {
+        assert!(plan_values(g, types, [item]).is_err());
+    }
+    let a = new ReleaseValue(0, call, 0, "a");
+    let c = new ReleaseValue(0, call, 0, "c");
+    assert!(plan_values(g, types, [a, c]).is_err());
+    let (_, alloc) = plan_values(g, types, [a])?;
+    assert!(alloc.blocks[0].nodes[2] == Node::Direct("read", [0], w));
+    assert!(g.blocks[0].nodes[2] == Node::Direct("read", [], w));
+}
+
+test("allocator uses may exceed the ABI cap, owner count may not") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let args: Vec<int> = Vec::with_capacity(256);
+    for i in 0..256 {
+        args.push(0);
+        let _ = b.push(Node::Const(w, i));
+    }
+    let v = b.push(Node::Direct("many", args, w));
+    b.exit = Exit::Return(v);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseValue> = Vec::with_capacity(257);
+    for i in 1..257 {
+        actions.push(new ReleaseValue(0, v, i, "release"));
+    }
+    let (sites, alloc) = plan_values(g, types, actions)?;
+    let (_, _, releases) = sites[0];
+    assert!(releases.len() == 256);
+    if let Some(pair) = call_inputs(alloc.blocks[0].nodes[256]) {
+        let (_, uses) = pair;
+        assert!(uses.len() == 512 && uses[255] == 0 && uses[256] == 1 && uses[511] == 256);
+    } else {
+        assert!(false);
+    }
+    actions.push(new ReleaseValue(0, v, 0, "release"));
+    assert!(plan_values(g, types, actions).is_err());
+}

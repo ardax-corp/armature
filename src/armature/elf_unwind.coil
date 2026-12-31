@@ -18,6 +18,9 @@ use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
 use armature::fp::CallHooks;
+use armature::fp::CallUses;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::plan_values;
 use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
@@ -208,16 +211,35 @@ fn begin_sites(Profile p, Sites sites, Code code) {
     enter(p, code);
 }
 
-// The scalar ABI callback runs after all arguments are in place. An
-// emission retry starts a new call log alongside the new frame trace.
+// Each emission retry starts a new call log alongside the frame trace.
 fn protected_graph(
     Profile p,
     Graph g,
     Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
 ) -> Result<(Artifact, Vec<Cleanup>), Error> {
     let types = verify_graph(g)?;
     let m = p.machine();
-    let sites = Sites::new(plan(g, types, actions)?);
+    let uses: Option<CallUses> = None;
+    let sites = if values.len() == 0 {
+        Sites::new(plan(g, types, actions)?)
+    } else {
+        let (entries, allocation) = plan_values(g, types, values)?;
+        let log = Sites::new(entries);
+        uses = Some(
+            new CallUses(
+                allocation,
+                fn (Code code, Machine target, Vec<int> gp, int words, int base) use (log) => log.capture(
+                    code,
+                    target,
+                    gp,
+                    words,
+                    base,
+                ),
+            ),
+        );
+        log
+    };
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
     t.hooks = Some(
@@ -226,6 +248,7 @@ fn protected_graph(
             fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
                 .prepare(code, target, sig, base),
             fn (int start, int end) use (sites) => sites.record(start, end),
+            uses,
         ),
     );
     let body = emit(p, g, types, m, t)?;

@@ -340,6 +340,7 @@ enum SpillPolicy {
     RegistersOnly,
     Slots,
     SlotsAndLiterals,
+    SlotsWithCallUses,
 }
 
 fn place(
@@ -400,7 +401,10 @@ fn place(
         let release = 0;
         if let Some(pair) = variable_inputs(node) {
             let (pointer, inputs) = pair;
-            if inputs.len() > MAX_ARGUMENTS {
+            // The scalar bank sees verified call operands plus private
+            // uses. Only the original arguments reach the ABI.
+            if inputs.len() > MAX_ARGUMENTS &&
+               (policy != SpillPolicy::SlotsWithCallUses || inputs.len() > 2 * MAX_ARGUMENTS) {
                 raise Error::TooManyArguments(inputs.len());
             }
             // Release dying arguments before selecting the result register.

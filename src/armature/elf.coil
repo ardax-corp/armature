@@ -15,7 +15,9 @@ use armature::dwarf::build as debug_sections;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::protected_graph;
-pub use armature::cleanup_plan::{OnUnwind, ReleaseArg};
+pub use armature::cleanup_plan::OnUnwind;
+pub use armature::cleanup_plan::ReleaseArg;
+pub use armature::cleanup_values::ReleaseValue;
 use armature::builtins::Native;
 use armature::Artifact;
 use armature::Relocation;
@@ -997,7 +999,26 @@ impl Module {
     /// Release selected I64 call arguments in the order listed for each
     /// call. Argument positions are zero-based and must be distinct per call.
     pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
-        if actions.len() == 0 {
+        return self.cleanup_calls(name, g, actions, Vec::new());
+    }
+
+    /// Release earlier I64 values from the same block, including values
+    /// which have no other use and are not passed to the callee.
+    pub fn graph_cleanup_values(
+        string name,
+        Graph g,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, Vec::new(), values);
+    }
+
+    fn cleanup_calls(
+        string name,
+        Graph g,
+        Vec<ReleaseArg> actions,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        if actions.len() == 0 && values.len() == 0 {
             return self.graph(name, g);
         }
         let profile = match self.profile {
@@ -1011,8 +1032,11 @@ impl Module {
         for action in actions {
             self.unit.stage_call(pending, action.release, params, Width::Void)?;
         }
+        for value in values {
+            self.unit.stage_call(pending, value.release, params, Width::Void)?;
+        }
         self.unit.stage_call(pending, "_Unwind_Resume", params, Width::Void)?;
-        let (body, regions) = protected_graph(profile, g, actions)?;
+        let (body, regions) = protected_graph(profile, g, actions, values)?;
         let id = self.define_cleanup(name, body, regions)?;
         self.unit.commit_signatures(pending);
         return Ok(id);
