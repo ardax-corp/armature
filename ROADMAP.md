@@ -93,6 +93,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)
    with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12),
+   [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
    [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).

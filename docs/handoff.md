@@ -1,18 +1,18 @@
 # Typed input from C
 
-Use this experimental version 1.5 profile to compile a group of
+Use this experimental version 1.6 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
-[compact F32 pairs](#compact-f32-pairs-15) and hard traps.
+[compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
 The [FFI extension](#c-imports-and-callbacks-12) supports C imports,
 callbacks and void results. This profile has no managed references,
-memory accesses, implicit cleanup or required language runtime.
+implicit cleanup or required language runtime.
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
@@ -77,7 +77,8 @@ survives the call. Use trusted compiler inputs. The word layout is a
 host interface. It uses host byte order even during cross-compilation.
 
 Flag bit 0 requests the optional optimization pipeline. Bit 1 requests
-unwind tables. All other bits are reserved. The [C handle and diagnostic
+unwind tables. Bit 2 permits the [memory extension](#scalar-memory-16).
+All other bits are reserved. The [C handle and diagnostic
 rules](coil.md#call-the-library-from-c) also apply here. On a malformed
 group the result contains a diagnostic and no partial object.
 The word position counts the words consumed when the error was detected.
@@ -380,6 +381,62 @@ and value across an integer register and a floating-point register.
 If either bank is full, it passes the packed word using the integer
 calling convention. Leave these choices to the signature planner.
 
+## Scalar memory (1.6)
+
+Use `ARM_MEMORY_HEADER(defs, imports)` and pass `ARM_ALLOW_MEMORY`
+(value 4) in the flags argument of either typed compile function. The
+header selects all extensions through 1.6. For a minimal producer,
+minor 6 with just `ARM_FEATURE_MEMORY` (value 32) uses the base grammar
+without an import count. The reader rejects memory instructions without
+the feature. It also rejects groups declaring the feature without the
+host flag, even if the group never executes a memory instruction.
+
+For example, to emit `float add_to(float *p, float delta)`, replace
+the array and compile call in [Build a host](#build-a-host) with the
+following. The function updates the caller's float and returns the
+new value. Both the load and addition use single precision.
+
+```c
+    int64_t words[] = {
+        ARM_MEMORY_HEADER(1, 0),
+        ARM_F32, 2, ARM_I64, ARM_F32,
+        1, 3,
+        ARM_LOAD, ARM_F32, 0, 0,  // ID 2 reads *p
+        ARM_FADD, 2, 1,           // ID 3 adds delta
+        ARM_STORE, 0, 0, 3,       // ID 4 stores and yields the sum
+        ARM_RETURN, 4
+    };
+    coil_runtime *rt = coil_runtime_new();
+    if (!rt) return 1;
+    coil_handle h = armature_compile_typed_v1(
+        "aarch64", "add_to", words, sizeof words / sizeof words[0],
+        ARM_ALLOW_MEMORY | 3);
+```
+
+All loads take **result type, address ID, byte offset**. All stores
+take **address ID, byte offset, value ID**. The address is an I64 in
+the generated program. The offset is a signed 32-bit literal encoded
+in one word. Use I64 addition for dynamic offsets.
+
+| Tag | Access |
+| --- | --- |
+| `ARM_LOAD`, `ARM_STORE` | Bool (one byte), I32 or F32 (four bytes), I64 or F64 (eight bytes) |
+| `ARM_LOAD_S8`, `ARM_LOAD_S16` | Sign-extend a byte or halfword to I32 or I64 |
+| `ARM_LOAD_U8`, `ARM_LOAD_U16` | Zero-extend a byte or halfword to I32 or I64 |
+| `ARM_STORE8`, `ARM_STORE16` | Write the low byte or halfword of an I32 or I64 |
+
+Stores yield the original, full-width value. A Bool load treats every
+nonzero byte as true. A Bool store writes 0 or 1. Access pair fields
+individually using the layout of the destination data. A pair's calling
+convention does not specify the layout of a user buffer.
+
+Use only trusted producers. The flag controls these instructions and
+does not sandbox generated code or calls. The caller must supply live,
+naturally aligned, accessible storage. Armature inserts no null or
+bounds checks. These accesses have no ownership, atomic or volatile
+semantics. See the [memory contract](memory.md#access-rules) for
+aliasing and unused loads.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -418,7 +475,7 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
-To run the record tests on another host, set
+To run the memory and record tests on another host, set
 `ARMATURE_TYPED_FIXTURES=target/typed-fixtures` when running
 `scripts/check-typed.sh` on Linux. Copy that directory to the same
 location in a checkout on the destination machine. Run
@@ -427,6 +484,10 @@ with Clang and Bash, substituting `x86_64-macos` or `x86_64-windows`
 as appropriate. The script links and runs both unoptimized and
 optimized objects with the host C compiler.
 
+The [memory tests](../tests/typed_memory_run.c) exercise an in-place
+F32 loop with an imported call, a negative F64 offset, byte and halfword
+extensions, boolean normalization, overlapping addresses and individual
+record fields.
 The [compact pair tests](../tests/typed_compact_run.c) check all three
 layouts, both register banks under pressure, F32 rounding, signed zero
 and NaN payloads through direct and indirect C calls.

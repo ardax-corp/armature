@@ -12,7 +12,7 @@ def readelf(option):
 
 
 (arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug,
- args_plain, args_debug) = sys.argv[1:]
+ args_plain, args_debug, memory_plain, memory_debug) = sys.argv[1:]
 machine, trap = {
     "x86_64": (62, "0f0b"),
     "aarch64": (183, "000020d4"),
@@ -52,6 +52,7 @@ def check_callbacks(code, starts, pcs, sites):
 for obj, reference, source, lines, callbacks in [
     (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
      [(10, "typed_relay"), (13, "typed_notify")]),
+    (memory_debug, memory_plain, "memory", [15], []),
     (args_debug, args_plain, "args", [10, 11, 12, 13],
      [(11, "typed_map"), (13, "typed_shuffle")]),
     (compact_debug, compact_plain, "compact", [20, 30, 40, 50],
@@ -72,8 +73,10 @@ for obj, reference, source, lines, callbacks in [
     assert [int(line) for line, _ in rows] == lines, rows
     pcs = {int(line): int(pc, 0) for line, pc in rows}
     check_callbacks(code, starts, pcs, callbacks)
-    if source == "compact":
+    if source in ("compact", "memory"):
+        expected = ({"host_step": pcs[15]} if source == "memory"
+                    else {"host_gp32": pcs[30], "host_fp32": pcs[40]})
         sites = {fields[4]: int(fields[0], 16) - (machine == 62)
                  for fields in map(str.split, readelf("-Wr").splitlines())
-                 if len(fields) >= 5 and fields[4] in ("host_gp32", "host_fp32")}
-        assert sites == {"host_gp32": pcs[30], "host_fp32": pcs[40]}, (sites, pcs)
+                 if len(fields) >= 5 and fields[4] in expected}
+        assert sites == expected, (sites, pcs)

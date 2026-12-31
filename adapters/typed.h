@@ -35,6 +35,14 @@
     0x41524d54, 1, 5, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
                       ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_F32_PAIRS), 0, (defs), (imports)
 
+/* v1.6 requires both the producer feature and a host compile flag. */
+#define ARM_ALLOW_MEMORY 4
+#define ARM_FEATURE_MEMORY 32
+#define ARM_MEMORY_HEADER(defs, imports) \
+    0x41524d54, 1, 6, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
+                      ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_F32_PAIRS | ARM_FEATURE_MEMORY), \
+    0, (defs), (imports)
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };
@@ -95,6 +103,12 @@ enum arm_instruction {
     ARM_SAT_U32 = 79,
     ARM_SAT_I64 = 80,
     ARM_SAT_U64 = 81,
+    /* ARM_FEATURE_MEMORY. Loads take type, address ID, signed byte offset.
+     * Stores take address ID, signed byte offset, value ID. */
+    ARM_LOAD = 90, ARM_STORE = 91,
+    ARM_LOAD_S8 = 92, ARM_LOAD_U8 = 93,
+    ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
+    ARM_STORE8 = 96, ARM_STORE16 = 97,
 };
 enum arm_terminator {
     ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID

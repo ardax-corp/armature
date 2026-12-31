@@ -33,11 +33,16 @@ particular frontend. The following rules guide new APIs.
 in-process interface. The [typed profile](handoff.md) implements
 the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
 calls (1.2, bit 1), two-field results (1.3, bit 2), by-value
-pair arguments (1.4, bit 3) and compact F32 pairs (1.5, bit 4)
+pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4)
+and [scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
 result placement and temporary storage.
+Memory operations require separate host permission. They lower to
+ordinary scalar IR with signed byte offsets, so existing optimizations
+can reason about their widths, dependencies and aliasing. Record
+fields have explicit addresses independent of the call ABI.
 Readers reject unknown required bits before processing individual
 instructions. Imports and definitions share one signature table. The
 target writer records relocations only when a named call survives.
@@ -49,6 +54,34 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Scalar memory and F32 calls
+
+The [memory fixture](../tests/typed_memory_run.c) updates an array in
+place. Each iteration calls an imported F32 addition function. The
+sequence 2²⁴, 1, −2²⁴ distinguishes single-precision accumulation from
+a widened running sum. `typed_fields` exchanges a compact I32/F32 pair
+with two fields in caller-owned storage, preserving raw float bits.
+
+These Linux measurements compare host flags 4 and 5 (memory enabled,
+optimization off then on, no unwind prologues). Sizes exclude padding.
+The prefix loop has the same size in both modes. Its stack references
+include call frame adjustments and register saves. The field exchange
+has no explicit stack references in either mode.
+
+| Target | Prefix bytes | Prefix instructions | Explicit SP references in prefix | Field exchange bytes | Field exchange instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 70 | 17 | 6 | 106 → 59 | 26 → 15 |
+| AArch64 | 64 | 16 | 8 | 104 → 60 | 26 → 15 |
+| RV64 | 96 | 24 | 8 | 136 → 76 | 34 → 19 |
+
+The optimized loop loads and stores four bytes per element. All three
+targets save the pointer and count across each call. AArch64 and RV64
+also save the return address. RV64 uses some full-register copies to
+preserve NaN boxing. No target inserts a numeric precision conversion.
+These are static counts. To reproduce them after building the library,
+install Python Capstone 5.0.6 and run
+`ARMATURE_INSPECT_RECORDS=1 scripts/check-typed.sh --cross`.
 
 ### Compact floating-point records
 

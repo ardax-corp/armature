@@ -27,14 +27,17 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/args.o"
         "$work/host" "$arch" "$flags" compact >"$work/compact.o"
         test -s "$work/compact.o"
+        "$work/host" "$arch" "$flags" memory >"$work/memory.o"
+        test -s "$work/memory.o"
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact; do
+            for group in args pairs compact memory; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
         if [[ $arch != *-* ]]; then
+            "$work/host" "$arch" "$flags" memory-plain >"$work/memory-plain.o"
             "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
@@ -48,11 +51,12 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" "$flags" compact-plain >"$work/compact-plain.o"
             python3 -B testing/typed_lines.py "$arch" "$flags" "$obj" "$work/debug.o" \
                 "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
-                "$work/args-plain.o" "$work/args.o"
+                "$work/args-plain.o" "$work/args.o" "$work/memory-plain.o" "$work/memory.o"
         fi
         if (( execute )); then
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/memory" tests/typed_memory_run.c "$work/memory.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
@@ -60,11 +64,14 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         fi
         if [[ $arch != *-* && $flags == 0 ]]; then
             # Compare flags 0 and 1 so both objects omit unwind prologues.
+            "$work/host" "$arch" 1 memory >"$work/memory-opt.o"
             "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
             if (( execute )); then
+                scripts/run-linux-fixture.sh "$arch" "$work/memory-opt" tests/typed_memory_run.c "$work/memory-opt.o"
                 scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
             fi
-            python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o"
+            python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o" \
+                "$work/memory.o" "$work/memory-opt.o"
         fi
         if [[ $arch == x86_64 ]]; then
             cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"

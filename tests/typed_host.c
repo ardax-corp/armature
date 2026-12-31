@@ -64,6 +64,43 @@ static int64_t group[] = {
 #define FLOATS ARM_PAIR(ARM_F32, ARM_F32)
 #define EIGHT(t) t,t,t,t,t,t,t,t
 #define PRESSURE(t) TAGGED, 11, EIGHT(t), TAGGED, FLOATS, FLIPPED
+static const char memory_names[] =
+    "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,host_step";
+static int64_t memory[] = {
+    ARM_MEMORY_HEADER(6, 1),
+    ARM_F32, 3, ARM_I64, ARM_I32, ARM_F32,
+    ARM_F64, 2, ARM_I64, ARM_F64,
+    ARM_BOOL, 1, ARM_I64,
+    ARM_I64, 2, ARM_I64, ARM_I64,
+    TAGGED, 2, ARM_I64, TAGGED,
+    ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_F32, 2, ARM_F32, ARM_F32,
+
+    // The accumulator crosses both a call and a backedge. Zero trips
+    // must not dereference the pointer.
+    4, 0, ARM_JUMP, 1, 3, 0, 1, 2,
+       3, ARM_I64, ARM_I32, ARM_F32, 0,
+          ARM_BRANCH, 1, 2, 3, 0, 1, 2, 3, 1, 2,
+       3, ARM_I64, ARM_I32, ARM_F32, 7,
+          ARM_LOAD, ARM_F32, 0, 0, ARM_CALL, 6, 2, 2, 3, ARM_STORE, 0, 0, 4,
+          ARM_CONST, ARM_I64, 4, ARM_ADD, 0, 6, ARM_CONST, ARM_I32, 1, ARM_SUB, 1, 8,
+          ARM_JUMP, 1, 3, 7, 9, 5,
+       1, ARM_F32, 0, ARM_RETURN, 0,
+    1, 2, ARM_LOAD, ARM_F64, 0, -8, ARM_STORE, 0, -8, 1, ARM_RETURN, 2,
+    1, 2, ARM_LOAD, ARM_BOOL, 0, 1, ARM_STORE, 0, 2, 1, ARM_RETURN, 2,
+    // Preserve each narrow store's full input as its result.
+    1, 10, ARM_STORE8, 0, 1, 1, ARM_STORE16, 0, 2, 2,
+           ARM_LOAD_S8, ARM_I64, 0, 1, ARM_LOAD_U8, ARM_I32, 0, 1,
+           ARM_LOAD_S16, ARM_I32, 0, 2, ARM_LOAD_U16, ARM_I64, 0, 2,
+           ARM_STORE, 0, 8, 4, ARM_STORE, 0, 16, 5,
+           ARM_STORE, 0, 20, 6, ARM_STORE, 0, 24, 7, ARM_RETURN, 3,
+    // Use logical IDs even after the compact pair expansion.
+    1, 7, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1,
+          ARM_LOAD, ARM_I32, 0, 0, ARM_LOAD, ARM_F32, 0, 4,
+          ARM_STORE, 0, 0, 2, ARM_STORE, 0, 4, 3, ARM_MAKE_PAIR, 4, 5, ARM_RETURN, 8,
+    1, 2, ARM_STORE, 0, 0, 2, ARM_LOAD, ARM_I64, 1, 0, ARM_RETURN, 4,
+};
+
 static const char compact_names[] =
     "typed_swap32,typed_apply32,typed_float32,typed_gp32,typed_fp32,"
     "typed_both32,typed_relay32,host_swap32,host_gp32,host_fp32,host_wide32";
@@ -216,8 +253,9 @@ static int64_t scalars[] = {
     SCALAR_CASES(UNARY_BODY, BINARY_BODY)
 };
 
-static void reject(const char *symbols, int64_t *data, int64_t size, const char *why) {
-    coil_handle h = armature_compile_typed_v1("x86_64", symbols, data, size, 1);
+static void reject_flags(const char *symbols, int64_t *data, int64_t size, const char *why,
+                         int flags) {
+    coil_handle h = armature_compile_typed_v1("x86_64", symbols, data, size, flags);
     assert(h && !armature_size_v1(h));
     const char *error = armature_error_v1(h);
     if (!error || !*error || !strstr(error, why)) {
@@ -227,7 +265,49 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     assert(coil_handle_release(h));
 }
 
+static void reject(const char *symbols, int64_t *data, int64_t size, const char *why) {
+    reject_flags(symbols, data, size, why, 1);
+}
+
+static void invalid_memory(void) {
+    reject(memory_names, memory, COUNT(memory), "ARM_ALLOW_MEMORY");
+    int64_t load[] = {ARM_TYPED_HEADER(1), ARM_I32, 1, ARM_I64,
+                      1, 1, ARM_LOAD, ARM_I32, 0, 0, ARM_RETURN, 1};
+    reject_flags("x", load, COUNT(load), "ARM_FEATURE_MEMORY", ARM_ALLOW_MEMORY);
+    load[3] = ARM_FEATURE_MEMORY;
+    load[2] = 5;
+    reject_flags("x", load, COUNT(load), "version 1.6", ARM_ALLOW_MEMORY);
+    load[2] = 6;
+    // A standalone memory producer need not enable calls or include imports.
+    coil_handle ok = armature_compile_typed_v1("x86_64", "x", load, COUNT(load),
+                                              ARM_ALLOW_MEMORY);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+    reject_flags("x", load, COUNT(load), "unknown Armature", 8);
+    reject_flags("x", load, 14, "truncated", ARM_ALLOW_MEMORY);
+    load[14] = INT64_C(2147483648);
+    reject_flags("x", load, COUNT(load), "invalid operand", ARM_ALLOW_MEMORY);
+    load[14] = -INT64_C(2147483649);
+    reject_flags("x", load, COUNT(load), "invalid operand", ARM_ALLOW_MEMORY);
+    load[14] = 0;
+    load[8] = ARM_I32;
+    reject_flags("x", load, COUNT(load), "invalid operand", ARM_ALLOW_MEMORY);
+    load[8] = ARM_I64;
+    load[11] = ARM_LOAD_U8;
+    load[12] = ARM_F32;
+    reject_flags("x", load, COUNT(load), "invalid operand", ARM_ALLOW_MEMORY);
+    load[12] = ARM_I32;
+    load[13] = -1;
+    reject_flags("x", load, COUNT(load), "invalid operand", ARM_ALLOW_MEMORY);
+    int64_t store[] = {ARM_MEMORY_HEADER(1, 0), ARM_VOID, 2, ARM_I64, TAGGED,
+                       1, 1, ARM_STORE, 0, 4, 1, ARM_RETURN_VOID};
+    reject_flags("x", store, COUNT(store), "store record fields", ARM_ALLOW_MEMORY);
+    store[15] = ARM_STORE8;
+    store[18] = -1;
+    reject_flags("x", store, COUNT(store), "invalid operand", ARM_ALLOW_MEMORY);
+}
+
 static void invalid(coil_runtime *runtime) {
+    invalid_memory();
     reject("x", NULL, 1, "nonempty");
     reject("x", group, COUNT(group), "function count");
     reject("a,a,b,c,d,e,f,g,h,i,j", group, COUNT(group), "duplicate");
@@ -453,6 +533,14 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "memory")) {
+        assert(memory[72] == ARM_CALL);
+        h = armature_compile_typed_debug_v1(argv[1], memory_names, memory, COUNT(memory),
+                                           flags | ARM_ALLOW_MEMORY,
+                                           "0\t72\t15\t1\tmemory.coil\n");
+    } else if (!strcmp(argv[3], "memory-plain")) {
+        h = armature_compile_typed_v1(argv[1], memory_names, memory, COUNT(memory),
+                                     flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "compact")) {
         assert(compact[185] == ARM_INDIRECT && compact[213] == ARM_CALL &&
                compact[231] == ARM_CALL && compact[278] == ARM_INDIRECT);

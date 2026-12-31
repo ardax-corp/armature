@@ -23,7 +23,7 @@ def counts(arch, code):
     return len(instructions), references
 
 
-target, plain, optimized = sys.argv[1:]
+target, plain, optimized, *memory = sys.argv[1:]
 arch = target.split("+")[0]
 machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
 before, after = (functions(Path(path), machine) for path in (plain, optimized))
@@ -43,3 +43,14 @@ for name, limit in zip(("typed_swap32", "typed_gp32", "typed_fp32"), limits[arch
         line += f", instructions {ai} -> {bi}, explicit SP references {ar} -> {br}"
     print(line)
     assert 0 < len(b) <= min(len(a), limit), f"{line}, budget {limit} bytes"
+
+# Only inspect the memory fixture when requested. Its loops can trade
+# instruction count for fewer accesses, so don't assume a size ordering.
+if memory and os.environ.get("ARMATURE_INSPECT_RECORDS") == "1":
+    before, after = (functions(Path(path), machine) for path in memory)
+    for name in ("typed_prefix", "typed_fields"):
+        a, b = before[name], after[name]
+        ai, ar = counts(arch, a)
+        bi, br = counts(arch, b)
+        print(f"{target} {name} bytes {len(a)} -> {len(b)}, instructions {ai} -> {bi}, "
+              f"explicit SP references {ar} -> {br}")

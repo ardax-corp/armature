@@ -22,6 +22,8 @@ use armature::graph::verify_exit;
 use armature::ir::infer_into;
 use armature::ir::Error;
 use armature::ir::Node;
+use armature::ir::Narrow;
+use armature::ir::record_width;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::Binary;
@@ -231,7 +233,7 @@ impl Input {
         return Ok(ids);
     }
 
-    fn header(TargetSpec spec) -> Result<int, string> {
+    fn header(TargetSpec spec, bool memory) -> Result<int, string> {
         if self.word()? != 0x41524d54 {
             raise "expected ARMT typed input";
         }
@@ -241,8 +243,16 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~31) != 0 {
+        if (features & ~63) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 32) != 0 {
+            if minor < 6 {
+                raise "memory extension requires typed version 1.6 or later";
+            }
+            if !memory {
+                raise "memory extension requires host flag ARM_ALLOW_MEMORY";
+            }
         }
         if (features & 16) != 0 && (minor < 5 || (features & 4) == 0) {
             raise "F32 pairs require typed version 1.5 and ARM_FEATURE_PAIRS";
@@ -335,12 +345,57 @@ impl Input {
         return Ok(Node::Direct(name, args, sig.result));
     }
 
+    // Describe scalar accesses only. A record's register carrier does
+    // not imply a memory layout. Producers address its fields explicitly.
+    fn access(int op, Vec<Width> widths) -> Result<Node, string> {
+        if (self.features & 32) == 0 {
+            raise "memory instruction requires ARM_FEATURE_MEMORY";
+        }
+        let size = if op == 92 || op == 93 {
+            Narrow::Byte
+        } else {
+            Narrow::Half
+        };
+        if op == 90 || (op >= 92 && op <= 95) {
+            let w = self.scalar(self.word()?)?;
+            let address = self.word()?;
+            let offset = self.word()?;
+            if op == 90 {
+                return Ok(Node::LoadAt(w, address, offset));
+            }
+            let ext = if op == 92 || op == 94 {
+                Extension::Signed
+            } else {
+                Extension::Unsigned
+            };
+            return Ok(Node::LoadNarrowAt(size, ext, w, address, offset));
+        }
+        let address = self.word()?;
+        let offset = self.word()?;
+        let value = self.word()?;
+        if value >= 0 && value < widths.len() && record_width(widths[value]) {
+            raise "store record fields separately";
+        }
+        if op == 91 {
+            return Ok(Node::StoreAt(address, offset, value));
+        }
+        let narrow = if op == 96 {
+            Narrow::Byte
+        } else {
+            Narrow::Half
+        };
+        return Ok(Node::StoreNarrowAt(narrow, address, offset, value));
+    }
+
     fn instruction(Vec<Width> widths) -> Result<Node, string> {
         let op = self.word()?;
         if op == 1 {
             let w = self.value_type(false, false)?;
             let bits = self.word()?;
             return Ok(Node::Const(w, bits));
+        }
+        if op >= 90 && op <= 97 {
+            return self.access(op, widths);
         }
         if op == 2 || op == 5 {
             if op == 5 && (self.features & 2) == 0 {
@@ -620,9 +675,10 @@ impl Input {
         TargetSpec spec,
         bool optimize,
         bool tables,
+        bool memory,
         Option<string> locations,
     ) -> Result<Vec<byte>, string> {
-        let definitions = self.header(spec)?;
+        let definitions = self.header(spec, memory)?;
         let module = spec.open(tables)?;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
@@ -676,7 +732,7 @@ fn compile_typed(
     Option<string> locations,
 ) -> Result<Vec<byte>, string> {
     let spec = TargetSpec::parse(target)?;
-    if (flags & ~3) != 0 {
+    if (flags & ~7) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
     }
     let data = input as ptr<int>;
@@ -699,7 +755,7 @@ fn compile_typed(
         Vec::new(),
         None,
     );
-    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, locations) {
+    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();
