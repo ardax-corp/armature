@@ -278,7 +278,7 @@ fn build(bodies: &[NativeBody]) -> Result<PackageGroup, String> {
 The input must contain at least one definition. Supply each body once.
 Each call must resolve to exactly one selected MIR label with matching
 parameter and result types. Calls may go forward or backward in the
-selection. Recursion, loops, managed values and external
+selection. Recursion, managed values and external
 dependencies are unsupported. A refusal returns one error for the entire
 group. Keep the original implementation of every member in that case.
 
@@ -327,6 +327,14 @@ for site `0x00000001_00000004`. The upper 32 bits select position 1
 in the request and the lower 32 bits identify the MIR destination in
 body 3. An invalid position returns `None`. Site zero is valid.
 
+These group APIs require forward branches. To allow loops within group
+members, use `compile_unpolled_checked_package_group` with the same arguments
+and checked return convention. First establish that every loop in every
+selected function can [run without runtime polls](#compile-loops-that-need-no-runtime-polls).
+Calls can occur inside loops. The call graph must remain acyclic. The
+adapter checks dominance on backedges and rejects edges into entry and
+parallel branch edges with ambiguous phi inputs.
+
 The output is one position-independent region of Linux x86-64, AArch64
 or RV64 LP64D code (both `riscv64` and `riscv64+v`). Copy all of `group.bytes` together to a
 base aligned to `group.align`. Each entry address is the base plus
@@ -364,6 +372,8 @@ A second group returns 15 fields assembled from two five-field calls,
 a pair and a triple. The test checks the exact bits of every field and
 the words immediately outside the output buffer. A checked group tests
 nested failures and verifies the output buffer stays intact on failure.
+A loop calls a three-field function up to 1,024 times and checks that
+an overflow on the fourth call preserves the original failure site.
 Both RISC-V profiles exercise the scalar calling
 convention here. For vector instructions see [RISC-V](riscv64.md).
 

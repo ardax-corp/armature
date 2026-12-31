@@ -21,6 +21,27 @@ extern Pair checked_run(I, I, I, I, double, int32_t, I *);
 extern Pair checked_plain(int32_t, double, I *);
 extern Pair checked_leaf(I, I, double, int32_t, I *);
 extern const I checked_destinations[3];
+extern Pair checked_loop(I, I, I, double, int32_t, I *);
+
+static int check_loop_group(void) {
+    I slots[] = { 401, 402, 403, 404 };
+    // The same leaf as in the acyclic group now occupies selection index 1.
+    const I add = (INT64_C(1) << 32) | checked_destinations[0];
+    Pair p = checked_loop(4, INT64_MAX - 3, 1, -0.0, 0, slots + 1);
+    if (p.second != 1 || p.first != add) return 52;
+    for (int j = 0; j < 4; ++j)
+        if (slots[j] != 401 + j) return 53;
+
+    // The same prefix succeeds if the loop ends before the fourth addition.
+    p = checked_loop(3, INT64_MAX - 3, 1, -0.0, 0, slots + 1);
+    if (p.second || p.first != INT64_MAX || slots[1] || slots[2] != 1) return 54;
+    p = checked_loop(0, INT64_MIN, -1, -0.0, 1, slots + 1);
+    if (p.second || p.first != INT64_MIN || slots[1] != INT64_MIN || slots[2] != 1) return 55;
+    p = checked_loop(1024, 99, -7, -0.0, 0, slots + 1);
+    if (p.second || p.first != 99 - 7 * 1024 || slots[1] != INT64_MIN || slots[2]) return 56;
+    if (slots[0] != 401 || slots[3] != 404) return 57;
+    return 0;
+}
 
 static int check_checked_group(void) {
     const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
@@ -162,5 +183,7 @@ int main(void) {
     if (group) return group;
     int results = check_result_group();
     if (results) return results;
-    return check_checked_group();
+    int checked = check_checked_group();
+    if (checked) return checked;
+    return check_loop_group();
 }

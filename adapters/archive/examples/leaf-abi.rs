@@ -58,6 +58,9 @@ fn main() -> Result<(), String> {
         println!(".size {name}, .-{name}");
     }
     emit_group(&bodies, arch, optimize, dir)?;
+    let ids = resolve(&bodies, &["checked_loop$words", "checked_leaf$words"])?;
+    let group = armature_select::compile_unpolled_checked_package_group(&bodies, &ids, arch, optimize)?;
+    write_group(group, &["checked_loop", "loop_leaf"], dir, "checked-loop.bin")?;
     println!(".section .note.GNU-stack,\"\",%progbits");
     Ok(())
 }

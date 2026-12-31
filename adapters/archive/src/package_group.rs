@@ -46,7 +46,17 @@ pub fn compile_package_result_group(
 pub fn compile_checked_package_group(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<PackageGroup, String> {
-    compile_group(bodies, indices, arch, optimize, Mode::CheckedGroup)
+    compile_group(bodies, indices, arch, optimize, Mode::CheckedGroup { allow_loops: false })
+}
+
+/// Like [compile_checked_package_group], allowing loops inside each body.
+/// The host must prove no loop needs a cancellation, GC, stack or other
+/// runtime poll. The call graph must still be acyclic. As for individual
+/// [crate::compile_unpolled_package_leaves], edges into entry are rejected.
+pub fn compile_unpolled_checked_package_group(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<PackageGroup, String> {
+    compile_group(bodies, indices, arch, optimize, Mode::CheckedGroup { allow_loops: true })
 }
 
 /// Decode a failure from [compile_checked_package_group] using the original
@@ -73,7 +83,7 @@ fn compile_group(
             selected.push(body);
         }
         drop(seen);
-        let group = if mode == Mode::CheckedGroup {
+        let group = if matches!(mode, Mode::CheckedGroup { .. }) {
             typed::Group::encode_checked_group(&selected, arch, optimize)?
         } else {
             typed::Group::encode_closed(&selected, arch, optimize)?

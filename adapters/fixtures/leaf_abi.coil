@@ -148,6 +148,18 @@ fn checked_run(
     return (active, amount, product / divisor);
 }
 
+#[inline(never)]
+fn checked_loop(int n, int total, int step, float value, bool flag) -> (int, float, bool) {
+    while n > 0 {
+        let (sum, high, inverted) = checked_leaf(total, step, value, flag);
+        total = sum;
+        value = -high;
+        flag = inverted;
+        n = n - 1;
+    }
+    return (total, value, flag);
+}
+
 fn main() {
     let (sum, high) = abi_checked(41, 1, 3.5);
     let (flag, value) = abi_plain(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, false), high);
@@ -159,6 +171,8 @@ fn main() {
     println(p.show() + q.show() + h.show())?;
     let (enabled, amount, quotient) = checked_run(key, 1, 6, 2, value, flag);
     println(enabled.show() + amount.show() + quotient.show())?;
+    let (total, high_bits, inverted) = checked_loop(3, key, 1, value, flag);
+    println(total.show() + high_bits.show() + inverted.show())?;
     println(sum.show())?;
     println(flag.show())?;
     println(abi_float(value, 1.5).show())?;

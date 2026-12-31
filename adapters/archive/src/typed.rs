@@ -1962,6 +1962,77 @@ mod tests {
 
     #[cfg(feature = "leaves")]
     #[test]
+    fn loop_call_carries_values_and_the_original_output_pointer_not_the_scratch_slot() {
+        use compiler::native_mir::{Label, MirBlock};
+        let mut f = MirFunc::new("loop");
+        f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+        f.types = vec![Ty::I64, Ty::F64, Ty::Bool];
+        f.ret_ty = Some(Ty::I64);
+        f.ret_hi_ty = Some(Ty::F64);
+        f.ret_more_tys = vec![Ty::Bool];
+
+        let mut g = f.clone();
+        g.types.extend([Ty::F64, Ty::Bool]);
+        g.blocks[0].insts = vec![
+            Inst::Unary { dest: ValueId(3), op: MirUnaryOp::Neg, src: ValueId(1) },
+            Inst::Unary { dest: ValueId(4), op: MirUnaryOp::Not, src: ValueId(2) },
+        ];
+        g.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(0)), hi: Some(ValueId(3)), more: vec![ValueId(4)],
+        });
+        let step = two_slot(NativeBody { name: "step".into(), entry: Some(Label(7)), mir: g });
+
+        let mut header = MirBlock::new(BlockId(1));
+        let mut exit = MirBlock::new(BlockId(2));
+        f.blocks[0].term = Some(Terminator::Jump { dest: header.id });
+        for i in 0..3 {
+            header.insts.push(Inst::Phi {
+                dest: ValueId(3 + i), ty: f.ty(ValueId(i)),
+                args: vec![(f.entry, ValueId(i)), (header.id, ValueId(6 + i))],
+            });
+        }
+        f.types.extend_from_within(..3);
+        f.types.extend_from_within(..3);
+        header.insts.push(Inst::Call {
+            target: Label(7), args: vec![ValueId(3), ValueId(4), ValueId(5)],
+            dest: ValueId(6), dest_hi: Some(ValueId(7)), dest_more: vec![ValueId(8)],
+        });
+        header.term = Some(Terminator::Br { cond: ValueId(8), taken: header.id, not_taken: exit.id });
+        // Return the float from before the last call. In checked mode
+        // the new float overwrote the previous one in the scratch slot.
+        exit.term = Some(Terminator::Return {
+            lo: Some(ValueId(6)), hi: Some(ValueId(4)), more: vec![ValueId(8)],
+        });
+        f.blocks.extend([header, exit]);
+        let caller = two_slot(NativeBody { name: "loop".into(), entry: None, mir: f });
+        let selected = [&caller, &step];
+        for body in selected { body.mir.verify().unwrap(); }
+        // In both profiles v3 is the original output pointer and v4 is
+        // the private call slot. Only v3 is passed to either successor.
+        let start = 7 + 2 * 8; // header and two identical signatures
+        let plain = Group::encode_closed(&selected, "x86_64", false).unwrap();
+        assert!(plain.words[start..].starts_with(&[
+            3, 0, JUMP, 1, 4, 0, 1, 2, 3,
+            4, 3, 5, 1, 3, 7, SLOT, 8, 8, CALL, 1, 4, 0, 1, 2, 4,
+            FIELD, 5, 0, FIELD, 5, 1, BITCAST, 7, LOAD, 3, 4, 0, TO_BOOL, 9,
+            BRANCH, 10, 1, 4, 6, 8, 10, 3, 2, 4, 1, 6, 10, 3,
+            4, 5, 3, 1, 3, 5, BITCAST, 0, BOOL_I32, 2, ZEXT, 5, STORE, 3, 0, 6,
+            MAKE_PAIR, 1, 4, RETURN, 8,
+        ]));
+        let checked = Group::encode_checked_group(&selected, "x86_64", true).unwrap();
+        assert!(checked.words[start..].starts_with(&[
+            3, 0, JUMP, 1, 4, 0, 1, 2, 3,
+            4, 3, 5, 1, 3, 9, SLOT, 16, 8, CALL, 1, 4, 0, 1, 2, 4,
+            FIELD, 5, 0, FIELD, 5, 1, PROPAGATE, 6, 7,
+            LOAD, 3, 4, 0, BITCAST, 9, LOAD, 3, 4, 8, TO_BOOL, 11,
+            BRANCH, 12, 1, 4, 8, 10, 12, 3, 2, 4, 1, 8, 12, 3,
+            4, 5, 3, 1, 3, 7, BITCAST, 0, STORE, 3, 0, 4, BOOL_I32, 2, ZEXT, 6,
+            STORE, 3, 8, 7, CONST, 3, 0, MAKE_PAIR, 1, 9, RETURN, 10,
+        ]));
+    }
+
+    #[cfg(feature = "leaves")]
+    #[test]
     fn checked_group_uses_definition_order_for_failure_sites_and_no_scalar_slot() {
         use compiler::native_mir::Label;
         let mut f = MirFunc::new("checked");

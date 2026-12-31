@@ -7,7 +7,7 @@ mod leaf_object;
 mod package_group;
 pub use package_group::{
     compile_checked_package_group, compile_package_group, compile_package_result_group,
-    package_failure_site, PackageGroup,
+    compile_unpolled_checked_package_group, package_failure_site, PackageGroup,
 };
 mod raw;
 
@@ -47,7 +47,10 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled, Functions, Results, Group, ResultGroup, CheckedGroup }
+enum Mode {
+    Plain, Package, Unpolled, Functions, Results, Group, ResultGroup,
+    CheckedGroup { allow_loops: bool },
+}
 
 pub use typed::package_output_words;
 
@@ -57,8 +60,9 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         return Err("requires debug or coverage instrumentation".into());
     }
     let scalar = typed::live_calls::scalar;
-    let group = matches!(mode, Mode::Group | Mode::ResultGroup | Mode::CheckedGroup);
-    let wide = matches!(mode, Mode::Results | Mode::ResultGroup | Mode::CheckedGroup);
+    let checked_group = matches!(mode, Mode::CheckedGroup { .. });
+    let group = checked_group || matches!(mode, Mode::Group | Mode::ResultGroup);
+    let wide = checked_group || matches!(mode, Mode::Results | Mode::ResultGroup);
     let pairs = mode == Mode::Functions || wide;
     if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
         || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty))
@@ -70,7 +74,8 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     f.verify()?;
     let mut sites = Vec::new();
     if mode != Mode::Plain {
-        let loops = matches!(mode, Mode::Unpolled | Mode::Functions | Mode::Results);
+        let loops = matches!(mode, Mode::Unpolled | Mode::Functions | Mode::Results
+            | Mode::CheckedGroup { allow_loops: true });
         let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
             if group && matches!(inst, MirInst::Call { .. }) {
                 // The full signature is checked against the selected callee
@@ -78,7 +83,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
                 return matches!(inst, MirInst::Call { dest_hi, dest_more, .. }
                     if wide || (dest_hi.is_none() && dest_more.is_empty()));
             }
-            if group && mode != Mode::CheckedGroup { return false; }
+            if group && !checked_group { return false; }
             let dest = match inst {
                 MirInst::Bin {
                     dest, ty: MirTy::I64, lhs, rhs,
@@ -97,7 +102,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
             return Err(if loops { "requires scalar package leaf MIR without incoming entry edges" }
                 else { "requires scalar package leaf MIR with forward branches only" }.into());
         }
-        if package_output_words(f, mode == Mode::CheckedGroup || !sites.is_empty()) != 0 {
+        if package_output_words(f, checked_group || !sites.is_empty()) != 0 {
             typed::check_pair_buffer(f)?;
         }
         if group || (loops && f.blocks.len() > 1) {
@@ -343,6 +348,11 @@ mod tests {
     fn only_unpolled_package_accepts_repeated_phi_iterations_and_checked_sites() {
         let bodies = [counting_loop(MirTy::I64), counting_loop(MirTy::F64)];
         assert!(!typed::live_calls::safe(&bodies[1].mir));
+        for i in 0..2 {
+            let error = compile_checked_package_group(&bodies, &[i], "x86_64", false).unwrap_err();
+            assert!(error.contains("forward branches"), "{error}");
+            compile_unpolled_checked_package_group(&bodies, &[i], "x86_64", false).unwrap();
+        }
         assert!(compile_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_package_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
         for arch in leaf_object::TARGETS.map(|target| target.arch) {
@@ -379,6 +389,9 @@ mod tests {
         args.push((BlockId(1), ValueId(1)));
         parallel.mir.verify().unwrap();
         let bodies = [missing, wrong_edge, jump, branch, parallel];
+        for i in 0..bodies.len() {
+            assert!(compile_unpolled_checked_package_group(&bodies, &[i], "x86_64", true).is_err());
+        }
         let results = compile_unpolled_package_leaves(&bodies, &[0, 1, 2, 3, 4], "x86_64", true).unwrap();
         assert!(results.iter().all(Result::is_err));
     }
