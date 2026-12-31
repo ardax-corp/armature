@@ -171,6 +171,77 @@ fn shifts_check_the_whole_count_before_masking() {
     });
 }
 
+fn signed_power(base: i64, exponent: i64) -> Option<i64> {
+    if exponent < 0 { return None; }
+    // Beyond 63 only -1, 0 and 1 can fit. Preserve parity without
+    // truncating a wide exponent into checked_pow's u32 argument.
+    let n = if exponent > 63 { 64 + (exponent & 1) } else { exponent };
+    base.checked_pow(n as u32)
+}
+
+#[test]
+fn signed_power_checks_full_exponents_and_only_needed_products() {
+    let g = sequence(vec![bin(2, Bin::Pow, 1, 0)], 2);
+    compare(&g, signed_power);
+    for (x, y) in [
+        (i64::MIN, 1), (-2, 63), (2, 63), (0, 0), (0, 64), (-1, i64::MAX),
+        (1, i64::MIN), (0, -1), (-1, -2), (2, 1 << 32), (-2, (1 << 32) + 1),
+        (-2_097_152, 3), (2_097_152, 3), (3, 39), (3, 40),
+    ] {
+        assert_eq!(fails(&g, x, y), signed_power(x, y).is_none(), "{x}^{y}");
+    }
+}
+
+#[test]
+fn power_results_feed_checked_consumers() {
+    // Division distinguishes 0, -1 and 1 even at exponents above u32::MAX.
+    let g = sequence(vec![
+        bin(2, Bin::Pow, 1, 0), literal(3, i64::MIN), bin(4, Bin::Div, 3, 2),
+    ], 4);
+    compare(&g, |x, y| i64::MIN.checked_div(signed_power(x, y)?));
+    for n in [i64::MIN, -1, 0, 1, 2, 3, 31, 62, 63, 64, 1 << 32, i64::MAX] {
+        let g = sequence(vec![
+            literal(2, n), bin(3, Bin::Pow, 1, 2), bin(4, Bin::Add, 3, 0),
+        ], 4);
+        compare(&g, |x, y| signed_power(x, n)?.checked_add(y));
+    }
+}
+
+#[test]
+fn trivial_power_bases_and_literal_exponents_skip_unnecessary_products() {
+    for base in [-1, 0, 1] {
+        let g = sequence(vec![
+            literal(2, base), bin(3, Bin::Pow, 2, 1), bin(4, Bin::Div, 0, 3),
+        ], 4);
+        assert!(!g.steps.iter().any(|step| step.tag == MUL));
+        compare(&g, |x, y| y.checked_div(signed_power(base, x)?));
+    }
+    for (n, products) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2), (64, 6), (i64::MAX, 7)] {
+        let g = sequence(vec![
+            literal(2, n), bin(3, Bin::Pow, 1, 2), bin(4, Bin::Add, 3, 0),
+        ], 4);
+        assert_eq!(g.steps.iter().filter(|step| step.tag == MUL).count(), products);
+    }
+}
+
+#[test]
+fn inactive_power_masks_negative_exponents_and_overflow() {
+    let mut f = graph(3, 4);
+    f.types[2] = Ty::Bool;
+    f.blocks[0].insts.push(comparison(2, Cmp::Lt, 1, 0));
+    f.blocks[0].term = Some(branch(2, 1, 2));
+    f.blocks[1].insts.push(bin(3, Bin::Pow, 1, 0));
+    f.blocks[1].term = Some(ret(3));
+    f.blocks[2].term = Some(ret(1));
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    compare(&g, |x, y| if x < y { signed_power(x, y) } else { Some(x) });
+    assert!(!fails(&g, 2, -1));
+    assert!(!fails(&g, i64::MAX, 2));
+    assert!(fails(&g, -2, -1));
+    assert!(fails(&g, 2, 63));
+}
+
 #[test]
 fn unused_checks_remain_observable_even_when_returning_a_parameter() {
     let g = sequence(vec![

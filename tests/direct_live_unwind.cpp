@@ -115,7 +115,11 @@ extern "C" ReadResult try_read(H h, H i) noexcept {
 }
 #else
 extern "C" H test_read(H h, H i) {
+#ifdef CUBE
+    assert(owners == 1 && h == current && i == 1);
+#else
     assert(owners == 1 && h == current && i == 3);
+#endif
     record(Read);
     return 42;
 }
@@ -196,6 +200,12 @@ int main() {
         check_hooks([] { return live_at(rows, 0, 0); }, 7, read, 8);
         check_hooks([] { return live_twice(rows, 0, -1); }, 8, read, 9);
 #endif
+#ifdef CUBE
+        // The first cube fits for 128. Cubing 2^21 fails at the original
+        // power site in the second call. Re-enter with 1 after each catch.
+        check([](H j) { return live_at(rows, 0, j); }, INT64_MAX, 1, 2, overflow, 1, read);
+        check([](H j) { return live_twice(rows, 0, j); }, 128, 1, 2, overflow, 1, read);
+#else
         // increment -> flip -> live_at. The original add fails at v2.
         check([](H j) { return live_at(rows, 0, j); }, INT64_MAX, 1, 2, overflow, 0, read);
         // The second flip reaches the multiplication at v3.
@@ -204,6 +214,7 @@ int main() {
         // Both helpers succeed but the resulting index is outside the row.
         check([](H j) { return live_twice(rows, 0, j); }, 0, 5, 8,
               {Length, Borrow, Retain, Share, DropOriginal, Length, DropLast, Report, Unwind}, -1, read);
+#endif
     }
 #ifdef TRY_ROW
     check_hooks([] { return live_join(true, rows, 0); }, 12,
@@ -211,5 +222,10 @@ int main() {
 #endif
     check([](H j) { return live_join(true, rows, j); }, INT64_MAX, 1, 2,
           {Length, Borrow, Retain, DropLast, Report, Unwind},
-          0, {Length, Borrow, Retain, Length, Read, DropLast});
+#ifdef CUBE
+          1,
+#else
+          0,
+#endif
+          {Length, Borrow, Retain, Length, Read, DropLast});
 }

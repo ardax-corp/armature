@@ -190,6 +190,29 @@ fn guard_predicate(Vec<Vec<int>> rows, int a, int b) -> int {
     return fetch_row(rows, 0)[checked_predicate(a, b)];
 }
 
+#[inline(never)]
+fn checked_pow(int a, int b) -> int {
+    return a ** b;
+}
+
+#[inline(never)]
+fn guard_pow(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_pow(a, b)];
+}
+
+#[inline(never)]
+fn checked_pow_add(int a, int b) -> int {
+    if a == 3 {
+        return 2;
+    }
+    return (a ** b) + 1;
+}
+
+#[inline(never)]
+fn guard_pow_add(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_pow_add(a, b)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_add(rows, 1, 1).show())?;
@@ -208,4 +231,6 @@ fn main() {
     println(guard_pipeline(rows, 1, 1).show())?;
     println(guard_route(rows, 1, 0).show())?;
     println(guard_predicate(rows, 1, 0).show())?;
+    println(guard_pow(rows, 2, 1).show())?;
+    println(guard_pow_add(rows, 1, 2).show())?;
 }

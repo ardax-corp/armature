@@ -174,8 +174,17 @@ fn increment(int j) -> int {
 COIL
 check_variant direct_live_nested "$work/direct_live_nested.coil"
 
-# Exponentiation is outside the supported checks.
-sed 's/j \^ 1/j ** 3/' "$src" >"$work/trapping.coil"
+# A literal exponent needs only the selected products, including when
+# the result feeds a second call with the same row still live.
+sed 's/j \^ 1/j ** 3/' "$src" >"$work/cube.coil"
+"$host" --source --root "$stdlib" "$work/cube.coil" "$roots" x86_64 report "${hooks[@]}" \
+    --optimize --unwind-tables >"$work/cube.o"
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer \
+    -DCUBE tests/direct_live_unwind.cpp "$work/cube.o" -o "$work/throw-cube"
+"$work/throw-cube"
+
+# A guard cannot replay floating-point conversions to predict an overflow.
+sed 's/j \^ 1/((j as float) * 2.0) as int + 1/' "$src" >"$work/trapping.coil"
 if "$host" --source --root "$stdlib" "$work/trapping.coil" "$roots" x86_64 report "${hooks[@]}" \
     >"$work/bad.o" 2>"$work/error"; then
     echo "Accepted a trapping call with a live owner" >&2

@@ -9,7 +9,7 @@ host=target/archive-build/debug/armature-inprocess
     adapters/fixtures/direct_guards.coil -o "$work/input.ccoil"
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
 roots+=,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested
-roots+=,guard_pipeline,guard_route,guard_predicate
+roots+=,guard_pipeline,guard_route,guard_predicate,guard_pow,guard_pow_add
 hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
        --array-read test_read --share-row test_share --release test_release)
 arches=(x86_64)
@@ -46,6 +46,10 @@ failures = [
     ("0", 2, 2), ("1259", 1, 2), ("36", 1, 3), ("47", 1, 4),
     # Bool predicate overflow, both branch arms and the caller's bounds check.
     ("w", 1, 3), ("x", 2, 5), ("y", 1, 5), ("z", 1, 8), ("Z", 5, 8),
+    # checked_pow v2, checked_pow_add v7 then v9. Only a successful
+    # helper reaches the row length hook and the caller's v8 bounds test.
+    ("-_", 3, 2), ("^*/=", 1, 2), ("<>%:", 5, 8),
+    ("!", 3, 7), ("?", 1, 7), ("+", 1, 9),
 ]
 for cases, reason, site in failures:
     expected = (1234568 if reason == 5 else 123458, reason, site)

@@ -20,6 +20,8 @@ extern H guard_nested(H, H, H);
 extern H guard_pipeline(H, H, H);
 extern H guard_route(H, H, H);
 extern H guard_predicate(H, H, H);
+extern H guard_pow(H, H, H);
+extern H guard_pow_add(H, H, H);
 extern void write_report(const H *);
 
 // A synthetic row can accept any nonnegative index below INT64_MAX.
@@ -164,6 +166,22 @@ int main(int argc, char **argv) {
         case 'z': guard_predicate(ROWS, 1, INT64_MIN); break;
         // Equality after increment must take the subtraction arm.
         case 'Z': guard_predicate(ROWS, 1, 2); break;
+        // A negative exponent fails even for bases with trivial powers.
+        case '-': guard_pow(ROWS, 0, -1); break;
+        case '_': guard_pow(ROWS, 1, INT64_MIN); break;
+        case '^': guard_pow(ROWS, 2, 63); break;
+        case '*': guard_pow(ROWS, -2, 64); break;
+        case '/': guard_pow(ROWS, INT64_MIN, 2); break;
+        case '=': guard_pow(ROWS, 2, INT64_MAX); break;
+        // Signed powers that fit but are outside [0, INT64_MAX).
+        case '<': guard_pow(ROWS, -2, 63); break;
+        case '>': guard_pow(ROWS, INT64_MAX, 1); break;
+        case '%': guard_pow(ROWS, -1, INT64_MAX); break;
+        // The fallback arm has distinct power and addition sites.
+        case '!': guard_pow_add(ROWS, -1, -1); break;
+        case '?': guard_pow_add(ROWS, INT64_MAX, 2); break;
+        case '+': guard_pow_add(ROWS, INT64_MAX, 1); break;
+        case ':': guard_pow_add(ROWS, -2, 63); break;
         }
         return 1;
     }
@@ -211,6 +229,18 @@ int main(int argc, char **argv) {
         if (!success(guard_predicate(ROWS, INT64_MIN + 2, INT64_MAX), 0)) return 35;
         if (!success(guard_predicate(ROWS, -8, -2), 4)) return 36;
         if (!success(guard_predicate(ROWS, 9, 6), 3)) return 37;
+        if (!success(guard_pow(ROWS, 0, 0), 1)) return 38;
+        if (!success(guard_pow(ROWS, INT64_MIN, 0), 1)) return 39;
+        if (!success(guard_pow(ROWS, 0, INT64_MAX), 0)) return 40;
+        if (!success(guard_pow(ROWS, 1, INT64_MAX), 1)) return 41;
+        if (!success(guard_pow(ROWS, -1, INT64_MAX - 1), 1)) return 42;
+        if (!success(guard_pow(ROWS, -2, 62), INT64_C(1) << 62)) return 43;
+        if (!success(guard_pow(ROWS, 3037000499LL, 2), 9223372030926249001LL)) return 44;
+        if (!success(guard_pow_add(ROWS, -1, INT64_MAX), 0)) return 45;
+        if (!success(guard_pow_add(ROWS, 2, 15), 32769)) return 46;
+        // Neither overflow nor a negative exponent may trap on an inactive path.
+        if (!success(guard_pow_add(ROWS, 3, INT64_MAX), 2)) return 47;
+        if (!success(guard_pow_add(ROWS, 3, INT64_MIN), 2)) return 48;
     }
     return 0;
 }

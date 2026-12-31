@@ -177,6 +177,67 @@ impl Builder<'_> {
         Some(self.push(tag, self.get(lhs, Ty::I64)?, self.get(rhs, Ty::I64)?))
     }
 
+    // Process exponent bits from high to low. Every intermediate is an
+    // actual prefix power, so no unused square can cause a false failure.
+    // For n >= 64, only -1, 0 and 1 can succeed. Replacing the high bits
+    // with a single bit at 64 preserves nonzero exponents and parity.
+    fn power(&mut self, base: Input, exponent: Input, active: Input, dest: ValueId) -> Option<Input> {
+        let one = Input::Literal(1);
+        if let Input::Literal(n) = exponent {
+            if n == 0 { return Some(one); }
+            if n == 1 { return Some(base); }
+            self.site.get_or_insert(i64::from(dest.0));
+            if n < 0 {
+                self.checked(CHECK_NEGATIVE, exponent, exponent, active)?;
+                return Some(one); // unreachable in the original helper
+            }
+            // Generate only the products needed by a literal exponent.
+            let n = if n >= 64 { 64 | (n & 1) } else { n };
+            let mut result = base;
+            for bit in (0..n.ilog2()).rev() {
+                result = self.checked(MUL, result, result, active)?;
+                if n & (1 << bit) != 0 {
+                    result = self.checked(MUL, result, base, active)?;
+                }
+            }
+            return Some(result);
+        }
+        self.site.get_or_insert(i64::from(dest.0));
+        self.checked(CHECK_NEGATIVE, exponent, exponent, active)?;
+        // These bases cannot overflow. Often the only live operation
+        // is the negative exponent test, so omit all product checks.
+        match base {
+            Input::Literal(1) => return Some(one),
+            Input::Literal(0) => {
+                let zero = self.push(EQ, exponent, Input::Literal(0));
+                return Some(self.push(ZEXT, zero, zero));
+            }
+            Input::Literal(-1) => {
+                let parity = self.push(AND, exponent, one);
+                let twice = self.push(ADD, parity, parity);
+                return Some(self.push(SUB, one, twice));
+            }
+            _ => {}
+        }
+        let large = self.push(UGE, exponent, Input::Literal(64));
+        let delta = self.push(SUB, base, one);
+        let seed = self.masked(Ty::I64, large, delta)?;
+        let mut result = self.push(ADD, seed, one);
+        for bit in (0..6).rev() {
+            result = self.checked(MUL, result, result, active)?;
+            // Choose base or 1 using total, wrapping integer operations.
+            let shifted = if bit == 0 { exponent } else {
+                self.push(ASHR, exponent, Input::Literal(bit))
+            };
+            let set = self.push(AND, shifted, one);
+            let mask = self.push(SUB, Input::Literal(0), set);
+            let selected = self.push(AND, delta, mask);
+            let factor = self.push(ADD, selected, one);
+            result = self.checked(MUL, result, factor, active)?;
+        }
+        Some(result)
+    }
+
     fn block(&mut self, id: BlockId, active: Input,
              edges: &HashMap<(BlockId, BlockId), Input>) -> Option<()> {
         for op in &self.f.block(id).insts {
@@ -220,6 +281,9 @@ impl Builder<'_> {
                     let a = self.masked(ty, yes, self.get(*then, ty)?)?;
                     let b = self.masked(ty, no, self.get(*els, ty)?)?;
                     self.push(OR, a, b)
+                }
+                Inst::Bin { op: Bin::Pow, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::I64 => {
+                    self.power(self.get(*lhs, ty)?, self.get(*rhs, ty)?, active, dest)?
                 }
                 Inst::Bin { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::I64 => {
                     let tag = match op {
@@ -391,6 +455,9 @@ fn finish(f: &MirFunc, plan: Template) -> Option<Guard> {
     Some(Guard { site, steps })
 }
 
+// Internal predicate only. Never emit a trapping power while holding a row.
+const CHECK_NEGATIVE: i64 = -1;
+
 // Wire tags from adapters/typed.h. A comparison yields an I32 suitable
 // for a branch. Bitwise operations also combine two such comparisons.
 const CONST: i64 = 1;
@@ -476,6 +543,10 @@ impl Guard {
                 }
             } else {
                 match step.tag {
+                    CHECK_NEGATIVE => {
+                        let zero = emit(CONST, I64, 0);
+                        emit(SLT, y, zero)
+                    }
                     SHL | ASHR => {
                         let width = emit(CONST, I64, 64);
                         emit(UGE, y, width)
@@ -624,13 +695,12 @@ mod tests {
 
     #[test]
     fn reject_other_operations_hidden_effects_and_nonlocal_inputs() {
-        assert!(guard(&binary(Bin::Pow)).is_none());
         assert!(guard(&binary(Bin::Xor)).is_none());
         let mut f = binary(Bin::Add);
         f.types.push(Ty::I64);
         for inst in [
             Inst::Call { dest: ValueId(3), target: Label(4), args: vec![], dest_hi: None, dest_more: vec![] },
-            Inst::Bin { dest: ValueId(3), op: Bin::Pow, ty: Ty::I64, lhs: ValueId(0), rhs: ValueId(1) },
+            Inst::Bin { dest: ValueId(3), op: Bin::Pow, ty: Ty::F64, lhs: ValueId(0), rhs: ValueId(1) },
         ] {
             f.blocks[0].insts.insert(0, inst);
             assert!(guard(&f).is_none());
