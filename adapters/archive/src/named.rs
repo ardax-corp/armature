@@ -31,6 +31,8 @@ enum Root {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    // Largest possible capture for each factory. Every alternative shares
+    // the dispatcher, so all alternatives have the same tag overhead.
     pub(super) factories: HashMap<usize, usize>,
     pub(super) rings: HashMap<usize, super::environments::Ring>,
     pub(super) captures: Vec<Capture>,
@@ -121,6 +123,7 @@ impl Functions {
         let mut plan = Plan::default();
         let mut targets = HashMap::new();
         let mut factory_labels = HashMap::new();
+        let mut factories = HashMap::new();
         if !self.entries.is_empty() {
             let mut names = HashMap::new();
             let mut labels = HashMap::new();
@@ -178,11 +181,16 @@ impl Functions {
                     if factory_labels.insert(label, i).is_some() {
                         return Err(format!("duplicate factory {name}"));
                     }
-                    let (target, retain) = factory(&bodies[i].mir)?;
-                    bind(target)?;
-                    let Root::Environment(id) = targets[&target].0 else { unreachable!() };
-                    plan.factories.insert(i, id);
-                    if let Some(v) = retain { plan.skipped.insert(i, HashSet::from([v])); }
+                    let info = super::factory::check(&bodies[i].mir)?;
+                    for &target in &info.targets { bind(target)?; }
+                    let largest = info.targets.into_iter().filter_map(|label| match targets[&label].0 {
+                        Root::Environment(id) => Some(id),
+                        _ => None,
+                    }).max_by_key(|&id| (plan.captures[id].fields.len(), id));
+                    factories.insert(i, Factory {
+                        dispatcher, largest, counted: info.counted, calls: info.calls,
+                    });
+                    if !info.skipped.is_empty() { plan.skipped.insert(i, info.skipped); }
                 } else if let Binding::InParent { all } = binding {
                     let i = names.get(name.as_str()).copied().flatten().ok_or_else(unknown)?;
                     let mut seen = HashSet::new();
@@ -206,8 +214,10 @@ impl Functions {
                 }
             }
         }
+        resolve_factories(&mut factories, &factory_labels, &mut plan)?;
         for (i, body) in bodies.iter().enumerate() {
             let f = &body.mir;
+            let forwarding = factories.contains_key(&i);
             let mut has_functions = false;
             let mut has_environment = false;
             let mut local = false;
@@ -217,8 +227,8 @@ impl Functions {
                         && let Some(&j) = factory_labels.get(&target.0)
                     {
                         let callee = &bodies[j].mir;
-                        if f.blocks.len() != 1 || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool | Ty::F64))
-                            || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+                        if !forwarding && (f.blocks.len() != 1 || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool | Ty::F64))
+                            || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty())
                         {
                             return Err(format!("expected a single-block factory caller: {}", body.name));
                         }
@@ -228,7 +238,7 @@ impl Functions {
                         {
                             return Err(format!("factory call signature mismatch in {}", body.name));
                         }
-                        if plan.has_cleanup(j) != (!f.homes.is_empty() || f.cleanup.is_some()) {
+                        if !forwarding && factories[&j].counted != Some(!f.homes.is_empty() || f.cleanup.is_some()) {
                             return Err("inconsistent factory result cleanup".into());
                         }
                         plan.roots.insert((i, *dest), Root::Environment(plan.factories[&j]));
@@ -263,6 +273,7 @@ impl Functions {
                     has_functions = true;
                 }
             }
+            if forwarding { continue; }
             if has_environment && f.blocks.iter().filter_map(|b| b.term.as_ref())
                 .any(|t| t.successors().any(|dst| dst == f.entry))
             {
@@ -288,29 +299,50 @@ impl Functions {
     }
 }
 
-// The caller supplies the output buffer. Keep the factory straight-line
-// and require the allocation itself to be returned, with exactly one
-// transfer retain in counted MIR and none in uncounted MIR.
-fn factory(f: &MirFunc) -> Result<(u32, Option<ValueId>), String> {
-    let bad = "expected a single-block factory returning one captured allocation";
-    let [block] = f.blocks.as_slice() else { return Err(bad.into()) };
-    if f.params.len() > 255 || !f.homes.is_empty() || f.cleanup.is_some()
-        || f.params.iter().any(|&v| !matches!(f.ty(v), Ty::I64 | Ty::Bool | Ty::F64))
-        || f.ret_ty != Some(Ty::HeapRef) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
-    {
-        return Err(bad.into());
+struct Factory {
+    dispatcher: usize,
+    largest: Option<usize>,
+    counted: Option<bool>,
+    calls: Vec<u32>,
+}
+
+// Propagate the buffer requirement and transfer convention from leaves
+// to callers. A worklist avoids recursion and repeated scans of wrappers.
+fn resolve_factories(
+    factories: &mut HashMap<usize, Factory>, labels: &HashMap<u32, usize>, plan: &mut Plan,
+) -> Result<(), String> {
+    let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut ready = Vec::new();
+    for (&i, factory) in factories.iter() {
+        if factory.calls.is_empty() { ready.push(i); }
+        for label in &factory.calls {
+            let &callee = labels.get(label).ok_or("unbound forwarded factory")?;
+            if factories[&callee].dispatcher != factory.dispatcher {
+                return Err("forwarded factories require the same dispatcher".into());
+            }
+            callers.entry(callee).or_default().push(i);
+        }
     }
-    let Some(super::Terminator::Return { lo: Some(result), hi: None, more }) = &block.term
-        else { return Err(bad.into()) };
-    let (allocation, retain) = match block.insts.as_slice() {
-        [alloc] => (alloc, None),
-        [alloc, Inst::RcInc { dest, src, guard: None }] if src == result => (alloc, Some(*dest)),
-        _ => return Err(bad.into()),
-    };
-    let Inst::Alloc { dest, kind: MirAllocKind::Fn { target, .. }, elems, .. } = allocation
-        else { return Err(bad.into()) };
-    if dest != result || !more.is_empty() || elems.is_empty() { return Err(bad.into()); }
-    Ok((target.0, retain))
+    while let Some(i) = ready.pop() {
+        let largest = factories[&i].largest.ok_or("factory without a capture")?;
+        let counted = factories[&i].counted.ok_or("factory without a transfer convention")?;
+        plan.factories.insert(i, largest);
+        for &parent in callers.get(&i).into_iter().flatten() {
+            let node = factories.get_mut(&parent).unwrap();
+            if node.counted.replace(counted).is_some_and(|old| old != counted) {
+                return Err("inconsistent factory result cleanup".into());
+            }
+            let rank = |id: usize| (plan.captures[id].fields.len(), id);
+            if node.largest.is_none_or(|old| rank(old) < rank(largest)) {
+                node.largest = Some(largest);
+            }
+            // Only the outstanding edge count matters after building callers.
+            node.calls.pop();
+            if node.calls.is_empty() { ready.push(parent); }
+        }
+    }
+    if plan.factories.len() != factories.len() { return Err("recursive factory forwarding".into()); }
+    Ok(())
 }
 
 // Recognize the complete same-block lifetime of each counted function
@@ -388,6 +420,39 @@ fn cleanup(f: &MirFunc) -> Result<HashSet<ValueId>, String> {
 mod tests {
     use super::*;
     use compiler::native_mir::{Label, Terminator};
+
+    #[test]
+    fn forwarding_uses_the_largest_reachable_capture_and_rejects_cycles() {
+        let labels = HashMap::from([(10, 0), (11, 1), (12, 2)]);
+        let graph = || HashMap::from([
+            (0, Factory { dispatcher: 0, largest: Some(0), counted: Some(true), calls: vec![] }),
+            (1, Factory { dispatcher: 0, largest: Some(1), counted: Some(true), calls: vec![] }),
+            (2, Factory { dispatcher: 0, largest: None, counted: None, calls: vec![10, 11] }),
+            (3, Factory { dispatcher: 0, largest: Some(0), counted: Some(true), calls: vec![12] }),
+        ]);
+        let run = |mut nodes| {
+            let mut plan = Plan::default();
+            for n in [1, 3] {
+                plan.captures.push(Capture { dispatcher: 0, target: n, fields: vec![Ty::I64; n] });
+            }
+            resolve_factories(&mut nodes, &labels, &mut plan)?;
+            Ok::<_, String>(plan.factories)
+        };
+        let sizes = run(graph()).unwrap();
+        assert_eq!(sizes, HashMap::from([(0, 0), (1, 1), (2, 1), (3, 1)]));
+        let mut nodes = graph();
+        nodes.get_mut(&0).unwrap().calls.push(12);
+        assert_eq!(run(nodes).unwrap_err(), "recursive factory forwarding");
+        let mut nodes = graph();
+        nodes.get_mut(&1).unwrap().dispatcher = 1;
+        assert!(run(nodes).unwrap_err().contains("same dispatcher"));
+        let mut nodes = graph();
+        nodes.get_mut(&1).unwrap().counted = Some(false);
+        assert!(run(nodes).unwrap_err().contains("cleanup"));
+        let mut nodes = graph();
+        nodes.get_mut(&2).unwrap().calls.push(99);
+        assert_eq!(run(nodes).unwrap_err(), "unbound forwarded factory");
+    }
 
     fn counted() -> MirFunc {
         let mut f = MirFunc::new("one");

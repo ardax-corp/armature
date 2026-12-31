@@ -1439,10 +1439,48 @@ invocation. Pass the handle only to its matching dispatcher. The
 [example C caller](../tests/typed_direct_factory.c) checks both buffer
 boundaries and the returned addresses.
 
-The direct path accepts a single-block factory capturing scalar parameters
-and returning the closure immediately. The caller must have one block
-and a scalar result. For branching factories, forwarding wrappers or
-loop-carried factory results, use the
+### Choose or forward a returned closure
+
+A factory can choose between closures, merge the results of nested
+branches or return another factory’s result. Bind **every** factory in
+a forwarding chain to the same dispatcher. In
+[factory.coil](../adapters/fixtures/factory.coil), `preset` calls
+`configured`, which selects arguments for `nested`. Each passes the
+original output buffer through to the next call.
+
+Run this in Bash on x86-64 Linux after building the host.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+args=()
+for f in pick_op joined nested configured preset; do
+    args+=(--factory "$f" invoke_choice i64,i64,i64)
+done
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/factory.coil \
+    run_choice x86_64 --typed --allow-memory --optimize --debug-lines --unwind-tables \
+    "${args[@]}" >target/direct-choice.o
+cc -O2 -DPRINT_CHOICES tests/typed_direct_factory_choices.c target/direct-choice.o -o target/run-choice
+target/run-choice
+```
+
+The [C example](../tests/typed_direct_factory_choices.c) checks all
+five factories and prints `run_choice(n)` for −10 through 20. At −1, 0
+and 1 the results are −7, 7 and 14.
+
+For each C output buffer, use the largest capture reachable from that
+factory, including forwarded results. Add the shared dispatcher tag
+once. The generated Coil caller computes these sizes automatically.
+
+| Factory | Maximum scalar fields | Total bytes including tag |
+| --- | ---: | ---: |
+| `pick_op`, `joined` | 2 | 24 |
+| `nested`, `configured`, `preset` | 3 | 32 |
+
+Every path must construct or forward exactly one closure. Factories
+accept up to 255 scalar parameters, leaving one argument for the buffer.
+Loops inside factories and recursive forwarding are unsupported. The
+outer caller that consumes the results must have one block and a scalar
+result. For loop-carried factory results, use the
 [archive path](#return-a-closure-to-its-caller).
 
 ### Return pairs directly

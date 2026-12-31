@@ -153,9 +153,6 @@ impl Bindings {
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
         let mut links = Vec::new();
-        // A factory may return only its own environment allocation. Track
-        // the defining ID separately from handles sharing its dispatcher.
-        let mut factory_roots = HashMap::with_capacity(named.factories.len());
         for (i, body) in bodies.iter().enumerate() {
             let bindings = self.functions.get(&body.name);
             if let Some(declared) = bindings {
@@ -195,17 +192,8 @@ impl Bindings {
                         links.extend([((i, *then), slot), ((i, *els), slot)]);
                         None
                     }
-                    Inst::Alloc { .. } => {
-                        if let Some(&capture) = named.factories.get(&i) {
-                            if named.capture(i, dest) != Some(capture)
-                                || factory_roots.insert(i, dest).is_some()
-                            {
-                                return Err(format!("{}: expected one factory allocation", body.name));
-                            }
-                        }
-                        Some(named.dispatcher(i, dest)
-                            .ok_or("callback allocation requires a validated named function")?)
-                    }
+                    Inst::Alloc { .. } => Some(named.dispatcher(i, dest)
+                        .ok_or("callback allocation requires a validated named function")?),
                     Inst::Call { dest_hi: None, dest_more, .. } if dest_more.is_empty() => {
                         Some(named.dispatcher(i, dest)
                             .ok_or("callback result requires a validated factory")?)
@@ -223,6 +211,15 @@ impl Bindings {
         }
 
         connect_choices(&params, &mut slots, links)?;
+        // One synthetic result per factory keeps the number of links linear
+        // in call sites plus returns. The representative specifies the
+        // dispatcher, while each actual allocation retains its own layout.
+        let mut results = HashMap::with_capacity(named.factories.len());
+        for (&i, &capture) in &named.factories {
+            let dispatcher = named.captures[capture].dispatcher;
+            results.insert(i, slots.len());
+            slots.push(Slot { binding: Some(dispatcher), resolved: None, sources: Vec::new() });
+        }
         let mut pending = Vec::new();
         for (i, body) in bodies.iter().enumerate() {
             let f = &body.mir;
@@ -254,14 +251,11 @@ impl Bindings {
                             let j = labels.get(&target.0).ok_or("missing call target")?.index as usize;
                             let callee = &bodies[j].mir;
                             if let Some(&capture) = named.factories.get(&j) {
-                                let &root = factory_roots.get(&j).ok_or("missing factory allocation")?;
                                 if named.capture(i, *dest) != Some(capture) || !handle(*dest) {
                                     return Err("callback result does not match the called factory".into());
                                 }
-                                // Only invoking the returned handle, directly or
-                                // through forwarding, resolves the allocation.
                                 let dst = params[&(i, *dest)];
-                                slots[dst].sources.push(params[&(j, root)]);
+                                slots[dst].sources.push(results[&j]);
                             } else if handle(*dest) {
                                 return Err("callback result requires a validated factory".into());
                             }
@@ -282,9 +276,14 @@ impl Bindings {
                         _ => {}
                     }
                 }
-                if let Some(Terminator::Return { lo: Some(v), hi: None, more }) = &block.term
-                    && more.is_empty() && factory_roots.get(&i) == Some(v)
+                // The factory validator proves that each return originates
+                // in this factory's allocation or a forwarded factory call.
+                if let Some(&result) = results.get(&i)
+                    && let Some(Terminator::Return { lo: Some(v), hi: None, more }) = &block.term
+                    && more.is_empty()
                 {
+                    let &src = params.get(&(i, *v)).ok_or("expected a factory return handle")?;
+                    slots[result].sources.push(src);
                     continue;
                 }
                 if block.term.as_ref().is_some_and(|term| term.uses().any(handle)) {
@@ -298,6 +297,11 @@ impl Bindings {
             let id = slots[dst].resolved.unwrap();
             for src in std::mem::take(&mut slots[dst].sources) {
                 resolve(&mut slots, &mut pending, src, id)?;
+            }
+        }
+        for &result in results.values() {
+            if slots[result].resolved.is_none() {
+                return Err("unbound factory result without a dispatch site".into());
             }
         }
         // A dispatcher can be a generated definition or an external
@@ -516,8 +520,7 @@ mod tests {
         assert!(plan(&body).is_err());
     }
 
-    #[test]
-    fn factory_result_requires_dispatch_and_only_its_origin_may_return_it() {
+    fn factory_bodies() -> Vec<NativeBody> {
         use compiler::native_mir::MirAllocKind;
         let mut caller = MirFunc::new("caller");
         caller.params = vec![ValueId(0)];
@@ -548,9 +551,15 @@ mod tests {
         target.types = vec![Ty::I64];
         target.ret_ty = Some(Ty::I64);
         target.blocks[0].term = ret(0);
-        let mut bodies = [caller, factory, target].into_iter().enumerate().map(|(i, mir)| {
+        [caller, factory, target].into_iter().enumerate().map(|(i, mir)| {
             NativeBody { name: mir.name.clone(), entry: Some(Label(i as u32 + 1)), mir }
-        }).collect::<Vec<_>>();
+        }).collect()
+    }
+
+    #[test]
+    fn factory_result_requires_dispatch_and_only_its_origin_may_return_it() {
+        let mut bodies = factory_bodies();
+        let ret = |v| Some(Terminator::Return { lo: Some(ValueId(v)), hi: None, more: vec![] });
         let mut opts = Imports::default();
         opts.capture("--factory", "make", "invoke", "i64,i64").unwrap();
         let named = opts.functions.plan(&bodies, &opts.callbacks).unwrap();
@@ -569,5 +578,102 @@ mod tests {
         bodies[0].mir.blocks[0].term = ret(0);
         bodies[0].mir.blocks[0].insts.pop();
         assert!(check(&bodies).unwrap_err().contains("without a dispatch site"));
+    }
+
+    #[test]
+    fn invocation_resolves_a_chain_of_forwarded_factory_results() {
+        let mut bodies = factory_bodies();
+        let mut opts = Imports::default();
+        opts.capture("--factory", "make", "invoke", "i64,i64").unwrap();
+        let mut labels = HashMap::from([(2, Callee {
+            index: 1, result: Ty::HeapRef, high: None, option_tag: false,
+        })]);
+        for (label, name) in [(4, "configured"), (5, "preset")] {
+            let mut wrapper = bodies[0].mir.clone();
+            wrapper.name = name.into();
+            wrapper.blocks[0].insts.truncate(1);
+            wrapper.blocks[0].term = Some(Terminator::Return {
+                lo: Some(ValueId(1)), hi: None, more: vec![],
+            });
+            wrapper.ret_ty = Some(Ty::HeapRef);
+            labels.insert(label, Callee {
+                index: bodies.len() as i64, result: Ty::HeapRef, high: None, option_tag: false,
+            });
+            bodies.push(NativeBody { name: name.into(), entry: Some(Label(label)), mir: wrapper });
+            if let Inst::Call { target, .. } = &mut bodies[0].mir.blocks[0].insts[0] {
+                *target = Label(label);
+            }
+            opts.capture("--factory", name, "invoke", "i64,i64").unwrap();
+        }
+        let named = opts.functions.plan(&bodies, &opts.callbacks).unwrap();
+        let plan = opts.callbacks.plan(&bodies, &labels, &named).unwrap();
+        for i in [0, 1, 3, 4] {
+            assert_eq!(plan[&(i, ValueId(1))], 0);
+        }
+    }
+
+    #[test]
+    fn all_factory_paths_share_the_callers_dispatcher_with_or_without_a_phi() {
+        use compiler::native_mir::{BlockId, MirAllocKind, MirBlock};
+        for join in [false, true] {
+            let mut bodies = factory_bodies();
+            let caller = &mut bodies[0].mir;
+            caller.params.push(ValueId(3));
+            caller.types.push(Ty::Bool);
+            if let Inst::Call { args, .. } = &mut caller.blocks[0].insts[0] {
+                args.push(ValueId(3));
+            }
+            let ret = |v| Some(Terminator::Return { lo: Some(ValueId(v)), hi: None, more: vec![] });
+            let make = &mut bodies[1].mir;
+            make.params.push(ValueId(2));
+            make.types.extend([Ty::Bool, Ty::HeapRef]);
+            let mut left = MirBlock::new(BlockId(1));
+            left.insts = std::mem::take(&mut make.blocks[0].insts);
+            left.term = ret(1);
+            let mut right = MirBlock::new(BlockId(2));
+            right.insts.push(Inst::Alloc {
+                dest: ValueId(3), kind: MirAllocKind::Fn { target: Label(4), operand: 2, mask: 0 },
+                elems: vec![ValueId(0), ValueId(0)], kinds: 5,
+            });
+            right.term = ret(3);
+            make.blocks[0].term = Some(Terminator::Br {
+                cond: ValueId(2), taken: left.id, not_taken: right.id,
+            });
+            make.blocks.extend([left, right]);
+            if join {
+                let mut end = MirBlock::new(BlockId(3));
+                make.types.push(Ty::HeapRef);
+                end.insts.push(Inst::Phi {
+                    dest: ValueId(4), ty: Ty::HeapRef,
+                    args: vec![(BlockId(1), ValueId(1)), (BlockId(2), ValueId(3))],
+                });
+                end.term = ret(4);
+                for b in &mut make.blocks[1..] {
+                    b.term = Some(Terminator::Jump { dest: end.id });
+                }
+                make.blocks.push(end);
+            }
+            let mut other = bodies[2].mir.clone();
+            other.name = "other".into();
+            other.types.push(Ty::I64);
+            other.params.push(ValueId(1));
+            bodies.push(NativeBody { name: other.name.clone(), entry: Some(Label(4)), mir: other });
+            let mut opts = Imports::default();
+            opts.capture("--factory", "make", "invoke", "i64,i64").unwrap();
+            let mut named = opts.functions.plan(&bodies, &opts.callbacks).unwrap();
+            let labels = HashMap::from([(2, Callee {
+                index: 1, result: Ty::HeapRef, high: None, option_tag: false,
+            })]);
+            let plan = opts.callbacks.plan(&bodies, &labels, &named).unwrap();
+            assert_eq!(plan[&(1, ValueId(1))], 0);
+            assert_eq!(plan[&(1, ValueId(3))], 0);
+            if join { assert_eq!(plan[&(1, ValueId(4))], 0); }
+            // A smaller allocation need not have the representative layout,
+            // but it must be invokable through the same dispatcher.
+            let small = named.capture(1, ValueId(1)).unwrap();
+            named.captures[small].dispatcher = opts.callbacks.dispatcher("wrong", "i64,i64").unwrap();
+            assert!(opts.callbacks.plan(&bodies, &labels, &named)
+                .unwrap_err().contains("conflicting callback"));
+        }
     }
 }
