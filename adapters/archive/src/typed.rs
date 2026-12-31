@@ -8,6 +8,8 @@ use compiler::native_mir::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "callbacks.rs"]
+mod callbacks;
 #[path = "switches.rs"]
 mod switches;
 
@@ -287,6 +289,7 @@ const FEATURE_HANDLES: i64 = 128;
 #[derive(Default)]
 pub struct Imports {
     pub bindings: Bindings,
+    pub callbacks: callbacks::Bindings,
     pub memory: bool,
     pub atomic_runtime: bool,
     pub balance_switches: bool,
@@ -305,6 +308,9 @@ pub struct Imports {
 
 impl Imports {
     pub fn check_options(&self, optimize: bool) -> Result<(), String> {
+        if !self.callbacks.is_empty() && self.managed() {
+            return Err("--callback cannot be combined with managed handle hooks".into());
+        }
         if self.balance_switches && !optimize {
             return Err("--balance-switches requires --optimize".into());
         }
@@ -343,6 +349,7 @@ impl Imports {
 }
 
 struct Calls<'a> {
+    callbacks: Option<callbacks::Plan>,
     switches: bool,
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
@@ -541,7 +548,11 @@ impl Group {
             }
             group.words.push(f.params.len() as i64);
             for &v in &f.params {
-                group.words.push(tag(f.ty(v), owning(&body.name))?);
+                if f.ty(v) == Ty::HeapRef && !imports.callbacks.is_empty() {
+                    group.words.push(3); // provisional until callback forwarding is validated
+                } else {
+                    group.words.push(tag(f.ty(v), owning(&body.name))?);
+                }
             }
         }
         let reporter = if report {
@@ -577,8 +588,11 @@ impl Group {
                 }
             }
         }
+        let callbacks = if imports.callbacks.is_empty() { None } else {
+            Some(imports.callbacks.plan(bodies, &labels, &mut group)?)
+        };
         let calls = Calls {
-            labels, reporter, math, atomics,
+            labels, reporter, math, atomics, callbacks,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
@@ -701,6 +715,9 @@ impl Group {
         let Flow { live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
+                if calls.callbacks.as_ref().is_some_and(|map| map.contains_key(&(index, v))) {
+                    return Ok(3);
+                }
                 let borrowed = local_borrows.contains(&v) || (!owned && f.params.contains(&v));
                 Ok(if borrowed { BORROW } else { OWNER })
             } else {
@@ -1073,6 +1090,13 @@ impl Group {
                         let site = calls.bindings.emit(f, inst, calls.first, id, out, &mut next)?;
                         if lines { self.sites.insert((index, dest), site); }
                     }
+                    Inst::CallIndirect { callee, args, dicts: 0, pair: None, .. } => {
+                        let dispatcher = calls.callbacks.as_ref().and_then(|map| map.get(&(index, *callee)))
+                            .ok_or("unbound callback parameter")?;
+                        if lines { self.sites.insert((index, dest), out.len() as i64); }
+                        out.extend([CALL, *dispatcher as i64, 1 + args.len() as i64, id(callee)?]);
+                        for v in args { out.push(id(v)?); }
+                    }
                     Inst::Call { target, args, dest_hi, dest_more, .. } if dest_more.is_empty() => {
                         let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
                         if callee.result != f.ty(dest) || callee.high != dest_hi.map(|v| f.ty(v)) {
@@ -1183,6 +1207,7 @@ mod tests {
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             memory: crate::raw::Access::Disabled,
+            callbacks: None,
             switches: false,
             labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,

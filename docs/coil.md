@@ -1113,7 +1113,8 @@ with `int`, `float` and `bool` machine types, plus opt-in
 [opaque handles](#pass-managed-handles-directly). Supported operations include
 constants, scalar comparisons, logical negation, integer AND/OR/XOR,
 floating addition, subtraction, multiplication, division and negation,
-direct calls, branches, joins and loops.
+direct calls, [callback dispatch](#dispatch-borrowed-function-parameters-directly),
+branches, joins and loops.
 
 With `--typed --optimize --balance-switches`, the producer can turn
 seven or more integer equality tests on one value into a
@@ -1204,6 +1205,67 @@ in addition to the host. Run `scripts/check-direct.sh --cross` to compare
 both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
 for host execution and cross-emission only. Set `COIL` to the matching
 compiler binary if it is outside your path.
+
+### Dispatch borrowed function parameters directly
+
+Use `--typed --callback FUNCTION INDEX SYMBOL RESULT,i64[,PARAM...]`
+when the embedding runtime supplies a Coil function value. Name the
+function that invokes the callback and the zero-based position of the
+function parameter in its MIR signature. The runtime keeps the function
+and its captures alive until the call returns. Pass an opaque 64-bit
+token in that position. The generated code calls the named C dispatcher
+with the token first and the original arguments in order. Only the
+runtime needs to know how to interpret the token. For a raw C function
+pointer, see [indirect calls](handoff.md#c-imports-and-callbacks-12).
+
+For example, `compose_word(f, x)` computes `f(f(x)) + x`. Its first
+binding below calls `apply_word(token, x)` and passes the result into
+a second call using the same token. The other bindings show Boolean
+and floating-point results. Build the [in-process host](#build-and-try-the-rust-host)
+and run this example on x86-64 Linux.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/callbacks.coil \
+    bump,scale,positive,chain_word,relay_amount x86_64 --typed --optimize \
+    --debug-lines --unwind-tables \
+    --callback compose_word 0 apply_word i64,i64,i64 \
+    --callback choose_amount 1 test_word bool,i64,i64 \
+    --callback choose_amount 2 apply_amount f64,i64,f64,i64 >target/callbacks.o
+cc -std=c11 -O2 -DDISPATCH_MAIN tests/dispatch.c target/callbacks.o -o target/callbacks
+target/callbacks
+```
+
+The [C provider](../tests/dispatch.c) chooses implementations by token.
+Include `bump`, `scale` and `positive` explicitly because only the C
+provider calls them. The host discovers the other direct callees from
+`chain_word` and `relay_amount`. It follows forwarded handles through
+argument reordering, so `chain_word` and `relay_word` need no bindings.
+Every forwarded parameter must reach a bound invocation, and all uses
+must agree on the dispatcher and signature.
+
+Functions accepting a callback must return one scalar. Dispatcher
+results and explicit arguments may use `i64`, `bool` or
+`f64`. A token must come from a function parameter. Returning a token,
+selecting one at a join, constructing a closure, passing dictionaries
+or combining these bindings with managed ownership hooks is unsupported.
+See [archive callback dispatch](#dispatch-function-parameters) for
+separately compiled consumers and providers.
+
+To inspect the call chain, keep `--debug-lines --unwind-tables` in the
+host command above and link the resulting object with the [stack walk
+test](../tests/direct_callback_unwind.c) on Linux.
+
+```sh
+cc -std=c11 -O2 -fomit-frame-pointer tests/direct_callback_unwind.c \
+    target/callbacks.o -o target/callback-stack
+target/callback-stack
+gdb -q -batch -ex 'break apply_word' -ex run -ex bt target/callback-stack
+```
+
+The test walks through three generated frames on each invocation. At
+the breakpoint, expect `compose_word` at line 20, `relay_word` at line 38
+and `chain_word` at line 48 of `callbacks.coil`, followed by C `main`.
 
 ### Return pairs directly
 
