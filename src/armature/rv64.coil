@@ -22,6 +22,7 @@ use armature::registers::occupied;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
 use armature::ir::has_float;
+use armature::convention::Variadic;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
@@ -697,6 +698,14 @@ fn emit_range(
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
+            // The scalar emitter handles all variadic calls.
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
             Node::Direct(_, _, _) => {
                 is_call = true;
             },
@@ -963,6 +972,7 @@ fn float_target(Machine m) -> FloatTarget {
         MixedReturn::Separate,
         ArgumentStack::Words,
         None,
+        Variadic::RiscV,
     );
     return new FloatTarget(
         abi,

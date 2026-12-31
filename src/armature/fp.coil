@@ -20,6 +20,7 @@ use armature::ir::Error;
 use armature::ir::floating;
 use armature::machine::Machine;
 use armature::convention::Convention;
+use armature::convention::Variadic;
 use armature::convention::Buffer;
 use armature::ir::single_result;
 use armature::ir::buffer_result;
@@ -488,6 +489,13 @@ fn stack_relay(
         }
     }
     let name = match node {
+        Node::Variadic(
+            _,
+            symbol,
+            _,
+            _,
+            _,
+        ) => symbol,
         Node::Direct(symbol, _, _) => symbol,
         default => "",
     };
@@ -822,6 +830,13 @@ fn marked_nodes(
             }
         }
         let cross = match node {
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
             Node::PackedCall(_, _) => true,
             Node::PackedDirect(_, _, _) => true,
             Node::Call(_, _, _) => true,
@@ -852,6 +867,13 @@ fn marked_nodes(
         if let Some(pair) = call_inputs(node) {
             let (pointer, inputs) = pair;
             let name = match node {
+                Node::Variadic(
+                    _,
+                    symbol,
+                    _,
+                    _,
+                    _,
+                ) => symbol,
                 Node::Direct(symbol, _, _) => symbol,
                 Node::PackedDirect(symbol, _, _) => symbol,
                 default => "",
@@ -1250,6 +1272,7 @@ fn arrange_mixed(
     Vec<int> inputs,
     Signature sig,
     int words,
+    bool variadic,
 ) {
     let dsts: Vec<int> = Vec::new();
     let ints: Vec<int> = Vec::new();
@@ -1321,7 +1344,24 @@ fn arrange_mixed(
             i = i + 1;
         }
     }
+    let fp_positions = floats.len();
     move_floats(code, m, t, floats, doubles);
+    if variadic {
+        // Finish after both shuffles. RAX and the Win64 mirror registers
+        // can still hold an input or the indirect target before that point.
+        if let Variadic::SysV(set_count) = t.abi.variadic {
+            // Include named FP arguments and exclude stack overflow.
+            set_count(code, fp_positions);
+        } else if t.abi.variadic == Variadic::Windows {
+            // Each FP argument in the first four positions also occupies
+            // the corresponding GPR, including a named float or double.
+            for pos in 0..fp_positions {
+                if let Location::Float(r) = sig.args[pos] {
+                    t.to_bits(code, (doubles & (1 << r)) != 0, m.abi.args[pos], r);
+                }
+            }
+        }
+    }
 }
 
 // Floating arguments and homogeneous double results both use the
@@ -1392,7 +1432,21 @@ fn mixed_call(
     for v in inputs {
         params.push(widths[v]);
     }
-    let sig = t.abi.classify(params, result)?;
+    let fixed = match node {
+        Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            n,
+        ) => n,
+        default => -1,
+    };
+    let sig = if fixed >= 0 {
+        t.abi.classify_variadic(params, result, fixed)?
+    } else {
+        t.abi.classify(params, result)?
+    };
     // Keep the ABI stack area at SP. Both live-register banks follow
     // any hook storage so the callee can overwrite its own arguments.
     let extra = 0;
@@ -1422,7 +1476,7 @@ fn mixed_call(
             }
         }
     }
-    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words);
+    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words, fixed >= 0);
     if saved_buffer >= 0 {
         if let Location::Integer(r) = sig.args[0] {
             m.stack(code, r, saved_buffer, true);

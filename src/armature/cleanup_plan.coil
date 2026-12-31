@@ -59,6 +59,22 @@ fn scalar_inputs(Node node) -> Option<(int, Vec<int>)> {
     return call_inputs(node);
 }
 
+// The emitter reserves cleanup slots by ordinal and name. A variadic
+// call through a pointer has an empty name just like a fixed indirect call.
+fn scalar_name(Node node) -> string {
+    return match node {
+        Node::Direct(symbol, _, _) => symbol,
+        Node::Variadic(
+            _,
+            symbol,
+            _,
+            _,
+            _,
+        ) => symbol,
+        default => "",
+    };
+}
+
 fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error> {
     if args.len() > MAX_ARGUMENTS {
         raise Error::TooManyArguments(args.len());
@@ -176,11 +192,7 @@ fn plan(
                     next += 1;
                 }
                 let releases = checked(node, args, types[b], sites, start, next)?;
-                let name = match node {
-                    Node::Direct(symbol, _, _) => symbol,
-                    default => "",
-                };
-                out.push((ordinal, name, releases));
+                out.push((ordinal, scalar_name(node), releases));
                 if next == sites.len() {
                     return Ok(out);
                 }

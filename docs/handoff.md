@@ -457,7 +457,8 @@ address in a cross-compiled object is unsafe.
 The reader checks argument counts and types against the declared
 signature. It cannot verify the actual linked implementation or the
 address supplied at runtime. Follow the [C ABI contract](calls.md#abi-contract).
-Variadic calls are unsupported. See
+The handoff format accepts fixed signatures only. For [variadic C calls](calls.md#variadic-c-calls),
+use the IR directly. See
 [handle cleanup on unwind](#handle-cleanup-on-unwind-122) before allowing exceptions to escape.
 Source rows can target definition entries, direct calls (including
 imports), indirect calls and traps. Use the caller's definition index

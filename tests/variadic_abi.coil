@@ -1,0 +1,124 @@
+use tests::{assert, matches};
+use armature::convention::Convention;
+use armature::convention::Location;
+use armature::convention::Variadic;
+use armature::inspect_target::profile;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+
+fn abi(string name) -> Result<Convention, string> {
+    let p = profile(TargetSpec::parse(name)?, true)?;
+    return Ok(p.scalar.abi);
+}
+
+test("SysV and AAPCS64 continue both argument banks through the variadic tail") {
+    let i = Width::I32;
+    let d = Width::F64;
+    for arch in ["x86_64", "x86_64-macos", "aarch64"] {
+        let a = abi(arch)?;
+        let arm = arch == "aarch64";
+        if arm {
+            assert!(a.variadic == Variadic::Aapcs);
+        } else {
+            assert!(matches!(Variadic::SysV(_), a.variadic));
+        }
+        let args: Vec<Width> = [Width::F32, i, d, d, d, d, d, d, d, d, i];
+        let sig = a.classify_variadic(args, d, 2)?;
+        assert!(sig.args == (a.classify(args, d)?).args);
+        assert!(sig.args[0] == Location::Float(0));
+        assert!(sig.args[1] == Location::Integer(a.integer.args[0]));
+        assert!(sig.args[8] == Location::Float(7));
+        assert!(sig.args[9] == Location::Stack(0));
+        assert!(sig.args[10] == Location::Integer(a.integer.args[1]));
+        assert!(sig.stack_bytes == 8 && sig.result == Location::Float(0));
+    }
+}
+
+test("Win64 retains positional FP locations for mirroring and reserves the home area") {
+    let a = abi("x86_64-windows")?;
+    assert!(a.variadic == Variadic::Windows);
+    let d = Width::F64;
+    let sig = a.classify_variadic([Width::F32, d, Width::I32, d, d, Width::I64], Width::Void, 1)?;
+    assert!(sig.args[0] == Location::Float(0));
+    assert!(sig.args[1] == Location::Float(1));
+    assert!(sig.args[2] == Location::Integer(8));
+    assert!(sig.args[3] == Location::Float(3));
+    assert!(sig.args[4] == Location::Stack(32));
+    assert!(sig.args[5] == Location::Stack(40));
+    assert!(sig.stack_bytes == 48 && sig.result == Location::Void);
+    assert!((a.classify_variadic(Vec::new(), Width::I64, 0)?).stack_bytes == 32);
+}
+
+test("Apple arm64 starts anonymous words after naturally packed named arguments") {
+    let a = abi("aarch64-macos")?;
+    assert!(a.variadic == Variadic::Apple);
+    let i = Width::I32;
+    let d = Width::F64;
+    let args: Vec<Width> = [i, i, i, i, i, i, i, i, i, i, i, i, d, i];
+    let sig = a.classify_variadic(args, i, 11)?;
+    assert!(sig.args[7] == Location::Integer(7));
+    assert!(sig.args[8] == Location::Stack(0));
+    assert!(sig.args[9] == Location::Stack(4));
+    assert!(sig.args[10] == Location::Stack(8));
+    assert!(sig.args[11] == Location::Stack(16));
+    assert!(sig.args[12] == Location::Stack(24));
+    assert!(sig.args[13] == Location::Stack(32));
+    assert!(sig.stack_bytes == 40);
+    let all = a.classify_variadic([i, i, d], d, 0)?;
+    for j in 0..3 {
+        assert!(all.args[j] == Location::Stack(8 * j));
+    }
+    assert!(all.stack_bytes == 24 && all.result == Location::Float(0));
+    assert!((a.classify_variadic(args, i, args.len())?).args == (a.classify(args, i)?).args);
+}
+
+test("LP64D assigns unnamed doubles to integer slots after named FP overflow") {
+    let i = Width::I64;
+    let d = Width::F64;
+    for arch in ["riscv64", "riscv64+v"] {
+        let a = abi(arch)?;
+        assert!(a.variadic == Variadic::RiscV);
+        let args: Vec<Width> = [d, i, d, i, d, i, d, i, d, d, i];
+        let sig = a.classify_variadic(args, d, 2)?;
+        assert!(sig.args[0] == Location::Float(10));
+        for j in 1..9 {
+            assert!(sig.args[j] == Location::Integer(9 + j));
+        }
+        assert!(sig.args[9] == Location::Stack(0) && sig.args[10] == Location::Stack(8));
+        assert!(sig.stack_bytes == 16 && sig.result == Location::Float(10));
+        assert!(args[2] == d && (a.classify(args, d)?).args[2] == Location::Float(11));
+        let overflow = a.classify_variadic([d, d, d, d, d, d, d, d, d, d, i], i, 9)?;
+        assert!(overflow.args[7] == Location::Float(17));
+        assert!(overflow.args[8] == Location::Integer(10));
+        assert!(overflow.args[9] == Location::Integer(11));
+        assert!(overflow.args[10] == Location::Integer(12));
+        assert!(overflow.stack_bytes == 0);
+    }
+}
+
+test("variadics reject unpromoted tails, unsupported aggregates and invalid fixed counts") {
+    let w = Width::I64;
+    for arch in ["x86_64", "aarch64", "aarch64-macos", "x86_64-windows", "riscv64"] {
+        let a = abi(arch)?;
+        assert!(a.classify_variadic([w], w, -1).is_err());
+        assert!(a.classify_variadic([w], w, 2).is_err());
+        for kind in [Width::Bool, Width::F32] {
+            assert!(a.classify_variadic([kind, w], w, 1).is_ok());
+            assert!(a.classify_variadic([w, kind], w, 1).is_err());
+        }
+        for kind in [Width::I128, Width::I64Pair, Width::F64Pair, Width::IndirectResult] {
+            assert!(a.classify_variadic([w, kind], w, 1).is_err());
+            assert!(a.classify_variadic([kind, w], w, 1).is_err());
+            assert!(a.classify_variadic([w], kind, 1).is_err());
+        }
+        let many: Vec<Width> = Vec::new();
+        for _ in 0..257 {
+            many.push(w);
+        }
+        assert!(matches!(Err(Error::TooManyParameters(257)), a.classify_variadic(many, w, 1)));
+        a.variadic = Variadic::Unsupported;
+        assert!(a.classify_variadic([w], w, 1).is_err());
+        assert!(a.classify([w], w).is_ok());
+    }
+}

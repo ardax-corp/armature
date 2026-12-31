@@ -523,6 +523,13 @@ fn place(
                             _,
                             _,
                         ) => -1,
+                        Node::Variadic(
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                        ) => -1,
                         Node::Direct(_, _, _) => -1,
                         default => argument_register(nodes[end - params], id, outgoing, free),
                     };

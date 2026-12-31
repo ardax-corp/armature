@@ -113,6 +113,11 @@ impl Module {
         return self.unit.declare(name, params, result);
     }
 
+    /// Supply only the named C parameters before the ellipsis.
+    pub fn declare_variadic(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.unit.declare_variadic(name, params, result);
+    }
+
     pub fn function(string name, Function f) -> Result<int, Error> {
         let id = self.unit.function(name, f)?;
         return Ok(self.record(id));

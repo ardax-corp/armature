@@ -1,5 +1,7 @@
 // Versioned little-endian cache records. The caller checks the
 // record and its cache key before decoding executable bytes.
+use armature::ir::check_variadic;
+use armature::ir::check_variadic_result;
 use armature::Artifact;
 use armature::Code;
 use armature::RelocKind;
@@ -103,8 +105,18 @@ fn write_name(Code out, string name) {
     }
 }
 
-fn write_signature(Code out, Vec<Width> params, Width result) {
-    out.word(params.len());
+// The high bit is reserved for named variadic declarations. Fixed
+// signatures retain their original encoding. Old readers reject flagged counts.
+const VARIADIC = 0x80000000;
+
+fn write_signature(Code out, Vec<Width> params, Width result, bool variadic) {
+    out.word(
+        if variadic {
+            params.len() | VARIADIC
+        } else {
+            params.len()
+        },
+    );
     for w in params {
         out.emit(width_tag(w));
     }
@@ -190,7 +202,7 @@ fn encode(Body body) -> Vec<byte> {
             write_blob(out, rules);
         },
     }
-    write_signature(out, body.params(), body.result());
+    write_signature(out, body.params(), body.result(), false);
     write_blob(out, code.bytes);
     out.word(code.relocations.len());
     for r in code.relocations {
@@ -203,7 +215,7 @@ fn encode(Body body) -> Vec<byte> {
     out.word(calls.len());
     for (name, proto) in calls {
         write_name(out, name);
-        write_signature(out, proto.params, proto.result);
+        write_signature(out, proto.params, proto.result, body.variadic(name));
     }
     write_sites(out, body.indirect_sites());
     write_sites(out, body.trap_sites());
@@ -258,9 +270,14 @@ impl Reader {
         return None;
     }
 
-    pub fn signature(bool named) -> Option<Prototype> {
-        let count = self.count(1)?;
-        if count > MAX_ARGUMENTS {
+    pub fn signature(bool named) -> Option<(Prototype, bool)> {
+        let raw = self.number(4)?;
+        let variadic = (raw & VARIADIC) != 0;
+        if variadic && !named {
+            return None;
+        }
+        let count = raw & (VARIADIC - 1);
+        if count > MAX_ARGUMENTS || count >= self.limit - self.at {
             return None;
         }
         let params: Vec<Width> = Vec::with_capacity(count);
@@ -284,7 +301,11 @@ impl Reader {
         } else if check_signature(params, result).is_err() {
             return None;
         }
-        return Some(new Prototype(params, result));
+        if variadic &&
+           (check_variadic(params, count).is_err() || check_variadic_result(result).is_err()) {
+            return None;
+        }
+        return Some((new Prototype(params, result), variadic));
     }
 
     pub fn sites(int size, int stride, bool traps) -> Option<Vec<(int, int)>> {
@@ -400,7 +421,7 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     }
     let target = read_target(r)?;
     let mode = read_frame(r, target)?;
-    let proto = r.signature(false)?;
+    let (proto, _) = r.signature(false)?;
     let code = r.blob()?;
     let machine = match target {
         Platform::Linux(cpu, _) => match cpu {
@@ -444,8 +465,8 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     let names = r.count(10)?;
     for _ in 0..names {
         let name = r.name(true)?;
-        let sig = r.signature(true)?;
-        if calls.declare(name, sig.params, sig.result) != Ok(true) {
+        let (sig, variadic) = r.signature(true)?;
+        if calls.declare_kind(name, sig.params, sig.result, variadic) != Ok(true) {
             return None;
         }
     }

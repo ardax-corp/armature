@@ -63,6 +63,11 @@ impl Body {
         return self.calls.ordered();
     }
 
+    /// A variadic declaration lists only its fixed parameter types.
+    pub fn variadic(string name) -> bool {
+        return self.calls.variadic(name);
+    }
+
     /// Resolve references without changing code layout. The resolver must
     /// return the same name for every occurrence of a (symbol, call) pair.
     pub fn rebind(fn(string, bool) -> string resolve) -> Result<Body, Error> {
@@ -70,7 +75,7 @@ impl Body {
         for (name, proto) in self.declarations() {
             let symbol = resolve(name, true);
             check_symbol(symbol)?;
-            let _ = calls.declare(symbol, proto.params, proto.result)?;
+            let _ = calls.declare_kind(symbol, proto.params, proto.result, self.variadic(name))?;
         }
         let refs: Vec<Relocation> = Vec::with_capacity(self.code.relocations.len());
         for r in self.code.relocations {

@@ -1,0 +1,94 @@
+use armature::Target;
+use armature::elf::Module;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::ir::Function;
+use armature::ir::verify;
+use armature::passes::remove_unused;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::portable::freeze;
+use armature::cache_codec::encode;
+use armature::cache_codec::decode;
+use armature::compile_unit::compile;
+use armature::targets::TargetSpec;
+use tests::{assert, matches};
+
+test("variadic verification checks the target, fixed count, promoted tail and prototype") {
+    let w = Width::I64;
+    let sig = new Prototype([w], w);
+    for n in [
+        Node::Variadic(-1, "", [0], sig, 1),
+        Node::Variadic(0, "both", [0], sig, 1),
+        Node::Variadic(-2, "", [0], sig, 1),
+        Node::Variadic(1, "", [0], sig, 1),
+        Node::Variadic(0, "", [0], sig, -1),
+        Node::Variadic(0, "", [0], sig, 2),
+        Node::Variadic(0, "", [], sig, 1),
+        Node::Variadic(0, "", [0], new Prototype([Width::I32], w), 1),
+        Node::Variadic(0, "", [0], new Prototype([w], Width::I128), 1),
+    ] {
+        assert!(infer([w], [n]).is_err());
+    }
+    for v in [Width::Bool, Width::F32] {
+        let proto = new Prototype([v], Width::Void);
+        assert!(infer([v], [Node::Variadic(-1, "f", [0], proto, 0)]).is_err());
+        assert!(infer([v], [Node::Variadic(-1, "f", [0], proto, 1)]).is_ok());
+    }
+}
+
+test("one variadic import accepts different tails and rejects fixed declarations") {
+    let m = Module::new(Target::SystemV64);
+    let w = Width::I64;
+    let d = Width::F64;
+    let f = Function::new([w, d], w);
+    assert!(m.declare_variadic("f", [w], w)?);
+    assert!(!m.declare_variadic("f", [w], w)?);
+    assert!(matches!(Err(Error::SignatureMismatch(_)), m.declare("f", [w], w)));
+    let _ = f.push(Node::Variadic(-1, "f", [0], new Prototype([w], w), 1));
+    f.output = f.push(Node::Variadic(-1, "f", [0, 1], new Prototype([w, d], w), 1));
+    let _ = m.function("ok", f)?;
+    let other = Function::new([w], w);
+    other.output = other.push(Node::Direct("f", [0], w));
+    assert!(matches!(Err(Error::SignatureMismatch(_)), m.function("bad", other)));
+    assert!(m.declare_variadic("f", [w, d], w).is_err());
+}
+
+test("variadic imports preserve the fixed prefix through snapshots, rebinding and disk cache") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::F64]);
+    let sig = new Prototype(b.params, w);
+    b.exit = Exit::Return(b.push(sig.variadic_direct("f", [0, 1], 1)));
+    let g = freeze(new Graph([b], w)).thaw();
+    let body = compile(TargetSpec::parse("x86_64")?, true, g)?;
+    let bound = body.rebind(fn (string _name, bool _call) => "alias")?;
+    assert!(bound.variadic("alias"));
+    let bytes = encode(bound);
+    let result = decode(bytes);
+    assert!(result.is_some());
+    if let Some(copy) = result {
+        let (name, proto) = copy.declarations()[0];
+        assert!(
+            name == "alias" &&
+            copy.variadic(name) &&
+            proto.params.len() == 1 &&
+            proto.params[0] == w,
+        );
+        assert!(encode(copy) == bytes);
+    }
+}
+
+test("dead code removal keeps variadic effects and remaps the pointer and arguments") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let _ = f.push(Node::Const(w, 42));
+    let ptr = f.push(Node::Load(w, 0));
+    let _ = f.push((new Prototype([w], w)).variadic_indirect(ptr, [ptr], 0));
+    f.output = 0;
+    let next = remove_unused(f);
+    assert!(next.nodes.len() == 2 && verify(next).is_ok());
+}

@@ -109,6 +109,20 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         Node::Reinterpret(w, v) => Node::Reinterpret(w, ids[v]),
         Node::Map(k, args) => Node::Map(k, remap_args(args, ids)),
         Node::Vector(k, args) => Node::Vector(k, remap_args(args, ids)),
+        Node::Variadic(
+            p,
+            name,
+            args,
+            sig,
+            fixed,
+        ) => {
+            let pointer = if p < 0 {
+                -1
+            } else {
+                ids[p]
+            };
+            Node::Variadic(pointer, name, remap_args(args, ids), sig, fixed)
+        },
         Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
         Node::Indirect(p, args, proto) => Node::Indirect(ids[p], remap_args(args, ids), proto),
         Node::IndirectAt(

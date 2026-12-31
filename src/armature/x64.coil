@@ -21,6 +21,7 @@ use armature::ir::FloatOp;
 use armature::scalar_graph::bank_usage;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
+use armature::convention::Variadic;
 use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
@@ -707,6 +708,15 @@ fn emit_body(
         }
         let is_call = false;
         match node {
+            // Variadic calls always cross the scalar argument banks,
+            // even for integer-only argument lists (SysV requires AL).
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
             // Value vectors are legalized before register allocation.
             Node::PackedCall(_, _) => {},
             Node::PackedDirect(_, _, _) => {},
@@ -1395,6 +1405,12 @@ fn normalize_bool(Code code, int dst, int src, bool wide) {
     code.x86_rr(0x0fb6, dst, dst, false);
 }
 
+// SysV requires an upper bound on the number of XMM arguments in AL.
+fn vector_count(Code code, int count) {
+    code.emit(0xb0); // MOV AL, imm8
+    code.emit(count);
+}
+
 // Baseline SSE2. XMM14 and XMM15 reload spills. R11 is never an argument.
 fn float_target(Machine m) -> FloatTarget {
     let abi = new Convention(
@@ -1408,6 +1424,7 @@ fn float_target(Machine m) -> FloatTarget {
         MixedReturn::Separate,
         ArgumentStack::Words,
         None,
+        Variadic::SysV(vector_count),
     );
     return new FloatTarget(
         abi,

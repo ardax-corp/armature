@@ -387,6 +387,20 @@ fn node(Code out, Node v) {
             ids(out, args);
             prototype(out, sig);
         },
+        Node::Variadic(
+            p,
+            name,
+            args,
+            sig,
+            fixed,
+        ) => {
+            out.emit(30);
+            number(out, p);
+            text(out, name);
+            ids(out, args);
+            prototype(out, sig);
+            number(out, fixed);
+        },
         Node::Direct(name, args, w) => {
             out.emit(23);
             text(out, name);

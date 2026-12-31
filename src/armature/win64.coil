@@ -3,6 +3,7 @@
 pub use armature::win64_record::Record;
 use armature::Artifact;
 use armature::Code;
+use armature::convention::Variadic;
 use armature::convention::ArgumentStack;
 use armature::convention::Buffer;
 use armature::convention::MixedReturn;
@@ -87,6 +88,7 @@ fn unary(Code code, Unary op, bool wide, int dst, int src) {
 fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
+    t.abi.variadic = Variadic::Windows;
     t.abi.stack = ArgumentStack::Positional;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;

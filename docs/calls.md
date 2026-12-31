@@ -28,6 +28,67 @@ ensure typed calls and definitions agree within one object. Declare external
 prototypes with `Module.declare` to check the first use too. You still need
 to match the linked C implementation.
 
+## Variadic C calls
+
+Use a variadic call whenever the C declaration ends in `...`, even when
+the call supplies no extra arguments. For example, this wrapper calls
+`snprintf(dst, capacity, format, n, x)`. Its caller supplies a format
+such as `"%d %.2f"` that matches the promoted arguments.
+
+```coil
+use armature::ir::{Function, Node, Prototype, Width};
+use armature::elf::Module;
+use armature::Target;
+
+fn main() {
+    let w = Width::I64;
+    let i = Width::I32;
+    let m = Module::new(Target::SystemV64);
+    let _ = m.declare_variadic("snprintf", [w, w, w], i)?;
+    let f = Function::new([w, w, w, i, Width::F64], i);
+    let sig = new Prototype(f.params, i);
+    f.output = f.push(sig.variadic_direct("snprintf", [0, 1, 2, 3, 4], 3));
+    let _ = m.function("format_pair", f)?;
+    let object = m.finish();
+}
+```
+
+The prototype lists **all** actual parameter types. The last argument
+to `variadic_direct` counts the fixed parameters. To call a function
+pointer use `sig.variadic_indirect(pointer_id, args, fixed)`, where
+`pointer_id` names an I64 value. Both helpers build `Node::Variadic`.
+The raw fields are pointer ID, symbol, argument IDs, prototype and fixed
+count. A named call uses pointer ID `-1`. A pointer call uses an empty symbol.
+
+Apply C's default promotions before building the tail. Use
+`Node::Convert(Conversion::Promote, id)` for F32 to F64 and
+`Conversion::BoolToI32` for Bool to I32. Sign- or zero-extend narrow
+integers to I32 as appropriate. The tail accepts I32, I64 and F64.
+Fixed parameters and results also accept F32 and Bool. A result can
+be Void. Aggregate, vector and I128 arguments and results, and defining
+a variadic callee with `va_arg`, are outside this interface.
+
+ELF, Mach-O, COFF and flat image modules can optionally check the fixed
+prefix up front with `declare_variadic`. Otherwise the first named call
+establishes it. Calls may vary the tail but must agree on the prefix,
+result and whether the function is variadic. Use `Body.variadic(name)`
+to interpret a cached body's declaration, which stores only the prefix.
+The verifier cannot check a format string or the linked implementation.
+
+| Target | Caller behaviour |
+| --- | --- |
+| System V x86-64, including macOS | Set AL to the number of FP argument registers used, including fixed arguments. |
+| Windows x64 | Copy FP arguments in the first four positions into the matching integer registers too. |
+| Linux AArch64 | Continue ordinary scalar placement. |
+| Apple Silicon | Place unnamed arguments in eight-byte stack slots after the aligned fixed stack area. |
+| RV64 LP64D | Pass unnamed doubles as raw bits through the integer argument bank and then the stack. |
+
+Target authors select a `Variadic` rule on `Convention`. Use
+`Variadic::Unsupported` to reject these calls. The SysV rule takes a
+callback to emit the vector count after all argument moves.
+See [the executable fixture](../testing/variadic.coil) and run
+`scripts/check-variadic.sh --cross` for Linux cross-target checks.
+
 ## Returning a record from a call
 
 To forward a two-field result unchanged, set `Function.output` or
@@ -1121,8 +1182,8 @@ for register assignments and stack placement.
   and SP on AArch64 and RV64. On [RV64](riscv64.md), sign-extend I32
   values through all 64 bits in registers and slots, including unsigned
   arguments and results. The other targets use only the low 32 bits.
-- Use fixed signatures with one result. Variadic
-  functions, aggregates outside the [integer](#small-structs-by-value),
+- Use one result and mark [variadic C calls](#variadic-c-calls) explicitly.
+  Aggregates outside the [integer](#small-structs-by-value),
   [large argument](#large-struct-arguments), [indirect result](#indirect-struct-results) and [floating-point](#floating-point-structs) subsets and
   unwinding across the call are unsupported. A discarded result still
   needs the correct result width.

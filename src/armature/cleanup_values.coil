@@ -2,6 +2,7 @@
 // retain the original call prototype, argument list and debug log.
 use collections::sort_by;
 use armature::cleanup_plan::scalar_inputs;
+use armature::cleanup_plan::scalar_name;
 use armature::cleanup_plan::check_call;
 use armature::cleanup_plan::check_owner;
 use armature::graph::Block;
@@ -9,6 +10,7 @@ use armature::graph::Graph;
 use armature::ir::Error;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::Node;
+use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::call_result;
 use armature::ir::check_symbol;
@@ -128,10 +130,7 @@ fn plan_values(
                 for arg in args {
                     let _ = seen.remove(arg);
                 }
-                let name = match node {
-                    Node::Direct(symbol, _, _) => symbol,
-                    default => "",
-                };
+                let name = scalar_name(node);
                 if !seen.is_empty() {
                     let merged = args;
                     for j in start..next {
@@ -141,11 +140,32 @@ fn plan_values(
                         }
                     }
                     let result = call_result(node);
-                    nodes[i] = if pointer < 0 {
-                        Node::Direct(name, merged, result)
+                    if let Node::Variadic(
+                        _,
+                        _,
+                        _,
+                        proto,
+                        fixed,
+                    ) = node {
+                        // Legalization verifies the allocator view as well.
+                        // Additional owner uses are all I64 and never part
+                        // of the fixed prefix or the emitted ABI arguments.
+                        let params = proto.params;
+                        for _ in args.len()..merged.len() {
+                            params.push(Width::I64);
+                        }
+                        nodes[i] = Node::Variadic(
+                            pointer,
+                            name,
+                            merged,
+                            new Prototype(params, result),
+                            fixed,
+                        );
+                    } else if pointer < 0 {
+                        nodes[i] = Node::Direct(name, merged, result);
                     } else {
-                        Node::Call(pointer, merged, result)
-                    };
+                        nodes[i] = Node::Call(pointer, merged, result);
+                    }
                 }
                 plan.push((ordinal, name, releases));
             }

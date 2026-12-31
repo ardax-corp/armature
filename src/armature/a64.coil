@@ -17,6 +17,7 @@ use armature::ir::FloatCmp;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
 use armature::scalar_graph::bank_usage;
+use armature::convention::Variadic;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
@@ -470,6 +471,14 @@ fn emit_body(
                 dst,
                 shared_fp,
             ),
+            // The scalar emitter handles all variadic calls.
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
             Node::Direct(_, _, _) => {
                 is_call = true;
             },
@@ -999,6 +1008,7 @@ fn float_target(Machine m) -> FloatTarget {
         MixedReturn::IntegerPair,
         ArgumentStack::Words,
         None,
+        Variadic::Aapcs,
     );
     return new FloatTarget(
         abi,

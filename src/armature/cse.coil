@@ -49,6 +49,13 @@ fn key(Node node) -> int {
         Node::Word(x, index) => (x + index + 31) & 63,
         Node::Join(x, y) => (x + 13 * y) & 63,
         Node::Words(x, y) => (x + 13 * y) & 63,
+        Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => -2,
         Node::Direct(_, _, _) => -2,
         Node::Indirect(_, _, _) => -2,
         Node::IndirectAt(

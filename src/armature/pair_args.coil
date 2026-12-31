@@ -210,6 +210,15 @@ impl PairPlan {
 
     /// The caller has checked the logical arguments against the prototype.
     pub fn lower_call(Block b, Node node) -> Result<Node, PlanError> {
+        if let Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) = node {
+            raise PlanError::InvalidScalar(-1);
+        }
         if is_packed_call(node) {
             raise PlanError::InvalidScalar(-1);
         }

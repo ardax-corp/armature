@@ -2,6 +2,7 @@
 // Legalize it once so even an owner with no ordinary uses is threaded
 // through new division-loop edges. Recover the original ABI at the end.
 use armature::cleanup_plan::scalar_inputs;
+use armature::cleanup_plan::scalar_name;
 use armature::flow::analyze_flow;
 use armature::flow::filled;
 use armature::graph::Graph;
@@ -79,13 +80,9 @@ fn restore_calls(
                     continue;
                 }
                 let (_, name, releases) = entries[plan.len()];
-                let actual = match nodes[i] {
-                    Node::Direct(symbol, _, _) => symbol,
-                    default => "",
-                };
-                let (old_ptr, old_args) = match scalar_inputs(
-                    allocation.blocks[block].nodes[index],
-                ) {
+                let actual = scalar_name(nodes[i]);
+                let old = allocation.blocks[block].nodes[index];
+                let (old_ptr, old_args) = match scalar_inputs(old) {
                     Some(pair) => pair,
                     None => {
                         raise Error::BadBody;
@@ -95,6 +92,29 @@ fn restore_calls(
                 // padding. Refuse an unrecognized rewrite before emitting code.
                 if name != actual || (ptr < 0) != (old_ptr < 0) || args.len() != old_args.len() {
                     raise Error::BadBody;
+                }
+                if let Node::Variadic(
+                    _,
+                    _,
+                    _,
+                    proto,
+                    fixed,
+                ) = old {
+                    if let Node::Variadic(
+                        _,
+                        _,
+                        _,
+                        current,
+                        prefix,
+                    ) = nodes[i] {
+                        if fixed != prefix ||
+                           proto.params != current.params ||
+                           proto.result != current.result {
+                            raise Error::BadBody;
+                        }
+                    } else {
+                        raise Error::BadBody;
+                    }
                 }
                 if previous != block {
                     ids = filled(types[block].len(), -1);

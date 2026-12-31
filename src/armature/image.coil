@@ -370,6 +370,11 @@ impl Module {
         return self.unit.declare(name, params, result);
     }
 
+    /// Supply only the named C parameters before the ellipsis.
+    pub fn declare_variadic(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.unit.declare_variadic(name, params, result);
+    }
+
     /// Flat images support the baseline Linux profiles only. In particular,
     /// a RISC-V host is not assumed to provide the vector extension.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {

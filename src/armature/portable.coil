@@ -52,6 +52,9 @@ enum Instruction {
     Reinterpret(Width, int),
     PackedCall(int, Vec<int>),
     PackedDirect(string, Vec<int>, Prototype),
+    // (-1, symbol) for a named call, (pointer ID, "") for an indirect call.
+    // Prototype includes the promoted tail. The final field counts fixed parameters.
+    Variadic(int, string, Vec<int>, Prototype, int),
 }
 
 fn freeze_node(Node v) -> Instruction {
@@ -90,6 +93,13 @@ fn freeze_node(Node v) -> Instruction {
         Node::Unary(op, id) => Instruction::Unary(op, id),
         Node::Call(p, args, w) => Instruction::Call(p, args, w),
         Node::Indirect(p, args, sig) => Instruction::Indirect(p, args, sig),
+        Node::Variadic(
+            p,
+            name,
+            args,
+            sig,
+            fixed,
+        ) => Instruction::Variadic(p, name, args, sig, fixed),
         Node::Direct(name, args, w) => Instruction::Direct(name, args, w),
         Node::Vector(k, args) => Instruction::Vector(k, args),
         Node::IndirectAt(
@@ -142,6 +152,13 @@ fn thaw_node(Instruction v, CallLog log) -> Node {
         Instruction::Unary(op, id) => Node::Unary(op, id),
         Instruction::Call(p, args, w) => Node::Call(p, args, w),
         Instruction::Indirect(p, args, sig) => Node::Indirect(p, args, sig),
+        Instruction::Variadic(
+            p,
+            name,
+            args,
+            sig,
+            fixed,
+        ) => Node::Variadic(p, name, args, sig, fixed),
         Instruction::Direct(name, args, w) => Node::Direct(name, args, w),
         Instruction::Vector(k, args) => Node::Vector(k, args),
         Instruction::IndirectAt(p, args, sig, key) => Node::IndirectAt(p, args, sig, key, log),

@@ -1438,7 +1438,7 @@ the pair and subsequent integer parameters go on the stack, with the
 pair aligned to 16 bytes. Generated code leaves X18 reserved and saves
 X29 and X30 together in a frame record for non-leaf functions.
 
-Both macOS targets support non-variadic calls and
+Both macOS targets support [variadic C calls](calls.md#variadic-c-calls) and
 [static data](#export-static-data). Use [macOS source maps](#macos-source-maps) for debugging. The Linux
 cross-link test runs both architectures in Unicorn, including
 [Apple-specific stack and wide argument cases](../tests/darwin.c).
@@ -1610,8 +1610,9 @@ can use XMM0–5 in integer-only functions, just like
 [standalone vector functions](vectors.md#selecting-the-platform-vector-abi).
 When scalar values use SIMD registers, inline kernels use XMM4 and XMM5.
 Kernels that exceed the available registers expand to scalar operations. Large local and outgoing allocations probe the stack in
-steps of at most 2 KiB before moving RSP. Variadic calls and DLL import
-tables are still pending.
+steps of at most 2 KiB before moving RSP. For [variadic C calls](calls.md#variadic-c-calls), the caller
+also populates the integer registers for floating-point arguments in
+the first four positions. DLL import tables are still pending.
 
 ### Windows x64 source maps
 

@@ -1,0 +1,90 @@
+// Mirror the C fixture's six 32-byte records. The first double is argument
+// four, so Win64 also exercises its register duplication rule.
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn format_call(bool indirect) -> Function {
+    let w = Width::I64;
+    let i = Width::I32;
+    let d = Width::F64;
+    // Destination, capacity, format, input records, optional function pointer.
+    let f = Function::new([w, w, w, w, w], i);
+    let args: Vec<int> = [0, 1, 2];
+    let types: Vec<Width> = [w, w, w];
+    for n in 0..6 {
+        for (offset, kind) in [(0, d), (8, i), (16, d), (24, w)] {
+            args.push(f.push(Node::LoadAt(kind, 3, n * 32 + offset)));
+            types.push(kind);
+        }
+    }
+    let target = if indirect {
+        4
+    } else {
+        -1
+    };
+    let name = if indirect {
+        ""
+    } else {
+        "snprintf"
+    };
+    f.output = f.push(Node::Variadic(target, name, args, new Prototype(types, i), 3));
+    return f;
+}
+
+// Calling snprintf alone cannot distinguish correct AL from a stray nonzero
+// byte. Observe the incoming register before the callee touches RAX.
+fn probe(int doubles, bool indirect) -> Function {
+    let i = Width::I32;
+    // Keep the zero case entirely integer-only to exercise backend selection.
+    let params: Vec<Width> = [Width::I64, i];
+    if doubles > 0 {
+        params.push(Width::F64);
+    }
+    let f = Function::new(params, i);
+    let args: Vec<int> = [1];
+    let types: Vec<Width> = [i];
+    for _ in 0..doubles {
+        args.push(2);
+        types.push(Width::F64);
+    }
+    let target = if indirect {
+        0
+    } else {
+        -1
+    };
+    let name = if indirect {
+        ""
+    } else {
+        "read_al"
+    };
+    f.output = f.push(Node::Variadic(target, name, args, new Prototype(types, i), 1));
+    return f;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (suffix, indirect) in [("direct", false), ("indirect", true)] {
+        let _ = m.function("format_" + suffix, format_call(indirect))?;
+        if argv[1] == "x86_64" {
+            for n in [0, 3, 10] {
+                let _ = m.function("probe_" + suffix + n.show(), probe(n, indirect))?;
+            }
+        }
+    }
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

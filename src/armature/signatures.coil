@@ -1,10 +1,16 @@
 use collections::map::HashMap;
 use armature::ir::{Error, Node, Width, infer, Prototype};
 
+class Declaration {
+    pub params: Vec<Width>,
+    pub result: Width,
+    pub variadic: bool,
+}
+
 /// Stage only new names until the object writer accepts the entire definition.
 /// Keep this independent of the target, object format and relocation layout.
 class Signatures {
-    known: HashMap<string, Prototype>,
+    known: HashMap<string, Declaration>,
 }
 
 impl Signatures {
@@ -13,7 +19,26 @@ impl Signatures {
     }
 
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.declare_kind(name, params, result, false);
+    }
+
+    pub fn variadic(string name) -> bool {
+        if let Some(entry) = self.known.get(name) {
+            return entry.variadic;
+        }
+        return false;
+    }
+
+    pub fn declare_kind(
+        string name,
+        Vec<Width> params,
+        Width result,
+        bool variadic,
+    ) -> Result<bool, Error> {
         if let Some(old) = self.known.get(name) {
+            if old.variadic != variadic {
+                raise Error::SignatureMismatch(name);
+            }
             if old.result != result || old.params != params {
                 raise Error::SignatureMismatch(name);
             }
@@ -23,7 +48,7 @@ impl Signatures {
         for width in params {
             snapshot.push(width);
         }
-        return Ok(self.known.insert(name, new Prototype(snapshot, result)));
+        return Ok(self.known.insert(name, new Declaration(snapshot, result, variadic)));
     }
 
     pub fn begin(string name, Vec<Width> params, Width result) -> Result<Signatures, Error> {
@@ -38,10 +63,21 @@ impl Signatures {
         Vec<Width> params,
         Width result,
     ) -> Result<unit, Error> {
+        self.stage_kind(pending, name, params, result, false)?;
+        return Ok(());
+    }
+
+    fn stage_kind(
+        Signatures pending,
+        string name,
+        Vec<Width> params,
+        Width result,
+        bool variadic,
+    ) -> Result<unit, Error> {
         if self.known.contains(name) {
-            let _ = self.declare(name, params, result)?;
+            let _ = self.declare_kind(name, params, result, variadic)?;
         } else {
-            let _ = pending.declare(name, params, result)?;
+            let _ = pending.declare_kind(name, params, result, variadic)?;
         }
         return Ok(());
     }
@@ -59,6 +95,38 @@ impl Signatures {
         Vec<Width> widths,
     ) -> Result<bool, Error> {
         for node in nodes {
+            if let Node::Variadic(
+                -1,
+                name,
+                _,
+                proto,
+                fixed,
+            ) = node {
+                if fixed < 0 || fixed > proto.params.len() {
+                    raise Error::SignatureMismatch(name);
+                }
+                // Only allocate the prefix for the first use of this symbol.
+                let previous = match self.known.get(name) {
+                    Some(sig) => Some(sig),
+                    None => pending.known.get(name),
+                };
+                if let Some(old) = previous {
+                    if !old.variadic || old.result != proto.result || old.params.len() != fixed {
+                        raise Error::SignatureMismatch(name);
+                    }
+                    for i in 0..fixed {
+                        if old.params[i] != proto.params[i] {
+                            raise Error::SignatureMismatch(name);
+                        }
+                    }
+                } else {
+                    let prefix: Vec<Width> = Vec::with_capacity(fixed);
+                    for i in 0..fixed {
+                        prefix.push(proto.params[i]);
+                    }
+                    let _ = pending.known.insert(name, new Declaration(prefix, proto.result, true));
+                }
+            }
             if let Node::PackedDirect(name, _, proto) = node {
                 self.stage(pending, name, proto.params, proto.result)?;
             }
@@ -71,6 +139,9 @@ impl Signatures {
                     None => pending.known.get(name),
                 };
                 if let Some(old) = previous {
+                    if old.variadic {
+                        raise Error::SignatureMismatch(name);
+                    }
                     if old.result != result || old.params.len() != args.len() {
                         raise Error::SignatureMismatch(name);
                     }
@@ -86,7 +157,7 @@ impl Signatures {
                     for arg in args {
                         types.push(widths[arg]);
                     }
-                    let _ = pending.known.insert(name, new Prototype(types, result));
+                    let _ = pending.known.insert(name, new Declaration(types, result, false));
                 }
             }
         }
@@ -96,7 +167,7 @@ impl Signatures {
     pub fn ordered() -> Vec<(string, Prototype)> {
         let items: Vec<(string, Prototype)> = Vec::with_capacity(self.known.len());
         for entry in self.known {
-            items.push((entry.key, entry.value));
+            items.push((entry.key, new Prototype(entry.value.params, entry.value.result)));
         }
         return items;
     }
@@ -104,7 +175,8 @@ impl Signatures {
     /// Recheck a precompiled body's named calls against this module.
     pub fn stage_all(Signatures pending, Signatures incoming) -> Result<unit, Error> {
         for entry in incoming.known {
-            self.stage(pending, entry.key, entry.value.params, entry.value.result)?;
+            let proto = entry.value;
+            self.stage_kind(pending, entry.key, proto.params, proto.result, entry.value.variadic)?;
         }
         return Ok(());
     }

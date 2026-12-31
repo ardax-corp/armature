@@ -312,6 +312,17 @@ class Prototype {
     pub result: Width,
 }
 
+impl Prototype {
+    /// Include the promoted argument types after the fixed prefix in params.
+    pub fn variadic_direct(string name, Vec<int> args, int fixed) -> Node {
+        return Node::Variadic(-1, name, args, self, fixed);
+    }
+
+    pub fn variadic_indirect(int pointer, Vec<int> args, int fixed) -> Node {
+        return Node::Variadic(pointer, "", args, self, fixed);
+    }
+}
+
 // Shared limit for native signatures, block transfers and calls.
 const MAX_ARGUMENTS = 256;
 
@@ -517,11 +528,21 @@ enum Node {
     PackedCall(int, Vec<int>),
     // Keep the logical prototype for module-wide declaration checks.
     PackedDirect(string, Vec<int>, Prototype),
+    // (-1, symbol) for a named call, (pointer ID, "") for an indirect call.
+    // Prototype includes the promoted tail. The final field counts fixed parameters.
+    Variadic(int, string, Vec<int>, Prototype, int),
 }
 
 // A named call has no pointer operand to allocate.
 fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     return match node {
+        Node::Variadic(
+            p,
+            _,
+            args,
+            _,
+            _,
+        ) => Some((p, args)),
         Node::PackedDirect(_, args, _) => Some((-1, args)),
         Node::PackedCall(p, args) => Some((p, args)),
         Node::Indirect(p, args, _) => Some((p, args)),
@@ -585,6 +606,13 @@ fn operands(Node node) -> (int, int) {
         Node::Call(_, _, _) => (-1, -1),
         Node::Indirect(_, _, _) => (-1, -1),
         Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => (-1, -1),
+        Node::Variadic(
             _,
             _,
             _,
@@ -708,6 +736,13 @@ fn call_result(Node node) -> Width {
     return match node {
         Node::PackedCall(_, _) => Width::I64Pair,
         Node::PackedDirect(_, _, _) => Width::I64Pair,
+        Node::Variadic(
+            _,
+            _,
+            _,
+            proto,
+            _,
+        ) => proto.result,
         Node::Direct(_, _, w) => w,
         Node::Call(_, _, w) => w,
         Node::Indirect(_, _, proto) => proto.result,
@@ -772,6 +807,15 @@ fn is_flag_word(Vec<Node> nodes, int params, int id) -> bool {
 fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
     for node in nodes {
         if let Some(_) = local_slot(node) {
+            return true;
+        }
+        if let Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) = node {
             return true;
         }
         if indirect_call(node) {
@@ -924,6 +968,41 @@ fn checked_indirect(
     Prototype prototype,
 ) -> Result<Width, Error> {
     check_address(widths, id, pointer)?;
+    return checked_arguments(widths, id, args, prototype);
+}
+
+fn check_variadic_result(Width result) -> Result<unit, Error> {
+    if result == Width::I128 || record_width(result) || buffer_result(result) || is_vector(result) {
+        raise Error::Unsupported("variadic calls require a scalar or void result");
+    }
+    return Ok(());
+}
+
+fn check_variadic(Vec<Width> params, int fixed) -> Result<unit, Error> {
+    if fixed < 0 || fixed > params.len() {
+        raise Error::Unsupported("invalid fixed parameter count");
+    }
+    let i = 0;
+    for w in params {
+        if w != Width::I32 && w != Width::I64 && w != Width::F64 {
+            if w != Width::Bool && w != Width::F32 {
+                raise Error::Unsupported("variadic calls require scalar arguments up to 64 bits");
+            }
+            if i >= fixed {
+                raise Error::Unsupported("promote variadic Bool to I32 and F32 to F64");
+            }
+        }
+        i += 1;
+    }
+    return Ok(());
+}
+
+fn checked_arguments(
+    Vec<Width> widths,
+    int id,
+    Vec<int> args,
+    Prototype prototype,
+) -> Result<Width, Error> {
     let params = prototype.params;
     if args.len() != params.len() {
         raise Error::CallArity(id, params.len(), args.len());
@@ -1090,6 +1169,25 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 check_address(widths, id, address)?;
             }
             return Ok(Width::I64);
+        },
+        Node::Variadic(
+            pointer,
+            name,
+            args,
+            proto,
+            fixed,
+        ) => {
+            if pointer == -1 {
+                check_symbol(name)?;
+            } else {
+                if name != "" {
+                    raise Error::BadSymbol;
+                }
+                check_address(widths, id, pointer)?;
+            }
+            check_variadic(proto.params, fixed)?;
+            check_variadic_result(proto.result)?;
+            return checked_arguments(widths, id, args, proto);
         },
         Node::Direct(name, args, w) => {
             check_symbol(name)?;

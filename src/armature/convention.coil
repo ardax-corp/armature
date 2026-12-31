@@ -4,6 +4,8 @@ use armature::ir::record_width;
 use armature::ir::single_result;
 use armature::ir::buffer_result;
 use armature::ir::check_signature;
+use armature::ir::check_variadic;
+use armature::ir::check_variadic_result;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::floating;
@@ -56,7 +58,16 @@ class Signature {
     pub stack_bytes: int,
 }
 
-/// Non-variadic scalar convention with separate integer and FP banks.
+enum Variadic {
+    Unsupported,
+    SysV(fn(Code, int) -> unit),
+    Windows,
+    Aapcs,
+    Apple,
+    RiscV,
+}
+
+/// Scalar convention with separate integer and FP banks.
 class Convention {
     pub integer: Abi,
     pub floats: Vec<int>,
@@ -71,6 +82,7 @@ class Convention {
     // Optional fixed entry sequence, paired with the machine return
     // and trap callbacks. Account for its size in integer.entry_bytes.
     pub setup: Option<fn(Code) -> unit>,
+    pub variadic: Variadic,
 }
 
 impl Convention {
@@ -84,6 +96,56 @@ impl Convention {
     pub fn stack_end(int bytes, Width w) -> int {
         let size = self.stack_size(w);
         return ((bytes + size - 1) & -size) + size;
+    }
+
+    /// Classify a C call after default argument promotions. The first
+    /// fixed parameters are named. The call emitter supplies the SysV
+    /// vector count and mirrors Win64 FP arguments in their integer slots.
+    pub fn classify_variadic(
+        Vec<Width> params,
+        Width result,
+        int fixed,
+    ) -> Result<Signature, Error> {
+        if params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(params.len());
+        }
+        check_variadic(params, fixed)?;
+        check_variadic_result(result)?;
+        match self.variadic {
+            Variadic::Unsupported => {
+                raise Error::Unsupported("variadic calls");
+            },
+            Variadic::Apple => {
+                // Named stack arguments retain natural packing. The
+                // unnamed area starts at the next word and uses one
+                // full word per promoted scalar, even for I32.
+                let named: Vec<Width> = Vec::with_capacity(fixed);
+                for i in 0..fixed {
+                    named.push(params[i]);
+                }
+                let sig = self.classify(named, result)?;
+                for _ in fixed..params.len() {
+                    sig.args.push(Location::Stack(sig.stack_bytes));
+                    sig.stack_bytes += 8;
+                }
+                return Ok(sig);
+            },
+            Variadic::RiscV => {
+                // LP64D uses the integer convention for unnamed doubles.
+                // Only change the placement widths, leaving the original
+                // F64 types available for bitwise transfers at the call.
+                let slots = params;
+                for i in fixed..params.len() {
+                    if params[i] == Width::F64 {
+                        slots[i] = Width::I64;
+                    }
+                }
+                return self.classify(slots, result);
+            },
+            default => {
+                return self.classify(params, result);
+            },
+        }
     }
 
     pub fn classify(Vec<Width> params, Width result) -> Result<Signature, Error> {
