@@ -106,6 +106,8 @@ shared class CallLog {
 class Code {
     // Known block offset during a graph jump or branch callback, else -1.
     pub branch_destination: int,
+    // Only set for a deferred graph edge with a range-checked retry.
+    pub short_forward: bool,
     pending: Vec<(CallLog, int, int)>,
     relocations: Vec<Relocation>,
     bytes: Vec<byte>,
@@ -124,13 +126,13 @@ impl Code {
     }
 
     pub static fn reserve(int capacity) -> Code {
-        return new Code(-1, Vec::new(), Vec::new(), Vec::with_capacity(capacity));
+        return new Code(-1, false, Vec::new(), Vec::new(), Vec::with_capacity(capacity));
     }
 
     /// Append out-of-line code to a completed layout. Its existing
     /// relocation offsets stay valid and call logs were already committed.
     pub static fn resume_artifact(Artifact body) -> Code {
-        return new Code(-1, Vec::new(), body.relocations, body.bytes);
+        return new Code(-1, false, Vec::new(), body.relocations, body.bytes);
     }
 
     pub fn relocate(RelocKind kind, string symbol, int addend) {
@@ -343,7 +345,11 @@ impl Code {
 
     // A local forward branch within a single bounded instruction sequence.
     pub fn patch_x86_short(int site) -> bool {
-        let distance = self.offset() - site - 1;
+        return self.patch_forward_byte(site, self.offset());
+    }
+
+    pub fn patch_forward_byte(int site, int dest) -> bool {
+        let distance = dest - site - 1;
         if distance < 0 || distance > 127 {
             return false;
         }

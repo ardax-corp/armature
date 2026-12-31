@@ -300,14 +300,27 @@ displacement from its end fits in eight bits and returns -1 to tell
 its patch callback that no work remains. No callback may resize an
 instruction during patching.
 
-With `far` false, return a site for `resolve`. A range miss causes one
-retry of the whole graph with `far` true. Emit a sequence such as an
-inverted condition over an unconditional jump, returning a site for
-`patch`. Both callbacks receive the returned site and an absolute destination
-byte offset in the current buffer. Read an instruction with `code.read_word(site)` and rewrite it
-with `code.replace_word(site, bits)`. A second range miss produces
-`JumpRange`. Keep node emission and placement replayable, since a retry
-uses a fresh code buffer and repeats the callbacks.
+For a forward block edge, `code.short_forward` allows a target to try a
+short encoding. Ignore it for fixed-width jumps. On x86-64 a two-byte
+jump reserves a displacement byte at `site` and returns `-2 - site`.
+Both patch callbacks decode that token and accept distances from 0
+through 127 bytes after the instruction. Outside that range they return
+false. A local branch over edge moves does not receive this hint.
+
+For conditional branches with `far` false, return a site for `resolve`.
+With `far` true, return a site for `patch`. A target can emit an inverted
+condition over an unconditional jump. Unconditional jumps always use
+`patch`. Both callbacks receive the site and an absolute byte offset in
+the current buffer. Read a word with `code.read_word(site)` and rewrite
+it with `code.replace_word(site, bits)`.
+
+Keep emission replayable. On a range miss the driver retries with
+`far` true, disabling `short_forward` for the forward sites that missed.
+Other forward sites may still have the hint on this retry. If widening
+pushes another site out of range, one final layout disables the hint
+everywhere. A remaining range miss produces `JumpRange`. Each attempt
+uses the same register placements and a fresh code buffer. Only the
+successful layout publishes call and trap offsets.
 
 For a complete operand walk, first check `ir::variable_inputs(node)`.
 If it returns `None`, use `ir::fixed_inputs(node)` and visit every

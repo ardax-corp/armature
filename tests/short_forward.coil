@@ -1,0 +1,219 @@
+use armature::CallLog;
+use armature::Code;
+use armature::branches::GraphCompiler;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::generate_graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::Stop;
+use armature::inline_debug::compile_with;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use armature::inspect_target::profile;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::machine::Machine;
+use armature::object::artifact_sites;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn edge(int index) -> Edge {
+    return new Edge(index, Vec::new());
+}
+
+// Emit exactly the requested gap independently of instruction selection.
+fn pad(Code code, Machine t, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+    for node in nodes {
+        if let Node::Const(_, count) = node {
+            for _ in 0..count {
+                code.emit(0x90);
+            }
+        }
+    }
+}
+
+fn rel32(Vec<byte> bytes, int end) -> int {
+    let disp = 0;
+    for i in 0..4 {
+        disp |= (bytes[end - 4 + i] as int) << (i * 8);
+    }
+    return end + disp;
+}
+
+test("x64 forward jumps include +127 but exclude +128 from the short range") {
+    let compiler = GraphCompiler::new(native_machine(Native::SystemV64), pad);
+    let w = Width::I32;
+    for conditional in [false, true] {
+        for distance in [127, 128] {
+            let entry = Block::new([w]);
+            entry.exit = if conditional {
+                Exit::Branch(0, edge(2), edge(1))
+            } else {
+                Exit::Jump(edge(2))
+            };
+            let gap = Block::new(Vec::new());
+            let _ = gap.push(Node::Const(w, distance));
+            gap.exit = Exit::Jump(edge(2));
+            let end = Block::new(Vec::new());
+            end.exit = Exit::Return(end.push(Node::Const(w, 0)));
+            let bytes = generate_graph(compiler, new Graph([entry, gap, end], w))?;
+            // The conditional starts after TEST on the input register.
+            let start = if conditional {
+                3
+            } else {
+                0
+            };
+            let next = start + 2;
+            if distance == 127 {
+                let op = if conditional {
+                    0x75
+                } else {
+                    0xeb
+                };
+                assert!(bytes[start] == op as byte && bytes[start + 1] == 127 as byte);
+            } else {
+                if conditional {
+                    assert!(bytes[start] == 0x0f as byte && bytes[start + 1] == 0x85 as byte);
+                    next = start + 6;
+                } else {
+                    assert!(bytes[start] == 0xe9 as byte);
+                    next = start + 5;
+                }
+                assert!(rel32(bytes, next) == next + distance);
+            }
+            assert!(bytes[next + distance - 1] == 0x90 as byte);
+            assert!(bytes[next + distance] != 0x90 as byte);
+        }
+    }
+}
+
+test("a widening forward jump can push an enclosing condition beyond +127") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Branch(0, edge(2), edge(1));
+    // Initially JNE clears 125 NOPs and a two-byte JMP. JMP must skip
+    // 128 bytes, so its five-byte form moves JNE's destination to +130.
+    let inner = Block::new(Vec::new());
+    let _ = inner.push(Node::Const(w, 125));
+    inner.exit = Exit::Jump(edge(3));
+    let gap = Block::new(Vec::new());
+    let _ = gap.push(Node::Const(w, 128));
+    gap.exit = Exit::Jump(edge(3));
+    let done = Block::new(Vec::new());
+    done.exit = Exit::Return(done.push(Node::Const(w, 0)));
+    let compiler = GraphCompiler::new(native_machine(Native::SystemV64), pad);
+    let bytes = generate_graph(compiler, new Graph([entry, inner, gap, done], w))?;
+    let branch = 3; // TEST
+    let jump = branch + 6 + 125;
+    assert!(bytes[branch] == 0x0f as byte && bytes[branch + 1] == 0x85 as byte);
+    assert!(bytes[jump] == 0xe9 as byte);
+    assert!(rel32(bytes, branch + 6) == jump + 5);
+    assert!(rel32(bytes, jump + 5) == jump + 5 + 128);
+}
+
+fn mixed(CallLog calls, TrapLog traps) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cond = entry.push(Node::Apply(Binary::LtU, 0, 1));
+    entry.exit = Exit::Branch(cond, edge(2), edge(1));
+    let prepare = Block::new(Vec::new());
+    let _ = prepare.push(Node::Direct("prepare", [], w));
+    prepare.exit = Exit::Jump(edge(3));
+    let indirect = Block::new(Vec::new());
+    let pointer = indirect.push(Node::Address("callback"));
+    let x = indirect.push(Node::IndirectAt(pointer, [], new Prototype([], w), 11, calls));
+    let zero = indirect.push(Node::Const(w, 0));
+    let skip = indirect.push(Node::Apply(Binary::Ne, x, zero));
+    indirect.exit = Exit::Branch(skip, edge(6), edge(3));
+    let check = Block::new(Vec::new());
+    let ok = check.push(Node::Direct("check", [], Width::I32));
+    check.exit = Exit::Branch(ok, edge(4), edge(5));
+    let jump = Block::new(Vec::new());
+    jump.exit = Exit::Jump(edge(6));
+    let gap = Block::new(Vec::new());
+    let reason = gap.push(Node::Const(w, 1));
+    let site = reason;
+    for _ in 0..80 {
+        site = gap.push(Node::Apply(Binary::Add, site, site));
+    }
+    gap.exit = Exit::TrapAt(reason, site, 23, traps);
+    let done = Block::new(Vec::new());
+    let addr = done.push(Node::Address("data"));
+    done.exit = Exit::Return(done.push(Node::Direct("finish", [addr], w)));
+    return new Graph([entry, prepare, indirect, check, jump, gap, done], w);
+}
+
+test("x64 mixed forward jumps preserve call, trap, relocation and debug positions") {
+    for arch in ["x86_64", "x86_64-macos", "x86_64-windows"] {
+        let calls = new CallLog([]);
+        let traps = new TrapLog([]);
+        let g = mixed(calls, traps);
+        let positions: Vec<Source> = Vec::new();
+        for i in 0..g.blocks.len() {
+            for _ in 0..(g.blocks[i].nodes.len() + 1) {
+                positions.push(new Source("forward.coil", i + 1, 1));
+            }
+        }
+        let stop = new Stop(6, 1, [new Watch(0, "address", Scalar::I64)]);
+        let input = watched(g, positions, [stop])?;
+        let out = compile_with(profile(TargetSpec::parse(arch)?, true)?, input)?;
+        let bytes = out.artifact.bytes;
+        let rows = out.rows(9);
+        assert!(rows.len() == 8);
+        for i in 0..7 {
+            assert!(
+                rows[i].id == 9 && rows[i].line == i + 1 && rows[i].offset < rows[i + 1].offset,
+            );
+        }
+        let prepare = rows[1].offset;
+        let indirect = rows[2].offset;
+        let check = rows[3].offset;
+        let jump = rows[4].offset;
+        let gap = rows[5].offset;
+        let done = rows[6].offset;
+        // Two crossing short jumps, then a near JNE spanning a short JE and a near JMP.
+        assert!(
+            bytes[prepare - 2] == 0x75 as byte && prepare + (bytes[prepare - 1] as int) == indirect,
+        );
+        assert!(
+            bytes[indirect - 2] == 0xeb as byte && indirect + (bytes[indirect - 1] as int) == check,
+        );
+        assert!(bytes[check - 6] == 0x0f as byte && bytes[check - 5] == 0x85 as byte);
+        assert!(rel32(bytes, check) == done);
+        assert!(bytes[jump - 2] == 0x74 as byte && jump + (bytes[jump - 1] as int) == gap);
+        assert!(jump + 5 == gap && bytes[jump] == 0xe9 as byte && done - gap > 127);
+        assert!(rel32(bytes, gap) == done);
+
+        assert!(calls.sites.len() == 1 && traps.sites.len() == 1);
+        let (key, pc) = calls.sites[0];
+        assert!(key == 11 && indirect < pc && pc < check && bytes[pc + 1] == 0xff as byte);
+        assert!(traps.sites[0] == (23, done));
+        assert!(bytes[done - 2] == 0x0f as byte && bytes[done - 1] == 0x0b as byte);
+        let sites = artifact_sites(bytes, out.artifact.relocations, true)?;
+        assert!(
+            sites.len() == 5 && sites[1] == (indirect, "callback") && sites[3] == (done, "data"),
+        );
+        let scopes = out.scopes(9);
+        assert!(scopes.len() == 1 && scopes[0].id == 9 && rows[7].line == 7);
+        let marker = rows[7].offset;
+        assert!(scopes[0].start == marker && scopes[0].end == marker + 1);
+        assert!(bytes[marker] == 0x90 as byte);
+        for (i, name, start, end) in [
+            (0, "prepare", prepare, indirect - 2),
+            (2, "check", check, jump - 2),
+            (4, "finish", marker + 1, bytes.len()),
+        ] {
+            let (at, symbol) = sites[i];
+            assert!(symbol == name && at >= start && at + 5 <= end);
+            assert!(out.artifact.relocations[i].offset == at + 1 && bytes[at] == 0xe8 as byte);
+        }
+    }
+}

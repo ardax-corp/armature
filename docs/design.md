@@ -1109,8 +1109,13 @@ On x86-64, a jump to an already emitted block can use a two-byte
 instruction when the displacement from its end fits in a signed byte.
 In the `nested` benchmark the inner conditional saves four bytes and
 the outer jump saves three, reducing both layouts from 48 to 41 bytes.
-Scheduling can also move the overflow trap after its checks, changing
-which branches have known destinations at emission time.
+Short forward graph jumps reduce that further to 37 bytes. The same
+change takes `mixed` from 104 to 90 bytes, `checked` from 119 to 100,
+and 64 diamonds from 2,180 to 1,540 in both layouts. The
+[branch retry protocol](targets.md#instruction-callbacks) keeps offsets in the final layout
+without shifting existing relocations. The extra emission work applies
+when a displacement misses its range. A cascade can require three
+layouts and leave some eligible forward jumps long.
 
 ### Function-wide analysis cost
 

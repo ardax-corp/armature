@@ -1350,6 +1350,17 @@ fn frame_change(Code code, int size, bool enter) {
 // the end of the two-byte instruction is exact. Return -1 for an already
 // resolved edge. Only the x64 patch callback interprets this sentinel.
 fn relative_jump(Code code, int cc) -> int {
+    if code.short_forward {
+        code.emit(if cc < 0 {
+            0xeb
+        } else {
+            cc - 0x10
+        });
+        let site = code.offset();
+        code.emit(0);
+        // Reserve -1 for a fully encoded backward jump.
+        return -2 - site;
+    }
     let dest = code.branch_destination;
     if dest >= 0 {
         let delta = dest - code.offset() - 2;
@@ -1387,6 +1398,9 @@ fn jump(Code code, int condition) -> int {
 fn patch(Code code, int site, int dest) -> bool {
     if site == -1 {
         return true;
+    }
+    if site < -1 {
+        return code.patch_forward_byte(-2 - site, dest);
     }
     return code.patch_x86(site, dest);
 }
