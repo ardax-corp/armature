@@ -172,6 +172,7 @@ array_body OWN_STATUS, status$own, construct
 three_args CHILD_REF, child, child
 three_args CHILD_VALUE, value, child
 four_args MAYBE_CHILD, maybe_child, child
+four_args MAYBE_CHILD_OWN, maybe_child$own, child
 four_args PICKED_VALUE, picked_value, forward
 four_args PICKED_FAILURE, picked_failure, forward
 four_args PICKED_SUCCESS, picked_success, forward

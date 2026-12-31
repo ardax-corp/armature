@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 3023 retains and 1821 release calls to the
-real runtime. Of these calls, 360 retains and 246 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 3031 retains and 1863 release calls to the
+real runtime. Of these calls, 360 retains and 263 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3940,6 +3940,32 @@ the context before using the result and drain the queue as described
 [above](#read-a-field-from-a-temporary-payload). The adapter requires
 a single block for an ordinary parent or a checked tag branch with
 two immediate return blocks for a one-word option or result.
+
+For a last-use call, compile both consuming entries from the same
+archive. The [owning test](../tests/owned_child.c) checks aliased inputs,
+both branches and the cleanup queue at each failure site.
+
+```bash
+scripts/archive-object.sh target/child.ccoil 'optional$own,maybe_child$own' \
+    x86_64 target/owned-child.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables --optimize
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_child.c target/owned-child.o -o target/check-owned-child
+target/check-owned-child
+```
+
+Pass the same arguments to `maybe_child$own` as to `maybe_child`, but
+transfer one reference for each nonempty parent and one for the fallback.
+Aliased arguments still need separate references. Release only the
+returned leaf on success.
+
+The selector consumes both option words and releases the unselected
+one. On `None`, the caller receives the original fallback without a
+retain. On `Some`, the function releases the fallback before reading
+the selected parent, retains the leaf and then releases the parent.
+If the selector reports a panic, cleanup receives only the fallback.
+If the field check fails, cleanup receives only the selected parent.
+The adapter checks the consuming signature, the order in which the
+three cleanup slots are cleared and the tag guarding the field read.
 
 #### Consume an option or result
 

@@ -1365,12 +1365,13 @@ def constructors():
     reject(data.replace(miss, wrong), "does not dominate", "saved_value", "--coil-rc")
 
 
-def niche_owned_body(archive, name):
-    # These consuming variants have no cleanup pad. Bound each at its
-    # absent paired body after the fixed-width type and label header.
+def niche_owned_body(archive, name, pad=False):
+    # Skip the fixed-width type and label header, then stop after the
+    # absent paired body index (two consecutive indices with a cleanup pad).
     key = struct.pack("<I", len(name)) + name.encode()
     start = archive.index(key, archive.index(b"CNMIR"))
-    end = archive.index(b"\xff" * 4, start + len(key) + 8) + 4
+    size = 8 if pad else 4
+    end = archive.index(b"\xff" * size, start + len(key) + 8) + size
     return archive[start:end]
 
 
@@ -1585,6 +1586,66 @@ def child_checks():
                 b"pick(a, b, first)", b"return pick(a, b, first).leaf.x",
                 b"return pick(a, b, first).leaf.x", b"optional(a, b, first)", b"return t.leaf"]
             Path(f"target/{arch}-child{suffix}.o").write_bytes(run.stdout)
+
+    archive = Path("target/child.ccoil").read_bytes()
+    pick, consume = "optional$own", "maybe_child$own"
+    selector = niche_owned_body(archive, pick)
+    # This entry ends in two absent pair indices, for the cleanup pad
+    # and then the enclosing function.
+    caller = niche_owned_body(archive, consume, pad=True)
+    names = pick + "," + consume
+    prefix = header + struct.pack("<I", 2)
+    data = prefix + selector + caller
+
+    def mutate(fmt, old, new, diagnostic):
+        original = struct.pack(fmt, *old)
+        assert caller.count(original) == 1
+        changed = caller.replace(original, struct.pack(fmt, *new))
+        reject(prefix + selector + changed, diagnostic, names, *options)
+
+    # Each parent argument must transfer exactly once. Keep the fallback
+    # in its home across the call and clear it before the field read.
+    target, = struct.unpack_from("<I", selector, len(pick) + 8)
+    call = (8, 4, 0, 0, target, 3, 0, 1, 2)
+    mutate("<BIB6I", call, (*call[:-2], 0, 2), "wrong MIR consuming selector argument")
+    for slot, token in enumerate((10, 12, 24)):
+        mutate("<B3I", (34, token, slot, token - 1), (34, token, (slot + 1) % 3, token - 1),
+               "unexpected MIR cleanup word")
+    for token, value in ((13, 4), (14, 3), (16, 4)):
+        mutate("<BIIB", (53, token, value, 0), (53, token, 0, 0), "wrong MIR niche release")
+    mutate("<BIIB", (52, 15, 7, 0), (52, 15, 3, 0), "wrong MIR temporary field retain")
+    mutate("<B3I", (1, 5, 1, 2), (1, 5, 2, 1), "unguarded MIR niche payload")
+    for value in (3, 7):
+        mutate("<BBIBI", (2, 1, value, 0, 0), (2, 1, 6, 0, 0),
+               "wrong MIR consuming selector return")
+
+    # Borrowed and consuming selectors have identical native signatures.
+    borrowed = bodies["optional"]
+    label, = struct.unpack_from("<I", borrowed, len("optional") + 8)
+    wrong = caller.replace(struct.pack("<BIB6I", *call),
+                           struct.pack("<BIB6I", *call[:4], label, *call[5:]))
+    for order, section in (("optional," + consume, borrowed + wrong),
+                           (consume + ",optional", wrong + borrowed)):
+        reject(prefix + section, "managed MIR call signature mismatch", order, *options)
+
+    # Resolve the caller first. Even a consuming entry must return the
+    # expected niche encoding before its body can be interpreted.
+    signature = struct.pack("<4IBBI", 3, 0, 1, 2, 4, 255, 0)
+    assert selector.count(signature) == 1
+    wrong = selector.replace(signature, struct.pack("<4IBBI", 3, 0, 1, 2, 5, 255, 0))
+    reject(prefix + caller + wrong, "managed MIR call signature mismatch",
+           consume + "," + pick, *options)
+
+    path = Path("target/owned_child.cnmir")
+    path.write_bytes(data)
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            run = subprocess.run(["target/test-section", arch, names, path, *options, *flags],
+                                 capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]].strip() for r in rows] == [
+                b"optional(a, b, first)", b"return t.leaf"]
+            Path(f"target/{arch}-owned_child{suffix}.o").write_bytes(run.stdout)
 
 
 def tag_field_checks(header, bodies):

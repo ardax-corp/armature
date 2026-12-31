@@ -3564,6 +3564,46 @@ impl Reader {
         return Ok(false);
     }
 
+    // Two Option owners move to the selector together. The final
+    // reference stays in its home until the caller knows the variant.
+    fn consume_options(
+        Source entry,
+        int context,
+        string handler,
+        Trace trace,
+        HashMap<int, int> clears,
+    ) -> Result<int, string> {
+        let left = self.niche_parameter(entry, 4, entry.inputs[1])?;
+        let right = self.niche_parameter(entry, 4, entry.inputs[2])?;
+        let flag = entry.inputs[3];
+        if self.width(flag)? != Width::Bool || self.data[self.types + entry.inputs[4]] as int != 3 {
+            raise "invalid MIR consuming selector inputs";
+        }
+        self.clear_reference(clears, 0)?;
+        self.clear_reference(clears, 1)?;
+        self.expect(8)?;
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 4 {
+            raise "expected MIR consuming option result";
+        }
+        self.expect(0)?;
+        self.pad_word(0)?;
+        let target = self.word()?;
+        self.pad_word(3)?;
+        for id in [left, right, flag] {
+            if self.word()? != id {
+                raise "wrong MIR consuming selector argument";
+            }
+        }
+        let shape: Vec<byte> = [4 as byte, 254 as byte, 4 as byte, 4 as byte, 2 as byte];
+        self.contract(target, shape)?;
+        let key = trace.call_key(handler + "#" + target.show(), dst);
+        entry.nodes.push(Node::Direct(key, [context, left, right, flag], Width::I64));
+        entry.outputs.push(dst);
+        self.check_bail(entry, handler, context, trace, dst);
+        return Ok(dst);
+    }
+
     // Each successor consumes the single owner returned by the call.
     // On a miss, release the encoded word before retaining the fallback.
     // On a hit, verify_unwraps must prove the transfer's exact tag.
@@ -4818,7 +4858,8 @@ impl Reader {
             // never resolve to one, even with identical native carriers.
             let shape: Vec<byte> = [kind as byte, high as byte];
             if owned {
-                shape[0] = 255 as byte;
+                // Owning entries have a single result. Preserve its type.
+                shape[1] = 254 as byte;
             }
             for i in 0..arity {
                 shape.push(self.data[self.types + entry.inputs[i + 1]]);
@@ -4944,6 +4985,8 @@ impl Reader {
         let payload_returns: Vec<(int, int)> = Vec::new();
         let payload_reads: Vec<int> = Vec::new();
         let split_owner = -1;
+        let selector_fallback = -1;
+        let selector_clears: HashMap<int, int> = HashMap::new();
         let field_result_body = false;
         let candidates: Vec<int> = Vec::new();
         let tokens: Vec<int> = Vec::new();
@@ -5062,7 +5105,46 @@ impl Reader {
             let consumed = 0;
             let field_result = -1;
             let first_owner = -1;
-            if split_owner >= 0 && scalar_return {
+            if cleanup &&
+               niche &&
+               kind == 3 &&
+               arity == 4 &&
+               n == 3 &&
+               index == 0 &&
+               zero >= 0 &&
+               owners.len() == 3 &&
+               count == 6 {
+                split_owner = self.consume_options(block, context, handler, trace, selector_clears)?;
+                selector_fallback = entry.inputs[4];
+                checked_helpers = true;
+                niche_owner = split_owner;
+                consumed = 5;
+            } else if selector_fallback >= 0 {
+                if count == 1 {
+                    self.niche_drop(block, split_owner, context, handler)?;
+                    retained = selector_fallback;
+                } else {
+                    if count < 7 || products {
+                        raise "invalid MIR consuming selector arm";
+                    }
+                    self.clear_reference(selector_clears, 2)?;
+                    self.niche_drop(block, selector_fallback, context, handler)?;
+                    let payload = self.niche_cast(block, split_owner, 1, unwraps)?;
+                    retained = self.temporary_fields(
+                        block,
+                        split_owner,
+                        payload,
+                        count - 4,
+                        context,
+                        handler,
+                        true,
+                        result,
+                        trace,
+                    )?;
+                    products = true;
+                }
+                consumed = count;
+            } else if split_owner >= 0 && scalar_return {
                 field_result = self.niche_field(
                     block,
                     split_owner,
@@ -7072,6 +7154,9 @@ impl Reader {
                     returned = true;
                 } else if owned && !vector_builder {
                     block.operand = self.word()?;
+                    if selector_fallback >= 0 && block.operand != retained {
+                        raise "wrong MIR consuming selector return";
+                    }
                     if consuming_constructor && block.operand != retained {
                         raise "wrong shared MIR constructor result";
                     }
@@ -7157,16 +7242,27 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
+        if selector_fallback >= 0 && !products {
+            raise "missing MIR consuming selector field";
+        }
         if field_result_body || (products && split_owner >= 0) {
             let block = blocks[0];
             // The producer can fail before its result becomes live.
-            // Keep one cleanup slot on every trap edge, zero at the call
-            // and the selected word at the checked field address.
-            let empty = self.next;
-            self.next += 1;
-            block.nodes = prepend(Node::Const(Width::I64, 0), block.nodes);
-            block.outputs = prepend(empty, block.outputs);
-            block = child_guards(block, handler, Vec::new(), 1, 0, empty, 1, empty)?;
+            // At the call only a consuming caller owns the fallback.
+            // At each checked field address only the parent remains.
+            let empty = zero;
+            if empty < 0 {
+                empty = self.next;
+                self.next += 1;
+                block.nodes = prepend(Node::Const(Width::I64, 0), block.nodes);
+                block.outputs = prepend(empty, block.outputs);
+            }
+            let initial = if selector_fallback >= 0 {
+                selector_fallback
+            } else {
+                empty
+            };
+            block = child_guards(block, handler, Vec::new(), 1, 0, empty, 1, initial)?;
             child_homes = 1;
             blocks[0] = block;
         }
@@ -7333,7 +7429,9 @@ impl Reader {
         // shared_object already verifies the full straight-line lifetime
         // of the sole input, including its release before the child call.
         // verify_elements handles the input release suffix for builders.
-        if owned && !consuming_constructor && !vector_builder {
+        // consume_options and both exact exit sequences account for
+        // all three input owners, including the two moved into the call.
+        if owned && !consuming_constructor && !vector_builder && selector_fallback < 0 {
             for cast in unwraps {
                 let _ = transfers.insert(cast.dst, cast.object);
             }
