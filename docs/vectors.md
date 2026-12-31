@@ -256,6 +256,67 @@ generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
 
+### Mixing vectors and floating-point scalars
+
+Use `BroadcastValue` to export a standalone kernel such as
+`x * scale + bias` with ordinary scalar arguments for the two coefficients.
+The caller can pass a different scale and bias on every call.
+
+```c
+typedef float singles4 __attribute__((vector_size(16)));
+extern singles4 affine(singles4 x, float scale, float bias);
+```
+
+Supply one type per kernel input in declaration order. The generated
+function broadcasts each scalar across all lanes before running the
+kernel. The following example emits the body for Apple Silicon.
+
+```coil
+use armature::ir::{FloatOp, Width};
+use armature::targets::PlatformAbi;
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_abi::BroadcastValue;
+
+fn main() {
+    let params: Vec<Width> = [Width::F32x4, Width::F32, Width::F32];
+    let abi = new BroadcastValue(PlatformAbi::AppleArm64, params);
+    let k = Kernel::new(Shape::F32x4, 3);
+    let scaled = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    k.output = k.push(Step::Float(FloatOp::Add, scaled, 2));
+    let bytes = generate(abi, k)?;
+}
+```
+
+To export the function, use `writer.define("affine", bytes)?` as in the
+[object example](#selecting-the-platform-vector-abi). Select the ABI from
+the same target as the writer. Each scalar occupies a position even
+when unused. The caller supplies the original scalar, with no explicit
+packing or temporary vector required.
+
+| Kernel shape | Accepted argument types | Result |
+| --- | --- | --- |
+| F32x4 | `Width::F32x4` or `Width::F32` | F32x4 |
+| F64x2 | `Width::F64x2` or `Width::F64` | F64x2 |
+
+Broadcasting copies bits, including signed zeros and NaN payloads.
+Arithmetic uses the kernel's ordinary floating-point rules. There is
+no implicit promotion or demotion. Integer kernels accept vector
+arguments only. Use fixed signatures with the default C convention.
+
+On System V AMD64 and both Arm64 ABIs, scalars and vectors share
+eight register positions. Windows x64 uses four positions, with
+scalars in XMM registers and pointers to vector copies in integer
+registers. These targets require a volatile register schedule. If
+generation fails under register pressure, use a buffer kernel.
+Linux RV64 uses LP64D scalar arguments and two integer words per
+vector. Its ordinary scalar argument and frame limits apply.
+
+Run `scripts/check-vector-abi.sh` with the Coil toolkit, Clang, LLD and
+QEMU user emulators installed to exercise the Linux profiles. The
+[shared C fixture](../tests/platform_vectors.h) also runs on macOS and
+Windows. This API generates callees. Calls in ordinary typed IR still
+require an explicit supported carrier or buffer.
+
 ## Calling a kernel with I128 values
 
 Use `vector::as_i128(k)?` to obtain a verified kernel wrapped in an

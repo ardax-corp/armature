@@ -11,8 +11,25 @@ use armature::vector_packed::sse_schedule;
 use armature::vector_packed::sse_bank;
 use armature::vector_packed::memory;
 use armature::vector_packed::emit_steps;
-use armature::vector_packed::rr;
+use armature::vector_packed::return_vector;
+use armature::a64::ret as arm_ret;
+use armature::x64::ret as x86_ret;
 use armature::x64::address;
+
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Width;
+use armature::ir::vector_width;
+use armature::ir::generate as scalar;
+use armature::rv64::Lp64d;
+use armature::vector::append_kernel;
+use armature::vector_packed::allocate;
+use armature::vector_packed::stack_input;
+use armature::vector_packed::broadcast_lane;
+use armature::vector_packed::volatile_mask;
 
 class PlatformValue {
     pub abi: PlatformAbi,
@@ -47,25 +64,170 @@ fn win64_value(Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
         },
     };
     let code = Code::reserve(16 + k.steps.len() * 5);
-    let args = [1, 2, 8, 9];
     for id in 0..k.inputs {
-        if regs[id] < 0 {
-            continue;
+        if regs[id] >= 0 {
+            win_vector(code, id, regs[id]);
         }
-        let base = 0;
-        if id < 4 {
-            base = args[id];
-        } else {
-            // The return address precedes four home slots. Load the
-            // pointer into RAX without disturbing any argument register.
-            address(code, 0x8b, true, 4, 0, -1, 8 + id * 8);
-        }
-        memory(code, regs[id], base, false);
     }
     emit_steps(code, true, k, regs, WIN_SCRATCH);
-    if regs[k.output] != 0 {
-        rr(code, 0x6f, 0, regs[k.output]);
+    return_vector(code, true, regs[k.output]);
+    x86_ret(code);
+    return Ok(code.finish());
+}
+
+fn win_vector(Code code, int id, int dst) {
+    let base = match id {
+        0 => 1,
+        1 => 2,
+        2 => 8,
+        3 => 9,
+        default => {
+            // RAX is volatile and cannot hold an argument.
+            address(code, 0x8b, true, 4, 0, -1, 8 + id * 8);
+            0
+        },
+    };
+    memory(code, dst, base, false);
+}
+
+/// Fixed C arguments matching the kernel's vector shape or its FP lane type.
+/// The latter are broadcast to all lanes before evaluating the kernel.
+class BroadcastValue {
+    pub abi: PlatformAbi,
+    pub params: Vec<Width>,
+}
+
+impl VectorBackend for BroadcastValue {
+    pub fn emit_vector(
+        BroadcastValue backend,
+        Kernel k,
+        Vec<int> last,
+    ) -> Result<Vec<byte>, Error> {
+        let params = backend.params;
+        if params.len() != k.inputs {
+            raise Error::CallArity(-1, k.inputs, params.len());
+        }
+        let v = vector_width(k.shape);
+        for w in params {
+            if w != v &&
+               !(k.shape == Shape::F32x4 && w == Width::F32) &&
+               !(k.shape == Shape::F64x2 && w == Width::F64) {
+                raise Error::Unsupported("expected a matching vector or floating-point lane");
+            }
+        }
+        if k.shape != Shape::F32x4 && k.shape != Shape::F64x2 {
+            let plain = new PlatformValue(backend.abi);
+            return plain.emit_vector(k, last);
+        }
+        if backend.abi == PlatformAbi::LinuxLp64d {
+            return scalar(new Lp64d(), broadcast_words(k, last, params));
+        }
+        return broadcast_leaf(backend.abi, k, last, params);
     }
-    code.emit(0xc3);
+}
+
+// LP64D passes 16-byte fixed vectors like I128. Keep scalar arguments
+// in the normal FP convention, including its integer overflow rules.
+fn broadcast_words(Kernel k, Vec<int> last, Vec<Width> params) -> Function {
+    let v = vector_width(k.shape);
+    let types: Vec<Width> = Vec::new();
+    for w in params {
+        types.push(if w == v {
+            Width::I128
+        } else {
+            w
+        });
+    }
+    let f = Function::new(types, Width::I128);
+    let inputs: Vec<int> = Vec::new();
+    for i in 0..params.len() {
+        if params[i] == v || last[i] < 0 {
+            inputs.push(i);
+            continue;
+        }
+        let bits = f.push(Node::Convert(Conversion::Bitcast, i));
+        if params[i] == Width::F32 {
+            bits = f.push(Node::Convert(Conversion::ZeroExtend, bits));
+            let shift = f.push(Node::Const(Width::I64, 32));
+            let high = f.push(Node::Apply(Binary::Shl, bits, shift));
+            bits = f.push(Node::Apply(Binary::Or, bits, high));
+        }
+        inputs.push(f.push(Node::Join(bits, bits)));
+    }
+    f.output = append_kernel(f, k, inputs, last);
+    return f;
+}
+
+// On the register ABIs each FP scalar occupies the same position as a
+// vector. Windows instead has four positional slots and indirect vectors.
+// Pin the register prefix so loading a pointer cannot clobber a later scalar.
+fn broadcast_leaf(
+    PlatformAbi abi,
+    Kernel k,
+    Vec<int> last,
+    Vec<Width> params,
+) -> Result<Vec<byte>, Error> {
+    let win = abi == PlatformAbi::WindowsX64;
+    let x86 = win || abi == PlatformAbi::LinuxSystemV || abi == PlatformAbi::MacX86_64;
+    let fixed = if win {
+        4
+    } else {
+        8
+    };
+    let bank = if win {
+        sse_bank(WIN_SCRATCH, false)
+    } else {
+        volatile_mask(x86)
+    };
+    let regs = match allocate(k, last, bank, x86, fixed) {
+        Some(plan) => plan,
+        None => {
+            raise Error::Unsupported("broadcast kernel requires a volatile register schedule");
+        },
+    };
+    let code = Code::reserve(32 + k.steps.len() * 5);
+    let v = vector_width(k.shape);
+    let single = k.shape == Shape::F32x4;
+    let offset = 0;
+    for id in 0..k.inputs {
+        let dst = regs[id];
+        let vector = params[id] == v;
+        if win {
+            if dst >= 0 && vector {
+                win_vector(code, id, dst);
+            } else if dst >= 0 && id >= fixed {
+                stack_input(code, true, dst, id * 8, false, single);
+            }
+        } else if id >= fixed {
+            // Darwin packs stack singles. A vector always starts on a
+            // 16-byte boundary, even following unused scalar arguments.
+            let size = if vector {
+                16
+            } else if single && abi == PlatformAbi::AppleArm64 {
+                4
+            } else {
+                8
+            };
+            offset = (offset + size - 1) & -size;
+            if dst >= 0 {
+                stack_input(code, x86, dst, offset, vector, single);
+            }
+            offset += size;
+        }
+        if dst >= 0 && !vector {
+            broadcast_lane(code, x86, dst, single);
+        }
+    }
+    emit_steps(code, x86, k, regs, if win {
+        WIN_SCRATCH
+    } else {
+        14
+    });
+    return_vector(code, x86, regs[k.output]);
+    if x86 {
+        x86_ret(code);
+    } else {
+        arm_ret(code);
+    }
     return Ok(code.finish());
 }

@@ -262,42 +262,86 @@ fn emit_by_value(Code code, bool x86, Kernel k, Vec<int> last) -> bool {
         while id < k.inputs {
             let dst = regs[id];
             if dst >= 0 {
-                if x86 {
-                    // MOVDQU xmm, [rsp + displacement]
-                    let offset = 8 + (id - 8) * 16;
-                    prefix(code, 0xf3, dst, 4);
-                    code.emit(0x6f);
-                    let mode = if offset < 128 {
-                        0x40
-                    } else {
-                        0x80
-                    };
-                    code.emit(mode | ((dst & 7) << 3) | 4);
-                    code.emit(0x24);
-                    if offset < 128 {
-                        code.emit(offset);
-                    } else {
-                        code.word(offset);
-                    }
-                } else {
-                    // LDR Qd, [sp, #16 * (id - 8)]
-                    code.word(0x3dc003e0 | ((id - 8) << 10) | dst);
-                }
+                stack_input(code, x86, dst, (id - 8) * 16, true, false);
             }
             id += 1;
         }
         emit_steps(code, x86, k, regs, 14);
-        let src = regs[k.output];
-        if src != 0 {
-            if x86 {
-                rr(code, 0x6f, 0, src);
-            } else {
-                code.word(0x4ea01c00 | (src << 16) | (src << 5));
-            }
-        }
+        return_vector(code, x86, regs[k.output]);
         return true;
     }
     return false;
+}
+
+fn return_vector(Code code, bool x86, int src) {
+    if src != 0 {
+        if x86 {
+            rr(code, 0x6f, 0, src);
+        } else {
+            code.word(0x4ea01c00 | (src << 16) | (src << 5));
+        }
+    }
+}
+
+// Read a vector or the low scalar lane from the incoming argument area.
+// Only x86 pushes the return address. Arm LDR scales by the access width.
+fn stack_input(Code code, bool x86, int dst, int offset, bool vector, bool single) {
+    if x86 {
+        let mandatory = if vector || single {
+            0xf3
+        } else {
+            0xf2
+        };
+        let op = if vector {
+            0x6f
+        } else {
+            0x10
+        };
+        stack_xmm(code, dst, 8 + offset, mandatory, op);
+    } else if vector {
+        code.word(0x3dc003e0 | ((offset / 16) << 10) | dst);
+    } else if single {
+        code.word(0xbd4003e0 | ((offset / 4) << 10) | dst);
+    } else {
+        code.word(0xfd4003e0 | ((offset / 8) << 10) | dst);
+    }
+}
+
+fn broadcast_lane(Code code, bool x86, int dst, bool single) {
+    if x86 {
+        rr(code, 0x70, dst, dst); // PSHUFD
+        let mask = if single {
+            0
+        } else {
+            0x44
+        };
+        code.emit(mask);
+    } else {
+        let dup = if single {
+            0x4e040400
+        } else {
+            0x4e080400
+        };
+        code.word(dup | (dst << 5) | dst);
+    }
+}
+
+// MOVDQU, MOVSS or MOVSD from the incoming stack, including the return address.
+fn stack_xmm(Code code, int dst, int offset, int mandatory, int op) {
+    prefix(code, mandatory, dst, 4);
+    code.emit(op);
+    let mode = if offset < 128 {
+        0x40
+    } else {
+        0x80
+    };
+    code.emit(mode | ((dst & 7) << 3) | 4);
+    code.emit(0x24);
+    if offset < 128 {
+        code.emit(offset);
+    } else {
+        code.word(offset);
+    }
 }
 
 fn prefix(Code code, int mandatory, int reg, int rm) {

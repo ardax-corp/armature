@@ -309,7 +309,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    per-kernel scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
    The [typed C interface](docs/handoff.md#vector-kernels-115) accepts multi-step kernels on buffers.
    Standalone kernels support [by-value vector parameters and results](docs/vectors.md#passing-vectors-by-value)
-   on all six [platform ABIs](docs/vectors.md#selecting-the-platform-vector-abi) and [I128 calls](docs/vectors.md#calling-a-kernel-with-i128-values)
+   on all six [platform ABIs](docs/vectors.md#selecting-the-platform-vector-abi),
+   including [scalar FP arguments](docs/vectors.md#mixing-vectors-and-floating-point-scalars), and [I128 calls](docs/vectors.md#calling-a-kernel-with-i128-values)
    in typed IR. [Straight-line vectorization](docs/vectors.md#automatic-straight-line-vectorization)
    packs independent scalar lanes within a block. [Loop vectorization](docs/vectors.md#automatic-loop-vectorization)
    handles forward loops with multiple inputs, in-place updates, shared

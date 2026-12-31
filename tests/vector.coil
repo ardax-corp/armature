@@ -576,3 +576,41 @@ test("only a final integer join can borrow the pair register for SIMD") {
     let (_, scalar) = bank_usage([join], [w, w, Width::F32, pair]);
     assert!(scalar);
 }
+
+use armature::vector_abi::BroadcastValue;
+
+test("broadcast arguments follow the kernel shape and reject implicit conversions") {
+    let v = Width::F32x4;
+    let s = Width::F32;
+    let k = Kernel::new(Shape::F32x4, 2);
+    k.output = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    for abi in [
+        PlatformAbi::LinuxSystemV,
+        PlatformAbi::LinuxAapcs64,
+        PlatformAbi::LinuxLp64d,
+        PlatformAbi::MacX86_64,
+        PlatformAbi::AppleArm64,
+        PlatformAbi::WindowsX64,
+    ] {
+        assert!(generate(new BroadcastValue(abi, [v]), k).is_err());
+        let invalid: Vec<Vec<Width>> = [[v, Width::F64], [Width::I32, v], [s, Width::I32x4]];
+        for params in invalid {
+            assert!(generate(new BroadcastValue(abi, params), k).is_err());
+        }
+        let bytes = generate(new BroadcastValue(abi, [v, s]), k)?;
+        assert!(bytes.len() > 0);
+        let all = generate(new BroadcastValue(abi, [v, v]), k)?;
+        assert!(all == generate(new PlatformValue(abi), k)?);
+    }
+}
+
+test("broadcast leaves preserve scalar bits without arithmetic") {
+    let k = Kernel::new(Shape::F64x2, 1);
+    k.output = 0;
+    let x = new BroadcastValue(PlatformAbi::LinuxSystemV, [Width::F64]);
+    let a = new BroadcastValue(PlatformAbi::AppleArm64, [Width::F64]);
+    let sse: Vec<byte> = [0x66, 0x0f, 0x70, 0xc0, 0x44, 0xc3];
+    let neon: Vec<byte> = [0, 4, 8, 0x4e, 0xc0, 3, 0x5f, 0xd6];
+    assert!(generate(x, k)? == sse);
+    assert!(generate(a, k)? == neon);
+}

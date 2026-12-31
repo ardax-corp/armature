@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Use the same C declarations as the native Windows and Darwin checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+mkdir -p target
+work=$(mktemp -d target/vector-abi.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+"${COIL:-coil}" package --release --fold-calls off --root src \
+    --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/platform_vectors.coil -o "$work/emit"
+printf '#define VECTOR_MAIN\n#include "platform_vectors.h"\n' >"$work/main.c"
+for target in x86_64 aarch64 riscv64 riscv64+v; do
+    "$work/emit" "$target" >"$work/vectors.o"
+    if [[ $target == riscv64+v ]]; then
+        export QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0
+    fi
+    scripts/run-linux-fixture.sh "${target%+v}" "$work/test" -Itests "$work/main.c" "$work/vectors.o"
+    echo "$target fixed C vector and scalar calls passed"
+done

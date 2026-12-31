@@ -1,6 +1,12 @@
 // Fixed-width default C vector ABI, including unused argument positions.
 typedef unsigned int words4 __attribute__((vector_size(16)));
 typedef float singles4 __attribute__((vector_size(16)));
+typedef double doubles2 __attribute__((vector_size(16)));
+extern singles4 value_affine(singles4, float, float);
+extern singles4 value_offsets(singles4, float, float, float, float, float,
+                              float, float, float, float, float, singles4);
+extern doubles2 value_doubles(double, doubles2, double, double, double, double,
+                              double, double, doubles2, double);
 extern singles4 value_reverse(singles4, singles4);
 extern words4 value_words(words4, words4, words4, words4, words4, words4,
                           words4, words4, words4, words4, words4, words4,
@@ -31,6 +37,16 @@ extern double inline_product(words4 *, const words4 *, const words4 *, double);
 } while (0)
 
 static int check_vectors(unsigned int a, unsigned int b) {
+    singles4 input = {1, -2, 3, -4}, other = {8, 3, 5, 11};
+    singles4 affine = value_affine(input, -1.5f, 4);
+    singles4 offsets = value_offsets(input, 1, 2, 3, 4, 5, 6, 7, 8, -9, 10, other);
+    for (int i = 0; i < 4; ++i) {
+        if (affine[i] != input[i] * -1.5f + 4) return 0;
+        if (offsets[i] != other[i] - input[i] - 17) return 0;
+    }
+    doubles2 pair = value_doubles(2.5, (doubles2){-2, 4}, 2, 3, 4, 5, 6, 7,
+                                   (doubles2){8, 16}, -0.5);
+    if (pair[0] != -13.5 || pair[1] != -6.5) return 0;
     singles4 got = value_reverse((singles4){1,-2,3,-4}, (singles4){2,3,4,5});
     if (got[0] != -9 || got[1] != -1 || got[2] != -5 || got[3] != -1) return 0;
     words4 x = {a, b, ~a, ~b};

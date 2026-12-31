@@ -12,11 +12,35 @@ use armature::vector::Shape;
 use armature::vector::Step;
 use armature::vector::generate;
 use armature::vector_abi::PlatformValue;
+use armature::vector_abi::BroadcastValue;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
 
 fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+    let v = Width::F32x4;
+    let s = Width::F32;
+    let affine = Kernel::new(Shape::F32x4, 3);
+    let scaled_input = affine.push(Step::Float(FloatOp::Mul, 0, 1));
+    affine.output = affine.push(Step::Float(FloatOp::Add, scaled_input, 2));
+    let mixed = new BroadcastValue(abi, [v, s, s]);
+    let _ = m.define("value_affine", generate(mixed, affine)?)?;
+    // Two adjacent stack singles, followed by another single and a
+    // vector. Darwin packs the singles tightly, AAPCS64 uses word slots.
+    let stack = Kernel::new(Shape::F32x4, 12);
+    let bias = stack.push(Step::Float(FloatOp::Sub, 9, 8));
+    let delta = stack.push(Step::Float(FloatOp::Sub, 11, 0));
+    stack.output = stack.push(Step::Float(FloatOp::Add, delta, bias));
+    let many = new BroadcastValue(abi, [v, s, s, s, s, s, s, s, s, s, s, v]);
+    let _ = m.define("value_offsets", generate(many, stack)?)?;
+    let d = Width::F64;
+    let pair = Width::F64x2;
+    let doubles = Kernel::new(Shape::F64x2, 10);
+    let a = doubles.push(Step::Float(FloatOp::Mul, 0, 1));
+    let b = doubles.push(Step::Float(FloatOp::Sub, 8, 9));
+    doubles.output = doubles.push(Step::Float(FloatOp::Sub, a, b));
+    let params = new BroadcastValue(abi, [d, pair, d, d, d, d, d, d, pair, d]);
+    let _ = m.define("value_doubles", generate(params, doubles)?)?;
     let backend = new PlatformValue(abi);
     let floats = Kernel::new(Shape::F32x4, 2);
     let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));

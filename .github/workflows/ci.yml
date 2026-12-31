@@ -72,6 +72,9 @@ jobs:
       - run: scripts/check-atomics.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-vector-abi.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-rvv.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
