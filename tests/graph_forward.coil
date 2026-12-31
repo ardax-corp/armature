@@ -1,0 +1,156 @@
+use tests::assert;
+use armature::graph_forward::forward_graph_loads;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+
+test("a store survives unrelated fields and slots") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::F64]);
+    let p = b.push(Node::StackSlot(16));
+    let q = b.push(Node::AlignedSlot(16, 16));
+    let saved = b.push(Node::StoreAt(p, 0, 0));
+    let _ = b.push(Node::StoreAt(p, 8, 1));
+    let _ = b.push(Node::Store(q, 0));
+    let a = b.push(Node::Load(w, p));
+    let c = b.push(Node::LoadAt(w, p, 0));
+    let r = b.push(Node::Apply(Binary::Add, a, c));
+    b.exit = Exit::Return(r);
+    let out = transform_graph(new Graph([b], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes.len() == 6);
+    assert!(out.blocks[0].nodes[5] == Node::Apply(Binary::Add, saved, saved));
+}
+
+test("possible aliases, calls and partial writes invalidate the cached bytes") {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::I32]);
+    let _ = b.push(Node::Store(0, 1));
+    for barrier in [
+        Node::Store(1, 0),
+        Node::StoreAt(0, 4, 2),
+        Node::StoreNarrowAt(Narrow::Byte, 0, 7, 1),
+        Node::StoreNarrow(Narrow::Half, 0, 1),
+        Node::Call(1, [], w),
+        Node::Direct("atomic_add", [0, 1], w),
+    ] {
+        let copy = b;
+        let _ = copy.push(barrier);
+        let x = copy.push(Node::Load(w, 0));
+        copy.exit = Exit::Return(x);
+        let out = transform_graph(new Graph([copy], w), forward_graph_loads)?;
+        assert!(out.blocks[0].nodes == copy.nodes);
+    }
+}
+
+test("equal byte widths do not allow type changes and repeated loads can feed a trap") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::F64]);
+    let _ = b.push(Node::StoreAt(0, -8, 1));
+    let a = b.push(Node::LoadAt(w, 0, -8));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, 0, a));
+    let c = b.push(Node::LoadAt(w, 0, -8));
+    b.exit = Exit::TrapAt(a, c, 37, new TrapLog([]));
+    let out = transform_graph(new Graph([b], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes.len() == 3);
+    if let Exit::TrapAt(r, s, key, _) = out.blocks[0].exit {
+        assert!(r == a && s == a && key == 37);
+    } else {
+        assert!(false);
+    }
+}
+
+test("a join can reuse different stores through permuted parameter lists") {
+    let w = Width::I64;
+    let t = Width::F64;
+    let b = Block::new([w, t, t, Width::Bool]);
+    b.exit = Exit::Branch(3, new Edge(1, [1, 0]), new Edge(2, [0, 2]));
+    let yes = Block::new([t, w]);
+    let s = yes.push(Node::StoreAt(1, 8, 0));
+    yes.exit = Exit::Jump(new Edge(3, [s, 1]));
+    let no = Block::new([w, t]);
+    let _ = no.push(Node::StoreAt(0, 8, 1));
+    no.exit = Exit::Jump(new Edge(3, [1, 0]));
+    let end = Block::new([t, w]);
+    let read = end.push(Node::LoadAt(t, 1, 8));
+    end.exit = Exit::Return(read);
+    let g = new Graph([b, yes, no, end], t);
+    let out = transform_graph(g, forward_graph_loads)?;
+    assert!(out.blocks[3].nodes.len() == 0 && g.blocks[3].nodes.len() == 1);
+    if let Exit::Return(id) = out.blocks[3].exit {
+        assert!(id == 0);
+    } else {
+        assert!(false);
+    }
+    for replacement in [Node::StoreAt(0, 0, 1), Node::Direct("observe", [0], t)] {
+        no.nodes[0] = replacement;
+        let changed = transform_graph(new Graph([b, yes, no, end], t), forward_graph_loads)?;
+        assert!(changed.blocks[3].nodes == end.nodes);
+    }
+}
+
+test("both arms to a common target must establish the same positional fact") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, Width::Bool]);
+    let _ = b.push(Node::Store(0, 1));
+    let x = b.push(Node::Load(w, 0));
+    b.exit = Exit::Branch(3, new Edge(1, [0, 1]), new Edge(1, [0, 2]));
+    let end = Block::new([w, w]);
+    let read = end.push(Node::Load(w, 0));
+    end.exit = Exit::Return(read);
+    let out = transform_graph(new Graph([b, end], w), forward_graph_loads)?;
+    assert!(out.blocks[1].nodes == end.nodes);
+    b.exit = Exit::Branch(3, new Edge(1, [0, x]), new Edge(1, [0, x]));
+    let remapped = transform_graph(new Graph([b, end], w), forward_graph_loads)?;
+    if let Exit::Branch(_, y, n) = remapped.blocks[0].exit {
+        assert!(y.args[1] == 4 && n.args[1] == 4);
+    } else {
+        assert!(false);
+    }
+}
+
+test("an entry backedge cannot justify a load on first invocation") {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::Bool]);
+    let a = b.push(Node::Load(w, 0));
+    let _ = b.push(Node::Store(0, 1));
+    b.exit = Exit::Branch(2, new Edge(0, [0, 1, 2]), new Edge(1, [a]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([b, end], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes == b.nodes);
+}
+
+test("a call after a store kills the fact sent to the next block") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Store(0, 1));
+    let _ = b.push(Node::Direct("change", [0], w));
+    b.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let end = Block::new([w, w]);
+    let read = end.push(Node::Load(w, 0));
+    end.exit = Exit::Return(read);
+    let out = transform_graph(new Graph([b, end], w), forward_graph_loads)?;
+    assert!(out.blocks[1].nodes == end.nodes);
+}
+
+test("bounded eviction loses a hit without confusing adjacent fields") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    for i in 0..10 {
+        let _ = b.push(Node::StoreAt(0, i * 8, 1));
+    }
+    let old = b.push(Node::Load(w, 0));
+    let fresh = b.push(Node::LoadAt(w, 0, 72));
+    let r = b.push(Node::Apply(Binary::Sub, old, fresh));
+    b.exit = Exit::Return(r);
+    let out = transform_graph(new Graph([b], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes.len() == 12);
+    assert!(out.blocks[0].nodes[11] == Node::Apply(Binary::Sub, old, 11));
+}

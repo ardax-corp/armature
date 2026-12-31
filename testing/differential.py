@@ -467,6 +467,28 @@ def forwarded_diamond(arch, path):
         raise RuntimeError(f"{arch} redundant diamond survived optimization")
 
 
+def forwarded_load(arch, path):
+    # Both arms write through parameter 2. First forward each stored value
+    # to the join, then break the correspondence on just the false edge.
+    entry = Block(5)
+    entry.value = entry.push("eq", 32, 4, entry.push("const", 64, 1))
+    entry.edges = [(1, [0, 1, 2]), (2, [0, 1, 2])]
+    left = Block(3)
+    stored = left.push("store", 64, 0)
+    left.edges = [(3, [stored, 1, 2])]
+    right = Block(3)
+    right.push("store", 64, 1)
+    done = Block(3)
+    value = done.push("add", 64, 0, done.push("load", 64))
+    done.value = done.push("xor", 64, value, 1)
+    for args in ([1, 0, 2], [0, 1, 2]):
+        right.edges = [(3, args)]
+        for seed in (0, 1, 12, 13):
+            failure = check(arch, [entry, left, right, done], inputs(seed), path)
+            if failure:
+                raise RuntimeError(f"{arch} forwarded load {args} seed {seed}: {failure}")
+
+
 def forwarded_loop(arch, path):
     # Entry and the backedge share a jump that swaps the two data words.
     # Check every store as well as the final subtraction on either parity.
@@ -538,6 +560,7 @@ def main():
             propagated_conditions(arch, path)
             reused_products(arch, path)
             forwarded_diamond(arch, path)
+            forwarded_load(arch, path)
             forwarded_loop(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)

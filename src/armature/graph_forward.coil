@@ -1,0 +1,326 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::ir::local_slot;
+use armature::ir::narrow_bytes;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::passes::is_store;
+use armature::passes::remap_node;
+
+const WINDOW = 8;
+
+// IDs belong to the original block until the final rewrite. A full
+// store's source and result are interchangeable on an outgoing edge.
+class Fact {
+    pub base: int,
+    pub off: int,
+    pub width: Width,
+    pub value: int,
+    pub source: int,
+}
+
+fn inside_slot(Block b, int p, int off, int size) -> bool {
+    if p < b.params.len() || off < 0 {
+        return false;
+    }
+    if let Some(slot) = local_slot(b.nodes[p - b.params.len()]) {
+        let (bytes, _) = slot;
+        return off + size <= bytes;
+    }
+    return false;
+}
+
+shared class Window {
+    pub facts: Vec<Fact>,
+    victim: int,
+}
+
+impl Window {
+    fn remember(Fact f) {
+        if self.facts.len() < WINDOW {
+            self.facts.push(f);
+        } else {
+            self.facts[self.victim] = f;
+            self.victim = (self.victim + 1) % WINDOW;
+        }
+    }
+
+    fn write(Block b, int p, int off, int size) {
+        let local = inside_slot(b, p, off, size);
+        let keep = 0;
+        for i in 0..self.facts.len() {
+            let f = self.facts[i];
+            let bytes = width_bytes(f.width);
+            // Different IDs can alias. Only two distinct slot definitions
+            // prove separation without a common base.
+            let disjoint = if p == f.base {
+                off + size <= f.off || f.off + bytes <= off
+            } else {
+                local && inside_slot(b, f.base, f.off, bytes)
+            };
+            if disjoint {
+                if i != keep {
+                    self.facts[keep] = f;
+                }
+                keep += 1;
+            }
+        }
+        while self.facts.len() > keep {
+            let _ = self.facts.pop();
+        }
+    }
+
+    fn load(int id, int p, int off, Width w) -> int {
+        for f in self.facts {
+            if f.base == p && f.off == off && f.width == w {
+                return f.value;
+            }
+        }
+        self.remember(new Fact(p, off, w, id, id));
+        return -1;
+    }
+
+    pub fn visit(Block b, int id, Node node, Width w, bool loads) -> int {
+        match node {
+            Node::Store(p, v) => {
+                self.write(b, p, 0, width_bytes(w));
+                self.remember(new Fact(p, 0, w, id, v));
+            },
+            Node::StoreAt(p, off, v) => {
+                self.write(b, p, off, width_bytes(w));
+                self.remember(new Fact(p, off, w, id, v));
+            },
+            Node::StoreNarrow(n, p, _) => self.write(b, p, 0, narrow_bytes(n)),
+            Node::StoreNarrowAt(n, p, off, _) => self.write(b, p, off, narrow_bytes(n)),
+            Node::Load(_, p) => {
+                if loads {
+                    return self.load(id, p, 0, w);
+                }
+            },
+            Node::LoadAt(_, p, off) => {
+                if loads {
+                    return self.load(id, p, off, w);
+                }
+            },
+            Node::Map(_, _) => {},
+            default => {
+                // All call forms (including atomic helpers) and buffer kernels.
+                if variable_inputs(node).is_some() {
+                    self.facts.clear();
+                }
+            },
+        }
+        return -1;
+    }
+}
+
+// Translate the first edge into destination parameter IDs. For other
+// edges check the same positions, even if an argument is duplicated.
+fn translate(Edge e, Vec<Fact> stores) -> Vec<Fact> {
+    let facts: Vec<Fact> = Vec::new();
+    for f in stores {
+        let p = -1;
+        let v = -1;
+        for i in 0..e.args.len() {
+            if e.args[i] == f.base {
+                p = i;
+            }
+            if e.args[i] == f.value || e.args[i] == f.source {
+                v = i;
+            }
+        }
+        if p >= 0 && v >= 0 {
+            facts.push(new Fact(p, f.off, f.width, v, v));
+        }
+    }
+    return facts;
+}
+
+fn agrees(Edge e, Fact f, Vec<Fact> stores) -> bool {
+    let v = e.args[f.value];
+    for s in stores {
+        if e.args[f.base] == s.base &&
+           s.off == f.off &&
+           s.width == f.width &&
+           (v == s.value || v == s.source) {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum Row {
+    Skip,
+    Unseen,
+    Known(Vec<Fact>),
+}
+
+shared class Incoming {
+    pub rows: Vec<Row>,
+}
+
+impl Incoming {
+    pub fn needed(Edge e) -> bool {
+        // Block zero also has an implicit external edge with no facts.
+        if e.target == 0 {
+            return false;
+        }
+        return match self.rows[e.target] {
+            Row::Skip => false,
+            Row::Unseen => true,
+            Row::Known(row) => row.len() > 0,
+        };
+    }
+
+    pub fn merge(Edge e, Vec<Fact> stores) {
+        match self.rows[e.target] {
+            Row::Skip => {},
+            Row::Unseen => {
+                self.rows[e.target] = Row::Known(translate(e, stores));
+            },
+            Row::Known(row) => {
+                let common: Vec<Fact> = Vec::new();
+                for f in row {
+                    if agrees(e, f, stores) {
+                        common.push(f);
+                    }
+                }
+                self.rows[e.target] = Row::Known(common);
+            },
+        }
+    }
+}
+
+fn outgoing(Block b) -> Vec<Fact> {
+    let start = 0;
+    while start < b.nodes.len() && !is_store(b.nodes[start]) {
+        start += 1;
+    }
+    if start == b.nodes.len() {
+        return Vec::new();
+    }
+    let widths = match infer(b.params, b.nodes) {
+        Ok(types) => types,
+        Err(_) => {
+            return Vec::new();
+        },
+    };
+    let window = new Window(Vec::new(), 0);
+    for i in start..b.nodes.len() {
+        let id = b.params.len() + i;
+        let _ = window.visit(b, id, b.nodes[i], widths[id], false);
+    }
+    return window.facts;
+}
+
+fn has_load(Block b) -> bool {
+    for node in b.nodes {
+        match node {
+            Node::Load(_, _) => {
+                return true;
+            },
+            Node::LoadAt(_, _, _) => {
+                return true;
+            },
+            default => {},
+        }
+    }
+    return false;
+}
+
+fn rewrite(Block b, Vec<Fact> seed) -> Block {
+    let widths = match infer(b.params, b.nodes) {
+        Ok(types) => types,
+        Err(_) => {
+            return b;
+        },
+    };
+    let window = new Window(seed, 0);
+    let ids: Vec<int> = Vec::new();
+    let out = Block::new(b.params);
+    for i in 0..b.nodes.len() {
+        let id = b.params.len() + i;
+        let node = b.nodes[i];
+        let value = window.visit(b, id, node, widths[id], true);
+        if value >= 0 {
+            // Delay allocating and rebuilding until the first hit.
+            if ids.len() == 0 {
+                ids = Vec::with_capacity(widths.len());
+                while ids.len() < id {
+                    ids.push(ids.len());
+                }
+                out.nodes = Vec::with_capacity(b.nodes.len() - 1);
+                for j in 0..i {
+                    out.nodes.push(b.nodes[j]);
+                }
+            }
+            ids.push(ids[value]);
+        } else if ids.len() > 0 {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+    }
+    if ids.len() == 0 {
+        return b;
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return out;
+}
+
+/// Use with transform_graph. Only a store within the immediate predecessor
+/// can justify forwarding across an edge, including a loop backedge.
+fn forward_graph_loads(Graph g) -> Graph {
+    let incoming = new Incoming(Vec::with_capacity(g.blocks.len()));
+    let any = false;
+    for b in g.blocks {
+        if has_load(b) {
+            incoming.rows.push(Row::Unseen);
+            any = true;
+        } else {
+            incoming.rows.push(Row::Skip);
+        }
+    }
+    if !any {
+        return g;
+    }
+    for b in g.blocks {
+        match b.exit {
+            Exit::Jump(e) => {
+                if incoming.needed(e) {
+                    incoming.merge(e, outgoing(b));
+                }
+            },
+            Exit::Branch(_, y, n) => {
+                let yes = incoming.needed(y);
+                let no = incoming.needed(n);
+                if yes || no {
+                    let stores = outgoing(b);
+                    if yes {
+                        incoming.merge(y, stores);
+                    }
+                    if no {
+                        incoming.merge(n, stores);
+                    }
+                }
+            },
+            default => {},
+        }
+    }
+    for i in 0..g.blocks.len() {
+        match incoming.rows[i] {
+            Row::Skip => {},
+            Row::Known(row) => {
+                g.blocks[i] = rewrite(g.blocks[i], row);
+            },
+            Row::Unseen => {
+                g.blocks[i] = rewrite(g.blocks[i], Vec::new());
+            },
+        }
+    }
+    return g;
+}
