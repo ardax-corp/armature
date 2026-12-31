@@ -850,11 +850,16 @@ static void invalid_slots(void) {
     reject_flags("x", local, COUNT(local), "positive slot size", ARM_ALLOW_MEMORY);
     local[11] = -1;
     reject_flags("x", local, COUNT(local), "positive slot size", ARM_ALLOW_MEMORY);
-    local[11] = 4081;
+    // A 64 KiB slot now fits without promotion. Exceed the entire
+    // built-in frame budget by one byte to test rejection independently.
+    local[11] = 64 * 1024;
+    coil_handle ok = armature_compile_typed_v1("x86_64", "x", local, COUNT(local),
+                                              ARM_ALLOW_MEMORY);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+    local[11] = 96 * 1024 + 1;
     reject_flags("x", local, COUNT(local), "target cannot emit", ARM_ALLOW_MEMORY);
     // When promoted, no actual frame storage is needed.
-    coil_handle ok = armature_compile_typed_v1("x86_64", "x", local, COUNT(local),
-                                              ARM_ALLOW_MEMORY | 1);
+    ok = armature_compile_typed_v1("x86_64", "x", local, COUNT(local), ARM_ALLOW_MEMORY | 1);
     assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
 }
 
