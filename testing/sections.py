@@ -2172,15 +2172,40 @@ def check_mapped_fixture(fixture, expected):
 
 
 def mapped_reductions():
+    check_mapped_fixture("masks", [b"xs[i]", b"i += 1"] * 3 + [
+        b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"acc += 1", b"i += 1",
+        b"xs[i]", b"xs[i] + 1", b"i += 1"])
+    header, bodies, options = check_mapped_fixture("counts", [
+        b"xs[i]", b"n += 1", b"i += 1"] * 6 + [b"a[i]", b"b[i]", b"n += 1", b"i += 1"] * 6)
+    # Reject reserved predicate codes and wrong load types. A comparison
+    # returns an integer mask even when both of its operands are floats.
+    for name, kind, bad, error in [
+        ("count_int_eq", 68, 70, "unsupported MIR reduction operation"),
+        ("count_float_eq", 76, 78, "unsupported MIR reduction operation"),
+        ("count_float_eq", 76, 68, "unexpected MIR tag"),
+    ]:
+        term = bytes([3, kind, 2])
+        assert bodies[name].count(term) == 1
+        data = header + struct.pack("<I", 1) + bodies[name].replace(term, bytes([3, bad, 2]))
+        reject(data, error, name, *options)
+
     header, bodies, options = check_mapped_fixture("rounded", [
         b"a[i]", b"b[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"])
     # ROUND32 expects a floating expression even in a nested operand.
     term = bytes([4, 81, 3, 12, 4, 81, 2])
     body = bodies["singles_dot"]
     assert body.count(term) == 1
-    for bad in (term[:5] + bytes([80, 2]), term[:5] + bytes([38, 2])):
-        data = header + struct.pack("<I", 1) + body.replace(term, bad)
-        reject(data, "unsupported MIR reduction term", "singles_dot", *options)
+    for kind, error in [(80, "unsupported MIR reduction term"), (38, "unexpected MIR tag")]:
+        data = header + struct.pack("<I", 1) + body.replace(term, term[:5] + bytes([kind, 2]))
+        reject(data, error, "singles_dot", *options)
+
+    # Replacing the second rounded float load with a converted integer
+    # load would require independently typed input descriptors.
+    right = bytes([4, 81]) + struct.pack("<BIIB", 2, 1, 29, 3)
+    assert body.count(right) == 1
+    other = bytes([4, 38]) + struct.pack("<BIIB", 2, 1, 29, 1)
+    data = header + struct.pack("<I", 1) + body.replace(right, other)
+    reject(data, "mixed MIR reduction element types", "singles_dot", *options)
 
     check_mapped_fixture("dot", [
         b"a[i]", b"b[i]", b"i += 1",

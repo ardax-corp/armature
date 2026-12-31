@@ -60,18 +60,18 @@ fn supported(Block b, int state, bool floating) -> int {
 // Parameters: context, left, start, limit, left offset, accumulator,
 // four-word view buffer, right, right offset, then invariant values.
 // Append a two-block loop for each accepted pair of storage widths.
-fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
+fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> Vec<Block> {
     let w = Width::I64;
-    let floating = lane == Width::F64;
+    let floating = element == Width::F64;
     let n = splats.len();
-    let params = signature([w, w, w, w, w, lane, w, w, w], splats);
+    let params = signature([w, w, w, w, w, acc, w, w, w], splats);
     let entry = Block::new(params);
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
     let retry = new Edge(1, [5, 2]);
     entry.exit = Exit::Branch(more, new Edge(2, pass([0, 1, 2, 3, 4, 5, 6, 7, 8], n)), retry);
 
-    let done = Block::new([lane, w]);
-    let bits = if floating {
+    let done = Block::new([acc, w]);
+    let bits = if acc == Width::F64 {
         done.push(Node::Convert(Conversion::Bitcast, 0))
     } else {
         0
@@ -89,7 +89,7 @@ fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
     // From here, arguments 1..6 are index, limit, accumulator, buffer,
     // left start and count. The right start is argument 8. Replace each
     // borrowed handle with its view state as we go.
-    let types = signature([w, w, w, lane, w, w, w, w, w], splats);
+    let types = signature([w, w, w, acc, w, w, w, w, w], splats);
     let fallback = new Edge(1, [3, 1]);
     let left = Block::new(types);
     let read = left.push(Node::Const(w, 0));
@@ -138,7 +138,7 @@ fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
     if floating {
         // Dispatch once, first on the left width and then the right.
         // Each branch drops the flag it tested from the outgoing edge.
-        let types = signature([w, w, w, lane, w], splats);
+        let types = signature([w, w, w, acc, w], splats);
         let inputs: Vec<int> = Vec::with_capacity(5 + n);
         for i in 0..(5 + n) {
             inputs.push(i);

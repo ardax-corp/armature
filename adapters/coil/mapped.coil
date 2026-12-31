@@ -32,10 +32,13 @@ fn with_types(Vec<Width> prefix, Vec<Width> splats) -> Vec<Width> {
     return prefix;
 }
 
-// The decoder accepts only checked integer operations, total floating
-// operations and casts. All Armature integer operations are total too,
-// including division. Combine the flags before the single commit point.
+// Comparisons and bitwise operations need no guard. Armature integer
+// operations are total, including division, so all failure flags can be
+// combined before the single commit point.
 fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
+    if reason_for(op, None) < 0 {
+        return prior;
+    }
     if y >= b.params.len() {
         if let Node::Const(Width::I64, n) = b.nodes[y - b.params.len()] {
             if reason_for(op, Some(n)) < 0 {
@@ -61,7 +64,7 @@ fn read_element(Block body, Width lane, int cursor) -> int {
 fn append_loop(
     Vec<Block> blocks,
     int fold,
-    Width lane,
+    Width acc,
     Vec<Width> splats,
     Vec<Node> term,
     Vec<Width> storage,
@@ -71,7 +74,7 @@ fn append_loop(
     // optional second cursor, then invariants.
     let w = Width::I64;
     let paired = storage.len() == 2;
-    let prefix: Vec<Width> = [w, w, w, lane];
+    let prefix: Vec<Width> = [w, w, w, acc];
     if paired {
         prefix.push(w);
     }
@@ -96,11 +99,13 @@ fn append_loop(
         ids.push(value);
     }
     let value = ids[ids.len() - 1];
-    let updated = if lane == Width::I64 {
-        let op = if fold == 0 {
-            Binary::Add
-        } else {
-            Binary::Mul
+    let updated = if acc == Width::I64 {
+        let op = match fold {
+            0 => Binary::Add,
+            1 => Binary::Mul,
+            2 => Binary::And,
+            3 => Binary::Or,
+            default => Binary::Xor,
         };
         let next = body.push(Node::Apply(op, 3, value));
         failed = checked(body, failed, op, 3, value, next);
@@ -151,33 +156,34 @@ fn append_loop(
 fn mapped(
     string handler,
     int fold,
-    Width lane,
+    Width acc,
+    Width element,
     Vec<Width> splats,
     Vec<Node> term,
     bool paired,
 ) -> Graph {
     let w = Width::I64;
-    let floating = lane == Width::F64;
+    let floating = element == Width::F64;
     if paired {
-        let blocks = paired_setup(handler, lane, splats);
-        append_loop(blocks, fold, lane, splats, term, [lane, lane], false);
+        let blocks = paired_setup(handler, acc, element, splats);
+        append_loop(blocks, fold, acc, splats, term, [element, element], false);
         if floating {
             // Layouts follow the two decisions in paired_setup, left first.
             let f = Width::F32;
-            append_loop(blocks, fold, lane, splats, term, [lane, f], false);
-            append_loop(blocks, fold, lane, splats, term, [f, lane], false);
-            append_loop(blocks, fold, lane, splats, term, [f, f], false);
+            append_loop(blocks, fold, acc, splats, term, [element, f], false);
+            append_loop(blocks, fold, acc, splats, term, [f, element], false);
+            append_loop(blocks, fold, acc, splats, term, [f, f], false);
         }
         return new Graph(blocks, Width::I128);
     }
-    let params = with_types([w, w, w, w, w, lane, w], splats);
+    let params = with_types([w, w, w, w, w, acc, w], splats);
     let entry = Block::new(params);
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
     let retry = new Edge(1, [5, 2]);
     entry.exit = Exit::Branch(more, new Edge(2, with_inputs([], 0, params.len())), retry);
 
-    let done = Block::new([lane, w]);
-    let bits = if floating {
+    let done = Block::new([acc, w]);
+    let bits = if acc == Width::F64 {
         done.push(Node::Convert(Conversion::Bitcast, 0))
     } else {
         0
@@ -194,10 +200,10 @@ fn mapped(
     let exceeds = range.push(Node::Apply(Binary::GtU, count, room));
     let invalid = range.push(Node::Apply(Binary::Or, overflow, outside));
     let skip = range.push(Node::Apply(Binary::Or, invalid, exceeds));
-    // Only the integer subexpressions of a floating fold can be
-    // independent of the loaded data. Test their input domain once.
+    // The proof treats input 1 as a float. Loaded integers have no
+    // range guarantee, even when the fold itself is floating point.
     // The range is nonempty here, so limit - 1 is representable.
-    let bounded = floating && bounded_term(splats, term);
+    let bounded = floating && acc == Width::F64 && bounded_term(splats, term);
     if bounded {
         let one = range.push(Node::Const(w, 1));
         let last = range.push(Node::Apply(Binary::Sub, 3, one));
@@ -218,7 +224,7 @@ fn mapped(
 
     // From here carry array, index, limit, accumulator, buffer, first and
     // count. Never inspect the buffer for an unrecognized runtime layout.
-    let view_params = with_types([w, w, w, lane, w, w, w], splats);
+    let view_params = with_types([w, w, w, acc, w, w, w], splats);
     let setup = Block::new(view_params);
     let zero = setup.push(Node::Const(w, 0));
     let state = setup.push(Node::Direct(handler + "!view", [0, zero, 4], w));
@@ -235,7 +241,7 @@ fn mapped(
     let fallback = new Edge(1, [3, 1]);
     setup.exit = Exit::Branch(supported, new Edge(4, args), fallback);
 
-    let check = Block::new(with_types([Width::I32, w, w, lane, w, w, w], splats));
+    let check = Block::new(with_types([Width::I32, w, w, acc, w, w, w], splats));
     let data = check.push(Node::Load(w, 4));
     let length = check.push(Node::LoadAt(w, 4, 8));
     let end = check.push(Node::Apply(Binary::Add, 5, 6));
@@ -256,7 +262,7 @@ fn mapped(
         check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
         blocks.push(check);
         // Dispatch once, keeping the element width fixed in the loop.
-        let types = with_types([w, w, w, lane], splats);
+        let types = with_types([w, w, w, acc], splats);
         let args = with_inputs([], 0, types.len());
         types.push(Width::I32);
         let dispatch = Block::new(types);
@@ -266,9 +272,9 @@ fn mapped(
         check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
         blocks.push(check);
     }
-    append_loop(blocks, fold, lane, splats, term, [lane], bounded);
+    append_loop(blocks, fold, acc, splats, term, [element], bounded);
     if floating {
-        append_loop(blocks, fold, lane, splats, term, [Width::F32], bounded);
+        append_loop(blocks, fold, acc, splats, term, [Width::F32], bounded);
     }
     return new Graph(blocks, Width::I128);
 }

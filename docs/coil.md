@@ -5086,7 +5086,7 @@ Explicit row owners and stores remain unsupported.
 
 ### Reduce an expression over a vector
 
-A sum or product may compute a term from the current element, the
+A sum, product or integer bitwise fold may compute a term from the current element, the
 logical index and values that stay constant during the loop. The
 [mapped reduction example](../adapters/fixtures/mapped.coil) includes
 `acc += xs[i] * (i + scale)`. The adapter reads the expression from
@@ -5116,9 +5116,11 @@ the expression remains absolute even when the start is nonzero.
 | `triangular(ctx, xs, bias)` | 0 | Add `xs[i] * float(k * (k + 1) / 2)` with `k = i + bias` |
 | `scaled_halves(ctx, xs)` | 0 | Add `(xs[i] / 2) * 3` with signed division |
 
-This path accepts one or two vector loads per term, binary addition, subtraction,
-multiplication and division, and signed I64 to F64 conversion. The loaded
-element and accumulator must have the same type. Operations run in source
+A term can use one or two vector loads, addition, subtraction,
+multiplication, division, signed I64 to F64 conversion, comparisons and
+integer bitwise operations. Both loads must have the same logical type.
+The accumulator can have a different type, for example when counting
+matches between two floating-point vectors. Operations run in source
 order. A nonempty valid range can use a read-only word view, or packed F32
 storage for F64 elements. An unavailable or short view leaves the entire
 range to Coil's scalar continuation. If an integer operation would trap,
@@ -5135,6 +5137,57 @@ continuation, including its usual overflow checks. Expressions without a
 proof keep their per-element checks. Literal divisors stay visible to
 `--optimize`, so division by two can use shifts with signed truncation
 toward zero. Floating-point operations retain their original order.
+
+#### Count matches and combine masks
+
+The [counting examples](../adapters/fixtures/counts.coil) use an ordinary
+`if` inside a loop. When Coil emits a comparison in the reduction term,
+Armature converts its result to a signed 64-bit zero or one and adds it to
+the running count. No intermediate mask vector is allocated.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/counts.coil -o target/counts.ccoil
+ints=count_int_eq,count_int_ne,count_int_lt,count_int_le,count_int_gt,count_int_ge
+floats=count_float_eq,count_float_ne,count_float_lt,count_float_le,count_float_gt,count_float_ge
+scripts/archive-object.sh target/counts.ccoil "$ints,$floats" \
+    x86_64 target/counts.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-counts tests/counts.c target/counts.o
+```
+
+Call `count_int_eq(ctx, xs, key, start, seed)` to count elements equal to
+`key`. For example, with `xs = [3, 5, 3, 3]`, key 3, start 1 and seed 10,
+the result is 12. Call `count_float_lt(ctx, a, b, start, seed)` to count
+indices where `a[i] < b[i]` through the end of `a`. Both examples use a
+signed 64-bit seed and return a signed 64-bit count. Replace the suffix
+with `eq`, `ne`, `lt`, `le`, `gt` or `ge` for the six comparisons.
+Integer comparisons are signed. Positive and negative zero compare equal.
+A pair containing a NaN matches only `ne`. If an increment overflows,
+the scalar loop retries the matching element and reports the increment
+site, even when earlier elements did not match.
+
+The [bitwise examples](../adapters/fixtures/masks.coil) use the same
+borrowed vector hooks. Pass `(ctx, xs, start, mask)` for the bitwise
+folds and masked count. In place of the mask, `sum_above` takes a
+signed threshold and `scale_ints` takes a C `double` factor. The latter
+returns a `double` and checks integer overflow before conversion.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/masks.coil -o target/masks.ccoil
+scripts/archive-object.sh target/masks.ccoil fold_and,fold_or,fold_xor,sum_above,masked_count,scale_ints \
+    x86_64 target/masks.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-masks tests/masks.c target/masks.o
+```
+
+| Function | Initial value | Update for each element `x` from `start` |
+| --- | --- | --- |
+| `fold_and` | -1 | AND with the bitwise OR of `x` and `mask` |
+| `fold_or` | 0 | OR with `x ^ mask` |
+| `fold_xor` | 7 | XOR with `x & mask` |
+| `masked_count` | 0 | Add one if `(x & mask) == 0` |
+| `sum_above` | 0 | Add `x` if `x > threshold` |
+| `scale_ints` | 0.0 | Add `float(x + 1) * factor` |
 
 #### Compute a dot product
 

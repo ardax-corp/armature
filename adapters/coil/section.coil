@@ -417,9 +417,41 @@ class ExternRoots {
     pub homes: Vec<int>,
 }
 
+// Scalar comparisons and comparison masks use the same predicate codes.
+// Unsigned comparisons are available only in the scalar encoding.
+fn predicate(int op, bool floating, int a, int b) -> Result<Node, string> {
+    if floating && op < 6 {
+        let ops = [
+            FloatCmp::Lt,
+            FloatCmp::Le,
+            FloatCmp::Gt,
+            FloatCmp::Ge,
+            FloatCmp::Eq,
+            FloatCmp::Ne,
+        ];
+        return Ok(Node::CompareFloat(ops[op], a, b));
+    }
+    if !floating && op < 10 {
+        let ops = [
+            Binary::LtS,
+            Binary::LeS,
+            Binary::GtS,
+            Binary::GeS,
+            Binary::Eq,
+            Binary::Ne,
+            Binary::LtU,
+            Binary::LeU,
+            Binary::GtU,
+            Binary::GeU,
+        ];
+        return Ok(Node::Apply(ops[op], a, b));
+    }
+    raise "unsupported MIR operator " + op.show();
+}
+
 class LaneTerm {
     pub entry: Source,
-    pub lane: int,
+    pub element: int,
     pub load: Vec<int>,
     pub values: Vec<int>,
     pub widths: Vec<Width>,
@@ -1898,40 +1930,14 @@ impl Reader {
                 block.ended = true;
                 return;
             }
-            if tag == 4 && w == Width::F64 {
-                let kind = match op {
-                    0 => FloatCmp::Lt,
-                    1 => FloatCmp::Le,
-                    2 => FloatCmp::Gt,
-                    3 => FloatCmp::Ge,
-                    4 => FloatCmp::Eq,
-                    5 => FloatCmp::Ne,
-                    default => {
-                        raise "unsupported MIR operator " + op.show();
-                    },
-                };
-                block.nodes.push(Node::CompareFloat(kind, a, b));
-            } else if tag == 4 {
+            if tag == 4 {
                 if w == Width::Bool && op != 4 && op != 5 {
                     raise "invalid MIR Boolean comparison";
                 }
-                let _ = flags.insert(dst, false);
-                let kind = match op {
-                    0 => Binary::LtS,
-                    1 => Binary::LeS,
-                    2 => Binary::GtS,
-                    3 => Binary::GeS,
-                    4 => Binary::Eq,
-                    5 => Binary::Ne,
-                    6 => Binary::LtU,
-                    7 => Binary::LeU,
-                    8 => Binary::GtU,
-                    9 => Binary::GeU,
-                    default => {
-                        raise "unsupported MIR operator " + op.show();
-                    },
-                };
-                block.nodes.push(Node::Apply(kind, a, b));
+                if w != Width::F64 {
+                    let _ = flags.insert(dst, false);
+                }
+                block.nodes.push(predicate(op, w == Width::F64, a, b)?);
             } else if w == Width::F64 && (op == 4 || op == 10) {
                 // Use the toolkit's math_rem and math_pow bindings. Both
                 // have the same binary64 ABI as the corresponding operator.
@@ -2895,19 +2901,48 @@ impl Reader {
         } else if tag == 1 && lane == 1 {
             plan.ids[0] = 0;
             return Ok(0);
-        } else if tag == 2 && lane == plan.lane && plan.load.len() < 4 {
+        } else if tag == 2 && plan.load.len() < 4 {
+            // A comparison can consume F64 inputs and produce I64 counts.
+            // Both views in a pair still carry the same logical type.
+            if plan.element != 0 && plan.element != lane {
+                raise "mixed MIR reduction element types";
+            }
+            plan.element = lane;
             plan.load.push(self.word()?);
             plan.load.push(self.value(Width::I64)?);
             self.expect(lane)?;
             return Ok(plan.load.len() / 2);
         } else if tag == 3 {
             let kind = self.octet()?;
-            if (lane == 1 && kind > 3) || (lane == 3 && (kind < 10 || kind > 13)) {
+            let icmp = kind >= 64 && kind < 70;
+            let fcmp = kind >= 72 && kind < 78;
+            let bits = kind >= 5 && kind <= 7;
+            if (lane == 1 && kind > 3 && !bits && !icmp && !fcmp) ||
+               (lane == 3 && (kind < 10 || kind > 13)) {
                 raise "unsupported MIR reduction operation";
             }
-            let left = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
-            let right = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
-            if lane == 1 {
+            let input = if fcmp {
+                3
+            } else {
+                lane
+            };
+            let left = self.lane_term(plan, self.octet()?, input, depth + 1)?;
+            let right = self.lane_term(plan, self.octet()?, input, depth + 1)?;
+            if icmp || fcmp {
+                // A MIR mask is exactly 0 or 1 in an integer lane.
+                plan.nodes.push(predicate(kind & 7, fcmp, left, right)?);
+                plan.ids.push(-plan.nodes.len());
+                // Float comparisons yield Bool. Integer comparisons
+                // already produce the I32 required by ZeroExtend.
+                if fcmp {
+                    plan.nodes.push(Node::Convert(Conversion::BoolToI32, plan.ids.len() - 1));
+                    plan.ids.push(-plan.nodes.len());
+                }
+                plan.nodes.push(Node::Convert(Conversion::ZeroExtend, plan.ids.len() - 1));
+            } else if bits {
+                let ops = [Binary::And, Binary::Or, Binary::Xor];
+                plan.nodes.push(Node::Apply(ops[kind - 5], left, right));
+            } else if lane == 1 {
                 let ops = [Binary::Add, Binary::Sub, Binary::Mul, Binary::DivS];
                 plan.nodes.push(Node::Apply(ops[kind], left, right));
             } else {
@@ -2985,13 +3020,14 @@ impl Reader {
                           self.at + 1 < self.data.len() &&
                           self.data[self.at] as int == 81 &&
                           self.data[self.at + 1] as int != 2);
-        if expression && (fold <= 1 || (floating && (fold == 5 || fold == 6))) {
+        if expression &&
+           ((!floating && fold <= 4) || (floating && (fold <= 1 || fold == 5 || fold == 6))) {
             if fold >= 5 {
                 fold = fold - 5 + ROUND_ACC;
             }
             let plan = new LaneTerm(
                 entry,
-                lane,
+                0,
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -3038,7 +3074,12 @@ impl Reader {
                 plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
             }
             key = handler + "!mapped" + expansions.len().show();
-            expansions.push(mapped(handler, fold, acc, plan.widths, plan.nodes, paired));
+            let element = if plan.element == 1 {
+                Width::I64
+            } else {
+                Width::F64
+            };
+            expansions.push(mapped(handler, fold, acc, element, plan.widths, plan.nodes, paired));
             fold = FOLD_COUNT;
         } else if indexed != 0 {
             raise "unexpected MIR lane position";

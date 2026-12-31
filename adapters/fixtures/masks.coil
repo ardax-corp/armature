@@ -1,0 +1,81 @@
+use io::sync::println;
+
+#[inline(never)]
+fn fold_and(Vec<int> xs, int start, int mask) -> int {
+    let acc = -1;
+    let i = start;
+    while i < xs.len() {
+        acc = acc & (xs[i] | mask);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn fold_or(Vec<int> xs, int start, int mask) -> int {
+    let acc = 0;
+    let i = start;
+    while i < xs.len() {
+        acc = acc | (xs[i] ^ mask);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn fold_xor(Vec<int> xs, int start, int mask) -> int {
+    let acc = 7;
+    let i = start;
+    while i < xs.len() {
+        acc = acc ^ (xs[i] & mask);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn sum_above(Vec<int> xs, int start, int threshold) -> int {
+    let acc = 0;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] > threshold {
+            acc += xs[i];
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn masked_count(Vec<int> xs, int start, int mask) -> int {
+    let acc = 0;
+    let i = start;
+    while i < xs.len() {
+        if (xs[i] & mask) == 0 {
+            acc += 1;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn scale_ints(Vec<int> xs, int start, float factor) -> float {
+    let acc = 0.0;
+    let i = start;
+    while i < xs.len() {
+        acc += ((xs[i] + 1) as float) * factor;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3, 4, 5];
+    println(fold_and(xs, 1, 2).show())?;
+    println(fold_or(xs, 1, 2).show())?;
+    println(fold_xor(xs, 1, 2).show())?;
+    println(sum_above(xs, 1, 2).show())?;
+    println(masked_count(xs, 1, 2).show())?;
+    println(scale_ints(xs, 1, 0.5).show())?;
+}

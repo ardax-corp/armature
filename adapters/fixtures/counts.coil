@@ -1,0 +1,175 @@
+use io::sync::println;
+
+#[inline(never)]
+fn count_int_eq(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] == key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_int_ne(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] != key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_int_lt(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] < key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_int_le(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] <= key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_int_gt(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] > key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_int_ge(Vec<int> xs, int key, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < xs.len() {
+        if xs[i] >= key {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_eq(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] == b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_ne(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] != b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_lt(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] < b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_le(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] <= b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_gt(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] > b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn count_float_ge(Vec<float> a, Vec<float> b, int start, int seed) -> int {
+    let n = seed;
+    let i = start;
+    while i < a.len() {
+        if a[i] >= b[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+fn main() {
+    let xs: Vec<int> = [0, -2, 0, 3, 5];
+    let a: Vec<float> = [1.0, -2.0, 3.0, 0.0, 1.0];
+    let b: Vec<float> = [1.0, -3.0, 3.0, 4.0, 1.0];
+    println(count_int_eq(xs, 0, 1, 0).show())?;
+    println(count_int_ne(xs, 0, 1, 0).show())?;
+    println(count_int_lt(xs, 0, 1, 0).show())?;
+    println(count_int_le(xs, 0, 1, 0).show())?;
+    println(count_int_gt(xs, 0, 1, 0).show())?;
+    println(count_int_ge(xs, 0, 1, 0).show())?;
+    println(count_float_eq(a, b, 1, 0).show())?;
+    println(count_float_ne(a, b, 1, 0).show())?;
+    println(count_float_lt(a, b, 1, 0).show())?;
+    println(count_float_le(a, b, 1, 0).show())?;
+    println(count_float_gt(a, b, 1, 0).show())?;
+    println(count_float_ge(a, b, 1, 0).show())?;
+}
