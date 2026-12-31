@@ -8,6 +8,7 @@ host=target/archive-build/debug/armature-inprocess
 "${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/direct_guards.coil -o "$work/input.ccoil"
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
+roots+=,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts
 hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
        --array-read test_read --share-row test_share --release test_release)
 arches=(x86_64)
@@ -29,10 +30,16 @@ resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 arch, binary = sys.argv[1:]
 run = [binary] if arch == "x86_64" else ["qemu-" + arch, binary]
 trap = signal.SIGILL if arch == "x86_64" else signal.SIGTRAP
-# The arithmetic helpers fail at MIR v2, before testing row length.
-# False positives would hide a distinct bounds error in the caller at v8.
-for cases, reason in [("abcdefghi", 1), ("jk", 2), ("lmno", 4), ("pqrstuv", 5)]:
-    expected = (1234568, 5, 8) if reason == 5 else (123458, reason, 2)
+# First arithmetic checks are at v2. Dependent operations follow at
+# v3 or v5 depending on the helper's intervening constants and bitwise
+# instructions. A valid but out-of-range result reaches the caller at v8.
+failures = [
+    ("abcdefghiAE", 1, 2), ("jkDH", 2, 2), ("lmnoKM", 4, 2),
+    ("B", 1, 3), ("F", 2, 5), ("I", 1, 5), ("L", 4, 3),
+    ("pqrstuvCGJ", 5, 8),
+]
+for cases, reason, site in failures:
+    expected = (1234568 if reason == 5 else 123458, reason, site)
     for case in cases:
         for copy in "01":
             result = subprocess.run([*run, case + copy], capture_output=True, timeout=15)

@@ -896,7 +896,8 @@ impl Group {
                         if checks.last().is_some_and(|check| check.dest == *dest) {
                             let release = calls.release.ok_or("owner release requires --release")?;
                             let (params, sites) = checks.pop().unwrap().emit(f, out, block, &mut ids,
-                                owner, args, callee.index, release, &mut next)?;
+                                owner, args, callee.index, release, &mut next,
+                                calls.leaves[&target.0].as_ref().ok_or("missing arithmetic guard")?)?;
                             if lines { self.extra_sites.insert((index, *dest), sites); }
                             out[count] = next - base;
                             block += 2;

@@ -51,7 +51,8 @@ sys.path.insert(0, "testing")
 from elf_functions import functions
 
 arch, binary, obj, fixture = sys.argv[1:]
-checked = fixture == "direct_live_checked"
+multi = fixture == "direct_live_multi"
+checked = multi or fixture == "direct_live_checked"
 machine, opcode = {"x86_64": (62, "0f0b"), "aarch64": (183, "000020d4"),
                    "riscv64": (243, "73001000")}[arch]
 
@@ -74,10 +75,10 @@ expected = {"fetch_row": [15, 20], "flip": [15, 20, 20, 26], "test_share": [15, 
 guards = expected["flip"] if checked else []
 if checked:
     # The failure path releases the owner, then invokes flip at its original
-    # call site to report the checked addition in the helper itself.
+    # call site to report the failing operation in the helper itself.
     expected["test_release"] += guards
     expected["flip"] = guards * 2
-    expected["report"] += [10]
+    expected["report"] += [10, 11] if multi else [10]
 calls = Counter((r[4], lines[int(r[0], 16) - (arch == "x86_64")])
                 for r in map(str.split, readelf("-Wr").splitlines())
                 if len(r) >= 5 and r[2] in {"R_X86_64_PLT32", "R_AARCH64_CALL26", "R_RISCV_CALL", "R_RISCV_CALL_PLT"})
@@ -94,7 +95,11 @@ cases = [(1, 5, 2)] + [(1234568, 5, 7)] * 2 + [(1234568, 5, 8)] * 2
 cases += [(12368, 5, 12)] * 2 + [(1, 5, 5), (1, 5, 8)]
 if checked:
     # No length/read of the inner row before overflow, even on the second flip.
-    cases += [(123458, 1, 2)] * 3 + [(1238, 1, 2)] * 2
+    # INT64_MAX fails at the first operation even if its wrapped result
+    # would overflow the multiply as well. Case 11 fails in flip number two.
+    cases += [(123458, 1, 2)] * 2 + [(123458, 1, 4 if multi else 2)] + [(1238, 1, 2)] * 2
+    if multi:
+        cases += [(123458, 1, 4)] * 2 + [(1238, 1, 4)] * 2
 walk = ["-DWALK_OWNER"] if arch == "x86_64" else []
 for case, record in enumerate(cases):
     result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",
@@ -111,8 +116,12 @@ check_variant direct_live "$src"
 sed 's/j \^ 1/j + 1/' "$src" >"$work/direct_live_checked.coil"
 check_variant direct_live_checked "$work/direct_live_checked.coil"
 
-# One guard cannot account for two separate checked operations.
-sed 's/j \^ 1/(j + 1) * 3/' "$src" >"$work/trapping.coil"
+# Keep caller line numbers unchanged while giving each operation a distinct line.
+sed -e 's/return j \^ 1;/let inc = j + 1;\n    return inc * 3;/' -e '12d' "$src" >"$work/direct_live_multi.coil"
+check_variant direct_live_multi "$work/direct_live_multi.coil"
+
+# Exponentiation is outside the supported checks.
+sed 's/j \^ 1/j ** 3/' "$src" >"$work/trapping.coil"
 if "$host" --source --root "$stdlib" "$work/trapping.coil" "$roots" x86_64 report "${hooks[@]}" \
     >"$work/bad.o" 2>"$work/error"; then
     echo "Accepted a trapping call with a live owner" >&2

@@ -75,6 +75,46 @@ fn guard_mul(Vec<Vec<int>> rows, int a, int b) -> int {
     return fetch_row(rows, 0)[checked_mul(a, b)];
 }
 
+#[inline(never)]
+fn checked_sum_mul(int a, int b) -> int {
+    return (a + b) * b;
+}
+
+#[inline(never)]
+fn guard_sum_mul(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_sum_mul(a, b)];
+}
+
+#[inline(never)]
+fn checked_div_rem(int a, int b) -> int {
+    return (a / b) % (b ^ -2);
+}
+
+#[inline(never)]
+fn guard_div_rem(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_div_rem(a, b)];
+}
+
+#[inline(never)]
+fn checked_rem_add(int a, int b) -> int {
+    return (a % b) + (b | 1);
+}
+
+#[inline(never)]
+fn guard_rem_add(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_rem_add(a, b)];
+}
+
+#[inline(never)]
+fn checked_shifts(int a, int b) -> int {
+    return ((a << b) >> a) & 3;
+}
+
+#[inline(never)]
+fn guard_shifts(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_shifts(a, b)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_add(rows, 1, 1).show())?;
@@ -84,4 +124,8 @@ fn main() {
     println(guard_left(rows, 1, 1).show())?;
     println(guard_right(rows, 1, 1).show())?;
     println(guard_mul(rows, 1, 1).show())?;
+    println(guard_sum_mul(rows, 1, 1).show())?;
+    println(guard_div_rem(rows, 1, 1).show())?;
+    println(guard_rem_add(rows, 1, 1).show())?;
+    println(guard_shifts(rows, 1, 1).show())?;
 }

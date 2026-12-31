@@ -8,7 +8,6 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Split {
     pub dest: ValueId,
-    guard: live_guard::Guard,
     carry: Vec<ValueId>,
 }
 
@@ -33,20 +32,20 @@ pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<V
         needed.remove(dest);
         needed.extend(args.iter().copied());
         let guard = match calls.leaves.entry(target.0) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let check = if live_calls::safe(&body.mir) { None } else {
                     Some(live_guard::guard(&body.mir).ok_or_else(|| format!(
                         "{}: live owner requires a nontrapping scalar helper or a supported check", body.name))?)
                 };
-                *entry.insert(check)
+                entry.insert(check)
             }
         };
-        if let Some(guard) = guard {
+        if guard.is_some() {
             if needed.len() >= 256 || args.len() >= 256 {
                 return Err("checked helper exceeds live owner argument limit".into());
             }
-            splits.push(Split { dest: *dest, guard, carry: needed.iter().copied().collect() });
+            splits.push(Split { dest: *dest, carry: needed.iter().copied().collect() });
         }
     }
     Ok(splits)
@@ -55,11 +54,12 @@ pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<V
 impl Split {
     pub(super) fn emit(self, f: &MirFunc, out: &mut Vec<i64>, block: i64,
         ids: &mut HashMap<ValueId, i64>, owner: i64, args: &[ValueId], callee: i64,
-        release: i64, next: &mut i64,
+        release: i64, next: &mut i64, guard: &live_guard::Guard,
     ) -> Result<(i64, [i64; 3]), String> {
         let id = |v: &ValueId| ids.get(v).copied().ok_or("missing guarded helper input");
-        let inputs = args.iter().map(id).collect::<Result<Vec<_>, _>>()?;
-        let failed = self.guard.emit(out, next, &inputs);
+        let mut inputs = Vec::with_capacity(args.len() + guard.scratch());
+        for v in args { inputs.push(id(v)?); }
+        let failed = guard.emit(out, next, &mut inputs);
         let fail_n = 1 + inputs.len() as i64;
         let pass_n = 1 + self.carry.len() as i64;
         out.extend([BRANCH, failed, block + 1, fail_n, owner]);
@@ -77,7 +77,7 @@ impl Split {
         out.extend(1..fail_n);
         // The checked helper traps. Terminate its syntactic continuation
         // defensively instead of rejoining a path with a consumed owner.
-        out.extend([CONST, 3, 1, CONST, 3, self.guard.site]);
+        out.extend([CONST, 3, 1, CONST, 3, guard.site]);
         let trap = out.len() as i64;
         out.extend([TRAP, fail_n + 2, fail_n + 3]);
 

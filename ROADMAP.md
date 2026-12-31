@@ -121,8 +121,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    can be shared and read with explicit cleanup. Selected and returned rows
    can [stay live across scalar calls](docs/coil.md#keep-a-row-alive-across-scalar-calls).
    [Checked arithmetic helpers](docs/coil.md#check-arithmetic-while-a-row-is-live)
-   release the owner before reporting a trap. Extend cleanup to helpers
-   with multiple checks and calls that can unwind.
+   can combine dependent operations and release the owner before the first
+   trap. Extend cleanup to branching helpers and calls that can unwind.
    Both paths can emit source lines and unwind tables. The [typed C
    interface](docs/handoff.md) accepts I32, I64, I128, Bool, native F32 and F64,
    [vector values](docs/handoff.md#vector-values-119) and [buffer kernels](docs/handoff.md#vector-kernels-115),

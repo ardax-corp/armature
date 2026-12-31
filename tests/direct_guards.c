@@ -11,6 +11,10 @@ extern H guard_div(H, H, H);
 extern H guard_rem(H, H, H);
 extern H guard_left(H, H, H);
 extern H guard_right(H, H, H);
+extern H guard_sum_mul(H, H, H);
+extern H guard_div_rem(H, H, H);
+extern H guard_rem_add(H, H, H);
+extern H guard_shifts(H, H, H);
 extern void write_report(const H *);
 
 // A synthetic row can accept any nonnegative index below INT64_MAX.
@@ -103,6 +107,22 @@ int main(int argc, char **argv) {
         case 't': guard_add(ROWS, INT64_MIN, INT64_MAX); break;
         case 'u': guard_div(ROWS, INT64_MIN, 1); break;
         case 'v': guard_rem(ROWS, -5, 2); break;
+        // Both addition and multiplication would overflow in A if the
+        // second guard were to consume a wrapped intermediate.
+        case 'A': guard_sum_mul(ROWS, INT64_MAX, 3); break;
+        case 'B': guard_sum_mul(ROWS, INT64_MAX - 2, 2); break;
+        case 'C': guard_sum_mul(ROWS, -3, 1); break;
+        case 'D': guard_div_rem(ROWS, 4, 0); break;
+        case 'E': guard_div_rem(ROWS, INT64_MIN, -1); break;
+        case 'F': guard_div_rem(ROWS, 4, -2); break;
+        case 'G': guard_div_rem(ROWS, -15, 2); break;
+        case 'H': guard_rem_add(ROWS, INT64_MIN, 0); break;
+        case 'I': guard_rem_add(ROWS, 1, INT64_MAX); break;
+        case 'J': guard_rem_add(ROWS, INT64_MIN, -1); break;
+        // K and L fail at different shifts. M must report the first.
+        case 'K': guard_shifts(ROWS, 1, 64); break;
+        case 'L': guard_shifts(ROWS, -1, 1); break;
+        case 'M': guard_shifts(ROWS, 64, -1); break;
         }
         return 1;
     }
@@ -122,6 +142,15 @@ int main(int argc, char **argv) {
         if (!success(guard_left(ROWS, 1, 62), INT64_C(1) << 62)) return 12;
         if (!success(guard_right(ROWS, INT64_MAX, 63), 0)) return 13;
         if (!success(guard_right(ROWS, 5, 0), 5)) return 14;
+        if (!success(guard_sum_mul(ROWS, -5, -1), 6)) return 15;
+        if (!success(guard_sum_mul(ROWS, INT64_MAX, 0), 0)) return 16;
+        if (!success(guard_div_rem(ROWS, 21, 3), 1)) return 17;
+        // The intermediate quotient is MIN. Remainder by -1 is defined.
+        if (!success(guard_div_rem(ROWS, INT64_MIN, 1), 0)) return 18;
+        if (!success(guard_rem_add(ROWS, 11, 4), 8)) return 19;
+        if (!success(guard_rem_add(ROWS, -11, 4), 2)) return 20;
+        if (!success(guard_shifts(ROWS, 63, 63), 3)) return 21;
+        if (!success(guard_shifts(ROWS, 2, 1), 1)) return 22;
     }
     return 0;
 }
