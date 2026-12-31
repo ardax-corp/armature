@@ -3597,8 +3597,17 @@ possible states are
 | String comparison | `[outer, inner]` |
 
 `scripts/check-self-emit.sh --cross` exercises this path by compiling
-Armature’s own `armature::ir::has_float` loop and injecting failures
-inside its comparisons and helper calls.
+Armature’s own `armature::ir::has_float` loop. It checks all 25 width tags,
+including early returns, then injects a failed bounds check before a retain
+and a malformed enum header after one.
+
+For a nested match, the compiler can retain a payload and immediately
+release the parent without assigning the payload a home. Use the same
+`--defer` hook. Armature assigns the retained payload a temporary cleanup
+slot after the compiler's explicit homes. The parent must still be live
+at the retain. If the payload tag check fails after the parent release,
+only the payload slot remains live for that pair. Each successful path
+must release the payload before reusing its slot.
 
 ### Read a retained field or row after a call
 
@@ -3955,9 +3964,11 @@ return the emitter's live buffer through `armature::Code::finish` even
 when Coil inlines every call in the driver. The [call result test](../tests/self_call.c)
 exercises all three call forms and the fallback in `armature::ir::call_result`.
 It checks nested reads, retain counts and failed allocations. The
-[result width test](../tests/self_result.c) checks all 19 `Width` variants
-in `armature::ir::result_value`, including short-circuit comparisons and
-failures at each helper call. It also checks eight width queries against
+[result width test](../tests/self_result.c) checks all 25 `Width` variants
+in `armature::ir::result_value`, including allocation failure on the
+replacement width and retention of an unchanged result. Stable test
+entries call eight width queries even when Coil inlines their uses in
+the driver. The test checks the results against
 an independent table of byte sizes, register classes, aggregate shapes
 and return conventions. The [operand test](../tests/self_operands.c)
 checks the two operand IDs returned by `ir::operands` and

@@ -5782,7 +5782,7 @@ impl Reader {
                     continue;
                 }
                 if retention == Retention::Cleanup && scalar_return && !owned {
-                    if tag == 52 && (detached >= 0 || rows.fresh || i + 3 <= count) {
+                    if tag == 52 && (detached >= 0 || rows.fresh || i + 2 <= count) {
                         let token = self.value(Width::Bool)?;
                         let element = self.word()?;
                         self.expect(0)?;
@@ -5799,9 +5799,19 @@ impl Reader {
                             // The matching edge may follow this block in the archive.
                             payload_owners.push(element);
                         }
-                        if rows.fresh &&
-                           (i + 1 == count ||
-                            (self.at < self.data.len() && self.data[self.at] as int == 18)) {
+                        // A nested tag test can retain its payload and drop
+                        // the parent immediately, without a compiler home.
+                        // The parent relation, matching use and balanced
+                        // releases are verified across edges below.
+                        let handoff = !rows.fresh &&
+                                      detached < 0 &&
+                                      i + 2 == count &&
+                                      self.at < self.data.len() &&
+                                      self.data[self.at] as int == 53;
+                        if handoff ||
+                           (rows.fresh &&
+                            (i + 1 == count ||
+                             (self.at < self.data.len() && self.data[self.at] as int == 18))) {
                             // A tag test has no MIR safepoint. Our checked tag and
                             // payload loads can still fail, so cover the short-lived
                             // owner with a slot after the compiler's declared homes.

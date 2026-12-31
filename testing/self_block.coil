@@ -3,6 +3,15 @@ use armature::Code;
 use armature::graph::Block;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::ir::single_result;
+use armature::ir::buffer_result;
+use armature::ir::mixed64;
+use armature::ir::two_fields;
+use armature::ir::record_width;
+use armature::ir::floating;
+use armature::ir::signature_only;
+use armature::ir::width_bytes;
+use armature::ir::result_value;
 use io::sync::println;
 
 #[inline(never)]
@@ -15,7 +24,61 @@ fn finish_buffer(Code code) -> Vec<byte> {
     return code.finish();
 }
 
+#[inline(never)]
+fn test_single_result(Width w) -> bool {
+    return single_result(w);
+}
+
+#[inline(never)]
+fn test_buffer_result(Width w) -> bool {
+    return buffer_result(w);
+}
+
+#[inline(never)]
+fn test_mixed64(Width w) -> bool {
+    return mixed64(w);
+}
+
+#[inline(never)]
+fn test_two_fields(Width w) -> bool {
+    return two_fields(w);
+}
+
+#[inline(never)]
+fn test_record_width(Width w) -> bool {
+    return record_width(w);
+}
+
+#[inline(never)]
+fn test_floating(Width w) -> bool {
+    return floating(w);
+}
+
+#[inline(never)]
+fn test_signature_only(Width w) -> bool {
+    return signature_only(w);
+}
+
+#[inline(never)]
+fn test_width_bytes(Width w) -> int {
+    return width_bytes(w);
+}
+
+#[inline(never)]
+fn test_result_value(Width w) -> Width {
+    return result_value(w);
+}
+
 fn main() {
+    let w = test_result_value(Width::I64);
+    println(test_single_result(w).show())?;
+    println(test_buffer_result(w).show())?;
+    println(test_mixed64(w).show())?;
+    println(test_two_fields(w).show())?;
+    println(test_record_width(w).show())?;
+    println(test_floating(w).show())?;
+    println(test_signature_only(w).show())?;
+    println(test_width_bytes(w).show())?;
     let code = Code::reserve(1);
     code.emit(42);
     println(finish_buffer(code).len().show())?;

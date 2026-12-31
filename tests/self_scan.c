@@ -1,5 +1,5 @@
-// The first non-floating width reaches the nested mixed64 call. Fail
-// each allocation and comparison in turn, including inside the callee.
+// has_float matches Width tags directly. Each indexed enum stays retained
+// through the match, including the early return and malformed-object paths.
 typedef unsigned long word;
 enum { WIDTH_COUNT = 25 };
 #if defined(__clang__)
@@ -8,14 +8,9 @@ extern _Bool scan(word *, word *) __asm__("armature::ir::has_float");
 extern _Bool scan(word *, word *) __asm__("\"armature::ir::has_float\"");
 #endif
 
-static word ctx[1], variants[WIDTH_COUNT], input[3], size, reads, calls, stop, reports, queued;
+static word ctx[1], input[3], widths[3][3], size, reads, retains, releases, reports, queued;
 static word *owner;
 static word lengths, shrink;
-
-static void step(word *context) {
-    if (context != ctx || *ctx || !owner) __builtin_trap();
-    if (++calls == stop) *ctx = 2;
-}
 
 word coil_native_len(word *array) {
     if (*ctx || array != input || owner) __builtin_trap();
@@ -25,64 +20,63 @@ word coil_native_len(word *array) {
 word *coil_native_index(word *context, word *array, word index) {
     if (context != ctx || *ctx || array != input || owner || index != reads || index >= size)
         __builtin_trap();
-    return &input[reads++];
+    return (word *)input[reads++];
 }
 
 word coil_native_rc(word *context, word *value, word action) {
-    if (context != ctx || *ctx || !reads || value != &input[reads-1]) __builtin_trap();
-    if (!action && !owner) owner = value;
-    else if (action == 1 && owner == value) owner = 0;
-    else __builtin_trap();
+    if (context != ctx || *ctx || !reads || value != widths[reads-1]) __builtin_trap();
+    if (!action && !owner) {
+        owner = value;
+        ++retains;
+    } else if (action == 1 && owner == value) {
+        owner = 0;
+        ++releases;
+    } else __builtin_trap();
     return 0;
-}
-
-word *coil_native_alloc(word *context, word kind, word data, word count, word extra) {
-    if (kind != 2 || data || count || extra >= WIDTH_COUNT) __builtin_trap();
-    step(context);
-    return &variants[extra];
-}
-
-word coil_native_eq(word *context, word *a, word *b) {
-    if (a != owner || !b || *b >= WIDTH_COUNT || b != &variants[*b]) __builtin_trap();
-    step(context);
-    return *a == *b;
 }
 
 word panic(word *context, word reason, word site) {
     (void)site;
-    if (context != ctx || reason != (shrink ? 5UL : 0UL) || queued || (!shrink && !*ctx)) __builtin_trap();
+    if (context != ctx || *ctx || reports++ || reason != (shrink ? 5UL : 0UL)) __builtin_trap();
     *ctx = 2;
-    ++reports;
     return 0;
 }
 
 word queue_cleanup(word *context, word **words, word count) {
-    if (context != ctx || !*ctx || !reports || count != 1 || (!shrink && !owner) || words[0] != owner)
-        __builtin_trap();
-    ++queued;
+    if (context != ctx || !*ctx || !reports || queued++ || count != 1 ||
+        !!shrink == !!owner || words[0] != owner) __builtin_trap();
     owner = 0;
     return 0;
 }
 
+static int check(int found, word expected_reads, word failed) {
+    *ctx = reads = retains = releases = reports = queued = lengths = 0;
+    return scan(ctx, input) != found || reads != expected_reads || retains != reads ||
+           releases + (failed && !shrink) != reads || owner || reports != failed || queued != failed;
+}
+
 int main(void) {
-    if (scan(ctx, input) || reads || owner) return 1;
+    if (check(0, 0, 0)) return 1;
     size = 3;
-    for (word i = 0; i < WIDTH_COUNT; ++i) variants[i] = i;
-    for (word i = 0; i < WIDTH_COUNT; ++i) {
-        reads = calls = 0;
-        input[1] = i;
-        int found = i >= 4 && i <= 12;
-        if (scan(ctx, input) != found || reads != (found ? 2UL : 3UL) || owner) return 2;
+    for (word i = 0; i < size; ++i) {
+        input[i] = (word)widths[i];
+        widths[i][0] = 3; // Enum header, then tag and empty payload.
     }
-    word total = calls;
-    for (stop = 1; stop <= total; ++stop) {
-        *ctx = reads = calls = reports = queued = 0;
-        if (scan(ctx, input) || owner || calls != stop || !reports || queued != 1) return 3;
+    for (word pos = 0; pos < size; ++pos) {
+        for (word i = 0; i < WIDTH_COUNT; ++i) {
+            widths[pos][1] = i;
+            int found = i >= 4 && i <= 12;
+            if (check(found, found ? pos + 1 : size, 0)) return 2;
+        }
+        widths[pos][1] = 0;
+        // A non-enum object must queue its retained element exactly once.
+        widths[pos][0] = 2;
+        if (check(0, pos + 1, 1)) return 3;
+        widths[pos][0] = 3;
+        // A failed bounds check precedes acquisition of the next owner.
+        shrink = pos + 2;
+        if (check(0, pos, 1)) return 4;
+        shrink = 0;
     }
-    // Make the second bounds check observe a shorter array. The
-    // preceding iteration has already released its owner.
-    *ctx = reads = calls = reports = queued = lengths = stop = 0;
-    shrink = 3;
-    if (scan(ctx, input) || reads != 1 || owner || reports != 1 || queued != 1) return 4;
     return 0;
 }
