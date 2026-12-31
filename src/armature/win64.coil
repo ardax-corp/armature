@@ -88,6 +88,7 @@ fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
     t.abi.stack = ArgumentStack::Positional;
+    t.vector_high = None;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;
     t.abi.mixed_return = MixedReturn::Unsupported;

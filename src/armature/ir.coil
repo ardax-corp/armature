@@ -469,11 +469,15 @@ enum Node {
     // Pure vector expressions over values, with no destination pointer.
     Map(Kernel, Vec<int>),
     Reinterpret(Width, int),
+    // Register-only vector ABI. Each I64 pair forms one vector, low
+    // word first. F32 and F64 each occupy a single argument position.
+    PackedCall(int, Vec<int>),
 }
 
 // A named call has no pointer operand to allocate.
 fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     return match node {
+        Node::PackedCall(p, args) => Some((p, args)),
         Node::Indirect(p, args, _) => Some((p, args)),
         Node::IndirectAt(
             p,
@@ -544,6 +548,7 @@ fn operands(Node node) -> (int, int) {
         Node::Direct(_, _, _) => (-1, -1),
         Node::Vector(_, _) => (-1, -1),
         Node::Map(_, _) => (-1, -1),
+        Node::PackedCall(_, _) => (-1, -1),
         Node::Reinterpret(_, v) => (v, -1),
     };
 }
@@ -646,6 +651,7 @@ fn result_value(Width result) -> Width {
 
 fn call_result(Node node) -> Width {
     return match node {
+        Node::PackedCall(_, _) => Width::I64Pair,
         Node::Direct(_, _, w) => w,
         Node::Call(_, _, w) => w,
         Node::Indirect(_, _, proto) => proto.result,
@@ -663,6 +669,11 @@ fn call_result(Node node) -> Width {
 // A verified block can leave a register record in its ABI locations
 // when the only consumer of its final call is the matching return.
 fn returns_record_call(Vec<Node> nodes, int params, int output, Width result) -> bool {
+    if nodes.len() > 0 {
+        if let Node::PackedCall(_, _) = nodes[nodes.len() - 1] {
+            return false;
+        }
+    }
     return output >= params &&
            output == params + nodes.len() - 1 &&
            record_width(result) &&
@@ -945,6 +956,36 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 check_argument(widths, id, arg)?;
             }
             return call_value(widths, args, w);
+        },
+        Node::PackedCall(pointer, args) => {
+            check_address(widths, id, pointer)?;
+            let positions = 0;
+            let high = false;
+            for v in args {
+                if v < 0 || v >= widths.len() {
+                    raise Error::InvalidOperand(id, v);
+                }
+                let w = widths[v];
+                if high {
+                    if w != Width::I64 {
+                        raise Error::MixedWidths(id);
+                    }
+                    high = false;
+                } else {
+                    if w != Width::I64 && w != Width::F32 && w != Width::F64 {
+                        raise Error::MixedWidths(id);
+                    }
+                    high = w == Width::I64;
+                    positions += 1;
+                }
+            }
+            if high {
+                raise Error::MixedWidths(id);
+            }
+            if positions > 8 {
+                raise Error::TooManyArguments(positions);
+            }
+            return Ok(Width::I64Pair);
         },
         Node::Indirect(pointer, args, prototype) => {
             return checked_indirect(widths, id, pointer, args, prototype);

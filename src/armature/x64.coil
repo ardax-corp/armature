@@ -707,6 +707,7 @@ fn emit_body(
         let is_call = false;
         match node {
             // Value vectors are legalized before register allocation.
+            Node::PackedCall(_, _) => {},
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_with_pair(
@@ -1396,6 +1397,7 @@ fn float_target(Machine m) -> FloatTarget {
         direct_call,
         record_result,
         local_address,
+        Some(vector_high),
         emit_range,
     );
 }
@@ -1721,4 +1723,14 @@ fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {
         );
     }
     code.x86_rr(0x0fb6, dst, dst, false);
+}
+
+fn vector_high(Code code, int dst, int src, bool insert) {
+    code.emit(0x66);
+    if insert {
+        code.x86_rr(0x0f6c, dst, src, false); // PUNPCKLQDQ
+    } else {
+        code.x86_rr(0x0f70, dst, src, false); // PSHUFD
+        code.emit(0xee);
+    }
 }

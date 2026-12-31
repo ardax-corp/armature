@@ -90,6 +90,19 @@ fn build(FramedWriter framed, PlatformAbi abi) -> Result<Vec<byte>, Error> {
         };
         let _ = m.code.function(name, f)?;
     }
+    // Fill the register prefix, swap two scalar inputs, and keep both
+    // scalar and pointer values live across a callback under GP pressure.
+    let crowded = plan(framed, "bridge_many", new Prototype([v, d, s, v, v, v, v, v], v))?;
+    let live = Function::new([word, word, s, d], d);
+    let list: Vec<int> = [live.push(Node::Load(v, 1)), 3, 2];
+    for i in 1..6 {
+        list.push(live.push(Node::LoadAt(v, 1, i * 16)));
+    }
+    let live_row = infer(live.params, live.nodes)?;
+    let answer = crowded.invoke(live, live_row, 0, list)?;
+    let _ = live.push(Node::Store(1, answer));
+    live.output = live.push(Node::Float(FloatOp::Add, 3, 3));
+    let _ = m.code.function("typed_many", live)?;
     let backend = new PlatformValue(abi);
     let floats = Kernel::new(Shape::F32x4, 2);
     let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));

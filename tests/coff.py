@@ -95,9 +95,9 @@ def execute(data):
             frames.append((base + begin, base + end))
     # The adapters add three group definitions, series, two memory,
     # three atomic callers and eighteen functions exercising pair results.
-    # Two inline kernels, five callback adapters and four typed vector
+    # Two inline kernels, six callback adapters and five typed vector
     # callers have frames. The by-value leaves have none.
-    assert len(frames) == (59 if "--adapter" in sys.argv else 32)
+    assert len(frames) == (61 if "--adapter" in sys.argv else 34)
     outer, inner = frames[:2]
     walked = []
     def walk(cpu, addr, size, data):

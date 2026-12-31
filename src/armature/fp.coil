@@ -72,6 +72,8 @@ class FloatTarget {
     // Join an incoming ABI result into float_result, or split it on return.
     pub record_result: fn(Code, Width, bool) -> unit,
     pub local_address: fn(Code, int, int) -> unit,
+    // Insert src.low into dst.high or extract src.high into dst.low.
+    pub vector_high: Option<fn(Code, int, int, bool) -> unit>,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
 }
 
@@ -386,6 +388,9 @@ fn stack_relay(
         return Ok(None);
     }
     let node = f.nodes[0];
+    if let Node::PackedCall(_, _) = node {
+        return Ok(None);
+    }
     if call_result(node) != f.result {
         return Ok(None);
     }
@@ -686,6 +691,7 @@ fn scalar_nodes(
     let call_index = 0;
     for node in nodes {
         let cross = match node {
+            Node::PackedCall(_, _) => true,
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
             Node::IndirectAt(
@@ -1238,6 +1244,9 @@ fn mixed_call(
     int live,
     int fp_live,
 ) -> Result<unit, Error> {
+    if let Node::PackedCall(_, _) = node {
+        return packed_call(code, m, t, widths, gp, regs, pointer, inputs, id, live, fp_live);
+    }
     let result = call_result(node);
     let params: Vec<Width> = Vec::with_capacity(inputs.len());
     for v in inputs {
@@ -1347,6 +1356,82 @@ fn mixed_call(
         },
     }
     float_saves(code, t, sig.stack_bytes, fp_live, false);
+    end_call(code, m, low, live, words);
+    return Ok(());
+}
+
+// Capture scalar FP sources before replacing any argument register
+// with a vector. GP inputs stay in place until the indirect call.
+fn packed_call(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Vec<Width> widths,
+    Vec<int> gp,
+    Vec<int> regs,
+    int pointer,
+    Vec<int> inputs,
+    int id,
+    int live,
+    int fp_live,
+) -> Result<unit, Error> {
+    if t.abi.floats.len() < 8 {
+        raise Error::Unsupported("register vector call ABI");
+    }
+    let high = match t.vector_high {
+        Some(op) => op,
+        None => {
+            raise Error::Unsupported("register vector call ABI");
+        },
+    };
+    let low = count_live(fp_live);
+    let words = begin_call(code, m, low, live);
+    float_saves(code, t, 0, fp_live, true);
+    let floats: Vec<int> = Vec::new();
+    let doubles = 0;
+    let pos = 0;
+    let i = 0;
+    while i < inputs.len() {
+        let v = inputs[i];
+        if widths[v] == Width::I64 {
+            i += 2;
+        } else {
+            while floats.len() < pos {
+                floats.push(-1);
+            }
+            floats.push(source(regs[v], words));
+            if widths[v] == Width::F64 {
+                doubles = doubles | (1 << t.abi.floats[pos]);
+            }
+            i += 1;
+        }
+        pos += 1;
+    }
+    move_floats(code, m, t, floats, doubles);
+    i = 0;
+    pos = 0;
+    while i < inputs.len() {
+        let v = inputs[i];
+        if widths[v] == Width::I64 {
+            let dst = t.abi.floats[pos];
+            bits_to_float(code, m, t, dst, source(gp[v], words));
+            bits_to_float(code, m, t, t.left, source(gp[inputs[i + 1]], words));
+            high(code, dst, t.left, true);
+            i += 2;
+        } else {
+            i += 1;
+        }
+        pos += 1;
+    }
+    let fnptr = reload(code, m, source(gp[pointer], words), m.abi.pointer);
+    m.call(code, fnptr);
+    if regs[id] >= 0 {
+        let result = t.abi.float_result;
+        bits_to_integer(code, m, t, source(gp[id], words), result);
+        high(code, t.left, result, false);
+        write(code, t, true, source(regs[id], words), t.left);
+    }
+    float_saves(code, t, 0, fp_live, false);
     end_call(code, m, low, live, words);
     return Ok(());
 }

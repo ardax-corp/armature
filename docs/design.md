@@ -1803,3 +1803,23 @@ The [map lowering](../src/armature/vector_values.coil) uses three paths.
 This is a portable starting point. Keeping vectors directly in native
 registers across separate maps and classifying arbitrary mixed vector
 signatures remain open optimization and ABI work.
+
+### Register vector calls
+
+Use a [call plan](vectors.md#calling-a-c-function-pointer-with-vectors)
+to check the logical prototype before lowering. `Node::PackedCall` is
+the physical indirect call for ABIs with eight consecutive SIMD argument
+positions shared by scalars and vectors. A pair of I64 IDs, low word
+first, denotes one vector. Each F32 or F64 consumes one position. The
+result uses `I64Pair` internally, but arrives in a single SIMD register.
+Returning it as an ordinary two-word record requires unpacking it first.
+
+The mixed allocator saves live values as for scalar calls. It schedules
+all scalar FP moves before filling the remaining positions from integer
+words, since a scalar source can occupy a vector destination. A target
+opting in supplies eight `abi.floats` entries and a `FloatTarget.vector_high`
+hook. With `(code, dst, src, true)`, insert the low 64 bits of `src` into
+the high half of `dst`, preserving its low half. With `false`, copy the
+high half of `src` to the low half of `dst`. Leave the hook as `None`
+for incompatible conventions. The planner uses ordinary I128 calls on
+LP64D and an explicit adapter for Windows x64.

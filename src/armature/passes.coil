@@ -93,6 +93,7 @@ fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
 /// Rebuild one node using an old-to-new value map. Offsets are literals.
 fn remap_node(Node node, Vec<int> ids) -> Node {
     return match node {
+        Node::PackedCall(p, args) => Node::PackedCall(ids[p], remap_args(args, ids)),
         Node::Reinterpret(w, v) => Node::Reinterpret(w, ids[v]),
         Node::Map(k, args) => Node::Map(k, remap_args(args, ids)),
         Node::Vector(k, args) => Node::Vector(k, remap_args(args, ids)),

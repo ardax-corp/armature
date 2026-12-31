@@ -254,6 +254,7 @@ fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
 enum Route {
     Adapter(string),
     Words(Prototype),
+    Registers,
 }
 
 class CallPlan {
@@ -294,6 +295,12 @@ impl Callback {
 
 // Plan once per signature. Only allocate a symbol when a bridge is needed.
 fn plan(FramedWriter writer, string fallback, Prototype sig) -> Result<CallPlan, Error> {
+    if writer.abi != PlatformAbi::LinuxLp64d &&
+       writer.abi != PlatformAbi::WindowsX64 &&
+       sig.params.len() <= 8 {
+        checked(sig)?;
+        return Ok(new CallPlan(Route::Registers, snapshot(sig)));
+    }
     if writer.abi != PlatformAbi::LinuxLp64d {
         let _ = emit(writer, fallback, sig)?;
         return Ok(new CallPlan(Route::Adapter(fallback), snapshot(sig)));
@@ -366,6 +373,28 @@ impl CallPlan {
             }
         }
         let adapter = match self.route {
+            Route::Registers => {
+                let ptr = pointer;
+                if ptr < 0 {
+                    ptr = sink.append_node(Node::Address(name));
+                }
+                let inputs: Vec<int> = Vec::with_capacity(args.len() * 2);
+                for i in 0..args.len() {
+                    let v = args[i];
+                    if is_vector(self.signature.params[i]) {
+                        let bits = sink.append_node(Node::Reinterpret(Width::I128, v));
+                        inputs.push(sink.append_node(Node::Word(bits, 0)));
+                        inputs.push(sink.append_node(Node::Word(bits, 1)));
+                    } else {
+                        inputs.push(v);
+                    }
+                }
+                let pair = sink.append_node(Node::PackedCall(ptr, inputs));
+                let lo = sink.append_node(Node::Word(pair, 0));
+                let hi = sink.append_node(Node::Word(pair, 1));
+                let result = sink.append_node(Node::Join(lo, hi));
+                return Ok(sink.append_node(Node::Reinterpret(self.signature.result, result)));
+            },
             Route::Words(proto) => {
                 let inputs: Vec<int> = Vec::with_capacity(args.len());
                 for i in 0..args.len() {

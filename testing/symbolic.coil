@@ -312,6 +312,9 @@ fn check_with(
             Node::AlignedSlot(_, _) => {
                 raise "stack objects require the scalar frame planner";
             },
+            Node::PackedCall(_, _) => {
+                raise "vector calls require the mixed allocator";
+            },
             Node::Map(_, _) => {
                 raise "expand vector maps before checking allocation";
             },

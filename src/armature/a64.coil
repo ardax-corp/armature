@@ -455,6 +455,7 @@ fn emit_body(
         let is_call = false;
         match node {
             // Value vectors are legalized before register allocation.
+            Node::PackedCall(_, _) => {},
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_inline(
@@ -1000,6 +1001,7 @@ fn float_target(Machine m) -> FloatTarget {
         direct_call,
         record_result,
         local_address,
+        Some(vector_high),
         emit_range,
     );
 }
@@ -1168,4 +1170,14 @@ fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {
         FloatCmp::Unordered => 6,
     };
     code.word(0x1a9f07e0 | ((cc ^ 1) << 12) | dst);
+}
+
+fn vector_high(Code code, int dst, int src, bool insert) {
+    // INS Vd.D[1], Vn.D[0] or DUP Vd.2D, Vn.D[1]
+    let op = if insert {
+        0x6e180400
+    } else {
+        0x4e180400
+    };
+    code.word(op | (src << 5) | dst);
 }

@@ -59,7 +59,24 @@ static doubles2 double_sum(double a, doubles2 x, double b, double c, double d,
     return x + y + (doubles2){a - b + c - d, e + f - g + h};
 }
 
+typedef singles4 (*many_fn)(singles4, double, float, singles4, singles4, singles4,
+                            singles4, singles4);
+extern double typed_many(many_fn, singles4 *, float, double);
+
+static singles4 combine_many(singles4 a, double x, float y, singles4 b, singles4 c,
+                             singles4 d, singles4 e, singles4 f) {
+    return a - b + c + d - e + f + (singles4){(float)x, y, (float)-x, -y};
+}
+
 static int check_vector_callbacks(void) {
+    singles4 many[6];
+    for (int i = 0; i < 6; ++i)
+        many[i] = (singles4){i, 1 + i, 2 - i, 3 * i};
+    singles4 combined = combine_many(many[0], -2.25, 1.5f, many[1], many[2],
+                                      many[3], many[4], many[5]);
+    if (typed_many(combine_many, many, 1.5f, -2.25) != -4.5) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (many[0][i] != combined[i]) return 0;
     vector_cell cells[12], out;
     singles4 x = {2, -3, 5, 6}, y = {4, 1, 2, -7};
     cells[0].v = x;

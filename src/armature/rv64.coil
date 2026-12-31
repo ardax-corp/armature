@@ -684,6 +684,7 @@ fn emit_range(
                 narrow_bytes(size),
             ),
             // Value vectors are legalized before register allocation.
+            Node::PackedCall(_, _) => {},
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
@@ -974,6 +975,7 @@ fn float_target(Machine m) -> FloatTarget {
         direct_call,
         record_result,
         local_address,
+        None,
         emit_range,
     );
 }

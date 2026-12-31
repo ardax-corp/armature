@@ -31,11 +31,9 @@ int main(void) {
     if (typed_invoke(inspect, &x, &x) != &x || seen != 3) return 2;
     for (int i = 0; i < 4; ++i)
         if (x[i] != 2 * (i + 1)) return 3;
-#ifdef __riscv
-    // LP64D should unwind directly from inspect through the typed caller.
+    // The two-vector signature fits the platform register convention.
     planned = 1;
     seen = 0;
     if (typed_planned(inspect, &x, &x) != &x || seen != 3) return 4;
-#endif
     return 0;
 }

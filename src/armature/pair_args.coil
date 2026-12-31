@@ -209,6 +209,9 @@ impl PairPlan {
 
     /// The caller has checked the logical arguments against the prototype.
     pub fn lower_call(Block b, Node node) -> Result<Node, PlanError> {
+        if let Node::PackedCall(_, _) = node {
+            raise PlanError::InvalidScalar(-1);
+        }
         if let Some(input) = call_inputs(node) {
             let (pointer, values) = input;
             let ids = self.outgoing(b, values)?;

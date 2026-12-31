@@ -7,9 +7,11 @@ extern word *result(word *, word *) __asm__("armature::ir::call_result");
 extern word *result(word *, word *) __asm__("\"armature::ir::call_result\"");
 #endif
 
-static word ctx[1], width, other, frozen, owners, reports, allocs, stop, last_site;
+static word ctx[1], width, other, frozen, packed, owners, reports, allocs, stop, last_site;
 
 word *coil_native_alloc(word *context, word kind, word data, word count, word extra) {
+    // Width::I64Pair is the physical result of PackedCall.
+    if (context == ctx && !*ctx && kind == 2 && !data && !count && extra == 9) return &packed;
     // The fallback is Width::I64, a frozen unit variant.
     if (context != ctx || *ctx || kind != 2 || data || count || extra != 1) __builtin_trap();
     ++allocs;
@@ -24,7 +26,7 @@ word coil_native_rc(word *context, word *value, word action) {
 }
 
 word panic(word *context, word reason, word site) {
-    if (context != ctx || reason || site >= 7) __builtin_trap();
+    if (context != ctx || reason || site >= 9) __builtin_trap();
     // Short and null prototypes fail at the same nested read. Short
     // payload and allocation failure each have a separate source site.
     if (reports && (site == last_site) != (reports == 1)) __builtin_trap();
@@ -60,5 +62,7 @@ int main(void) {
     word fields[] = {0, 0, (word)proto, 42, 0};
     word located[] = {3, 25, 1, (word)fields, 5};
     if (result(ctx, located) != &other || owners != 4 || reports != 4) return 9;
+    word vector[] = {3, 28, 2 << 8, 0, 0};
+    if (result(ctx, vector) != &packed || owners != 4 || reports != 4) return 10;
     return 0;
 }

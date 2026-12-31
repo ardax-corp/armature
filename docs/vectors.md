@@ -384,8 +384,15 @@ fn main() {
   to its declared shape. FP scalars keep their own ABI slots. This path
   uses two of the 256 scalar argument slots per vector, plus any required
   stack padding. It emits no adapter or input cells.
-- On the other built-in targets, `needs_adapter()` returns true. A named
-  call takes the [symbol address](modules.md#take-the-address-of-a-symbol).
+- On x86-64 System V and Arm64 (Linux and macOS), `needs_adapter()`
+  returns false for up to eight parameters. Each vector, F32 or F64
+  occupies one SIMD register. The call needs no argument cells. Values
+  live across the call may still require saves or spills. Named calls
+  take the [symbol address](modules.md#take-the-address-of-a-symbol)
+  and call through it.
+- On those targets with nine or more parameters, and on Windows x64
+  for every signature, `needs_adapter()` returns true. A named call
+  also takes the symbol address.
   Each invocation reserves one aligned 16-byte cell per argument, with
   a minimum of one. The result reuses cell zero after all inputs have
   been read. The adapter receives the function pointer, destination and

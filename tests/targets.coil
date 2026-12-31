@@ -178,7 +178,7 @@ test("vector callbacks validate before inserting IR and share the module signatu
 
 use armature::vector_calls::plan;
 
-test("vector call plans elide the adapter on LP64D and keep logical types") {
+test("vector call plans select the platform route and keep logical types") {
     let v = Width::I32x4;
     let w = Width::I64;
     let s = Width::F32;
@@ -187,7 +187,7 @@ test("vector call plans elide the adapter on LP64D and keep logical types") {
         let writer = target.open_framed(true)?;
         let sig = new Prototype([v, s], v);
         let calls = plan(writer, "bridge", sig)?;
-        let native = target.abi == PlatformAbi::LinuxLp64d;
+        let native = target.abi != PlatformAbi::WindowsX64;
         assert!(calls.needs_adapter() != native);
         sig.params[0] = Width::F32x4;
         let f = Function::new([w, w, s], w);
@@ -213,7 +213,7 @@ test("vector call plans elide the adapter on LP64D and keep logical types") {
             }
         }
         assert!((slots == 0) == native);
-        if native {
+        if target.abi == PlatformAbi::LinuxLp64d {
             let many: Vec<Width> = Vec::new();
             for i in 0..129 {
                 many.push(v);
