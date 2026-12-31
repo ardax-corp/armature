@@ -87,7 +87,7 @@ def check(source, arch, output, options, count):
 
 for arch in (*linux, "riscv64+v", *desktop):
     check(group, arch, work / f"group-{arch}.o", flags, 3)
-    # Without debug call tracking, --jobs runs the scalar passes on workers.
+    # Repeat worker optimization without debug call tracking.
     # Compare with direct serial preparation, including frame tables.
     direct = work / "scalar-direct.o"
     parallel = work / "scalar-parallel.o"
@@ -97,7 +97,7 @@ for arch in (*linux, "riscv64+v", *desktop):
         parallel.write_bytes(b"replace me")
         actual = emit([driver, *group, arch, parallel, *options, "--jobs", budget])
         assert actual == baseline and parallel.read_bytes() == direct.read_bytes(), (arch, budget)
-    # Reuse the debug store to check separation of input and final graph
+    # Reuse the debug store to check separation of debug and ordinary graph
     # keys. Warm lookups must survive a change of thread budget.
     store = work / f"group-{arch} cache"
     existing = set(store.glob("*.armcache"))
@@ -129,6 +129,38 @@ changed = (work / "shift-hit.o").read_bytes()
 assert b"shifted.coil" in changed and changed != (work / "group-x86_64.o").read_bytes()
 assert changed == (work / "shift-direct.o").read_bytes()
 assert prior == {p: p.stat().st_mtime_ns for p in shared.glob("*.armcache")}
+
+# A changed external binding leaves the debug alias in the graph unchanged.
+# Both definitions must hit while the relocation follows the current binding.
+store = work / "import-cache"
+aliases = ("external_pick_a", "external_pick_b")
+for iteration, alias in enumerate((*aliases, aliases[0])):
+    options = [*flags, "--import", "@weighted_pick", alias, "f64,bool,f64,i64"]
+    expected = work / "import-direct.o"
+    actual = work / "import-reuse.o"
+    command = [driver, *group, "x86_64"]
+    baseline = emit([*command, expected, *options])
+    for extra in ([], ["--cache-dir", store]):
+        actual.write_bytes(b"replace me")
+        diagnostics = emit([*command, actual, *options, "--jobs", "2", *extra])
+        assert diagnostics == baseline
+        assert actual.read_bytes() == expected.read_bytes()
+    entries = list(store.glob("*.armcache"))
+    assert len(entries) == 2, entries
+    assert sum(p.stat().st_mtime == 100 for p in entries) == (0, 2, 2)[iteration]
+    for entry in entries:
+        os.utime(entry, (100, 100))
+    assert all(other.encode() not in actual.read_bytes() for other in aliases if other != alias)
+    symbols = subprocess.check_output(["readelf", "-Ws", actual], text=True)
+    assert any(row.split()[-2:] == ["UND", alias] for row in symbols.splitlines())
+    relocs = subprocess.check_output(["readelf", "-Wr", actual], text=True)
+    # A PLT32 relocation begins one byte after the x86 call opcode. The
+    # debug row for weighted_pick must describe that exact call instruction.
+    field, = [int(row.split()[0], 16) for row in relocs.splitlines()
+              if "R_X86_64_PLT32" in row and alias in row.split()]
+    lines = subprocess.check_output(["readelf", "-wL", actual], text=True)
+    assert any(row[0].endswith("group.coil") and row[1] == "19" and int(row[2], 0) == field - 1
+               for row in map(str.split, lines.splitlines()) if len(row) >= 3), lines
 
 # Startup code and initialized data share the same writer as cached functions.
 startup = [driver, work / "snapshots.ccoil", "--closure",

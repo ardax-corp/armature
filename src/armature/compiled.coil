@@ -1,11 +1,14 @@
 // A completed function contains only values. No graph, callbacks, absolute
 // addresses, log handles or mutable frame traces cross the worker boundary.
 use armature::Artifact;
+use armature::Relocation;
+use armature::call_relocation;
 use armature::builtins::Native;
 use armature::cfi::Frames;
 use armature::ir::Width;
 use armature::ir::Prototype;
 use armature::ir::Error;
+use armature::ir::check_symbol;
 use armature::object::Unit;
 use armature::object::artifact_sites;
 use armature::signatures::Signatures;
@@ -58,6 +61,35 @@ impl Body {
     /// Named call signatures in insertion order, preserving diagnostic priority.
     pub fn declarations() -> Vec<(string, Prototype)> {
         return self.calls.ordered();
+    }
+
+    /// Resolve references without changing code layout. The resolver must
+    /// return the same name for every occurrence of a (symbol, call) pair.
+    pub fn rebind(fn(string, bool) -> string resolve) -> Result<Body, Error> {
+        let calls = Signatures::new();
+        for (name, proto) in self.declarations() {
+            let symbol = resolve(name, true);
+            check_symbol(symbol)?;
+            let _ = calls.declare(symbol, proto.params, proto.result)?;
+        }
+        let refs: Vec<Relocation> = Vec::with_capacity(self.code.relocations.len());
+        for r in self.code.relocations {
+            let symbol = resolve(r.symbol, call_relocation(r.kind));
+            check_symbol(symbol)?;
+            refs.push(new Relocation(r.offset, r.kind, symbol, r.addend));
+        }
+        return Ok(
+            new Body(
+                self.target,
+                self.frame,
+                new Artifact(self.code.bytes, refs),
+                self.inputs,
+                self.output,
+                calls,
+                self.indirect,
+                self.traps,
+            ),
+        );
     }
 
     /// Resolve lazily from relocations so most functions need no extra table.

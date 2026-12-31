@@ -1,0 +1,126 @@
+use tests::{assert, matches};
+use armature::cache_codec::encode;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+
+fn caller(string first, string second, string address) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let ptr = b.push(Node::Address(address));
+    let a = b.push(Node::Direct(first, [ptr], w));
+    let c = b.push(Node::Direct(second, [a], w));
+    let again = b.push(Node::Direct(first, [c], w));
+    b.exit = Exit::Return(b.push(Node::Direct("finish", [again, 0], w)));
+    return new Graph([b], w);
+}
+
+// The same original name denotes both a call and an address. Only calls
+// to the two unary helpers should merge into a single declaration.
+fn resolve(string name, bool call) -> string {
+    if !call && name == "shared" {
+        return "data";
+    }
+    if call && (name == "shared" || name == "alias") {
+        return "helper";
+    }
+    return name;
+}
+
+test("rebound calls and addresses match direct lowering across object formats") {
+    let source = caller("shared", "alias", "shared");
+    let target = caller("helper", "helper", "data");
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            let original = compile(spec, tables, source)?;
+            let before = encode(original);
+            let bound = original.rebind(resolve)?;
+            let expected = compile(spec, tables, target)?;
+            assert!(bound.declarations().len() == 2);
+            assert!(bound.call_sites()? == expected.call_sites()?);
+            assert!(bound.symbol_sites()? == expected.symbol_sites()?);
+            assert!(bound.artifact().bytes == original.artifact().bytes);
+            assert!(encode(bound) == encode(expected));
+            assert!(encode(original) == before);
+
+            let writer = spec.open_compiled(tables)?;
+            let direct = spec.open_object(tables)?;
+            let _ = writer.object.zeroed("data", 8, 8)?;
+            let _ = direct.zeroed("data", 8, 8)?;
+            let _ = writer.define_compiled("entry", bound)?;
+            let _ = direct.code.graph("entry", target)?;
+            let _ = writer.define_compiled("again", original.rebind(resolve)?)?;
+            let _ = direct.code.graph("again", target)?;
+            assert!(writer.object.code.finish()? == direct.code.finish()?);
+        }
+    }
+}
+
+test("invalid replacements in either role leave the original body reusable") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let original = compile(spec, true, caller("shared", "alias", "shared"))?;
+    let before = encode(original);
+    for role in [true, false] {
+        for invalid in ["", "bad\0name"] {
+            let bad = original
+                .rebind(
+                    fn (string name, bool call) use (role, invalid) => if call == role {
+                        invalid
+                    } else {
+                        name
+                    },
+                );
+            assert!(matches!(Err(Error::BadSymbol), bad));
+            assert!(encode(original) == before);
+        }
+    }
+    let good = original.rebind(resolve)?;
+    assert!(good.declarations().len() == 2);
+    assert!(encode(original) == before);
+}
+
+test("merging incompatible argument or result types reports the destination name") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let w = Width::I64;
+    for mode in 0..3 {
+        let b = Block::new([w, Width::I32]);
+        let x = b.push(Node::Direct("left", [0], w));
+        let args: Vec<int> = match mode {
+            0 => [0, 0],
+            1 => [1],
+            default => [0],
+        };
+        let result = if mode == 2 {
+            Width::I32
+        } else {
+            w
+        };
+        let _ = b.push(Node::Direct("right", args, result));
+        b.exit = Exit::Return(x);
+        let original = compile(spec, false, new Graph([b], w))?;
+        let before = encode(original);
+        let conflict = original.rebind(fn (string _name, bool _call) => "merged");
+        if let Err(Error::SignatureMismatch(name)) = conflict {
+            assert!(name == "merged");
+        } else {
+            assert!(false);
+        }
+        assert!(encode(original) == before);
+        let unchanged = original.rebind(fn (string name, bool _call) => name)?;
+        assert!(encode(unchanged) == before);
+    }
+}

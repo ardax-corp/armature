@@ -1,0 +1,46 @@
+use armature::cache_codec::encode;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::pipeline::scalar_graphs;
+use armature::targets::TargetSpec;
+use coil::objects::resolve_body;
+use coil::objects::resolve_symbols;
+use coil::sites::CallOrigin;
+use coil::sites::CallOrigins;
+use collections::map::HashMap;
+use tests::assert;
+
+test("one compiled body keeps surviving source IDs across different call and address bindings") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let _ = b.push(Node::Address("unused"));
+    let p = b.push(Node::Address("ref"));
+    let x = b.push(Node::Direct("ref", [p], w));
+    let y = b.push(Node::Direct("helper", [x], w));
+    b.exit = Exit::Return(b.push(Node::Direct("other", [y], w)));
+    let g = transform_graph_many(new Graph([b], w), scalar_graphs(false))?;
+    let spec = TargetSpec::parse("x86_64")?;
+    let compiled = compile(spec, true, g)?;
+    for suffix in ["_first", "_second"] {
+        let data = "slot" + suffix;
+        let call = "read" + suffix;
+        let origins = new CallOrigins(HashMap::new(), HashMap::new());
+        let _ = origins.addresses.insert("unused", new CallOrigin("discarded", 1));
+        let _ = origins.addresses.insert("ref", new CallOrigin(data, 2));
+        let _ = origins.entries.insert("ref", new CallOrigin(call, 3));
+        let _ = origins.entries.insert("other", new CallOrigin(call, 5));
+        let (bound, order) = resolve_body(compiled, origins)?;
+        let expected: Vec<(string, int)> = [(data, 2), (call, 3), ("helper", -1), (call, 5)];
+        assert!(order == expected);
+        let graph = g;
+        assert!(resolve_symbols(graph, origins) == order);
+        let direct = compile(spec, true, graph)?;
+        assert!(bound.symbol_sites()? == direct.symbol_sites()?);
+        assert!(encode(bound) == encode(direct));
+    }
+}

@@ -1,3 +1,6 @@
+use armature::call_relocation;
+use armature::compiled::Body;
+use armature::ir::Error;
 use armature::dwarf::Line;
 use armature::graph::Graph;
 use armature::ir::Node;
@@ -43,6 +46,45 @@ fn resolve_symbols(Graph graph, CallOrigins origins) -> Vec<(string, int)> {
         graph.blocks[b] = block;
     }
     return order;
+}
+
+// When workers optimize graphs, the surviving aliases are available in
+// relocation order on the finished body. The source map and external
+// bindings always come from this build, including on cache hits.
+fn source_symbol(CallOrigins origins, string symbol, bool call) -> (string, int) {
+    let found = if call {
+        origins.entries.get(symbol)
+    } else {
+        origins.addresses.get(symbol)
+    };
+    if let Some(origin) = found {
+        return (origin.target, origin.value);
+    }
+    return (symbol, -1);
+}
+
+fn external_symbol(CallOrigins origins, string symbol, bool call) -> string {
+    let (target, _) = source_symbol(origins, symbol, call);
+    return target;
+}
+
+fn resolve_body(Body body, CallOrigins origins) -> Result<(Body, Vec<(string, int)>), Error> {
+    let refs = body.artifact().relocations;
+    let order: Vec<(string, int)> = Vec::with_capacity(refs.len());
+    let changed = false;
+    for r in refs {
+        let (target, value) = source_symbol(origins, r.symbol, call_relocation(r.kind));
+        order.push((target, value));
+        if target != r.symbol {
+            changed = true;
+        }
+    }
+    if changed {
+        body = body.rebind(
+            fn (string key, bool call) use (origins) => external_symbol(origins, key, call),
+        )?;
+    }
+    return Ok((body, order));
 }
 
 // A function entry has value -1. Other rows describe original MIR results.

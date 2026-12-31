@@ -204,6 +204,15 @@ both the function signature and its named calls. Reuse a body in multiple
 modules or under multiple names. Giving the definition a new name leaves
 symbol references inside it unchanged, including recursive calls.
 
+To rename references before installation, call `body.rebind(resolve)?`.
+Supply a pure `fn(string, bool) -> string` that accepts the original symbol
+and a flag indicating a direct call (`true`) or a symbol address (`false`).
+Return the original name to keep a reference. The resolver may run several
+times for one name, including once for its call declaration. Calls mapped
+to one name must have compatible signatures. Empty names and names containing
+a NUL byte are rejected. The returned body keeps all code bytes, unwind
+rules and site offsets. The original body remains available for reuse.
+
 Use `params()`, `result()`, `platform()` and `unwind()` to inspect a body.
 `artifact()` gives the code and named relocations alone. Keep the full
 body for typed installation. All site offsets are byte offsets from entry.

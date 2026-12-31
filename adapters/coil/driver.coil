@@ -23,6 +23,7 @@ use coil::startup::emit_startup;
 use coil::objects::finish_object;
 use coil::objects::debug_with_origins;
 use coil::objects::resolve_symbols;
+use coil::objects::resolve_body;
 use coil::sites::CallOrigins;
 use coil::sites::Trace;
 use collections::map::HashMap;
@@ -78,10 +79,17 @@ class Batch {
 shared class Progress {
     pub writer: CompiledWriter,
     pub next: int,
+    pub origins: Option<CallOrigins>,
+    pub orders: Vec<Vec<(string, int)>>,
 }
 
 impl Progress {
     pub fn install(string name, Body body) -> Result<int, Error> {
+        if let Some(origins) = self.origins {
+            let (resolved, order) = resolve_body(body, origins)?;
+            body = resolved;
+            self.orders.push(order);
+        }
         let id = self.writer.define_compiled(name, body)?;
         self.next += 1;
         return Ok(id);
@@ -377,20 +385,27 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             names.push(env.symbol);
         }
     }
-    let orders: Vec<Vec<(string, int)>> = Vec::new();
     let workers = if jobs > 0 {
         jobs
     } else {
         1
     };
-    let progress = new Progress(writer, 0);
-    let pipeline = if optimize {
+    let batch_scalar = (jobs > 0 || directory != "") && optimize;
+    let late = if batch_scalar {
+        trace.calls
+    } else {
+        None
+    };
+    let progress = new Progress(writer, 0, late, Vec::new());
+    // Debug bodies carry unresolved aliases until installation. Keep
+    // their cache entries separate even for graphs without any calls.
+    let pipeline = if late.is_some() {
+        "coil-scalar-alias-v1"
+    } else if optimize {
         "coil-scalar-v1"
     } else {
         "coil-layout-v1"
     };
-    // Resolve debug aliases after optimization, before submitting a batch.
-    let batch_scalar = (jobs > 0 || directory != "") && optimize && trace.calls.is_none();
     let i = 0;
     // Bound the lifetime of prepared graphs. Flush a pending prefix even
     // on preparation failure so earlier emission errors retain priority.
@@ -410,7 +425,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             }
             let ready = prepared?;
             if let Some(origins) = trace.calls {
-                orders.push(resolve_symbols(ready, origins));
+                progress.orders.push(resolve_symbols(ready, origins));
             }
             if jobs == 0 && directory == "" {
                 if module.graph(names[i], ready).is_err() {
@@ -475,7 +490,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         finish_object(module)?
     } else {
         match module.lines {
-            Some(lines) => debug_with_origins(lines, orders, source_map, plan.sources)?,
+            Some(lines) => debug_with_origins(lines, progress.orders, source_map, plan.sources)?,
             None => {
                 raise "target does not support --debug-lines";
             },
