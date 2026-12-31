@@ -20,6 +20,7 @@ use armature::ir::two_fields;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
+use armature::ir::is_vector;
 use armature::ir::needs_scalar_nodes;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
@@ -119,18 +120,18 @@ fn lower_banked(
     bool scalar,
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
 ) -> Result<Artifact, Error> {
-    for row in types {
-        if has_wide(row) {
-            let policy: Option<Policy> = None;
-            if let Some(rule) = pairs {
-                policy = Some(new Policy(make_float(target).abi, rule));
-            }
-            g = expand_graph_for(g, types, policy)?;
-            types = verify_graph(g)?;
-            break;
+    let (wide, fp) = width_banks(types);
+    if wide {
+        let policy: Option<Policy> = None;
+        if let Some(rule) = pairs {
+            policy = Some(new Policy(make_float(target).abi, rule));
         }
+        g = expand_graph_for(g, types, policy)?;
+        types = verify_graph(g)?;
+        // Expansion can introduce pairs that use the floating bank.
+        fp = needs_float(types);
     }
-    let mixed = scalar || needs_scalar_graph(g, types);
+    let mixed = scalar || fp || needs_scalar_abi(g);
     if mixed {
         if let Some(full) = unshared {
             return lower_ranges(target, g, types, make_float(target), full, packing, None);
@@ -266,8 +267,37 @@ fn bank_usage(Vec<Node> nodes, Vec<Width> widths) -> (bool, bool) {
     return (false, false);
 }
 
+// A wide value forces legalization and a new type table. Otherwise keep
+// the floating-bank decision from this scan for the integer fast path.
+fn width_banks(Vec<Vec<Width>> types) -> (bool, bool) {
+    let fp = false;
+    for row in types {
+        for w in row {
+            match w {
+                Width::I32 => {},
+                Width::I64 => {},
+                Width::Bool => {},
+                Width::I128 => {
+                    return (true, false);
+                },
+                default => {
+                    if is_vector(w) {
+                        return (true, false);
+                    }
+                    fp = fp || floating(w);
+                },
+            }
+        }
+    }
+    return (false, fp);
+}
+
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
-    if buffer_result(g.result) || needs_float(types) {
+    return needs_float(types) || needs_scalar_abi(g);
+}
+
+fn needs_scalar_abi(Graph g) -> bool {
+    if buffer_result(g.result) {
         return true;
     }
     for block in g.blocks {

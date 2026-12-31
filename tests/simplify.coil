@@ -248,3 +248,61 @@ test("test only the declared bits when bypassing I32 to Bool") {
         }
     }
 }
+
+test("a dynamic entry argument keeps a loop bound unknown even with constant backedges") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [zero, 0]));
+    let header = Block::new([w, w]);
+    let next = header.push(Node::Const(w, 1));
+    let cmp = header.push(Node::Apply(Binary::LtS, 0, 1));
+    header.exit = Exit::Branch(cmp, new Edge(1, [next, next]), new Edge(2, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, header, end], w);
+    let unchanged = transform_graph(g, propagate_branches)?;
+    assert!(unchanged.blocks[1].exit == header.exit);
+
+    // A literal in the same position makes the backedge non-executable.
+    entry.exit = Exit::Jump(new Edge(1, [zero, zero]));
+    let folded = transform_graph(new Graph([entry, header, end], w), propagate_branches)?;
+    if let Exit::Jump(e) = folded.blocks[1].exit {
+        assert!(e.target == 2 && e.args.len() == 1 && e.args[0] == 0);
+    } else {
+        raise "missed a constant loop condition";
+    }
+}
+
+test("dynamic inputs still allow reflexive comparisons and identical edges to fold") {
+    let w = Width::I32;
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let done = new Edge(1, [0]);
+    let b = Block::new([w]);
+    b.exit = Exit::Branch(0, done, done);
+    let same = transform_graph(new Graph([b, end], w), propagate_branches)?;
+    assert!(same.blocks[0].exit == Exit::Jump(done));
+
+    let x = b.push(Node::Apply(Binary::Add, 0, 0));
+    let test = b.push(Node::Apply(Binary::Ne, x, x));
+    b.exit = Exit::Branch(test, new Edge(0, [x]), done);
+    let reflexive = transform_graph(new Graph([b, end], w), propagate_branches)?;
+    assert!(reflexive.blocks[0].exit == Exit::Jump(done));
+}
+
+test("a forwarded conversion can still be bypassed without any constant facts") {
+    let entry = Block::new([Width::Bool]);
+    entry.exit = Exit::Jump(new Edge(1, [0]));
+    let b = Block::new([Width::Bool]);
+    let word = b.push(Node::Convert(Conversion::BoolToI32, 0));
+    let yes = new Edge(1, [0]);
+    let no = new Edge(2, [word]);
+    b.exit = Exit::Branch(word, yes, no);
+    let end = Block::new([Width::I32]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, b, end], Width::I32);
+    let out = transform_graph(g, propagate_branches)?;
+    assert!(out.blocks[1].exit == Exit::Branch(0, yes, no));
+    assert!(out.blocks[1].nodes == b.nodes);
+}

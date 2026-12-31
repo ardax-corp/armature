@@ -27,6 +27,42 @@ particular frontend. The following rules guide new APIs.
   operation semantics, including NaNs and signed zeros. Reassociation and
   contraction require a defined rounding contract.
 
+## Compilation cost per function
+
+The [stage benchmark](../README.md#instruction-counts-for-small-functions)
+tracks [#43](https://github.com/ardax-corp/armature/issues/43) separately
+from parallel throughput and cache hits. These are host instructions per
+function on the branch-heavy loop in #35, measured with Callgrind 3.24,
+Coil build `0.1.0-a798e38240454edc10440a55feb22b78`, and 100 extra
+iterations per stage. Both builds produced the same 274 x86-64 bytes.
+
+| Stage | c2bc1f6 | After |
+| --- | ---: | ---: |
+| Constant folding | 12,709 | 12,708 |
+| Branch propagation | 89,004 | 4,941 |
+| Jump bypass | 2,239 | 2,239 |
+| Block merging | 11,998 | 11,998 |
+| Division reduction | 34,007 | 26,627 |
+| Value reuse | 37,265 | 37,265 |
+| Dead-value elimination | 152,311 | 73,244 |
+| Block scheduling | 46,045 | 46,043 |
+| Verified emission | 932,182 | 534,448 |
+| **Total** | **1,317,760** | **749,513** |
+
+The total fell 43.1% on this fixture. The goal is a 50% reduction.
+The timings on a shared host varied too much to infer a wall-time gain.
+
+- Branch propagation checks whether any exit could change before allocating
+  flow tables. A function argument passed through an unconditional entry
+  jump remains unknown even when a backedge supplies a constant.
+- Dead-value elimination reuses a flat stack of block and value IDs.
+  Its capacity follows peak pending work. Once every value is marked,
+  tracing can stop without rebuilding any blocks.
+- Matching width tags avoids structural equality calls in the verifier.
+  Native graph dispatch checks for wide and floating values in one scan.
+  After wide expansion it checks the new types again because legalization
+  can introduce register pairs.
+
 ## Parallel compilation and reuse
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)

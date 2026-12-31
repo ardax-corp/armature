@@ -11,44 +11,62 @@ use armature::passes::remap_node;
 // -1 is dead. Reuse the mark table for local IDs when rebuilding blocks.
 class Marks {
     pub ids: Vec<Vec<int>>,
-    pending: Vec<(int, int)>,
+    pending: Vec<int>,
+    top: int,
 }
 
 impl Marks {
+    // Reuse each pair of slots after visiting a value. The backing
+    // storage grows with peak worklist depth, even for very long chains.
+    fn enqueue(int b, int id) {
+        if self.top == self.pending.len() {
+            self.pending.push(b);
+            self.pending.push(id);
+        } else {
+            self.pending[self.top] = b;
+            self.pending[self.top + 1] = id;
+        }
+        self.top += 2;
+    }
+
     pub fn keep(int b, int id) {
         if id >= 0 && self.ids[b][id] < 0 {
             self.ids[b][id] = 0;
-            self.pending.push((b, id));
+            self.enqueue(b, id);
         }
     }
 
     pub fn trace(Graph g) -> bool {
         let remaining = 0;
         let incoming: Vec<Vec<(int, Edge)>> = Vec::with_capacity(g.blocks.len());
-        for block in g.blocks {
+        for _ in g.blocks {
             incoming.push(Vec::new());
-            let row: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
-            for i in 0..(block.params.len() + block.nodes.len()) {
-                row.push(-1);
-            }
-            remaining += row.len();
-            self.ids.push(row);
-        }
-        // Backedges to entry still have to supply the complete signature.
-        for i in 0..g.blocks[0].params.len() {
-            self.keep(0, i);
         }
         for b in 0..g.blocks.len() {
             let block = g.blocks[b];
-            for i in 0..block.nodes.len() {
-                let node = block.nodes[i];
+            let row: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
+            // Entry parameters are always live. They need no individual
+            // queue entries, even if a branch also uses them directly.
+            let initial = if b == 0 {
+                0
+            } else {
+                -1
+            };
+            for _ in block.params {
+                row.push(initial);
+            }
+            for node in block.nodes {
                 if let Node::Map(_, _) = node {
-                    continue;
-                }
-                if is_store(node) || variable_inputs(node).is_some() {
-                    self.keep(b, block.params.len() + i);
+                    row.push(-1);
+                } else if is_store(node) || variable_inputs(node).is_some() {
+                    self.enqueue(b, row.len());
+                    row.push(0);
+                } else {
+                    row.push(-1);
                 }
             }
+            remaining += row.len();
+            self.ids.push(row);
             match block.exit {
                 Exit::Return(id) => self.keep(b, id),
                 Exit::Trap(reason, site) => {
@@ -68,9 +86,22 @@ impl Marks {
                 Exit::Unset => {},
             }
         }
-        while let Some(item) = self.pending.pop() {
+        remaining -= g.blocks[0].params.len();
+        for (source, edge) in incoming[0] {
+            for arg in edge.args {
+                self.keep(source, arg);
+            }
+        }
+        // Every unprocessed value is either unmarked or on the stack.
+        // If all are marked, the entire graph can be returned as-is.
+        while self.top > 0 {
+            if self.top == 2 * remaining {
+                return false;
+            }
+            self.top -= 2;
             remaining -= 1;
-            let (b, id) = item;
+            let b = self.pending[self.top];
+            let id = self.pending[self.top + 1];
             let block = g.blocks[b];
             if id < block.params.len() {
                 for pair in incoming[b] {
@@ -108,7 +139,7 @@ impl Marks {
 
 /// Use with transform_graph. Keep block indices and entry parameters stable.
 fn remove_dead_values(Graph g) -> Graph {
-    let marks = new Marks(Vec::with_capacity(g.blocks.len()), Vec::new());
+    let marks = new Marks(Vec::with_capacity(g.blocks.len()), Vec::new(), 0);
     if !marks.trace(g) {
         return g;
     }

@@ -353,6 +353,32 @@ has 256 additions and runs eight identity passes to isolate validation
 overhead. The count includes startup and fixture construction. Compare
 runs with the same compiler and standard library.
 
+### Instruction counts for small functions
+
+On x86-64 Linux, install Valgrind with Callgrind and run the following
+command to profile the [branching loop](benchmarks/stages.coil) from
+[issue #35](https://github.com/ardax-corp/armature/issues/35).
+
+```sh
+scripts/bench-graphs.sh --instructions --rounds 100 --output /tmp/before.bin
+```
+
+Each row reports native elapsed nanoseconds and host instructions per
+invocation of one scalar pass, block scheduling, or verified x86-64
+emission. Each stage receives the output of the preceding stages. The
+script runs Callgrind separately at one and 101 iterations and divides
+the difference by 100 to exclude startup and the other stages. Use
+`--rounds 5000` for longer samples. The total sums these isolated
+measurements and excludes frontend work and graph construction.
+
+The script checks that every run emits identical machine code. To check
+a change across revisions, repeat with the same compiler, standard
+library and settings, save to `/tmp/after.bin`, and run
+`cmp /tmp/before.bin /tmp/after.bin`. Keep the benchmark source identical
+on both revisions.
+
+### Graph size and throughput
+
 Install the Python disassembler once with `python3 -m pip install capstone==5.0.6`.
 Run the following on each revision, keeping the same host, Coil build,
 stdlib and sample settings. Save the first run outside the checkout and

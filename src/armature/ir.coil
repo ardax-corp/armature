@@ -37,22 +37,38 @@ enum Width {
 }
 
 fn single_result(Width w) -> bool {
-    return w == Width::F32TripleResult || w == Width::F32QuadResult;
+    return match w {
+        Width::F32TripleResult => true,
+        Width::F32QuadResult => true,
+        default => false,
+    };
 }
 
 fn buffer_result(Width w) -> bool {
-    return single_result(w) ||
-           w == Width::IndirectResult ||
-           w == Width::F64TripleResult ||
-           w == Width::F64QuadResult;
+    return match w {
+        Width::IndirectResult => true,
+        Width::F64TripleResult => true,
+        Width::F64QuadResult => true,
+        Width::F32TripleResult => true,
+        Width::F32QuadResult => true,
+        default => false,
+    };
 }
 
 fn mixed_record(Width w) -> bool {
-    return w == Width::I32F32 || w == Width::F32I32;
+    return match w {
+        Width::I32F32 => true,
+        Width::F32I32 => true,
+        default => false,
+    };
 }
 
 fn mixed64(Width w) -> bool {
-    return w == Width::I64F64 || w == Width::F64I64;
+    return match w {
+        Width::I64F64 => true,
+        Width::F64I64 => true,
+        default => false,
+    };
 }
 
 /// Result type of Node::Words, in increasing memory address order.
@@ -76,16 +92,31 @@ fn word_pair_width(Width x, Width y) -> Option<Width> {
 }
 
 fn two_fields(Width w) -> bool {
-    return w == Width::I64Pair || w == Width::F64Pair || mixed64(w);
+    return match w {
+        Width::I64Pair => true,
+        Width::F64Pair => true,
+        Width::I64F64 => true,
+        Width::F64I64 => true,
+        default => false,
+    };
 }
 
 fn record_width(Width w) -> bool {
-    return w == Width::F32Pair || mixed_record(w) || two_fields(w);
+    return match w {
+        Width::F32Pair => true,
+        Width::I32F32 => true,
+        Width::F32I32 => true,
+        default => two_fields(w),
+    };
 }
 
 /// Whether a value uses the floating-point register bank.
 fn floating(Width w) -> bool {
-    return w == Width::F32 || w == Width::F64 || record_width(w);
+    return match w {
+        Width::F32 => true,
+        Width::F64 => true,
+        default => record_width(w),
+    };
 }
 
 fn has_float(Vec<Width> widths) -> bool {
@@ -135,7 +166,10 @@ fn integer_source(Width w, Width result, int id) -> Result<Width, Error> {
 }
 
 fn signature_only(Width w) -> bool {
-    return w == Width::Void || buffer_result(w);
+    return match w {
+        Width::Void => true,
+        default => buffer_result(w),
+    };
 }
 
 fn width_bytes(Width w) -> int {
@@ -235,7 +269,13 @@ fn is_high_product(Binary op) -> bool {
 /// Total division. Zero divisors yield all ones and the dividend.
 /// Signed minimum divided by -1 wraps to minimum, with remainder zero.
 fn is_division(Binary op) -> bool {
-    return op == Binary::DivS || op == Binary::DivU || op == Binary::RemS || op == Binary::RemU;
+    return match op {
+        Binary::DivS => true,
+        Binary::DivU => true,
+        Binary::RemS => true,
+        Binary::RemU => true,
+        default => false,
+    };
 }
 
 /// Shifts and rotations use the low five, six or seven bits of the count.
@@ -297,12 +337,15 @@ fn vector_width(Shape shape) -> Width {
 }
 
 fn is_vector(Width w) -> bool {
-    return w == Width::I8x16 ||
-           w == Width::I16x8 ||
-           w == Width::I32x4 ||
-           w == Width::I64x2 ||
-           w == Width::F32x4 ||
-           w == Width::F64x2;
+    return match w {
+        Width::I8x16 => true,
+        Width::I16x8 => true,
+        Width::I32x4 => true,
+        Width::I64x2 => true,
+        Width::F32x4 => true,
+        Width::F64x2 => true,
+        default => false,
+    };
 }
 
 fn lanes(Shape shape) -> int {
@@ -619,16 +662,24 @@ enum Error {
 // Only ABI results and internal values use the opaque pair type.
 fn check_params(Vec<Width> params) -> Result<unit, Error> {
     for w in params {
-        if signature_only(w) {
-            raise Error::Unsupported("signature result cannot be a parameter");
-        }
-        if is_vector(w) {
-            raise Error::Unsupported(
-                "pass vector arguments by address or use an explicit ABI wrapper",
-            );
-        }
-        if record_width(w) {
-            raise Error::Unsupported("lower struct arguments to ABI slots");
+        match w {
+            Width::I32 => {},
+            Width::I64 => {},
+            Width::I128 => {},
+            Width::Bool => {},
+            Width::F32 => {},
+            Width::F64 => {},
+            default => {
+                if signature_only(w) {
+                    raise Error::Unsupported("signature result cannot be a parameter");
+                }
+                if is_vector(w) {
+                    raise Error::Unsupported(
+                        "pass vector arguments by address or use an explicit ABI wrapper",
+                    );
+                }
+                raise Error::Unsupported("lower struct arguments to ABI slots");
+            },
         }
     }
     return Ok(());
@@ -824,13 +875,24 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
     if b < 0 || b >= widths.len() {
         raise Error::InvalidOperand(id, b);
     }
-    if widths[a] != widths[b] {
+    let w = widths[a];
+    if w != widths[b] {
         raise Error::MixedWidths(id);
     }
-    if is_vector(widths[a]) || record_width(widths[a]) || floating(widths[a]) != fp {
+    // Record values use the FP bank but are not arithmetic operands.
+    let valid = match w {
+        Width::I32 => !fp,
+        Width::I64 => !fp,
+        Width::I128 => !fp,
+        Width::Bool => !fp,
+        Width::F32 => fp,
+        Width::F64 => fp,
+        default => !fp && !is_vector(w) && !record_width(w),
+    };
+    if !valid {
         raise Error::InvalidFloat(id);
     }
-    return Ok(widths[a]);
+    return Ok(w);
 }
 
 fn call_value(Vec<Width> widths, Vec<int> args, Width result) -> Result<Width, Error> {
@@ -1265,21 +1327,24 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return binary_width(widths, id, a, b, true);
         },
         Node::Apply(op, a, b) => {
-            let _ = binary_width(widths, id, a, b, false)?;
-            if widths[a] == Width::Bool &&
-               op != Binary::And &&
-               op != Binary::Or &&
-               op != Binary::Xor &&
-               op != Binary::Eq &&
-               op != Binary::Ne {
-                raise Error::InvalidBoolean(id);
+            let w = binary_width(widths, id, a, b, false)?;
+            if let Width::Bool = w {
+                return match op {
+                    Binary::And => Ok(w),
+                    Binary::Or => Ok(w),
+                    Binary::Xor => Ok(w),
+                    Binary::Eq => Ok(Width::I32),
+                    Binary::Ne => Ok(Width::I32),
+                    default => Err(Error::InvalidBoolean(id)),
+                };
             }
-            let width = if is_comparison(op) {
-                Width::I32
-            } else {
-                widths[a]
-            };
-            return Ok(width);
+            return Ok(
+                if is_comparison(op) {
+                    Width::I32
+                } else {
+                    w
+                },
+            );
         },
     }
 }

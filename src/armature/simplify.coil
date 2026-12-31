@@ -176,9 +176,60 @@ impl Flow {
     }
 }
 
+// A parameter needs agreement from every executable predecessor. The
+// entry's unconditional jump always runs, so a forwarded function input
+// stays unknown even when other paths supply constants (e.g. a loop bound).
+fn possible_literal(Graph g, int index, Block b, int id) -> bool {
+    if id >= b.params.len() {
+        if let Node::Const(_, _) = b.nodes[id - b.params.len()] {
+            return true;
+        }
+        return false;
+    }
+    if index == 0 {
+        return false;
+    }
+    let entry = g.blocks[0];
+    if let Exit::Jump(e) = entry.exit {
+        if e.target == index && e.args[id] < entry.params.len() {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Only exits can change. Skip the flow tables if no branch can benefit
+// even with optimistic facts for the remaining block parameters.
+fn may_change(Graph g) -> bool {
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Exit::Branch(id, yes, no) = b.exit {
+            if same_edge(yes, no) || branch_input(b, id) != id {
+                return true;
+            }
+            if id >= b.params.len() {
+                if let Node::Apply(op, x, y) = b.nodes[id - b.params.len()] {
+                    if is_comparison(op) &&
+                       (x == y || (possible_literal(g, i, b, x) && possible_literal(g, i, b, y))) {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+            if possible_literal(g, i, b, id) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /// Use with transform_graph to include constants passed on executable
 /// edges. Wait for all backedges and joins to settle before editing exits.
 fn propagate_branches(Graph g) -> Graph {
+    if !may_change(g) {
+        return g;
+    }
     let rows: Vec<Vec<Option<int>>> = Vec::with_capacity(g.blocks.len());
     let state: Vec<int> = Vec::with_capacity(g.blocks.len());
     let empty: Vec<Option<int>> = Vec::new();

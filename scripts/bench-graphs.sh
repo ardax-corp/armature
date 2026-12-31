@@ -4,6 +4,13 @@ cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
+if [[ ${1:-} == --instructions ]]; then
+    shift
+    command -v valgrind >/dev/null || { echo "Install Valgrind with Callgrind" >&2; exit 1; }
+    "${COIL:-coil}" package --release --fold-calls off --allow-write \
+        --root src --root "$stdlib" benchmarks/stages.coil -o target/bench-stages
+    exec python3 benchmarks/stages.py "$@"
+fi
 build=(--release --fold-calls off --allow-read --allow-write
     --root src --root adapters --root "$stdlib" benchmarks/graphs.coil)
 if [[ " $* " == *" --allocations "* ]]; then

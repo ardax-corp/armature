@@ -87,3 +87,50 @@ test("retain vector writes and remap the destination after dropping a load") {
         raise "missing vector write";
     }
 }
+
+test("entry uses do not mask unused locals or forwarding cycles") {
+    let w = Width::I64;
+    let entry = Block::new([Width::Bool, w]);
+    let unused = entry.push(Node::Const(w, 17));
+    entry.exit = Exit::Branch(0, new Edge(1, [unused, 1]), new Edge(2, [1]));
+    let loop = Block::new([w, w]);
+    let cond = loop.push(Node::Apply(Binary::Eq, 1, 1));
+    loop.exit = Exit::Branch(cond, new Edge(1, [0, 1]), new Edge(2, [1]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, loop, end], w);
+    let out = transform_graph(g, remove_dead_values)?;
+    assert!(out.blocks[0].nodes.len() == 0 && out.blocks[0].params.len() == 2);
+    assert!(out.blocks[1].params.len() == 1 && out.blocks[1].nodes.len() == 1);
+    assert!(out.blocks[1].nodes[0] == Node::Apply(Binary::Eq, 0, 0));
+}
+
+test("entry backedges keep computed arguments with no other uses") {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::Bool]);
+    let unused = entry.push(Node::Const(w, 42));
+    let next = entry.push(Node::Apply(Binary::Add, 0, 0));
+    entry.exit = Exit::Branch(1, new Edge(0, [next, 1]), new Edge(1, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, end], w);
+    let out = transform_graph(g, remove_dead_values)?;
+    assert!(
+        out.blocks[0].nodes.len() == 1 && out.blocks[0].nodes[0] == Node::Apply(Binary::Add, 0, 0),
+    );
+    if let Exit::Branch(_, yes, _) = out.blocks[0].exit {
+        assert!(yes.args[0] == 2 && yes.args[1] == 1);
+    } else {
+        raise "missing backedge";
+    }
+    assert!(g.blocks[0].nodes[unused - 2] == Node::Const(w, 42));
+}
+
+test("a returned entry parameter keeps its signature even with unused nodes") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Const(w, 123));
+    b.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([b], w), remove_dead_values)?;
+    assert!(out.blocks[0].params.len() == 2 && out.blocks[0].nodes.len() == 0);
+}
