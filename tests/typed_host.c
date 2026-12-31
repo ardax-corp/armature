@@ -1330,7 +1330,88 @@ static void cleanup_contract(void) {
     reject_flags(symbols, reporter, COUNT(reporter), "trap reporter", 2);
 }
 
+// Keep a private copy since the next runtime API call can replace the string.
+static void worker_error(int flags, int map) {
+    char expected[1024];
+    const int jobs[] = {0, 1, 3, 255};
+    for (int i = 0; i < COUNT(jobs); ++i) {
+        int options = flags | (jobs[i] ? ARM_TYPED_JOBS(jobs[i]) : 0);
+        coil_handle h = map
+            ? armature_compile_typed_debug_v1("x86_64", names, group, COUNT(group), options,
+                                              "11\t-1\t1\t1\tx")
+            : armature_compile_typed_v1("x86_64", names, group, COUNT(group) - 1, options);
+        assert(h && !armature_size_v1(h));
+        const char *error = armature_error_v1(h);
+        assert(error && *error && strlen(error) < sizeof(expected));
+        if (!i) {
+            assert(map || strstr(error, "truncated"));
+            strcpy(expected, error);
+        } else {
+            assert(!strcmp(expected, error));
+        }
+        assert(coil_handle_release(h));
+    }
+}
+
+// Cross a complete two-thread window and finish with a partial batch.
+// Distinct call rows catch reuse of previous per-definition source maps.
+static void worker_windows(void) {
+    enum { N = 67 };
+    int64_t input[6 + 2 * N + 8 * N] = {ARM_TYPED_HEADER(N)};
+    char symbols[8 * N], rows[64 * N];
+    int at = 6, name = 0, row = 0;
+    for (int i = 0; i < N; ++i) {
+        name += sprintf(symbols + name, "%sf%d", i ? "," : "", i);
+        input[at++] = ARM_I64;
+        input[at++] = 0;
+    }
+    for (int i = 0; i < N; ++i) {
+        input[at++] = 1;
+        input[at++] = 1;
+        row += sprintf(rows + row, "%d\t-1\t%d\t1\tbatch.coil\n", i, 2*i + 1);
+        if (i + 1 < N) {
+            row += sprintf(rows + row, "%d\t%d\t%d\t2\tbatch.coil\n", i, at, 2*i + 2);
+            input[at++] = ARM_CALL;
+            input[at++] = i + 1;
+            input[at++] = 0;
+        } else {
+            input[at++] = ARM_CONST;
+            input[at++] = ARM_I64;
+            input[at++] = 42;
+        }
+        input[at++] = ARM_RETURN;
+        input[at++] = 0;
+    }
+    coil_handle a = armature_compile_typed_debug_v1("x86_64", symbols, input, at, 3, rows);
+    coil_handle b = armature_compile_typed_debug_v1("x86_64", symbols, input, at,
+                                                   ARM_TYPED_JOBS(2) | 3, rows);
+    assert(a && b);
+    int64_t size = armature_size_v1(a);
+    assert(size > 0 && size == armature_size_v1(b));
+    unsigned char *left = malloc(size), *right = malloc(size);
+    assert(left && right);
+    assert(armature_copy_v1(a, left, size) == size);
+    assert(armature_copy_v1(b, right, size) == size);
+    assert(!memcmp(left, right, size));
+    free(left);
+    free(right);
+    assert(coil_handle_release(a) && coil_handle_release(b));
+}
+
+static void invalid_workers(void) {
+    for (int flags = 0; flags <= 3; ++flags) {
+        worker_error(flags, 0);
+        worker_error(flags, 1);
+    }
+    // The worker budget must not grant raw memory access or absorb reserved bits.
+    reject_flags(memory_names, memory, COUNT(memory), "ARM_ALLOW_MEMORY", ARM_TYPED_JOBS(4));
+    reject_flags(names, group, COUNT(group), "flags", ARM_TYPED_JOBS(3) | (1 << 15));
+    reject_flags(names, group, COUNT(group), "flags", ARM_TYPED_JOBS(3) | (1 << 24));
+}
+
 static void invalid(coil_runtime *runtime) {
+    worker_windows();
+    invalid_workers();
     invalid_managed_pairs();
     invalid_pair_transfers();
     cleanup_contract();
@@ -1603,7 +1684,7 @@ static void invalid(coil_runtime *runtime) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 3 || argc == 4);
+    assert(argc >= 3 && argc <= 5);
     assert(group[67] == ARM_CALL && group[80] == ARM_CALL);
     assert(group[148] == ARM_CALL && group[153] == ARM_TRAP);
     const char *locations =
@@ -1622,7 +1703,12 @@ int main(int argc, char **argv) {
     group[2] = 1;
     coil_handle h;
     int flags = atoi(argv[2]);
-    if (argc == 3) {
+    if (argc == 5) {
+        int jobs = atoi(argv[4]);
+        assert(jobs >= 1 && jobs <= 255);
+        flags |= ARM_TYPED_JOBS(jobs);
+    }
+    if (argc == 3 || !strcmp(argv[3], "plain")) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
     } else if (!strcmp(argv[3], "managed_stack")) {
         // Two consecutive packs, with one integer register left on RV64.

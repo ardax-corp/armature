@@ -1165,6 +1165,14 @@ and use the destination's linker and runner. A trusted archive is also
 accepted in place of `--source FILE.coil`. It is decoded once and the
 selected bodies then use the same typed path.
 
+For either input, add `--typed --jobs N` to set the backend thread budget,
+including the calling thread. Choose a value from 1 through 255. For
+example, append `--jobs 2` to the host command above to compile functions
+with up to two threads. Omitting `--jobs` preserves serial compilation.
+The in-process host requires `--typed` for this option. Single functions
+and groups using exception cleanup stay serial. See the [typed thread
+budget](handoff.md#compile-several-functions-in-parallel) for details.
+
 The experimental producer accepts scalar and [two-word results](#return-pairs-directly)
 with `int`, `float` and `bool` machine types, plus opt-in
 [opaque handles](#pass-managed-handles-directly). Supported operations include

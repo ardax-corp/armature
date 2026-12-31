@@ -31,6 +31,61 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## Compile several functions in parallel
+
+When compiling a group, add `ARM_TYPED_JOBS(n)` to the flags of
+`armature_compile_typed_v1` or `armature_compile_typed_debug_v1` with
+bitwise OR. For example, `ARM_TYPED_JOBS(2) | 3` enables optimization and
+unwind tables with up to two compilation threads. The [in-process
+host](coil.md#send-coil-scalars-directly-to-the-typed-interface) accepts
+`--typed --jobs 2` for both source and archive input.
+
+Coil callers of `compile_typed` and `compile_typed_image` use
+`(n << 16) | flags`. Bits 16 through 23 encode a total budget of 1 to
+255 threads, including the caller. Zero and one keep the original streaming
+path. All other reserved bits must stay zero. This option does not change
+the input word format or grant access to memory operations.
+
+The caller decodes up to 32 definitions per thread at a time. Workers
+receive graph snapshots and run target lowering and, when requested,
+the scalar optimization pipeline. Only the caller reads host pointers,
+checks ownership, resolves source locations and installs completed bodies.
+Definitions and errors follow input order. Calls remain synchronous.
+A single definition and groups using exception cleanup keep serial
+emission so the cleanup writer can attach landing pads. Use the default
+for small inputs or when minimizing temporary storage.
+
+### Measure typed compilation time
+
+Run the [C benchmark](../benchmarks/typed_jobs.c) on Linux x86-64 with a
+matching Coil compiler and standard library. Keep assertions enabled.
+
+```sh
+scripts/build-library.sh
+cc -std=c11 -O2 -Itarget -Iadapters benchmarks/typed_jobs.c -Ltarget -larmature \
+    -Wl,-rpath,'$ORIGIN' -o target/typed-jobs
+target/typed-jobs
+```
+
+The benchmark compiles 128 functions containing either two or 128 integer
+operations each, with optimization and unwind tables enabled. It rotates
+thread counts and reports the median wall time of seven calls after a
+warmup. The timer covers decoding through object assembly. Building the
+input, copying the output and comparing each complete object against
+streaming compilation happen outside the timer.
+
+One run on a shared AMD EPYC 9V74 Linux host with a four-CPU quota
+and Coil 0.1.0 release mode gave these medians in milliseconds.
+
+| Operations per function | Default | 1 thread | 2 threads | 4 threads |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 21.25 | 20.57 | 12.59 | 12.04 |
+| 128 | 194.88 | 209.92 | 165.05 | 107.12 |
+
+Default and one thread run the same code. The difference between those
+columns illustrates timing variation under load. Measure your own function
+sizes and host contention before choosing a budget.
+
 ## Compile a typed Linux image
 
 A Coil host can send the same [typed words](../adapters/typed.h) to
@@ -49,7 +104,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 | `target` | Linux `x86_64`, `aarch64` or `riscv64` (baseline LP64D). |
 | `symbols` | Comma-separated definition names followed by import names, in signature order. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
-| `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Zero selects ordinary emission. |
+| `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
 | `locations` | `None` or `Some(text)` in the [source location format](#source-locations). |
 | `page` | Destination page size in bytes, a power of two from 4096 through 2³⁰. For local execution use `armature::jit::page_size()?`. |
 

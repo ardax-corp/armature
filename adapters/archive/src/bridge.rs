@@ -106,7 +106,7 @@ impl Backend {
     pub fn compile_typed(
         &mut self, bodies: &[NativeBody], debug: Option<&common::ProgramDebug>,
         arch: &str, handler: &str, optimize: bool, tables: bool,
-        imports: &crate::typed::Imports,
+        jobs: u8, imports: &crate::typed::Imports,
     ) -> Result<Vec<u8>, String> {
         imports.check_cleanup(true, tables, arch)?;
         let (target, mut names) = Self::arguments(bodies, arch)?;
@@ -139,7 +139,8 @@ impl Backend {
         }
         let words = group.words.as_ptr();
         let count = group.words.len() as i64;
-        let flags = i64::from(optimize) | (i64::from(tables) << 1) | (i64::from(imports.memory) << 2);
+        let flags = i64::from(optimize) | (i64::from(tables) << 1)
+            | (i64::from(imports.memory) << 2) | (i64::from(jobs) << 16);
         // All exports borrow aligned words synchronously. Map call and trap origins
         // after the encoder has assigned absolute instruction positions.
         let handle = if let Some(debug) = debug {

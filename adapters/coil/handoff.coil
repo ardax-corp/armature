@@ -28,6 +28,10 @@ use armature::CallLog;
 use coil::sites::Trace;
 use coil::sites::CallOrigins;
 use coil::objects::resolve_symbols;
+use coil::objects::resolve_body;
+use armature::parallel::define_all;
+use armature::parallel::define_scalar;
+use armature::compiled::Body;
 use coil::objects::debug_with_sites;
 use collections::map::HashMap;
 use armature::graph::Block;
@@ -234,6 +238,39 @@ class TypedImage {
 enum Output {
     Object(Vec<byte>),
     Flat(TypedImage),
+}
+
+// Only the assembler holds the writer and source maps. The worker
+// boundary carries value snapshots and finished bodies.
+shared class TypedJobs {
+    pub spec: TargetSpec,
+    pub define: fn(string, Body) -> Result<int, Error>,
+    pub next: int,
+    pub origins: Vec<CallOrigins>,
+    pub orders: Vec<Vec<(string, int)>>,
+    pub extra: Vec<Vec<(int, int)>>,
+}
+
+impl TypedJobs {
+    pub fn install(string name, Body body) -> Result<int, Error> {
+        if self.origins.len() != 0 {
+            let (bound, order) = resolve_body(body, self.origins[self.next])?;
+            self.orders.push(order);
+            self
+                .extra
+                .push(
+                    local_sites(
+                        self.spec,
+                        new TrapLog(body.trap_sites()),
+                        new CallLog(body.indirect_sites()),
+                    ),
+                );
+            body = bound;
+        }
+        let id = self.define(name, body)?;
+        self.next += 1;
+        return Ok(id);
+    }
 }
 
 shared class Input {
@@ -1356,6 +1393,91 @@ impl Input {
         return Ok(graph);
     }
 
+    fn read_graph(int i, TargetSpec spec, bool optimize, bool debug) -> Result<Graph, string> {
+        self.function = self.names[i];
+        self.block = -1;
+        self.value = -1;
+        if debug {
+            let trace = Trace::new(false);
+            trace.body = i;
+            trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
+            self.trace = Some(trace);
+            self.log = Some(new TrapLog(Vec::new()));
+            self.callbacks = Some(new CallLog(Vec::new()));
+        }
+        let graph = self.body(i)?;
+        if self.has_move {
+            graph = lower_moves(graph, spec, optimize)?;
+            self.has_move = false;
+        }
+        return Ok(graph);
+    }
+
+    fn batches(
+        TypedJobs out,
+        int workers,
+        bool optimize,
+        bool tables,
+        bool debug,
+        bool image,
+    ) -> Result<unit, string> {
+        let i = 0;
+        let slots = (self.features & 64) != 0;
+        while i < self.definitions {
+            let pending: Vec<(string, Graph)> = Vec::new();
+            let positions: Vec<(int, int, int)> = Vec::new();
+            let failure: Option<string> = None;
+            out.origins.clear();
+            out.next = 0;
+            while i < self.definitions && pending.len() < 32 * workers {
+                let decoded = self.read_graph(i, out.spec, optimize, debug);
+                if let Err(reason) = decoded {
+                    // Earlier definitions can still fail during lowering.
+                    failure = Some(reason);
+                    break;
+                }
+                let graph = decoded?;
+                if !optimize {
+                    graph = prepare_with_slots(graph, false, slots)?;
+                }
+                pending.push((self.function, graph));
+                positions.push((self.at, self.block, self.value));
+                if let Some(trace) = self.trace {
+                    if let Some(origins) = trace.calls {
+                        out.origins.push(origins);
+                    }
+                }
+                i += 1;
+            }
+            let install = fn (string name, Body body) use (out) => out.install(name, body);
+            let result = if optimize {
+                define_scalar(out.spec, tables, workers, pending, slots, true, install)
+            } else {
+                define_all(out.spec, tables, workers, pending, install)
+            };
+            if result.is_err() {
+                // Restore the exact reader context for the first failed job.
+                let (name, graph) = pending[out.next];
+                let (at, block, value) = positions[out.next];
+                self.function = name;
+                self.at = at;
+                self.block = block;
+                self.value = value;
+                if optimize {
+                    let _ = prepare_with_slots(graph, true, slots)?;
+                }
+                if image {
+                    raise "target cannot emit typed image function";
+                }
+                raise "target cannot emit typed function";
+            }
+            if let Some(reason) = failure {
+                raise reason;
+            }
+        }
+        return Ok(());
+    }
+
     pub fn emit(
         TargetSpec spec,
         bool optimize,
@@ -1364,64 +1486,68 @@ impl Input {
         Option<string> locations,
         Option<Session<Image>> image,
         int page,
+        int workers,
     ) -> Result<Output, string> {
         let definitions = self.header(spec, memory, tables, image)?;
         self.definitions = definitions;
         let object: Option<Emitter> = None;
-        if image.is_none() {
-            object = Some(
-                match self.cleanups {
-                    Some(c) => c.emitter()?,
-                    None => spec.open(tables)?,
-                },
-            );
-        }
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
-        for i in 0..definitions {
-            self.function = self.names[i];
-            self.block = -1;
-            self.value = -1;
-            if locations.is_some() {
-                let trace = Trace::new(false);
-                trace.body = i;
-                trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
-                self.trace = Some(trace);
-                self.log = Some(new TrapLog(Vec::new()));
-                self.callbacks = Some(new CallLog(Vec::new()));
+        // Exceptional cleanup requires per-call landing pads on the
+        // original emitter. Keep that path and default streaming unchanged.
+        if workers > 1 && self.cleanups.is_none() && definitions > 1 {
+            let define = if let Some(session) = image {
+                fn (string name, Body body) use (session) => session
+                    .writer
+                    .define_compiled(name, body)
+            } else {
+                let writer = spec.open_compiled(tables)?;
+                object = Some(writer.object.code);
+                writer.define_compiled
+            };
+            let out = new TypedJobs(spec, define, 0, Vec::new(), Vec::new(), Vec::new());
+            self.batches(out, workers, optimize, tables, locations.is_some(), image.is_some())?;
+            orders = out.orders;
+            extra = out.extra;
+        } else {
+            if image.is_none() {
+                object = Some(
+                    match self.cleanups {
+                        Some(c) => c.emitter()?,
+                        None => spec.open(tables)?,
+                    },
+                );
             }
-            let graph = self.body(i)?;
-            if self.has_move {
-                graph = lower_moves(graph, spec, optimize)?;
-                self.has_move = false;
-            }
-            let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
-            let actions: Vec<ReleaseValue> = Vec::new();
-            if let Some(cleanups) = self.cleanups {
-                actions = cleanups.restore(ready)?;
-            }
-            if let Some(trace) = self.trace {
-                if let Some(origins) = trace.calls {
-                    orders.push(resolve_symbols(ready, origins));
+            for i in 0..definitions {
+                let graph = self.read_graph(i, spec, optimize, locations.is_some())?;
+                let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
+                let actions: Vec<ReleaseValue> = Vec::new();
+                if let Some(cleanups) = self.cleanups {
+                    actions = cleanups.restore(ready)?;
                 }
-            }
-            if let Some(cleanups) = self.cleanups {
-                let id = cleanups.emit(self.function, ready, actions)?;
-                if locations.is_some() && actions.len() > 0 {
-                    orders[i] = cleanups.debug_order(id, orders[i])?;
+                if let Some(trace) = self.trace {
+                    if let Some(origins) = trace.calls {
+                        orders.push(resolve_symbols(ready, origins));
+                    }
                 }
-            } else if let Some(session) = image {
-                if session.writer.graph(self.function, ready).is_err() {
-                    raise "target cannot emit typed image function";
+                if let Some(cleanups) = self.cleanups {
+                    let id = cleanups.emit(self.function, ready, actions)?;
+                    if locations.is_some() && actions.len() > 0 {
+                        orders[i] = cleanups.debug_order(id, orders[i])?;
+                    }
+                } else if let Some(session) = image {
+                    if session.writer.graph(self.function, ready).is_err() {
+                        raise "target cannot emit typed image function";
+                    }
+                } else if let Some(module) = object {
+                    if module.graph(self.function, ready).is_err() {
+                        raise "target cannot emit typed function";
+                    }
                 }
-            } else if let Some(module) = object {
-                if module.graph(self.function, ready).is_err() {
-                    raise "target cannot emit typed function";
-                }
-            }
-            if let Some(log) = self.log {
-                if let Some(calls) = self.callbacks {
-                    extra.push(local_sites(spec, log, calls));
+                if let Some(log) = self.log {
+                    if let Some(calls) = self.callbacks {
+                        extra.push(local_sites(spec, log, calls));
+                    }
                 }
             }
         }
@@ -1504,7 +1630,7 @@ fn compile_output(
     Option<int> image_page,
 ) -> Result<Output, string> {
     let spec = TargetSpec::parse(target)?;
-    if (flags & ~7) != 0 {
+    if (flags & ~0xff0007) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
     }
     let data = input as ptr<int>;
@@ -1556,7 +1682,16 @@ fn compile_output(
         None,
     );
     return match reader
-        .emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations, image, page) {
+        .emit(
+            spec,
+            (flags & 1) != 0,
+            (flags & 2) != 0,
+            (flags & 4) != 0,
+            locations,
+            image,
+            page,
+            flags >> 16,
+        ) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();

@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -37,6 +37,7 @@ fn run() -> Result<(), String> {
     let mut tables = false;
     let mut lines = false;
     let mut typed = false;
+    let mut jobs = 0u8;
     let mut imports = typed::Imports::default();
     let mut libc = false;
     let mut options = options.iter().enumerate();
@@ -47,6 +48,15 @@ fn run() -> Result<(), String> {
             "--unwind-tables" => tables = true,
             "--cleanup-on-unwind" => imports.cleanup_on_unwind = true,
             "--typed" => typed = true,
+            "--jobs" => {
+                if jobs != 0 {
+                    return Err("expected --jobs once".into());
+                }
+                jobs = options.next()
+                    .and_then(|(_, n)| n.parse::<u8>().ok())
+                    .filter(|&n| n != 0)
+                    .ok_or("expected --jobs N with N in 1..=255")?;
+            }
             "--allow-libc" => libc = true,
             "--allow-memory" => imports.memory = true,
             "--atomic-runtime" => imports.atomic_runtime = true,
@@ -83,6 +93,9 @@ fn run() -> Result<(), String> {
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
+    }
+    if jobs != 0 && !typed {
+        return Err("--jobs requires --typed".into());
     }
     if factories {
         if !typed { return Err("--factory requires --typed".into()); }
@@ -130,7 +143,7 @@ fn run() -> Result<(), String> {
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
-        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, &imports)
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, jobs, &imports)
             .map_err(|e| format!("typed handoff: {e}"))?
     } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?

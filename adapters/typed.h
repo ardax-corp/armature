@@ -5,6 +5,10 @@
  * All entries, including counts and opcodes, occupy one host int64_t.
  * Include the generated armature.h for the API and handle definitions. */
 #include <stdint.h>
+
+/* Typed compilation flags only. The thread budget includes the caller.
+ * Use 1..255, or zero for the default streaming path. */
+#define ARM_TYPED_JOBS(n) ((int64_t)(n) * INT64_C(65536))
 #define ARM_TYPED_HEADER(count) 0x41524d54, 1, 0, 0, 0, (count)
 
 /* Require v1.1 scalar operations. Older readers reject the feature bit. */

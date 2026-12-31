@@ -14,6 +14,13 @@ apply to object files and JIT images.
 
 ## Compile an image in parallel
 
+With typed input, pass `(2 << 16) | 3` to `compile_typed_image` for two
+compilation threads, scalar optimizations and unwind tables. A
+[thread budget](handoff.md#compile-several-functions-in-parallel) changes
+only how the plan is compiled. Run `scripts/check-jit-runtime.sh` on
+Linux to compare linked bytes and source rows against serial emission
+and execute the generated functions with managed Coil handles.
+
 Use [the parallel image example](../examples/parallel-image.coil) to
 submit graphs to `armature::parallel::define_all`. Keep a single
 `image::Module` on the assembling thread. The callback calls

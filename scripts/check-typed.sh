@@ -13,6 +13,25 @@ scripts/check-pair-guard.sh "$@"
 scripts/check-range-guards.sh "$@"
 scripts/check-power-guards.sh "$@"
 
+compare_workers() {
+    local arch=$1 flags=$2 mode=$3 jobs=$4 serial=$5
+    "$work/host" "$arch" "$flags" "$mode" "$jobs" >"$work/workers.o"
+    cmp "$serial" "$work/workers.o"
+}
+
+# Exercise optimization and unwind independently, plus both budget limits.
+for flags in 1 2; do
+    "$work/host" x86_64 "$flags" debug >"$work/serial.o"
+    for jobs in 1 3 255; do
+        compare_workers x86_64 "$flags" debug "$jobs" "$work/serial.o"
+    done
+done
+# Exception cleanup keeps serial lowering even when workers are requested.
+for flags in 2 3; do
+    "$work/host" x86_64 "$flags" throwing >"$work/serial.o"
+    compare_workers x86_64 "$flags" throwing 2 "$work/serial.o"
+done
+
 run_memory() {
     local arch=$1 name=$2 flags=$3
     local options=()
@@ -53,6 +72,10 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/moves.o"
         "$work/host" "$arch" "$flags" memory >"$work/memory.o"
         test -s "$work/memory.o"
+        # Forward calls, trap rows and indirect calls must retain serial offsets.
+        compare_workers "$arch" "$flags" plain 3 "$obj"
+        compare_workers "$arch" "$flags" debug 3 "$work/debug.o"
+        compare_workers "$arch" "$flags" memory 2 "$work/memory.o"
         "$work/host" "$arch" "$flags" vectors >"$work/vectors.o"
         test -s "$work/vectors.o"
         "$work/host" "$arch" "$flags" widths >"$work/widths.o"

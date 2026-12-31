@@ -3,7 +3,7 @@ use armature::builtins::Native;
 use armature::jit::host;
 use armature::jit::load;
 use armature::jit::page_size;
-use coil::handoff::compile_typed_image;
+use coil::handoff::{compile_typed_image, TypedImage};
 use collections::map::HashMap;
 use io::sync::println;
 use text::Searchable;
@@ -15,6 +15,38 @@ extern "jit_runtime_host" {
     fn check_history(int address) -> int;
 }
 
+fn compile_history(
+    string target,
+    string names,
+    int page,
+    int flags,
+    Option<string> source,
+) -> TypedImage {
+    return match compile_typed_image(
+        target,
+        names,
+        history_program(),
+        history_words(),
+        flags,
+        source,
+        page,
+    ) {
+        Ok(value) => value,
+        Err(message) => {
+            panic message;
+        },
+    };
+}
+
+fn linked(TypedImage image, int page, HashMap<string, int> imports) -> Vec<byte> {
+    return match image.plan.link_prefix(page, imports) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            panic error.show();
+        },
+    };
+}
+
 fn main() {
     let target = match host()? {
         Native::SystemV64 => "x86_64",
@@ -22,11 +54,11 @@ fn main() {
         Native::Lp64d => "riscv64",
     };
     let page = page_size()?;
-    let names = "update,retain,length,last,append,release";
+    let names = "update,apply_update,retain,length,last,append,release";
     let imports: HashMap<string, int> = HashMap::new();
     let symbols = names.split(",");
-    for i in 1..symbols.len() {
-        let _ = imports.insert(symbols[i], history_import(i));
+    for i in 2..symbols.len() {
+        let _ = imports.insert(symbols[i], history_import(i - 1));
     }
     let exports: Vec<string> = ["update"];
     // Reject invalid destinations before producing or loading any code.
@@ -43,31 +75,66 @@ fn main() {
         .is_ok() {
         panic "accepted truncated managed program";
     }
+    let source = "0\t-1\t10\t1\thistory.coil\n" + "0\t33\t11\t3\thistory.coil\n" +
+                 "1\t-1\t20\t1\thistory.coil\n" + "1\t42\t21\t3\thistory.coil\n";
     for flags in 0..4 {
-        let image = match compile_typed_image(
-            target,
-            names,
-            history_program(),
-            history_words(),
-            flags,
-            None,
-            page,
-        ) {
-            Ok(value) => value,
-            Err(message) => {
-                panic message;
-            },
-        };
-        if image.plan.function_ranges().is_some() ||
-           image.rows.len() != 0 ||
-           ((image.plan.frame_offset() != 0) != ((flags & 2) != 0)) {
-            panic "unexpected optional metadata";
+        for debug in [false, true] {
+            let locations = if debug {
+                Some(source)
+            } else {
+                None
+            };
+            let serial = compile_history(target, names, page, flags, locations);
+            let image = compile_history(target, names, page, (2 << 16) | flags, locations);
+            let frames = image.plan.frame_offset();
+            if frames != serial.plan.frame_offset() ||
+               (frames != 0) != ((flags & 2) != 0) ||
+               image.plan.function_ranges().is_some() != debug ||
+               serial.plan.function_ranges().is_some() != debug {
+                panic "unexpected optional metadata";
+            }
+            // A common synthetic base fixes all import addresses for byte comparison,
+            // including the generated call to apply_update and any unwind tables.
+            let expected = linked(serial, page, imports);
+            let actual = linked(image, page, imports);
+            if expected.len() != actual.len() {
+                panic "parallel image size mismatch";
+            }
+            for i in 0..actual.len() {
+                if actual[i] != expected[i] {
+                    panic "parallel image bytes mismatch";
+                }
+            }
+            let lines: Vec<int> = if debug {
+                [10, 11, 20, 21]
+            } else {
+                Vec::new()
+            };
+            if serial.rows.len() != lines.len() || image.rows.len() != lines.len() {
+                panic "unexpected debug row count";
+            }
+            for i in 0..lines.len() {
+                let row = image.rows[i];
+                let reference = serial.rows[i];
+                if row.id != i / 2 ||
+                   row.line != lines[i] ||
+                   row.column != 1 + 2 * (i % 2) ||
+                   row.path != "history.coil" ||
+                   (row.offset == 0) != (i % 2 == 0) ||
+                   row.id != reference.id ||
+                   row.line != reference.line ||
+                   row.column != reference.column ||
+                   row.path != reference.path ||
+                   row.offset != reference.offset {
+                    panic "unexpected parallel debug row";
+                }
+            }
+            let code = load(image.plan, imports, exports)?;
+            if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
+                panic "managed runtime check failed";
+            }
+            code.close()?;
         }
-        let code = load(image.plan, imports, exports)?;
-        if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
-            panic "managed runtime check failed";
-        }
-        code.close()?;
     }
     let _ = println("Typed JIT and Coil runtime handles passed");
 }

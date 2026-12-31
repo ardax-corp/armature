@@ -5,21 +5,25 @@
 #include <assert.h>
 
 static int64_t program[] = {
-    ARM_HANDLE_HEADER(1, 5),
+    ARM_HANDLE_HEADER(2, 5),
+    ARM_OWNER, 2, ARM_BORROW, ARM_I64, // update
     ARM_OWNER, 2, ARM_BORROW, ARM_I64,
     ARM_OWNER, 1, ARM_BORROW,
     ARM_I64, 1, ARM_BORROW,
     ARM_I64, 1, ARM_BORROW,
     ARM_VOID, 2, ARM_BORROW, ARM_I64,
     ARM_VOID, 1, ARM_OWNER,
+    1, 1,
+    ARM_CALL, 1, 2, 0, 1,          // word 33: update delegates to apply_update
+    ARM_RETURN, 2,
     1, 8,
-    ARM_CALL, 1, 1, 0,             // 2: temporary owner
-    ARM_CALL, 2, 1, 2,             // 3: length
-    ARM_CALL, 3, 1, 2,             // 4: last element
+    ARM_CALL, 2, 1, 0,             // word 42: temporary owner
+    ARM_CALL, 3, 1, 2,             // 3: length
+    ARM_CALL, 4, 1, 2,             // 4: last element
     ARM_ADD, 3, 4, ARM_ADD, 5, 1,  // 6: last + length + delta
-    ARM_CALL, 4, 2, 2, 6,
-    ARM_CALL, 1, 1, 2,             // 8: returned owner
-    ARM_CALL, 5, 1, 2,
+    ARM_CALL, 5, 2, 2, 6,
+    ARM_CALL, 2, 1, 2,             // 8: returned owner
+    ARM_CALL, 6, 1, 2,
     ARM_RETURN, 8,
 };
 

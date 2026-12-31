@@ -54,6 +54,9 @@ accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
+For groups of functions, use `--typed --jobs 2` or set a
+[thread budget](docs/handoff.md#compile-several-functions-in-parallel)
+when compiling typed words to an object or a Linux JIT image.
 Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
 to send selected scalar functions directly from Coil's frontend, including
 [checked integer arithmetic](docs/handoff.md#checked-arithmetic-111),

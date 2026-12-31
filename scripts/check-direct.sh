@@ -12,14 +12,25 @@ roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_rig
 roots+=,typed_pick_int,typed_pick_float,typed_pick_bool,typed_truncate,typed_checked_choices,typed_flag_word
 roots+=,typed_checked_power,typed_two_powers
 "${COIL:-coil}" compile --auto-par off --fold-calls off "$src" -o "$work/direct.ccoil"
+for bad in "--jobs" "--typed --jobs 0" "--typed --jobs 256" "--typed --jobs 1 --jobs 2" "--jobs 2"; do
+    read -ra args <<< "$bad"
+    if "$host" "$work/direct.ccoil" "$roots" x86_64 "${args[@]}" >"$work/bad.o" 2>"$work/error"; then
+        echo "unexpected success with $bad" >&2
+        exit 1
+    fi
+    test ! -s "$work/bad.o"
+    grep -q -- '--jobs' "$work/error"
+done
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for flags in 0 3; do
         options=()
         if [[ $flags == 3 ]]; then options=(--optimize --unwind-tables --debug-lines); fi
         obj="$work/$arch-$flags.o"
         "$host" "$work/direct.ccoil" "$roots" "$arch" --typed "${options[@]}" >"$obj"
+        "$host" "$work/direct.ccoil" "$roots" "$arch" --typed --jobs 3 "${options[@]}" >"$work/parallel.o"
+        cmp "$obj" "$work/parallel.o"
         if [[ $flags == 3 ]]; then
-            "$host" --source "$src" "$roots" "$arch" --typed "${options[@]}" >"$work/source.o"
+            "$host" --source "$src" "$roots" "$arch" --typed --jobs 2 "${options[@]}" >"$work/source.o"
             cmp "$obj" "$work/source.o"
             if [[ $arch != *-* ]]; then
                 readelf -wL "$obj" >"$work/decoded"
