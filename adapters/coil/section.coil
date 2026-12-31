@@ -3433,6 +3433,15 @@ impl Reader {
         );
     }
 
+    // Peek at the single-result call header. The ordinary decoder
+    // checks the full signature and records the source and unwind site.
+    fn calls_entry(int label) -> Result<bool, string> {
+        let start = self.take(4)?;
+        let same = self.octet()? == 0 && self.word()? == 0 && self.word()? == label;
+        self.at = start;
+        return Ok(same);
+    }
+
     // Only borrowed callers may pass intact niche parameters. Constructor
     // and builder protocols keep their own restrictions on live inputs.
     fn read_managed_call(
@@ -4466,7 +4475,7 @@ impl Reader {
         int count,
         string handler,
         Trace trace,
-        Vec<int> children,
+        HashSet<int> payload_refs,
     ) -> Result<int, string> {
         // The common case is a suffix of fixed-size bindings and a
         // conditional terminator. Let enum_branch validate it once.
@@ -4504,7 +4513,7 @@ impl Reader {
                 }
             }
             if self.data[self.types + id] as int == 3 {
-                children.push(id);
+                let _ = payload_refs.insert(id);
                 fields.push((id, Width::I64));
             } else {
                 fields.push((id, self.width(id)?));
@@ -5461,7 +5470,8 @@ impl Reader {
         let payload_returns: Vec<(int, int)> = Vec::new();
         // A recursive traversal can keep child borrows across calls only
         // when every path through this function leaves the parent intact.
-        let recursive_payload = false;
+        let recursive_calls = 0;
+        let recursive_uses: Vec<int> = Vec::new();
         let traversal_only = true;
         let payload_reads: Vec<int> = Vec::new();
         let split_owner = -1;
@@ -5581,7 +5591,7 @@ impl Reader {
             let tested_owner = false;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
-            let children: Vec<int> = Vec::new();
+            let arm_call = false;
             let payload_start = -1;
             let payload_count = 0;
             let consumed = 0;
@@ -5746,43 +5756,21 @@ impl Reader {
                 if i == 0 && tag == 0 {
                     leading_integer = true;
                 }
-                if last_arm && tag == 8 && label_id != 0xffffffff && high == 255 {
-                    // Single scalar result, no extra words, same entry.
-                    // The ordinary call decoder checks the complete shape
-                    // against the definition and records the unwind site.
-                    let start = self.take(4)?;
-                    self.expect(0)?;
-                    if self.word()? != 0 || self.word()? != label_id {
-                        raise "expected recursive MIR payload call";
-                    }
-                    self.at = start;
-                    let borrowed: Vec<int> = Vec::new();
-                    let _ = self.managed_call(
-                        false,
-                        borrowed,
-                        entry,
-                        block,
-                        context,
-                        handler,
-                        trace,
-                    )?;
-                    if borrowed.len() == 0 {
-                        raise "expected borrowed MIR child";
-                    }
-                    for id in borrowed {
-                        if position(children, id) < 0 {
-                            raise "expected borrowed MIR child";
-                        }
-                    }
-                    recursive_payload = true;
-                    checked_helpers = true;
-                    continue;
+                let recursive = tag == 8 &&
+                                scalar_return &&
+                                !owned &&
+                                !niche &&
+                                high == 255 &&
+                                label_id != 0xffffffff &&
+                                self.calls_entry(label_id)?;
+                if last_arm && tag == 8 && !recursive {
+                    raise "expected recursive MIR payload call";
                 }
-                if tag > 6 && tag != 18 {
+                if tag > 6 && tag != 18 && !recursive {
                     traversal_only = false;
-                }
-                if last_arm && tag > 6 {
-                    raise "expected scalar MIR final arm";
+                    if last_arm {
+                        raise "expected scalar MIR final arm";
+                    }
                 }
                 // Argument expressions may follow the loader prologue.
                 // Keep scalar MIR in place and require the matching extern
@@ -7024,6 +7012,7 @@ impl Reader {
                                   retained < 0;
                 if borrowed_call &&
                    (scalar_return || niche_result || heap_return || inspect_payload) {
+                    let before = recursive_uses.len();
                     let (lo, hi, key) = self.read_managed_call(
                         if heap_return || niche_result {
                             kind
@@ -7031,13 +7020,26 @@ impl Reader {
                             -1
                         },
                         true,
-                        element_uses,
+                        if recursive {
+                            recursive_uses
+                        } else {
+                            element_uses
+                        },
                         entry,
                         block,
                         context,
                         handler,
                         trace,
                     )?;
+                    if recursive && recursive_uses.len() > before {
+                        recursive_calls += 1;
+                        arm_call = true;
+                        checked_helpers = true;
+                        continue;
+                    }
+                    if last_arm {
+                        raise "expected borrowed MIR child";
+                    }
                     let call_kind = self.data[self.types + lo] as int;
                     if inspect_payload {
                         split_owner = lo;
@@ -7451,7 +7453,7 @@ impl Reader {
                             count,
                             handler,
                             trace,
-                            children,
+                            payload_refs,
                         )?;
                         if consumed > 0 {
                             products = true;
@@ -7560,7 +7562,8 @@ impl Reader {
             if managed && !scalar_return && !owned && !builder && ((term == 2) != (retained >= 0)) {
                 raise "expected exactly one retain per MIR return";
             }
-            if (last_arm && term != 2) || (payload_count > 0 && term != 4) {
+            if (last_arm && term != 2 && !(arm_call && term == 1)) ||
+               (payload_count > 0 && term != 4) {
                 raise "missing MIR match terminator";
             }
             if term == 4 && runtime && !owned && pending < 0 {
@@ -7778,8 +7781,26 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
-        if recursive_payload && !traversal_only {
-            raise "expected read-only MIR traversal";
+        // The defining match may follow its consumers in archive order.
+        // Match bindings exist only on the hit edge. SSA dominance below
+        // rejects reads from a miss or a join reached without the binding.
+        let recursive_payload = false;
+        for id in recursive_uses {
+            if payload_refs.contains(id) {
+                recursive_payload = true;
+            } else {
+                element_uses.push(id);
+                traversal_only = false;
+            }
+        }
+        if recursive_payload {
+            if !traversal_only || mutations != 0 {
+                raise "expected read-only MIR traversal";
+            }
+        } else {
+            // Indexed references keep their usual lifetime rules. Count
+            // each call once even when it takes several borrowed arguments.
+            mutations += recursive_calls;
         }
         if selector_fallback >= 0 && !selector_match {
             raise "missing MIR consuming selector match";

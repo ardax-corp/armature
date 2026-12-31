@@ -3519,8 +3519,9 @@ the frozen `Width::I64` variant.
 
 In an exhaustive match, Coil can omit the last tag test and read
 the remaining variant’s fields directly. The adapter accepts consecutive
-fields starting at slot zero at the beginning of a scalar return block,
-followed by scalar calculations. It checks storage before reading and
+fields starting at slot zero at the beginning of the final arm. Scalar
+calculations and read-only recursive traversals can follow those fields.
+The adapter checks storage before reading and
 relies on the compiler’s exhaustiveness guarantee to identify the variant.
 
 Cross-block payload borrows require that the function leave existing
@@ -3553,7 +3554,7 @@ without a retain or release. The traversal uses native recursion, so the
 tree must be acyclic and its depth must fit the thread stack.
 
 The adapter accepts direct calls to the same scalar function on reference
-fields bound in the final arm of a read-only match. Each recursive return
+fields bound by a read-only match. Each recursive return
 checks the panic flag before using the result. If the first addition
 overflows, the right child is never visited. The [test harness](../tests/sum_tree.c)
 shows the panic handler and checks the source sites at each caller.
@@ -3561,6 +3562,37 @@ On x86-64 Linux, `scripts/check-tree.sh` also links both versions of the
 traversal into Coil’s original program. Coil allocates and releases the tree,
 and the test checks that the Armature function ran and the program printed
 `6`. Use `--cross` to run the C harness on AArch64 and RV64 under QEMU.
+
+### Evaluate a branching expression tree
+
+`examples/perf/enum_payload_walk.coil` from Coil evaluates four kinds of
+expression. The binary arm evaluates both children with the same two
+integer parameters. The conditional arm evaluates the condition and only
+the selected child. To generate an AArch64 object from a Linux host, run
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/enum_payload_walk.coil -o target/eval.ccoil
+scripts/archive-object.sh target/eval.ccoil eval aarch64 target/eval.o \
+    --coil-unwind report_panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh aarch64 target/check-eval tests/eval.c target/eval.o
+```
+
+The C signature is `int64_t eval(void *context, void *expr, int64_t x,
+int64_t y)`. Use the same context and root lifetime as for
+[`sum_tree`](#traverse-a-recursive-enum). Every path to a recursive use
+must pass through the binding of that child. A failed tag check takes
+the miss edge without loading any fields. A child from a different
+variant cannot be used there, even when both variants have identical
+storage. The order of blocks in the archive does not affect this check.
+
+Keep the traversal read-only. The adapter rejects calls to other helpers
+or mutations anywhere in a traversal that recursively borrows a payload.
+It checks each recursive result for panic before proceeding to the next
+child. The [evaluator harness](../tests/eval.c) checks skipped branches,
+nested panic sites, arithmetic overflow and signed remainders.
+On Linux x86-64, `scripts/check-eval.sh --cross` also compares both builds
+against the original Coil program using all 64 trees over 200 rounds.
 
 ### Match an enum in a vector scan
 

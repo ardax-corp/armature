@@ -7,9 +7,12 @@ entered: .byte 0
 .globl TREE_BODY
 TREE_BODY:
     movb $1, entered(%rip)
+    // Shift up to three integer arguments to make room for the context.
+    mov %rdx, %rcx
+    mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp sum_tree
+    jmp TRAVERSAL
 
 .globl report_panic
 report_panic:
