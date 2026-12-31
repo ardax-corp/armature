@@ -7,6 +7,7 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
 use armature::ir::Binary;
+use armature::ir::Conversion;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -157,4 +158,22 @@ test("a known incoming flag forwards only the selected fact through an edge") {
     } else {
         assert!(false);
     }
+}
+
+test("select bypasses a normalized comparison but keeps wide nonzero tests") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let cmp = f.push(Node::Apply(Binary::LtS, 0, 1));
+    let flag = f.push(Node::Convert(Conversion::ToBool, cmp));
+    f.output = f.push(Node::Select(flag, 0, 1));
+    let folded = transform(f, fold_constants)?;
+    assert!(folded.nodes[1] == Node::Convert(Conversion::ToBool, cmp));
+    assert!(folded.nodes[2] == Node::Select(cmp, 0, 1));
+    let out = transform(folded, remove_unused)?;
+    assert!(out.nodes.len() == 2 && out.nodes[1] == Node::Select(cmp, 0, 1));
+    let g = Function::new([w, w], w);
+    let wide = g.push(Node::Convert(Conversion::ToBool, 0));
+    g.output = g.push(Node::Select(wide, 0, 1));
+    let kept = transform(g, fold_constants)?;
+    assert!(kept.nodes[1] == Node::Select(wide, 0, 1));
 }

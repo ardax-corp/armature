@@ -21,6 +21,25 @@ for bad in "--jobs" "--typed --jobs 0" "--typed --jobs 256" "--typed --jobs 1 --
     test ! -s "$work/bad.o"
     grep -q -- '--jobs' "$work/error"
 done
+# Keep the checked loop below its former continuation-block size. A
+# redundant boolean conversion used to hide both comparisons from CMOV/CSEL.
+choices=typed_pick_int,typed_pick_bool,typed_pick_float,typed_checked_choices
+for arch in x86_64 aarch64 riscv64; do
+    case "$arch" in
+        x86_64) limit=175 ;;
+        aarch64) limit=167 ;;
+        riscv64) limit=192 ;;
+    esac
+    for mode in archive typed; do
+        options=(--optimize --unwind-tables)
+        if [[ $mode == typed ]]; then options+=(--typed); fi
+        obj="$work/$arch-$mode-choices.o"
+        "$host" "$work/direct.ccoil" "$choices" "$arch" "${options[@]}" >"$obj"
+        bytes=$(readelf -Ws "$obj" | awk '$4 == "FUNC" && $8 == "typed_checked_choices" {print $3}')
+        echo "$arch $mode checked choices: $bytes bytes (limit $limit)"
+        [[ $bytes =~ ^[1-9][0-9]*$ && $bytes -le $limit ]]
+    done
+done
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for flags in 0 3; do
         options=()

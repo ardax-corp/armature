@@ -36,6 +36,7 @@ use armature::ir::is_shift;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
+use armature::flags::selects_flags;
 use armature::flags::next_limb;
 use armature::flags::zero_word;
 use armature::flags::internal_step;
@@ -200,14 +201,18 @@ fn memory_word(Code code, int op, int base, int off, int bytes) -> int {
 fn choose_integer(Code code, Machine m, bool wide, int dst, int cond, int yes, int no) {
     let test = reload(code, m, cond, 16);
     code.word(0x7100001f | (test << 5)); // CMP Wn, #0
+    choose_flags(code, m, wide, dst, 1, yes, no); // NE
+}
+
+fn choose_flags(Code code, Machine m, bool wide, int dst, int cc, int yes, int no) {
     let lhs = reload(code, m, yes, 16);
     let rhs = reload(code, m, no, 17);
     let op = if wide {
-        0x9a801000
+        0x9a800000
     } else {
-        0x1a801000
-    }; // CSEL NE
-    code.word(op | (rhs << 16) | (lhs << 5) | dst);
+        0x1a800000
+    };
+    code.word(op | (rhs << 16) | (cc << 12) | (lhs << 5) | dst);
 }
 
 fn fp_choose(Code code, bool wide, int dst, int cond, int yes, int no) {
@@ -490,6 +495,7 @@ fn emit_body(
     let params = widths.len() - nodes.len();
     let id = start;
     let flag_id = -1;
+    let select_cc = -1;
     let chain = -1;
     let final_word = false;
     let last: Vec<int> = Vec::new();
@@ -552,6 +558,13 @@ fn emit_body(
             } else {
                 2
             };
+            if id < end &&
+               location >= 0 &&
+               regs[id] == location &&
+               selects_flags(nodes[id - params], id - 1) {
+                select_cc = inverse ^ 1;
+                continue;
+            }
             code.word(0x1a9f07e0 | (inverse << 12) | dst);
             if location >= FIRST_SLOT {
                 access(code, target, dst, location, true);
@@ -755,15 +768,15 @@ fn emit_body(
                 widths[v],
                 narrow_bytes(size),
             ),
-            Node::Select(cond, yes, no) => choose_integer(
-                code,
-                target,
-                widths[id - 1] == Width::I64,
-                dst,
-                regs[cond],
-                regs[yes],
-                regs[no],
-            ),
+            Node::Select(cond, yes, no) => {
+                let wide = widths[id - 1] == Width::I64;
+                if select_cc >= 0 {
+                    choose_flags(code, target, wide, dst, select_cc, regs[yes], regs[no]);
+                    select_cc = -1;
+                } else {
+                    choose_integer(code, target, wide, dst, regs[cond], regs[yes], regs[no]);
+                }
+            },
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 let (input, imm) = select(target.fits, nodes, params, op, a, b);
@@ -842,6 +855,13 @@ fn emit_body(
                     }
                 }
                 if opcode < 16 {
+                    if id < end &&
+                       location >= 0 &&
+                       regs[id] == location &&
+                       selects_flags(nodes[id - params], id - 1) {
+                        select_cc = opcode ^ 1;
+                        continue;
+                    }
                     code.word(0x1a9f07e0 | (opcode << 12) | dst);
                 }
             },

@@ -116,13 +116,15 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Code generation revision 13 fixes register reuse in x86-64 carry chains
+Code generation revision 14 allows a scalar selection to reuse a dying
+condition register. Revision 13 fixed register reuse in x86-64 carry chains
 and AArch64 remainder instructions. Revision 12 fixed reuse of the right
 input after x86-64 spill promotion, affecting I128 division. Rebuild
 previously linked objects containing affected arithmetic.
-The revision is shared across targets, so upgrading from revision 12
+The revision is shared across targets, so upgrading from revision 13
 repopulates both raw and scalar entries on every target. The record
-format and scalar pass revisions remain at 1.
+format remains at 1. Scalar revision 2 lets selects consume I32 flags
+directly when a boolean conversion would duplicate the test.
 
 ## Storage and eviction
 

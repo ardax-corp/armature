@@ -544,11 +544,18 @@ fn place(
                 }
             }
         }
-        // Only the first input may be overwritten. Release the condition
-        // (or indexed store's third input) once even when IDs coincide.
+        // Release a distinct third input once. A select consumes its
+        // condition before writing the result. Reuse that register when
+        // both arms stay live, without relaxing indexed store constraints.
         if extra >= 0 && extra != a && extra != b && last[extra] == id && regs[extra] >= 0 {
             if regs[extra] >= FIRST_SLOT {
                 recycled.push(regs[extra]);
+            } else if let Node::Select(_, _, _) = node {
+                if end != id && last[a] != id && last[b] != id {
+                    dst = regs[extra];
+                } else {
+                    release |= 1 << regs[extra];
+                }
             } else {
                 release |= 1 << regs[extra];
             }

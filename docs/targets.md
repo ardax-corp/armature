@@ -333,7 +333,17 @@ triple is `(yes, no, cond)`. The older two-address helper
 the condition separately from the target's two-operand `Inputs::uses`
 policy. Test the low 32 bits for nonzero before overwriting any input.
 A selection can read three stack slots. Preserve all other live values
-and handle coincident input IDs.
+and handle coincident input IDs. The allocator can reuse a dying condition
+register for the result when both alternatives stay live. Consume the
+condition before writing the destination, including when a 32-bit test
+chooses between 64-bit values.
+
+On x86-64 and AArch64, an integer comparison can feed a following
+selection through condition flags. Sharing the same allocated location
+proves that the predicate cannot be needed after the selection, even on
+an outgoing edge. The predicate must not be an alternative itself, and
+both instructions must belong to the same emission range. A debug
+boundary between them preserves the materialized comparison.
 
 The node emitter takes `(code, target, nodes, widths, regs, saved)`.
 It emits one block without the exit. Use `immediates::select(target.fits,

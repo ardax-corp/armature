@@ -16,6 +16,7 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::is_comparison;
+use armature::ir::is_flag_word;
 use armature::ir::is_shift;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
@@ -260,6 +261,16 @@ fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
             };
             if literal && (id >= 0 || (no >= base && arm == nodes[no - base])) {
                 return Some(arm);
+            }
+        }
+        // Select already accepts an I32 condition. Bypass a boolean
+        // conversion of a known flag, leaving it intact for other uses.
+        // Arbitrary I64 sources may have truth only in their high bits.
+        if cond >= base {
+            if let Node::Convert(Conversion::ToBool, v) = nodes[cond - base] {
+                if is_flag_word(nodes, base, v) {
+                    return Some(Node::Select(v, yes, no));
+                }
             }
         }
         return None;

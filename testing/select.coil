@@ -49,6 +49,32 @@ fn pressure(bool fp) -> Function {
     return f;
 }
 
+// Select between independent payloads, then expose both original arms.
+// Add and Sub keep the wrapped result live across the flag consumer too.
+fn live_select(Width w, Binary op) -> Graph {
+    let b = Block::new([w, w, w, w, Width::I64]);
+    let value = b.push(Node::Apply(op, 0, 1));
+    let cond = value;
+    if op == Binary::Add {
+        cond = b.push(Node::Apply(Binary::LtU, value, 0));
+    } else if op == Binary::Sub {
+        cond = b.push(Node::Apply(Binary::LtU, 0, 1));
+    }
+    let result = b.push(Node::Select(cond, 2, 3));
+    let bytes = if w == Width::I64 {
+        8
+    } else {
+        4
+    };
+    let _ = b.push(Node::Store(4, 2));
+    let _ = b.push(Node::StoreAt(4, bytes, 3));
+    if value != cond {
+        let _ = b.push(Node::StoreAt(4, 2 * bytes, value));
+    }
+    b.exit = Exit::Return(result);
+    return new Graph([b], w);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let m = match open_target(argv[1], true) {
@@ -70,6 +96,11 @@ fn main() {
         let f = Function::new([i, width, width], width);
         f.output = f.push(Node::Select(0, 1, 2));
         let _ = m.function("pick_" + name, f)?;
+    }
+    for (name, width) in [("32", i), ("64", w)] {
+        let _ = m.graph("pick_signed" + name, live_select(width, Binary::GeS))?;
+        let _ = m.graph("pick_carry" + name, live_select(width, Binary::Add))?;
+        let _ = m.graph("pick_borrow" + name, live_select(width, Binary::Sub))?;
     }
     let big = Width::I128;
     let wide = Function::new([w, i, w, w], w);

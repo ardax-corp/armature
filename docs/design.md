@@ -354,21 +354,24 @@ selections and a checked accumulator. To measure the effect of replacing
 continuation blocks, compile [direct.coil](../adapters/fixtures/direct.coil)
 with call folding and automatic parallelization disabled. Select
 `typed_pick_int,typed_pick_bool,typed_pick_float,typed_checked_choices`
-in that order and use `--optimize --unwind-tables`. Compare function
-sizes from `readelf -Ws` with and without `--typed`.
+in that order and use `--optimize --unwind-tables`. Read function sizes
+from `readelf -Ws`. Both readers emit identical objects for this group.
+The table compares continuation blocks with the current scalar selects.
 
 | Linux target | Integer choice (bytes) | Boolean choice | F64 choice | Checked loop |
 | --- | ---: | ---: | ---: | ---: |
-| x86-64 | 36 → 23 | 39 → 32 | 24 → 24 | 176 → 202 |
-| AArch64 | 40 → 32 | 48 → 40 | 40 → 40 | 168 → 152 |
+| x86-64 | 36 → 23 | 39 → 32 | 24 → 24 | 176 → 159 |
+| AArch64 | 40 → 32 | 48 → 40 | 40 → 40 | 168 → 136 |
 | RV64 | 64 → 52 | 52 → 48 | 72 → 72 | 192 → 192 |
 
-The first measurement used the format 35 reader with continuation
-blocks. With scalar selection, both readers produced byte-identical
-objects on each target for this group. The x86-64 checked loop grew
-despite eliminating the two choice branches. It saves two nonvolatile
-registers and materializes both predicates before conditional moves.
-These sizes do not establish a runtime speedup.
+The first scalar implementation used 202 bytes for the x86-64 loop and
+152 for AArch64. Reusing a dying condition register lets both encoders
+consume the flags directly when both choices stay live. The typed reader
+also converts an I32 comparison to Bool. The optimizer bypasses that
+conversion at the select and preserves it for any other uses. On x86-64
+the loop now saves one nonvolatile register and issues two `cmovl`
+instructions without materializing the comparisons. The RV64 loop size
+is unchanged. These measurements describe code size only.
 
 ### Opaque handle verification
 

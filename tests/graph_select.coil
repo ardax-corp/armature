@@ -1,0 +1,125 @@
+use armature::graph::verify_graph;
+use armature::scalar_graph::plan_blocks;
+use armature::x64::float_target;
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::x64::SystemV;
+use armature::x64::machine;
+use symbolic::check_case;
+use tests::assert;
+
+fn has_opcode(Vec<byte> bytes, int op) -> bool {
+    for i in 1..bytes.len() {
+        if bytes[i - 1] == 0x0f as byte && bytes[i] == op as byte {
+            return true;
+        }
+    }
+    return false;
+}
+
+test("a select can reuse the last available x64 register while both arms stay live") {
+    let t = machine();
+    for w in [Width::I32, Width::I64] {
+        // Seven arguments and the comparison fill the graph allocator's
+        // volatile bank. Consume every argument again after the select.
+        let b = Block::new([w, w, w, w, w, w, w]);
+        let cond = b.push(Node::Apply(Binary::LtS, 0, 1));
+        let selected = b.push(Node::Select(cond, 2, 3));
+        let total = selected;
+        for i in 0..7 {
+            total = b.push(Node::Apply(Binary::Add, total, i));
+        }
+        b.exit = Exit::Jump(new Edge(1, [total]));
+        let done = Block::new([w]);
+        done.exit = Exit::Return(0);
+        let g = new Graph([b, done], w);
+        let plan = plan_for(new LocalAllocator(t), t, g)?;
+        let regs = plan.regs[0];
+        assert!(plan.frame == 0 && plan.kept == 0);
+        assert!(regs[cond] >= 0 && regs[cond] == regs[selected]);
+        assert!(regs[selected] != regs[2] && regs[selected] != regs[3]);
+        assert!(check_case(Native::SystemV64, g).is_ok());
+        let code = generate_graph(new SystemV(), g)?;
+        // A signed CMP feeds CMOVL directly, with no SETL or CMOVNE.
+        assert!(has_opcode(code, 0x4c));
+        assert!(!has_opcode(code, 0x9c) && !has_opcode(code, 0x45));
+    }
+}
+
+test("x64 comparison values used after the select survive in the block and across an edge") {
+    let t = machine();
+    let w = Width::I32;
+    for through_edge in [false, true] {
+        let b = Block::new([w, w]);
+        let cond = b.push(Node::Apply(Binary::LtS, 0, 1));
+        let selected = b.push(Node::Select(cond, 0, 1));
+        // Keep both arms live so the condition's later use is the only
+        // difference from the reusable case.
+        let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+        let value = b.push(Node::Apply(Binary::Xor, selected, sum));
+        let done = Block::new([w, w]);
+        if through_edge {
+            b.exit = Exit::Jump(new Edge(1, [value, cond]));
+        } else {
+            let next = b.push(Node::Apply(Binary::Add, cond, value));
+            b.exit = Exit::Jump(new Edge(1, [value, next]));
+        }
+        done.exit = Exit::Return(done.push(Node::Apply(Binary::Xor, 0, 1)));
+        let g = new Graph([b, done], w);
+        let plan = plan_for(new LocalAllocator(t), t, g)?;
+        assert!(plan.regs[0][cond] != plan.regs[0][selected]);
+        assert!(check_case(Native::SystemV64, g).is_ok());
+        let code = generate_graph(new SystemV(), g)?;
+        assert!(has_opcode(code, 0x9c) && !has_opcode(code, 0x4c));
+    }
+}
+
+test("an x64 select that reads its condition as an arm needs the integer comparison result") {
+    let w = Width::I32;
+    for as_true in [false, true] {
+        let b = Block::new([w, w]);
+        let cond = b.push(Node::Apply(Binary::LtS, 0, 1));
+        let selected = if as_true {
+            b.push(Node::Select(cond, cond, 0))
+        } else {
+            b.push(Node::Select(cond, 0, cond))
+        };
+        b.exit = Exit::Jump(new Edge(1, [selected, 0]));
+        let done = Block::new([w, w]);
+        done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, 0, 1)));
+        let g = new Graph([b, done], w);
+        assert!(check_case(Native::SystemV64, g).is_ok());
+        let code = generate_graph(new SystemV(), g)?;
+        assert!(has_opcode(code, 0x9c));
+        assert!(has_opcode(code, 0x44) || has_opcode(code, 0x45));
+    }
+}
+
+test("floating selects release their dying conditions in the integer register bank") {
+    let w = Width::I64;
+    let fp = Width::F64;
+    let b = Block::new([w, w, fp, fp]);
+    let value = 2;
+    // The result lives in XMM. Each integer predicate expires on its
+    // select, so no two predicates ever need registers at the same time.
+    for _ in 0..16 {
+        let cond = b.push(Node::Apply(Binary::LtU, 0, 1));
+        value = b.push(Node::Select(cond, value, 3));
+    }
+    b.exit = Exit::Return(value);
+    let g = new Graph([b], fp);
+    let m = machine();
+    let t = float_target(m);
+    let sig = t.abi.classify(b.params, fp)?;
+    let (plans, _, _, _, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true)?;
+    assert!(plans[0].frame == 0);
+}

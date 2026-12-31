@@ -1,3 +1,5 @@
+use armature::x64::emit_nodes;
+use armature::x64::machine;
 use armature::Code;
 use armature::ir::Binary;
 use armature::ir::Function;
@@ -110,5 +112,41 @@ test("FP selection reads both operands as bits before replacing either input") {
             ];
             assert!(c.finish() == expected);
         }
+    }
+}
+
+test("x64 select reads carry and borrow directly before overwriting the predicate") {
+    let w = Width::I64;
+    for op in [Binary::Add, Binary::Sub] {
+        let code = Code::reserve(24);
+        let check = if op == Binary::Add {
+            Node::Apply(Binary::LtU, 2, 0)
+        } else {
+            Node::Apply(Binary::LtU, 0, 1)
+        };
+        let nodes: Vec<Node> = [Node::Apply(op, 0, 1), check, Node::Select(3, 2, 0)];
+        emit_nodes(code, machine(), nodes, [w, w, w, Width::I32, w], [0, 1, 2, 3, 3], []);
+        let opcode = if op == Binary::Add {
+            0x03
+        } else {
+            0x2b
+        };
+        // MOV RDX,RAX / ADD or SUB RDX,RCX / MOV RBX,RAX / CMOVB RBX,RDX.
+        let expected: Vec<byte> = [
+            0x48,
+            0x8b,
+            0xd0,
+            0x48,
+            opcode as byte,
+            0xd1,
+            0x48,
+            0x8b,
+            0xd8,
+            0x48,
+            0x0f,
+            0x42,
+            0xda,
+        ];
+        assert!(code.finish() == expected);
     }
 }

@@ -1,0 +1,110 @@
+use armature::Code;
+use armature::a64::emit_nodes;
+use armature::a64::emit_range;
+use armature::a64::machine;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::stack::FIRST_SLOT;
+use tests::assert;
+
+test("AArch64 uses the direct CSEL condition across integer widths") {
+    let m = machine();
+    let ops = [
+        Binary::Eq,
+        Binary::Ne,
+        Binary::GeU,
+        Binary::LtU,
+        Binary::GtU,
+        Binary::LeU,
+        Binary::GeS,
+        Binary::LtS,
+        Binary::GtS,
+        Binary::LeS,
+    ];
+    let cc = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13];
+    for i in 0..ops.len() {
+        for cmp in [Width::I32, Width::I64] {
+            for out in [Width::Bool, Width::I32, Width::I64] {
+                let c = Code::reserve(16);
+                let nodes: Vec<Node> = [Node::Apply(ops[i], 0, 1), Node::Select(4, 2, 3)];
+                emit_nodes(
+                    c,
+                    m,
+                    nodes,
+                    [cmp, cmp, out, out, Width::I32, out],
+                    [0, 1, 2, 3, 4, 4],
+                    [],
+                );
+                let compare = if cmp == Width::I64 {
+                    0xeb01001f
+                } else {
+                    0x6b01001f
+                };
+                let select = if out == Width::I64 {
+                    0x9a830044
+                } else {
+                    0x1a830044
+                };
+                assert!(c.offset() == 8);
+                assert!(c.read_word(0) == compare);
+                assert!(c.read_word(4) == (select | (cc[i] << 12)));
+            }
+        }
+    }
+}
+
+test("AArch64 forwards flags from immediate compares and carry across reloads") {
+    let m = machine();
+    let w = Width::I64;
+    let s = FIRST_SLOT;
+    let c = Code::reserve(32);
+    let nodes: Vec<Node> = [
+        Node::Const(w, -7),
+        Node::Apply(Binary::LtS, 0, 3),
+        Node::Select(4, 1, 2),
+    ];
+    emit_nodes(c, m, nodes, [w, w, w, w, Width::I32, w], [0, s, s + 1, -1, s + 2, s + 2], []);
+    assert!(c.offset() == 20);
+    assert!(c.read_word(0) == 0xb1001c1f); // CMN X0, #7
+    assert!(c.read_word(4) == 0xf94003f0);
+    assert!(c.read_word(8) == 0xf94007f1);
+    assert!(c.read_word(12) == 0x9a91b210); // CSEL X16, X16, X17, LT
+    assert!(c.read_word(16) == 0xf9000bf0);
+
+    let carry = Code::reserve(16);
+    let adds: Vec<Node> = [
+        Node::Apply(Binary::Add, 0, 1),
+        Node::Apply(Binary::LtU, 2, 0),
+        Node::Select(3, 2, 0),
+    ];
+    emit_nodes(carry, m, adds, [w, w, w, Width::I32, w], [0, 1, 2, 3, 3], []);
+    assert!(carry.offset() == 8);
+    assert!(carry.read_word(0) == 0xab010002);
+    assert!(carry.read_word(4) == 0x9a802043); // CSEL X3, X2, X0, CS
+}
+
+test("AArch64 preserves comparison values at debug boundaries and for other uses") {
+    let w = Width::I32;
+    let widths: Vec<Width> = [w, w, w, w];
+    let nodes: Vec<Node> = [Node::Apply(Binary::Eq, 0, 1), Node::Select(2, 0, 1)];
+    let regs: Vec<int> = [0, 1, 2, 2];
+    let m = machine();
+    let split = Code::reserve(16);
+    emit_range(split, m, nodes, widths, regs, [], 2, 3, 7);
+    assert!(split.offset() == 8);
+    assert!(split.read_word(4) == 0x1a9f17e2); // CSET W2, EQ
+    emit_range(split, m, nodes, widths, regs, [], 3, 4, 7);
+    assert!(split.offset() == 16);
+    assert!(split.read_word(8) == 0x7100005f); // CMP W2, #0
+    assert!(split.read_word(12) == 0x1a811002);
+
+    let live = Code::reserve(16);
+    emit_nodes(live, m, nodes, widths, [0, 1, 2, 3], []);
+    assert!(live.offset() == 16 && live.read_word(4) == 0x1a9f17e2);
+    for next in [Node::Select(2, 2, 1), Node::Select(2, 0, 2), Node::Select(0, 2, 1)] {
+        let used = Code::reserve(16);
+        emit_nodes(used, m, [nodes[0], next], widths, regs, []);
+        assert!(used.offset() == 16 && used.read_word(4) == 0x1a9f17e2);
+    }
+}

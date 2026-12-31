@@ -37,6 +37,7 @@ use armature::ir::is_high_product;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
+use armature::flags::selects_flags;
 use armature::flags::next_limb;
 use armature::flags::zero_word;
 use armature::flags::internal_step;
@@ -850,6 +851,13 @@ fn emit_body(
                     }
                 }
             }
+            if id < end &&
+               location >= 0 &&
+               regs[id] == location &&
+               selects_flags(nodes[id - params], id - 1) {
+                select_cc = 2; // CMOVB consumes carry or borrow.
+                continue;
+            }
             code.x86_rr(0x0f92, 0, dst, false);
             code.x86_rr(0x0fb6, dst, dst, false);
             if location >= FIRST_SLOT {
@@ -1174,19 +1182,17 @@ fn emit_body(
                     }
                 }
                 if compare {
-                    // Whole functions supply a complete root set. At most
-                    // one liveness scan is shared by all candidate pairs.
-                    if output >= 0 && id < end && regs[id] >= 0 {
-                        if let Node::Select(cond, yes, no) = nodes[id - params] {
-                            if cond == id - 1 && yes != cond && no != cond {
-                                if last.len() == 0 {
-                                    last = live_until(params, nodes, [output]);
-                                }
-                                if last[cond] == id {
-                                    select_cc = opcode & 15;
-                                    continue; // no SETcc or spill of the condition
-                                }
-                            }
+                    // A shared home proves the predicate dies at the select,
+                    // including when the block has live outgoing edge values.
+                    // Only whole functions can supply roots for a full scan.
+                    if id < end && regs[id] >= 0 && selects_flags(nodes[id - params], id - 1) {
+                        let reused = location == regs[id];
+                        if !reused && output >= 0 && last.len() == 0 {
+                            last = live_until(params, nodes, [output]);
+                        }
+                        if reused || (output >= 0 && last[id - 1] == id) {
+                            select_cc = opcode & 15;
+                            continue; // no SETcc or spill of the condition
                         }
                     }
                     code.x86_rr(0x0f00 | opcode, 0, dst, false);

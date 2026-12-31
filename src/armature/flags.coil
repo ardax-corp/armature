@@ -4,6 +4,15 @@ use armature::ir::Width;
 use armature::ir::Conversion;
 use armature::stack::FIRST_SLOT;
 
+// A flag consumer must read the predicate only as its condition. The
+// encoder separately proves the condition dead after this instruction.
+fn selects_flags(Node next, int comparison) -> bool {
+    if let Node::Select(cond, yes, no) = next {
+        return cond == comparison && yes != cond && no != cond;
+    }
+    return false;
+}
+
 // An adjacent unsigned comparison can read the arithmetic flags directly.
 // Require the exact SSA operands even when allocation reuses a register.
 fn tests_wrap(Node next, Binary op, int a, int b, int result) -> bool {
