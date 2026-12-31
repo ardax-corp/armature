@@ -40,8 +40,9 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8),
 [failure returns](handoff.md#failure-returns-110) (1.10, bit 9),
 [checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10),
-[integer powers](handoff.md#integer-powers-112) (1.12, bit 11) and
-[bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12)
+[integer powers](handoff.md#integer-powers-112) (1.12, bit 11),
+[bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12) and
+[borrowed projections](handoff.md#borrowed-projections-114) (1.14, bit 13)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -66,8 +67,8 @@ and its existing rounding, ownership and calling conventions intact.
 
 The optional [Rust producer](../adapters/archive/src/typed.rs) connects
 Coil compiler bodies to the public typed protocol. It requests 1.11
-for ordinary scalar groups, 1.12 when integer powers are needed and 1.13
-when bounds checks are needed. It converts MIR
+for ordinary scalar groups, 1.12 when integer powers are needed, 1.13
+for bounds checks and 1.14 for imported borrowed results. It converts MIR
 phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
 each block signature. A local ID table is reused across blocks.
@@ -224,6 +225,27 @@ success. No runtime layout enters the check. The read stays on the
 success edge even when a caller discards the result. The producer
 keeps separate debug keys for all three operations. A checked failure
 maps both the reporter call and the machine trap to its own key.
+
+[Managed reads](coil.md#read-managed-elements-directly) carry the
+borrow role through block parameters, including loop backedges. A
+projection requires a borrowed source. This rule keeps the lifetime
+check local to each call. Every accepted projection ultimately depends
+on a caller borrow, so the verifier needs no parent tracking across
+branches. The host must preserve projected handles across calls.
+
+In the [mixed link test](../scripts/check-direct-handles.sh), the
+[12 nested access functions](../adapters/fixtures/elements.coil) make
+30 length queries, 15 child borrows and 12 scalar reads. Only the three
+managed returns acquire owners. The loop in `probe_row` borrows the row
+once before iterating. These are function sizes in bytes from the ELF
+symbol table with `--optimize --unwind-tables`, without a reporter or
+source lines. They exclude the runtime hooks and unwind metadata.
+
+| Target | `read_row` | `cell` | `deep` | `probe_row` |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 98 | 184 | 330 | 425 |
+| AArch64 | 96 | 188 | 336 | 424 |
+| RV64 | 148 | 224 | 368 | 448 |
 
 [Scalar stores](coil.md#write-scalar-vectors-directly) share this check.
 The write hook takes a borrowed handle, the checked index and a raw

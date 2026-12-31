@@ -34,11 +34,19 @@ long test_array(long words, long count, long storage) {
 }
 #endif
 
-#if defined(READS) || defined(WRITES)
+#if defined(READS) || defined(WRITES) || defined(ELEMENTS)
 extern long coil_native_index(long, long, long);
 static int reads;
 long test_read(long handle, long index) {
     ++reads;
+    return coil_native_index(direct_context, handle, index);
+}
+#endif
+
+#ifdef ELEMENTS
+static int borrows;
+long test_borrow(long handle, long index) {
+    ++borrows;
     return coil_native_index(direct_context, handle, index);
 }
 #endif
@@ -53,10 +61,13 @@ void test_write(long handle, long index, long bits) {
 #endif
 
 __attribute__((destructor)) static void report(void) {
+#ifdef ELEMENTS
+    fprintf(stderr, "borrows %d ", borrows);
+#endif
 #ifdef WRITES
     fprintf(stderr, "writes %d ", writes);
 #endif
-#if defined(READS) || defined(WRITES)
+#if defined(READS) || defined(WRITES) || defined(ELEMENTS)
     fprintf(stderr, "reads %d ", reads);
 #endif
 #ifdef ARRAYS

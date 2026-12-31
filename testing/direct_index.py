@@ -22,7 +22,18 @@ def readelf(option):
     return subprocess.check_output(["readelf", option, obj], text=True)
 
 
-if fixture == "direct_reads":
+borrows = retains = extra_lengths = Counter()
+if fixture == "direct_elements":
+    source = "elements"
+    borrows = Counter([5, 10, 15, 20, 25, 25, 30, 30, 35, 41, 46, 46, 51, 60, 69])
+    retains = Counter([5, 10, 30])
+    reads = Counter([15, 25, 36, 36, 41, 46, 46, 46, 55, 62, 64, 72])
+    writes = Counter()
+    extra_lengths = Counter([20, 41, 52])
+    failures = reads + borrows + Counter([36, 36, 41, 46, 46, 75])
+    define = "BAD_ELEMENT"
+    cases = [(10, 5, 2), (120, 5, 4), (230, 5, 6), (131, 5, 7), (120, 5, 10)]
+elif fixture == "direct_reads":
     source = "samples"
     reads = Counter([35, 40, 45, 50, 55, 55])
     writes = Counter()
@@ -40,7 +51,8 @@ else:
 
 rows = re.findall(rf"{source}\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
 lines = {int(pc, 0): int(line) for line, pc in rows}
-for name, expected in [("test_length", reads + writes), ("test_read", reads),
+for name, expected in [("test_length", reads + writes + borrows + extra_lengths),
+                       ("test_borrow", borrows), ("test_retain", retains), ("test_read", reads),
                        ("test_write", writes), ("report", failures)]:
     calls = [int(r[0], 16) - (machine == 62) for r in map(str.split, readelf("-Wr").splitlines())
              if len(r) >= 5 and r[4] == name]
@@ -55,7 +67,7 @@ for name, code in functions(Path(obj), machine).items():
 assert traps == failures, (arch, traps)
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-# Each record carries 100 * writes + 10 * length queries + reads, reason and MIR destination.
+# Each record carries 1000 * retains + 100 * (writes or borrows) + 10 * length queries + reads, reason and MIR destination.
 for case, expected in enumerate(cases):
     for image, options in [(obj, []), (reference, ["-DARCHIVE"])]:
         result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",

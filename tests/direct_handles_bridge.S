@@ -7,7 +7,20 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef WRITES
+#ifdef ELEMENTS
+wrap EL_READ_TEXT, read_text
+wrap EL_READ_ROW, read_row
+wrap EL_CELL, cell
+wrap EL_SIZE_ROW, size_row
+wrap EL_DEEP, deep
+wrap EL_NAME_AT, name_at
+wrap EL_ADJACENT, adjacent
+wrap EL_LAST_CELL, last_cell
+wrap EL_ACROSS, across
+wrap EL_HEAD_OR, head_or
+wrap EL_PICK_COLUMN, pick_column
+wrap EL_PROBE_ROW, probe_row
+#elif defined(WRITES)
 wrap WRITE_INT, write_int
 wrap WRITE_FLOAT, write_float
 wrap WRITE_BOOL, write_bool

@@ -1209,6 +1209,7 @@ owns the object representation and provides these C functions.
 | `--retain-return keep` | `H keep(H h)` | Acquire one owner and return the same word |
 | `--release drop` | `void drop(H h)` | Consume exactly one owner |
 | `--array-len size_of` | `int64_t size_of(H h)` | Borrow a vector and return its logical element count |
+| [`--array-borrow child`](#read-managed-elements-directly) | `H child(H h, int64_t index)` | Borrow an in-range managed element through the enclosing call |
 | [`--array-read get`](#read-scalar-vectors-directly) | `int64_t get(H h, int64_t index)` | Borrow a vector and return one element as raw bits |
 | [`--array-write put`](#write-scalar-vectors-directly) | `void put(H h, int64_t index, int64_t bits)` | Update one scalar element in a borrowed vector |
 | [`--array-new make`](#allocate-scalar-vectors-directly) | `H make(const uint64_t *words, int64_t count, int64_t storage)` | Copy the elements and return one owned vector, or zero on failure |
@@ -1327,7 +1328,7 @@ read. The read hook receives an in-range index and returns the element
 as a 64-bit word. Return integers unchanged, bytes zero-extended,
 Booleans as zero or one and floating values as IEEE double bits.
 The generated function converts the word to the declared scalar result.
-Managed elements require a separate ownership contract.
+For managed elements, use [a borrowed child handle](#read-managed-elements-directly).
 
 Every read uses a [bounds check](handoff.md#bounds-checks-113), including
 reads marked unchecked in Coil MIR. A failing check skips the read,
@@ -1337,6 +1338,39 @@ in order and only checks signed addition after both reads succeed.
 With `--debug-lines`, the length call, bounds failure and read point
 to the indexing expression. Each check requires that no owner needs
 cleanup on its failure path.
+
+### Read managed elements directly
+
+Use `--array-borrow` and `--array-len` for vectors of strings or
+vectors. Add `--array-read` for scalar elements and `--retain-return`
+when returning a managed element. The generated function checks each
+index before calling the corresponding hook.
+
+For example, `cell(rows, i, j)` borrows row `i` and reads its scalar
+element `j`. Neither operation changes the reference count. In contrast,
+`read_row(rows, i)` retains the row once before returning it. The caller
+must eventually release that owner. A failing index traps with reason 5
+before the invalid access or retain.
+
+Follow the [projection lifetime rules](handoff.md#borrowed-projections-114).
+Keep each borrowed child valid until the generated function returns.
+A loop may reuse the same row handle across many calls. Avoid replacing
+or freeing a row through an alias during that time. A local owner cannot
+serve as a projection source.
+
+Run the [nested vector fixture](../adapters/fixtures/elements.coil) on
+x86-64 Linux after [building the host](#build-and-try-the-rust-host).
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/elements.coil \
+    read_text,read_row,cell,size_row,deep,name_at,adjacent,last_cell,across,head_or,pick_column,probe_row \
+    x86_64 report --typed --array-len test_length --array-borrow test_borrow \
+    --array-read test_read --retain-return test_retain --optimize --debug-lines \
+    --unwind-tables >target/direct-elements.o
+cc -std=c11 -O2 tests/direct_elements.c target/direct-elements.o -o target/direct-elements
+target/direct-elements
+```
 
 ### Write scalar vectors directly
 

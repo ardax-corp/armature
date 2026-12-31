@@ -575,6 +575,29 @@ static void invalid_fallible(void) {
     reject("x", missing, COUNT(missing), "preceding fallible call");
 }
 
+static void invalid_projections(void) {
+    int64_t words[] = {ARM_PROJECTION_HEADER(1, 1),
+                       ARM_OWNER, 1, ARM_BORROW, ARM_BORROW, 1, ARM_BORROW,
+                       1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1};
+    reject("x,child", words, COUNT(words), "ownership mismatch at return");
+    words[2] = 13;
+    reject("x,child", words, COUNT(words), "version 1.14");
+    words[2] = 14;
+    words[3] &= ~ARM_FEATURE_HANDLES;
+    reject("x,child", words, COUNT(words), "ARM_FEATURE_HANDLES");
+    words[3] |= ARM_FEATURE_HANDLES;
+    words[9] = ARM_OWNER;
+    reject("x,child", words, COUNT(words), "projection requires a borrowed source");
+    words[9] = ARM_BORROW;
+    words[12] = ARM_I64;
+    reject("x,child", words, COUNT(words), "borrowed first argument");
+    words[7] = ARM_BORROW;
+    reject("x,child", words, COUNT(words), "requires an import");
+    int64_t extra[] = {ARM_PROJECTION_HEADER(1, 1), ARM_VOID, 0,
+                       ARM_BORROW, 2, ARM_BORROW, ARM_OWNER, 1, 0, ARM_RETURN_VOID};
+    reject("x,child", extra, COUNT(extra), "after the first");
+}
+
 static void invalid_handles(void) {
     int64_t identity[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER, 1, 0, ARM_RETURN, 0};
     identity[2] = 7;
@@ -705,6 +728,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_failure();
     invalid_fallible();
     invalid_handles();
+    invalid_projections();
     invalid_slots();
     invalid_memory();
     reject("x", NULL, 1, "nonempty");
@@ -715,7 +739,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 8192;
+    tiny[3] = 16384;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;

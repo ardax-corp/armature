@@ -201,7 +201,7 @@ impl Input {
             if self.handles.is_none() {
                 raise "handle type requires ARM_FEATURE_HANDLES";
             }
-            if self.value >= 0 || (result && tag == 9) {
+            if self.value >= 0 || (result && tag == 9 && (self.features & 8192) == 0) {
                 raise "cannot construct a handle constant or return a borrow";
             }
             return Ok(Width::I64);
@@ -281,8 +281,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~8191) != 0 {
+        if (features & ~16383) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 8192) != 0 && (minor < 14 || (features & 128) == 0) {
+            raise "borrowed projections require typed version 1.14 and ARM_FEATURE_HANDLES";
         }
         if (features & 4096) != 0 && (minor < 13 || (features & 1024) == 0) {
             raise "bounds require typed version 1.13 and ARM_FEATURE_CHECKED";
@@ -359,6 +362,7 @@ impl Input {
                 h.signature(
                     self.data.at(start).read(),
                     self.signatures.len() >= n || (features & 512) != 0,
+                    self.signatures.len() >= n,
                 )?;
             }
             if (features & 8) != 0 {

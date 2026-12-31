@@ -1,4 +1,4 @@
-//! Translate a scalar subset of Coil MIR to the public typed 1.13
+//! Translate a scalar subset of Coil MIR to the public typed 1.14
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
@@ -13,6 +13,7 @@ const IPOW: i64 = 100;
 const FEATURE_POWER: i64 = 2048;
 const BOUNDS: i64 = 101;
 const FEATURE_BOUNDS: i64 = 4096;
+const FEATURE_PROJECTIONS: i64 = 8192;
 pub(crate) const CONST: i64 = 1;
 pub(crate) const CALL: i64 = 2;
 pub(crate) const PROMOTE: i64 = 3;
@@ -73,9 +74,11 @@ fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
 struct Flow {
     live: Vec<BTreeSet<ValueId>>,
     starts: Vec<i64>,
+    projections: BTreeSet<ValueId>,
 }
 
 fn analyze(f: &MirFunc) -> Result<Flow, String> {
+    let mut projections = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
     let preds = f.preds();
@@ -91,6 +94,9 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
         starts.push(next);
         next += 1;
         for inst in &block.insts {
+            if matches!(inst, Inst::Index { .. }) && f.ty(inst.dest()) == Ty::HeapRef {
+                projections.insert(inst.dest());
+            }
             defs[inst.dest().index()] = Some(block.id);
             next += match inst {
                 Inst::Select { .. } => 1,
@@ -137,7 +143,7 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
             work.extend(preds[at.index()].iter().map(|&p| (p, v)));
         }
     }
-    Ok(Flow { live, starts })
+    Ok(Flow { live, starts, projections })
 }
 
 // A select splits a MIR block into two wire blocks. Its continuation
@@ -212,6 +218,7 @@ pub struct Imports {
     release: Option<String>,
     length: Option<String>,
     read: Option<String>,
+    borrow: Option<String>,
     write: Option<String>,
     array: Option<String>,
 }
@@ -219,7 +226,7 @@ pub struct Imports {
 impl Imports {
     pub fn managed(&self) -> bool {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
-            || self.read.is_some() || self.write.is_some() || self.array.is_some()
+            || self.read.is_some() || self.borrow.is_some() || self.write.is_some() || self.array.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -227,6 +234,7 @@ impl Imports {
             "--retain-return" => &mut self.retain,
             "--release" => &mut self.release,
             "--array-len" => &mut self.length,
+            "--array-borrow" => &mut self.borrow,
             "--array-read" => &mut self.read,
             "--array-write" => &mut self.write,
             "--array-new" => &mut self.array,
@@ -250,6 +258,7 @@ struct Calls<'a> {
     release: Option<i64>,
     length: Option<i64>,
     read: Option<i64>,
+    borrow: Option<i64>,
     write: Option<i64>,
     array: Option<i64>,
 }
@@ -402,6 +411,7 @@ impl Group {
             retain: group.hook(&imports.retain, OWNER, &[BORROW])?,
             release: group.hook(&imports.release, 6, &[OWNER])?,
             length: group.hook(&imports.length, 3, &[BORROW])?,
+            borrow: group.hook(&imports.borrow, BORROW, &[BORROW, 3])?,
             read: group.hook(&imports.read, 3, &[BORROW, 3])?,
             write: group.hook(&imports.write, 6, &[BORROW, 3, 3])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
@@ -412,7 +422,10 @@ impl Group {
             group.words[3] |= features;
         }
         // Keep groups readable by the earliest compatible reader.
-        if group.words[3] & FEATURE_BOUNDS != 0 {
+        if imports.borrow.is_some() {
+            group.words[2] = 14;
+            group.words[3] |= FEATURE_PROJECTIONS;
+        } else if group.words[3] & FEATURE_BOUNDS != 0 {
             group.words[2] = 13;
         } else if group.words[3] & FEATURE_POWER != 0 {
             group.words[2] = 12;
@@ -425,15 +438,15 @@ impl Group {
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
         let skipped = loader_values(f)?;
+        let Flow { live, starts, projections } = analyze(f)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
-                Ok(if owned || !f.params.contains(&v) { OWNER } else { BORROW })
+                Ok(if projections.contains(&v) || (!owned && f.params.contains(&v)) { BORROW } else { OWNER })
             } else {
                 scalar(f.ty(v))
             }
         };
         let mut features = 0;
-        let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
         out.push(starts[f.blocks.len()]);
         let mut ids = HashMap::new();
@@ -500,7 +513,7 @@ impl Group {
                     out.extend([TRAP, 0, 1]);
                     continue 'blocks;
                 }
-                if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. }) {
+                if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. } | Inst::Index { .. }) {
                     return Err(format!("unsupported managed definition at {dest}"));
                 }
                 let ty = local(dest)?;
@@ -671,11 +684,15 @@ impl Group {
                             ids.insert(dest, source);
                             continue;
                         }
-                        let read = calls.read.ok_or("indexed read requires --array-read")?;
+                        let read = if ty == BORROW {
+                            calls.borrow.ok_or("managed read requires --array-borrow")?
+                        } else {
+                            calls.read.ok_or("indexed read requires --array-read")?
+                        };
                         out.extend([CALL, read, 2, handle, next + 1]);
                         next += 2;
                         match f.ty(dest) {
-                            Ty::I64 => {}
+                            Ty::I64 | Ty::HeapRef => {}
                             Ty::F64 | Ty::Bool => {
                                 out.extend([if f.ty(dest) == Ty::Bool { TO_BOOL } else { BITCAST }, next]);
                                 next += 1;
@@ -774,7 +791,7 @@ mod tests {
         let calls = Calls {
             labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
-            length: Some(1), read: None, write: Some(2), array: None,
+            length: Some(1), read: None, borrow: None, write: Some(2), array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)

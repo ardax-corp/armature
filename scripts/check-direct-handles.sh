@@ -167,3 +167,16 @@ check_operators direct_writes "${1:-}"
 macros=(WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP)
 counts='writes 6 reads 2 retains 0 releases 0 lengths 8'
 mixed_link -DWRITES
+
+src=adapters/fixtures/elements.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(read_text read_row cell size_row deep name_at adjacent last_cell across head_or pick_column probe_row)
+roots=$(IFS=,; echo "${names[*]}")
+hooks=(--typed --array-len test_length --array-borrow test_borrow --array-read test_read --retain-return test_retain)
+reject 'requires --array-borrow' "$work/input.ccoil" read_row x86_64 --array-len test_length --array-read test_read
+reject 'requires --retain-return' "$work/input.ccoil" read_text x86_64 --array-len test_length --array-borrow test_borrow
+check_operators direct_elements "${1:-}"
+macros=(EL_READ_TEXT EL_READ_ROW EL_CELL EL_SIZE_ROW EL_DEEP EL_NAME_AT EL_ADJACENT EL_LAST_CELL EL_ACROSS EL_HEAD_OR EL_PICK_COLUMN EL_PROBE_ROW)
+counts='borrows 15 reads 12 retains 3 releases 0 lengths 30'
+mixed_link -DELEMENTS

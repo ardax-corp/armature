@@ -97,7 +97,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
    including borrowed and consuming selectors, vector lengths,
    [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly),
-   [checked reads](docs/coil.md#read-scalar-vectors-directly)
+   [checked reads](docs/coil.md#read-scalar-vectors-directly),
+   [nested borrows](docs/coil.md#read-managed-elements-directly)
    and [scalar writes](docs/coil.md#write-scalar-vectors-directly).
    Extend it to managed element replacement, intermediate owners and cleanup while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar

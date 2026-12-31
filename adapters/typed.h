@@ -82,6 +82,12 @@
     0x41524d54, 1, 13, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED | \
                        ARM_FEATURE_BOUNDS), 0, (defs), (imports)
 #define ARM_BOUNDS 101
+
+/* v1.14 allows ARM_BORROW results on imports rooted in a caller borrow. */
+#define ARM_FEATURE_PROJECTIONS 8192
+#define ARM_PROJECTION_HEADER(defs, imports) \
+    0x41524d54, 1, 14, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                        ARM_FEATURE_PROJECTIONS), 0, (defs), (imports)
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */

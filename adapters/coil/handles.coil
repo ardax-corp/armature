@@ -41,16 +41,26 @@ impl Handles {
         return new Handles([], [], [], -1, [], [], [], 0, [], 0, false);
     }
 
-    pub fn signature(int tag, bool allow_try) -> Result<unit, string> {
+    pub fn signature(int tag, bool allow_try, bool imported) -> Result<unit, string> {
         if tag == TRY_OWNER && !allow_try {
             raise "fallible owner results require an imported signature or ARM_FEATURE_FAILURE";
+        }
+        if tag == BORROW {
+            if !imported || self.pending.len() == 0 || self.pending[0] != BORROW {
+                raise "borrowed result requires an import with a borrowed first argument";
+            }
+            for i in 1..self.pending.len() {
+                if self.pending[i] != 0 {
+                    raise "projection arguments after the first must be scalar";
+                }
+            }
         }
         for role in self.pending {
             if role == ON_SUCCESS && tag != TRY_OWNER {
                 raise "ARM_ON_SUCCESS requires an ARM_TRY_OWNER result";
             }
         }
-        let result = if tag == OWNER || tag == TRY_OWNER {
+        let result = if tag == OWNER || tag == TRY_OWNER || tag == BORROW {
             tag
         } else {
             0
@@ -116,6 +126,11 @@ impl Handles {
             for i in 0..args.len() {
                 let v = args[i];
                 let role = self.roles[v];
+                // Only a caller-backed borrow lives for this entire activation.
+                // A local owner could be released before its projection dies.
+                if i == 0 && self.results[self.callee] == BORROW && role != BORROW {
+                    raise "projection requires a borrowed source";
+                }
                 if owned(expected[i]) && owned(role) {
                     if expected[i] == ON_SUCCESS {
                         self.restore.push((v, role));

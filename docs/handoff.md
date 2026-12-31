@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.13 profile to compile a group of
+Use this experimental version 1.14 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -9,7 +9,8 @@ loops, [two-field results](#two-field-results-13),
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18),
 [fallible calls](#fallible-handle-calls-19),
-[failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111)
+[failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
+[bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114)
 and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
@@ -21,7 +22,7 @@ through ordinary imports. There is no implicit cleanup or required language runt
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
-uses the scalar, checked arithmetic and integer power subsets. The [format 35 bridge](coil.md#compile-in-process-on-linux)
+also supports [managed vector reads](coil.md#read-managed-elements-directly). The [format 35 bridge](coil.md#compile-in-process-on-linux)
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
@@ -592,7 +593,7 @@ Declare handle roles again on block parameters. Transfer each live owner
 once on **each** outgoing edge, including backedges. A borrow can be
 omitted when dead or forwarded as a borrow. A branch may move the same
 owner down both alternatives because only one executes. Returning a
-borrow, forging a handle constant, using handles as raw memory addresses,
+borrow from a definition, forging a handle constant, using handles as raw memory addresses,
 packing them into pairs and passing them as ordinary I64 values are
 rejected. Use a host function to inspect or update the object. Reacquire
 any raw interior address after an operation that could invalidate it.
@@ -819,6 +820,48 @@ A bounds check does not access memory. Use the result as an argument
 to a reader or to calculate an address. The caller must guarantee that
 the length is valid and the underlying storage stays live through the
 access.
+
+## Borrowed projections (1.14)
+
+A runtime can expose a child handle without incrementing its reference
+count. For example, a caller can inspect a field of an immutable object
+while keeping the parent live. Use `ARM_PROJECTION_HEADER(defs, imports)`
+or set `ARM_FEATURE_PROJECTIONS` (mask 8192) with `ARM_FEATURE_HANDLES`
+and its dependencies. The minimum minor version is 14.
+
+Only **imports** can declare an `ARM_BORROW` result. Their first argument
+must be `ARM_BORROW` and every remaining argument must be a non-handle
+value. Pass a borrowed function input or another projection as the first
+argument. Passing a local owner is rejected because the function could
+release it before the last use of the child. You can forward a child as
+a borrow across branches and loop edges. To return it from a definition,
+first acquire an owner.
+
+For example, replace the array in the [C host](#build-a-host) and use
+the symbol list `"get_child,child,keep"`. Provide two imports at link
+time, `uint64_t child(uint64_t parent)` and `uint64_t keep(uint64_t h)`.
+The first borrows the child and the second acquires one owner for the
+caller of `get_child`.
+
+```c
+    int64_t words[] = {
+        ARM_PROJECTION_HEADER(1, 2),
+        ARM_OWNER, 1, ARM_BORROW,
+        ARM_BORROW, 1, ARM_BORROW,
+        ARM_OWNER, 1, ARM_BORROW,
+        1, 2,
+        ARM_CALL, 1, 1, 0,
+        ARM_CALL, 2, 1, 1,
+        ARM_RETURN, 2
+    };
+```
+
+The host guarantees that every projected handle stays valid until the
+enclosing generated function returns, including across callbacks and
+operations on aliases. Keep the parent and child relationship stable or
+pin the child for that duration. The verifier checks handle roles but
+cannot enforce the runtime's lifetime guarantee. If the host cannot
+provide it, use an owning import and explicit cleanup.
 
 ## Source locations
 
