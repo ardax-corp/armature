@@ -46,9 +46,20 @@ fn cursor(Block b, int slot, int first, int shift) -> (int, int) {
     return (b.push(Node::Apply(Binary::Add, data, offset)), fits);
 }
 
+fn supported(Block b, int state, bool floating) -> int {
+    let plain = b.push(Node::Const(Width::I64, 1));
+    let words = b.push(Node::Apply(Binary::Eq, state, plain));
+    if !floating {
+        return words;
+    }
+    let single = b.push(Node::Const(Width::I64, -3));
+    let packed = b.push(Node::Apply(Binary::Eq, state, single));
+    return b.push(Node::Apply(Binary::Or, words, packed));
+}
+
 // Parameters: context, left, start, limit, left offset, accumulator,
 // four-word view buffer, right, right offset, then invariant values.
-// Append the word loop at blocks.len() and the F32 loop two blocks later.
+// Append a two-block loop for each accepted pair of storage widths.
 fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
     let w = Width::I64;
     let floating = lane == Width::F64;
@@ -77,68 +88,74 @@ fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
 
     // From here, arguments 1..6 are index, limit, accumulator, buffer,
     // left start and count. The right start is argument 8. Replace each
-    // borrowed handle with its view state or buffer address as we go.
+    // borrowed handle with its view state as we go.
     let types = signature([w, w, w, lane, w, w, w, w, w], splats);
     let fallback = new Edge(1, [3, 1]);
     let left = Block::new(types);
     let read = left.push(Node::Const(w, 0));
     let state = left.push(Node::Direct(handler + "!view", [0, read, 4], w));
-    let plain = left.push(Node::Const(w, 1));
-    let words = left.push(Node::Apply(Binary::Eq, state, plain));
-    let supported = if floating {
-        let single = left.push(Node::Const(w, -3));
-        let packed = left.push(Node::Apply(Binary::Eq, state, single));
-        left.push(Node::Apply(Binary::Or, words, packed))
-    } else {
-        words
-    };
+    let ok = supported(left, state, floating);
     let next = new Edge(4, pass([state, 1, 2, 3, 4, 5, 6, 7, 8], n));
-    left.exit = Exit::Branch(supported, next, fallback);
+    left.exit = Exit::Branch(ok, next, fallback);
 
     let right = Block::new(types);
     let stride = right.push(Node::Const(w, 16));
     let slot = right.push(Node::Apply(Binary::Add, 4, stride));
     let read = right.push(Node::Const(w, 0));
     let state = right.push(Node::Direct(handler + "!view", [7, read, slot], w));
-    let same = right.push(Node::Apply(Binary::Eq, 0, state));
-    let ready = new Edge(5, pass([0, 1, 2, 3, 4, 5, 6, slot, 8], n));
-    right.exit = Exit::Branch(same, ready, fallback);
+    let ok = supported(right, state, floating);
+    let ready = new Edge(5, pass([0, 1, 2, 3, 4, 5, 6, state, 8], n));
+    right.exit = Exit::Branch(ok, ready, fallback);
 
-    // Neither descriptor is read until both calls returned the same
-    // supported state. No runtime calls occur while traversing the data.
+    // Check both descriptors before reading either input. Each start
+    // and stride uses the width of its own backing storage.
     let check = Block::new(types);
+    let stride = check.push(Node::Const(w, 16));
+    let slot = check.push(Node::Apply(Binary::Add, 4, stride));
     let three = check.push(Node::Const(w, 3));
-    let words = if floating {
-        let plain = check.push(Node::Const(w, 1));
-        check.push(Node::Apply(Binary::Eq, 0, plain))
-    } else {
-        -1
-    };
-    let shift = if floating {
+    let shift_a = three;
+    let shift_b = three;
+    let layouts: Vec<int> = Vec::new();
+    if floating {
         let two = check.push(Node::Const(w, 2));
-        check.push(Node::Select(words, three, two))
-    } else {
-        three
-    };
-    let (x, fits_a) = cursor(check, 4, 5, shift);
-    let (y, fits_b) = cursor(check, 7, 8, shift);
+        let plain = check.push(Node::Const(w, 1));
+        let word_a = check.push(Node::Apply(Binary::Eq, 0, plain));
+        let word_b = check.push(Node::Apply(Binary::Eq, 7, plain));
+        shift_a = check.push(Node::Select(word_a, three, two));
+        shift_b = check.push(Node::Select(word_b, three, two));
+        layouts.push(word_b);
+        layouts.push(word_a);
+    }
+    let (x, fits_a) = cursor(check, 4, 5, shift_a);
+    let (y, fits_b) = cursor(check, slot, 8, shift_b);
     let fits = check.push(Node::Apply(Binary::And, fits_a, fits_b));
     let args = pass([x, 1, 2, 3, y], n);
-    if floating {
-        args.push(words);
+    for flag in layouts {
+        args.push(flag);
     }
     check.exit = Exit::Branch(fits, new Edge(6, args), fallback);
     let blocks: Vec<Block> = [entry, done, range, left, right, check];
     if floating {
-        let loop_types = signature([w, w, w, lane, w], splats);
-        loop_types.push(Width::I32);
-        let dispatch = Block::new(loop_types);
+        // Dispatch once, first on the left width and then the right.
+        // Each branch drops the flag it tested from the outgoing edge.
+        let types = signature([w, w, w, lane, w], splats);
         let inputs: Vec<int> = Vec::with_capacity(5 + n);
         for i in 0..(5 + n) {
             inputs.push(i);
         }
-        dispatch.exit = Exit::Branch(5 + n, new Edge(7, inputs), new Edge(9, inputs));
-        blocks.push(dispatch);
+        let left_inputs = inputs;
+        left_inputs.push(5 + n);
+        types.push(Width::I32);
+        let both = types;
+        both.push(Width::I32);
+        let choose = Block::new(both);
+        choose.exit = Exit::Branch(6 + n, new Edge(7, left_inputs), new Edge(8, left_inputs));
+        blocks.push(choose);
+        for first in [9, 13] {
+            let second = Block::new(types);
+            second.exit = Exit::Branch(5 + n, new Edge(first, inputs), new Edge(first + 2, inputs));
+            blocks.push(second);
+        }
     }
     return blocks;
 }

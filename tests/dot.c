@@ -1,4 +1,5 @@
 // Each view and scalar retry must use the right vector and absolute index.
+extern double weighted_delta(long, long, long, long, double);
 extern double dot(long, long, long, long);
 extern long shifted_dot(long, long, long, long, long, long);
 extern long dot_int(long, long, long, long);
@@ -80,6 +81,45 @@ static long bits(double x) {
     return v.word;
 }
 
+static int mixed(long wide) {
+    // The full-width operand has a low bit that narrowing to F32 would lose.
+    volatile double expected = 0.0, delta = 0.0;
+    for (long i = start; i < count; ++i) {
+        double x = packed[wide][i] + (i == start ? 0x1p-30 : 0.0);
+        data[wide][i] = bits(x);
+        volatile double term = x * packed[1 - wide][i];
+        expected += term;
+        volatile double diff = wide ? packed[0][i] - x : x - packed[1][i];
+        volatile double weighted = diff * -0.75;
+        delta += weighted;
+    }
+    reset(start);
+    layout[1 - wide] = -3;
+    if (bits(dot(ARGS, start)) != bits(expected) || views != 2 || reads || panics || retains)
+        return 1;
+    // Subtraction makes a swapped pair observable. Keep the invariant
+    // weight live across the dispatch and every loop back edge.
+    reset(start);
+    layout[1 - wide] = -3;
+    if (bits(weighted_delta(ARGS, start, -0.75)) != bits(delta) ||
+        views != 2 || reads || panics || retains) return 3;
+    // Both storage orders must restart at the original absolute index
+    // when either input is short, unavailable or an unsupported layout.
+    for (long side = 0; side < 2; ++side) {
+        for (long mode = 0; mode < 3; ++mode) {
+            reset(start);
+            layout[1 - wide] = -3;
+            if (mode == 0) available[side] = count - 1;
+            else layout[side] = mode == 1 ? 0 : -2;
+            if (bits(dot(ARGS, start)) != bits(expected) || panics || retains ||
+                views != (mode == 0 ? 2 : side + 1) || reads != 2 * (count - start))
+                return 2;
+        }
+    }
+    data[wide][start] = bits(packed[wide][start]);
+    return 0;
+}
+
 int main(void) {
     long sum = 0, squares = 0;
     for (long i = 0; i < count; ++i) {
@@ -104,6 +144,9 @@ int main(void) {
         reset(start);
         layout[v] = 0;
         if (!success(dot_int(ARGS, start), sum, 2 * (count - start)) || views != v + 1) return 4;
+        reset(start);
+        layout[v] = -3;
+        if (!success(dot_int(ARGS, start), sum, 2 * (count - start)) || views != v + 1) return 17;
         reset(start);
         available[v] = count - 1;
         if (!success(dot_int(ARGS, start), sum, 2 * (count - start)) || views != 2) return 5;
@@ -176,12 +219,9 @@ int main(void) {
         layout[0] = state;
         if (bits(dot(ARGS, start)) != bits(norm) || views != 2 || reads || panics || retains)
             return 11;
-        reset(start);
-        layout[0] = state;
-        layout[1] = state == 1 ? -3 : 1;
-        if (bits(dot(ARGS, start)) != bits(total) || views != 2 || panics || retains ||
-            reads != 2 * (count - start)) return 12;
     }
+    if (mixed(0)) return 12;
+    if (mixed(1)) return 18;
     // Keep source-order addition even when reassociation would preserve a lost unit.
     for (long i = 0; i < count; ++i) {
         data[0][i] = bits(0.0);

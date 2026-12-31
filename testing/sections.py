@@ -2172,12 +2172,23 @@ def check_mapped_fixture(fixture, expected):
 
 
 def mapped_reductions():
+    header, bodies, options = check_mapped_fixture("rounded", [
+        b"a[i]", b"b[i]", b"i += 1", b"xs[i]", b"i += 1", b"xs[i]", b"i += 1"])
+    # ROUND32 expects a floating expression even in a nested operand.
+    term = bytes([4, 81, 3, 12, 4, 81, 2])
+    body = bodies["singles_dot"]
+    assert body.count(term) == 1
+    for bad in (term[:5] + bytes([80, 2]), term[:5] + bytes([38, 2])):
+        data = header + struct.pack("<I", 1) + body.replace(term, bad)
+        reject(data, "unsupported MIR reduction term", "singles_dot", *options)
+
     check_mapped_fixture("dot", [
         b"a[i]", b"b[i]", b"i += 1",
         b"a[i]", b"b[i]", b"a[i] * b[i]", b"acc += a[i] * b[i]", b"i += 1",
         # Coil's generated length-minus-offset check has no source span.
         b"a[i]", b"b[i + offset]", b"", b"a[i] + scale", b"i + offset",
-        b"(a[i] + scale) * b[i + offset]", b"acc += (a[i] + scale) * b[i + offset]", b"i += 1"])
+        b"(a[i] + scale) * b[i + offset]", b"acc += (a[i] + scale) * b[i + offset]", b"i += 1",
+        b"a[i]", b"b[i]", b"i += 1"])
     header, bodies, options = check_mapped_fixture("mapped", [
         b"xs[i]", b"i + scale", b"xs[i] * (i + scale)", b"acc += xs[i] * (i + scale)", b"i += 1",
         b"xs[i]", b"i += 1", b"xs[i]", b"numerator / xs[i]", b"acc += numerator / xs[i]", b"i += 1",
@@ -2259,10 +2270,11 @@ def reductions():
     rounded = header + struct.pack("<I", 1) + bodies["sum_single"]
     term = bytes([3, 5, 4, 81, 2])
     assert rounded.count(term) == 1
-    for offset, value in ((3, 80), (4, 1)):
+    for offset, value, error in [(3, 80, "unexpected MIR tag"),
+                                 (4, 1, "unsupported MIR reduction term")]:
         bad = bytearray(term)
         bad[offset] = value
-        reject(rounded.replace(term, bad), "unexpected MIR tag", "sum_single", "--coil-rc")
+        reject(rounded.replace(term, bad), error, "sum_single", "--coil-rc")
     floating = header + struct.pack("<I", 1) + bodies["sum_float"]
     fp = struct.pack("<BIBIIBIBBBIIBII", 66, 26, 0, 2, 5, 0, 1, 3, 0, 2, 0, 19, 3, 0, 27)
     assert floating.count(fp) == 1

@@ -2915,9 +2915,20 @@ impl Reader {
                 plan.nodes.push(Node::Float(ops[kind - 10], left, right));
             }
             plan.ids.push(-plan.nodes.len());
-        } else if tag == 4 && lane == 3 && self.octet()? == 38 {
-            let source = self.lane_term(plan, self.octet()?, 1, depth + 1)?;
-            plan.nodes.push(Node::Convert(Conversion::ToF64(Extension::Signed), source));
+        } else if tag == 4 && lane == 3 {
+            let kind = self.octet()?;
+            if kind == 38 {
+                let source = self.lane_term(plan, self.octet()?, 1, depth + 1)?;
+                plan.nodes.push(Node::Convert(Conversion::ToF64(Extension::Signed), source));
+            } else if kind == 81 {
+                // Preserve each explicit ROUND32, including intermediates.
+                let source = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+                plan.nodes.push(Node::Convert(Conversion::Demote, source));
+                plan.ids.push(-plan.nodes.len());
+                plan.nodes.push(Node::Convert(Conversion::Promote, plan.ids.len() - 1));
+            } else {
+                raise "unsupported MIR reduction term";
+            }
             plan.ids.push(-plan.nodes.len());
         } else {
             raise "unsupported MIR reduction term";
@@ -2967,7 +2978,17 @@ impl Reader {
         let values: Vec<int> = Vec::new();
         let paired = false;
         let key = "";
-        if term == 3 && fold <= 1 {
+        // Keep plain ROUND32(Load) on the dedicated single-load path.
+        let expression = term == 3 ||
+                         (floating &&
+                          term == 4 &&
+                          self.at + 1 < self.data.len() &&
+                          self.data[self.at] as int == 81 &&
+                          self.data[self.at + 1] as int != 2);
+        if expression && (fold <= 1 || (floating && (fold == 5 || fold == 6))) {
+            if fold >= 5 {
+                fold = fold - 5 + ROUND_ACC;
+            }
             let plan = new LaneTerm(
                 entry,
                 lane,

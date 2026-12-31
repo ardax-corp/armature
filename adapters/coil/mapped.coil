@@ -15,6 +15,8 @@ use coil::guards::reason_for;
 use coil::lane_bounds::bounded_term;
 use coil::lane_bounds::LANE_MAX;
 use coil::paired::paired_setup;
+use armature::ir::width_bytes;
+use coil::reduction::{round_single, ROUND_ACC};
 
 fn with_inputs(Vec<int> prefix, int start, int count) -> Vec<int> {
     for i in 0..count {
@@ -48,8 +50,8 @@ fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
     return b.push(Node::Apply(Binary::Or, prior, failed));
 }
 
-fn read_element(Block body, Width lane, int cursor, bool packed) -> int {
-    if packed {
+fn read_element(Block body, Width lane, int cursor) -> int {
+    if lane == Width::F32 {
         let single = body.push(Node::Load(Width::F32, cursor));
         return body.push(Node::Convert(Conversion::Promote, single));
     }
@@ -62,13 +64,13 @@ fn append_loop(
     Width lane,
     Vec<Width> splats,
     Vec<Node> term,
-    bool packed,
+    Vec<Width> storage,
     bool bounded,
-    bool paired,
 ) {
     // Loop arguments are cursor, logical index, limit, accumulator,
     // optional second cursor, then invariants.
     let w = Width::I64;
+    let paired = storage.len() == 2;
     let prefix: Vec<Width> = [w, w, w, lane];
     if paired {
         prefix.push(w);
@@ -77,10 +79,10 @@ fn append_loop(
     let params = with_types(prefix, splats);
     let loop_id = blocks.len();
     let body = Block::new(params);
-    let element = read_element(body, lane, 0, packed);
+    let element = read_element(body, storage[0], 0);
     let ids = with_inputs([1, element], first_splat, splats.len());
     if paired {
-        ids.push(read_element(body, lane, 4, packed));
+        ids.push(read_element(body, storage[1], 4));
     }
     let failed = -1;
     for node in term {
@@ -104,12 +106,17 @@ fn append_loop(
         failed = checked(body, failed, op, 3, value, next);
         next
     } else {
-        let op = if fold == 0 {
+        let op = if (fold & 1) == 0 {
             FloatOp::Add
         } else {
             FloatOp::Mul
         };
-        body.push(Node::Float(op, 3, value))
+        let next = body.push(Node::Float(op, 3, value));
+        if (fold & ROUND_ACC) != 0 {
+            round_single(body, next)
+        } else {
+            next
+        }
     };
     let commit = new Edge(loop_id + 1, with_inputs([0, 1, 2, updated], 4, params.len() - 4));
     body.exit = if failed < 0 {
@@ -120,18 +127,19 @@ fn append_loop(
     blocks.push(body);
 
     let advance = Block::new(params);
-    let stride = advance.push(Node::Const(w, if packed {
-        4
-    } else {
-        8
-    }));
+    let stride = advance.push(Node::Const(w, width_bytes(storage[0])));
     let cursor = advance.push(Node::Apply(Binary::Add, 0, stride));
     let one = advance.push(Node::Const(w, 1));
     let pos = advance.push(Node::Apply(Binary::Add, 1, one));
     let more = advance.push(Node::Apply(Binary::LtS, pos, 2));
     let next: Vec<int> = [cursor, pos, 2, 3];
     if paired {
-        next.push(advance.push(Node::Apply(Binary::Add, 4, stride)));
+        let right = if storage[0] == storage[1] {
+            stride
+        } else {
+            advance.push(Node::Const(w, width_bytes(storage[1])))
+        };
+        next.push(advance.push(Node::Apply(Binary::Add, 4, right)));
     }
     let again = new Edge(loop_id, with_inputs(next, first_splat, splats.len()));
     advance.exit = Exit::Branch(more, again, new Edge(1, [3, pos]));
@@ -152,9 +160,13 @@ fn mapped(
     let floating = lane == Width::F64;
     if paired {
         let blocks = paired_setup(handler, lane, splats);
-        append_loop(blocks, fold, lane, splats, term, false, false, true);
+        append_loop(blocks, fold, lane, splats, term, [lane, lane], false);
         if floating {
-            append_loop(blocks, fold, lane, splats, term, true, false, true);
+            // Layouts follow the two decisions in paired_setup, left first.
+            let f = Width::F32;
+            append_loop(blocks, fold, lane, splats, term, [lane, f], false);
+            append_loop(blocks, fold, lane, splats, term, [f, lane], false);
+            append_loop(blocks, fold, lane, splats, term, [f, f], false);
         }
         return new Graph(blocks, Width::I128);
     }
@@ -254,9 +266,9 @@ fn mapped(
         check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
         blocks.push(check);
     }
-    append_loop(blocks, fold, lane, splats, term, false, bounded, false);
+    append_loop(blocks, fold, lane, splats, term, [lane], bounded);
     if floating {
-        append_loop(blocks, fold, lane, splats, term, true, bounded, false);
+        append_loop(blocks, fold, lane, splats, term, [Width::F32], bounded);
     }
     return new Graph(blocks, Width::I128);
 }

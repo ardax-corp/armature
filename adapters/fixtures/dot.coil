@@ -33,10 +33,22 @@ fn shifted_dot(Vec<int> a, Vec<int> b, int start, int offset, int scale) -> int 
     return acc;
 }
 
+#[inline(never)]
+fn weighted_delta(Vec<float> a, Vec<float> b, int start, float weight) -> float {
+    let acc = 0.0;
+    let i = start;
+    while i < a.len() {
+        acc += (a[i] - b[i]) * weight;
+        i += 1;
+    }
+    return acc;
+}
+
 fn main() {
     let xs: Vec<float> = [1.0, 2.0, 3.0, 4.0, 5.0];
     let ys: Vec<int> = [1, 2, 3, 4, 5];
     println(dot(xs, xs, 1).show())?;
+    println(weighted_delta(xs, xs, 2, 0.5).show())?;
     println(dot_int(ys, ys, 0).show())?;
     println(shifted_dot(ys, ys, 1, -1, 3).show())?;
 }

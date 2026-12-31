@@ -1,0 +1,41 @@
+use io::sync::println;
+
+#[inline(never)]
+fn singles_dot(Vec<float32> a, Vec<float32> b, int start) -> float32 {
+    let acc: float32 = 0.0;
+    let i = start;
+    while i < a.len() {
+        acc += a[i] * b[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn singles_scaled(Vec<float32> xs, int start, float32 scale) -> float32 {
+    let acc: float32 = 0.0;
+    let i = start;
+    while i < xs.len() {
+        acc += xs[i] * scale;
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn singles_product(Vec<float32> xs, int start, float32 shift) -> float32 {
+    let acc: float32 = 1.0;
+    let i = start;
+    while i < xs.len() {
+        acc *= xs[i] + shift;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let a: Vec<float32> = [2.5, 1.0, -0.5];
+    println(singles_dot(a, a, 0).show())?;
+    println(singles_scaled(a, 1, 0.5).show())?;
+    println(singles_product(a, 1, 0.25).show())?;
+}

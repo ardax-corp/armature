@@ -173,7 +173,8 @@ instructions enabled.
 Coil represents `float32` as an F64 value with explicit single-precision
 rounding instructions in this MIR format. Use C `double` for arguments and
 results of these imported functions. For an actual C `float` signature,
-use the core [F32 API](floating.md).
+use the core [F32 API](floating.md). For vector inputs, see the
+[single-precision reductions](#preserve-single-precision-arithmetic).
 
 ```sh
 scripts/coil-object.sh adapters/fixtures/floating.coil single_mix "$(uname -m)" target/single.o --optimize
@@ -5144,7 +5145,7 @@ with the archive driver.
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/dot.coil -o target/dot.ccoil
-scripts/archive-object.sh target/dot.ccoil dot,dot_int,shifted_dot \
+scripts/archive-object.sh target/dot.ccoil dot,dot_int,shifted_dot,weighted_delta \
     x86_64 target/dot.o --coil-unwind report_panic --optimize --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/check-dot tests/dot.c target/dot.o
 ```
@@ -5162,14 +5163,49 @@ For a second input with a different starting position, the example
 `(a[i] + scale) * b[i + offset]`. For example, with `start = 1` and
 `offset = 2` the first pair is `a[1]` and `b[3]`.
 
+For floating-point differences, `weighted_delta(ctx, a, b, start, weight)`
+sums `(a[i] - b[i]) * weight`. Operand order is independent of which
+input uses packed storage.
+
 Keep both borrowed vectors and their view data stable throughout the call,
 including while obtaining the second view. Each `coil_native_view` call
-receives its own two-word output buffer. The fast loop requires two
-word views (state 1), or two packed single-precision views (state -3)
-for floating-point inputs. Mixed layouts, declined views and views too
-short for either requested range use scalar reads from the original
-start. An integer overflow in the fast loop resumes at that element
-with the preceding sum intact.
+receives its own two-word output buffer. Integer inputs require word
+views (state 1). For floating-point inputs each view can independently
+use words or packed singles (state -3). The loop chooses the two strides
+once, so a packed input can be multiplied by a full-precision input
+without copying or narrowing the latter. The compiler emits four versions
+of the inner loop for a pair of floating-point inputs. This increases
+code size and keeps storage checks outside the loop.
+
+Declined, unsupported or short
+views use scalar reads from the original start. An integer overflow in
+the fast loop resumes at that element with the preceding sum intact.
+
+#### Preserve single-precision arithmetic
+
+Use `float32` in the Coil source when the calculation itself needs
+single-precision rounding. The [rounded reductions](../adapters/fixtures/rounded.coil)
+exercise dot products, scaled sums and products of shifted elements.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/rounded.coil -o target/rounded.ccoil
+scripts/archive-object.sh target/rounded.ccoil singles_dot,singles_scaled,singles_product \
+    x86_64 target/rounded.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-rounded tests/rounded.c target/rounded.o
+```
+
+The format 35 interface passes and returns these scalar values as C
+`double`. The [C harness](../tests/rounded.c) shows the runtime hooks.
+The adapter preserves each explicit `fround32` in a term and rounds the
+accumulator after each addition or multiplication when the fold requests
+it. This applies even to inputs held in full-width words.
+
+| Call | Initial value | Operation per element from `start` |
+| --- | --- | --- |
+| `singles_dot(ctx, a, b, start)` | 0 | Add the rounded product of the two rounded elements |
+| `singles_scaled(ctx, xs, start, scale)` | 0 | Add the rounded product of the element and scale |
+| `singles_product(ctx, xs, start, shift)` | 1 | Multiply by the rounded sum of the element and shift |
 
 #### Check the spectral norm workload
 
