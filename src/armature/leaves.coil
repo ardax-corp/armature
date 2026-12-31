@@ -1,6 +1,8 @@
-// A leaf has no outgoing call frame. Track the actual prologue selected
-// after spill planning, loop promotion and alignment, including retries.
+// Track actual stack reservations after spill planning, loop promotion
+// and alignment, including any branch-layout retries.
+use armature::Artifact;
 use armature::Code;
+use armature::call_relocation;
 use armature::a64::emit_graph_for as arm_graph;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
@@ -14,17 +16,33 @@ use armature::rv64::emit_graph_for as rv_graph;
 use armature::x64::emit_graph_for as x86_graph;
 
 shared class Depth {
-    pub bytes: int,
+    pub initial: int,
+    pub outgoing: int,
+    pub indirect: bool,
     pub adjust: fn(Code, int, bool) -> unit,
 }
 
 impl Depth {
     pub fn frame(Code code, int size, bool enter) {
-        // Each pass has one fixed frame and may have many exits.
-        if enter && size > self.bytes {
-            self.bytes = size;
+        // On these plain Linux targets a nonempty fixed frame is reserved
+        // at byte zero. Later reservations surround individual calls. Take
+        // maxima, since epilogues and retries are not a single execution
+        // path. If a frameless function starts with a call, this may count
+        // its outgoing area in addition to the largest later one.
+        if enter {
+            if code.offset() == 0 {
+                if size > self.initial {
+                    self.initial = size;
+                }
+            } else if size > self.outgoing {
+                self.outgoing = size;
+            }
         }
         self.adjust(code, size, enter);
+    }
+
+    pub fn reject_indirect() {
+        self.indirect = true;
     }
 }
 
@@ -32,6 +50,18 @@ impl Depth {
 /// immediately before the call. The caller separately budgets its outgoing
 /// arguments. Code has no unwind records, external symbols or call sites.
 fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), string> {
+    let (artifact, bytes) = emit(cpu, vector, g, false)?;
+    return Ok((artifact.bytes, bytes));
+}
+
+/// Emit one member of a closed Linux group. The bound includes the
+/// incoming return address, local frame, scratch saves and outgoing
+/// arguments. Add the maximum transitive callee bound when linking.
+fn emit_member(Native cpu, bool vector, Graph g) -> Result<(Artifact, int), string> {
+    return emit(cpu, vector, g, true);
+}
+
+fn emit(Native cpu, bool vector, Graph g, bool group) -> Result<(Artifact, int), string> {
     if vector && cpu != Native::Lp64d {
         raise "V requires a RISC-V target";
     }
@@ -53,7 +83,14 @@ fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), strin
         }
         for node in block.nodes {
             if call_inputs(node).is_some() {
-                raise "leaf cannot call";
+                if !group {
+                    raise "leaf cannot call";
+                }
+                if let Node::Direct(_, _, _) = node {
+                    continue;
+                } else {
+                    raise "group members require named direct calls";
+                }
             }
             if let Node::Address(_) = node {
                 raise "leaf cannot reference symbols";
@@ -61,7 +98,9 @@ fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), strin
         }
     }
     let m = native_machine(cpu);
-    let depth = new Depth(0, m.frame);
+    let depth = new Depth(0, 0, false, m.frame);
+    // A target expansion must not introduce a hidden indirect transfer.
+    m.call = fn (Code _code, int _reg) use (depth) => depth.reject_indirect();
     m.frame = fn (Code code, int size, bool enter) use (depth) => depth.frame(code, size, enter);
     let body = match cpu {
         Native::SystemV64 => x86_graph(m, g, types),
@@ -74,8 +113,13 @@ fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), strin
             raise "cannot emit leaf: " + error.show();
         },
     };
-    if artifact.relocations.len() != 0 || artifact.bytes.len() == 0 {
-        raise "expected nonempty leaf code without relocations";
+    if depth.indirect || artifact.bytes.len() == 0 {
+        raise "expected nonempty code without indirect calls";
+    }
+    for fix in artifact.relocations {
+        if !group || !call_relocation(fix.kind) {
+            raise "unexpected relocation in package code";
+        }
     }
     let extra = match cpu {
         // CALL pushes the return address. Multiply-high, division and
@@ -86,5 +130,5 @@ fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), strin
         // The return address stays in ra. Large stack offsets use t6.
         Native::Lp64d => 0,
     };
-    return Ok((artifact.bytes, depth.bytes + extra));
+    return Ok((artifact, depth.initial + depth.outgoing + extra));
 }

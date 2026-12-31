@@ -150,10 +150,14 @@ jobs:
           ref: refs/tags/edge
           path: coil-lang
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install Linux emulators for the package ABI check
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user lld
+          python3 -m pip install unicorn==2.1.4
       - name: Build and verify the optional archive driver
         working-directory: armature
         env:
@@ -176,7 +180,7 @@ jobs:
           scripts/check-aot-panic.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh
-          scripts/check-leaf-abi.sh --cross
+          ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross
           scripts/check-closed-text.sh
       - uses: actions/upload-artifact@v4
         with:

@@ -32,6 +32,46 @@ static void reject_leaf(const char *names, int64_t *words, int64_t count, int fl
     assert(coil_handle_release(h));
 }
 
+static void reject_group(const char *names, int64_t *words, int64_t count, int flags, const char *why) {
+    coil_handle h = armature_compile_typed_group_v1("x86_64", names, words, count, flags);
+    assert(h && !armature_size_v1(h));
+    assert(strstr(armature_error_v1(h), why));
+    assert(armature_group_stack_v1(h, 0) == -1 && armature_entry_offset_v1(h, 0) == -1);
+    assert(coil_handle_release(h));
+}
+
+// Exercise incoming stack arguments, a local live across calls, repeated
+// edges, and a leaf large enough to distinguish max depth from a sum.
+static void group_stack(const char *arch) {
+    int64_t words[] = {
+        ARM_SLOT_HEADER(3, 0),
+        ARM_I64, 12, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+                     ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        1, 3, ARM_SLOT, 4096, 16, ARM_STORE, 12, 4088, 11,
+              ARM_LOAD, ARM_I64, 12, 4088, ARM_RETURN, 14,
+        1, 6, ARM_SLOT, 1024, 16, ARM_STORE, 1, 1016, 0,
+              ARM_CALL, 0, 12, 0,0,0,0,0,0,0,0,0,0,0,0,
+              ARM_CALL, 0, 12, 3,3,3,3,3,3,3,3,3,3,3,3,
+              ARM_LOAD, ARM_I64, 1, 1016, ARM_ADD, 4, 5, ARM_RETURN, 6,
+        1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1,
+    };
+    coil_handle h = armature_compile_typed_group_v1(
+        arch, "large,twice,outer", words, COUNT(words), ARM_ALLOW_MEMORY);
+    assert(h && armature_size_v1(h) > 0);
+    int64_t large = armature_group_stack_v1(h, 0);
+    int64_t twice = armature_group_stack_v1(h, 1);
+    int64_t outer = armature_group_stack_v1(h, 2);
+    assert(large >= 4096);
+    assert(twice >= large + 1024 + 4 * 8 && twice < large + 2048);
+    assert(outer > twice);
+    assert(armature_group_stack_v1(h, -1) == -1 && armature_group_stack_v1(h, 3) == -1);
+    assert(armature_group_stack_v1(h, INT64_MAX) == -1);
+    assert(armature_leaf_stack_v1(h, 0) == -1);
+    assert(coil_handle_release(h));
+}
+
 static void leaves(const char *arch, int opt) {
     int64_t words[] = {
         ARM_SLOT_HEADER(3, 0),
@@ -69,6 +109,7 @@ static void leaves(const char *arch, int opt) {
     free(aligned);
     assert(coil_handle_release(text));
     free(packed);
+    assert(armature_group_stack_v1(h, 0) == -1);
     int64_t base = armature_leaf_stack_v1(h, 0);
     assert(base >= (!strcmp(arch, "x86_64") ? 8 : 0) && base <= 32);
     assert(armature_leaf_stack_v1(h, 2) == base);
@@ -88,6 +129,7 @@ int main(void) {
     const char *names = "entry,leaf";
     const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v"};
     for (int i = 0; i < COUNT(targets); ++i) {
+        group_stack(targets[i]);
         for (int opt = 0; opt <= 1; ++opt) {
             leaves(targets[i], opt);
             coil_handle result = armature_compile_typed_text_v1(targets[i], names, code, COUNT(code), opt);
@@ -111,6 +153,15 @@ int main(void) {
             void *other = malloc(n);
             assert(other && armature_copy_v1(parallel, other, n) == n);
             assert(memcmp(bytes, other, n) == 0);
+            coil_handle bounded = armature_compile_typed_group_v1(
+                targets[i], names, code, COUNT(code), opt);
+            assert(bounded && armature_size_v1(bounded) == n);
+            assert(armature_entry_offset_v1(bounded, 0) == first);
+            assert(armature_entry_offset_v1(bounded, 1) == second);
+            assert(armature_group_stack_v1(result, 0) == -1);
+            assert(armature_group_stack_v1(bounded, 0) > armature_group_stack_v1(bounded, 1));
+            assert(armature_copy_v1(bounded, other, n) == n && memcmp(bytes, other, n) == 0);
+            assert(coil_handle_release(bounded));
             free(other);
             free(bytes);
             assert(coil_handle_release(parallel));
@@ -156,6 +207,21 @@ int main(void) {
         1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1,
     };
     reject(names, external, COUNT(external), 0, "import");
+    reject_group(names, external, COUNT(external), 0, "import");
+    reject_group("indirect", indirect, COUNT(indirect), 0, "direct");
+    reject_group("trap", trap, COUNT(trap), 0, "trap");
+    reject_group(names, code, COUNT(code), 2, "flags");
+    reject_group(names, code, COUNT(code), ARM_TYPED_JOBS(2), "flags");
+    reject_group(names, code, COUNT(code) - 1, 0, "");
+    int64_t recursive[] = {
+        ARM_FFI_HEADER(2, 0), ARM_I64, 1, ARM_I64, ARM_I64, 1, ARM_I64,
+        1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1,
+        1, 1, ARM_CALL, 0, 1, 0, ARM_RETURN, 1,
+    };
+    reject_group(names, recursive, COUNT(recursive), 0, "recursive");
+    coil_handle cycle = armature_compile_typed_text_v1("x86_64", names, recursive, COUNT(recursive), 0);
+    assert(cycle && armature_size_v1(cycle) > 0 && armature_group_stack_v1(cycle, 0) == -1);
+    assert(coil_handle_release(cycle));
     assert(!coil_runtime_panicked(runtime));
     coil_runtime_stats(runtime, &after);
     assert(before.handles == after.handles);

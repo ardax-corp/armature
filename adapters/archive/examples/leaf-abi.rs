@@ -140,6 +140,11 @@ fn write_group(group: armature_select::PackageGroup, names: &[&str], dir: &Path,
 {
     assert_eq!(group.offsets.len(), names.len());
     assert!(group.align.is_power_of_two());
+    assert_eq!(group.stack_bytes.len(), names.len());
+    let metadata: String = names.iter().enumerate()
+        .map(|(i, name)| format!("{} {} {}\n", name, group.offsets[i], group.stack_bytes[i]))
+        .collect();
+    fs::write(dir.join(format!("{file}.stack")), metadata).map_err(|e| e.to_string())?;
     let mut entries: Vec<_> = group.offsets.into_iter().zip(names).collect();
     entries.sort_unstable();
     let file = dir.join(file);

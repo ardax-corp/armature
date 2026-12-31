@@ -12,6 +12,10 @@ pub struct PackageGroup {
     pub align: u64,
     /// In request order, independent of call order and original labels.
     pub offsets: Vec<usize>,
+    /// Conservative bound on additional stack needed at each entry, in request order.
+    /// Includes transitive callees and the x86-64 CALL return address.
+    /// The caller must separately reserve its own outgoing argument area.
+    pub stack_bytes: Vec<usize>,
 }
 
 /// Compile a nonempty, closed acyclic group of scalar functions. All direct
@@ -88,9 +92,29 @@ fn compile_group(
         } else {
             typed::Group::encode_closed(&selected, arch, optimize)?
         };
-        let (bytes, offsets) = bridge::Backend::new()?.compile_text(group, selected.len(), arch, optimize)?;
-        Ok(PackageGroup { bytes, offsets, align: 16 })
+        let (bytes, entries) = bridge::Backend::new()?.compile_group(group, selected.len(), arch, optimize)?;
+        from_entries(bytes, &entries, arch)
     })
+}
+
+fn from_entries(bytes: Vec<u8>, entries: &[(i64, i64)], arch: &str) -> Result<PackageGroup, String> {
+    let x86 = arch == "x86_64";
+    if entries.is_empty() || entries[0].0 != 0 || (!x86 && bytes.len() % 4 != 0) {
+        return Err(format!("invalid {arch} group boundary"));
+    }
+    let mut offsets = Vec::with_capacity(entries.len());
+    let mut stack_bytes = Vec::with_capacity(entries.len());
+    for (i, &(raw, depth)) in entries.iter().enumerate() {
+        let offset = usize::try_from(raw).map_err(|_| format!("missing group entry {i}"))?;
+        if offset >= bytes.len() || offset % 16 != 0 || offsets.last().is_some_and(|&o| o >= offset) {
+            return Err(format!("invalid group entry {i} at {offset}"));
+        }
+        let stack = usize::try_from(depth).ok().filter(|&s| !x86 || s >= 8)
+            .ok_or_else(|| format!("invalid stack usage for group entry {i}: {depth}"))?;
+        offsets.push(offset);
+        stack_bytes.push(stack);
+    }
+    Ok(PackageGroup { bytes, offsets, stack_bytes, align: 16 })
 }
 
 #[cfg(test)]
@@ -129,6 +153,25 @@ mod tests {
     }
 
     #[test]
+    fn group_metadata_requires_valid_offsets_and_a_stack_bound_per_entry() {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
+            let decode = |entries: &[(i64, i64)]| from_entries(vec![0; 48], entries, arch);
+            let group = decode(&[(0, 72), (32, 8)]).unwrap();
+            assert_eq!(group.offsets, [0, 32]);
+            assert_eq!(group.stack_bytes, [72, 8]);
+            assert!(decode(&[]).is_err());
+            assert!(decode(&[(16, 8)]).is_err());
+            for offset in [-1, 0, 4, 48, i64::MAX] {
+                assert!(decode(&[(0, 8), (offset, 8)]).is_err());
+            }
+            assert!(decode(&[(0, 8), (32, 8), (16, 8)]).is_err());
+            assert!(decode(&[(0, 8), (16, -1)]).is_err());
+            assert_eq!(decode(&[(0, 0)]).is_err(), arch == "x86_64");
+            assert_eq!(from_entries(vec![0; 3], &[(0, 8)], arch).is_err(), arch != "x86_64");
+        }
+    }
+
+    #[test]
     fn groups_bind_selected_indices_in_order_and_allow_repeated_edges() {
         for ty in [Ty::I64, Ty::F64, Ty::Bool] {
             let mut root = make(11, ty, &[22, 33, 22]);
@@ -148,6 +191,16 @@ mod tests {
                     assert_eq!(group.offsets[0], 0);
                     assert!(group.offsets.windows(2).all(|w| w[0] < w[1]));
                     assert!(group.offsets.iter().all(|&o| o % 16 == 0 && o < group.bytes.len()));
+                    // Request order: one-call body, leaf, root, one-call body.
+                    // The root calls both siblings and one of them twice.
+                    for package in [&group, &checked] {
+                        let stack = &package.stack_bytes;
+                        assert_eq!(stack.len(), 4);
+                        let minimum = if arch == "x86_64" { 8 } else { 0 };
+                        assert!((minimum..=256).contains(&stack[1]));
+                        assert_eq!(stack[0], stack[3]);
+                        assert!(stack[2] > stack[0] && stack[0] > stack[1], "{arch}: {stack:?}");
+                    }
                 }
             }
         }

@@ -1,6 +1,9 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use armature::leaves::emit_leaf;
+use armature::leaves::emit_member;
+use armature::call_relocation;
+use armature::stack_bounds::stack_bounds;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::SwitchError;
@@ -249,6 +252,7 @@ class TypedImage {
 }
 
 enum Destination {
+    Group,
     Leaves,
     Object,
     Image(int),
@@ -256,7 +260,7 @@ enum Destination {
 }
 
 enum Output {
-    Leaves((Vec<byte>, Vec<int>, Vec<int>)),
+    Bounded((Vec<byte>, Vec<int>, Vec<int>)),
     Text((Vec<byte>, Vec<int>)),
     Object(Vec<byte>),
     Flat(TypedImage),
@@ -1696,6 +1700,60 @@ impl Input {
         self.definitions = definitions;
         // A plan only records referenced imports. Closed input also forbids
         // unused declarations, even if all their calls were optimized away.
+        if destination == Destination::Group {
+            if definitions != self.names.len() || self.cleanups.is_some() {
+                raise "bounded groups cannot include imports or cleanup";
+            }
+            let cpu = match spec.linux_abi() {
+                Some(value) => value,
+                None => {
+                    raise "bounded groups require a Linux target";
+                },
+            };
+            let session = match image {
+                Some(value) => value,
+                None => {
+                    raise "expected a group image writer";
+                },
+            };
+            let indices: HashMap<string, int> = HashMap::new();
+            for i in 0..definitions {
+                let _ = indices.insert(self.names[i], i);
+            }
+            let local: Vec<int> = Vec::with_capacity(definitions);
+            let calls: Vec<Vec<int>> = Vec::with_capacity(definitions);
+            for i in 0..definitions {
+                let graph = self.read_graph(i, spec, optimize, false)?;
+                let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
+                let (body, stack) = emit_member(cpu, spec.riscv_v, ready)?;
+                // Count the actual calls retained by the emitter. Their order
+                // may differ from the input after block scheduling.
+                let edges: Vec<int> = Vec::with_capacity(body.relocations.len());
+                for r in body.relocations {
+                    let id = indices.get_or(r.symbol, -1);
+                    if id < 0 || !call_relocation(r.kind) {
+                        raise "expected a direct call within the group";
+                    }
+                    edges.push(id);
+                }
+                calls.push(edges);
+                local.push(stack);
+                if let Err(error) = session.writer.define_artifact(self.function, body) {
+                    raise "cannot define group member: " + error.show();
+                }
+            }
+            if self.at != self.size {
+                raise "trailing typed input";
+            }
+            let bounds = stack_bounds(local, calls)?;
+            let (bytes, entries) = match session.writer.closed_text() {
+                Ok(text) => text,
+                Err(error) => {
+                    raise "cannot lay out group: " + error.show();
+                },
+            };
+            return Ok(Output::Bounded((bytes, entries, bounds)));
+        }
         if destination == Destination::Leaves {
             if definitions != self.names.len() || self.cleanups.is_some() {
                 raise "independent leaves cannot include imports or cleanup";
@@ -1724,7 +1782,7 @@ impl Input {
             if self.at != self.size {
                 raise "trailing typed input";
             }
-            return Ok(Output::Leaves((bytes, entries, stacks)));
+            return Ok(Output::Bounded((bytes, entries, stacks)));
         }
         if destination == Destination::Text && definitions != self.names.len() {
             raise "closed text cannot include imports";
@@ -1875,6 +1933,32 @@ fn compile_typed(
     };
 }
 
+/// Link a closed direct-call DAG and compute a stack bound for each root.
+fn compile_typed_group(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Result<(Vec<byte>, Vec<int>, Vec<int>), string> {
+    if (flags & ~5) != 0 {
+        raise "bounded groups accept only optimization and memory flags";
+    }
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        None,
+        Destination::Group,
+        None,
+    )? {
+        Output::Bounded(group) => Ok(group),
+        default => Err("expected bounded group output"),
+    };
+}
+
 /// Compile a batch of independent functions for separate installation.
 fn compile_typed_leaves(
     string target,
@@ -1896,7 +1980,7 @@ fn compile_typed_leaves(
         Destination::Leaves,
         None,
     )? {
-        Output::Leaves(leaves) => Ok(leaves),
+        Output::Bounded(leaves) => Ok(leaves),
         default => Err("expected independent leaf output"),
     };
 }

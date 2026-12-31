@@ -1,0 +1,66 @@
+use arith::INT_MAX;
+use armature::stack_bounds::stack_bounds;
+use tests::assert;
+
+fn row(Vec<int> targets) -> Vec<int> {
+    return targets;
+}
+
+test("stack bounds take the largest nested call path in each component") {
+    // Two roots, a diamond sharing function 2, repeated calls and a leaf
+    // unrelated to either component. Definition order is not topological.
+    let local: Vec<int> = [8, 12, 16, 24, 32, 9, 0];
+    let edges: Vec<Vec<int>> = [
+        row([3, 1, 1]),
+        row([2]),
+        row([]),
+        row([2, 2]),
+        row([0, 3]),
+        row([]),
+        row([1]),
+    ];
+    let bounds = stack_bounds(local, edges)?;
+    assert!(bounds == row([48, 28, 16, 40, 80, 9, 28]));
+    assert!(local == row([8, 12, 16, 24, 32, 9, 0]));
+    let empty = stack_bounds([], [])?;
+    assert!(empty.len() == 0);
+}
+
+test("stack bounds reject mismatched input, invalid IDs and cycles anywhere") {
+    assert!(stack_bounds([0], []).is_err());
+    assert!(stack_bounds([], [row([])]).is_err());
+    assert!(stack_bounds([0, -1], [row([]), row([])]).is_err());
+    assert!(stack_bounds([2], [row([-1])]).is_err());
+    assert!(stack_bounds([2], [row([1])]).is_err());
+    assert!(stack_bounds([0], [row([0])]).is_err());
+    assert!(stack_bounds([1, 2, 3, 4], [row([1]), row([]), row([3]), row([2])]).is_err());
+    assert!(stack_bounds([1, 2, 3], [row([1, 1]), row([2]), row([1])]).is_err());
+}
+
+test("stack bounds check overflow only on simultaneous frames") {
+    let bounds = stack_bounds(
+        [0, INT_MAX, INT_MAX - 1, 1],
+        [row([1, 1, 3]), row([]), row([]), row([2])],
+    )?;
+    assert!(bounds == row([INT_MAX, INT_MAX, INT_MAX - 1, INT_MAX]));
+    assert!(stack_bounds([1, INT_MAX], [row([1]), row([])]).is_err());
+    assert!(stack_bounds([1, 1, INT_MAX - 1], [row([1]), row([2]), row([])]).is_err());
+}
+
+test("deep repeated calls require no recursion and count each frame once") {
+    let n = 65536;
+    let local: Vec<int> = Vec::with_capacity(n);
+    let edges: Vec<Vec<int>> = Vec::with_capacity(n);
+    for i in 0..n {
+        local.push(1);
+        if i + 1 == n {
+            edges.push(row([]));
+        } else {
+            edges.push(row([i + 1, i + 1]));
+        }
+    }
+    let bounds = stack_bounds(local, edges)?;
+    for i in 0..n {
+        assert!(bounds[i] == n - i);
+    }
+}

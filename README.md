@@ -59,8 +59,9 @@ use Armature for selected scalar functions in a Linux executable, including
 [functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields).
 Hosts can [get stack bounds for independent functions](docs/handoff.md#compile-independent-leaves-from-c)
 or [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
-with optional [failure propagation](docs/handoff.md#propagating-check-failures-129)
-and [copy the linked code into a JIT mapping](docs/handoff.md#copy-position-independent-text-from-c).
+with [stack bounds](docs/handoff.md#budget-the-stack-for-a-group-of-direct-calls)
+and optional [failure propagation](docs/handoff.md#propagating-check-failures-129).
+The [C example](examples/closed_text.c) installs the group in two JIT mappings.
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
 when compiling typed words to an object or a Linux JIT image.

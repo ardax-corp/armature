@@ -1,0 +1,73 @@
+use arith::INT_MAX;
+
+/// Maximum simultaneous stack use starting at each function. A caller
+/// retains its local frame while at most one callee runs. All counts must
+/// be nonnegative, and every component of the call graph must be acyclic.
+fn stack_bounds(Vec<int> local, Vec<Vec<int>> callees) -> Result<Vec<int>, string> {
+    let count = local.len();
+    if callees.len() != count {
+        raise "stack bounds require one callee list per function";
+    }
+    let bounds: Vec<int> = Vec::with_capacity(count);
+    for bytes in local {
+        if bytes < 0 {
+            raise "negative local stack usage";
+        }
+        bounds.push(0);
+    }
+    for row in callees {
+        for target in row {
+            if target < 0 || target >= count {
+                raise "invalid stack bound callee " + target.show();
+            }
+            bounds[target] += 1;
+        }
+    }
+
+    // Kahn's algorithm, using only the result vector. Once the incoming
+    // count reaches zero no unprocessed edge can target that function.
+    // Reuse its counter as a link, first in ready, then in reverse order.
+    let ready = -1;
+    for i in 0..count {
+        if bounds[i] == 0 {
+            bounds[i] = ready;
+            ready = i;
+        }
+    }
+    let reverse = -1;
+    let remaining = count;
+    while ready >= 0 {
+        let i = ready;
+        ready = bounds[i];
+        bounds[i] = reverse;
+        reverse = i;
+        remaining -= 1;
+        for target in callees[i] {
+            bounds[target] -= 1;
+            if bounds[target] == 0 {
+                bounds[target] = ready;
+                ready = target;
+            }
+        }
+    }
+    if remaining != 0 {
+        raise "recursive call graph has no finite stack bound";
+    }
+
+    // In reverse order, every callee's link is already its final bound.
+    while reverse >= 0 {
+        let i = reverse;
+        reverse = bounds[i];
+        let peak = 0;
+        for target in callees[i] {
+            if bounds[target] > peak {
+                peak = bounds[target];
+            }
+        }
+        if local[i] > INT_MAX - peak {
+            raise "stack bound overflow at function " + i.show();
+        }
+        bounds[i] = local[i] + peak;
+    }
+    return Ok(bounds);
+}

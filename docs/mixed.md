@@ -349,13 +349,19 @@ or RV64 LP64D code (both `riscv64` and `riscv64+v`). Copy all of `group.bytes` t
 base aligned to `group.align`. Each entry address is the base plus
 `group.offsets[i]`. The code already contains relative calls. Splitting
 or reordering it invalidates those calls. Use the scalar argument and
-return conventions described above. The group has no unwind metadata,
-stack checks or runtime polls, so the host must provide sufficient stack
-for the entire call chain. The experimental mixed compiler continues to
+return conventions described above.
+
+Check `group.stack_bytes[i]` against the available stack before invoking
+entry `i`. This [conservative bound](handoff.md#budget-the-stack-for-a-group-of-direct-calls)
+covers the entire call chain, including temporary storage for wide results
+inside the group. Allow separate space for the host's arguments and any
+host-owned result buffer. To allow entry at any function, use the largest
+bound in the vector. The group has no unwind metadata, stack checks or
+runtime polls. The experimental mixed compiler continues to
 use Coil's usual path for callers that require checks at each call.
 
 See [the Rust example](../adapters/archive/examples/leaf-abi.rs) for
-assembly embedding, or the [C interface](handoff.md#copy-position-independent-text-from-c)
+assembly embedding, or the [C interface](handoff.md#budget-the-stack-for-a-group-of-direct-calls)
 to compile typed words and copy a group into a JIT mapping.
 
 ## Test the raw calling convention on Linux
@@ -368,6 +374,12 @@ QEMU user mode. Omit `--cross` for just the native test.
 scripts/build-library.sh
 scripts/check-leaf-abi.sh --cross
 ```
+
+For a separate stack check, install `unicorn==2.1.4` in the Python
+environment and run `ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross`.
+The [instruction-level test](../testing/group_stack.py) tracks the stack
+pointer and memory accesses through nested calls, failure returns and
+loop iterations and verifies that they stay within the reported bounds.
 
 The [Rust example](../adapters/archive/examples/leaf-abi.rs) loads
 [these functions](../adapters/fixtures/leaf_abi.coil) from a Coil archive,

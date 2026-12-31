@@ -30,7 +30,7 @@ int main(void) {
     if (page <= 0) return 1;
     coil_runtime *runtime = coil_runtime_new();
     if (!runtime) return 1;
-    coil_handle result = armature_compile_typed_text_v1(
+    coil_handle result = armature_compile_typed_group_v1(
         target, "sum_of_squares,product", words, sizeof words / sizeof words[0], 1);
     int status = 1;
     int64_t base[2] = {0, 0}, size = 0;
@@ -40,6 +40,15 @@ int main(void) {
         const char *error = armature_error_v1(result);
         fprintf(stderr, "%s\n", error ? error : "compilation failed");
         goto done;
+    }
+    // This host reserves a 4 KiB budget for each top-level invocation.
+    // The bound for sum_of_squares already accounts for its product calls.
+    for (int i = 0; i < 2; ++i) {
+        int64_t depth = armature_group_stack_v1(result, i);
+        if (depth < 0 || depth > 4096) {
+            fprintf(stderr, "invalid or excessive stack bound for entry %d\n", i);
+            goto done;
+        }
     }
     int64_t sum = armature_entry_offset_v1(result, 0);
     int64_t mul = armature_entry_offset_v1(result, 1);

@@ -27,7 +27,7 @@ unsafe extern "C" {
         flags: i64, locations: *const c_char,
     ) -> u64;
     #[cfg(feature = "leaves")]
-    fn armature_compile_typed_text_v1(
+    fn armature_compile_typed_group_v1(
         target: *const c_char, names: *const c_char, input: *const i64, count: i64, flags: i64,
     ) -> u64;
     #[cfg(feature = "leaves")]
@@ -36,6 +36,8 @@ unsafe extern "C" {
     ) -> u64;
     #[cfg(feature = "leaves")]
     fn armature_leaf_stack_v1(result: u64, index: i64) -> i64;
+    #[cfg(feature = "leaves")]
+    fn armature_group_stack_v1(result: u64, index: i64) -> i64;
     #[cfg(feature = "leaves")]
     fn armature_entry_offset_v1(result: u64, index: i64) -> i64;
     fn armature_size_v1(result: u64) -> i64;
@@ -174,23 +176,14 @@ impl Backend {
         &mut self, leaves: &[&NativeBody], status: Vec<bool>, arch: &str, optimize: bool,
     ) -> Result<(Vec<u8>, Vec<(i64, i64)>), String> {
         let group = crate::typed::Group::encode_verified_leaves(leaves, status, arch, optimize)?;
-        let result = self.package(group, leaves.len(), arch, optimize, true)?;
-        let bytes = result.copy_bytes()?;
-        let count = leaves.len() as i64;
-        let mut entries = Vec::with_capacity(leaves.len());
-        for i in 0..count {
-            // Keep the compilation alive until all metadata is copied.
-            let offset = unsafe { armature_entry_offset_v1(result.0, i) };
-            let stack = unsafe { armature_leaf_stack_v1(result.0, i) };
-            entries.push((offset, stack));
-        }
-        // Otherwise an extra function would silently become part of the last leaf.
-        if unsafe { armature_entry_offset_v1(result.0, count) } != -1
-            || unsafe { armature_leaf_stack_v1(result.0, count) } != -1
-        {
-            return Err("unexpected extra leaf metadata".into());
-        }
-        Ok((bytes, entries))
+        self.package(group, leaves.len(), arch, optimize, true)
+    }
+
+    #[cfg(feature = "leaves")]
+    pub(crate) fn compile_group(
+        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool,
+    ) -> Result<(Vec<u8>, Vec<(i64, i64)>), String> {
+        self.package(group, count, arch, optimize, false)
     }
 
     // Verified package MIR excludes raw memory operations. Only grant
@@ -204,7 +197,7 @@ impl Backend {
     #[cfg(feature = "leaves")]
     fn package(
         &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool, independent: bool,
-    ) -> Result<Compilation, String> {
+    ) -> Result<(Vec<u8>, Vec<(i64, i64)>), String> {
         use std::fmt::Write;
         let target = CString::new(arch).map_err(|_| "invalid target")?;
         let mut names = String::new();
@@ -213,7 +206,8 @@ impl Backend {
             write!(names, "leaf_{i}").unwrap();
         }
         let names = CString::new(names).map_err(|_| "invalid group names")?;
-        let compile = if independent { armature_compile_typed_leaves_v1 } else { armature_compile_typed_text_v1 };
+        let compile = if independent { armature_compile_typed_leaves_v1 } else { armature_compile_typed_group_v1 };
+        let stack = if independent { armature_leaf_stack_v1 } else { armature_group_stack_v1 };
         // The export borrows all three inputs only during this call.
         let handle = unsafe {
             compile(
@@ -221,29 +215,23 @@ impl Backend {
                 Self::package_flags(&group, optimize),
             )
         };
-        Self::result(handle)
-    }
-
-    /// Keep the result alive until both its machine code and its entry
-    /// offsets have been copied. No address in the host is bound here.
-    #[cfg(feature = "leaves")]
-    pub(crate) fn compile_text(
-        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool,
-    ) -> Result<(Vec<u8>, Vec<usize>), String> {
-        let result = self.package(group, count, arch, optimize, false)?;
+        drop(group);
+        let result = Self::result(handle)?;
         let bytes = result.copy_bytes()?;
-        let mut offsets = Vec::with_capacity(count);
-        for i in 0..count {
-            let raw = unsafe { armature_entry_offset_v1(result.0, i as i64) };
-            let offset = usize::try_from(raw).map_err(|_| format!("missing text entry {i}"))?;
-            if offset >= bytes.len() || offset % 16 != 0
-                || offsets.last().is_some_and(|&last| last >= offset)
-            {
-                return Err(format!("invalid text entry {i} at {offset}"));
-            }
-            offsets.push(offset);
+        let mut entries = Vec::with_capacity(count);
+        for i in 0..count as i64 {
+            // Keep the compilation alive until all metadata is copied.
+            let offset = unsafe { armature_entry_offset_v1(result.0, i) };
+            let depth = unsafe { stack(result.0, i) };
+            entries.push((offset, depth));
         }
-        Ok((bytes, offsets))
+        // Check the end sentinel before accepting the final code range.
+        if unsafe { armature_entry_offset_v1(result.0, count as i64) } != -1
+            || unsafe { stack(result.0, count as i64) } != -1
+        {
+            return Err("unexpected extra package metadata".into());
+        }
+        Ok((bytes, entries))
     }
 
     fn submit_typed(

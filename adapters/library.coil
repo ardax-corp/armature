@@ -1,5 +1,5 @@
 // Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, compile_typed_leaves, TypedCache};
+use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, compile_typed_leaves, compile_typed_group, TypedCache};
 use armature::cache_memory::Memory;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
@@ -15,11 +15,16 @@ use coil::sites::Trace;
 use coil::words::DoubleResults;
 use text::Searchable;
 
+enum StackBounds {
+    Leaves(Vec<int>),
+    Group(Vec<int>),
+}
+
 class Compilation {
     pub object: Vec<byte>,
     pub diagnostic: string,
     pub entries: Option<Vec<int>>,
-    pub stacks: Option<Vec<int>>,
+    pub stacks: Option<StackBounds>,
 }
 
 const OPTIMIZE = 1;
@@ -190,16 +195,45 @@ extern fn armature_compile_typed_leaves_v1(
     return match compile_typed_leaves(target, symbols, input, count, flags) {
         Ok(leaves) => {
             let (bytes, entries, stacks) = leaves;
-            new Compilation(bytes, "", Some(entries), Some(stacks))
+            new Compilation(bytes, "", Some(entries), Some(StackBounds::Leaves(stacks)))
+        },
+        Err(message) => new Compilation(Vec::new(), message, None, None),
+    };
+}
+
+extern fn armature_compile_typed_group_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return match compile_typed_group(target, symbols, input, count, flags) {
+        Ok(group) => {
+            let (bytes, entries, stacks) = group;
+            new Compilation(bytes, "", Some(entries), Some(StackBounds::Group(stacks)))
         },
         Err(message) => new Compilation(Vec::new(), message, None, None),
     };
 }
 
 extern fn armature_leaf_stack_v1(Compilation result, int index) -> int {
-    if let Some(stacks) = result.stacks {
-        if index >= 0 && index < stacks.len() {
-            return stacks[index];
+    if let Some(bounds) = result.stacks {
+        if let StackBounds::Leaves(stacks) = bounds {
+            if index >= 0 && index < stacks.len() {
+                return stacks[index];
+            }
+        }
+    }
+    return -1;
+}
+
+extern fn armature_group_stack_v1(Compilation result, int index) -> int {
+    if let Some(bounds) = result.stacks {
+        if let StackBounds::Group(stacks) = bounds {
+            if index >= 0 && index < stacks.len() {
+                return stacks[index];
+            }
         }
     }
     return -1;

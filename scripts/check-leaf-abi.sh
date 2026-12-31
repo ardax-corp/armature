@@ -28,6 +28,9 @@ for arch in "${targets[@]}"; do
     for mode in plain optimized; do
         dir="$work/$arch-$mode"
         target/archive-build/debug/examples/leaf-abi "$arch" "$dir" "$work/input.ccoil" "$mode" >"$work/code.S"
+        if [[ ${ARMATURE_CHECK_STACK:-0} == 1 ]]; then
+            python3 testing/group_stack.py "${arch%+v}" "$dir"
+        fi
         "${runner[@]}" scripts/run-linux-fixture.sh "${arch%+v}" "$dir/run" "-DEXPECTED_SITE=$(cat "$dir/site.txt")" \
             tests/leaf_abi.c "$work/code.S"
     done

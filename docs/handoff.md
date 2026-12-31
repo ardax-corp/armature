@@ -265,6 +265,36 @@ Coil hosts can call `coil::handoff::compile_typed_text` with the same
 arguments. On success the result contains the code bytes and the vector
 of entry offsets in definition order. Both vectors belong to the caller.
 
+## Budget the stack for a group of direct calls
+
+Use `armature_compile_typed_group_v1(target, symbols, input, count, flags)`
+for a stack bound on each entry into a [closed code region](#copy-position-independent-text-from-c).
+The layout, copy and execution rules above apply. Select plain code (0) or
+optimization (1) and add `ARM_ALLOW_MEMORY` for trusted memory operations.
+This path accepts Linux targets and compiles definitions serially without
+unwind tables. Coil callers can use `coil::handoff::compile_typed_group`
+to receive code, entry offsets and stack bounds in definition order.
+
+All calls must be direct and stay inside the group. Imports, address
+references, trap exits, indirect calls and recursive call cycles are
+unsupported. Loops within a function are allowed. A loop can call the same
+function repeatedly. Use [status returns](#returning-check-failures-128)
+to handle checked arithmetic.
+
+After checking the compilation handle, read
+`armature_group_stack_v1(handle, index)` before releasing it. The signed
+result is a conservative byte bound below the stack pointer just before
+the host calls that entry. Zero is valid. A negative value indicates an
+invalid index, failed compilation or wrong handle type. Reserve the host's
+outgoing arguments separately. The bound includes the entry's own frame,
+temporary saves, internal outgoing arguments and the deepest nested call
+chain. It can overestimate usage when the largest outgoing argument
+area and the deepest callee occur at different calls. A frameless
+function that starts with a call can also count its first outgoing area
+separately from later calls. Repeated calls
+to the same callee contribute once to the peak. The compiler inserts no
+runtime stack check. The host must ensure sufficient space at every entry.
+
 For a complete Linux example, run these commands from the repository root
 after [setting up the toolkit](coil.md#compile-in-process-on-linux).
 
@@ -274,7 +304,8 @@ scripts/check-closed-text.sh
 ```
 
 The [example host](../examples/closed_text.c) compiles a sum of squares
-that calls a second function twice. It copies the group into two independent
+that calls a second function twice. It checks both entry bounds against a
+4 KiB host budget and copies the group into two independent
 mappings, publishes both through the [Linux JIT API](../runtime/linux_jit.h)
 and frees the compiler runtime before invoking either copy. The host
 prints `Both copies returned 25 and -42` on success.
