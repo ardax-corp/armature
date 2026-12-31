@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Check independent call-site cleanups inside generated graph functions.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH" LC_ALL=C
+mkdir -p target
+work=$(mktemp -d target/graph-cleanup.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+"${COIL:-coil}" package --fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+    examples/graph_cleanup.coil -o "$work/emit"
+
+check_object() {
+    python3 - "$1" "$2" <<'PYTHON'
+from io import BytesIO
+from pathlib import Path
+import subprocess
+import sys
+
+obj, arch = sys.argv[1:]
+def readelf(option):
+    return subprocess.check_output(["readelf", option, obj], text=True)
+
+symbols = {r[7]: (int(r[1], 16), int(r[2])) for r in map(str.split, readelf("-Ws").splitlines())
+           if len(r) == 8 and r[3] == "FUNC" and r[6] != "UND"}
+assert set(symbols) == {"process", "choose"}, symbols
+
+[section] = [s.split("]", 1)[1].split() for s in readelf("-WS").splitlines()
+             if "] .gcc_except_table " in s]
+offset, size = int(section[3], 16), int(section[4], 16)
+data = Path(obj).read_bytes()[offset:offset + size]
+assert section[6] == "A" and len(data) == size, section
+
+# Each FDE points first to its function and then to its LSDA.
+tables = {}
+calls = []
+kind, width = {"x86_64": ("R_X86_64_PLT32", 4), "aarch64": ("R_AARCH64_CALL26", 4),
+               "riscv64": ("R_RISCV_CALL_PLT", 8)}[arch]
+for r in map(str.split, readelf("-Wr").splitlines()):
+    if len(r) != 7 or not r[2].startswith("R_"):
+        continue
+    if r[4] == ".text":
+        pc = int(r[6], 16)
+    elif r[4] == ".gcc_except_table":
+        tables[pc] = int(r[6], 16)
+    elif r[2] == kind:
+        # The unwinder looks up the byte immediately before the return PC.
+        calls.append((int(r[0], 16) + width - 1, r[4]))
+assert len(tables) == 2 and len(set(tables.values())) == 2, tables
+
+def uleb(stream):
+    value = 0
+    for shift in range(0, 64, 7):
+        b = stream.read(1)[0]
+        value |= (b & 127) << shift
+        if b < 128:
+            return value
+    raise AssertionError("oversized ULEB128")
+
+stream = BytesIO(data)
+for name, (base, length) in symbols.items():
+    count = 2 if name == "process" else 1
+    site = tables[base]
+    stream.seek(site)
+    assert stream.read(3) == bytes([255, 255, 1]), (name, data)
+    payload = uleb(stream)
+    end = stream.tell() + payload
+    assert end <= min((x for x in tables.values() if x > site), default=size)
+    local = [(pc - base, target) for pc, target in calls if base <= pc < base + length]
+    assert sum(target == "step" for _, target in local) == 2, local
+    last = 0
+    pads = []
+    for _ in range(count):
+        start, span, landing, action = (uleb(stream) for _ in range(4))
+        assert last <= start < start + span <= length and action == 0, name
+        last = start + span
+        assert 0 < landing < length, (name, landing)
+        pads.append(landing)
+        assert span == width + (arch == "x86_64") and (last - 1, "step") in local, local
+    assert stream.tell() == end and len(set(pads)) == count, name
+    # Each landing pad releases exactly its own owner and resumes unwinding.
+    for landing, release in zip(pads, ["drop_first", "drop_second"]):
+        limit = min((p for p in pads if p > landing), default=length)
+        assert [target for pc, target in local if landing <= pc < limit] == [release, "_Unwind_Resume"], local
+PYTHON
+}
+
+flags=(-std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer -Wl,-z,text)
+"$work/emit" >"$work/host.o"
+check_object "$work/host.o" x86_64
+for mode in pie nonpie; do
+    if [[ $mode == pie ]]; then link=(-fPIE -pie); else link=(-fno-pie -no-pie); fi
+    c++ "${flags[@]}" "${link[@]}" tests/graph_cleanup.cpp "$work/host.o" -o "$work/$mode"
+    "$work/$mode"
+    echo "x86_64 graph cleanup passed ($mode)"
+done
+c++ -shared -Wl,-z,text "$work/host.o" -o "$work/libgraph.so"
+c++ "${flags[@]}" tests/graph_cleanup.cpp -L"$work" -lgraph -o "$work/shared"
+LD_LIBRARY_PATH="$work${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$work/shared"
+echo "x86_64 graph cleanup passed (shared library)"
+
+if [[ ${1:-} == --cross ]]; then
+    for arch in aarch64 riscv64; do
+        "$work/emit" "$arch" >"$work/$arch.o"
+        check_object "$work/$arch.o" "$arch"
+        "$arch-linux-gnu-g++" "${flags[@]}" -static tests/graph_cleanup.cpp "$work/$arch.o" -o "$work/$arch"
+        "qemu-$arch" "$work/$arch"
+        echo "$arch graph cleanup passed (static)"
+    done
+fi

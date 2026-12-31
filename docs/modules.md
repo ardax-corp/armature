@@ -669,6 +669,45 @@ Keep `.eh_frame` and `.gcc_except_table` when linking. Inspect the
 linked program with `readelf -wf`. Some versions of `readelf` cannot
 resolve the indirect personality reference in a relocatable object.
 
+### Protect a direct graph call
+
+Use `Module.graph_cleanup` to release an owner if a particular call throws.
+Import `Module` and `OnUnwind` from `armature::elf`. Build the final graph
+first, including any optimizations that renumber blocks or values. Use the
+zero-based block index and the local ID returned by `Block.push` (which
+counts block parameters). For example, given an unwind module `m` and
+an entry block `b` with two I64 parameters, owner and index, write
+
+```coil
+let value = b.push(Node::Direct("read_row", [0, 1], Width::I64));
+b.exit = Exit::Return(value);
+let id = m.graph_cleanup("read", new Graph([b], Width::I64), [
+    new OnUnwind(0, value, "release_row"),
+])?;
+```
+
+The generated function saves the first argument of the protected call in
+a 16-byte stack area. On success execution continues with the original
+result and the caller remains responsible for the owner. On unwind the
+landing pad calls the nonthrowing C function `void release_row(int64_t)`
+once and resumes the same exception. Other calls, including calls to
+`read_row` at different locations, remain unprotected unless listed.
+Give each protected call one action. Calls in a function that use the
+same release symbol share a landing pad.
+
+Protected calls currently require `Node::Direct`, an I64 first argument,
+I32 or I64 remaining arguments, and an I32, I64 or Void result. All
+arguments must fit in integer registers (six total on x86-64, eight on
+AArch64 and RV64). These limits only apply to annotated calls. An empty
+action list works like `Module.graph`. The frontend must identify the
+owners explicitly.
+
+See [the complete graph example](../examples/graph_cleanup.coil) for
+two different handlers and a conditional call. Run
+`scripts/check-graph-cleanup.sh --cross` with the tools described above
+to check call ranges and throw through the generated functions on all
+three Linux targets.
+
 ### Supply a landing pad in machine code
 
 For a custom emitter, begin a fresh trace with `m.frame_trace()` and

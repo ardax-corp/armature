@@ -1,0 +1,104 @@
+// Match verified graph call sites to the direct calls seen by the emitter.
+use armature::graph::Graph;
+use armature::ir::check_symbol;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::sort_by;
+
+/// Release the call's first argument if the callee unwinds. The local value
+/// ID includes block parameters, exactly as returned by Block::push.
+class OnUnwind {
+    pub block: int,
+    pub value: int,
+    pub release: string,
+}
+
+fn ordered(Vec<OnUnwind> actions) -> Vec<OnUnwind> {
+    for i in 1..actions.len() {
+        let a = actions[i - 1];
+        let b = actions[i];
+        if a.block > b.block || (a.block == b.block && a.value > b.value) {
+            // Stable sorts avoid packing two graph IDs into one integer.
+            let local = sort_by(actions, fn (OnUnwind item) => item.value);
+            return sort_by(local, fn (OnUnwind item) => item.block);
+        }
+    }
+    return actions;
+}
+
+fn integer(Width w) -> bool {
+    return w == Width::I64 || w == Width::I32;
+}
+
+fn checked(Node node, Vec<Width> widths, int register_count) -> Result<string, Error> {
+    if let Node::Direct(name, args, result) = node {
+        if args.len() == 0 || widths[args[0]] != Width::I64 {
+            raise Error::Unsupported("unwind cleanup requires an I64 first argument");
+        }
+        if args.len() > register_count {
+            raise Error::TooManyArguments(args.len());
+        }
+        for arg in args {
+            if !integer(widths[arg]) {
+                raise Error::Unsupported("unwind cleanup only supports I64 and I32 arguments");
+            }
+        }
+        if !integer(result) && result != Width::Void {
+            raise Error::Unsupported("unwind cleanup requires an I64, I32 or void result");
+        }
+        return Ok(name);
+    }
+    raise Error::Unsupported("unwind cleanup requires a direct scalar call");
+}
+
+/// Use the widths returned by verify_graph for this exact graph. The
+/// resulting triples are (direct call ordinal, callee, release symbol).
+fn plan(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<OnUnwind> actions,
+    int register_count,
+) -> Result<Vec<(int, string, string)>, Error> {
+    if actions.len() == 0 {
+        raise Error::Unsupported("expected at least one unwind cleanup");
+    }
+    let sites = ordered(actions);
+    for i in 0..sites.len() {
+        let action = sites[i];
+        let b = action.block;
+        let v = action.value;
+        if b < 0 || b >= g.blocks.len() || v < g.blocks[b].params.len() || v >= types[b].len() {
+            raise Error::InvalidLocal(b, v);
+        }
+        if i > 0 && b == sites[i - 1].block && v == sites[i - 1].value {
+            raise Error::Unsupported("duplicate unwind cleanup for call");
+        }
+        check_symbol(action.release)?;
+    }
+    // Only direct calls, including unprotected packed calls, occupy a
+    // direct relocation. Stop as soon as the final action has been found.
+    let out: Vec<(int, string, string)> = Vec::with_capacity(sites.len());
+    let ordinal = 0;
+    for b in 0..g.blocks.len() {
+        let block = g.blocks[b];
+        let value = block.params.len();
+        for node in block.nodes {
+            let action = sites[out.len()];
+            if action.block == b && action.value == value {
+                let name = checked(node, types[b], register_count)?;
+                out.push((ordinal, name, action.release));
+                if out.len() == sites.len() {
+                    return Ok(out);
+                }
+            }
+            if let Node::Direct(_, _, _) = node {
+                ordinal += 1;
+            } else if let Node::PackedDirect(_, _, _) = node {
+                ordinal += 1;
+            }
+            value += 1;
+        }
+    }
+    raise Error::BadBody;
+}

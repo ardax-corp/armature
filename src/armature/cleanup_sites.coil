@@ -1,0 +1,94 @@
+// Bind cleanup regions to machine calls in final layout order. The graph
+// validator has already proved each protected call uses only register
+// arguments and the first one is the owner to release.
+use armature::Artifact;
+use armature::Code;
+use armature::cfi::Cleanup;
+use armature::ir::Error;
+use armature::machine::Machine;
+use collections::map::HashMap;
+
+shared class Sites {
+    plan: Vec<(int, string, string)>,
+    ordinal: int,
+    ranges: Vec<(int, int)>,
+}
+
+impl Sites {
+    /// Sorted triples of zero-based direct call ordinal, callee and release.
+    pub static fn new(Vec<(int, string, string)> plan) -> Sites {
+        return new Sites(plan, 0, Vec::with_capacity(plan.len()));
+    }
+
+    /// Discard offsets from an abandoned short-branch layout.
+    pub fn begin() {
+        self.ordinal = 0;
+        self.ranges.clear();
+    }
+
+    pub fn direct(Code code, Machine m, string name, fn(Code, Machine, string) -> unit call) {
+        let ordinal = self.ordinal;
+        self.ordinal = ordinal + 1;
+        let next = self.ranges.len();
+        if next < self.plan.len() {
+            let (expected, callee, _) = self.plan[next];
+            if ordinal == expected && name == callee {
+                // The frame pointer remains the CFA base. This aligned
+                // scratch area also exists when the unwinder enters the pad.
+                m.frame(code, 16, true);
+                m.stack(code, m.abi.args[0], 0, true);
+                let start = code.offset();
+                call(code, m, name);
+                self.ranges.push((start, code.offset()));
+                m.frame(code, 16, false);
+                return;
+            }
+        }
+        call(code, m, name);
+    }
+
+    pub fn finish(
+        Artifact body,
+        Machine m,
+        fn(Code, Machine, string) -> unit call,
+    ) -> Result<(Artifact, Vec<Cleanup>), Error> {
+        // An ordinal is visited only once. A missing or mismatched call,
+        // duplicate, or out-of-order plan leaves the cursor short.
+        let n = self.plan.len();
+        if n == 0 || self.ranges.len() != n {
+            raise Error::BadBody;
+        }
+        let size = body.bytes.len();
+        let code = Code::resume_artifact(body);
+        let pads: HashMap<string, int> = HashMap::new();
+        let regions: Vec<Cleanup> = Vec::with_capacity(n);
+        for i in 0..n {
+            let (start, end) = self.ranges[i];
+            if start >= end || end > size {
+                raise Error::BadBody;
+            }
+            let (_, _, release) = self.plan[i];
+            let landing = pads.get_or(release, -1);
+            if landing < 0 {
+                landing = code.offset();
+                let _ = pads.insert(release, landing);
+                emit_landing(code, m, release, call);
+            }
+            regions.push(new Cleanup(start, end, landing));
+        }
+        return Ok((code.artifact(), regions));
+    }
+}
+
+// The landing pad runs in the still-active call frame. All supported ELF
+// ABIs deliver the exception in the result register. Preserve it across
+// release and pass it as the first argument to the unwinder.
+fn emit_landing(Code code, Machine m, string release, fn(Code, Machine, string) -> unit call) {
+    let arg = m.abi.args[0];
+    m.stack(code, m.abi.result, 1, true);
+    m.stack(code, arg, 0, false);
+    call(code, m, release);
+    m.stack(code, arg, 1, false);
+    call(code, m, "_Unwind_Resume");
+    m.trap(code);
+}

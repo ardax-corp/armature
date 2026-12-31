@@ -1,0 +1,69 @@
+use armature::Target;
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::elf::OnUnwind;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::ir::Width;
+use armature::ir::Node;
+use tests::{assert, matches};
+
+fn calls() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let first = b.push(Node::Direct("step", [0, 1], w));
+    let second = b.push(Node::Direct("step", [0, first], w));
+    b.exit = Exit::Return(second);
+    return new Graph([b], w);
+}
+
+test("two protected calls share one landing pad and retain debug offsets") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup(
+            "invoke",
+            calls(),
+            [new OnUnwind(0, 3, "drop_owner"), new OnUnwind(0, 2, "drop_owner")],
+        )?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 4);
+        let names = ["step", "step", "drop_owner", "_Unwind_Resume"];
+        let rows: Vec<Line> = Vec::new();
+        for i in 0..sites.len() {
+            let (offset, name) = sites[i];
+            assert!(name == names[i]);
+            rows.push(new Line(id, offset, "example.coil", i + 1, 1));
+        }
+        let snapshot = m.finish();
+        let debug = m.finish_debug(rows)?;
+        assert!(debug.len() > snapshot.len());
+        assert!(m.declare("drop_owner", [Width::I64], Width::I64).is_err());
+        assert!(m.declare("_Unwind_Resume", Vec::new(), Width::Void).is_err());
+        assert!(snapshot == m.finish());
+    }
+}
+
+test("cleanup validation leaves no pending signatures or definitions") {
+    let m = Module::unwind(Native::SystemV64);
+    let w = Width::I64;
+    let _ = m.declare("bad", [w], w)?;
+    let before = m.finish();
+    assert!(m.graph_cleanup("invoke", calls(), [new OnUnwind(0, 2, "bad")]).is_err());
+    assert!(m.graph_cleanup("invoke", calls(), [new OnUnwind(0, 2, "step")]).is_err());
+    assert!(m.graph_cleanup("invoke", calls(), [new OnUnwind(0, 9, "unused")]).is_err());
+    assert!(before == m.finish());
+    let _ = m.declare("unused", Vec::new(), w)?;
+    let _ = m.declare("step", [w], w)?;
+    let _ = m.declare("invoke", Vec::new(), w)?;
+}
+
+test("empty cleanup uses ordinary lowering even without an unwind profile") {
+    let plain = Module::new(Target::Aapcs64);
+    let reference = Module::new(Target::Aapcs64);
+    assert!(plain.graph_cleanup("invoke", calls(), [new OnUnwind(0, 2, "drop")]).is_err());
+    assert!(matches!(Ok(0), plain.graph_cleanup("invoke", calls(), Vec::new())));
+    let _ = reference.graph("invoke", calls())?;
+    assert!(plain.finish() == reference.finish());
+}

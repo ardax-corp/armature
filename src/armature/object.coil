@@ -306,7 +306,7 @@ impl Unit {
         return Ok(id);
     }
 
-    pub fn graph(string name, Graph g) -> Result<int, Error> {
+    pub fn graph_signatures(string name, Graph g) -> Result<Signatures, Error> {
         if g.blocks.len() == 0 {
             raise Error::EmptyGraph;
         }
@@ -314,6 +314,27 @@ impl Unit {
         for block in g.blocks {
             let _ = self.signatures.calls(pending, block.params, block.nodes)?;
         }
+        return Ok(pending);
+    }
+
+    /// Check an implicit call added by the emitter against both previous
+    /// declarations and the explicit calls in this definition.
+    pub fn stage_call(
+        Signatures pending,
+        string name,
+        Vec<Width> params,
+        Width result,
+    ) -> Result<unit, Error> {
+        self.signatures.stage(pending, name, params, result)?;
+        return Ok(());
+    }
+
+    pub fn commit_signatures(Signatures pending) {
+        self.signatures.commit(pending);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        let pending = self.graph_signatures(name, g)?;
         let body = self.emit_graph(g)?;
         let id = self.define_artifact(name, body)?;
         self.signatures.commit(pending);

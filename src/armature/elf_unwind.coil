@@ -12,6 +12,10 @@ use armature::builtins::riscv64_elf;
 use armature::Target;
 use armature::cfi::Frames;
 use armature::cfi::Trace;
+use armature::cfi::Cleanup;
+use armature::cleanup_sites::Sites;
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
@@ -157,8 +161,13 @@ fn scalar(Profile p, Machine m) -> FloatTarget {
     return t;
 }
 
-fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-    let m = p.machine();
+fn emit(
+    Profile p,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Machine m,
+    FloatTarget t,
+) -> Result<Artifact, Error> {
     // The prologue saves the incoming return address once for the body.
     m.abi.entry_bytes = 16;
     m.abi.link = -1;
@@ -179,12 +188,41 @@ fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         m,
         g,
         types,
-        scalar(p, m),
+        t,
         p.unshared,
         Some(p.pairs),
         p.packing,
         Some(saves),
     );
+}
+
+fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    let m = p.machine();
+    return emit(p, g, types, m, scalar(p, m));
+}
+
+fn begin_sites(Profile p, Sites sites, Code code) {
+    sites.begin();
+    enter(p, code);
+}
+
+// The scalar ABI callback runs after all arguments are in place. An
+// emission retry starts a new call log alongside the new frame trace.
+fn protected_graph(
+    Profile p,
+    Graph g,
+    Vec<OnUnwind> actions,
+) -> Result<(Artifact, Vec<Cleanup>), Error> {
+    let types = verify_graph(g)?;
+    let m = p.machine();
+    let sites = Sites::new(plan(g, types, actions, m.abi.args.len())?);
+    let t = p.make_float(m);
+    let call = t.direct;
+    t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
+    t.direct = fn (Code code, Machine target, string name) use (sites, call) => sites
+        .direct(code, target, name, call);
+    let body = emit(p, g, types, m, t)?;
+    return sites.finish(body, p.machine(), call);
 }
 
 fn function(Profile p, Function f) -> Result<Artifact, Error> {
@@ -195,13 +233,18 @@ fn graph(Profile p, Graph g) -> Result<Artifact, Error> {
     return lower(p, g, verify_graph(g)?);
 }
 
-fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames) {
+fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames, Profile) {
     format.function = fn (Function f) use (p) => function(p, f);
     format.graph = fn (Graph g) use (p) => graph(p, g);
-    return (format, frames);
+    return (format, frames, p);
 }
 
 fn target(Native cpu) -> (ElfTarget, Frames) {
+    let (format, frames, _) = with_profile(cpu);
+    return (format, frames);
+}
+
+fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
     if cpu == Native::SystemV64 {
         let frames = x_table();
         let p = new Profile(
@@ -233,11 +276,16 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
-    return riscv64_target(Rv64::baseline());
+    return rv_profile(Rv64::baseline());
 }
 
 /// Keep the ISA used by the emitter and the ELF attributes in sync.
 fn riscv64_target(Rv64 cpu) -> (ElfTarget, Frames) {
+    let (format, frames, _) = rv_profile(cpu);
+    return (format, frames);
+}
+
+fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
     let initial: Vec<byte> = [0x0c, 2, 0, 0x08, 8, 0x08, 1];
     let frames = Frames::new(57, 1, initial); // R_RISCV_32_PCREL
     let p = new Profile(

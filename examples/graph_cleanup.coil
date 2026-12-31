@@ -1,0 +1,60 @@
+use armature::builtins::{Native, linux_target};
+use env::args;
+use armature::elf::Module;
+use armature::elf::OnUnwind;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let cpu = if argv.len() == 1 {
+        Native::SystemV64
+    } else if argv.len() == 2 {
+        match linux_target(argv[1]) {
+            Ok(target) => target,
+            Err(message) => {
+                raise Error::Unsupported(message);
+            },
+        }
+    } else {
+        raise Error::BadBody;
+    };
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let first = b.push(Node::Direct("step", [0, 1], w));
+    let second = b.push(Node::Direct("step", [0, first], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, second, 1)));
+    let _ = m.graph_cleanup(
+        "process",
+        new Graph([b], w),
+        [new OnUnwind(0, first, "drop_first"), new OnUnwind(0, second, "drop_second")],
+    )?;
+
+    // Only protect the call reached with a nonzero second argument.
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let empty = entry.push(Node::Apply(Binary::Eq, 1, zero));
+    entry.exit = Exit::Branch(empty, new Edge(2, [0, 1]), new Edge(1, [0, 1]));
+    let yes = Block::new([w, w]);
+    let id = yes.push(Node::Direct("step", [0, 1], w));
+    yes.exit = Exit::Return(id);
+    let no = Block::new([w, w]);
+    no.exit = Exit::Return(no.push(Node::Direct("step", [0, 1], w)));
+    let _ = m.graph_cleanup(
+        "choose",
+        new Graph([entry, yes, no], w),
+        [new OnUnwind(1, id, "drop_first")],
+    )?;
+    if write_all(stdout(), m.finish()).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

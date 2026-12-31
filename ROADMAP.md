@@ -375,8 +375,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
    release explicit owners and resume system exceptions on x86-64,
-   AArch64 and RV64. Extend cleanup
-   to graph calls and the other target ABIs. Test native
+   AArch64 and RV64. [Direct graph calls](docs/modules.md#protect-a-direct-graph-call)
+   can release the first integer argument on unwind. Extend cleanup to
+   stack arguments, indirect calls, multiple owners and other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,

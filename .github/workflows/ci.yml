@@ -66,6 +66,9 @@ jobs:
       - run: scripts/check-cleanup-unwind.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-graph-cleanup.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - name: Compare scalarized fields on AArch64 and RV64
         run: |
           for arch in aarch64 riscv64; do

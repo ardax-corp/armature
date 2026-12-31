@@ -12,7 +12,10 @@ use armature::dwarf::Line;
 use armature::dwarf::Sections;
 use armature::dwarf::relocation as debug_types;
 use armature::dwarf::build as debug_sections;
-use armature::elf_unwind::target as unwind_target;
+use armature::elf_unwind::with_profile;
+use armature::elf_unwind::Profile;
+use armature::elf_unwind::protected_graph;
+pub use armature::cleanup_plan::OnUnwind;
 use armature::builtins::Native;
 use armature::Artifact;
 use armature::Relocation;
@@ -797,6 +800,7 @@ class Module {
     target: ElfTarget,
     unit: Unit,
     frames: Option<Frames>,
+    profile: Option<Profile>,
     debug: Option<(int, int)>,
 }
 
@@ -809,13 +813,14 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(target, unit, None, None);
+        return new Module(target, unit, None, None, None);
     }
 
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
     pub static fn unwind(Native cpu) -> Module {
-        let (target, frames) = unwind_target(cpu);
+        let (target, frames, profile) = with_profile(cpu);
         let module = Module::create(target);
+        module.profile = Some(profile);
         module.frames = Some(frames);
         return module;
     }
@@ -974,6 +979,29 @@ impl Module {
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
         return Ok(self.record(id));
+    }
+
+    /// Attach cleanup actions to direct calls in the final input graph.
+    /// Release callbacks consume the first I64 argument only during unwind.
+    pub fn graph_cleanup(string name, Graph g, Vec<OnUnwind> actions) -> Result<int, Error> {
+        if actions.len() == 0 {
+            return self.graph(name, g);
+        }
+        let profile = match self.profile {
+            Some(p) => p,
+            None => {
+                raise Error::Unsupported("graph cleanup requires Module::unwind");
+            },
+        };
+        let pending = self.unit.graph_signatures(name, g)?;
+        for action in actions {
+            self.unit.stage_call(pending, action.release, [Width::I64], Width::Void)?;
+        }
+        self.unit.stage_call(pending, "_Unwind_Resume", [Width::I64], Width::Void)?;
+        let (body, regions) = protected_graph(profile, g, actions)?;
+        let id = self.define_cleanup(name, body, regions)?;
+        self.unit.commit_signatures(pending);
+        return Ok(id);
     }
 
     /// Named calls in final code order. Offsets point to the instruction,

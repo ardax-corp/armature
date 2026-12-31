@@ -4,6 +4,7 @@
 use armature::Code;
 use armature::cfi::Cleanup;
 use armature::cfi::Trace;
+use armature::cleanup_sites::emit_landing;
 use armature::elf::Module;
 use armature::ir::Error;
 use armature::machine::Machine;
@@ -97,11 +98,6 @@ fn emit_borrowed(
     trace.advance(landing);
     trace.rules.emit(0x0b); // DW_CFA_restore_state
 
-    target.stack(code, target.abi.result, 1, true);
-    target.stack(code, arg, 0, false);
-    call(code, target, release);
-    target.stack(code, arg, 1, false);
-    call(code, target, "_Unwind_Resume");
-    target.trap(code);
+    emit_landing(code, target, release, call);
     return module.define_cleanup(name, code.artifact(), [new Cleanup(start, end, landing)]);
 }
