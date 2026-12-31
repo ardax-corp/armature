@@ -1146,8 +1146,21 @@ implementation. Returning from the reporter triggers a native trap.
 With `--debug-lines`, the reporter call and trap refer to the arithmetic
 expression when Coil has a source span.
 
-The exact compiled MIR determines eligibility. Floating power and remainder, managed
-operations, indirect calls, multiword results, cleanup bodies and panic
+For [floating power and remainder](#floating-power-and-remainder), pass
+`--typed --libm`. The host imports only the symbols the selected group
+uses. Keep those names separate from your functions and trap reporter.
+Link with the target math library. For example, on x86-64 Linux,
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/math_ops.coil power_of,remainder_of,power_mod x86_64 \
+    --typed --libm --optimize --unwind-tables --debug-lines >target/direct-math.o
+cc -std=c11 -O2 tests/math_ops.c target/direct-math.o -lm -o target/direct-math
+target/direct-math
+```
+
+The exact compiled MIR determines eligibility. Managed operations,
+indirect calls, multiword results, cleanup bodies and panic
 propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit
 `--typed` to use the existing format 35 path when it supports that group.

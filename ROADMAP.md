@@ -51,7 +51,7 @@ order of analysis, correctness checks and allocator changes.
   changes, integer-to-float and saturating float-to-integer conversions,
   memory, spills and mixed scalar calls in functions and graphs. Comparisons
   return Bool and can drive [branches and loops](docs/blocks.md#floating-point-branches).
-  The standalone Coil adapter binds [floating power and remainder](docs/coil.md#floating-power-and-remainder)
+  The standalone and direct Coil adapters bind [floating power and remainder](docs/coil.md#floating-power-and-remainder)
   to the destination math library. Extend MIR coverage and test nondefault rounding modes.
 
 ## Milestones
@@ -92,8 +92,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    accepts format 35 from a compiler host. An optional [source path](docs/coil.md#compile-from-source-without-creating-an-archive)
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
-   bypasses format 35 for a closed scalar subset. Extend it to checked
-   arithmetic and managed calls while preserving source locations.
+   bypasses format 35 for scalar groups including checked arithmetic and
+   optional math calls. Extend it to managed calls while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)

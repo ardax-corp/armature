@@ -170,14 +170,28 @@ fn edge_inputs(
     Ok(())
 }
 
+// Imports follow the optional trap reporter. Keep each signature and
+// symbol in the same order, independent of instruction traversal order.
+const MATH: [&str; 2] = ["pow", "fmod"];
+
+fn math_index(op: &Bin) -> Option<usize> {
+    match op {
+        Bin::Pow => Some(0),
+        Bin::Rem => Some(1),
+        _ => None,
+    }
+}
+
 pub struct Group {
+    pub imports: Vec<&'static str>,
     pub words: Vec<i64>,
     pub sites: HashMap<(usize, ValueId), i64>,
 }
 
 impl Group {
-    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool) -> Result<Self, String> {
+    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool, libm: bool) -> Result<Self, String> {
         let mut group = Self {
+            imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
         };
@@ -207,8 +221,27 @@ impl Group {
         } else {
             -1
         };
+        let mut math = [None; MATH.len()];
+        if libm {
+            let mut used = [false; MATH.len()];
+            for inst in bodies.iter().flat_map(|b| &b.mir.blocks).flat_map(|b| &b.insts) {
+                if let Inst::Bin { ty: Ty::F64, op, .. } = inst
+                    && let Some(slot) = math_index(op)
+                {
+                    used[slot] = true;
+                }
+            }
+            for (slot, name) in MATH.into_iter().enumerate() {
+                if used[slot] {
+                    math[slot] = Some(bodies.len() as i64 + group.words[6]);
+                    group.words[6] += 1;
+                    group.words.extend([5, 2, 5, 5]); // F64 (F64, F64)
+                    group.imports.push(name);
+                }
+            }
+        }
         for (i, body) in bodies.iter().enumerate() {
-            let power = group.body(&body.mir, i, &labels, lines, reporter)
+            let power = group.body(&body.mir, i, &labels, lines, reporter, &math)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             if power {
                 // Older readers still accept groups without powers.
@@ -221,6 +254,7 @@ impl Group {
 
     fn body(
         &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
+        math: &[Option<i64>; MATH.len()],
     ) -> Result<bool, String> {
         let mut power = false;
         let Flow { live, starts } = analyze(f)?;
@@ -311,7 +345,13 @@ impl Group {
                             }
                             _ => None,
                         };
-                        if let Some(tag) = checked {
+                        if *ty == Ty::F64 && let Some(slot) = math_index(op) {
+                            let callee = math[slot].ok_or("floating power or remainder requires --libm")?;
+                            if lines {
+                                self.sites.insert((index, dest), out.len() as i64);
+                            }
+                            out.extend([CALL, callee, 2, id(lhs)?, id(rhs)?]);
+                        } else if let Some(tag) = checked {
                             if lines {
                                 self.sites.insert((index, dest), out.len() as i64);
                             }
@@ -435,8 +475,8 @@ mod tests {
 
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
         f.verify()?;
-        let mut group = Group { words: Vec::new(), sites: HashMap::new() };
-        group.body(f, 0, &HashMap::new(), false, -1)?;
+        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new() };
+        group.body(f, 0, &HashMap::new(), false, -1, &[None; MATH.len()])?;
         Ok(group.words)
     }
 

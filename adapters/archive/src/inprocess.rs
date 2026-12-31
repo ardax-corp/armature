@@ -26,22 +26,27 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm]] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
     let mut tables = false;
     let mut lines = false;
     let mut typed = false;
+    let mut libm = false;
     for (i, option) in options.iter().enumerate() {
         match option.as_str() {
             "--optimize" => optimize = true,
             "--unwind-tables" => tables = true,
             "--typed" => typed = true,
+            "--libm" => libm = true,
             "--debug-lines" => lines = true,
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
+    }
+    if libm && !typed {
+        return Err("--libm requires --typed in the in-process host".into());
     }
     let (bodies, ids, debug) = if source {
         frontend::compile(path, target, roots, lines, typed)?
@@ -62,7 +67,7 @@ fn run() -> Result<(), String> {
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
-        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables)
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, libm)
             .map_err(|e| format!("typed handoff: {e}"))?
     } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?

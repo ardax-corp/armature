@@ -87,6 +87,12 @@ It carries later uses alongside the factor, remaining exponent and
 accumulator. The negative exponent and both overflow edges share one
 failure block for the expression, including when source lines are enabled.
 
+With [`--typed --libm`](coil.md#send-coil-scalars-directly-to-the-typed-interface),
+the producer scans the selected bodies for floating power and remainder
+before writing block records. It appends the required F64 signatures
+after any trap reporter, then emits ordinary calls with source positions.
+The math symbols require no new protocol feature or target hook.
+
 Signed arithmetic carries a literal site
 and optional reporter. The Coil library splits blocks at checks and
 passes only live values to each continuation. Call and trap

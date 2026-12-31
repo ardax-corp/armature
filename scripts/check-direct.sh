@@ -56,3 +56,44 @@ if "$host" "$work/direct.ccoil" typed_checked_add x86_64 typed_checked_add --typ
 fi
 test ! -s "$work/bad.o"
 grep -q 'separate trap reporter' "$work/error"
+
+# Use the existing target math ABI. No host math operation runs at compile time.
+math=adapters/fixtures/math_ops.coil
+stdlib=${COIL_STDLIB:-../coil-stdlib/src}
+"${COIL:-coil}" compile --root "$stdlib" --auto-par off --fold-calls off "$math" -o "$work/math.ccoil"
+for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+    opts=(power_of,remainder_of,power_mod "$arch" --typed --libm --optimize --debug-lines --unwind-tables)
+    "$host" "$work/math.ccoil" "${opts[@]}" >"$work/math.o"
+    if [[ $arch == *-* ]]; then continue; fi
+    readelf -rW "$work/math.o" >"$work/relocs"
+    for symbol in pow fmod; do
+        test "$(grep -c " $symbol " "$work/relocs")" -eq 2
+    done
+    readelf -wL "$work/math.o" >"$work/decoded"
+    grep -Eq 'math_ops[.]coil +16 ' "$work/decoded"
+    if [[ $arch == x86_64 ]]; then
+        "$host" --source --root "$stdlib" "$math" "${opts[@]}" >"$work/source.o"
+        cmp "$work/math.o" "$work/source.o"
+        scripts/run-linux-fixture.sh "$arch" "$work/run" tests/math_ops.c "$work/math.o" -lm
+    fi
+    if [[ $arch == x86_64 || ${1:-} == --cross ]]; then
+        scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" -fno-builtin tests/typed_math_run.c "$work/math.o"
+    fi
+done
+"$host" "$work/math.ccoil" remainder_of x86_64 report --typed --libm >"$work/one.o"
+test "$(nm -u "$work/one.o" | awk '{print $NF}')" = fmod
+for op in power_of remainder_of; do
+    if "$host" "$work/math.ccoil" "$op" x86_64 --typed >"$work/bad.o" 2>"$work/error"; then
+        echo "accepted unbound $op" >&2
+        exit 1
+    fi
+    test ! -s "$work/bad.o"
+    grep -q 'requires --libm' "$work/error"
+done
+if "$host" "$work/math.ccoil" power_of x86_64 pow --typed --libm >"$work/bad.o" 2>"$work/error"; then
+    echo "expected rejection of conflicting math and reporter symbols" >&2
+    exit 1
+fi
+test ! -s "$work/bad.o"
+grep -q 'conflicts with math import' "$work/error"
+echo "direct typed math imports passed"
