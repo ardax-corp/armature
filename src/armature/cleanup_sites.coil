@@ -1,22 +1,24 @@
 // Bind cleanup regions to machine calls in final layout order. The graph
 // validator has already proved each protected call uses only register
-// arguments and the first one is the owner to release.
+// arguments. Each selected argument is an owner to release on unwind.
 use armature::Artifact;
 use armature::Code;
 use armature::cfi::Cleanup;
 use armature::ir::Error;
 use armature::machine::Machine;
 use collections::map::HashMap;
+use armature::ir::check_symbol;
 
 shared class Sites {
-    plan: Vec<(int, string, string)>,
+    plan: Vec<(int, string, Vec<(int, string)>)>,
     ordinal: int,
     ranges: Vec<(int, int)>,
 }
 
 impl Sites {
-    /// Sorted triples of zero-based direct call ordinal, callee and release.
-    pub static fn new(Vec<(int, string, string)> plan) -> Sites {
+    /// Sorted by direct-call ordinal. Each call lists (argument, release)
+    /// pairs in cleanup order, independent of register order.
+    pub static fn new(Vec<(int, string, Vec<(int, string)>)> plan) -> Sites {
         return new Sites(plan, 0, Vec::with_capacity(plan.len()));
     }
 
@@ -31,16 +33,26 @@ impl Sites {
         self.ordinal = ordinal + 1;
         let next = self.ranges.len();
         if next < self.plan.len() {
-            let (expected, callee, _) = self.plan[next];
-            if ordinal == expected && name == callee {
+            let (expected, callee, owners) = self.plan[next];
+            if ordinal == expected && name == callee && owners.len() != 0 {
                 // The frame pointer remains the CFA base. This aligned
                 // scratch area also exists when the unwinder enters the pad.
-                m.frame(code, 16, true);
-                m.stack(code, m.abi.args[0], 0, true);
+                let size = m.abi.aligned((owners.len() + 1) * 8);
+                m.frame(code, size, true);
+                for i in 0..owners.len() {
+                    let (arg, _) = owners[i];
+                    if arg < 0 || arg >= m.abi.args.len() {
+                        // Leave this ordinal unmatched so finish rejects it.
+                        m.frame(code, size, false);
+                        call(code, m, name);
+                        return;
+                    }
+                    m.stack(code, m.abi.args[arg], i, true);
+                }
                 let start = code.offset();
                 call(code, m, name);
                 self.ranges.push((start, code.offset()));
-                m.frame(code, 16, false);
+                m.frame(code, size, false);
                 return;
             }
         }
@@ -67,12 +79,25 @@ impl Sites {
             if start >= end || end > size {
                 raise Error::BadBody;
             }
-            let (_, _, release) = self.plan[i];
-            let landing = pads.get_or(release, -1);
+            let (_, _, owners) = self.plan[i];
+            // The save sequence normalizes register positions. Only the
+            // ordered release names matter. NUL cannot occur in a symbol,
+            // so boundaries remain unique even for overlapping prefixes.
+            let key = "";
+            for owner in owners {
+                let (_, release) = owner;
+                check_symbol(release)?;
+                if key == "" {
+                    key = release;
+                } else {
+                    key = key + "\0" + release;
+                }
+            }
+            let landing = pads.get_or(key, -1);
             if landing < 0 {
                 landing = code.offset();
-                let _ = pads.insert(release, landing);
-                emit_landing(code, m, release, call);
+                let _ = pads.insert(key, landing);
+                emit_releases(code, m, owners, call);
             }
             regions.push(new Cleanup(start, end, landing));
         }
@@ -80,15 +105,26 @@ impl Sites {
     }
 }
 
-// The landing pad runs in the still-active call frame. All supported ELF
-// ABIs deliver the exception in the result register. Preserve it across
-// release and pass it as the first argument to the unwinder.
 fn emit_landing(Code code, Machine m, string release, fn(Code, Machine, string) -> unit call) {
+    emit_releases(code, m, [(0, release)], call);
+}
+
+// All supported ELF ABIs deliver the exception in the result register.
+// The slot after the owners keeps it safe across every release call.
+fn emit_releases(
+    Code code,
+    Machine m,
+    Vec<(int, string)> owners,
+    fn(Code, Machine, string) -> unit call,
+) {
     let arg = m.abi.args[0];
-    m.stack(code, m.abi.result, 1, true);
-    m.stack(code, arg, 0, false);
-    call(code, m, release);
-    m.stack(code, arg, 1, false);
+    m.stack(code, m.abi.result, owners.len(), true);
+    for i in 0..owners.len() {
+        let (_, release) = owners[i];
+        m.stack(code, arg, i, false);
+        call(code, m, release);
+    }
+    m.stack(code, arg, owners.len(), false);
     call(code, m, "_Unwind_Resume");
     m.trap(code);
 }

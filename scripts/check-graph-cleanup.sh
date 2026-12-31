@@ -22,7 +22,13 @@ def readelf(option):
 
 symbols = {r[7]: (int(r[1], 16), int(r[2])) for r in map(str.split, readelf("-Ws").splitlines())
            if len(r) == 8 and r[3] == "FUNC" and r[6] != "UND"}
-assert set(symbols) == {"process", "choose"}, symbols
+# Callee, total number of calls, and release order for each protected site.
+plans = {
+    "process": ("step", 2, [["drop_first"], ["drop_second"]]),
+    "choose": ("step", 2, [["drop_first"]]),
+    "batch": ("batch_step", 1, [["drop_last", "drop_first", "drop_middle"]]),
+}
+assert set(symbols) == set(plans), symbols
 
 [section] = [s.split("]", 1)[1].split() for s in readelf("-WS").splitlines()
              if "] .gcc_except_table " in s]
@@ -45,7 +51,7 @@ for r in map(str.split, readelf("-Wr").splitlines()):
     elif r[2] == kind:
         # The unwinder looks up the byte immediately before the return PC.
         calls.append((int(r[0], 16) + width - 1, r[4]))
-assert len(tables) == 2 and len(set(tables.values())) == 2, tables
+assert len(tables) == len(set(tables.values())) == len(plans), tables
 
 def uleb(stream):
     value = 0
@@ -58,7 +64,8 @@ def uleb(stream):
 
 stream = BytesIO(data)
 for name, (base, length) in symbols.items():
-    count = 2 if name == "process" else 1
+    callee, total, releases = plans[name]
+    count = len(releases)
     site = tables[base]
     stream.seek(site)
     assert stream.read(3) == bytes([255, 255, 1]), (name, data)
@@ -66,7 +73,7 @@ for name, (base, length) in symbols.items():
     end = stream.tell() + payload
     assert end <= min((x for x in tables.values() if x > site), default=size)
     local = [(pc - base, target) for pc, target in calls if base <= pc < base + length]
-    assert sum(target == "step" for _, target in local) == 2, local
+    assert sum(target == callee for _, target in local) == total, local
     last = 0
     pads = []
     for _ in range(count):
@@ -75,12 +82,12 @@ for name, (base, length) in symbols.items():
         last = start + span
         assert 0 < landing < length, (name, landing)
         pads.append(landing)
-        assert span == width + (arch == "x86_64") and (last - 1, "step") in local, local
+        assert span == width + (arch == "x86_64") and (last - 1, callee) in local, local
     assert stream.tell() == end and len(set(pads)) == count, name
-    # Each landing pad releases exactly its own owner and resumes unwinding.
-    for landing, release in zip(pads, ["drop_first", "drop_second"]):
+    # Each landing pad releases its owners in order, then resumes unwinding.
+    for landing, release in zip(pads, releases):
         limit = min((p for p in pads if p > landing), default=length)
-        assert [target for pc, target in local if landing <= pc < limit] == [release, "_Unwind_Resume"], local
+        assert [target for pc, target in local if landing <= pc < limit] == release + ["_Unwind_Resume"], local
 PYTHON
 }
 

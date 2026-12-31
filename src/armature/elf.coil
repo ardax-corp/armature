@@ -15,7 +15,7 @@ use armature::dwarf::build as debug_sections;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::protected_graph;
-pub use armature::cleanup_plan::OnUnwind;
+pub use armature::cleanup_plan::{OnUnwind, ReleaseArg};
 use armature::builtins::Native;
 use armature::Artifact;
 use armature::Relocation;
@@ -987,6 +987,19 @@ impl Module {
         if actions.len() == 0 {
             return self.graph(name, g);
         }
+        let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
+        for action in actions {
+            owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
+        }
+        return self.graph_cleanup_args(name, g, owners);
+    }
+
+    /// Release selected I64 call arguments in the order listed for each
+    /// call. Argument positions are zero-based and must be distinct per call.
+    pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
+        if actions.len() == 0 {
+            return self.graph(name, g);
+        }
         let profile = match self.profile {
             Some(p) => p,
             None => {
@@ -994,10 +1007,11 @@ impl Module {
             },
         };
         let pending = self.unit.graph_signatures(name, g)?;
+        let params: Vec<Width> = [Width::I64];
         for action in actions {
-            self.unit.stage_call(pending, action.release, [Width::I64], Width::Void)?;
+            self.unit.stage_call(pending, action.release, params, Width::Void)?;
         }
-        self.unit.stage_call(pending, "_Unwind_Resume", [Width::I64], Width::Void)?;
+        self.unit.stage_call(pending, "_Unwind_Resume", params, Width::Void)?;
         let (body, regions) = protected_graph(profile, g, actions)?;
         let id = self.define_cleanup(name, body, regions)?;
         self.unit.commit_signatures(pending);

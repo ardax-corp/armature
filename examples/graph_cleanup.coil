@@ -2,6 +2,7 @@ use armature::builtins::{Native, linux_target};
 use env::args;
 use armature::elf::Module;
 use armature::elf::OnUnwind;
+use armature::elf::ReleaseArg;
 use armature::ir::Binary;
 use armature::ir::Error;
 use armature::graph::Block;
@@ -53,6 +54,20 @@ fn main() {
         "choose",
         new Graph([entry, yes, no], w),
         [new OnUnwind(1, id, "drop_first")],
+    )?;
+    // Release positions refer to the outgoing arguments of batch_step,
+    // even when the call permutes the incoming registers.
+    let batch = Block::new([w, w, w, w, w, w]);
+    let result = batch.push(Node::Direct("batch_step", [5, 1, 0, 4, 3, 2], w));
+    batch.exit = Exit::Return(result);
+    let _ = m.graph_cleanup_args(
+        "batch",
+        new Graph([batch], w),
+        [
+            new ReleaseArg(0, result, 5, "drop_last"),
+            new ReleaseArg(0, result, 0, "drop_first"),
+            new ReleaseArg(0, result, 2, "drop_middle"),
+        ],
     )?;
     if write_all(stdout(), m.finish()).is_err() {
         raise Error::Unsupported("write failed");

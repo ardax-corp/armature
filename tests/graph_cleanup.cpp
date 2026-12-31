@@ -1,5 +1,4 @@
-// Distinguish two protected calls to the same function and an unprotected
-// call in the alternate branch. All four paths can throw through the graph.
+// Check per-call cleanup, unprotected calls and ordered release of multiple owners.
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -10,8 +9,9 @@
 using Word = int64_t;
 extern "C" Word process(Word owner, Word x);
 extern "C" Word choose(Word owner, Word x);
+extern "C" Word batch(Word, Word, Word, Word, Word, Word);
 
-enum Event { Step, LeaveStep, First, Second, LeaveCaller, Caught, Destroyed };
+enum Event { Step, LeaveStep, First, Second, Last, Middle, LeaveCaller, Caught, Destroyed };
 static Event events[10];
 static unsigned count;
 static Word handle, input;
@@ -60,6 +60,30 @@ extern "C" void drop_second(Word owner) noexcept {
     record(Second);
 }
 
+// The outgoing owners occupy positions 0, 2 and 5. Distinct high bits
+// expose truncation and accidental use of the incoming argument order.
+static constexpr Word middle = INT64_C(0x1234567887654321);
+static constexpr Word last = -INT64_C(0x3210000000000000);
+
+static Word run_batch(Word owner, Word x) {
+    return batch(middle, x, last, -3, 7, owner);
+}
+
+extern "C" Word batch_step(Word a, Word x, Word b, Word y, Word z, Word c) {
+    assert(a == handle && b == middle && c == last && y == 7 && z == -3);
+    return step(a, x);
+}
+
+extern "C" void drop_last(Word owner) noexcept {
+    assert(owner == last && std::uncaught_exceptions() == 1);
+    record(Last);
+}
+
+extern "C" void drop_middle(Word owner) noexcept {
+    assert(owner == middle && std::uncaught_exceptions() == 1);
+    record(Middle);
+}
+
 using Graph = Word (*)(Word, Word);
 static void normal(Graph graph) {
     throw_on = 0;
@@ -99,5 +123,7 @@ int main() {
         check(process, -wide, 2, {Step, LeaveStep, Step, LeaveStep, Second, LeaveCaller, Caught, Destroyed});
         check(choose, wide, 1, {Step, LeaveStep, First, LeaveCaller, Caught, Destroyed});
         check(choose, 0, 1, {Step, LeaveStep, LeaveCaller, Caught, Destroyed});
+        check(run_batch, wide + 13, 1,
+              {Step, LeaveStep, Last, First, Middle, LeaveCaller, Caught, Destroyed});
     }
 }

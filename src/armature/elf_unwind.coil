@@ -14,7 +14,7 @@ use armature::cfi::Frames;
 use armature::cfi::Trace;
 use armature::cfi::Cleanup;
 use armature::cleanup_sites::Sites;
-use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
 use armature::fp::SaveMap;
@@ -211,7 +211,7 @@ fn begin_sites(Profile p, Sites sites, Code code) {
 fn protected_graph(
     Profile p,
     Graph g,
-    Vec<OnUnwind> actions,
+    Vec<ReleaseArg> actions,
 ) -> Result<(Artifact, Vec<Cleanup>), Error> {
     let types = verify_graph(g)?;
     let m = p.machine();

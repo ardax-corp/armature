@@ -1,4 +1,4 @@
-use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -9,6 +9,14 @@ use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use tests::assert;
+
+fn call(
+    int ordinal,
+    string name,
+    Vec<(int, string)> releases,
+) -> (int, string, Vec<(int, string)>) {
+    return (ordinal, name, releases);
+}
 
 test("cleanup ordinals count all named calls across blocks in emission order") {
     let w = Width::I64;
@@ -26,19 +34,19 @@ test("cleanup ordinals count all named calls across blocks in emission order") {
     next.exit = Exit::Return(last);
     let g = new Graph([b, next], w);
     let types = verify_graph(g)?;
-    let a = new OnUnwind(0, first, "drop_a");
-    let c = new OnUnwind(0, second, "drop_c");
-    let d = new OnUnwind(1, last, "drop_a");
-    let expected: Vec<(int, string, string)> = [
-        (1, "check", "drop_a"),
-        (3, "notify", "drop_c"),
-        (4, "fetch", "drop_a"),
+    let a = new ReleaseArg(0, first, 0, "drop_a");
+    let c = new ReleaseArg(0, second, 0, "drop_c");
+    let d = new ReleaseArg(1, last, 0, "drop_a");
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [
+        call(1, "check", [(0, "drop_a")]),
+        call(3, "notify", [(0, "drop_c")]),
+        call(4, "fetch", [(0, "drop_a")]),
     ];
     assert!(plan(g, types, [d, c, a], 6)? == expected);
     assert!(plan(g, types, [a, c, d], 6)? == expected);
-    assert!(plan(g, types, [c, d, new OnUnwind(0, second, "other")], 6).is_err());
-    assert!(plan(g, types, [new OnUnwind(0, first - 1, "release")], 6).is_err());
-    assert!(plan(g, types, [new OnUnwind(0, second - 1, "release")], 6).is_err());
+    assert!(plan(g, types, [c, d, new ReleaseArg(0, second, 0, "other")], 6).is_err());
+    assert!(plan(g, types, [new ReleaseArg(0, first - 1, 0, "release")], 6).is_err());
+    assert!(plan(g, types, [new ReleaseArg(0, second - 1, 0, "release")], 6).is_err());
 }
 
 test("cleanup sites must name local call results with valid release symbols") {
@@ -50,14 +58,14 @@ test("cleanup sites must name local call results with valid release symbols") {
     let types = verify_graph(g)?;
     assert!(plan(g, types, Vec::new(), 6).is_err());
     for action in [
-        new OnUnwind(-1, id, "release"),
-        new OnUnwind(1, id, "release"),
-        new OnUnwind(0, -1, "release"),
-        new OnUnwind(0, 0, "release"),
-        new OnUnwind(0, v, "release"),
-        new OnUnwind(0, id + 1, "release"),
-        new OnUnwind(0, id, ""),
-        new OnUnwind(0, id, "bad\0name"),
+        new ReleaseArg(-1, id, 0, "release"),
+        new ReleaseArg(1, id, 0, "release"),
+        new ReleaseArg(0, -1, 0, "release"),
+        new ReleaseArg(0, 0, 0, "release"),
+        new ReleaseArg(0, v, 0, "release"),
+        new ReleaseArg(0, id + 1, 0, "release"),
+        new ReleaseArg(0, id, 0, ""),
+        new ReleaseArg(0, id, 0, "bad\0name"),
     ] {
         assert!(plan(g, types, [action], 6).is_err());
     }
@@ -76,11 +84,37 @@ test("cleanup wrappers require an I64 owner and a register-only integer ABI") {
     b.exit = Exit::Return(wide);
     let g = new Graph([b], w);
     let types = verify_graph(g)?;
-    let action = new OnUnwind(0, wide, "release");
+    let action = new ReleaseArg(0, wide, 0, "release");
     assert!(plan(g, types, [action], 6).is_err());
-    let expected: Vec<(int, string, string)> = [(0, "wide", "release")];
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [call(0, "wide", [(0, "release")])];
     assert!(plan(g, types, [action], 8)? == expected);
     for id in (wide + 1)..types[0].len() {
-        assert!(plan(g, types, [new OnUnwind(0, id, "release")], 8).is_err());
+        assert!(plan(g, types, [new ReleaseArg(0, id, 0, "release")], 8).is_err());
+    }
+}
+
+test("interleaved release actions preserve the supplied order within each call") {
+    let w = Width::I64;
+    let b = Block::new([Width::I32, w, w]);
+    let first = b.push(Node::Direct("left", [0, 1, 2, 1], w));
+    let last = b.push(Node::Direct("right", [first, 0, 2], w));
+    b.exit = Exit::Return(last);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseArg> = [
+        new ReleaseArg(0, last, 2, "drop"),
+        new ReleaseArg(0, first, 3, "third"),
+        new ReleaseArg(0, first, 1, "first"),
+        new ReleaseArg(0, last, 0, "drop"),
+        new ReleaseArg(0, first, 2, "second"),
+    ];
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [
+        call(0, "left", [(3, "third"), (1, "first"), (2, "second")]),
+        call(1, "right", [(2, "drop"), (0, "drop")]),
+    ];
+    assert!(plan(g, types, actions, 6)? == expected);
+    for arg in [-1, 0, 3, 4] {
+        let bad = new ReleaseArg(0, first, arg, "bad");
+        assert!(plan(g, types, [actions[1], actions[0], bad], 6).is_err());
     }
 }

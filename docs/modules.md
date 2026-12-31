@@ -692,18 +692,45 @@ result and the caller remains responsible for the owner. On unwind the
 landing pad calls the nonthrowing C function `void release_row(int64_t)`
 once and resumes the same exception. Other calls, including calls to
 `read_row` at different locations, remain unprotected unless listed.
-Give each protected call one action. Calls in a function that use the
-same release symbol share a landing pad.
+Give each protected call one `OnUnwind` action.
 
-Protected calls currently require `Node::Direct`, an I64 first argument,
-I32 or I64 remaining arguments, and an I32, I64 or Void result. All
-arguments must fit in integer registers (six total on x86-64, eight on
-AArch64 and RV64). These limits only apply to annotated calls. An empty
-action list works like `Module.graph`. The frontend must identify the
-owners explicitly.
+#### Release several arguments on unwind
+
+Use `Module.graph_cleanup_args` with `ReleaseArg` from `armature::elf`
+to protect any subset of the call's I64 arguments. For example, suppose
+`copy_rows(source, destination, index)` borrows two handles. The following
+definition releases the destination before the source if the call throws.
+
+```coil
+let w = Width::I64;
+let b = Block::new([w, w, w]);
+let call = b.push(Node::Direct("copy_rows", [0, 1, 2], w));
+b.exit = Exit::Return(call);
+let id = m.graph_cleanup_args("copy", new Graph([b], w), [
+    new ReleaseArg(0, call, 1, "drop_destination"),
+    new ReleaseArg(0, call, 0, "drop_source"),
+])?;
+```
+
+The third field indexes the call's argument list starting at zero.
+Each position may appear once per call. Actions for the same call run
+in the order listed, even when interleaved with actions for other calls.
+Two positions holding the same handle require two independent ownership
+obligations. A cleanup must never throw. The first-argument shorthand
+`OnUnwind(block, value, release)` corresponds to
+`ReleaseArg(block, value, 0, release)`.
+
+The emitter reserves one eight-byte slot per protected argument plus one
+for the exception, rounded up to a multiple of 16 bytes, around the call.
+Calls in a function with the same ordered release symbols share a landing
+pad. Both APIs currently require `Node::Direct`, I32 or I64 arguments
+and an I32, I64 or Void result. All arguments must fit in integer
+registers (six total on x86-64, eight on AArch64 and RV64). These limits
+only apply to annotated calls. An empty action list works like
+`Module.graph`. The frontend must identify the owners explicitly.
 
 See [the complete graph example](../examples/graph_cleanup.coil) for
-two different handlers and a conditional call. Run
+multiple owners, different handlers and a conditional call. Run
 `scripts/check-graph-cleanup.sh --cross` with the tools described above
 to check call ranges and throw through the generated functions on all
 three Linux targets.

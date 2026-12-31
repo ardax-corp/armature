@@ -14,14 +14,23 @@ class OnUnwind {
     pub release: string,
 }
 
-fn ordered(Vec<OnUnwind> actions) -> Vec<OnUnwind> {
+/// Release a zero-based argument position if the callee unwinds.
+/// Actions for one call run in the order supplied by the caller.
+class ReleaseArg {
+    pub block: int,
+    pub value: int,
+    pub argument: int,
+    pub release: string,
+}
+
+fn ordered(Vec<ReleaseArg> actions) -> Vec<ReleaseArg> {
     for i in 1..actions.len() {
         let a = actions[i - 1];
         let b = actions[i];
         if a.block > b.block || (a.block == b.block && a.value > b.value) {
             // Stable sorts avoid packing two graph IDs into one integer.
-            let local = sort_by(actions, fn (OnUnwind item) => item.value);
-            return sort_by(local, fn (OnUnwind item) => item.block);
+            let local = sort_by(actions, fn (ReleaseArg item) => item.value);
+            return sort_by(local, fn (ReleaseArg item) => item.block);
         }
     }
     return actions;
@@ -31,11 +40,15 @@ fn integer(Width w) -> bool {
     return w == Width::I64 || w == Width::I32;
 }
 
-fn checked(Node node, Vec<Width> widths, int register_count) -> Result<string, Error> {
+fn checked(
+    Node node,
+    Vec<Width> widths,
+    int register_count,
+    Vec<ReleaseArg> sites,
+    int start,
+    int end,
+) -> Result<(string, Vec<(int, string)>), Error> {
     if let Node::Direct(name, args, result) = node {
-        if args.len() == 0 || widths[args[0]] != Width::I64 {
-            raise Error::Unsupported("unwind cleanup requires an I64 first argument");
-        }
         if args.len() > register_count {
             raise Error::TooManyArguments(args.len());
         }
@@ -47,48 +60,70 @@ fn checked(Node node, Vec<Width> widths, int register_count) -> Result<string, E
         if !integer(result) && result != Width::Void {
             raise Error::Unsupported("unwind cleanup requires an I64, I32 or void result");
         }
-        return Ok(name);
+        if end - start > args.len() {
+            raise Error::Unsupported("more unwind cleanups than call arguments");
+        }
+        let releases: Vec<(int, string)> = Vec::with_capacity(end - start);
+        for i in start..end {
+            let action = sites[i];
+            let pos = action.argument;
+            if pos < 0 || pos >= args.len() || widths[args[pos]] != Width::I64 {
+                raise Error::Unsupported("unwind cleanup requires an I64 argument");
+            }
+            // At most one prior release per argument register. Distinct
+            // positions can carry the same value but own separate references.
+            for previous in releases {
+                let (other, _) = previous;
+                if other == pos {
+                    raise Error::Unsupported("duplicate unwind cleanup for argument");
+                }
+            }
+            releases.push((pos, action.release));
+        }
+        return Ok((name, releases));
     }
     raise Error::Unsupported("unwind cleanup requires a direct scalar call");
 }
 
 /// Use the widths returned by verify_graph for this exact graph. The
-/// resulting triples are (direct call ordinal, callee, release symbol).
+/// resulting triples are (direct call ordinal, callee, ordered releases).
 fn plan(
     Graph g,
     Vec<Vec<Width>> types,
-    Vec<OnUnwind> actions,
+    Vec<ReleaseArg> actions,
     int register_count,
-) -> Result<Vec<(int, string, string)>, Error> {
+) -> Result<Vec<(int, string, Vec<(int, string)>)>, Error> {
     if actions.len() == 0 {
         raise Error::Unsupported("expected at least one unwind cleanup");
     }
     let sites = ordered(actions);
-    for i in 0..sites.len() {
-        let action = sites[i];
+    for action in sites {
         let b = action.block;
         let v = action.value;
         if b < 0 || b >= g.blocks.len() || v < g.blocks[b].params.len() || v >= types[b].len() {
             raise Error::InvalidLocal(b, v);
         }
-        if i > 0 && b == sites[i - 1].block && v == sites[i - 1].value {
-            raise Error::Unsupported("duplicate unwind cleanup for call");
-        }
         check_symbol(action.release)?;
     }
     // Only direct calls, including unprotected packed calls, occupy a
     // direct relocation. Stop as soon as the final action has been found.
-    let out: Vec<(int, string, string)> = Vec::with_capacity(sites.len());
+    let out: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
     let ordinal = 0;
+    let next = 0;
     for b in 0..g.blocks.len() {
         let block = g.blocks[b];
         let value = block.params.len();
         for node in block.nodes {
-            let action = sites[out.len()];
+            let action = sites[next];
             if action.block == b && action.value == value {
-                let name = checked(node, types[b], register_count)?;
-                out.push((ordinal, name, action.release));
-                if out.len() == sites.len() {
+                let start = next;
+                next += 1;
+                while next < sites.len() && sites[next].block == b && sites[next].value == value {
+                    next += 1;
+                }
+                let (name, releases) = checked(node, types[b], register_count, sites, start, next)?;
+                out.push((ordinal, name, releases));
+                if next == sites.len() {
                     return Ok(out);
                 }
             }

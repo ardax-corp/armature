@@ -3,6 +3,7 @@ use armature::builtins::Native;
 use armature::dwarf::Line;
 use armature::elf::Module;
 use armature::elf::OnUnwind;
+use armature::elf::ReleaseArg;
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Exit;
@@ -66,4 +67,61 @@ test("empty cleanup uses ordinary lowering even without an unwind profile") {
     assert!(matches!(Ok(0), plain.graph_cleanup("invoke", calls(), Vec::new())));
     let _ = reference.graph("invoke", calls())?;
     assert!(plain.finish() == reference.finish());
+}
+
+test("identical release sequences share a pad even with different argument orders") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_args(
+            "invoke",
+            calls(),
+            [
+                new ReleaseArg(0, 3, 0, "inner"),
+                new ReleaseArg(0, 2, 1, "inner"),
+                new ReleaseArg(0, 2, 0, "outer"),
+                new ReleaseArg(0, 3, 1, "outer"),
+            ],
+        )?;
+        let sites = m.call_sites(id)?;
+        let names = ["step", "step", "inner", "outer", "_Unwind_Resume"];
+        assert!(sites.len() == names.len());
+        for i in 0..sites.len() {
+            let (_, symbol) = sites[i];
+            assert!(symbol == names[i]);
+        }
+    }
+}
+
+test("distinct release sequences get independent pads and repeated callbacks stay distinct") {
+    let m = Module::unwind(Native::SystemV64);
+    let id = m.graph_cleanup_args(
+        "invoke",
+        calls(),
+        [
+            new ReleaseArg(0, 2, 1, "ab"),
+            new ReleaseArg(0, 2, 0, "ab"),
+            new ReleaseArg(0, 3, 1, "a"),
+            new ReleaseArg(0, 3, 0, "bab"),
+        ],
+    )?;
+    let sites = m.call_sites(id)?;
+    let names = ["step", "step", "ab", "ab", "_Unwind_Resume", "a", "bab", "_Unwind_Resume"];
+    assert!(sites.len() == names.len());
+    for i in 0..sites.len() {
+        let (_, symbol) = sites[i];
+        assert!(symbol == names[i]);
+    }
+}
+
+test("failure on a later cleanup leaves the module ready for retry") {
+    let m = Module::unwind(Native::SystemV64);
+    let before = m.finish();
+    let a = new ReleaseArg(0, 2, 1, "release");
+    let b = new ReleaseArg(0, 2, 0, "step");
+    assert!(m.graph_cleanup_args("invoke", calls(), [a, b]).is_err());
+    assert!(m.graph_cleanup_args("invoke", calls(), [a, a]).is_err());
+    assert!(before == m.finish());
+    let _ = m.declare("release", Vec::new(), Width::I32)?;
+    let id = m.graph_cleanup_args("invoke", calls(), [new ReleaseArg(0, 2, 1, "free_owner")])?;
+    assert!(id == 0);
 }
