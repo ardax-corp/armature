@@ -1,4 +1,5 @@
 #include "typed_checked.h"
+extern long long typed_two_powers(long long, long long, long long);
 extern long long typed_series(long long, long long);
 // The compiler stores float32 in an F64 word and rounds explicitly.
 extern double typed_accumulate(double, double, double);
@@ -68,6 +69,17 @@ int main(void) {
                 int y = n < b ? a : x;
                 expected += x ^ y;
             }
+        }
+    }
+    if (typed_checked_power(0, 0) != 1 || typed_checked_power(min, 0) != 1 ||
+        typed_checked_power(min, 1) != min || typed_checked_power(-2, 63) != min ||
+        typed_checked_power(-1, 9223372036854775807LL) != -1) return 20;
+    for (long long x = -8; x <= 8; ++x) {
+        long long a = 1, b = 1;
+        for (int n = 0; n <= 16; ++n) {
+            if (typed_checked_power(x, n) != a || typed_two_powers(x, n, x + 1) != (a ^ b) + n) return 21;
+            a *= x;
+            b *= x + 1;
         }
     }
     return 0;

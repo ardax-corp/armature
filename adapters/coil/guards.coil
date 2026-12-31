@@ -2,6 +2,7 @@ use armature::checked::Arithmetic;
 use armature::checked::overflow_bit;
 use armature::ir::Extension;
 use coil::sites::Trace;
+use coil::power_loop::power_loop;
 use collections::set::HashSet;
 
 // A private synthetic output marks an ownership snapshot. During SSA
@@ -182,7 +183,18 @@ fn combine(int prior, int reason) -> int {
 
 // CNMIR numeric host operations can wrap even alongside checked
 // arithmetic. Site IDs stay stable through phi localization and splits.
-fn site_reason(Block b, Binary op, int rhs, int site, HashSet<int> wrapping) -> int {
+fn site_reason(
+    Block b,
+    Binary op,
+    int rhs,
+    int site,
+    HashSet<int> wrapping,
+    Vec<GuardSite> guards,
+) -> int {
+    if guards.len() != 0 && site >= 0 && guards[site].power {
+        // Negative exponent and product overflow need different reasons.
+        return 0;
+    }
     let kind = reason_for(op, literal(b, rhs));
     if kind >= 0 && wrapping.contains(site) {
         return -1;
@@ -190,7 +202,7 @@ fn site_reason(Block b, Binary op, int rhs, int site, HashSet<int> wrapping) -> 
     return kind;
 }
 
-fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping) -> int {
+fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping, Vec<GuardSite> guards) -> int {
     let i = 0;
     let prior = -1;
     for node in b.nodes {
@@ -200,7 +212,7 @@ fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping) -> int {
             return 0;
         }
         if let Node::Apply(op, _, rhs) = node {
-            prior = combine(prior, site_reason(b, op, rhs, sites[i], wrapping));
+            prior = combine(prior, site_reason(b, op, rhs, sites[i], wrapping, guards));
             if prior == 0 {
                 break;
             }
@@ -232,6 +244,7 @@ class GuardSite {
     pub handler: string,
     pub key: int,
     pub log: Option<TrapLog>,
+    pub power: bool,
 }
 
 fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
@@ -273,7 +286,7 @@ fn split_checks(
         let reason = if row.len() == 0 {
             -1
         } else {
-            block_reason(block, row, wrapping)
+            block_reason(block, row, wrapping, guards)
         };
         reasons.push(reason);
         common = combine(common, reason);
@@ -312,14 +325,20 @@ fn split_checks(
                 ids.push(-1);
                 continue;
             }
-            let rewritten = remap_node(node, ids);
-            let result = b.push(rewritten);
+            // The input marker describes the two operands only. Replace it
+            // with the loop before any optimization or machine lowering.
+            let power = guards.len() != 0 && location >= 0 && guards[location].power;
+            let result = if power {
+                -1
+            } else {
+                b.push(remap_node(node, ids))
+            };
             ids.push(result);
-            if last[at] >= 0 {
+            if !power && last[at] >= 0 {
                 active.push(at);
             }
             if let Node::Apply(op, a, c) = node {
-                let kind = site_reason(src, op, c, location, wrapping);
+                let kind = site_reason(src, op, c, location, wrapping, guards);
                 if kind < 0 {
                     continue;
                 }
@@ -350,20 +369,8 @@ fn split_checks(
                     }
                     out.push(exit);
                 }
-                let (bad, zero) = guard(b, op, ids[a], ids[c], result);
-                let metadata: Vec<int> = Vec::new();
-                if kind == 0 {
-                    let bit = b.push(Node::Convert(Conversion::ZeroExtend, zero));
-                    let overflow = b.push(Node::Const(Width::I64, 1));
-                    metadata.push(b.push(Node::Apply(Binary::Add, overflow, bit)));
-                } else if common == 0 {
-                    metadata.push(b.push(Node::Const(Width::I64, kind)));
-                }
-                let site = b.push(Node::Const(Width::I64, trace.record(number)));
-                metadata.push(site);
-                for word in owners {
-                    metadata.push(word);
-                }
+                let x = ids[a];
+                let y = ids[c];
                 let params: Vec<Width> = Vec::new();
                 let args: Vec<int> = Vec::new();
                 let live: Vec<int> = Vec::new();
@@ -376,7 +383,49 @@ fn split_checks(
                     }
                 }
                 active = live;
-                b.exit = Exit::Branch(bad, new Edge(fail, metadata), new Edge(out.len(), args));
+                if power {
+                    let w = Width::I64;
+                    let zero = b.push(Node::Const(w, 0));
+                    let one = b.push(Node::Const(w, 1));
+                    let negative = b.push(Node::Apply(Binary::LtS, y, zero));
+                    let reason = b.push(Node::Const(w, 3));
+                    let site = b.push(Node::Const(w, number));
+                    let start = out.len();
+                    let initial: Vec<int> = [x, y, one];
+                    for arg in args {
+                        initial.push(arg);
+                    }
+                    b.exit = Exit::Branch(
+                        negative,
+                        new Edge(fail, [reason, site]),
+                        new Edge(start, initial),
+                    );
+                    let keep = last[at] >= 0;
+                    for part in power_loop(start, start + 4, params, keep, fail, number) {
+                        out.push(part);
+                    }
+                    if keep {
+                        ids[at] = params.len();
+                        params.push(w);
+                        active.push(at);
+                    }
+                } else {
+                    let (bad, zero) = guard(b, op, x, y, result);
+                    let metadata: Vec<int> = Vec::new();
+                    if kind == 0 {
+                        let bit = b.push(Node::Convert(Conversion::ZeroExtend, zero));
+                        let overflow = b.push(Node::Const(Width::I64, 1));
+                        metadata.push(b.push(Node::Apply(Binary::Add, overflow, bit)));
+                    } else if common == 0 {
+                        metadata.push(b.push(Node::Const(Width::I64, kind)));
+                    }
+                    let site = b.push(Node::Const(Width::I64, trace.record(number)));
+                    metadata.push(site);
+                    for word in owners {
+                        metadata.push(word);
+                    }
+                    b.exit = Exit::Branch(bad, new Edge(fail, metadata), new Edge(out.len(), args));
+                }
                 out[current] = b;
                 current = out.len();
                 b = Block::new(params);

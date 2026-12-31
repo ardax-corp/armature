@@ -10,6 +10,7 @@ roots=typed_accumulate,typed_compare,typed_scale,typed_different
 roots+=,typed_checked_add,typed_checked_sub,typed_checked_mul,typed_checked_neg
 roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_right,typed_series
 roots+=,typed_pick_int,typed_pick_float,typed_pick_bool,typed_truncate,typed_checked_choices,typed_flag_word
+roots+=,typed_checked_power,typed_two_powers
 "${COIL:-coil}" compile --auto-par off --fold-calls off "$src" -o "$work/direct.ccoil"
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for flags in 0 3; do

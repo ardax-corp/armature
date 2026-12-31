@@ -147,7 +147,21 @@ fn typed_flag_word(bool x) -> int {
     return x as int;
 }
 
+#[inline(never)]
+fn typed_checked_power(int base, int exponent) -> int {
+    return base ** exponent;
+}
+
+#[inline(never)]
+fn typed_two_powers(int x, int n, int y) -> int {
+    let a = x ** n;
+    let b = y ** n;
+    return (a ^ b) + n;
+}
+
 fn main() {
+    let _ = typed_checked_power(3, 5);
+    let _ = typed_two_powers(2, 4, 3);
     let _ = typed_flag_word(false);
     let _ = typed_pick_int(false, 5, 2);
     let _ = typed_pick_float(true, 1.0, 0.0);

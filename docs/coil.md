@@ -1093,6 +1093,7 @@ roots=typed_accumulate,typed_compare,typed_scale,typed_different
 roots+=,typed_checked_add,typed_checked_sub,typed_checked_mul,typed_checked_neg
 roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_right,typed_series
 roots+=,typed_pick_int,typed_pick_float,typed_pick_bool,typed_truncate,typed_checked_choices,typed_flag_word
+roots+=,typed_checked_power,typed_two_powers
 "$host" --source adapters/fixtures/direct.coil "$roots" x86_64 \
     --typed --optimize --unwind-tables --debug-lines >target/direct.o
 cc -std=c11 -O2 tests/typed_direct_run.c target/direct.o -o target/direct
@@ -1136,7 +1137,8 @@ Conversions follow Coil's scalar semantics.
   Use a numeric cast for a change of numeric value.
 
 Signed integer addition, subtraction, multiplication, negation, division,
-remainder and shifts use [checked operations](handoff.md#checked-arithmetic-111).
+remainder, [integer exponentiation](handoff.md#integer-powers-112) and
+shifts use [checked operations](handoff.md#checked-arithmetic-111).
 To receive the [failure reason](#integer-traps) and the function-local
 MIR destination ID, insert a reporter symbol after the target, for example
 `x86_64 report --typed`, and link an `int64_t report(int64_t, int64_t)`
@@ -1144,7 +1146,7 @@ implementation. Returning from the reporter triggers a native trap.
 With `--debug-lines`, the reporter call and trap refer to the arithmetic
 expression when Coil has a source span.
 
-The exact compiled MIR determines eligibility. Exponentiation, managed
+The exact compiled MIR determines eligibility. Floating power and remainder, managed
 operations, indirect calls, multiword results, cleanup bodies and panic
 propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit

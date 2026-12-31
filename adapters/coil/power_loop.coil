@@ -1,0 +1,75 @@
+// Exponentiation by squaring over (factor, exponent, product), followed
+// by any local values the enclosing expression needs after the loop.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::checked::Arithmetic;
+use armature::checked::overflow_bit;
+
+fn state(int dest, int factor, int exponent, int product, int carry) -> Edge {
+    let args: Vec<int> = [factor, exponent, product];
+    for i in 0..carry {
+        args.push(3 + i);
+    }
+    return new Edge(dest, args);
+}
+
+// Before localization, the regular guard pass will check these products.
+// Already localized graphs use the supplied failure block directly.
+fn product_exit(Block b, int x, int y, int low, Edge next, int fail, int site) -> Exit {
+    if fail < 0 {
+        return Exit::Jump(next);
+    }
+    let w = Width::I64;
+    let bad = overflow_bit(b, w, Extension::Signed, Arithmetic::Mul, x, y, low);
+    let reason = b.push(Node::Const(w, 1));
+    let location = b.push(Node::Const(w, site));
+    return Exit::Branch(bad, new Edge(fail, [reason, location]), next);
+}
+
+fn power_loop(int start, int done, Vec<Width> carry, bool keep, int fail, int site) -> Vec<Block> {
+    let w = Width::I64;
+    let params: Vec<Width> = [w, w, w];
+    let results: Vec<int> = [];
+    for i in 0..carry.len() {
+        params.push(carry[i]);
+        results.push(3 + i);
+    }
+    if keep {
+        results.push(2);
+    }
+    let n = carry.len();
+    let test = Block::new(params);
+    let bit = test.push(Node::Const(w, 1));
+    let low = test.push(Node::Apply(Binary::And, 1, bit));
+    let odd = test.push(Node::Apply(Binary::Eq, low, bit));
+    test.exit = Exit::Branch(odd, state(start + 1, 0, 1, 2, n), state(start + 2, 0, 1, 2, n));
+
+    let multiply = Block::new(params);
+    let product = multiply.push(Node::Apply(Binary::Mul, 2, 0));
+    multiply.exit = product_exit(
+        multiply,
+        2,
+        0,
+        product,
+        state(start + 2, 0, 1, product, n),
+        fail,
+        site,
+    );
+
+    // Skip the final square: it could overflow even for a valid result.
+    let advance = Block::new(params);
+    let shift = advance.push(Node::Const(w, 1));
+    let more = advance.push(Node::Apply(Binary::LtU, shift, 1));
+    let rest = advance.push(Node::Apply(Binary::ShrU, 1, shift));
+    advance.exit = Exit::Branch(more, state(start + 3, 0, rest, 2, n), new Edge(done, results));
+
+    let square = Block::new(params);
+    let factor = square.push(Node::Apply(Binary::Mul, 0, 0));
+    square.exit = product_exit(square, 0, 0, factor, state(start, factor, 1, 2, n), fail, site);
+    return [test, multiply, advance, square];
+}

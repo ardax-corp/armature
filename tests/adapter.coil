@@ -318,7 +318,7 @@ test("explicit arithmetic checks share failure blocks only for matching reporter
     for name in ["first", "first", "second", "", ""] {
         let i = entry.nodes.len();
         last = entry.push(Node::Apply(Binary::Add, last, 1));
-        guards.push(new GuardSite(0, i, 100 + i, name, i, None));
+        guards.push(new GuardSite(0, i, 100 + i, name, i, None, false));
         widths.push(w);
     }
     entry.exit = Exit::Return(last);
@@ -343,6 +343,32 @@ test("explicit arithmetic checks share failure blocks only for matching reporter
             index += 1;
         } else {
             raise "missing arithmetic check";
+        }
+    }
+}
+
+test("typed power keeps its checks even for literal exponents and dead results") {
+    let w = Width::I64;
+    for n in [0, 1, 2, -1] {
+        let b = Block::new([w]);
+        let exponent = b.push(Node::Const(w, n));
+        let _ = b.push(Node::Apply(Binary::Mul, 0, exponent));
+        b.exit = Exit::Return(0);
+        let guards: Vec<GuardSite> = [new GuardSite(0, 1, 77, "report", 123, None, true)];
+        let widths: Vec<Width> = [w, w, w];
+        let g = explicit_checks(new Graph([b], w), [widths], guards);
+        let failures = 0;
+        for block in g.blocks {
+            if let Exit::Branch(_, yes, _) = block.exit {
+                if let Exit::Trap(_, _) = g.blocks[yes.target].exit {
+                    failures += 1;
+                    assert!(yes.args.len() == 2);
+                }
+            }
+        }
+        assert!(failures == 3);
+        for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            assert!(check_case(t, g).is_ok());
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Translate a closed scalar subset of Coil MIR to the public typed 1.11
+//! Translate a closed scalar subset of Coil MIR to the public typed 1.12
 //! protocol. No archive encoding, target registers or stack offsets here.
 use compiler::native_mir::{
     BlockId, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
@@ -8,6 +8,8 @@ use std::collections::{BTreeSet, HashMap};
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
 const CHECKED: i64 = 99;
+const IPOW: i64 = 100;
+const FEATURE_POWER: i64 = 2048;
 const CONST: i64 = 1;
 const CALL: i64 = 2;
 const PROMOTE: i64 = 3;
@@ -206,14 +208,21 @@ impl Group {
             -1
         };
         for (i, body) in bodies.iter().enumerate() {
-            group.body(&body.mir, i, &labels, lines, reporter).map_err(|e| format!("{}: {e}", body.name))?;
+            let power = group.body(&body.mir, i, &labels, lines, reporter)
+                .map_err(|e| format!("{}: {e}", body.name))?;
+            if power {
+                // Older readers still accept groups without powers.
+                group.words[2] = 12;
+                group.words[3] |= FEATURE_POWER;
+            }
         }
         Ok(group)
     }
 
     fn body(
         &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let mut power = false;
         let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
         out.push(starts[f.blocks.len()]);
@@ -296,6 +305,10 @@ impl Group {
                             (Ty::I64, Bin::Shr) => Some(37),
                             (Ty::I64, Bin::Div) => Some(41),
                             (Ty::I64, Bin::Rem) => Some(43),
+                            (Ty::I64, Bin::Pow) => {
+                                power = true;
+                                Some(IPOW)
+                            }
                             _ => None,
                         };
                         if let Some(tag) = checked {
@@ -412,7 +425,7 @@ impl Group {
                 other => return Err(format!("unsupported terminator {other:?}")),
             }
         }
-        Ok(())
+        Ok(power)
     }
 }
 

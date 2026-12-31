@@ -456,6 +456,14 @@ static void invalid_checked(void) {
     op[3] &= ~ARM_FEATURE_CHECKED;
     reject("x,report", op, COUNT(op), "requires ARM_FEATURE_CHECKED");
     op[3] |= ARM_FEATURE_CHECKED;
+    op[18] = ARM_IPOW;
+    reject("x,report", op, COUNT(op), "requires ARM_FEATURE_POWER");
+    op[3] |= ARM_FEATURE_POWER;
+    reject("x,report", op, COUNT(op), "version 1.12");
+    op[2] = 12;
+    op[3] &= ~ARM_FEATURE_CHECKED;
+    reject("x,report", op, COUNT(op), "and ARM_FEATURE_CHECKED");
+    op[3] |= ARM_FEATURE_CHECKED;
     op[18] = ARM_AND;
     reject("x,report", op, COUNT(op), "unsupported checked");
     op[18] = ARM_ADD;
@@ -699,7 +707,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 2048;
+    tiny[3] = 4096;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -917,14 +925,18 @@ int main(int argc, char **argv) {
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
     } else if (!strcmp(argv[3], "checked")) {
-        int64_t checks[] = {ARM_CHECKED_HEADER(2, 1),
+        int64_t checks[] = {ARM_POWER_HEADER(3, 1),
                             ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
                             ARM_I64, 2, ARM_I64, ARM_I64,
+                            ARM_F64, 3, ARM_I64, ARM_I64, ARM_F64,
                             ARM_I64, 2, ARM_I64, ARM_I64,
                             1, 3, ARM_CHECKED, ARM_MUL, 0, 1, -1, -1,
-                            ARM_ADD, 3, 1, ARM_INDIRECT, 2, 2, 2, 4, 0, ARM_RETURN, 5,
-                            1, 1, ARM_CHECKED, ARM_SUB, 0, 1, 77, -1, ARM_TRAP, 0, 1};
-        h = armature_compile_typed_v1(argv[1], "guarded,unused,prototype", checks, COUNT(checks), flags);
+                            ARM_ADD, 3, 1, ARM_INDIRECT, 2, 3, 2, 4, 0, ARM_RETURN, 5,
+                            1, 1, ARM_CHECKED, ARM_SUB, 0, 1, 77, -1, ARM_TRAP, 0, 1,
+                            1, 3, ARM_CHECKED, ARM_IPOW, 0, 1, 42, -1,
+                            ARM_SI_F64, 3, ARM_FADD, 2, 4, ARM_RETURN, 5};
+        h = armature_compile_typed_v1(argv[1], "guarded,unused,scaled_power,prototype",
+                                      checks, COUNT(checks), flags);
     } else if (!strcmp(argv[3], "cleanup")) {
         assert(cleanup[41] == ARM_CALL && cleanup[62] == ARM_CALL && cleanup[67] == ARM_CALL);
         assert(cleanup[88] == ARM_CALL && cleanup[92] == ARM_CALL);

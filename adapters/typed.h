@@ -70,6 +70,12 @@
 #define ARM_CHECKED_HEADER(defs, imports) \
     0x41524d54, 1, 11, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED), \
     0, (defs), (imports)
+/* v1.12 adds ARM_IPOW as an operation inside ARM_CHECKED only. */
+#define ARM_FEATURE_POWER 2048
+#define ARM_POWER_HEADER(defs, imports) \
+    0x41524d54, 1, 12, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED | \
+                       ARM_FEATURE_POWER), 0, (defs), (imports)
+#define ARM_IPOW 100
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */

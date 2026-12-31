@@ -38,8 +38,9 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6),
 [opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7),
 [fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8),
-[failure returns](handoff.md#failure-returns-110) (1.10, bit 9) and
-[checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10)
+[failure returns](handoff.md#failure-returns-110) (1.10, bit 9),
+[checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10) and
+[integer powers](handoff.md#integer-powers-112) (1.12, bit 11)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -63,7 +64,8 @@ and its existing rounding, ownership and calling conventions intact.
 ### Direct scalar producer
 
 The optional [Rust producer](../adapters/archive/src/typed.rs) connects
-Coil compiler bodies to the public 1.11 typed protocol. It converts MIR
+Coil compiler bodies to the public typed protocol. It requests 1.11
+for ordinary scalar groups and 1.12 for groups containing integer powers. It converts MIR
 phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
 each block signature. A local ID table is reused across blocks.
@@ -77,6 +79,13 @@ the values still needed after each selection. Both edges lead to the
 same block with the selected value first. This preserves incoming loop
 edges, keeps unused temporaries out of the block signature and requires
 no target-specific conditional move or new wire version.
+
+The typed and format 35 paths share the [power loop](../adapters/coil/power_loop.coil).
+Format 35 inserts the loop before assigning block-local IDs, so the usual
+guard pass checks its products. The typed path already has local IDs.
+It carries later uses alongside the factor, remaining exponent and
+accumulator. The negative exponent and both overflow edges share one
+failure block for the expression, including when source lines are enabled.
 
 Signed arithmetic carries a literal site
 and optional reporter. The Coil library splits blocks at checks and

@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.11 profile to compile a group of
+Use this experimental version 1.12 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -21,7 +21,7 @@ through ordinary imports. There is no implicit cleanup or required language runt
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
-uses the scalar and checked arithmetic subsets. The [format 35 bridge](coil.md#compile-in-process-on-linux)
+uses the scalar, checked arithmetic and integer power subsets. The [format 35 bridge](coil.md#compile-in-process-on-linux)
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
@@ -759,6 +759,34 @@ can share a failure block. The reporter still receives each check's own
 reason and literal site. The debug entry point keeps separate machine
 locations so the debugger can identify the failing expression. Supply
 a source map when those instruction addresses matter.
+
+## Integer powers (1.12)
+
+Use `ARM_POWER_HEADER(definitions, imports)` for signed I64 exponentiation.
+It adds `ARM_FEATURE_POWER` (mask 2048) to the checked header. A minimal
+producer needs minor 12 or later and both the power and checked bits.
+Use `ARM_IPOW` only as the operation inside `ARM_CHECKED`. Its operands
+are the base and exponent, followed by the same literal site and optional
+reporter index as [other checks](#checked-arithmetic-111).
+
+To emit `int64_t checked_power(int64_t base, int64_t exponent)`, use this
+array in the [C host](#build-a-host) with symbol name `"checked_power"`.
+
+```c
+    int64_t words[] = {
+        ARM_POWER_HEADER(1, 0),
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        1, 1, ARM_CHECKED, ARM_IPOW, 0, 1, 42, -1,
+        ARM_RETURN, 2
+    };
+```
+
+A zero exponent returns one, including for a zero base. A negative
+exponent traps with reason 3 for every base. Signed overflow traps with
+reason 1. Both failures use the same site, here 42. For example,
+`(-2) ** 63` succeeds and `2 ** 63` overflows. The loop needs no
+external math library. It skips unnecessary squares, so raising the
+minimum I64 to the first power succeeds.
 
 ## Source locations
 

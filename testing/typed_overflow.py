@@ -46,6 +46,13 @@ for line, op in enumerate(("add", "sub", "mul", "neg", "div", "rem", "left", "ri
     assert lines[branch] == lines[hard_trap] == 35 + 5 * line, (arch, op, lines)
 
 
+# Negative exponents and both product checks share the expression site.
+name = "typed_checked_power"
+start = symbols[name]
+branch, = [pc for pc in calls if start <= pc < start + len(code[name])]
+hard_trap = start + code[name].index(bytes.fromhex(opcode))
+assert lines[branch] == lines[hard_trap] == 152, (arch, name, lines)
+
 # In a build without source rows, one reporter call must serve all
 # checks in the loop and one must serve both checks in the mixed case.
 shared_code, shared_starts, shared_calls = layout(objects[2])
@@ -64,15 +71,18 @@ for name, checks in [("typed_series", 3), ("typed_checked_combo", 2), ("typed_ch
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 trap = signal.SIGILL if arch == "x86_64" else signal.SIGTRAP
 combo_sites = []
+power_sites = []
 for call, reason in [
     ("add(MAXIMUM,1)", 1), ("sub(MINIMUM,1)", 1), ("mul(MINIMUM,-1)", 1),
     ("neg(MINIMUM)", 1), ("div(MINIMUM,-1)", 1), ("div(1,0)", 2),
     ("combo(MAXIMUM,1)", 1), ("combo(1,0)", 2), ("combo(MINIMUM+1,-1)", 1),
     ("choices(2,MAXIMUM,MAXIMUM)", 1),
+    ("power(0,-1)", 3), ("power(-1,MINIMUM)", 3),
+    ("power(MAXIMUM,2)", 1), ("power(2,63)", 1),
     ("rem(1,0)", 2), ("left(1,-1)", 4), ("right(1,64)", 4),
 ]:
     records = []
-    for obj in (objects if call.startswith(("combo", "choices")) else objects[:2]):
+    for obj in (objects if call.startswith(("combo", "choices", "power")) else objects[:2]):
         result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary,
                                  "tests/typed_overflow_run.c", "tests/write_report.S", obj,
                                  "-DTEST_CALL=typed_checked_" + call],
@@ -82,6 +92,9 @@ for call, reason in [
         assert (count, code) == (1, reason), (arch, call, obj, code)
         records.append(site)
     assert len(set(records)) == 1, (arch, call, records)
+    if call.startswith("power"):
+        power_sites.append(records[0])
     if call.startswith("combo"):
         combo_sites.append(records[0])
+assert len(set(power_sites)) == 1, (arch, power_sites)
 assert combo_sites[0] != combo_sites[1] == combo_sites[2], (arch, combo_sites)

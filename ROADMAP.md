@@ -36,7 +36,8 @@ order of analysis, correctness checks and allocator changes.
   runtime handler. The [Coil adapter](docs/coil.md#integer-traps) checks
   division by zero, signed overflow, dynamic shift counts and exponentiation.
   The [typed path](docs/handoff.md#checked-arithmetic-111) supports signed
-  I64 checks except exponentiation, with an optional reporting import.
+  I64 checks including [exponentiation](docs/handoff.md#integer-powers-112),
+  with an optional reporting import.
   The binary adapter can report [source spans](docs/coil.md#report-source-locations-for-traps).
   [Unwind mode](docs/coil.md#propagate-a-panic-to-coil) passes the context,
   reason and local site to a driver hook. The mixed link test verifies

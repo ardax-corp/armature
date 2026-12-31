@@ -40,7 +40,7 @@ pub fn write_mapped(
                 MirInst::Bin {
                     dest, ty: MirTy::I64,
                     op: MirBinOp::Add | MirBinOp::Sub | MirBinOp::Mul | MirBinOp::Div
-                        | MirBinOp::Rem | MirBinOp::Shl | MirBinOp::Shr, ..
+                        | MirBinOp::Pow | MirBinOp::Rem | MirBinOp::Shl | MirBinOp::Shr, ..
                 } if checked => *dest,
                 MirInst::Unary { dest, op: compiler::native_mir::MirUnaryOp::Neg, .. }
                     if checked && mir.ty(*dest) == MirTy::I64 => *dest,

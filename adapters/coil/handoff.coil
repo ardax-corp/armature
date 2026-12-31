@@ -280,8 +280,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~2047) != 0 {
+        if (features & ~4095) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 2048) != 0 && (minor < 12 || (features & 1024) == 0) {
+            raise "power requires typed version 1.12 and ARM_FEATURE_CHECKED";
         }
         if (features & 1024) != 0 && minor < 11 {
             raise "checked arithmetic requires typed version 1.11";
@@ -457,7 +460,16 @@ impl Input {
             raise "checked arithmetic requires ARM_FEATURE_CHECKED";
         }
         let key = self.at - 1;
-        let op = match self.word()? {
+        let tag = self.word()?;
+        let op = match tag {
+            // Use the ordinary two-input shape for type and liveness checks.
+            // GuardSite marks the operation for expansion before emission.
+            100 => {
+                if (self.features & 2048) == 0 {
+                    raise "power requires ARM_FEATURE_POWER";
+                }
+                Binary::Mul
+            },
             20 => Binary::Add,
             21 => Binary::Sub,
             22 => Binary::Mul,
@@ -503,7 +515,7 @@ impl Input {
                 raise "checked arithmetic requires no live owners and a scalar reporter";
             }
         }
-        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log));
+        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log, tag == 100));
         return Ok(Node::Apply(op, x, y));
     }
 
