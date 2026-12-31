@@ -754,6 +754,12 @@ calls the reporter on failure and traps if it returns. Use explicit
 branches for recovery or cleanup. No owners may be live at a checked
 operation and the reporter must use plain scalar roles.
 
+Without source locations, consecutive checks using the same reporter
+can share a failure block. The reporter still receives each check's own
+reason and literal site. The debug entry point keeps separate machine
+locations so the debugger can identify the failing expression. Supply
+a source map when those instruction addresses matter.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`

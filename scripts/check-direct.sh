@@ -39,10 +39,12 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         fi
     done
     if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+        roots_with_combo="$roots,typed_checked_combo"
+        "$host" "$work/direct.ccoil" "$roots_with_combo" "$arch" report --typed --optimize --unwind-tables >"$work/shared.o"
         options=(--optimize --unwind-tables --debug-lines)
-        "$host" "$work/direct.ccoil" "$roots" "$arch" report --typed "${options[@]}" >"$work/traps.o"
-        "$host" "$work/direct.ccoil" "$roots" "$arch" report "${options[@]}" >"$work/reference.o"
-        python3 -B testing/typed_overflow.py "$arch" "$work/run" "$work/traps.o" "$work/reference.o"
+        "$host" "$work/direct.ccoil" "$roots_with_combo" "$arch" report --typed "${options[@]}" >"$work/traps.o"
+        "$host" "$work/direct.ccoil" "$roots_with_combo" "$arch" report "${options[@]}" >"$work/reference.o"
+        python3 -B testing/typed_overflow.py "$arch" "$work/run" "$work/traps.o" "$work/reference.o" "$work/shared.o"
     fi
     echo "$arch direct typed handoff passed"
 done

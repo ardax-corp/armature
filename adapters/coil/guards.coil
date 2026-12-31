@@ -279,6 +279,10 @@ fn split_checks(
         common = combine(common, reason);
         out.push(block);
     }
+    // A one-entry cache covers a uniform reporter across the whole
+    // function without a table. Debug traps need distinct instruction PCs.
+    let shared_exit = -1;
+    let shared_handler = "";
     let fail = -1;
     let index = 0;
     for src in g.blocks {
@@ -323,14 +327,21 @@ fn split_checks(
                 if guards.len() != 0 {
                     let info = guards[location];
                     number = info.site;
-                    fail = out.len();
-                    let exit = failure(info.handler, common);
-                    if let Some(log) = info.log {
-                        if let Exit::Trap(r, s) = exit.exit {
-                            exit.exit = Exit::TrapAt(r, s, info.key, log);
+                    if info.log.is_none() && shared_exit >= 0 && shared_handler == info.handler {
+                        fail = shared_exit;
+                    } else {
+                        fail = out.len();
+                        let exit = failure(info.handler, common);
+                        if let Some(log) = info.log {
+                            if let Exit::Trap(r, s) = exit.exit {
+                                exit.exit = Exit::TrapAt(r, s, info.key, log);
+                            }
+                        } else {
+                            shared_handler = info.handler;
+                            shared_exit = fail;
                         }
+                        out.push(exit);
                     }
-                    out.push(exit);
                 } else if fail < 0 {
                     fail = out.len();
                     let exit = failure(handler, common);

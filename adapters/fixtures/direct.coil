@@ -81,7 +81,14 @@ fn typed_series(int x, int n) -> int {
     return acc;
 }
 
+#[inline(never)]
+fn typed_checked_combo(int x, int y) -> int {
+    let n = x + y;
+    return n / y;
+}
+
 fn main() {
+    let _ = typed_checked_combo(5, 2);
     let _ = typed_checked_sub(7, 2);
     let _ = typed_checked_mul(7, 2);
     let _ = typed_checked_neg(7);

@@ -86,11 +86,29 @@ using the same Coil capture with `--optimize --unwind-tables --debug-lines`.
 | AArch64 | 224 | 216 | 240 | 304 |
 | RV64 | 260 | 252 | 228 | 288 |
 
-The checked loop grows by 60 to 69 bytes. The typed path emits a separate
-failure block per check so each trap can carry its own source location.
-Format 35 shares one failure block per function. Both paths preserve the
-runtime site ID. These sizes measure code only, excluding debug and unwind
-sections. They do not measure execution time or compiler memory.
+With source lines enabled the typed path emits a separate failure block
+per check so each trap can carry its own source location. Format 35
+shares one failure block per function. Without source lines, the typed
+path remembers the most recent failure block and reuses it when the
+reporter matches. This costs one block index and reporter reference
+per function during lowering. Each incoming edge carries its own site
+and, when reasons differ, its own reason.
+
+The following sizes cover the same integer loop with `--typed --optimize
+--unwind-tables`. The two right columns include a `report` import.
+The separate columns reproduce the previous layout by adding
+`--debug-lines`.
+
+| Target | Separate | Shared | Separate with reporter | Shared with reporter |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 322 | 281 | 433 | 318 |
+| AArch64 | 304 | 252 | 424 | 292 |
+| RV64 | 288 | 236 | 396 | 272 |
+
+Sharing saves 41 to 52 bytes without a reporter and 115 to 132 bytes
+with one. The shared loop still uses 8 to 28 more bytes than format 35.
+These sizes measure code only, excluding debug and unwind sections.
+They do not measure execution time or compiler memory.
 
 Run the [source example](coil.md#send-coil-scalars-directly-to-the-typed-interface)
 with and without `--typed` and inspect `readelf -Ws target/direct.o`

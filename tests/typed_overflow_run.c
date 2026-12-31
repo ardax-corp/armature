@@ -12,6 +12,7 @@ long long report(long long reason, long long site) {
 #define MAXIMUM 9223372036854775807LL
 #define MINIMUM (-MAXIMUM - 1)
 int main(void) {
+    if (typed_checked_combo(5, 2) != 3 || typed_checked_combo(5, -2) != -1) return 2;
     (void)TEST_CALL;
     return 1;
 }
