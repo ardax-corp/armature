@@ -4,6 +4,7 @@ use armature::vector_packed::schedule;
 use armature::vector_packed::emit;
 use armature::vector_packed::emit_by_value;
 use armature::ir::Binary;
+use armature::ir::is_shift;
 use armature::ir::Error;
 use armature::ir::Shape;
 use armature::ir::Step;
@@ -28,10 +29,20 @@ class Linux {
     pub mode: Mode,
 }
 
-// Two scalar multiplies avoid a long chain of partial products on
-// both baseline ISAs. Four scalar multiplies also avoid an SSE2
-// shuffle chain. Only apply this to isolated pointer kernels.
-fn prefer_scalar_product(Native target, Kernel k) -> bool {
+// Pointer arguments leave the choice of register bank open. On SSE2,
+// wide variable shifts need more code than scalar shifts, even in a
+// chain. Ignore dead steps, just as the packed scheduler does.
+fn prefer_scalar(Native target, Kernel k, Vec<int> last) -> bool {
+    if target == Native::SystemV64 && (k.shape == Shape::I32x4 || k.shape == Shape::I64x2) {
+        for i in 0..k.steps.len() {
+            if let Step::Apply(op, _, _) = k.steps[i] {
+                if is_shift(op) && last[k.inputs + i] >= 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    // Avoid partial products and shuffles for isolated multiplies.
     if k.steps.len() == 1 && k.output == k.inputs {
         if let Step::Apply(Binary::Mul, _, _) = k.steps[0] {
             return k.shape == Shape::I64x2 ||
@@ -45,7 +56,7 @@ impl VectorBackend for Linux {
     pub fn emit_vector(Linux backend, Kernel k, Vec<int> last) -> Result<Vec<byte>, Error> {
         let target = backend.target;
         if backend.mode == Mode::RequireSimd ||
-           (backend.mode == Mode::Auto && !prefer_scalar_product(target, k)) {
+           (backend.mode == Mode::Auto && !prefer_scalar(target, k, last)) {
             if let Some(bytes) = packed(target, k, last) {
                 return Ok(bytes);
             }

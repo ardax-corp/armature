@@ -18,6 +18,12 @@ typedef unsigned long long longs2 __attribute__((vector_size(16)));
 extern bytes16 product8(bytes16, bytes16, bytes16, bytes16);
 extern bytes16 shift_bytes(bytes16, bytes16, bytes16);
 extern halves8 shift_halves(halves8, halves8, halves8);
+extern words4 self_shift32(words4);
+extern longs2 self_shift64(longs2);
+extern words4 shift_mix32(words4, words4);
+extern longs2 shift_mix64(longs2, longs2);
+extern words4 *inline_shift32(words4 *, const words4 *, const words4 *);
+extern longs2 *inline_shift64(longs2 *, const longs2 *, const longs2 *);
 extern halves8 product16(halves8, halves8, halves8, halves8);
 extern words4 product32(words4, words4, words4, words4);
 extern longs2 product64(longs2, longs2, longs2, longs2);
@@ -111,8 +117,33 @@ static int check_vector_callbacks(void) {
     return out.d[0] == -2 && out.d[1] == 26;
 }
 
+// Every lane sees every effective count, including with high bits set.
+// Compare the by-value result with inline code overwriting either input.
+static int check_wide_shifts(unsigned base) {
+    words4 x = {0x80000000u + base, ~base, base + 31, 0x7fffffffu - base};
+    words4 y = {base, 0x80000000u + base + 1, ~base, 63 - base};
+    words4 sx = self_shift32(x), mix = shift_mix32(x, y), out = y;
+    if (inline_shift32(&out, &x, &out) != &out) return 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned n = y[i] & 31, m = x[i] & 31, sign = 1u << 31;
+        if (sx[i] != (((x[i] ^ sign) >> m) - (sign >> m))) return 0;
+        if (mix[i] != ((x[i] << n) ^ (x[i] >> n)) || out[i] != mix[i]) return 0;
+    }
+    longs2 a = {0x8000000080000000ULL + base, 0x7fffffff0000003fULL - base};
+    longs2 b = {~(unsigned long long)base, 0xaaaaaaaa00000000ULL + base};
+    longs2 sa = self_shift64(a), mixed = shift_mix64(a, b), dst = a;
+    if (inline_shift64(&dst, &dst, &b) != &dst) return 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned n = b[i] & 63, m = a[i] & 63;
+        unsigned long long sign = 1ULL << 63;
+        if (sa[i] != (((a[i] ^ sign) >> m) - (sign >> m))) return 0;
+        if (mixed[i] != ((a[i] << n) ^ (a[i] >> n)) || dst[i] != mixed[i]) return 0;
+    }
+    return 1;
+}
+
 static int check_vectors(unsigned int a, unsigned int b) {
-    if (!check_vector_callbacks()) return 0;
+    if (!check_vector_callbacks() || !check_wide_shifts(a & 63)) return 0;
     singles4 input = {1, -2, 3, -4}, other = {8, 3, 5, 11};
     singles4 affine = value_affine(input, -1.5f, 4);
     singles4 offsets = value_offsets(input, 1, 2, 3, 4, 5, 6, 7, 8, -9, 10, other);
@@ -167,6 +198,8 @@ static int check_vectors(unsigned int a, unsigned int b) {
 
 #ifdef VECTOR_MAIN
 int main(void) {
+    for (unsigned base = 0; base < 64; ++base)
+        if (!check_wide_shifts(base)) return 1;
     return !(check_vectors(0, ~0u) && check_vectors(13, 37));
 }
 #endif

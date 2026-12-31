@@ -217,6 +217,26 @@ static int check_halves(void) {
     return 0;
 }
 
+// Exercise arithmetic shifts with independent counts in the sign and
+// magnitude lanes. Each count also carries unrelated high bits.
+#define CHECK_SIGNED_SHIFT(fn, T, lanes, bits) do { \
+    extern T *fn(T *, const T *, const T *); \
+    T data[lanes], counts[lanes], expected[lanes]; \
+    T sign = (T)1 << (bits - 1); \
+    for (unsigned base = 0; base < bits; ++base) { \
+        for (unsigned i = 0; i < lanes; ++i) { \
+            T value = (T)(0x9e3779b97f4a7c15ULL * (base + i + 1)); \
+            data[i] = value; \
+            counts[i] = (T)(0xabcdef0180000000ULL + base + 13 * i); \
+            unsigned n = counts[i] & (bits - 1); \
+            expected[i] = ((value ^ sign) >> n) - (sign >> n); \
+        } \
+        if (fn(counts, data, counts) != counts) return __LINE__; \
+        for (unsigned i = 0; i < lanes; ++i) \
+            if (counts[i] != expected[i]) return __LINE__; \
+    } \
+} while (0)
+
 static byte signed_right(byte value, unsigned count) {
     // Bias the sign bit before shifting to avoid signed C shifts.
     return (byte)(((value ^ 128u) >> count) - (128u >> count));
@@ -225,6 +245,13 @@ static byte signed_right(byte value, unsigned count) {
 int main(void) {
     int status = (int)run_vector_value();
     if (status) return status;
+#ifdef __riscv
+    CHECK_SIGNED_SHIFT(shrs32, unsigned, 4, 32);
+    CHECK_SIGNED_SHIFT(shrs64, unsigned long long, 2, 64);
+#else
+    CHECK_SIGNED_SHIFT(shrs32_packed, unsigned, 4, 32);
+    CHECK_SIGNED_SHIFT(shrs64_packed, unsigned long long, 2, 64);
+#endif
     status = check_halves();
     if (status) return status;
     // Sweep all value/count pairs in every lane, with differing high

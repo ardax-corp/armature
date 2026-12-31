@@ -92,17 +92,18 @@ fn main() {
 }
 ```
 
-NEON and RISC-V V support all four lane widths. On x86-64, SSE2
-supports all three shifts for `Shape::I8x16` in three masked steps and
-`Shape::I16x8` in four.
-This uses three scratch registers and works with pointer and by-value
-calls. Inline kernels sharing registers with scalar floating-point code
-fall back to scalar shifts. See [measurements](design.md#packed-byte-and-halfword-shifts).
+SSE2, NEON and RISC-V V support all three shifts at all four integer
+lane widths. On x86-64, SSE2 uses three, four or five masked steps
+for 8-, 16- or 32-bit lanes. For 64-bit lanes it shifts two copies
+of the vector with different counts and joins the results. Each
+sequence reserves three scratch registers. Inline kernels sharing the
+SIMD bank with scalar floating-point code fall back to scalar shifts.
 
-For other integer widths on SSE2 choose `Mode::Auto` for scalar fallback.
-`Mode::RequireSimd` and the x86-64 `ByValue` backend reject live shifts
-at those widths. Use [I128 values](#calling-a-kernel-with-i128-values)
-or the pointer interface when you need portable calls.
+For standalone x86-64 pointer kernels, `Mode::Auto` keeps scalar lowering
+when a live shift uses 32- or 64-bit lanes. This saves code space and
+was faster in the measured kernels. Use `Mode::RequireSimd` to force
+the packed sequence. The x86-64 [by-value interface](#passing-vectors-by-value)
+also supports every shift width. See the [lowering and measurements](design.md#packed-integer-shifts).
 
 ## Calling from C
 
@@ -255,10 +256,10 @@ Windows leaf kernels use the six volatile registers XMM0–5. All four
 integer lane widths support wrapping multiplication. I16x8 uses
 `PMULLW` directly. Live I8x16, I32x4 or I64x2 products reserve XMM4
 and XMM5 for intermediate results, leaving four registers for inputs
-and other values. Byte and halfword shifts reserve XMM3–5, leaving
+and other values. Per-lane shifts reserve XMM3–5, leaving
 three registers for live values. Unused inputs and dead steps do not consume registers.
-The scheduler rejects kernels that exceed the available registers,
-shifts of 32- or 64-bit lanes, and byte or halfword permutations. The
+The scheduler rejects kernels that exceed the available registers and
+those using byte or halfword permutations. The
 generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
@@ -574,7 +575,7 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic and logic, 8- and 16-bit per-lane shifts, 32- and 64-bit permutations | 5 |
+| `Native::SystemV64` | SSE2 arithmetic and logic, per-lane shifts, 32- and 64-bit permutations | 5 |
 | `Native::Aapcs64` | NEON arithmetic, logic, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 

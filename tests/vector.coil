@@ -358,8 +358,8 @@ test("by-value kernels read the last stack argument at its original position") {
 }
 
 test("by-value kernels never substitute the pointer ABI") {
-    let k = Kernel::new(Shape::I32x4, 2);
-    k.output = k.push(Step::Apply(Binary::Shl, 0, 1));
+    let k = Kernel::new(Shape::I16x8, 1);
+    k.output = k.push(Step::Permute(0, [3, 2, 1, 0, 7, 6, 5, 4]));
     assert!(generate(new ByValue(Native::SystemV64), k).is_err());
     assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
     assert!(generate(new ByValue(Native::Lp64d), k).is_ok());
@@ -446,19 +446,18 @@ test("word permutations preserve whole halves only and ignore dead arithmetic") 
     }
 }
 
-test("per-lane shifts use NEON at every width and SSE2 for bytes and halfwords") {
+test("per-lane shifts use NEON and SSE2 at every integer width") {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
             let k = Kernel::new(shape, 2);
             k.output = k.push(Step::Apply(op, 0, 1));
             let x = new Linux(Native::SystemV64, Mode::RequireSimd);
-            let packed = shape == Shape::I16x8 || shape == Shape::I8x16;
-            assert!(generate(x, k).is_ok() == packed);
-            assert!(generate(new ByValue(Native::SystemV64), k).is_ok() == packed);
+            assert!(generate(x, k).is_ok());
+            assert!(generate(new ByValue(Native::SystemV64), k).is_ok());
             assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
             let region = Node::Vector(k, [0, 1, 2]);
             for shared in [false, true] {
-                assert!(needs_expansion([region], Packing::Sse2, shared) == (shared || !packed));
+                assert!(needs_expansion([region], Packing::Sse2, shared) == shared);
                 assert!(!needs_expansion([region], Packing::Neon, shared));
             }
             k.output = 0;
@@ -472,19 +471,21 @@ test("per-lane shifts use NEON at every width and SSE2 for bytes and halfwords")
 
 test("Win64 vector leaves never clobber nonvolatile SIMD registers") {
     let win = new PlatformValue(PlatformAbi::WindowsX64);
-    for n in [3, 4] {
-        let k = Kernel::new(Shape::I16x8, n);
-        k.output = k.push(Step::Apply(Binary::ShrS, 0, 1));
-        for i in 2..n {
-            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        for n in [3, 4] {
+            let k = Kernel::new(shape, n);
+            k.output = k.push(Step::Apply(Binary::ShrS, 0, 1));
+            for i in 2..n {
+                k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+            }
+            assert!(generate(win, k).is_ok() == (n == 3));
+            // Dead shifts must leave the full bank available.
+            k.output = 0;
+            for i in 1..n {
+                k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+            }
+            assert!(generate(win, k).is_ok());
         }
-        assert!(generate(win, k).is_ok() == (n == 3));
-        // Dead shifts must leave the full bank available.
-        k.output = 0;
-        for i in 1..n {
-            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
-        }
-        assert!(generate(win, k).is_ok());
     }
     for n in [6, 7] {
         let k = Kernel::new(Shape::I32x4, n);
@@ -538,10 +539,7 @@ test("Win64 shared vector regions reserve both volatile scratch registers") {
         );
         k.output = k.push(Step::Apply(Binary::ShrU, 0, 1));
         assert!(needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
-        assert!(
-            needs_expansion([Node::Vector(k, [0, 1, 2])], win, false) ==
-            (shape != Shape::I16x8 && shape != Shape::I8x16),
-        );
+        assert!(!needs_expansion([Node::Vector(k, [0, 1, 2])], win, false));
     }
 }
 
@@ -613,4 +611,23 @@ test("broadcast leaves preserve scalar bits without arithmetic") {
     let neon: Vec<byte> = [0, 4, 8, 0x4e, 0xc0, 3, 0x5f, 0xd6];
     assert!(generate(x, k)? == sse);
     assert!(generate(a, k)? == neon);
+}
+
+test("SSE2 pointer kernels keep live wide shifts scalar in automatic mode") {
+    let automatic = new Linux(Native::SystemV64, Mode::Auto);
+    let scalar = new Linux(Native::SystemV64, Mode::Scalar);
+    let packed = new Linux(Native::SystemV64, Mode::RequireSimd);
+    for shape in [Shape::I32x4, Shape::I64x2] {
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            let k = Kernel::new(shape, 2);
+            let sum = k.push(Step::Apply(Binary::Add, 0, 1));
+            k.output = k.push(Step::Apply(op, sum, 1));
+            let small = generate(scalar, k)?;
+            let large = generate(packed, k)?;
+            assert!(small.len() < large.len());
+            assert!(generate(automatic, k)? == small);
+            k.output = sum;
+            assert!(generate(automatic, k)? == generate(packed, k)?);
+        }
+    }
 }

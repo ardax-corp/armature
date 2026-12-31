@@ -120,6 +120,21 @@ fn build(FramedWriter framed, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     let right_bytes = bytes.push(Step::Apply(Binary::ShrU, scaled, 2));
     bytes.output = bytes.push(Step::Apply(Binary::Xor, right_bytes, 1));
     let _ = m.define("shift_bytes", generate(backend, bytes)?)?;
+    for (shape, suffix) in [(Shape::I32x4, "32"), (Shape::I64x2, "64")] {
+        // A single register provides both data and counts. Keep both
+        // operands of the next kernel live across its first shift.
+        let same = Kernel::new(shape, 1);
+        same.output = same.push(Step::Apply(Binary::ShrS, 0, 0));
+        let _ = m.define("self_shift" + suffix, generate(backend, same)?)?;
+        let shifts = Kernel::new(shape, 2);
+        let left = shifts.push(Step::Apply(Binary::Shl, 0, 1));
+        let right = shifts.push(Step::Apply(Binary::ShrU, 0, 1));
+        shifts.output = shifts.push(Step::Apply(Binary::Xor, left, right));
+        let _ = m.define("shift_mix" + suffix, generate(backend, shifts)?)?;
+        let inline = Function::new([word, word, word], word);
+        inline.output = inline.push(Node::Vector(shifts, [0, 1, 2]));
+        let _ = m.code.function("inline_shift" + suffix, inline)?;
+    }
     let words = Kernel::new(Shape::I32x4, 17);
     let left = words.push(Step::Apply(Binary::Sub, 16, 0));
     let right = words.push(Step::Apply(Binary::Add, 3, 4));

@@ -382,6 +382,15 @@ fn value_examples(Module m, Native target) -> Result<unit, Error> {
     return Ok(());
 }
 
+fn compare_modes(Module m, Native target, bool rvv, string name, Kernel k) -> Result<unit, Error> {
+    export(m, target, rvv, name, k)?;
+    if target != Native::Lp64d {
+        let packed = generate(new Linux(target, Mode::RequireSimd), k)?;
+        let _ = m.define(name + "_packed", packed)?;
+    }
+    return Ok(());
+}
+
 fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     value_examples(m, target)?;
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
@@ -411,21 +420,17 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
             };
             let shift = Kernel::new(shape, 2);
             shift.output = shift.push(Step::Apply(op, 0, 1));
-            export(m, target, rvv, name + suffix, shift)?;
+            compare_modes(m, target, rvv, name + suffix, shift)?;
         }
         let shifted = Kernel::new(shape, 2);
         let wrapped = shifted.push(Step::Apply(Binary::Add, 0, 1));
         let signed = shifted.push(Step::Apply(Binary::ShrS, wrapped, 1));
         let unsigned = shifted.push(Step::Apply(Binary::ShrU, wrapped, 0));
         shifted.output = shifted.push(Step::Apply(Binary::Add, signed, unsigned));
-        export(m, target, rvv, "shift_sum" + suffix, shifted)?;
+        compare_modes(m, target, rvv, "shift_sum" + suffix, shifted)?;
         let product = Kernel::new(shape, 2);
         product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
-        export(m, target, rvv, "mul" + suffix, product)?;
-        if target != Native::Lp64d {
-            let packed = generate(new Linux(target, Mode::RequireSimd), product)?;
-            let _ = m.define("mul" + suffix + "_packed", packed)?;
-        }
+        compare_modes(m, target, rvv, "mul" + suffix, product)?;
         let reverse: Vec<int> = Vec::new();
         let gather: Vec<int> = Vec::new();
         while reverse.len() < n {

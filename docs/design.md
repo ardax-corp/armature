@@ -84,8 +84,8 @@ bytes with optimization and memory enabled, unwind tables disabled
 | `shift8`, shift eight halfwords by individual counts | 190 | 28 | 212 | 24 |
 | `bytes16`, byte addition followed by XOR | 28 | 24 | 700 | 28 |
 
-The scalar fallback for other shift widths on SSE2 and byte arithmetic
-on base RV64 can cost hundreds of bytes. Keep this distinction visible
+Multi-step shifts on SSE2 and scalar byte arithmetic on baseline RV64
+can cost hundreds of bytes. Keep this distinction visible
 to future automatic vectorization cost models. These sizes describe
 explicit kernels and do not establish a speedup.
 
@@ -1369,7 +1369,7 @@ allocator directly. `tests/linked.py` checks both results and local stack
 traffic for these functions on the three baseline targets. These sizes
 do not establish execution speed for longer kernels.
 
-## Packed byte and halfword shifts
+## Packed integer shifts
 
 SSE2 immediate shifts use one amount across the register. For
 [`I16x8` per-lane shifts](vectors.md#per-lane-integer-shifts), first
@@ -1393,7 +1393,21 @@ unsigned byte and an arithmetic result fits a signed byte, so
 `PACKUSWB` and `PACKSSWB` respectively restore the original lane order
 without saturating. The high temporary can become the mask after packing.
 
-Both widths need three scratch registers for the counts, mask and candidate.
+For `I32x4`, use the same strategy as for halfwords with an initial shift
+of 27 and five amounts from 16 to 1. Each step uses `PSRAD` by 31 to
+make the mask and `PADDD` to advance to the next bit.
+
+For `I64x2`, keep the low six bits of each count using `PSLLQ` and
+`PSRLQ` by 58. The variable forms of these instructions apply the low
+64-bit count to both lanes. Shift the original input by the first count
+and a copy with the upper lane moved down by the second count. Join the
+low halves with `PUNPCKLQDQ`. For arithmetic right shifts, duplicate
+the high dword of each lane and shift it arithmetically by 31 to obtain
+a sign mask. XOR with that mask before and after the logical shift.
+Complementing negative inputs twice this way fills the vacated bits
+with ones, including when a count of 63 leaves only the sign bit.
+
+All four widths reserve three scratch registers.
 Reserve XMM13–15 on System V and XMM3–5 on Windows. A shared pair alone
 cannot accommodate this sequence, so those inline regions scalarize.
 
@@ -1412,6 +1426,25 @@ gave these median CPU times. Sizes are ELF function bytes excluding padding.
 | `shru16` | 591 | 190 | 15.53 | 9.02 |
 | `shrs16` | 591 | 190 | 15.24 | 8.08 |
 | `shift_sum16` | 1246 | 380 | 27.85 | 8.75 |
+
+For the wider lanes, a separate run on the same processor model with
+the same sample counts compared `Mode::Scalar` and `Mode::RequireSimd`.
+The suffix `_packed` selects the latter in the example object.
+
+| Kernel | Scalar bytes | SSE2 bytes | Scalar ns/call | SSE2 ns/call |
+| --- | ---: | ---: | ---: | ---: |
+| `shl32` | 85 | 232 | 4.68 | 9.91 |
+| `shru32` | 85 | 232 | 3.93 | 9.84 |
+| `shrs32` | 85 | 232 | 4.11 | 11.67 |
+| `shift_sum32` | 284 | 464 | 15.24 | 22.53 |
+| `shl64` | 37 | 60 | 2.30 | 5.11 |
+| `shru64` | 37 | 60 | 3.62 | 7.23 |
+| `shrs64` | 37 | 82 | 4.16 | 8.25 |
+| `shift_sum64` | 75 | 142 | 2.95 | 7.67 |
+
+Based on the smaller code and shorter dependency chains, automatic SSE2
+pointer kernels keep scalar lowering for live wide shifts. This comparison
+does not measure by-value calls where both operands are already in registers.
 
 The [native C check](../tests/vector_value.c) covers every byte value
 paired with every byte count, plus all 65,536 halfword values with all

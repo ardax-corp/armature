@@ -584,15 +584,13 @@ def check_vectors(arch):
             name = op + str(bits)
             variants = ("", "_scalar")
             packed_name = name
-            if op == "mul" and arch != "riscv64":
+            if op in ("mul", "shl", "shru", "shrs", "shift_sum") and arch != "riscv64":
                 variants += ("_packed",)
                 packed_name += "_packed"
-            packed_shift = op in ("shl", "shru", "shrs") and (
-                arch == "aarch64" or (arch == "x86_64" and bits <= 16)
-            )
+            packed_shift = op in ("shl", "shru", "shrs") and arch != "riscv64"
             if packed_shift or (arch != "riscv64" and op in ("mix", "mul")):
                 ops = []
-                for ins in decoder.disasm(cpu.mem_read(symbols[packed_name], 256), symbols[packed_name]):
+                for ins in decoder.disasm(cpu.mem_read(symbols[packed_name], 512), symbols[packed_name]):
                     ops.append(ins.mnemonic)
                     if ins.mnemonic == "ret":
                         break
@@ -603,9 +601,17 @@ def check_vectors(arch):
                         assert "paddb" in ops, ops
                     else:
                         assert ops.count("packsswb" if op == "shrs" else "packuswb") == 3, ops
+                elif packed_shift and arch == "x86_64" and bits in (16, 32):
+                    suffix = "w" if bits == 16 else "d"
+                    shift = {"shl": "psll", "shru": "psrl", "shrs": "psra"}[op] + suffix
+                    stages = 4 if bits == 16 else 5
+                    assert ops.count(shift) >= stages and ops.count("pand") == stages, ops
                 elif packed_shift and arch == "x86_64":
-                    shift = {"shl": "psllw", "shru": "psrlw", "shrs": "psraw"}[op]
-                    assert ops.count(shift) >= 4 and ops.count("pand") == 4, ops
+                    # One register shift per lane, plus the immediate count mask.
+                    shift = "psllq" if op == "shl" else "psrlq"
+                    assert ops.count(shift) == 3 and "punpcklqdq" in ops, ops
+                    if op == "shrs":
+                        assert "psrad" in ops and ops.count("pxor") == 2, ops
                 elif packed_shift:
                     assert ("sshl" if op == "shrs" else "ushl") in ops, ops
                 elif op == "mul":
