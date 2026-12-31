@@ -296,9 +296,12 @@ static int64_t wide_abi[] = {
 #define BUFFER_SIG ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64
 #define KERNEL(shape) 1, 1, ARM_VECTOR, shape, 3, 0, 1, 2
 static int64_t vectors[] = {
-    ARM_VECTOR_HEADER(7, 0),
+    0x41524d54, 1, 19, ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_MEMORY |
+    ARM_FEATURE_VECTORS | ARM_FEATURE_VECTOR_VALUES | ARM_FEATURE_I128, 0, 9, 0,
     BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG,
     ARM_VOID, 2, ARM_I64, ARM_I64,
+    ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_I64, 2, ARM_I64, ARM_I64,
     KERNEL(ARM_I8X16), 2, ARM_ADD, 0, 1, ARM_XOR, 2, 0, 3, ARM_RETURN, 3,
     KERNEL(ARM_I16X8), 1, ARM_SHL, 0, 1, 2, ARM_RETURN, 3,
     KERNEL(ARM_I32X4), 2, ARM_ADD, 0, 1, ARM_PERMUTE, 2, 3, 2, 1, 0, 3, ARM_RETURN, 3,
@@ -306,6 +309,14 @@ static int64_t vectors[] = {
     KERNEL(ARM_F32X4), 2, ARM_FMUL, 1, 0, ARM_FADD, 2, 0, 3, ARM_RETURN, 3,
     KERNEL(ARM_F64X2), 1, ARM_FDIV, 0, 1, 2, ARM_RETURN, 3,
     1, 1, ARM_VECTOR, ARM_I32X4, 2, 0, 1, 0, 0, ARM_RETURN_VOID,
+    2, 2, ARM_LOAD, ARM_VF32X4, 1, 4, ARM_LOAD, ARM_VF32X4, 2, 0,
+          ARM_JUMP, 1, 3, 0, 3, 4,
+       3, ARM_I64, ARM_VF32X4, ARM_VF32X4, 2,
+          ARM_MAP, ARM_F32X4, 2, 1, 2, 1, ARM_FSUB, 0, 1, 2,
+          ARM_STORE, 0, 4, 3, ARM_RETURN_VOID,
+    1, 5, ARM_JOIN128, 0, 1, ARM_REINTERPRET, ARM_VI32X4, 2,
+          ARM_MAP, ARM_I32X4, 1, 3, 1, ARM_PERMUTE, 0, 3, 2, 1, 0, 1,
+          ARM_REINTERPRET, ARM_I128, 4, ARM_WORD128, 5, 0, ARM_RETURN, 6,
 };
 
 static const char memory_names[] =
@@ -875,6 +886,29 @@ static void invalid(coil_runtime *runtime) {
     reject("a,a,b,c,d,e,f,g,h,i,j", group, COUNT(group), "duplicate");
     int64_t tiny[] = {ARM_TYPED_HEADER(1), ARM_F32, 1, ARM_F32, 1, 0, ARM_RETURN, 0};
     for (int64_t i = 0; i < COUNT(tiny); ++i) reject("x", tiny, i, "");
+    int64_t m[] = {ARM_VECTOR_VALUES_HEADER(1, 0), ARM_I64, 2, ARM_I64, ARM_I64,
+                   1, 5, ARM_JOIN128, 0, 1, ARM_REINTERPRET, ARM_VI32X4, 2,
+                   ARM_MAP, ARM_I32X4, 2, 3, 3, 1, ARM_ADD, 0, 1, 2,
+                   ARM_REINTERPRET, ARM_I128, 4, ARM_WORD128, 5, 0, ARM_RETURN, 6};
+    coil_handle pure = armature_compile_typed_v1("x86_64", "twice", m, COUNT(m), 0);
+    assert(pure && armature_size_v1(pure) && coil_handle_release(pure));
+    m[2] = 18;
+    reject("x", m, COUNT(m), "version 1.19");
+    m[2] = 19;
+    m[3] &= ~ARM_FEATURE_VECTOR_VALUES;
+    reject("x", m, COUNT(m), "ARM_FEATURE_VECTOR_VALUES");
+    m[3] |= ARM_FEATURE_VECTOR_VALUES;
+    m[7] = ARM_VI32X4;
+    reject("x", m, COUNT(m), "vector result");
+    m[7] = ARM_I64;
+    m[10] = ARM_VI32X4;
+    reject("x", m, COUNT(m), "vector parameter");
+    m[10] = ARM_I64;
+    assert(m[17] == ARM_VI32X4 && m[20] == ARM_I32X4);
+    m[17] = ARM_VI16X8;
+    reject("x", m, COUNT(m), "value 4");
+    m[17] = ARM_I64;
+    reject("x", m, COUNT(m), "value 3");
     int64_t v[] = {ARM_VECTOR_HEADER(1, 0), BUFFER_SIG,
                    KERNEL(ARM_I64X2), 1, ARM_PERMUTE, 0, 1, 0, 2, ARM_RETURN, 3};
     reject("x", v, COUNT(v), "ARM_ALLOW_MEMORY");
@@ -908,7 +942,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 262144;
+    tiny[3] = 524288;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1196,7 +1230,7 @@ int main(int argc, char **argv) {
         h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",
                                       wide_abi, COUNT(wide_abi), flags);
     } else if (!strcmp(argv[3], "vectors")) {
-        h = armature_compile_typed_v1(argv[1], "bytes16,shift8,reverse4,product2,mix4,divide2,copy4",
+        h = armature_compile_typed_v1(argv[1], "bytes16,shift8,reverse4,product2,mix4,divide2,copy4,delta4,reverse_words",
                                       vectors, COUNT(vectors), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "slots")) {
         assert(slots[186] == ARM_CALL);

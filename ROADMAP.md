@@ -108,8 +108,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    two live owners. A [returned row](docs/coil.md#read-a-row-returned-by-a-function)
    can be shared and read with explicit cleanup. Extend this to owners
    live across further calls while preserving source locations.
-   Both paths can emit source lines and unwind tables. The [typed scalar
-   interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
+   Both paths can emit source lines and unwind tables. The [typed C
+   interface](docs/handoff.md) accepts I32, I64, I128, Bool, native F32 and F64,
+   [vector values](docs/handoff.md#vector-values-119) and [buffer kernels](docs/handoff.md#vector-kernels-115),
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)
    with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12),
    [opt-in scalar memory](docs/handoff.md#scalar-memory-16),

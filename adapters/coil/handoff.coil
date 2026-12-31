@@ -34,6 +34,8 @@ use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::Kernel;
 use armature::ir::Shape;
+use armature::ir::is_vector;
+use armature::ir::vector_width;
 use armature::ir::Step;
 use armature::ir::lanes;
 use armature::ir::Extension;
@@ -239,6 +241,12 @@ impl Input {
     }
 
     fn scalar(int tag) -> Result<Width, string> {
+        if tag >= 13 && tag <= 18 {
+            if (self.features & 262144) == 0 {
+                raise "vector type requires ARM_FEATURE_VECTOR_VALUES";
+            }
+            return Ok(vector_width(self.shape(tag - 12)?));
+        }
         if tag == 12 {
             if (self.features & 32768) == 0 {
                 raise "I128 requires ARM_FEATURE_I128";
@@ -293,8 +301,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~262143) != 0 {
+        if (features & ~524287) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 262144) != 0 && minor < 19 {
+            raise "vector values require typed version 1.19";
         }
         if (features & 131072) != 0 && (minor < 18 || (features & 1024) == 0) {
             raise "checked widths require typed version 1.18 and ARM_FEATURE_CHECKED";
@@ -382,6 +393,14 @@ impl Input {
             let start = self.at;
             let result = self.value_type(true, true)?;
             let params = self.params((features & 8) != 0)?;
+            if is_vector(result) {
+                raise "use an explicit buffer for a vector result";
+            }
+            for w in params {
+                if is_vector(w) {
+                    raise "use an explicit buffer for a vector parameter";
+                }
+            }
             if spec.abi == PlatformAbi::WindowsX64 && (result == Width::I128 || has_wide(params)) {
                 raise "Win64 requires scalar wrappers for I128 arguments and results";
             }
@@ -448,7 +467,7 @@ impl Input {
         return Ok(Node::Direct(name, args, sig.result));
     }
 
-    // Describe scalar accesses only. A record's register carrier does
+    // Describe scalar and vector accesses. A record's register carrier does
     // not imply a memory layout. Producers address its fields explicitly.
     fn access(int op, Vec<Width> widths) -> Result<Node, string> {
         if (self.features & 32) == 0 {
@@ -464,6 +483,9 @@ impl Input {
             let address = self.word()?;
             let offset = self.word()?;
             if op == 90 {
+                if offset == 0 && is_vector(w) {
+                    return Ok(Node::Load(w, address));
+                }
                 return Ok(Node::LoadAt(w, address, offset));
             }
             let ext = if op == 92 || op == 94 {
@@ -480,6 +502,9 @@ impl Input {
             raise "store record fields separately";
         }
         if op == 91 {
+            if offset == 0 && value >= 0 && value < widths.len() && is_vector(widths[value]) {
+                return Ok(Node::Store(address, value));
+            }
             return Ok(Node::StoreAt(address, offset, value));
         }
         let narrow = if op == 96 {
@@ -568,13 +593,8 @@ impl Input {
         return Ok(Node::Apply(op, x, y));
     }
 
-    // Only the buffer IDs refer to the enclosing block. Kernel values
-    // have a separate numbering space, checked by ir::verify_kernel.
-    fn vector() -> Result<Node, string> {
-        if (self.features & 16384) == 0 {
-            raise "vector instruction requires ARM_FEATURE_VECTORS";
-        }
-        let shape = match self.word()? {
+    fn shape(int tag) -> Result<Shape, string> {
+        let shape = match tag {
             1 => Shape::I8x16,
             2 => Shape::I16x8,
             3 => Shape::I32x4,
@@ -585,11 +605,26 @@ impl Input {
                 raise "unknown vector shape";
             },
         };
-        let args = self.args()?;
-        if args.len() < 2 {
-            raise "expected vector destination and at least one source";
+        return Ok(shape);
+    }
+
+    // Only buffer or input IDs refer to the enclosing block. Kernel values
+    // have a separate numbering space, checked by ir::verify_kernel.
+    fn vector(bool values) -> Result<Node, string> {
+        if !values && (self.features & 16384) == 0 {
+            raise "vector instruction requires ARM_FEATURE_VECTORS";
         }
-        let k = Kernel::new(shape, args.len() - 1);
+        let shape = self.shape(self.word()?)?;
+        let args = self.args()?;
+        let buffers = if values {
+            0
+        } else {
+            1
+        };
+        if args.len() <= buffers {
+            raise "expected at least one vector source";
+        }
+        let k = Kernel::new(shape, args.len() - buffers);
         let count = self.count(self.size)?;
         for i in 0..count {
             let op = self.word()?;
@@ -624,11 +659,24 @@ impl Input {
             }
         }
         k.output = self.word()?;
+        if values {
+            return Ok(Node::Map(k, args));
+        }
         return Ok(Node::Vector(k, args));
     }
 
     fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
         let op = self.word()?;
+        if op == 111 || op == 112 {
+            if (self.features & 262144) == 0 {
+                raise "vector value instruction requires ARM_FEATURE_VECTOR_VALUES";
+            }
+            if op == 111 {
+                return self.vector(true);
+            }
+            let target = self.scalar(self.word()?)?;
+            return Ok(Node::Reinterpret(target, self.word()?));
+        }
         if op == 109 || op == 110 {
             if (self.features & 65536) == 0 {
                 raise "wide saturation requires ARM_FEATURE_SAT128";
@@ -666,7 +714,7 @@ impl Input {
             return Ok(Node::Convert(Conversion::Extend128(sign), x));
         }
         if op == 102 {
-            return self.vector();
+            return self.vector(false);
         }
         if op == 99 {
             return self.arithmetic_guard(widths, node);

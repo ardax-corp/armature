@@ -1781,7 +1781,7 @@ The portable route carries low and high I64 words through edges and
 across calls. Reinterpretation only remaps IDs. The input snapshot
 survives later writes even when a callback changes the source memory.
 
-The [map lowering](../src/armature/vector_values.coil) uses two paths.
+The [map lowering](../src/armature/vector_values.coil) uses three paths.
 
 - Consecutive input loads followed by a map and a store can become
   one buffer kernel. A last-reference check includes dead instructions
@@ -1789,6 +1789,10 @@ The [map lowering](../src/armature/vector_values.coil) uses two paths.
   intervening write or discarding a later use. The four-lane I32
   subtraction example emits the same bytes as the buffer form on
   all three baseline Linux targets.
+- For whole-word operations the legalizer shares the I128 builder's
+  step selection. It reuses the two input IDs, rewires whole-half
+  permutations and emits I64 operations without joining the result.
+  Narrow arithmetic still needs a packed kernel to isolate lane carries.
 - Otherwise each live kernel input gets a private 16-byte slot. The
   first live input doubles as output. The result is read into two
   independent words before the next map reuses the slots. Per block,

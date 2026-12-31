@@ -47,6 +47,7 @@ to send selected scalar functions directly from Coil's frontend, including
 [checked integer arithmetic](docs/handoff.md#checked-arithmetic-111).
 The [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
+[vector values](docs/handoff.md#vector-values-119),
 [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
 [aligned local storage](docs/handoff.md#local-stack-storage-17),
 [checked opaque handles](docs/handoff.md#opaque-handles-18),

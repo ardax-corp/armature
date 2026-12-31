@@ -118,6 +118,16 @@ enum arm_shape {
     0x41524d54, 1, 18, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED | \
                         ARM_FEATURE_CHECKED_WIDTHS | ARM_FEATURE_I128), 0, (defs), (imports)
 
+/* v1.19: internal vector snapshots. No buffer or memory permission needed.
+ * For explicit loads and stores add ARM_FEATURE_MEMORY and ARM_ALLOW_MEMORY. */
+#define ARM_FEATURE_VECTOR_VALUES 262144
+#define ARM_VECTOR_VALUES_HEADER(defs, imports) \
+    0x41524d54, 1, 19, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_I128 | \
+                        ARM_FEATURE_VECTOR_VALUES), 0, (defs), (imports)
+enum arm_vector_type {
+    ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
+};
+
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
@@ -196,6 +206,8 @@ enum arm_instruction {
     ARM_WORD128 = 106, /* I128 ID, literal word index (0 low or 1 high) */
     ARM_SEXT128 = 107, ARM_ZEXT128 = 108, /* I32 or I64 ID */
     ARM_SAT_I128 = 109, ARM_SAT_U128 = 110, /* F32 or F64 ID */
+    ARM_MAP = 111, /* shape, input count, vector IDs, step count, steps, output */
+    ARM_REINTERPRET = 112, /* destination type, source ID */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };

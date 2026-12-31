@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.18 profile to compile a group of
+Use this experimental version 1.19 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -12,8 +12,8 @@ loops, [two-field results](#two-field-results-13),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
 [vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116),
-[wide saturation](#wide-saturation-117), [checked integer widths](#checked-integer-widths-118)
-and hard traps.
+[wide saturation](#wide-saturation-117), [checked integer widths](#checked-integer-widths-118),
+[vector values](#vector-values-119) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -471,7 +471,7 @@ in one word. Use I64 addition for dynamic offsets.
 
 | Tag | Access |
 | --- | --- |
-| `ARM_LOAD`, `ARM_STORE` | Bool (one byte), I32 or F32 (four bytes), I64 or F64 (eight bytes), I128 (16 bytes with `ARM_FEATURE_I128`) |
+| `ARM_LOAD`, `ARM_STORE` | Bool (one byte), I32 or F32 (four bytes), I64 or F64 (eight bytes), I128 (16 bytes with `ARM_FEATURE_I128`) or a [vector value](#vector-values-119) (16 bytes) |
 | `ARM_LOAD_S8`, `ARM_LOAD_S16` | Sign-extend a byte or halfword to I32 or I64 |
 | `ARM_LOAD_U8`, `ARM_LOAD_U16` | Zero-extend a byte or halfword to I32 or I64 |
 | `ARM_STORE8`, `ARM_STORE16` | Write the low byte or halfword of an I32 or I64 |
@@ -1130,3 +1130,53 @@ The [scalar extension tests](../tests/typed_scalar_run.c) compare generated
 functions with C at both integer and floating widths, with and without
 optimization. They exercise zero divisors, signed overflow, masked shift
 counts, NaNs, infinities, exact bitcasts and saturating conversions.
+
+## Vector values (1.19)
+
+Use `ARM_VECTOR_VALUES_HEADER(defs, imports)` to compute on 128 bits
+without requesting access to caller memory. It enables scalar, FFI,
+I128 and vector value operations. A custom header can request
+`ARM_FEATURE_VECTOR_VALUES` (mask 262144) independently from minor 19
+onward. Include `ARM_FEATURE_I128` when using I128.
+
+For example, use the following words with the [host](#build-a-host)
+and the symbol `reverse_words`. The two arguments to
+`uint64_t reverse_words(uint64_t low, uint64_t high)` contain four
+32-bit lanes. The function reverses the lanes and returns the low half.
+Passing `0` and `0x12345678abcdef01` returns `0xabcdef0112345678`.
+
+```c
+int64_t words[] = {
+    ARM_VECTOR_VALUES_HEADER(1, 0),
+    ARM_I64, 2, ARM_I64, ARM_I64,
+    1, 5,
+    ARM_JOIN128, 0, 1,                    // block ID 2
+    ARM_REINTERPRET, ARM_VI32X4, 2,       // block ID 3
+    ARM_MAP, ARM_I32X4, 1, 3,             // one source, block ID 3
+        1, ARM_PERMUTE, 0, 3, 2, 1, 0, 1, // kernel ID 1 becomes block ID 4
+    ARM_REINTERPRET, ARM_I128, 4,
+    ARM_WORD128, 5, 0,
+    ARM_RETURN, 6
+};
+```
+
+- Use the **type** tags `ARM_VI8X16`, `ARM_VI16X8`, `ARM_VI32X4`,
+  `ARM_VI64X2`, `ARM_VF32X4` and `ARM_VF64X2` for loads, reinterpretation
+  destinations and non-entry block parameters. A vector takes one block
+  ID. Pass it along edges with the same type. At public and imported
+  function boundaries pass scalar words or explicit buffers.
+- Encode `ARM_MAP, shape, input_count, IDs…, step_count, steps…, output`.
+  Use the **shape** and step codes from [vector kernels](#vector-kernels-115).
+  Supply 1 to 255 vector IDs matching that shape. They may repeat. The
+  result is a vector of the same type. Kernel IDs start at zero for
+  each map. There is no destination argument or memory effect.
+- `ARM_REINTERPRET, type, ID` preserves bits across vector shapes and
+  between a vector and I128. Lane zero starts at the least significant
+  end. Use `ARM_WIDE_CONST` followed by reinterpretation for literals.
+- For `ARM_LOAD` and `ARM_STORE`, also request `ARM_FEATURE_MEMORY` and
+  pass `ARM_ALLOW_MEMORY` to the compiler. Provide 16 accessible bytes
+  at the effective address. Eight-byte alignment accommodates the
+  portable two-word lowering. A load captures a snapshot even if a
+  later call overwrites the buffer. A store returns the stored value.
+  The separate `ARM_VECTOR` buffer opcode still requires
+  `ARM_FEATURE_VECTORS`.

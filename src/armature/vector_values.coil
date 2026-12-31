@@ -1,6 +1,9 @@
 // Private bridge between vector SSA values and existing packed regions.
 // The wide legalizer carries snapshots as independent low and high words.
+use armature::flow::filled;
 use armature::graph::Block;
+use armature::vector::run_word_steps;
+use armature::vector::word_steps;
 use armature::ir::Kernel;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -58,6 +61,14 @@ fn materialize(
         return (lo[v], hi[v]);
     }
     let last = verify_kernel(k).unwrap_or(Vec::new());
+    if word_steps(k, last) {
+        let ids = filled(2 * last.len(), -1);
+        for i in 0..inputs.len() {
+            ids[2 * i] = lo[inputs[i]];
+            ids[2 * i + 1] = hi[inputs[i]];
+        }
+        return run_word_steps(out, k, ids, last);
+    }
     if slots.len() == 0 {
         slots.push(out.push(Node::AlignedSlot(16, 16)));
     }

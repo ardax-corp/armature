@@ -12,6 +12,8 @@ DECLARE(product2, Wide);
 DECLARE(mix4, float);
 DECLARE(divide2, double);
 
+extern void delta4(float *, const float *, const float *);
+extern Wide reverse_words(Wide, Wide);
 extern void copy4(Word *, const Word *);
 
 int main(void) {
@@ -41,5 +43,10 @@ int main(void) {
     copy4(x, y);
     for (unsigned i = 0; i < 4; ++i)
         if (x[i] != y[i]) return 9;
+    float z[] = {17, 7, -4, 5, 10, 23};
+    delta4(z, z, f);
+    if (z[0] != 17 || z[1] != 11 || z[2] != -5 || z[3] != 2 || z[4] != 9.5f || z[5] != 23)
+        return 10;
+    if (reverse_words(0, 0x12345678abcdef01ULL) != 0xabcdef0112345678ULL) return 11;
     return 0;
 }

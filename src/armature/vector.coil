@@ -176,17 +176,27 @@ fn word_steps(Kernel k, Vec<int> last) -> bool {
 // changes the mapping, preserving every bit even for floating-point data.
 fn append_words<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> int {
     let ids = filled(2 * last.len(), -1);
+    for i in 0..k.inputs {
+        if last[i] >= 0 {
+            ids[2 * i] = sink.append_node(Node::Word(inputs[i], 0));
+            ids[2 * i + 1] = sink.append_node(Node::Word(inputs[i], 1));
+        }
+    }
+    let (lo, hi) = run_word_steps(sink, k, ids, last);
+    return sink.append_node(Node::Join(lo, hi));
+}
+
+// Both the I128 builder and the vector legalizer supply interleaved
+// low/high IDs for live inputs. Keep the output split until the caller
+// decides whether a join is needed.
+fn run_word_steps<T: Sink>(T sink, Kernel k, Vec<int> ids, Vec<int> last) -> (int, int) {
     let half = lanes(k.shape) / 2;
-    for id in 0..last.len() {
+    for id in k.inputs..last.len() {
         if last[id] < 0 {
             continue;
         }
         for part in 0..2 {
             let at = id * 2 + part;
-            if id < k.inputs {
-                ids[at] = sink.append_node(Node::Word(inputs[id], part));
-                continue;
-            }
             match k.steps[id - k.inputs] {
                 Step::Apply(op, a, b) => {
                     ids[at] = sink.append_node(
@@ -201,7 +211,7 @@ fn append_words<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> in
             }
         }
     }
-    return sink.append_node(Node::Join(ids[2 * k.output], ids[2 * k.output + 1]));
+    return (ids[2 * k.output], ids[2 * k.output + 1]);
 }
 
 fn append_kernel<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> int {

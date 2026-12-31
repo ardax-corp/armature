@@ -489,12 +489,15 @@ fn main() {
 For public functions and calls use pointers, [explicit I128 carriers](#calling-a-kernel-with-i128-values)
 where supported, or the [platform vector ABI](#selecting-the-platform-vector-abi)
 for standalone kernels. The verifier rejects vector widths directly in
-ordinary function and call signatures. The [C input format](handoff.md#vector-kernels-115)
-currently exposes buffer kernels.
+ordinary function and call signatures. The C input format exposes both
+[vector values](handoff.md#vector-values-119) and
+[buffer kernels](handoff.md#vector-kernels-115).
 
 The built-in targets recognize consecutive loads in kernel input order
 followed immediately by a map and a store with no other uses. This
-sequence emits the buffer kernel directly. More general maps can use
+sequence emits the buffer kernel directly. For existing snapshots, maps
+that only permute whole 64-bit halves, operate bitwise or compute on
+I64x2 lanes can use the two words directly. More general maps can use
 private stack storage. See [vector value lowering](design.md#vector-value-lowering)
 for the costs and target integration steps.
 

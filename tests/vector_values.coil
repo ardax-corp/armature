@@ -144,3 +144,24 @@ test("vector block arguments require identical shapes on every edge") {
     let _ = verify_graph(lowered)?;
     assert!(lowered.blocks[1].params.len() == 3);
 }
+
+test("whole-word maps reuse split values without private slots") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let joined = f.push(Node::Join(0, 1));
+    let x = f.push(Node::Reinterpret(Width::F32x4, joined));
+    let swap = Kernel::new(Shape::F32x4, 1);
+    swap.output = swap.push(Step::Permute(0, [2, 3, 0, 1]));
+    let y = f.push(Node::Map(swap, [x]));
+    let z = f.push(Node::Reinterpret(Width::I64x2, y));
+    let sub = Kernel::new(Shape::I64x2, 1);
+    let reversed = sub.push(Step::Permute(0, [1, 0]));
+    sub.output = sub.push(Step::Apply(Binary::Sub, 0, reversed));
+    let diff = f.push(Node::Map(sub, [z]));
+    let bits = f.push(Node::Reinterpret(Width::I128, diff));
+    f.output = f.push(Node::Word(bits, 0));
+    let lowered = expand_function(f, verify(f)?)?;
+    assert!(lowered.nodes.len() == 2 && lowered.output == 2);
+    assert!(matches!(Node::Apply(Binary::Sub, 1, 0), lowered.nodes[0]));
+    assert!(matches!(Node::Apply(Binary::Sub, 0, 1), lowered.nodes[1]));
+}
