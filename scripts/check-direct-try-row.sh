@@ -10,15 +10,31 @@ src=adapters/fixtures/direct_returned.coil
 "${COIL:-coil}" compile --root "$stdlib" --fold-calls off --auto-par off "$src" -o "$work/input.ccoil"
 roots=returned_size,returned_at,returned_first
 base=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
-      --share-row test_share --release test_release)
+      --release test_release)
+if "$host" "$work/input.ccoil" "$roots" x86_64 "${base[@]}" --array-read test_read \
+    --share-row test_share --try-share-row try_share >"$work/bad.o" 2>"$work/error"; then
+    echo "Accepted conflicting share hooks" >&2
+    exit 1
+fi
+test ! -s "$work/bad.o"
+grep -Fq 'cannot be combined' "$work/error" || { cat "$work/error" >&2; exit 1; }
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
-    for mode in both length read; do
+    for mode in all share both length read; do
         hooks=("${base[@]}")
         defines=()
-        if [[ $mode != read ]]; then hooks+=(--try-row-len try_length); else defines+=(-DREAD_ONLY); fi
-        if [[ $mode != length ]]; then hooks+=(--try-row-read try_read); else defines+=(-DLENGTH_ONLY); fi
-        # With both hooks the new pair result must win over test_read.
-        # With read alone the ordinary scalar read hook is unnecessary.
+        case $mode in
+            all|share) hooks+=(--try-share-row try_share) ;;
+            *) hooks+=(--share-row test_share) ;;
+        esac
+        case $mode in
+            read|share) defines+=(-DPLAIN_LENGTH) ;;
+            *) hooks+=(--try-row-len try_length) ;;
+        esac
+        case $mode in
+            length|share) defines+=(-DPLAIN_READ) ;;
+            *) hooks+=(--try-row-read try_read) ;;
+        esac
+        # When both reads are declared, try_read must take precedence.
         if [[ $mode != read ]]; then hooks+=(--array-read test_read); fi
         for flags in 0 3; do
             opts=("$roots" "$arch" report "${hooks[@]}")
@@ -29,7 +45,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 cmp "$work/check.o" "$work/source.o"
             fi
             if [[ $arch == *-* ]]; then
-                if [[ $mode == both && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
+                if [[ $mode == all && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
                     mkdir -p "$ARMATURE_TYPED_FIXTURES"
                     cp "$work/check.o" "$ARMATURE_TYPED_FIXTURES/$arch-direct_try_row-$flags.o"
                 fi
@@ -53,11 +69,15 @@ trap = signal.SIGILL if arch == "x86_64" else signal.SIGTRAP
 # Outer fetch fails before acquiring a row. Terminal bounds and helper
 # failures report the read's own MIR destination after the final release.
 cases = {"a": (1, 5, 2), **dict.fromkeys("bcd", (1234568, 5, 6))}
-if mode != "read":
+if mode not in ("read", "share"):
     cases["e"] = (1234568, 0, 5)
     cases.update(dict.fromkeys("fgh", (1234568, 0, 6)))
-if mode != "length":
+if mode not in ("length", "share"):
     cases.update(dict.fromkeys("ijk", (12345678, 0, 6)))
+if mode in ("share", "all"):
+    # Only the original owner exists. The site is the transfer retain.
+    cases["l"] = (12345, 0, 6)
+    cases.update(dict.fromkeys("mn", (12345, 0, 7)))
 for case, expected in cases.items():
     for copy in "01":
         result = subprocess.run([*run, case + copy], capture_output=True, timeout=15)
@@ -70,14 +90,15 @@ if flags == "3":
 
     lines = {int(r[2], 0): int(r[1]) for r in rows("-wL")
              if len(r) >= 3 and r[0].endswith("direct_returned.coil") and r[1].isdigit()}
-    length = "test_length" if mode == "read" else "try_length"
-    read = "test_read" if mode == "length" else "try_read"
-    names = {"test_length", "test_read", "try_length", "try_read"}
+    share = "try_share" if mode in ("all", "share") else "test_share"
+    length = "test_length" if mode in ("read", "share") else "try_length"
+    read = "test_read" if mode in ("length", "share") else "try_read"
+    names = {"test_share", "try_share", "test_length", "test_read", "try_length", "try_read"}
     calls = Counter((r[4], lines.get(int(r[0], 16) - (arch == "x86_64")))
                     for r in rows("-Wr") if len(r) >= 5 and r[4] in names and
                     r[2] in {"R_X86_64_PLT32", "R_AARCH64_CALL26", "R_RISCV_CALL", "R_RISCV_CALL_PLT"})
     assert calls == Counter([("test_length", 5), (length, 10), (length, 15), (length, 20),
-                             (read, 15), (read, 20)]), (arch, mode, calls)
+                             (read, 15), (read, 20), (share, 10), (share, 15), (share, 20)]), (arch, mode, calls)
 PYTHON
         done
     done

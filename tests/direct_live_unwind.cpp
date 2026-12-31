@@ -82,6 +82,17 @@ static void access_row(H h, Event operation) {
     if (operation == fail_at) throw HookError{operation, h};
 }
 
+extern "C" H try_share(H h) noexcept {
+    try {
+        access_row(h, Share);
+        ++owners;
+        return current = shared;
+    } catch (...) {
+        pending = std::current_exception();
+        return 0;
+    }
+}
+
 extern "C" H try_length(H h) noexcept {
     try {
         access_row(h, Length);
@@ -147,8 +158,9 @@ static void check(Call call, H bad, H reason, H site, std::initializer_list<Even
 
 #ifdef TRY_ROW
 template<class Call>
-static void check_hooks(Call call, H site, std::initializer_list<Event> success) {
-    for (Event op : {Length, Read}) {
+static void check_hooks(Call call, H site, std::initializer_list<Event> success, H share_site = -1) {
+    for (Event op : {Share, Length, Read}) {
+        if (op == Share && share_site < 0) continue;
         fail_at = op;
         reported_site = -1;
         try {
@@ -156,11 +168,11 @@ static void check_hooks(Call call, H site, std::initializer_list<Event> success)
             call();
             assert(false);
         } catch (const HookError &error) {
-            assert(!pending && reported_site == site);
+            assert(!pending && reported_site == (op == Share ? share_site : site));
             assert(error.operation == op && error.handle == current);
-            // The outer length uses the ordinary hook. Failure of the inner
-            // length must skip the read, then follow the same cleanup path.
-            auto until = success.end() - (op == Length ? 2 : 1);
+            // A failed share leaves only the original row. No inner
+            // length, read or second release may run before reporting.
+            auto until = std::find(success.begin() + 1, success.end(), op) + 1;
             const auto tail = {DropLast, Report, Unwind};
             assert(!owners && count == (until - success.begin()) + tail.size());
             assert(std::equal(success.begin(), until, history));
@@ -181,8 +193,8 @@ int main() {
     for (H token : {row, copy}) {
         shared = token;
 #ifdef TRY_ROW
-        check_hooks([] { return live_at(rows, 0, 0); }, 7, read);
-        check_hooks([] { return live_twice(rows, 0, -1); }, 8, read);
+        check_hooks([] { return live_at(rows, 0, 0); }, 7, read, 8);
+        check_hooks([] { return live_twice(rows, 0, -1); }, 8, read, 9);
 #endif
         // increment -> flip -> live_at. The original add fails at v2.
         check([](H j) { return live_at(rows, 0, j); }, INT64_MAX, 1, 2, overflow, 0, read);

@@ -11,8 +11,8 @@ src=adapters/fixtures/direct_live.coil
 cross=${1:-}
 roots=live_at,live_twice,live_join
 row_hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
-           --share-row test_share --release test_release)
-hooks=("${row_hooks[@]}" --array-read test_read)
+           --release test_release)
+hooks=("${row_hooks[@]}" --share-row test_share --array-read test_read)
 
 check_exceptions() {
     local flags=(-std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
@@ -20,7 +20,8 @@ check_exceptions() {
     "$work/throw"
 
     "$host" "$work/input.ccoil" "$roots" x86_64 report "${row_hooks[@]}" \
-        --try-row-len try_length --try-row-read try_read --optimize --debug-lines --unwind-tables >"$work/try.o"
+        --try-share-row try_share --try-row-len try_length --try-row-read try_read \
+        --optimize --debug-lines --unwind-tables >"$work/try.o"
     c++ "${flags[@]}" -DTRY_ROW tests/direct_live_unwind.cpp "$work/try.o" -o "$work/throw"
     "$work/throw"
 }

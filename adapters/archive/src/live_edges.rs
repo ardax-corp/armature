@@ -13,7 +13,7 @@ pub(super) struct Split {
 
 // Plan in reverse so each successful edge carries only the scalars used
 // by this call, subsequent calls or the terminal index. Pop in MIR order.
-pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<Vec<Split>, String> {
+pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<(Vec<Split>, BTreeSet<ValueId>), String> {
     let mut splits = Vec::new();
     let mut needed = BTreeSet::new();
     if let Some(ReadIndex::Value(v)) = read.at { needed.insert(v); }
@@ -47,7 +47,7 @@ pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<V
             splits.push(Split { dest: *dest, carry: needed.iter().copied().collect() });
         }
     }
-    Ok(splits)
+    Ok((splits, needed))
 }
 
 impl Split {
@@ -88,4 +88,36 @@ impl Split {
         }
         Ok((pass_n, [drop, call, trap]))
     }
+}
+
+// The original owner survives the borrowed call on both edges. Only the
+// success edge receives a second owner, even when both tokens are equal.
+pub(super) fn share(f: &MirFunc, out: &mut Vec<i64>, block: i64,
+    ids: &mut HashMap<ValueId, i64>, carry: &BTreeSet<ValueId>, original: i64,
+    result: i64, release: i64, reporter: i64, site: ValueId,
+) -> Result<(i64, [i64; 3]), String> {
+    let params = 2 + carry.len() as i64;
+    if params > 256 { return Err("row share exceeds live owner argument limit".into()); }
+    out.extend([super::CHECK_OWNER, block + 2, params, result, original]);
+    for v in carry { out.push(*ids.get(v).ok_or("missing row share continuation input")?); }
+    out.extend([block + 1, 1, original]);
+
+    out.extend([1, OWNER, 3 + i64::from(reporter >= 0)]);
+    let drop = out.len() as i64;
+    out.extend([CALL, release, 1, 0, CONST, 3, 0, CONST, 3, i64::from(site.0)]);
+    let mut report = 0;
+    if reporter >= 0 {
+        report = out.len() as i64;
+        out.extend([CALL, reporter, 2, 2, 3]);
+    }
+    let trap = out.len() as i64;
+    out.extend([TRAP, 2, 3]);
+
+    out.extend([params, OWNER, OWNER]);
+    ids.clear();
+    for (pos, &v) in carry.iter().enumerate() {
+        out.push(scalar(f.ty(v))?);
+        ids.insert(v, pos as i64 + 2);
+    }
+    Ok((params, [drop, report, trap]))
 }

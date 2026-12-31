@@ -1830,6 +1830,31 @@ target/direct-returned
 The final read can use an index literal, a previously computed integer
 or the result of a supported scalar helper.
 
+### Handle a failed row share
+
+Use `--try-share-row try_share` in place of `--share-row` if acquiring a
+share can fail, for example when a pinned row requires a copy. The
+two options are mutually exclusive. The C signature is
+`int64_t try_share(int64_t source)`. The hook borrows the source and
+must return normally.
+
+* Return a nonzero handle to transfer one new owner. Returning the
+  source handle is valid if you acquired a second owner of that row.
+* Return zero on failure. Leave the source valid and transfer nothing.
+  A runtime that uses zero as a valid handle must remap that handle
+  before using this hook.
+
+On failure the generated code skips the length query, read or store.
+It releases the original owner for a returned row. A borrowed
+replacement releases neither input. A consuming replacement releases
+the source and then the destination. The original slot stays unchanged.
+After cleanup the optional reporter receives reason 0 and the MIR
+destination of the retain instruction for the share. A trap follows if
+the reporter returns or is absent.
+
+The next example enables all three fallible hooks. To test failed
+shares during replacement, run `scripts/check-direct-try-replace.sh`.
+
 ### Handle a failed row length or read
 
 Use either or both of these optional hooks with `--typed` for the final
@@ -1867,7 +1892,7 @@ after [building the host](#build-and-try-the-rust-host).
 target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
     adapters/fixtures/direct_returned.coil returned_size,returned_at,returned_first \
     x86_64 report --typed --array-len test_length --array-borrow test_borrow \
-    --retain-return test_retain --share-row test_share --release test_release \
+    --retain-return test_retain --try-share-row try_share --release test_release \
     --try-row-len try_length --try-row-read try_read \
     --debug-lines --optimize --unwind-tables >target/try-row.o
 cc -std=c11 -O2 tests/direct_try_row.c target/try-row.o -o target/try-row
@@ -2049,11 +2074,11 @@ valid through their enclosing calls, even if an alias updates a slot.
 | `replace$own` | One owner of the vector and one of the row | Acquire the share, then release the incoming row owner |
 | `write_text` | Borrowed vector and string | `--retain-return` acquires a temporary owner and `--keep-text` consumes it, returning one owner |
 
-Both preparation hooks must return a valid owner. They may return the
-same handle or a different one. Keep the original string buffer or copy
-a small view according to the host's retention policy. The hooks must
-return normally. This interface has no recoverable allocation failure
-result for these operations.
+The ordinary preparation hooks must return a valid owner. They may
+return the same handle or a different one. For rows, use
+[`--try-share-row`](#handle-a-failed-row-share) if preparation can fail.
+For strings, keep the original buffer or copy a small view according
+to the host’s retention policy. All hooks must return normally.
 
 On success the replacement hook takes the prepared owner. Install it
 and release the previous slot owner exactly once, even for equal handles.

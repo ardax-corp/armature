@@ -9,8 +9,8 @@ extern H returned_size(H, H);
 extern H returned_at(H, H, H);
 extern H returned_first(H, H);
 
-static H shared, owners, events, length;
-#if !defined(LENGTH_ONLY) || defined(CHECK_FAILURES)
+static H shared, owners, events, length, fail_share;
+#if !defined(PLAIN_READ) || defined(CHECK_FAILURES)
 static H status;
 #endif
 
@@ -27,7 +27,7 @@ H test_length(H h) {
         events = 1;
         return 1;
     }
-#ifdef READ_ONLY
+#ifdef PLAIN_LENGTH
     return row_length(h);
 #else
     __builtin_trap();
@@ -35,7 +35,7 @@ H test_length(H h) {
 }
 
 H try_length(H h) {
-#ifdef READ_ONLY
+#ifdef PLAIN_LENGTH
     (void)h;
     __builtin_trap();
 #else
@@ -56,15 +56,23 @@ H test_retain(H h) {
     return h;
 }
 
-H test_share(H h) {
+H try_share(H h) {
     if (h != ROW || owners != 1 || events != 123) __builtin_trap();
     events = 1234;
+    if (fail_share) return 0;
     owners = 2;
     return shared;
 }
 
+H test_share(H h) {
+    if (fail_share) __builtin_trap();
+    return try_share(h);
+}
+
 void test_release(H h) {
-    if (owners == 2 && h == ROW && events == 1234) events = 12345;
+    // The original must be released once even when no new owner exists.
+    if (owners == 1 && fail_share && h == ROW && events == 1234) events = 12345;
+    else if (owners == 2 && h == ROW && events == 1234) events = 12345;
     else if (owners == 1 && h == shared && (events == 123456 || events == 1234567))
         events = events * 10 + 8;
     else __builtin_trap();
@@ -79,7 +87,7 @@ static H element(H h, H i) {
 }
 
 H test_read(H h, H i) {
-#ifdef LENGTH_ONLY
+#ifdef PLAIN_READ
     return element(h, i);
 #else
     (void)h;
@@ -89,7 +97,7 @@ H test_read(H h, H i) {
 }
 
 Read try_read(H h, H i) {
-#ifdef LENGTH_ONLY
+#ifdef PLAIN_READ
     (void)h;
     (void)i;
     __builtin_trap();
@@ -138,6 +146,9 @@ int main(int argc, char **argv) {
         case 'i': status = 1; returned_first(ROWS, 0); break;
         case 'j': status = INT64_MIN; returned_at(ROWS, 0, 1); break;
         case 'k': status = INT64_C(1) << 32; returned_at(ROWS, 0, 0); break;
+        case 'l': fail_share = 1; returned_size(ROWS, 0); break;
+        case 'm': fail_share = 1; returned_at(ROWS, 0, 1); break;
+        case 'n': fail_share = 1; returned_first(ROWS, 0); break;
         }
         return 1;
     }
@@ -145,8 +156,9 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 #endif
-    for (int copy = 0; copy < 2; ++copy) {
-        shared = copy ? COPY : ROW;
+    const H handles[] = {ROW, COPY, INT64_C(1) << 32};
+    for (int copy = 0; copy < 3; ++copy) {
+        shared = handles[copy];
         length = 0;
         if (!success(returned_size(ROWS, 0), 0, 1234568)) return 2;
         length = INT64_MAX;

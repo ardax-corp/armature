@@ -55,7 +55,7 @@ H test_keep(H h) {
     ++refs[prepared];
     return prepared;
 }
-#else
+#elif !defined(TRY_SHARE)
 H test_share(H h) {
     if (h != SOURCE || !refs[h]) __builtin_trap();
     record(1);
@@ -64,13 +64,22 @@ H test_share(H h) {
 }
 #endif
 
+static H prepared_handle(void) {
+#ifdef TRY_SHARE
+    // A nonzero owner need not fit in a signed or unsigned 32-bit word.
+    if (prepared == COPY) return INT64_MIN;
+#endif
+    return prepared;
+}
+
 void test_release(H h) {
     if (h == VECTOR) record(7);
     else if (transfer && events == 1) {
         if (h != SOURCE) __builtin_trap();
         record(8);
     } else {
-        if (h != prepared) __builtin_trap();
+        if (h != prepared_handle()) __builtin_trap();
+        h = prepared;
         record(6);
     }
     drop(h);
@@ -83,10 +92,10 @@ H test_length(H h) {
 }
 
 void test_replace(H h, H i, H value) {
-    if (h != VECTOR || !refs[h] || i || value != prepared || !refs[value]) __builtin_trap();
+    if (h != VECTOR || !refs[h] || i || value != prepared_handle() || !refs[prepared]) __builtin_trap();
     record(5);
     drop(slot);
-    slot = value;
+    slot = prepared;
 }
 
 #ifdef WALK_OWNER
@@ -112,7 +121,7 @@ static int balanced(void) {
     return refs[VECTOR] == 1 && refs[SOURCE] == !transfer && !refs[COPY] && !refs[OLD];
 }
 
-#ifdef BAD_REPLACE
+#if defined(BAD_REPLACE) || defined(CHECK_FAILURES)
 extern void write_report(const H *);
 H report(H reason, H site) {
     if (slot != previous || !balanced()) __builtin_trap();
@@ -120,17 +129,25 @@ H report(H reason, H site) {
     write_report(result);
     return 0;
 }
-int main(void) {
-    run(BAD_REPLACE / 4, (BAD_REPLACE / 2) % 2, BAD_REPLACE % 2, BAD_REPLACE % 2 ? 1 : INT64_MIN);
-    return 1;
-}
 #else
 H report(H reason, H site) {
     (void)reason;
     (void)site;
     __builtin_trap();
 }
+#endif
+
+#ifdef BAD_REPLACE
 int main(void) {
+    run(BAD_REPLACE / 4, (BAD_REPLACE / 2) % 2, BAD_REPLACE % 2, BAD_REPLACE % 2 ? 1 : INT64_MIN);
+    return 1;
+}
+#else
+#ifdef CHECK_FAILURES
+static int successes(void) {
+#else
+int main(void) {
+#endif
 #ifdef TEXT_ROWS
     const int modes = 1;
 #else

@@ -124,8 +124,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support dependent operations, early returns, nested joins and acyclic
    calls between integer and Boolean helpers. Only failures on the
    selected path release the owner before a trap.
-   [Fallible row hooks](docs/coil.md#handle-a-failed-row-length-or-read)
-   propagate length and element errors through explicit cleanup. Linux
+   [Fallible sharing](docs/coil.md#handle-a-failed-row-share) and
+   [fallible reads](docs/coil.md#handle-a-failed-row-length-or-read)
+   release live owners before reporting runtime failures. Linux
    x86-64 tests rethrow the original error from the reporter. Extend
    cleanup to calls that unwind directly while owners are still live.
    Both paths can emit source lines and unwind tables. The [typed C

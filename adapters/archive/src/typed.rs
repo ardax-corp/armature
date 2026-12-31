@@ -330,6 +330,7 @@ pub struct Imports {
     write: Option<String>,
     replace: Option<String>,
     share: Option<String>,
+    try_share: Option<String>,
     keep: Option<String>,
     array: Option<String>,
 }
@@ -357,6 +358,9 @@ impl Imports {
     }
 
     pub fn check_options(&self, optimize: bool) -> Result<(), String> {
+        if self.share.is_some() && self.try_share.is_some() {
+            return Err("--share-row cannot be combined with --try-share-row".into());
+        }
         if self.captures && !self.memory {
             return Err("--capture requires --allow-memory".into());
         }
@@ -376,7 +380,7 @@ impl Imports {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
             || self.try_length.is_some() || self.try_read.is_some()
             || self.read.is_some() || self.borrow.is_some() || self.write.is_some() || self.array.is_some()
-            || self.replace.is_some() || self.share.is_some() || self.keep.is_some()
+            || self.replace.is_some() || self.share.is_some() || self.try_share.is_some() || self.keep.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -391,6 +395,7 @@ impl Imports {
             "--array-write" => &mut self.write,
             "--array-replace" => &mut self.replace,
             "--share-row" => &mut self.share,
+            "--try-share-row" => &mut self.try_share,
             "--keep-text" => &mut self.keep,
             "--array-new" => &mut self.array,
             _ => return Err(format!("unknown handle hook {flag}")),
@@ -427,6 +432,7 @@ struct Calls<'a> {
     write: Option<i64>,
     replace: Option<i64>,
     share: Option<i64>,
+    try_share: Option<i64>,
     keep: Option<i64>,
     array: Option<i64>,
 }
@@ -579,6 +585,7 @@ impl Group {
         };
         let managed = imports.managed();
         if managed { group.words[3] |= FEATURE_HANDLES; }
+        if imports.try_share.is_some() { group.words[3] |= FEATURE_TRY_OWNER; }
         if imports.array.is_some() {
             if !imports.memory { return Err("--array-new requires --allow-memory".into()); }
             group.words[3] |= FEATURE_MEMORY | FEATURE_SLOTS | FEATURE_TRY_OWNER;
@@ -696,6 +703,7 @@ impl Group {
             write: group.hook(&imports.write, 6, &[BORROW, 3, 3])?,
             replace: group.hook(&imports.replace, 6, &[BORROW, 3, OWNER])?,
             share: group.hook(&imports.share, OWNER, &[BORROW])?,
+            try_share: group.hook(&imports.try_share, TRY_OWNER, &[BORROW])?,
             keep: group.hook(&imports.keep, OWNER, &[OWNER])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
@@ -736,7 +744,13 @@ impl Group {
         let owned = plan.drops.is_some();
         let preparation = 1 + i64::from(owned || plan.keep.is_some());
         let length_id = 3 + preparation;
-        out.extend([3, preparation + 2]); // prepare, query length, compare
+        let fallible = calls.try_share.filter(|_| plan.keep.is_none());
+        let store_block = 1 + i64::from(fallible.is_some());
+        if fallible.is_some() {
+            out.extend([5, 1]); // share, then split before touching either input
+        } else {
+            out.extend([3, preparation + 2]); // prepare, query length, compare
+        }
         mark(plan.retain, out.len());
         let child = if let Some(keep) = plan.keep {
             let retain = calls.retain.ok_or("string replacement requires --retain-return")?;
@@ -745,8 +759,16 @@ impl Group {
             mark(keep, out.len());
             out.extend([CALL, compact, 1, 3]);
             4
+        } else if let Some(share) = fallible {
+            // Keep the input IDs and child ID unchanged on the success edge.
+            // Failure carries only the original obligations in drop order.
+            out.extend([CALL, share, 1, 2, CHECK_OWNER, 1, 4, 0, 1, 2, 3]);
+            if owned { out.extend([4, 2, 2, 0]); } else { out.extend([4, 0]); }
+            let role = if owned { OWNER } else { BORROW };
+            out.extend([4, role, 3, role, OWNER, preparation + 1]);
+            3
         } else {
-            let share = calls.share.ok_or("row replacement requires --share-row")?;
+            let share = calls.share.ok_or("row replacement requires --share-row or --try-share-row")?;
             out.extend([CALL, share, 1, 2]);
             3
         };
@@ -756,8 +778,8 @@ impl Group {
         }
         mark(plan.store, out.len());
         out.extend([CALL, length, 1, 0, compare(Ty::I64, Cmp::ULt)?, 1, length_id]);
-        out.extend([BRANCH, length_id + 1, 1, 3, 0, 1, child]);
-        if owned { out.extend([2, 2, 0, child]); } else { out.extend([2, 1, child]); }
+        out.extend([BRANCH, length_id + 1, store_block, 3, 0, 1, child, store_block + 1]);
+        if owned { out.extend([2, 0, child]); } else { out.extend([1, child]); }
 
         // Success transfers the temporary to the vector, including when
         // replacing a slot with the same object. Unit is the zero word.
@@ -792,6 +814,28 @@ impl Group {
         }
         if lines { self.extra_sites.insert((index, plan.store), [store, report, out.len() as i64]); }
         out.extend([TRAP, reason, reason + 1]);
+        if fallible.is_none() { return Ok(0); }
+
+        // A failed share produced no owner. Release source then destination
+        // for a consuming replacement, even when they alias.
+        let drops = if owned { 2 } else { 0 };
+        out.push(drops);
+        if owned { out.extend([OWNER, OWNER]); }
+        out.push(drops + 2 + i64::from(calls.reporter >= 0));
+        if let Some((source, destination)) = plan.drops {
+            if lines { self.extra_sites.insert((index, source), [out.len() as i64, 0, 0]); }
+            out.extend([CALL, release, 1, 0]);
+            if lines { self.extra_sites.entry((index, destination)).or_default()[1] = out.len() as i64; }
+            out.extend([CALL, release, 1, 1]);
+        }
+        let reason = drops * 2;
+        out.extend([CONST, 3, 0, CONST, 3, plan.retain.0 as i64]);
+        if calls.reporter >= 0 {
+            if lines { self.extra_sites.entry((index, plan.retain)).or_default()[1] = out.len() as i64; }
+            out.extend([CALL, calls.reporter, 2, reason, reason + 1]);
+        }
+        if lines { self.extra_sites.entry((index, plan.retain)).or_default()[2] = out.len() as i64; }
+        out.extend([TRAP, reason, reason + 1]);
         Ok(0)
     }
 
@@ -807,10 +851,16 @@ impl Group {
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
         let Flow { mut live, mut starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         let mut checks = Vec::new();
+        let mut share_inputs = BTreeSet::new();
         let extra_read_blocks = access.as_ref().map_or(0, |read| read.additional_blocks(calls));
         if let Some(read) = &access {
-            if !read.calls.is_empty() { checks = live_edges::plan(f, read, calls)?; }
-            let added = 2 * checks.len() as i64 + extra_read_blocks;
+            let check_share = read.returned.is_some() && calls.try_share.is_some();
+            if check_share || !read.calls.is_empty() {
+                let (splits, inputs) = live_edges::plan(f, read, calls)?;
+                checks = splits;
+                if check_share { share_inputs = inputs; }
+            }
+            let added = 2 * (checks.len() as i64 + i64::from(check_share)) + extra_read_blocks;
             if added != 0 {
                 for start in &mut starts[read.block.index() + 1..] { *start += added; }
             }
@@ -899,15 +949,33 @@ impl Group {
                     let mut owner = if let Some(row) = read.returned {
                         // Acquire a share before dropping the call result. The
                         // two owners may have the same bits but distinct lives.
-                        let share = calls.share.ok_or("returned row requires --share-row")?;
-                        let release = calls.release.ok_or("returned row requires --release")?;
+                        let share = calls.try_share.or(calls.share)
+                            .ok_or("returned row requires --share-row or --try-share-row")?;
+                        let release = calls.release.ok_or("owner release requires --release")?;
                         let original = id(&row.original)?;
                         if lines { self.sites.insert((index, row.retain), out.len() as i64); }
                         out.extend([CALL, share, 1, original]);
+                        let (acquired, source) = if calls.try_share.is_some() {
+                            out[count] = next + 1 - base;
+                            let (params, sites) = live_edges::share(f, out, block, &mut ids,
+                                &share_inputs, original, next, release, reporter, row.retain)?;
+                            if lines {
+                                self.extra_sites.insert((index, row.release), [sites[0], 0, 0]);
+                                self.extra_sites.insert((index, row.retain), [sites[1], sites[2], 0]);
+                            }
+                            block += 2;
+                            count = out.len();
+                            out.push(0);
+                            base = params;
+                            next = base;
+                            (0, 1)
+                        } else {
+                            next += 1;
+                            (next - 1, original)
+                        };
                         if lines { self.sites.insert((index, row.release), out.len() as i64); }
-                        out.extend([CALL, release, 1, original]);
-                        let acquired = next;
-                        next += 2;
+                        out.extend([CALL, release, 1, source]);
+                        next += 1;
                         acquired
                     } else {
                         id(&read.owner)?
@@ -1435,7 +1503,7 @@ mod tests {
             switches: false,
             labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
-            replace: None, share: None, keep: None,
+            replace: None, share: None, try_share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
             try_length: None, try_read: None,
         };
@@ -1477,8 +1545,20 @@ mod tests {
     }
 
     #[test]
+    fn fallible_share_borrows_its_source_without_requiring_raw_memory() {
+        let mut imports = Imports::default();
+        imports.hook("--try-share-row", "acquire").unwrap();
+        let group = Group::encode(&[], false, false, &imports, "x86_64", false).unwrap();
+        let features = FEATURE_HANDLES | FEATURE_TRY_OWNER;
+        assert_eq!(group.words[3] & (features | FEATURE_MEMORY | FEATURE_SLOTS), features);
+        assert_eq!(&group.words[6..], &[1, TRY_OWNER, 1, BORROW]);
+        imports.hook("--share-row", "share").unwrap();
+        assert!(imports.check_options(false).unwrap_err().contains("cannot be combined"));
+    }
+
+    #[test]
     fn fallible_row_hooks_require_distinct_valid_symbols() {
-        for flag in ["--try-row-len", "--try-row-read"] {
+        for flag in ["--try-row-len", "--try-row-read", "--try-share-row"] {
             let mut imports = Imports::default();
             for name in ["", "--release", "a,b", "a\0b", "a\nb", "a\rb"] {
                 assert!(imports.hook(flag, name).is_err());
