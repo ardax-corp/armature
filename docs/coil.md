@@ -1176,6 +1176,22 @@ cc -std=c11 -O2 tests/direct_num.c target/direct-num.o -o target/direct-num
 target/direct-num
 ```
 
+To inspect the size of the signed product check, run
+`nm -S -t d target/direct-num.o | grep ' T num_fits$'` with GNU nm.
+The second column is the function size in bytes. Change the target in
+the example to cross-compile. These measurements compare the same
+fixture before and after reusing the comparison result as a Boolean
+(14ee14e and d85a72a). Both builds use `--optimize`.
+
+| Linux target | With debug lines and unwind tables | Without either flag |
+| --- | ---: | ---: |
+| x86_64 | 41 → 33 | 36 → 28 |
+| aarch64 | 44 → 36 | 32 → 24 |
+| riscv64 | 56 → 52 | 28 → 24 |
+
+These are symbol sizes, excluding the debug and unwind sections themselves.
+Requesting unwind tables can also change the function prologue and epilogue.
+
 Run `scripts/check-direct-num.sh --cross` with Clang, LLD and QEMU to
 compare source and archive output on all built-in targets and run the
 Linux cases. Inlined numeric operations keep the function entry row
