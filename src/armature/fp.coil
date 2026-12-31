@@ -515,7 +515,7 @@ fn emit_classified(
         plan.aligned_bytes + bytes,
         f.output,
     )?;
-    scalar_entry(code, m, t, sig, f.params, plan, frame, 0);
+    scalar_entry(code, m, t, sig, f.params, plan, frame, 0, None);
     scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
     if let Some(fields) = direct {
         let i = 0;
@@ -550,6 +550,13 @@ fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int of
     }
 }
 
+// Optional target notification at the first instruction after all saves.
+// The first preserved register is stored 'distance' bytes below the
+// caller's pre-call SP. Subsequent words have increasing addresses.
+class SaveMap {
+    pub record: fn(int, Vec<int>, int, int) -> unit,
+}
+
 fn scalar_entry(
     Code code,
     Machine m,
@@ -559,6 +566,7 @@ fn scalar_entry(
     ScalarPlan plan,
     int frame,
     int kept,
+    Option<SaveMap> saves,
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
@@ -566,6 +574,11 @@ fn scalar_entry(
         setup(code);
     }
     let total = save_frame(code, m, frame, kept);
+    if kept > 0 {
+        if let Some(map) = saves {
+            map.record(code.offset(), m.abi.preserved, kept, m.abi.entry_bytes + total - frame);
+        }
+    }
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {

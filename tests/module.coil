@@ -438,3 +438,44 @@ test("symbol locations reject malformed raw x86 address instructions without aff
     assert!(m.symbol_sites(id).is_err());
     assert!(m.symbol_sites(-1).is_err());
 }
+
+test("ELF loop saves cover the trap exit and reset for the next function") {
+    let (format, frames) = unwind_target(Native::SystemV64);
+    let w = Width::I64;
+    let leaf = Function::new([w], w);
+    leaf.output = 0;
+    let _ = format.function(leaf)?;
+    let plain = frames.trace.rules.finish();
+    let step = Block::new([w, w, Width::I32]);
+    let _ = step.push(Node::Direct("tick", [], w));
+    step.exit = Exit::Branch(2, new Edge(0, [0, 1, 2]), new Edge(1, [0, 1]));
+    let stop = Block::new([w, w]);
+    stop.exit = Exit::Trap(0, 1);
+    let _ = format.graph(new Graph([step, stop], w))?;
+    let rules = frames.trace.rules.finish();
+    // CFA is 16 bytes above the fixed frame. Three saves occupy 32
+    // bytes including alignment padding. RBX, R12 and R13 are contiguous.
+    let saved = false;
+    let restored = false;
+    for i in 0..(rules.len() - 5) {
+        let row: Vec<byte> = [
+            rules[i],
+            rules[i + 1],
+            rules[i + 2],
+            rules[i + 3],
+            rules[i + 4],
+            rules[i + 5],
+        ];
+        let offsets: Vec<byte> = [0x83, 6, 0x8c, 5, 0x8d, 4];
+        let same: Vec<byte> = [8, 3, 8, 12, 8, 13];
+        if row == offsets {
+            saved = true;
+        }
+        if row == same && saved {
+            restored = true;
+        }
+    }
+    assert!(restored);
+    let _ = format.function(leaf)?;
+    assert!(frames.trace.rules.finish() == plain);
+}

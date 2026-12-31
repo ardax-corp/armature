@@ -527,10 +527,10 @@ test("mixed loops rename live integer inputs but keep float saves and fixed fram
     assert!(saved != 0 && fp != 0);
     let fixed = x86(m);
     fixed.abi.setup = Some(fn (Code c) => c.emit(0));
-    assert!(preserve_loop_inputs(m, fixed, g, plans, frame)? == 0);
-    assert!(preserve_loop_inputs(m, t, g, plans, 4080)? == 0);
+    assert!(preserve_loop_inputs(m, fixed, g, plans, frame, false)? == 0);
+    assert!(preserve_loop_inputs(m, t, g, plans, 4080, false)? == 0);
     assert!(plans[0].gp_live[0] == saved);
-    assert!(preserve_loop_inputs(m, t, g, plans, frame)? == 2);
+    assert!(preserve_loop_inputs(m, t, g, plans, frame, false)? == 2);
     assert!(plans[0].gp_live[0] == 0 && plans[0].fp_live[0] == fp);
     assert!(plans[0].gp[0] == m.abi.preserved[1] && plans[0].gp[1] == m.abi.preserved[0]);
 }

@@ -13,7 +13,7 @@ for arch in x86_64 aarch64 riscv64; do
     obj=target/$arch-eh.o
     target/emit-unwind "$arch" >"$obj"
     readelf -wf "$obj" > "target/$arch-eh.txt"
-    test "$(grep -c ' FDE ' "target/$arch-eh.txt")" -eq 2
+    test "$(grep -c ' FDE ' "target/$arch-eh.txt")" -eq 3
     if [[ $arch == "$host" ]]; then
         cc "${flags[@]}" tests/unwind.c "$obj" -o target/check-eh
         target/check-eh

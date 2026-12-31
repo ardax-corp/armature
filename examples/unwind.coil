@@ -5,6 +5,7 @@ use env::args;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::ir::Binary;
 use armature::ir::Width;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -35,6 +36,26 @@ fn main() {
     let result = invoke.push(Node::Direct("forward_value", [0], w));
     invoke.exit = Exit::Return(result);
     let _ = m.graph("call_if", new Graph([entry, skip, invoke], w))?;
+
+    // A second return precedes the loop in layout order. Three live
+    // integer inputs cross the call, so the saved area has a padding word.
+    let params: Vec<Width> = [Width::I32, w, w, w];
+    let start = Block::new(params);
+    start.exit = Exit::Branch(0, new Edge(2, [0, 1, 2, 3]), new Edge(1, [3]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let step = Block::new(params);
+    let local = step.push(Node::AlignedSlot(256, 16));
+    let _ = step.push(Node::Store(local, 3));
+    let next = step.push(Node::Direct("forward_value", [3], w));
+    let one = step.push(Node::Const(Width::I32, 1));
+    let left = step.push(Node::Apply(Binary::Sub, 0, one));
+    let sum = step.push(Node::Apply(Binary::Add, 1, next));
+    let value = step.push(Node::Apply(Binary::Add, 2, sum));
+    step.exit = Exit::Branch(left, new Edge(2, [left, 1, 2, value]), new Edge(3, [value]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let _ = m.graph("repeat_value", new Graph([start, done, step, end], w))?;
 
     // No unwind information is inferred for opaque code.
     let raw: Vec<byte> = match cpu {

@@ -6,6 +6,20 @@ work=$(mktemp -d target/typed-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
+
+run_memory() {
+    local arch=$1 name=$2 flags=$3
+    local options=()
+    if [[ $arch == x86_64 && ${ARMATURE_INSPECT_LOOPS:-0} == 1 ]]; then
+        options=(-no-pie) # linked.py loads fixed-address executables.
+    fi
+    scripts/run-linux-fixture.sh "$arch" "$work/$name" "${options[@]}" \
+        tests/typed_memory_run.c "$work/$name.o"
+    if [[ ${ARMATURE_INSPECT_LOOPS:-0} == 1 && $flags != 0 ]]; then
+        python3 -B tests/typed_loop.py "$arch" "$work/$name" "$flags"
+    fi
+}
+
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     execute=0
     if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
@@ -56,7 +70,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         if (( execute )); then
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
-            scripts/run-linux-fixture.sh "$arch" "$work/memory" tests/typed_memory_run.c "$work/memory.o"
+            run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
@@ -67,15 +81,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" 1 memory >"$work/memory-opt.o"
             "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
             if (( execute )); then
-                options=()
-                if [[ $arch == x86_64 && ${ARMATURE_INSPECT_LOOPS:-0} == 1 ]]; then
-                    options=(-no-pie) # linked.py loads fixed-address executables.
-                fi
-                scripts/run-linux-fixture.sh "$arch" "$work/memory-opt" "${options[@]}" \
-                    tests/typed_memory_run.c "$work/memory-opt.o"
-                if [[ ${ARMATURE_INSPECT_LOOPS:-0} == 1 ]]; then
-                    python3 -B tests/typed_loop.py "$arch" "$work/memory-opt"
-                fi
+                run_memory "$arch" memory-opt 1
                 scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
             fi
             python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o" \

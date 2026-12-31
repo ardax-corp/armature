@@ -89,8 +89,9 @@ The mixed scalar allocator uses the [callee-saved register ranking](#callee-save
 for integer values live across calls inside loops. It skips flow analysis
 unless at least one edge goes to the same or an earlier block and at
 least one call needs an integer save. Only reachable loops contribute
-scores. Custom frame setup and unwind tables keep the original save
-policy. The choice happens during allocation in both optimization modes.
+scores. Targets with custom frame setup must opt in through the
+[save callback](targets.md#floating-point-encoders). The choice happens
+during allocation in both optimization modes.
 
 The table compares `typed_prefix` from `a7b104f` with the new allocator
 using flags 5. The [linked test](../tests/typed_loop.py) overwrites
@@ -111,6 +112,24 @@ deepest stack access stays 40 bytes below caller SP on x86-64 and 32
 bytes on AArch64 and RV64. To repeat the measurements, install Unicorn
 2.1.4 and Capstone 5.0.6 alongside the cross-test tools and run
 `ARMATURE_INSPECT_LOOPS=1 scripts/check-typed.sh --cross`.
+
+The same command also exercises [ELF unwind tables](modules.md#linux-stack-walking).
+The following comparison uses host flags 7 and the same inputs on
+`e7a8e5a` and with save tracking. Code sizes cover `typed_prefix` alone.
+The `.eh_frame` sizes cover the full seven-function memory fixture,
+including both loops and record padding.
+
+| Linux target | Code bytes | `.eh_frame` bytes | Zero calls | One call | Eight calls | 64 calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 75 → 75 | 304 → 328 | 3 → 7 | 9 → 9 | 51 → 23 | 387 → 135 |
+| AArch64 | 68 → 76 | 304 → 336 | 4 → 8 | 8 → 8 | 36 → 8 | 260 → 8 |
+| RV64 | 116 → 120 | 360 → 392 | 4 → 8 | 8 → 8 | 36 → 8 | 260 → 8 |
+
+AArch64 and RV64 already save their link register at entry in this
+mode. With the pointer and count preserved too, the entire loop runs
+without touching the stack. On x86-64 each call still pushes a return
+address and each return reads it back. For nonempty inputs the deepest
+stack access stays unchanged on all three targets.
 
 ### Compact floating-point records
 

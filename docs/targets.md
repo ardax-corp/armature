@@ -327,9 +327,8 @@ A target can reject these functions with `Error::Unsupported` or call
    across loop calls. The emitter saves those registers above the shared
    frame, including any locals and private result storage. Its argument
    importer uses the total aligned displacement for both banks. Set
-   `preserved` to an empty list to disable this choice. Supplying
-   `t.abi.setup` also disables it in the scalar emitter so the target's
-   unwind rules keep describing the registers actually saved.
+   `preserved` to an empty list to disable this choice. A target supplying
+   `t.abi.setup` must also opt in to recording saves, as described below.
 
    If the ABI requires scalar classification but can lend extra vector
    registers in integer-only code, use
@@ -343,6 +342,23 @@ A target can reject these functions with `Error::Unsupported` or call
    verified types again after scalar expansion, since a floating kernel
    can introduce scalar register use. See [Win64](../src/armature/win64.coil)
    and the [framed ELF targets](../src/armature/elf_unwind.coil).
+
+   To record saves on a fixed-frame target, use
+   `scalar_graph::lower_classified_with_saves` with the same arguments
+   and a final `Some(new SaveMap(record))`. Import `armature::fp::SaveMap`.
+   The callback takes `(int pc, Vec<int> regs, int count, int distance)`
+   and returns `unit`. It runs once per emission attempt that saves
+   registers, after all stores and before incoming parameters move.
+   `pc` is a byte offset from the function start. Read the first `count`
+   entries of `regs`. Entry `i` holds the target register number saved at
+   the caller's pre-call SP minus `distance` plus `8 * i`.
+
+   Reset the recorded state in `setup` on each attempt, including branch
+   retries. The common epilogue reloads these registers and releases the
+   local frame before invoking `ret` or `trap`. Update the rules there and
+   restore the body rules for subsequent blocks. See the [ELF example](../src/armature/elf_unwind.coil).
+   Pass `None` or use `lower_classified` to keep fixed-frame targets on
+   per-call saves.
 
    Targets with a separate integer fast path can use
    `scalar_graph::lower_banked`. Pass the arguments to `lower_packed_with`

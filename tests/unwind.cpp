@@ -4,6 +4,7 @@
 #include <cstdio>
 
 extern "C" long call_if(int, long);
+extern "C" long repeat_value(int, long, long, long);
 static int cleanups;
 
 struct Guard {
@@ -23,5 +24,12 @@ int main() {
     } catch (long value) {
         assert(value == 123 && cleanups == 2);
     }
-    std::puts("C++ exception crossed two generated frames");
+    try {
+        Guard guard;
+        repeat_value(3, 5, 8, 456);
+        return 2;
+    } catch (long value) {
+        assert(value == 456 && cleanups == 4);
+    }
+    std::puts("C++ exceptions crossed generated branch and loop frames");
 }

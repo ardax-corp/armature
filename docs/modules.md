@@ -570,6 +570,12 @@ and metadata even to leaf functions. The ordinary module constructors
 keep their existing lowering and omit unwind tables. The RISC-V profile
 uses the baseline ISA. Construct a separate module per compilation worker.
 
+Linux loop bodies may keep live integer values in callee-saved registers.
+The writer records their locations relative to the caller's stack
+pointer in `.eh_frame`. The rules cover outgoing call areas, aligned
+locals and multiple exits. Use `readelf -wF file.o` to inspect the
+register columns and offsets at each instruction boundary.
+
 A backtrace can recover caller registers and return addresses. These
 tables do not supply source lines, catch handlers, garbage collector
 roots or automatic resource cleanup. Use the [Coil adapter options](coil.md#emit-system-unwind-tables)
@@ -578,8 +584,10 @@ frames that depend on language cleanup.
 
 Run `scripts/check-unwind.sh` on Linux with Coil, binutils and C and
 C++ compilers. It generates [the example](../examples/unwind.coil) for
-all three targets, walks two generated frames with `_Unwind_Backtrace`
-and tests C++ exception propagation on the host. On x86-64, add
+all three targets and walks two generated frames with `_Unwind_Backtrace`.
+The loop test also checks the caller's live register values with
+`_Unwind_GetGR` on each iteration. A host C++ test throws through both
+the branch and loop paths. On x86-64, add
 `--cross` with QEMU user mode and AArch64 and RISC-V Linux GCC cross
 toolchains (including static libc) to run both guest stack walks.
 

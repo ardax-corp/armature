@@ -31,6 +31,7 @@ use armature::branches::transfer;
 use armature::branches::schedule;
 use armature::branches::copy_reg;
 use armature::fp::FloatTarget;
+use armature::fp::SaveMap;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
 use armature::fp::frame_size;
@@ -128,7 +129,7 @@ fn lower_banked(
     let mixed = scalar || needs_scalar_graph(g, types);
     if mixed {
         if let Some(full) = unshared {
-            return lower_ranges(target, g, types, make_float(target), full, packing);
+            return lower_ranges(target, g, types, make_float(target), full, packing, None);
         }
     }
     if let Some(lowered) = lower_graph(g, packing, mixed)? {
@@ -137,7 +138,7 @@ fn lower_banked(
         mixed = scalar || needs_scalar_graph(g, types);
     }
     if mixed {
-        return emit_scalar_graph(target, make_float(target), g, types);
+        return emit_scalar_graph(target, make_float(target), g, types, None);
     }
     let plan = plan_for(new LocalAllocator(target), target, g)?;
     let body = new IntegerBody(plan, emit_nodes);
@@ -156,6 +157,21 @@ fn lower_classified(
     Option<PairRule> pairs,
     Packing packing,
 ) -> Result<Artifact, Error> {
+    return lower_classified_with_saves(target, g, types, t, unshared, pairs, packing, None);
+}
+
+// Fixed frame targets opt in by describing how they record the saved
+// prefix. The ordinary entry point keeps their existing frame contract.
+fn lower_classified_with_saves(
+    Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    FloatTarget t,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    Option<PairRule> pairs,
+    Packing packing,
+    Option<SaveMap> saves,
+) -> Result<Artifact, Error> {
     for row in types {
         if has_wide(row) {
             let policy: Option<Policy> = None;
@@ -167,7 +183,7 @@ fn lower_classified(
             break;
         }
     }
-    return lower_ranges(target, g, types, t, unshared, packing);
+    return lower_ranges(target, g, types, t, unshared, packing, saves);
 }
 
 fn lower_ranges(
@@ -177,6 +193,7 @@ fn lower_ranges(
     FloatTarget t,
     fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
     Packing packing,
+    Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
     let shared = shares_graph_bank(g, types);
     if let Some(lowered) = lower_graph(g, packing, shared)? {
@@ -188,9 +205,9 @@ fn lower_ranges(
     if !shared {
         let full = t;
         full.integer = unshared;
-        return emit_scalar_graph(target, full, g, types);
+        return emit_scalar_graph(target, full, g, types, saves);
     }
-    return emit_scalar_graph(target, t, g, types);
+    return emit_scalar_graph(target, t, g, types, saves);
 }
 
 // A legalized I128 return joins its two integer halves after the
@@ -254,6 +271,7 @@ class ScalarBody {
     pub first_float: int,
     pub local_bases: Vec<(int, int)>,
     pub kept: int,
+    pub saves: Option<SaveMap>,
 }
 
 class EdgeMoves {
@@ -335,6 +353,7 @@ impl GraphBody for ScalarBody {
             body.plans[0],
             frame,
             body.kept,
+            body.saves,
         );
     }
     pub fn instructions(
@@ -402,8 +421,9 @@ fn preserve_loop_inputs(
     Graph g,
     Vec<ScalarPlan> plans,
     int frame,
+    bool tracked,
 ) -> Result<int, Error> {
-    if t.abi.setup.is_some() || m.abi.preserved.len() == 0 || frame >= 4080 {
+    if (t.abi.setup.is_some() && !tracked) || m.abi.preserved.len() == 0 || frame >= 4080 {
         return Ok(0);
     }
     let backward = false;
@@ -452,6 +472,7 @@ fn emit_scalar_graph(
     FloatTarget t,
     Graph g,
     Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
@@ -473,7 +494,7 @@ fn emit_scalar_graph(
         },
         Ok(plan) => plan,
     };
-    let kept = preserve_loop_inputs(m, t, g, plans, frame)?;
+    let kept = preserve_loop_inputs(m, t, g, plans, frame, saves.is_some())?;
     let local_bases: Vec<(int, int)> = Vec::new();
     if has_locals {
         local_bases = Vec::with_capacity(n);
@@ -509,7 +530,7 @@ fn emit_scalar_graph(
         homes.push(row);
     }
     return emit_layout(
-        new ScalarBody(t, sig, plans, base, local_bases, kept),
+        new ScalarBody(t, sig, plans, base, local_bases, kept, saves),
         m,
         g,
         types,

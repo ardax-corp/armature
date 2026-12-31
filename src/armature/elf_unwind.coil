@@ -13,6 +13,7 @@ use armature::Target;
 use armature::cfi::Frames;
 use armature::cfi::Trace;
 use armature::fp::FloatTarget;
+use armature::fp::SaveMap;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Error;
@@ -21,7 +22,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
-use armature::scalar_graph::lower_classified;
+use armature::scalar_graph::lower_classified_with_saves;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
@@ -45,6 +46,7 @@ shared class Profile {
     pub unshared: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     pub pairs: PairRule,
     pub packing: Packing,
+    pub saved: int,
 }
 
 fn arm_setup(Trace trace, Code code) {
@@ -109,14 +111,40 @@ fn rv_leave(Trace trace, Code code) {
 }
 
 fn enter(Profile p, Code code) {
+    p.saved = 0;
     p.trace.begin();
     p.setup(p.trace, code);
+}
+
+// All three profiles use the encoder numbers for their preserved GPRs
+// (including RBX and R12-R15) and a CIE data alignment factor of -8.
+// The saves sit above locals, at most 16 + 32*8 bytes below the CFA.
+fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
+    p.trace.advance(pc);
+    for i in 0..count {
+        let reg = regs[i];
+        p.trace.rules.emit(0x80 | reg); // DW_CFA_offset
+        p.trace.rules.emit(distance / 8 - i);
+        p.saved = p.saved | (1 << reg);
+    }
 }
 
 fn exit_frame(Profile p, Code code, Code -> unit last) {
     // Restore the active frame rules at the next block in layout order.
     p.trace.advance(code.offset());
     p.trace.rules.emit(0x0a); // DW_CFA_remember_state
+    // The common epilogue has reloaded all registers and released the
+    // spill frame. Switch rules before popping the frame record.
+    let mask = p.saved;
+    let reg = 0;
+    while mask != 0 {
+        if (mask & 1) != 0 {
+            p.trace.rules.emit(0x08); // DW_CFA_same_value
+            p.trace.rules.emit(reg);
+        }
+        reg = reg + 1;
+        mask = mask >> 1;
+    }
     p.leave(p.trace, code);
     last(code);
     p.trace.advance(code.offset());
@@ -138,7 +166,25 @@ fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
     let trap = m.trap;
     m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
     m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
-    return lower_classified(m, g, types, scalar(p, m), p.unshared, Some(p.pairs), p.packing);
+    let saves = new SaveMap(
+        fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_saves(
+            p,
+            pc,
+            regs,
+            count,
+            distance,
+        ),
+    );
+    return lower_classified_with_saves(
+        m,
+        g,
+        types,
+        scalar(p, m),
+        p.unshared,
+        Some(p.pairs),
+        p.packing,
+        Some(saves),
+    );
 }
 
 fn function(Profile p, Function f) -> Result<Artifact, Error> {
@@ -167,6 +213,7 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
             x_range,
             PairRule::Consecutive,
             Packing::Sse2,
+            0,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
     }
@@ -182,6 +229,7 @@ fn target(Native cpu) -> (ElfTarget, Frames) {
             a_range,
             PairRule::Even,
             Packing::Neon,
+            0,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -201,6 +249,7 @@ fn riscv64_target(Rv64 cpu) -> (ElfTarget, Frames) {
         rv_range,
         PairRule::Split,
         cpu.packing(),
+        0,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }

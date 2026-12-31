@@ -8,7 +8,8 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 from linked import TOP, STOP, function_symbols, load, prepare, registers
 
-arch, binary = sys.argv[1:]
+arch, binary, flags = sys.argv[1:]
+unwind = bool(int(flags) & 2)
 cpu, x, y, _, sp, pc, machine = registers(arch)
 load(cpu, Path(binary), machine)
 symbols = function_symbols(Path(binary))
@@ -63,8 +64,10 @@ for n in (0, 1, 8, 64):
     assert cpu.mem_read(data, 256) == struct.pack("<64f", *expected)
     assert cpu.reg_read(fp) & 0xffffffff == int.from_bytes(struct.pack("<f", n * 0.25), "little")
     counts[n] = len(traffic)
-    print(f"{arch} typed_prefix {n} calls, {len(traffic)} stack accesses, "
+    print(f"{arch} typed_prefix unwind={unwind} {n} calls, {len(traffic)} stack accesses, "
           f"{TOP - min(traffic, default=TOP)} bytes touched below caller SP")
 
 # Only the link save/restore or x86 call/return should scale with n.
-assert counts[64] - counts[1] <= 2 * 63, (arch, counts)
+# Framed AArch64 and RV64 save the link register at function entry.
+limit = 0 if unwind and arch != "x86_64" else 2
+assert counts[64] - counts[1] <= limit * 63, (arch, counts)

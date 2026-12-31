@@ -1175,8 +1175,9 @@ across repeated calls. In graphs mixing floats and integers, the backend
 also considers integer registers live across calls inside loops. For
 example, a pointer and loop counter can stay in registers while the
 loop calls a function taking and returning F32. Floating registers
-still use per-call saves. Mixed graphs with a custom frame setup,
-including system unwind tables, keep per-call saves for both banks.
+still use per-call saves. [Linux unwind tables](modules.md#linux-stack-walking)
+track the integer saves. Windows and framed macOS functions keep per-call
+saves for both banks.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
