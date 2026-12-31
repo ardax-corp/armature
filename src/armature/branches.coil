@@ -24,6 +24,10 @@ use armature::graph::Exit;
 use armature::graph::TrapLog;
 use armature::registers::layout_native;
 use armature::registers::MAX_ARGUMENTS;
+use armature::flow::successors;
+use armature::preserve::capacity;
+use armature::preserve::lift_slots;
+use armature::preserve::spill_bytes;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
@@ -618,10 +622,68 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
     return Ok(plan);
 }
 
-// Leaf graphs do not need flow analysis or a register score table.
+// Only repeated spills justify an extra function-wide save and restore.
+// Use one mapping throughout the graph, so an unchanged edge stays free
+// even at a loop boundary. Integer frames contain only spill slots.
+fn promote_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
+    let backward = false;
+    for i in 0..g.blocks.len() {
+        if plan.saves[i].len() != 0 {
+            return Ok(());
+        }
+        if !backward {
+            let (a, b) = successors(g.blocks[i].exit);
+            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
+        }
+    }
+    if !backward {
+        return Ok(());
+    }
+    let limit = capacity(target.abi, plan.frame);
+    if limit == 0 {
+        return Ok(());
+    }
+    let flow = analyze_flow(g.blocks)?;
+    let loops = layout(flow);
+    let count = 0;
+    for id in flow.order {
+        if loops.depth[id] > 0 && plan.sizes[id] > 0 {
+            let slots = spill_bytes(plan.regs[id]) / 8;
+            if slots > count {
+                count = slots;
+                if count >= limit {
+                    count = limit;
+                    break;
+                }
+            }
+        }
+    }
+    if count > 0 {
+        plan.frame = 0;
+        plan.kept = count;
+        for i in 0..plan.regs.len() {
+            if plan.sizes[i] > 0 {
+                lift_slots(target.abi, plan.regs[i], FIRST_SLOT, count);
+                let bytes = target.abi.aligned(spill_bytes(plan.regs[i]));
+                plan.sizes[i] = bytes;
+                if bytes > plan.frame {
+                    plan.frame = bytes;
+                }
+            }
+        }
+    }
+    return Ok(());
+}
+
 fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {
     let plan = placements(source, g)?;
-    if !plan.live_calls || target.abi.preserved.len() == 0 {
+    if target.abi.preserved.len() == 0 {
+        return Ok(plan);
+    }
+    if !plan.live_calls {
+        if plan.frame > 0 {
+            promote_leaf(plan, target, g)?;
+        }
         return Ok(plan);
     }
     let scores: Vec<int> = Vec::new();

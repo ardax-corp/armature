@@ -1,0 +1,143 @@
+use leaf_cases::{mixed, pressure, optimize};
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::fp::SaveMap;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::scalar_graph::emit_scalar_graph;
+use armature::scalar_graph::plan_blocks;
+use armature::scalar_graph::preserve_loop_inputs;
+use armature::stack::FIRST_SLOT;
+use armature::x64::float_target;
+use armature::x64::setup_frame;
+use armature::x64::return_frame;
+use symbolic::check_case;
+use tests::assert;
+
+test("issue 36 keeps the scheduled loop in registers after scalar optimization") {
+    let g = optimize(mixed()?);
+    let _ = verify_graph(g)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        assert!(!plan.live_calls && plan.frame == 0);
+        for i in 0..g.blocks.len() {
+            assert!(plan.sizes[i] == 0);
+            for loc in plan.regs[i] {
+                assert!(loc < FIRST_SLOT);
+            }
+        }
+        if cpu == Native::SystemV64 {
+            assert!(plan.kept > 0);
+        } else {
+            // Both larger register files fit the loop without a prologue.
+            assert!(plan.kept == 0);
+        }
+        assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+test("a leaf loop beyond the preserved bank still has valid residual spill homes") {
+    let g = optimize(pressure()?);
+    let cpu = Native::SystemV64;
+    let m = native_machine(cpu);
+    let p = plan_for(new LocalAllocator(m), m, g)?;
+    assert!(!p.live_calls && p.kept == m.abi.preserved.len());
+    assert!(p.frame > 0 && p.frame % m.abi.alignment == 0);
+    assert!(check_case(cpu, g).is_ok());
+}
+
+test("a low-pressure leaf loop remains frameless even with a backedge") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+    let again = b.push(Node::Apply(Binary::LtS, sum, 1));
+    b.exit = Exit::Branch(again, new Edge(0, [sum, 1]), new Edge(1, [sum]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([b, done], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let p = plan_for(new LocalAllocator(m), m, g)?;
+        assert!(p.frame == 0 && p.kept == 0 && !p.live_calls);
+        assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+// Keep ten integer homes live alongside one floating-point recurrence.
+// A duplicate incoming edge value deliberately needs distinct homes once
+// the loop starts changing the first two parameters independently.
+fn mixed_banks() -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, d]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+    let b = Block::new([w, w, w, w, w, w, w, w, w, w, d]);
+    let one = b.push(Node::Const(w, 1));
+    let n = b.push(Node::Apply(Binary::Sub, 0, one));
+    let sum = b.push(Node::Apply(Binary::Add, 1, 2));
+    let x = b.push(Node::Float(FloatOp::Add, 10, 10));
+    let zero = b.push(Node::Const(w, 0));
+    let again = b.push(Node::Apply(Binary::Ne, n, zero));
+    let back = new Edge(1, [n, sum, 3, 4, 5, 6, 7, 8, 9, 2, x]);
+    b.exit = Exit::Branch(again, back, new Edge(2, [x]));
+    let done = Block::new([d]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, b, done], d);
+}
+
+shared class Saves {
+    pub events: Vec<(int, int, int)>,
+    pub registers: Vec<int>,
+}
+
+test("SysV mixed leaf loops promote GP spills and record the preserved prefix once") {
+    let g = mixed_banks();
+    let types = verify_graph(g)?;
+    let m = native_machine(Native::SystemV64);
+    m.abi.entry_bytes = 16;
+    m.ret = return_frame;
+    let t = float_target(m);
+    t.abi.setup = Some(setup_frame);
+    let sig = t.abi.classify(g.blocks[0].params, g.result)?;
+    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
+    let fp = plans[1].regs;
+    assert!(frame > 0 && plans[1].frame > 0);
+    // A fixed unwind layout with no save map cannot describe new saves.
+    assert!(preserve_loop_inputs(m, t, g, plans, frame, false)? == 0);
+    let kept = preserve_loop_inputs(m, t, g, plans, frame, true)?;
+    assert!(kept > 0 && plans[1].frame == 0 && plans[1].regs == fp);
+    let used = 0;
+    for i in 0..10 {
+        let reg = plans[1].gp[i];
+        assert!(reg >= 0 && reg < FIRST_SLOT && (used & (1 << reg)) == 0);
+        used |= 1 << reg;
+    }
+    let saves = new Saves(Vec::new(), Vec::new());
+    let map = new SaveMap(
+        fn (int pc, Vec<int> regs, int count, int distance) use (saves) {
+            saves.events.push((pc, count, distance));
+            for i in 0..count {
+                saves.registers.push(regs[i]);
+            }
+        },
+    );
+    let artifact = emit_scalar_graph(m, t, g, types, Some(map), None)?;
+    assert!(saves.events.len() == 1);
+    let (pc, count, distance) = saves.events[0];
+    assert!(pc > 4 && pc < artifact.bytes.len());
+    assert!(count == kept && distance == 16 + m.abi.aligned(8 * kept));
+    for i in 0..kept {
+        assert!(saves.registers[i] == m.abi.preserved[i]);
+        assert!((used & (1 << saves.registers[i])) != 0);
+    }
+}

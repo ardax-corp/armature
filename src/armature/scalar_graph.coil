@@ -55,6 +55,8 @@ use armature::loops::layout;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
+use armature::preserve::promote_loop;
+use armature::preserve::spill_bytes;
 use armature::stack::FIRST_SLOT;
 use armature::stack::access;
 use armature::stack::reload;
@@ -517,8 +519,22 @@ impl GraphBody for ScalarBody {
     }
 }
 
-// Only pay for loop analysis when a backward edge and a live integer
-// across a call both exist. A backward edge alone need not form a loop.
+// A nonzero frame can consist entirely of locals or floating spills.
+fn has_gp_spill(Vec<ScalarPlan> plans) -> bool {
+    for plan in plans {
+        if plan.frame > 0 {
+            for loc in plan.gp {
+                if loc >= FIRST_SLOT {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Only analyze loops with a potential saving: repeated call saves, or
+// GP spills in a leaf. A backward edge alone need not form a loop.
 // Targets with their own prologue own their unwind rules as well.
 fn preserve_loop_inputs(
     Machine m,
@@ -535,7 +551,13 @@ fn preserve_loop_inputs(
     }
     let backward = false;
     let live = false;
+    let leaf = true;
     for i in 0..plans.len() {
+        // Even an empty save mask represents a call. Its argument shuffle
+        // and scratch registers must keep their existing allocation.
+        if plans[i].gp_live.len() != 0 || plans[i].fp_live.len() != 0 {
+            leaf = false;
+        }
         if !backward {
             let (a, b) = successors(g.blocks[i].exit);
             backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
@@ -552,11 +574,31 @@ fn preserve_loop_inputs(
             break;
         }
     }
-    if !live || !backward {
+    if !backward || (!live && (!leaf || frame == 0 || !has_gp_spill(plans))) {
         return Ok(0);
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
+    if leaf {
+        let kept = 0;
+        for id in flow.order {
+            if loops.depth[id] == 0 || plans[id].frame == 0 {
+                continue;
+            }
+            kept = promote_loop(m.abi, plans[id].gp, frame, kept);
+            if kept > 0 {
+                // The GP slots follow the FP slots in one namespace.
+                // Preserve FP offsets and trim the unused end of the GP bank.
+                let bytes = spill_bytes(plans[id].gp);
+                let fp_bytes = spill_bytes(plans[id].regs);
+                if fp_bytes > bytes {
+                    bytes = fp_bytes;
+                }
+                plans[id].frame = m.abi.aligned(bytes);
+            }
+        }
+        return Ok(kept);
+    }
     let scores = filled(FIRST_SLOT, 0);
     for id in flow.order {
         if loops.depth[id] > 0 {
@@ -704,6 +746,21 @@ fn emit_graph_impl(
         Ok(plan) => plan,
     };
     let kept = preserve_loop_inputs(m, t, g, plans, frame, saves.is_some())?;
+    if kept > 0 && cursor > 0 {
+        let spills = 0;
+        for plan in plans {
+            if plan.frame > spills {
+                spills = plan.frame;
+            }
+        }
+        // Both spill extents are ABI-aligned. frame_size requires an
+        // alignment divisible by 16 for wide locals or a result buffer,
+        // so shifting both local regions retains their original padding.
+        let removed = cursor - spills;
+        frame -= removed;
+        aligned -= removed;
+        cursor = spills;
+    }
     if let Some(trace) = markers {
         trace.plans = plans;
     }

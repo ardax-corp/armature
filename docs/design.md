@@ -632,10 +632,10 @@ install Python Capstone 5.0.6 and run
 ### Stack traffic in the F32 prefix loop
 
 The mixed scalar allocator uses the [callee-saved register ranking](#callee-saved-registers)
-for integer values live across calls inside loops. It skips flow analysis
-unless at least one edge goes to the same or an earlier block and at
-least one call needs an integer save. Only reachable loops contribute
-scores. Targets with custom frame setup must opt in through the
+for integer values live across calls inside loops. It checks for a
+backward edge before analyzing loops. This analysis runs only when a call
+needs an integer save or a leaf graph has integer spills. Only reachable
+loops contribute scores. Targets with custom frame setup must opt in through the
 [save callback](targets.md#floating-point-encoders). The choice happens
 during allocation in both optimization modes.
 
@@ -1270,8 +1270,8 @@ for the same fixture before and after direct transfers are below.
 For [#15](https://github.com/ardax-corp/armature/issues/15), reuse the
 volatile register masks already computed at calls. In integer-only
 functions each live bit scores
-one point, or two inside a loop. The loop analysis runs only on graphs
-that have live values across calls and more than one block. A single
+one point, or two inside a loop. For graphs with calls, ranking needs
+loop analysis only when a value crosses a call. A single
 block can identify a self-loop directly. A score of two justifies trying
 a preserved register. This is a static estimate. Mutually exclusive calls
 can overestimate the benefit and a loop may run only once.
@@ -1298,7 +1298,32 @@ outside the loop. A separate [ten-argument callback test](differential.md)
 counts executed stack reads and writes, including the x86 return address.
 Over eight iterations the total falls from 113 to 57 on x86-64 and
 96 to 40 on AArch64 and RV64. One iteration stays at 15, 12 and 12
-respectively. All prior leaf cases retain their sizes and stack counts.
+respectively.
+
+In a leaf graph with a spill and a backward edge, Armature checks whether
+a reachable loop uses spill slots. A slot can hold several values over
+time. Moving the whole slot to a register preserves their disjoint
+lifetimes. Each loop is assumed to repeat, so one store and one reload
+per iteration justify a single save on entry and restore on exit.
+No profile information is required. A loop that runs once or never
+enters its body can pay for a save it did not need.
+
+Integer graphs use the same slot-to-register mapping across all blocks,
+including loop entry and exit. Mixed graphs apply it within loop blocks,
+after the FP spill region. Any remaining integer spills move down to
+reuse the freed space. Locals, spill offsets, save records and frame size
+are finalized before emission. A graph without spills pays no extra saves.
+
+For [#36](https://github.com/ardax-corp/armature/issues/36) the nine-value
+loop on System V x86-64 has no stack traffic inside the loop. The
+`carried` benchmark deliberately exceeds even the expanded register set.
+These static counts include both save and restore instructions.
+
+| Target | Bytes before → after | Stack accesses before → after |
+| --- | ---: | ---: |
+| x86-64 | 953 → 894 | 106 → 96 |
+| AArch64 | 652 → 632 | 70 → 50 |
+| RV64 | 700 → 680 | 88 → 66 |
 
 ## Code quality experiments
 

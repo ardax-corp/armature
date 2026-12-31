@@ -14,9 +14,9 @@ riscv64 diamonds 2052 0
 x86_64 nested 41 0
 aarch64 nested 40 0
 riscv64 nested 40 0
-x86_64 carried 953 106
-aarch64 carried 652 70
-riscv64 carried 700 88
+x86_64 carried 894 96
+aarch64 carried 632 50
+riscv64 carried 680 66
 x86_64 arguments 34 0
 aarch64 arguments 48 2
 riscv64 arguments 48 2
@@ -71,9 +71,9 @@ riscv64 diamonds-ordered 2052 0
 x86_64 nested-ordered 41 0
 aarch64 nested-ordered 40 0
 riscv64 nested-ordered 40 0
-x86_64 carried-ordered 953 106
-aarch64 carried-ordered 652 70
-riscv64 carried-ordered 700 88
+x86_64 carried-ordered 894 96
+aarch64 carried-ordered 632 50
+riscv64 carried-ordered 680 66
 x86_64 arguments-ordered 34 0
 aarch64 arguments-ordered 48 2
 riscv64 arguments-ordered 48 2

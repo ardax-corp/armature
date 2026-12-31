@@ -8,7 +8,7 @@ export PATH="$PWD/.tools:$PATH" LC_ALL=C
 mkdir -p target
 work=$(mktemp -d target/$group.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-"${COIL:-coil}" package --fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+"${COIL:-coil}" package --fold-calls off --root testing --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     "testing/$group.coil" -o "$work/emit"
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     obj="$work/$arch.o"

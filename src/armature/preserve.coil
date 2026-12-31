@@ -32,24 +32,95 @@ fn tally(Vec<int> scores, Vec<int> saves, bool repeated) {
     }
 }
 
+// Validate the ordered prefix once per selection. All kept registers use
+// the same prologue, epilogue and unwind convention, regardless of why
+// they were selected.
+fn capacity(Abi abi, int frame) -> int {
+    let occupied = abi.available | abi.reserved() | (1 << abi.result);
+    if abi.link >= 0 {
+        occupied = occupied | (1 << abi.link);
+    }
+    let count = 0;
+    for dst in abi.preserved {
+        if dst < 0 ||
+           dst >= FIRST_SLOT ||
+           (occupied & (1 << dst)) != 0 ||
+           abi.aligned(frame + (count + 1) * 8) > abi.frame_limit {
+            break;
+        }
+        occupied = occupied | (1 << dst);
+        count += 1;
+    }
+    return count;
+}
+
+// Return the end of the occupied slot range, before alignment padding.
+fn spill_bytes(Vec<int> regs) -> int {
+    let end = FIRST_SLOT;
+    for loc in regs {
+        if loc >= end {
+            end = loc + 1;
+        }
+    }
+    return (end - FIRST_SLOT) * 8;
+}
+
+// Slot reuse already proves that these lifetimes do not overlap.
+// Rename the entire slot, including block arguments and edge sources.
+// Compact higher slots in place without touching an earlier FP bank.
+fn lift_slots(Abi abi, Vec<int> regs, int base, int count) {
+    let id = 0;
+    while id < regs.len() {
+        let loc = regs[id];
+        if loc >= base {
+            regs[id] = if loc < base + count {
+                abi.preserved[loc - base]
+            } else {
+                loc - count
+            };
+        }
+        id += 1;
+    }
+}
+
+// Mixed blocks can have different FP prefixes. Each block can reuse the
+// same preserved registers, as transfers use the final physical homes.
+fn promote_loop(Abi abi, Vec<int> regs, int frame, int kept) -> int {
+    let base = FIRST_SLOT + frame / 8;
+    let end = FIRST_SLOT;
+    for loc in regs {
+        if loc >= FIRST_SLOT {
+            if loc < base {
+                base = loc;
+            }
+            if loc >= end {
+                end = loc + 1;
+            }
+        }
+    }
+    if end > base {
+        let count = capacity(abi, frame);
+        if count > end - base {
+            count = end - base;
+        }
+        if count > 0 {
+            lift_slots(abi, regs, base, count);
+            if count > kept {
+                return count;
+            }
+        }
+    }
+    return kept;
+}
+
 // Use a prefix of the ABI's ordered list. A single save outside a
 // loop cannot amortize a function-wide save and restore.
 fn choose(Abi abi, Vec<int> scores, int frame) -> (int, int) {
     let count = 0;
     let removed = 0;
-    let occupied = abi.available | abi.reserved() | (1 << abi.result);
-    if abi.link >= 0 {
-        occupied = occupied | (1 << abi.link);
-    }
-    for dst in abi.preserved {
-        // An invalid or duplicate entry ends the usable prefix.
-        if dst < 0 || dst >= FIRST_SLOT || (occupied & (1 << dst)) != 0 {
-            break;
-        }
-        occupied = occupied | (1 << dst);
-        if abi.aligned(frame + (count + 1) * 8) > abi.frame_limit {
-            break;
-        }
+    let limit = capacity(abi, frame);
+    while count < limit {
+        let dst = abi.preserved[count];
         let best = -1;
         let weight = 1;
         let r = 0;

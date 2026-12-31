@@ -403,7 +403,13 @@ assignments for a verified graph. Use
 `branches::plan_for(policy, target, graph)?` for the final plan with
 callee saves, as used by `lower`. Reuse it only with that graph, target
 and instruction selection. The first `plan.kept` entries of `preserved`
-are saved above the `plan.frame` bytes of spill space.
+are saved above the `plan.frame` bytes of spill space. Leave
+`preserved` empty to disable promotion. In a leaf graph with spills in
+a loop, the final plan can replace entire spill slots with preserved
+registers and compact the remaining slots. Allocate integer spill slots
+consecutively from `FIRST_SLOT`. Supply a mask for every call, including
+a zero mask when no values cross the call. Use the final locations
+and frame size for debug information and stack offsets.
 
 For a verified straight-line function, use
 `preserve::function_plan(target, f)?`. It returns
