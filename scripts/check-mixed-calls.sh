@@ -42,6 +42,10 @@ for mode in mixed automatic baseline; do
         grep -Fq "armature: defined $name (" "$log"
         grep -Fq "armature: continuation $name (" "$log"
     done
+    # Only divisor and product cross the boundary. The leading add still runs.
+    grep -Fq "armature: continuation chain_calls (calls 2, inputs 2)" "$log"
+    grep -Fq "armature: continuation literal_chain (calls 2, inputs 2)" "$log"
+    grep -Fq "armature: continuation literal_branch (calls 3, inputs 2)" "$log"
     if grep -Eq '^armature: (defined|continuation) late_call ' "$log"; then exit 1; fi
 done
 grep -Fq 'armature: fallback late_call (' "$work/mixed.log"

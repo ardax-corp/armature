@@ -7,7 +7,7 @@ use armature_select::continuation_prefix as prefix;
 // The provider counts transient SP changes and the x86 call return address.
 const PRIVATE_STACK_BUDGET: usize = 32 * 1024;
 
-pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::PackageLeaf> {
+pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::SelectedBody> {
     let mut result = HashMap::default();
     let Ok(request) = std::env::var("COIL_ARMATURE_LEAVES") else { return result };
     if request.is_empty() {
@@ -28,7 +28,6 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
     let automatic = request == "*";
     let mut requested: HashSet<_> = request.split(',').filter(|s| !s.is_empty()).collect();
     let mut candidates = Vec::new();
-    let mut continuations = Vec::new();
     for &i in &plan.compile {
         let name = &bodies[i].name;
         if !automatic && !requested.remove(name.as_str()) {
@@ -49,10 +48,8 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             if !automatic { eprintln!("armature: fallback {name} (loop polling)"); }
             continue;
         }
-        if prefix(&bodies[i].mir).is_empty() {
+        if prefix(&bodies[i].mir).is_empty() || ordinary_calls(plan, bodies, i) {
             candidates.push(i);
-        } else if ordinary_calls(plan, bodies, i) {
-            continuations.push(i);
         } else if !automatic {
             eprintln!("armature: fallback {name} (call requirements)");
         }
@@ -62,41 +59,32 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    for (indices, compile) in [
-        (candidates, armature_select::compile_package_results as Provider),
-        (continuations, armature_select::compile_package_continuations as Provider),
-    ] {
-        if indices.is_empty() { continue; }
-        match compile(bodies, &indices, arch, true) {
-            Ok(leaves) if leaves.len() == indices.len() => {
-                for (i, leaf) in indices.into_iter().zip(leaves) {
-                    match leaf {
-                        Ok(leaf) if leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
-                            let count = leading_calls(&bodies[i].mir).count();
-                            if count != 0 {
-                                eprintln!("armature: continuation {} ({count} leading calls)", bodies[i].name);
-                            }
-                            result.insert(i, leaf);
+    match armature_select::compile_selected_bodies(bodies, &candidates, arch, true) {
+        Ok(leaves) if leaves.len() == candidates.len() => {
+            for (i, leaf) in candidates.into_iter().zip(leaves) {
+                match leaf {
+                    Ok(selected) if selected.leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
+                        if let Some(inputs) = &selected.inputs {
+                            eprintln!("armature: continuation {} (calls {}, inputs {})",
+                                bodies[i].name, leading_calls(&bodies[i].mir).count(), inputs.len());
                         }
-                        Ok(_) if automatic => {}
-                        Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
-                        Err(_) if automatic => {}
-                        Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
+                        result.insert(i, selected);
                     }
+                    Ok(_) if automatic => {}
+                    Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
+                    Err(_) if automatic => {}
+                    Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
                 }
             }
-            Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
-            Err(why) => eprintln!("armature: fallback ({why})"),
         }
+        Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
+        Err(why) => eprintln!("armature: fallback ({why})"),
     }
     if automatic {
         eprintln!("armature: selected {} of {} package bodies", result.len(), plan.compile.len());
     }
     result
 }
-
-type Provider = fn(&[NativeBody], &[usize], &str, bool)
-    -> Result<Vec<Result<armature_select::PackageLeaf, String>>, String>;
 
 fn leading_calls(f: &MirFunc) -> impl Iterator<Item = &MirInst> {
     prefix(f).iter().filter(|op| matches!(op, MirInst::Call { .. }))
@@ -130,10 +118,6 @@ fn ordinary_calls(plan: &Plan, bodies: &[NativeBody], i: usize) -> bool {
     true
 }
 
-fn private_params(f: &MirFunc) -> impl Iterator<Item = ValueId> + '_ {
-    f.params.iter().copied().chain(leading_calls(f).flat_map(MirInst::dests))
-}
-
 // Entry checks cannot replace a poll on a backedge. Use the same
 // cancellation and collector analyses as Lower::body. A loop without
 // allocating instructions needs no extra GC safepoint in a scalar body.
@@ -152,15 +136,15 @@ fn needs_loop_poll(plan: &Plan, i: usize, f: &MirFunc) -> bool {
 
 // The private entry follows the target's scalar C ABI. Coil callers still
 // see the original signature, including its word-sized boolean convention.
-pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Signature {
+pub(super) fn signature(module: &impl Module, f: &MirFunc, selected: &armature_select::SelectedBody) -> Signature {
+    let checked = !selected.leaf.sites.is_empty();
     let mut sig = impl_signature(module, f, false, false);
-    sig.params.extend(leading_calls(f).flat_map(MirInst::dests)
-        .map(|id| AbiParam::new(cl_ty(f.ty(id)))));
-    for (arg, id) in sig.params.iter_mut().zip(private_params(f)) {
-        if f.ty(id) == MirTy::Bool {
-            *arg = AbiParam::new(types::I32);
-        }
-    }
+    sig.params.clear();
+    let inputs = selected.inputs.as_deref().unwrap_or(&f.params);
+    sig.params.extend(inputs.iter().map(|&id| {
+        let ty = f.ty(id);
+        AbiParam::new(if ty == MirTy::Bool { types::I32 } else { cl_ty(ty) })
+    }));
     if f.ret_hi_ty.is_some() {
         // Only two words travel in registers, including F64 bits.
         sig.returns.truncate(2);
@@ -179,34 +163,34 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
 }
 
 impl Lower<'_> {
-    // Keep leading calls in the original wrapper. The private body sees
-    // the original parameters followed by each result in MIR field order.
-    pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
+    // Keep every leading call, even if the private body ignores its result.
+    pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, selected: &armature_select::SelectedBody) -> Result<(), String> {
+        let sites = &selected.leaf.sites;
         // The wrapper has no array views. Reuse its aligned scratch slot
         // for exactly the fields that do not fit in the private return ABI.
         let slots = armature_select::package_output_words(f, !sites.is_empty());
         self.b.func.sized_stack_slots[self.view_slot].size = 8 * slots as u32;
         let entry = self.b.current_block().expect("leaf entry");
         let mut args = self.b.block_params(entry).to_vec();
-        let initial = prefix(f);
+        let inputs = selected.inputs.as_deref().unwrap_or(&f.params);
         self.pinned = true;
-        if !initial.is_empty() {
+        if selected.inputs.is_some() {
             for (&id, &value) in f.params.iter().zip(&args) {
                 self.set(f, id, value);
             }
         }
         self.entry_checks(self.body_index.is_some_and(|i| self.plan.may_gc.contains(&i)));
-        for inst in initial {
-            self.at(Some(f.op_loc(inst.dest())));
-            self.inst(f, inst)?;
-            // Literal definitions are retained in the continuation. Only
-            // call results need to cross the private ABI.
-            if matches!(inst, MirInst::Const { .. }) { continue; }
-            // self.call has already branched to the caller's bail block
-            // on failure. Only a successful call supplies these values.
-            args.extend(inst.dests().map(|id| self.get(f, id)));
+        if selected.inputs.is_some() {
+            for inst in prefix(f) {
+                self.at(Some(f.op_loc(inst.dest())));
+                self.inst(f, inst)?;
+            }
+            // self.call has branched to bail on failure. Read only values
+            // that the private body uses, on the successful path.
+            args.clear();
+            args.extend(inputs.iter().map(|&id| self.get(f, id)));
         }
-        for (arg, id) in args.iter_mut().zip(private_params(f)) {
+        for (arg, &id) in args.iter_mut().zip(inputs) {
             if f.ty(id) == MirTy::Bool {
                 let truth = self.b.ins().icmp_imm_u(IntCC::NotEqual, *arg, 0);
                 *arg = self.b.ins().uextend(types::I32, truth);

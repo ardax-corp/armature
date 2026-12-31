@@ -211,7 +211,7 @@ header's GC safepoint even though the iteration count is known.
 
 ### Return multiple scalar fields
 
-For complete leaf bodies the mixed compiler calls `armature_select::compile_package_results`.
+For complete leaf bodies use `armature_select::compile_package_results`.
 This API accepts the same arguments and requires the same loop poll checks
 as `compile_unpolled_package_leaves`. It accepts any combination of I64,
 F64 and Bool up to the compiler's MIR limit (currently 16 fields). Hosts
@@ -316,11 +316,41 @@ with named and automatic selection. The test checks the output, exit
 status and full panic diagnostics for integer, Boolean, floating-point
 and multi-field calls.
 
+Run `scripts/check-mixed-stack.sh` on x86-64 or add `--aarch64` for QEMU.
+The [recursion fixture](../adapters/fixtures/mixed_stack.coil) alternates
+between a Coil body and a wrapper with a checked Armature continuation.
+At depth 42 the program prints 127. At excessive depth the runtime must
+report stack overflow, identify the original calls and exit with status
+1 without printing a result. Frame sizes can change which call reaches
+the limit first, so the test checks both source locations and their
+alternation independently of recursion depth.
+
 ### Compile continuations from Rust
 
-Call `armature_select::compile_package_continuations(bodies, indices, arch, optimize)`
-with the same arguments and error handling as `compile_package_results`.
-It returns one result per requested index. To inspect the transformed MIR
+The mixed compiler uses
+`armature_select::compile_selected_bodies(bodies, indices, arch, optimize)`.
+It compiles ordinary scalar bodies and continuations on one worker in
+bounded batches. Each requested index yields a refusal or a `SelectedBody`.
+Use its `leaf` for the code, stack bound and failure sites. Inspect
+`inputs` before declaring the private signature.
+
+| `inputs` | Wrapper action | Private arguments before the optional output pointer |
+| --- | --- | --- |
+| `None` | Perform normal entry checks | Original arguments |
+| `Some(ids)` | Also execute the entire leading sequence | Values named by `ids`, in order |
+| `Some([])` | Also execute the entire leading sequence | None |
+
+For example, `chain_calls` passes just `divisor, product`. The compiler
+keeps the original parameter order followed by call results in instruction
+and field order, skipping values with no use in the remaining MIR.
+The 256-argument limit applies after this filtering and includes any
+output pointer. A call can fail even if none of its results are needed.
+
+If the host prefers a fixed argument layout, use
+`armature_select::compile_package_continuations(bodies, indices, arch, optimize)`.
+This accepts only continuations and returns a `PackageLeaf` per success.
+Both APIs use the same error handling as `compile_package_results`.
+To inspect the fixed-layout transformed MIR
 alone, use `armature_select::package_continuation(&bodies[i])`. The new
 body has no entry label because its private signature differs from the
 original. The input body is unchanged.
@@ -333,9 +363,10 @@ original. The input body is unchanged.
    call and includes any scalar literals before or between calls. On
    failure follow the original call's error path immediately. Literal
    definitions stay in the private body, so never pass them as arguments.
-3. Pass the original arguments followed by **all** results of each call
-   in instruction order and field order, including unused fields. For
-   `chain_calls` the private arguments are `x, y, factor, divisor, sum, product`.
+3. Pass the values in `inputs` for a compact continuation. For the fixed
+   layout pass the original arguments followed by **all** results of each
+   call, including unused fields. For `chain_calls` the fixed layout is
+   `x, y, factor, divisor, sum, product`.
    Convert Boolean words to I32 zero or one at this boundary. Append
    the [output pointer](#return-multiple-scalar-fields) if required.
 4. Use the usual package result and [failure convention](#preserve-checked-arithmetic-diagnostics).

@@ -65,6 +65,8 @@ jobs:
           scripts/check-mixed.sh
           scripts/check-mixed-poll.sh
           scripts/check-mixed-calls.sh
+          scripts/check-mixed-stack.sh
           export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           scripts/check-mixed.sh --aarch64
           scripts/check-mixed-calls.sh --aarch64
+          scripts/check-mixed-stack.sh --aarch64

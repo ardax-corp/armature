@@ -25,7 +25,7 @@
 @@ -1636,4 +1638,5 @@
 
  struct Plan {
-+    leaves: HashMap<usize, armature_select::PackageLeaf>,
++    leaves: HashMap<usize, armature_select::SelectedBody>,
      /// A library on the runtime written in Coil: its host calls the
      /// embedding API ([`common::RUNTIME_EMBED_ENTRIES`]).
 @@ -1853,4 +1856,14 @@
@@ -33,12 +33,12 @@
      define_runtime(module, &ids, plan, isa)?;
 +    let mut leaves = HashMap::default();
 +    for &i in &plan.compile {
-+        if let Some(leaf) = plan.leaves.get(&i) {
-+            let signature = leaves::signature(&*module, &bodies[i].mir, !leaf.sites.is_empty());
++        if let Some(selected) = plan.leaves.get(&i) {
++            let signature = leaves::signature(&*module, &bodies[i].mir, selected);
 +            let id = module.declare_anonymous_function(&signature).map_err(|e| format!("armature: {e:?}"))?;
-+            module.define_function_bytes(id, leaf.code.align, &leaf.code.bytes, &[]).map_err(|e| format!("armature: {e:?}"))?;
++            module.define_function_bytes(id, selected.leaf.code.align, &selected.leaf.code.bytes, &[]).map_err(|e| format!("armature: {e:?}"))?;
 +            leaves.insert(i, id);
-+            eprintln!("armature: defined {} ({} bytes)", bodies[i].name, leaf.code.bytes.len());
++            eprintln!("armature: defined {} ({} bytes)", bodies[i].name, selected.leaf.code.bytes.len());
 +        }
 +    }
      let fcfg = module.isa().frontend_config();
@@ -54,7 +54,7 @@
                  lower.steps = plan.steps.get(&i).map(|frame| Steps { frame, words: None, resumed: Vec::new() });
 -                let r = lower.body(&body.mir);
 +                let r = match leaf {
-+                    Some(id) => lower.call_leaf(&body.mir, id, &plan.leaves[&i].sites),
++                    Some(id) => lower.call_leaf(&body.mir, id, &plan.leaves[&i]),
 +                    None => lower.body(&body.mir),
 +                };
                  if r.is_ok() {

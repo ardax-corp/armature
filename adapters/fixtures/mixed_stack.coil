@@ -1,0 +1,27 @@
+use env::args;
+use conv::parse_int;
+use io::sync::println;
+
+// Every step retains both frames. The private continuation must run only
+// on a successful return from the leading call, never on a stack bail.
+#[inline(never)]
+fn stack_step(int depth) -> int {
+    let child = stack_descend(depth);
+    return child + 1;
+}
+
+#[inline(never)]
+fn stack_descend(int depth) -> int {
+    if depth <= 0 {
+        return 0;
+    }
+    return stack_step(depth - 1) + 2;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 2 {
+        let depth = parse_int(argv[1]).unwrap_or(0);
+        println(stack_step(depth).show())?;
+    }
+}

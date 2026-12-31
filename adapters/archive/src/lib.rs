@@ -53,7 +53,7 @@ pub struct PackageLeaf {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Plain, Package, Unpolled, Functions, Results, Continuations, Group, ResultGroup,
+    Plain, Package, Unpolled, Functions, Results, Continuations, Selected, Group, ResultGroup,
     CheckedGroup { allow_loops: bool },
 }
 
@@ -205,12 +205,36 @@ pub fn compile_package_continuations(
     run(bodies, indices, arch, optimize, Mode::Continuations)
 }
 
+/// An ordinary implementation or a continuation with a compact argument list.
+#[derive(Debug)]
+pub struct SelectedBody {
+    pub leaf: PackageLeaf,
+    /// None uses the original parameters. Some (including an empty list)
+    /// requires executing [continuation_prefix] and passing exactly these
+    /// original MIR values in order, before any trailing output pointer.
+    pub inputs: Option<Vec<ValueId>>,
+}
+
+/// Compile ordinary scalar bodies and compact continuations in one worker.
+/// Check the host obligations of [compile_package_results] and, for nonempty
+/// [continuation_prefix] slices, [package_continuation] before installation.
+/// The wrapper must execute every prefix call, including those with no live
+/// results. Only values used by the remaining MIR cross the private ABI.
+pub fn compile_selected_bodies(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<SelectedBody, String>>, String> {
+    let target = leaf_batch::target(arch)?;
+    if indices.is_empty() { return Ok(Vec::new()); }
+    on_worker(|| compile(bodies, indices, target, optimize, Mode::Selected,
+        |leaf, inputs| SelectedBody { leaf, inputs }))
+}
+
 fn run(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let target = leaf_batch::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
-    on_worker(|| compile(bodies, indices, target, optimize, mode))
+    on_worker(|| compile(bodies, indices, target, optimize, mode, |leaf, _| leaf))
 }
 
 fn on_worker<T: Send>(job: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
@@ -234,9 +258,10 @@ fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
     indices.len().min(128)
 }
 
-fn compile(
+fn compile<T>(
     bodies: &[NativeBody], indices: &[usize], target: leaf_batch::Target, optimize: bool, mode: Mode,
-) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    assemble: impl Fn(PackageLeaf, Option<Vec<ValueId>>) -> T,
+) -> Result<Vec<Result<T, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
     // Bound the size of temporary typed groups and machine code. Use local
@@ -245,47 +270,51 @@ fn compile(
     while !pending.is_empty() {
         let (batch, rest) = pending.split_at(batch_len(bodies, pending));
         pending = rest;
-        let mut selected = Vec::new();
         let mut slots = Vec::new();
         let mut continuations = Vec::new();
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
                 .and_then(|body| {
-                    if mode == Mode::Continuations {
-                        let (suffix, sites) = continuation::prepare(body)?;
+                    let compact = mode == Mode::Selected && !continuation_prefix(&body.mir).is_empty();
+                    if mode == Mode::Continuations || compact {
+                        let prepare = if compact { continuation::prepare_compact } else { continuation::prepare };
+                        let (suffix, sites) = prepare(body)?;
+                        let index = continuations.len();
                         continuations.push(suffix);
-                        Ok(sites)
+                        Ok((sites, Some(index)))
                     } else {
-                        let sites = eligible(body, mode)?;
-                        selected.push(body);
-                        Ok(sites)
+                        let profile = if mode == Mode::Selected { Mode::Results } else { mode };
+                        Ok((eligible(body, profile)?, None))
                     }
                 });
             match candidate {
                 Err(reason) => results.push(Err(reason)),
-                Ok(sites) => {
-                    slots.push((results.len(), sites));
+                Ok((sites, suffix)) => {
+                    slots.push((results.len(), id, sites, suffix));
                     results.push(Err(String::new()));
                 }
             }
         }
-        // The whole batch uses one mode. Borrow transformed MIR only after
-        // its storage has stopped growing and keep original leaves borrowed.
-        selected.extend(continuations.iter());
+        // Borrow the transformed bodies only after their storage stops growing.
+        // Interleave ordinary bodies without copying them or reordering sites.
+        let selected: Vec<_> = slots.iter().map(|&(_, id, _, suffix)| {
+            suffix.map_or(&bodies[id], |i| &continuations[i])
+        }).collect();
         if selected.is_empty() { continue; }
         let host = match &mut backend {
             Some(host) => host,
             None => backend.insert(bridge::Backend::new()?),
         };
         let status = if mode != Mode::Plain {
-            slots.iter().map(|(_, sites)| !sites.is_empty()).collect()
+            slots.iter().map(|(_, _, sites, _)| !sites.is_empty()).collect()
         } else {
             Vec::new()
         };
         let (bytes, entries) = host.compile_verified_leaves(&selected, status, target.arch, optimize)?;
         let leaves = leaf_batch::extract(bytes, target, &entries)?;
-        for ((slot, sites), code) in slots.into_iter().zip(leaves) {
-            results[slot] = Ok(PackageLeaf { code, sites });
+        for ((slot, _, sites, suffix), code) in slots.into_iter().zip(leaves) {
+            let inputs = suffix.map(|i| std::mem::take(&mut continuations[i].mir.params));
+            results[slot] = Ok(assemble(PackageLeaf { code, sites }, inputs));
         }
     }
     Ok(results)
