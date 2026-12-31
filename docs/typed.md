@@ -9,6 +9,9 @@ to scalar results.
 See [scalar floating point](floating.md) for F32 and F64 functions,
 including the bit representation of constants and supported signatures.
 
+Use [vector values](vectors.md#vector-values) for 16-byte snapshots,
+typed kernel inputs and results, and values carried across blocks.
+
 ## Build a function
 
 This program compiles `uint32_t square_sum(uint32_t x, uint32_t y)` to

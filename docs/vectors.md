@@ -439,6 +439,65 @@ unsupported or vector registers run out, automatic mode lowers the
 whole kernel through the scalar allocator. Its usual frame limits apply.
 The mode controls code generation and makes no execution speed guarantee.
 
+## Vector values
+
+Use a vector width when a 16-byte snapshot needs its own ID, for
+example when memory may change between a load and the use of its value.
+The widths are `Width::I8x16`, `I16x8`, `I32x4`, `I64x2`, `F32x4` and
+`F64x2`. Given a kernel, `armature::ir::vector_width(k.shape)` returns
+the corresponding width. All six types are distinct.
+
+The following program compiles a function with the C signature
+`uint32_t *difference(uint32_t *dst, const uint32_t *x, const uint32_t *y)`.
+Each array covers four elements. The destination can overlap either input.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate};
+use armature::vector::{Kernel, Shape, Step};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let x = f.push(Node::Load(Width::I32x4, 1));
+    let y = f.push(Node::Load(Width::I32x4, 2));
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+    let difference = f.push(Node::Map(k, [x, y]));
+    let _ = f.push(Node::Store(0, difference));
+    f.output = 0;
+    let bytes = generate(new SystemV(), f)?;
+}
+```
+
+- `Load` and `LoadAt` read 16 bytes. Lane zero starts at the lowest
+  address. Use ordinary memory with sufficient alignment for the
+  chosen target. `Store` and `StoreAt` return the stored vector ID's value.
+- `Node::Map(k, inputs)` takes one value ID per input and returns a new
+  vector ID of the same shape. It has no memory effects. The inputs may
+  repeat. Use a single kernel with multiple steps to share intermediates
+  and keep them available for packed scheduling.
+- `Node::Reinterpret(width, id)` preserves all 128 bits between vector
+  shapes or between a vector and I128. For example, reinterpret a
+  `Node::WideConst(low, high)` as a vector to provide literal bits.
+  Reinterpret a vector as I128 before using `Node::Word` to read a half.
+- Internal [block arguments](blocks.md) must match exactly on every edge.
+  A vector may remain live across a call. See `snapshot_map` in
+  [examples/vector.coil](../examples/vector.coil) for a callback that
+  chooses the next block after the first input has been loaded.
+
+For public functions and calls use pointers, [explicit I128 carriers](#calling-a-kernel-with-i128-values)
+where supported, or the [platform vector ABI](#selecting-the-platform-vector-abi)
+for standalone kernels. The verifier rejects vector widths directly in
+ordinary function and call signatures. The [C input format](handoff.md#vector-kernels-115)
+currently exposes buffer kernels.
+
+The built-in targets recognize consecutive loads in kernel input order
+followed immediately by a map and a store with no other uses. This
+sequence emits the buffer kernel directly. More general maps can use
+private stack storage. See [vector value lowering](design.md#vector-value-lowering)
+for the costs and target integration steps.
+
 ## Inline operations in functions and graphs
 
 Use `Node::Vector(kernel, addresses)` anywhere you can append an IR node,
@@ -676,5 +735,3 @@ set to true after a floating-point fallback. Keep it deterministic and
 allow only the same or fewer kernels in that mode. A target with independent
 vector registers can ignore the flag, as in
 [the RISC-V implementation](../src/armature/rvv.coil).
-
-First-class vector types in the IR remain future work.

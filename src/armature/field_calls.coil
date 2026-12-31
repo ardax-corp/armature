@@ -1,3 +1,5 @@
+use armature::ir::is_vector;
+
 // Specialize fixed direct calls without changing the externally callable
 // definition. Both signatures still use the target's normal calling convention.
 use armature::flow::successors;
@@ -52,7 +54,7 @@ fn prefix(Block entry, int param) -> Result<Vec<(Width, int)>, Error> {
         if p != param {
             break;
         }
-        if off < 0 || record_width(w) || w == Width::I128 || fields.len() >= 16 {
+        if off < 0 || record_width(w) || w == Width::I128 || is_vector(w) || fields.len() >= 16 {
             raise Error::Unsupported("expected up to 16 ordinary scalar fields");
         }
         fields.push((w, off));

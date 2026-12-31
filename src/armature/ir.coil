@@ -27,6 +27,13 @@ enum Width {
     F32QuadResult,
     // Signature only. A call has an internal I64 zero for its unit value.
     Void,
+    // Fixed 16-byte values. Keep Width a payload-free tag.
+    I8x16,
+    I16x8,
+    I32x4,
+    I64x2,
+    F32x4,
+    F64x2,
 }
 
 fn single_result(Width w) -> bool {
@@ -138,7 +145,7 @@ fn width_bytes(Width w) -> int {
     if buffer_result(w) {
         return 8; // Address of the result, independent of the object size.
     }
-    if two_fields(w) || w == Width::I128 {
+    if two_fields(w) || w == Width::I128 || is_vector(w) {
         return 16;
     }
     if w == Width::Bool {
@@ -276,6 +283,26 @@ enum Shape {
     I64x2,
     F32x4,
     F64x2,
+}
+
+fn vector_width(Shape shape) -> Width {
+    return match shape {
+        Shape::I8x16 => Width::I8x16,
+        Shape::I16x8 => Width::I16x8,
+        Shape::I32x4 => Width::I32x4,
+        Shape::I64x2 => Width::I64x2,
+        Shape::F32x4 => Width::F32x4,
+        Shape::F64x2 => Width::F64x2,
+    };
+}
+
+fn is_vector(Width w) -> bool {
+    return w == Width::I8x16 ||
+           w == Width::I16x8 ||
+           w == Width::I32x4 ||
+           w == Width::I64x2 ||
+           w == Width::F32x4 ||
+           w == Width::F64x2;
 }
 
 fn lanes(Shape shape) -> int {
@@ -438,6 +465,9 @@ enum Node {
     Direct(string, Vec<int>, Width),
     // Destination pointer followed by the source pointers. Returns destination.
     Vector(Kernel, Vec<int>),
+    // Pure vector expressions over values, with no destination pointer.
+    Map(Kernel, Vec<int>),
+    Reinterpret(Width, int),
     IndirectAt(int, Vec<int>, Prototype, int, CallLog),
 }
 
@@ -458,10 +488,13 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     };
 }
 
-// These effects share variable-length input handling. Only real calls
+// These nodes share variable-length input handling. Only real calls
 // clobber the caller's integer register file.
 fn variable_inputs(Node node) -> Option<(int, Vec<int>)> {
     if let Node::Vector(_, args) = node {
+        return Some((-1, args));
+    }
+    if let Node::Map(_, args) = node {
         return Some((-1, args));
     }
     return call_inputs(node);
@@ -510,6 +543,8 @@ fn operands(Node node) -> (int, int) {
         ) => (-1, -1),
         Node::Direct(_, _, _) => (-1, -1),
         Node::Vector(_, _) => (-1, -1),
+        Node::Map(_, _) => (-1, -1),
+        Node::Reinterpret(_, v) => (v, -1),
     };
 }
 
@@ -578,6 +613,11 @@ fn check_params(Vec<Width> params) -> Result<unit, Error> {
         if signature_only(w) {
             raise Error::Unsupported("signature result cannot be a parameter");
         }
+        if is_vector(w) {
+            raise Error::Unsupported(
+                "pass vector arguments by address or use an explicit ABI wrapper",
+            );
+        }
         if record_width(w) {
             raise Error::Unsupported("lower struct arguments to ABI slots");
         }
@@ -587,6 +627,9 @@ fn check_params(Vec<Width> params) -> Result<unit, Error> {
 
 fn check_signature(Vec<Width> params, Width result) -> Result<unit, Error> {
     check_params(params)?;
+    if is_vector(result) {
+        raise Error::Unsupported("use an explicit vector result ABI");
+    }
     if buffer_result(result) && (params.len() == 0 || params[0] != Width::I64) {
         raise Error::Unsupported("indirect result needs a leading I64 buffer address");
     }
@@ -667,6 +710,9 @@ fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
     if arg < 0 || arg >= widths.len() {
         raise Error::InvalidOperand(id, arg);
     }
+    if is_vector(widths[arg]) {
+        raise Error::Unsupported("use an explicit vector argument ABI");
+    }
     if record_width(widths[arg]) {
         raise Error::Unsupported("pack struct arguments into ABI slots");
     }
@@ -739,13 +785,16 @@ fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Widt
     if widths[a] != widths[b] {
         raise Error::MixedWidths(id);
     }
-    if record_width(widths[a]) || floating(widths[a]) != fp {
+    if is_vector(widths[a]) || record_width(widths[a]) || floating(widths[a]) != fp {
         raise Error::InvalidFloat(id);
     }
     return Ok(widths[a]);
 }
 
 fn call_value(Vec<Width> widths, Vec<int> args, Width result) -> Result<Width, Error> {
+    if is_vector(result) {
+        raise Error::Unsupported("use an explicit vector result ABI");
+    }
     if buffer_result(result) && (args.len() == 0 || widths[args[0]] != Width::I64) {
         raise Error::Unsupported("indirect call result needs a leading I64 buffer address");
     }
@@ -844,7 +893,36 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             return Ok(Width::I64);
         },
+        Node::Reinterpret(w, v) => {
+            if v < 0 || v >= widths.len() {
+                raise Error::InvalidOperand(id, v);
+            }
+            if (is_vector(w) && (is_vector(widths[v]) || widths[v] == Width::I128)) ||
+               (w == Width::I128 && is_vector(widths[v])) {
+                return Ok(w);
+            }
+            raise Error::InvalidConversion(id);
+        },
+        Node::Map(k, args) => {
+            let _ = verify_kernel(k)?;
+            if args.len() != k.inputs {
+                raise Error::CallArity(id, k.inputs, args.len());
+            }
+            let w = vector_width(k.shape);
+            for arg in args {
+                if arg < 0 || arg >= widths.len() {
+                    raise Error::InvalidOperand(id, arg);
+                }
+                if widths[arg] != w {
+                    raise Error::MixedWidths(id);
+                }
+            }
+            return Ok(w);
+        },
         Node::Const(w, n) => {
+            if is_vector(w) {
+                raise Error::InvalidConversion(id);
+            }
             check_storage(w)?;
             if w == Width::Bool && n != 0 && n != 1 {
                 raise Error::InvalidBoolean(id);
@@ -893,7 +971,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             return Ok(w);
         },
         Node::LoadNarrow(_, _, w, address) => {
-            if floating(w) || signature_only(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 || is_vector(w) {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -908,7 +986,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::StoreNarrow(_, address, value) => {
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || signature_only(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 || is_vector(w) {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -929,7 +1007,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             address,
             offset,
         ) => {
-            if floating(w) || signature_only(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 || is_vector(w) {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -946,7 +1024,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         Node::StoreNarrowAt(_, address, offset, value) => {
             check_offset(id, offset)?;
             let w = store_width(widths, id, address, value)?;
-            if floating(w) || signature_only(w) || w == Width::I128 {
+            if floating(w) || signature_only(w) || w == Width::I128 || is_vector(w) {
                 raise Error::InvalidFloat(id);
             }
             if w == Width::Bool {
@@ -965,7 +1043,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 }
                 return Ok(Width::I128);
             }
-            if record_width(widths[value]) || fp != floating(widths[value]) {
+            if is_vector(widths[value]) ||
+               record_width(widths[value]) ||
+               fp != floating(widths[value]) {
                 raise Error::InvalidFloat(id);
             }
             if (op == Unary::Not) != (widths[value] == Width::Bool) {
@@ -978,6 +1058,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 raise Error::InvalidOperand(id, value);
             }
             let source = widths[value];
+            if is_vector(source) {
+                raise Error::InvalidConversion(id);
+            }
             if source == Width::I128 {
                 if let Conversion::ToF32(_) = kind {
                     return Ok(Width::F32);
@@ -1055,21 +1138,7 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         Width::I64 => Ok(Width::F64),
                         Width::F32 => Ok(Width::I32),
                         Width::F64 => Ok(Width::I64),
-                        Width::Bool => Err(Error::InvalidConversion(id)),
-                        Width::I32F32 => Err(Error::InvalidConversion(id)),
-                        Width::F32I32 => Err(Error::InvalidConversion(id)),
-                        Width::F64TripleResult => Err(Error::InvalidConversion(id)),
-                        Width::F32TripleResult => Err(Error::InvalidConversion(id)),
-                        Width::F32QuadResult => Err(Error::InvalidConversion(id)),
-                        Width::F64QuadResult => Err(Error::InvalidConversion(id)),
-                        Width::Void => Err(Error::InvalidConversion(id)),
-                        Width::IndirectResult => Err(Error::InvalidConversion(id)),
-                        Width::I128 => Err(Error::InvalidConversion(id)),
-                        Width::I64F64 => Err(Error::InvalidConversion(id)),
-                        Width::F64I64 => Err(Error::InvalidConversion(id)),
-                        Width::F64Pair => Err(Error::InvalidConversion(id)),
-                        Width::I64Pair => Err(Error::InvalidConversion(id)),
-                        Width::F32Pair => Err(Error::InvalidConversion(id)),
+                        default => Err(Error::InvalidConversion(id)),
                     };
                 },
                 Conversion::Promote => Width::F64,

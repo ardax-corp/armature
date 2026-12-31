@@ -1,3 +1,7 @@
+use armature::ir::is_vector;
+use armature::vector_values::direct;
+use armature::vector_values::materialize;
+use armature::slp::last_references;
 use armature::ir::buffer_result;
 
 // Legalize wide integers before physical liveness. Internal edges pass two
@@ -38,7 +42,7 @@ use armature::limbs::widening_mul;
 
 fn has_wide(Vec<Width> widths) -> bool {
     for w in widths {
-        if w == Width::I128 {
+        if w == Width::I128 || is_vector(w) {
             return true;
         }
     }
@@ -243,7 +247,10 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
             return value;
         }
     }
-    if w != Width::I128 {
+    if let Node::Reinterpret(_, v) = node {
+        return (lo[v], hi[v]);
+    }
+    if w != Width::I128 && !is_vector(w) {
         return (out.push(remap_node(node, lo)), -1);
     }
     match node {
@@ -369,7 +376,7 @@ fn expand_block(
     } else {
         for w in source.params {
             lo.push(params.len());
-            if w == Width::I128 {
+            if w == Width::I128 || is_vector(w) {
                 params.push(Width::I64);
                 hi.push(params.len());
                 params.push(Width::I64);
@@ -380,13 +387,34 @@ fn expand_block(
         }
     }
     let out = Block::new(params);
-    let skip = false;
+    let slots: Vec<int> = [];
+    let last: Vec<int> = [];
     for i in 0..source.nodes.len() {
-        if skip {
-            skip = false;
+        if i + source.params.len() < lo.len() {
             continue;
         }
         let node = source.nodes[i];
+        if let Node::Load(w, _) = node {
+            if is_vector(w) {
+                if last.len() == 0 {
+                    last = last_references(source);
+                }
+                let consumed = direct(out, source, i, last, lo);
+                if consumed > 0 {
+                    for j in 0..consumed {
+                        lo.push(-1);
+                        hi.push(-1);
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Node::Map(k, args) = node {
+            let (low, high) = materialize(out, k, args, lo, hi, slots);
+            lo.push(low);
+            hi.push(high);
+            continue;
+        }
         // widening_mul and checked multiplication request both halves.
         // Keep the low-by-low pair adjacent for native multiply selection.
         if let Node::Apply(Binary::Mul, a, b) = node {
@@ -399,7 +427,6 @@ fn expand_block(
                         hi.push(word);
                         lo.push(upper);
                         hi.push(top);
-                        skip = true;
                         continue;
                     }
                 }

@@ -32,7 +32,48 @@ extern halves poly16(halves, halves);
 extern words poly32(words, words);
 extern longs poly64(longs, longs);
 
+extern unsigned *snapshot_map(unsigned *, unsigned *, const unsigned *, int (*)(unsigned *));
+
+static int replace_input(unsigned *a) {
+    int add = a[0] == 5;
+    for (unsigned i = 0; i < 4; ++i) a[i] = 100 + i;
+    return add;
+}
+
+#define MAP_TEST(name, T, n) do { \
+    extern T *name(T *, const T *, const T *); \
+    T x[n], y[n], expected[n]; \
+    for (unsigned i = 0; i < n; ++i) { \
+        x[i] = (T)(i * 13); y[i] = (T)(7 + i); \
+        expected[i] = (T)(x[i] - y[i]); \
+    } \
+    if (name(y, x, y) != y) return __LINE__; \
+    for (unsigned i = 0; i < n; ++i) if (y[i] != expected[i]) return __LINE__; \
+} while (0)
+
+static unsigned check_maps(void) {
+    MAP_TEST(map8, unsigned char, 16);
+    MAP_TEST(map16, unsigned short, 8);
+    MAP_TEST(map32, unsigned, 4);
+    MAP_TEST(map64, unsigned long long, 2);
+    MAP_TEST(map_single, float, 4);
+    MAP_TEST(map_double, double, 2);
+    for (unsigned add = 0; add < 2; ++add) {
+        unsigned a[] = {4+add, 17, 0xffffffffu, 32};
+        unsigned b[] = {15, 2, 17, 0};
+        unsigned expected[4];
+        for (unsigned i = 0; i < 4; ++i)
+            expected[i] = add ? a[i]+b[i] : a[i]-b[i];
+        if (snapshot_map(b, a, b, replace_input) != b) return __LINE__;
+        for (unsigned i = 0; i < 4; ++i)
+            if (a[i] != 100+i || b[i] != expected[i]) return __LINE__;
+    }
+    return 0;
+}
+
 unsigned long long run_vector_value(void) {
+    unsigned error = check_maps();
+    if (error) return error;
     // A short forward overlap must observe each preceding write.
     unsigned sums[] = {7, 9, 0, 0xffffffffu, 42, 3, 5, 6, 2, 1, 0};
     unsigned ones[] = {1, 1, 1, 1, 1, 1, 1, 1, 1};

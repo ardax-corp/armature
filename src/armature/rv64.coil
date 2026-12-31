@@ -683,6 +683,9 @@ fn emit_range(
                 widths[v],
                 narrow_bytes(size),
             ),
+            // Value vectors are legalized before register allocation.
+            Node::Map(_, _) => {},
+            Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
             Node::Direct(_, _, _) => {
                 is_call = true;

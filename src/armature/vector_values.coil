@@ -1,0 +1,85 @@
+// Private bridge between vector SSA values and existing packed regions.
+// The wide legalizer carries snapshots as independent low and high words.
+use armature::graph::Block;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::verify_kernel;
+
+// A group of consecutive loads feeding one map and one store can
+// operate on the original buffers. No intervening effect, later use
+// or change to the load order is allowed. Return the number consumed.
+fn direct(Block out, Block b, int start, Vec<int> last, Vec<int> lo) -> int {
+    let n = b.params.len();
+    let first = n + start;
+    let at = last[first];
+    if at <= first || at + 1 >= last.len() {
+        return 0;
+    }
+    if let Node::Map(k, inputs) = b.nodes[at - n] {
+        if at - first != inputs.len() || last[at] != at + 1 || last[at + 1] >= 0 {
+            return 0;
+        }
+        if let Node::Store(dst, value) = b.nodes[at + 1 - n] {
+            if value != at || dst >= first {
+                return 0;
+            }
+            let args: Vec<int> = [lo[dst]];
+            for i in 0..inputs.len() {
+                if inputs[i] != first + i || last[first + i] != at {
+                    return 0;
+                }
+                if let Node::Load(_, p) = b.nodes[start + i] {
+                    args.push(lo[p]);
+                } else {
+                    return 0;
+                }
+            }
+            let _ = out.push(Node::Vector(k, args));
+            return inputs.len() + 2;
+        }
+    }
+    return 0;
+}
+
+// A kernel snapshots its inputs before the destination is overwritten.
+// Reuse the first live input for output and reuse the same private
+// storage for successive maps. Only the two result words escape.
+fn materialize(
+    Block out,
+    Kernel k,
+    Vec<int> inputs,
+    Vec<int> lo,
+    Vec<int> hi,
+    Vec<int> slots,
+) -> (int, int) {
+    if k.output < k.inputs {
+        let v = inputs[k.output];
+        return (lo[v], hi[v]);
+    }
+    let last = verify_kernel(k).unwrap_or(Vec::new());
+    if slots.len() == 0 {
+        slots.push(out.push(Node::AlignedSlot(16, 16)));
+    }
+    let args: Vec<int> = [slots[0]];
+    let used = 0;
+    for i in 0..inputs.len() {
+        if last[i] < 0 {
+            args.push(slots[0]);
+            continue;
+        }
+        if used == slots.len() {
+            slots.push(out.push(Node::AlignedSlot(16, 16)));
+        }
+        let p = slots[used];
+        let v = inputs[i];
+        let _ = out.push(Node::Store(p, lo[v]));
+        let _ = out.push(Node::StoreAt(p, 8, hi[v]));
+        args.push(p);
+        used += 1;
+    }
+    let result = out.push(Node::Vector(k, args));
+    let low = out.push(Node::Load(Width::I64, result));
+    let high = out.push(Node::LoadAt(Width::I64, result, 8));
+    return (low, high);
+}

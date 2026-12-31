@@ -50,6 +50,9 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
         if let Some(pair) = variable_inputs(node) {
             let (pointer, args) = pair;
             if last[id] < 0 {
+                if let Node::Map(_, _) = node {
+                    continue;
+                }
                 last[id] = id;
             }
             if pointer >= 0 && last[pointer] < 0 {
@@ -90,6 +93,8 @@ fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {
 /// Rebuild one node using an old-to-new value map. Offsets are literals.
 fn remap_node(Node node, Vec<int> ids) -> Node {
     return match node {
+        Node::Reinterpret(w, v) => Node::Reinterpret(w, ids[v]),
+        Node::Map(k, args) => Node::Map(k, remap_args(args, ids)),
         Node::Vector(k, args) => Node::Vector(k, remap_args(args, ids)),
         Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
         Node::Indirect(p, args, proto) => Node::Indirect(ids[p], remap_args(args, ids), proto),

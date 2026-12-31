@@ -176,7 +176,64 @@ fn dot_pairs(Kernel multiply) -> Graph {
     return new Graph([entry, body, done], d);
 }
 
+use armature::ir::vector_width;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+// Snapshot the first operand before a callback that can change its
+// memory. The original bytes travel across the call and both edges.
+fn snapshot_map() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let s = Builder::new([w, w, w, w]);
+    let x = s.push(Node::Load(v, 1));
+    let choice = s.push(Node::Call(3, [1], Width::I32));
+    s.end(Exit::Branch(choice, new Edge(1, []), new Edge(2, [])));
+    for op in [Binary::Add, Binary::Sub] {
+        let empty: Vec<Width> = [];
+        let _ = s.begin(empty);
+        let y = s.push(Node::Load(v, 2));
+        let k = Kernel::new(Shape::I32x4, 2);
+        k.output = k.push(Step::Apply(op, 0, 1));
+        let result = s.push(Node::Map(k, [x, y]));
+        s.end(Exit::Jump(new Edge(3, [result])));
+    }
+    let merged = s.begin([v]);
+    let _ = s.push(Node::Store(0, merged));
+    s.end(Exit::Return(0));
+    return localize(s.finish(w));
+}
+
+fn value_map(Shape shape) -> Function {
+    let w = Width::I64;
+    let v = vector_width(shape);
+    let f = Function::new([w, w, w], w);
+    let k = Kernel::new(shape, 2);
+    k.output = if shape == Shape::F32x4 || shape == Shape::F64x2 {
+        k.push(Step::Float(FloatOp::Sub, 0, 1))
+    } else {
+        k.push(Step::Apply(Binary::Sub, 0, 1))
+    };
+    let x = f.push(Node::Load(v, 1));
+    let y = f.push(Node::Load(v, 2));
+    let result = f.push(Node::Map(k, [x, y]));
+    let _ = f.push(Node::Store(0, result));
+    f.output = 0;
+    return f;
+}
+
 fn inline_examples(Module m) -> Result<unit, Error> {
+    let _ = m.graph("snapshot_map", snapshot_map()?)?;
+    for (name, shape) in [
+        ("map8", Shape::I8x16),
+        ("map16", Shape::I16x8),
+        ("map32", Shape::I32x4),
+        ("map64", Shape::I64x2),
+        ("map_single", Shape::F32x4),
+        ("map_double", Shape::F64x2),
+    ] {
+        let _ = m.function(name, value_map(shape))?;
+    }
     let add_loop = array_loop(Width::I32);
     let passes: Vec<Graph -> Graph> = [vectorize_loops, reorder];
     let _ = m.graph("array_add_scalar", transform_graph(add_loop, reorder)?)?;

@@ -312,6 +312,12 @@ fn check_with(
             Node::AlignedSlot(_, _) => {
                 raise "stack objects require the scalar frame planner";
             },
+            Node::Map(_, _) => {
+                raise "expand vector maps before checking allocation";
+            },
+            Node::Reinterpret(_, _) => {
+                raise "expand vector casts before checking allocation";
+            },
             Node::WideConst(_, _) => {
                 raise "expand I128 before checking allocation";
             },

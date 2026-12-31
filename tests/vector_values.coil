@@ -1,0 +1,146 @@
+use tests::{assert, matches};
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::ir::vector_width;
+use armature::ir::verify;
+use armature::ir::width_bytes;
+use armature::passes::remove_unused;
+use armature::wide::expand_function;
+use armature::wide::expand_graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::x64::SystemV;
+use armature::rv64::Lp64d;
+use armature::a64::Aapcs;
+
+fn difference() -> Kernel {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+    return k;
+}
+
+test("vector shapes survive inference and permit only explicit bit reinterpretation") {
+    let w = Width::I64;
+    for shape in [
+        Shape::I8x16,
+        Shape::I16x8,
+        Shape::I32x4,
+        Shape::I64x2,
+        Shape::F32x4,
+        Shape::F64x2,
+    ] {
+        let v = vector_width(shape);
+        assert!(width_bytes(v) == 16);
+        let f = Function::new([w, w], w);
+        let a = f.push(Node::Join(0, 1));
+        let b = f.push(Node::Reinterpret(v, a));
+        let c = f.push(Node::Reinterpret(Width::I8x16, b));
+        let d = f.push(Node::Reinterpret(Width::I128, c));
+        f.output = f.push(Node::Word(d, 1));
+        let widths = verify(f)?;
+        assert!(widths[b] == v);
+        let lowered = expand_function(f, widths)?;
+        assert!(lowered.nodes.len() == 0 && lowered.output == 1);
+    }
+}
+
+test("vector arithmetic checks inputs and excludes implicit scalar and C ABI uses") {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let f = Function::new([w], w);
+    f.output = 0;
+    let x = f.push(Node::Load(v, 0));
+    let y = f.push(Node::Load(Width::F32x4, 0));
+    let k = difference();
+    for invalid in [
+        Node::Map(k, [x, y]),
+        Node::Map(k, [x]),
+        Node::Map(k, [x, 99]),
+        Node::Map(k, [x, 0]),
+        Node::Apply(Binary::Add, x, x),
+        Node::Convert(Conversion::Truncate, x),
+        Node::Reinterpret(v, 0),
+        Node::Reinterpret(w, x),
+        Node::Direct("bad", [x], w),
+        Node::Call(0, [], v),
+        Node::Const(v, 4),
+    ] {
+        let bad = f;
+        let _ = bad.push(invalid);
+        assert!(verify(bad).is_err());
+    }
+    let pure = f.push(Node::Map(k, [x, x]));
+    let _ = verify(f)?;
+    assert!(remove_unused(f).nodes.len() == 0);
+    let _ = f.push(Node::Store(0, pure));
+    assert!(remove_unused(f).nodes.len() == 3);
+    let _ = verify(remove_unused(f))?;
+}
+
+test("a single-use load map store lowers to the exact buffer kernel") {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let f = Function::new([w, w, w], w);
+    let x = f.push(Node::Load(v, 1));
+    let y = f.push(Node::Load(v, 2));
+    let z = f.push(Node::Map(difference(), [x, y]));
+    let _ = f.push(Node::Store(0, z));
+    f.output = 0;
+    let lowered = expand_function(f, verify(f)?)?;
+    assert!(lowered.nodes.len() == 1);
+    let raw = Function::new(f.params, w);
+    let _ = raw.push(Node::Vector(difference(), [0, 1, 2]));
+    raw.output = 0;
+    assert!(generate(new SystemV(), f)? == generate(new SystemV(), raw)?);
+    assert!(generate(new Aapcs(), f)? == generate(new Aapcs(), raw)?);
+    assert!(generate(new Lp64d(), f)? == generate(new Lp64d(), raw)?);
+}
+
+test("maps keep earlier snapshots live and share private storage within a block") {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let f = Function::new([w, w, w], w);
+    let x = f.push(Node::Load(v, 1));
+    let y = f.push(Node::Load(v, 2));
+    let z = f.push(Node::Map(difference(), [x, y]));
+    let saved = f.push(Node::Store(0, z));
+    let next = f.push(Node::Map(difference(), [saved, x]));
+    let _ = f.push(Node::StoreAt(0, 16, next));
+    f.output = 0;
+    let lowered = expand_function(f, verify(f)?)?;
+    let _ = verify(lowered)?;
+    let slots = 0;
+    for node in lowered.nodes {
+        if let Node::AlignedSlot(16, 16) = node {
+            slots += 1;
+        }
+    }
+    assert!(slots == 2);
+}
+
+test("vector block arguments require identical shapes on every edge") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let x = entry.push(Node::Load(Width::F32x4, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, x]));
+    let done = Block::new([w, Width::I32x4]);
+    let _ = done.push(Node::Store(0, 1));
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, done], w);
+    assert!(matches!(Err(Error::EdgeWidth(0, 1, 1)), verify_graph(g)));
+    g.blocks[1].params[1] = Width::F32x4;
+    let lowered = expand_graph(g, verify_graph(g)?)?;
+    let _ = verify_graph(lowered)?;
+    assert!(lowered.blocks[1].params.len() == 3);
+}

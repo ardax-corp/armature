@@ -313,7 +313,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    packs independent scalar lanes within a block. [Loop vectorization](docs/vectors.md#automatic-loop-vectorization)
    handles forward loops with multiple inputs, in-place updates, shared
    intermediate results, runtime overlap checks and scalar tails.
-   Add first-class vector types, support for more loop forms and
+   [Vector values](docs/vectors.md#vector-values) support all six shapes,
+   pure kernel applications, explicit bit reinterpretation, block
+   arguments and snapshots across calls. Extend ordinary call signatures
+   with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes
    during emission, including spills, outgoing calls and multiple exits.

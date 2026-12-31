@@ -1,3 +1,4 @@
+use armature::ir::Node;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -41,6 +42,9 @@ impl Marks {
             let block = g.blocks[b];
             for i in 0..block.nodes.len() {
                 let node = block.nodes[i];
+                if let Node::Map(_, _) = node {
+                    continue;
+                }
                 if is_store(node) || variable_inputs(node).is_some() {
                     self.keep(b, block.params.len() + i);
                 }

@@ -1764,3 +1764,38 @@ and returns the pointer. These sizes in bytes include the wrapper.
 | x86-64 | 254 | 428 | 266 | 447 |
 | AArch64 | 176 | 256 | 172 | 252 |
 | RV64 | 188 | 280 | 184 | 280 |
+
+## Vector value lowering
+
+The six [vector widths](vectors.md#vector-values) use plain enum tags.
+A pure `Node::Map` keeps a kernel and its input IDs intact through
+verification, dead-value elimination, SSA localization and graph rewrites.
+Use `variable_inputs` to visit its operands. Only calls and buffer
+kernels among those variable-arity nodes have observable effects.
+
+Targets can implement vector allocation directly or use the existing
+[wide expansion](../src/armature/wide.coil) before register allocation.
+`has_wide` covers both I128 and vector values. After expansion, reverify
+the function or graph and run ordinary [kernel selection](vectors.md#optimization-and-new-targets).
+The portable route carries low and high I64 words through edges and
+across calls. Reinterpretation only remaps IDs. The input snapshot
+survives later writes even when a callback changes the source memory.
+
+The [map lowering](../src/armature/vector_values.coil) uses two paths.
+
+- Consecutive input loads followed by a map and a store can become
+  one buffer kernel. A last-reference check includes dead instructions
+  and terminator arguments. This avoids extending a load past an
+  intervening write or discarding a later use. The four-lane I32
+  subtraction example emits the same bytes as the buffer form on
+  all three baseline Linux targets.
+- Otherwise each live kernel input gets a private 16-byte slot. The
+  first live input doubles as output. The result is read into two
+  independent words before the next map reuses the slots. Per block,
+  storage scales with peak live input count across maps. Distinct
+  blocks can still reserve separate slots in the function frame.
+  A kernel that returns an input directly needs no private slots.
+
+This is a portable starting point. Keeping vectors directly in native
+registers across separate maps and classifying arbitrary mixed vector
+signatures remain open optimization and ABI work.
