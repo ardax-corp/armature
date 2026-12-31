@@ -280,6 +280,45 @@ and frees the compiler runtime before invoking either copy. The host
 prints `Both copies returned 25 and -42` on success.
 Only execute code from trusted inputs.
 
+## Compile independent leaves from C
+
+Use `armature_compile_typed_leaves_v1(target, symbols, input, count, flags)`
+when each function will be placed independently. The Linux targets, typed
+signatures and handle lifetime are the same as for [closed text](#copy-position-independent-text-from-c).
+Use flags 0 for plain code or 1 for optimization. Add `ARM_ALLOW_MEMORY`
+only for trusted memory operations. This path streams one function at a
+time. Worker counts and unwind tables are unsupported.
+
+A leaf can have internal control flow, local slots and multiple results.
+The batch must have no imports. Every prepared graph must be free of calls
+(including callbacks), symbol addresses and trap exits. Use
+[status returns](#returning-check-failures-128) for checked arithmetic.
+One rejected definition fails the whole batch.
+
+After checking the handle for errors, use `armature_copy_v1` to copy the
+packed code. To extract definition `i` of `definitions`, read its byte
+range and stack bound before releasing the handle.
+
+```c
+int64_t start = armature_entry_offset_v1(h, i);
+int64_t end = i + 1 == definitions ? armature_size_v1(h)
+                                    : armature_entry_offset_v1(h, i + 1);
+int64_t stack = armature_leaf_stack_v1(h, i);
+if (start < 0 || end <= start || stack < 0 || stack > budget) {
+    return false;
+}
+// Copy end - start bytes from packed + start to a 16-byte aligned address.
+```
+
+There is no padding between functions. Install each function at its own
+aligned address and follow the [execution and cache requirements](#copy-position-independent-text-from-c).
+`armature_leaf_stack_v1` returns −1 for invalid indices, failed compilations
+and other output types. Zero is valid. The bound counts bytes below the
+caller's stack pointer immediately before the call. It includes the
+aligned frame, saved registers, transient stack space and the x86-64
+return address. Budget the caller's outgoing arguments separately.
+See [the C fixture](../tests/typed_text.c) for a full example.
+
 ## Build a host
 
 On x86-64 Linux, follow the [toolkit setup](coil.md#compile-in-process-on-linux)

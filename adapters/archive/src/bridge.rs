@@ -31,6 +31,12 @@ unsafe extern "C" {
         target: *const c_char, names: *const c_char, input: *const i64, count: i64, flags: i64,
     ) -> u64;
     #[cfg(feature = "leaves")]
+    fn armature_compile_typed_leaves_v1(
+        target: *const c_char, names: *const c_char, input: *const i64, count: i64, flags: i64,
+    ) -> u64;
+    #[cfg(feature = "leaves")]
+    fn armature_leaf_stack_v1(result: u64, index: i64) -> i64;
+    #[cfg(feature = "leaves")]
     fn armature_entry_offset_v1(result: u64, index: i64) -> i64;
     fn armature_size_v1(result: u64) -> i64;
     fn armature_error_v1(result: u64) -> *const c_char;
@@ -165,14 +171,26 @@ impl Backend {
 
     #[cfg(feature = "leaves")]
     pub(crate) fn compile_verified_leaves(
-        &mut self, leaves: &[&NativeBody], names: &[String], status: Vec<bool>,
-        arch: &str, optimize: bool,
-    ) -> Result<Vec<u8>, String> {
-        let target = CString::new(arch).map_err(|_| "invalid target")?;
-        let names = CString::new(names.join(",")).map_err(|_| "invalid leaf name")?;
+        &mut self, leaves: &[&NativeBody], status: Vec<bool>, arch: &str, optimize: bool,
+    ) -> Result<(Vec<u8>, Vec<(i64, i64)>), String> {
         let group = crate::typed::Group::encode_verified_leaves(leaves, status, arch, optimize)?;
-        let flags = Self::package_flags(&group, optimize);
-        self.submit_typed(&target, &names, group, flags, None)
+        let result = self.package(group, leaves.len(), arch, optimize, true)?;
+        let bytes = result.copy_bytes()?;
+        let count = leaves.len() as i64;
+        let mut entries = Vec::with_capacity(leaves.len());
+        for i in 0..count {
+            // Keep the compilation alive until all metadata is copied.
+            let offset = unsafe { armature_entry_offset_v1(result.0, i) };
+            let stack = unsafe { armature_leaf_stack_v1(result.0, i) };
+            entries.push((offset, stack));
+        }
+        // Otherwise an extra function would silently become part of the last leaf.
+        if unsafe { armature_entry_offset_v1(result.0, count) } != -1
+            || unsafe { armature_leaf_stack_v1(result.0, count) } != -1
+        {
+            return Err("unexpected extra leaf metadata".into());
+        }
+        Ok((bytes, entries))
     }
 
     // Verified package MIR excludes raw memory operations. Only grant
@@ -183,12 +201,10 @@ impl Backend {
         i64::from(optimize) | (i64::from(memory) << 2)
     }
 
-    /// Keep the result alive until both its machine code and its entry
-    /// offsets have been copied. No address in the host is bound here.
     #[cfg(feature = "leaves")]
-    pub(crate) fn compile_text(
-        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool,
-    ) -> Result<(Vec<u8>, Vec<usize>), String> {
+    fn package(
+        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool, independent: bool,
+    ) -> Result<Compilation, String> {
         use std::fmt::Write;
         let target = CString::new(arch).map_err(|_| "invalid target")?;
         let mut names = String::new();
@@ -197,15 +213,24 @@ impl Backend {
             write!(names, "leaf_{i}").unwrap();
         }
         let names = CString::new(names).map_err(|_| "invalid group names")?;
+        let compile = if independent { armature_compile_typed_leaves_v1 } else { armature_compile_typed_text_v1 };
         // The export borrows all three inputs only during this call.
         let handle = unsafe {
-            armature_compile_typed_text_v1(
+            compile(
                 target.as_ptr(), names.as_ptr(), group.words.as_ptr(), group.words.len() as i64,
                 Self::package_flags(&group, optimize),
             )
         };
-        drop(group);
-        let result = Self::result(handle)?;
+        Self::result(handle)
+    }
+
+    /// Keep the result alive until both its machine code and its entry
+    /// offsets have been copied. No address in the host is bound here.
+    #[cfg(feature = "leaves")]
+    pub(crate) fn compile_text(
+        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool,
+    ) -> Result<(Vec<u8>, Vec<usize>), String> {
+        let result = self.package(group, count, arch, optimize, false)?;
         let bytes = result.copy_bytes()?;
         let mut offsets = Vec::with_capacity(count);
         for i in 0..count {

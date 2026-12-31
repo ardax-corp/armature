@@ -1,0 +1,90 @@
+// A leaf has no outgoing call frame. Track the actual prologue selected
+// after spill planning, loop promotion and alignment, including retries.
+use armature::Code;
+use armature::a64::emit_graph_for as arm_graph;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::ir::Node;
+use armature::ir::call_inputs;
+use armature::rv64::Rv64;
+use armature::rv64::emit_graph_for as rv_graph;
+use armature::x64::emit_graph_for as x86_graph;
+
+shared class Depth {
+    pub bytes: int,
+    pub adjust: fn(Code, int, bool) -> unit,
+}
+
+impl Depth {
+    pub fn frame(Code code, int size, bool enter) {
+        // Each pass has one fixed frame and may have many exits.
+        if enter && size > self.bytes {
+            self.bytes = size;
+        }
+        self.adjust(code, size, enter);
+    }
+}
+
+/// Emit a Linux leaf and a conservative byte bound below the caller's SP
+/// immediately before the call. The caller separately budgets its outgoing
+/// arguments. Code has no unwind records, external symbols or call sites.
+fn emit_leaf(Native cpu, bool vector, Graph g) -> Result<(Vec<byte>, int), string> {
+    if vector && cpu != Native::Lp64d {
+        raise "V requires a RISC-V target";
+    }
+    let types = match verify_graph(g) {
+        Ok(rows) => rows,
+        Err(error) => {
+            raise "invalid leaf graph: " + error.show();
+        },
+    };
+    for block in g.blocks {
+        match block.exit {
+            Exit::Trap(_, _) => {
+                raise "leaf cannot trap";
+            },
+            Exit::TrapAt(_, _, _, _) => {
+                raise "leaf cannot trap";
+            },
+            default => {},
+        }
+        for node in block.nodes {
+            if call_inputs(node).is_some() {
+                raise "leaf cannot call";
+            }
+            if let Node::Address(_) = node {
+                raise "leaf cannot reference symbols";
+            }
+        }
+    }
+    let m = native_machine(cpu);
+    let depth = new Depth(0, m.frame);
+    m.frame = fn (Code code, int size, bool enter) use (depth) => depth.frame(code, size, enter);
+    let body = match cpu {
+        Native::SystemV64 => x86_graph(m, g, types),
+        Native::Aapcs64 => arm_graph(m, g, types),
+        Native::Lp64d => rv_graph(m, (new Rv64(vector)).packing(), g, types),
+    };
+    let artifact = match body {
+        Ok(value) => value,
+        Err(error) => {
+            raise "cannot emit leaf: " + error.show();
+        },
+    };
+    if artifact.relocations.len() != 0 || artifact.bytes.len() == 0 {
+        raise "expected nonempty leaf code without relocations";
+    }
+    let extra = match cpu {
+        // CALL pushes the return address. Multiply-high, division and
+        // software popcount can each push two temporaries, never nested.
+        Native::SystemV64 => 8 + 16,
+        // Large stack-to-stack transfers may save X16 below SP.
+        Native::Aapcs64 => 16,
+        // The return address stays in ra. Large stack offsets use t6.
+        Native::Lp64d => 0,
+    };
+    return Ok((artifact.bytes, depth.bytes + extra));
+}

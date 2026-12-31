@@ -1,6 +1,6 @@
 //! A closed group can move as one unit. Its calls bind to other entries in
 //! the same byte buffer, with no dependence on a loader or runtime imports.
-use super::{Mode, NativeBody, bridge, eligible, leaf_object, on_worker, typed};
+use super::{Mode, NativeBody, bridge, eligible, leaf_batch, on_worker, typed};
 use compiler::native_mir::ValueId;
 use std::collections::HashSet;
 
@@ -71,7 +71,7 @@ pub fn package_failure_site(indices: &[usize], site: i64) -> Option<(usize, Valu
 fn compile_group(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<PackageGroup, String> {
-    leaf_object::target(arch)?;
+    leaf_batch::target(arch)?;
     if indices.is_empty() { return Err("empty package group".into()); }
     on_worker(|| {
         let mut seen = HashSet::with_capacity(indices.len());
@@ -137,7 +137,7 @@ mod tests {
                 root, make(22, ty, &[44]), make(33, ty, &[44]), make(44, ty, &[]),
                 make(55, ty, &[55]), // outside the selection
             ];
-            for arch in leaf_object::TARGETS.map(|target| target.arch) {
+            for arch in leaf_batch::TARGETS.map(|target| target.arch) {
                 for optimize in [false, true] {
                     let group = compile_package_group(&bodies, &[1, 3, 0, 2], arch, optimize).unwrap();
                     let checked = compile_checked_package_group(&bodies, &[1, 3, 0, 2], arch, optimize).unwrap();

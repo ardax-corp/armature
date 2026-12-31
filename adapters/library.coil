@@ -1,5 +1,5 @@
 // Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, TypedCache};
+use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, compile_typed_leaves, TypedCache};
 use armature::cache_memory::Memory;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
@@ -19,6 +19,7 @@ class Compilation {
     pub object: Vec<byte>,
     pub diagnostic: string,
     pub entries: Option<Vec<int>>,
+    pub stacks: Option<Vec<int>>,
 }
 
 const OPTIMIZE = 1;
@@ -100,8 +101,8 @@ fn compile_section(
 
 fn compilation(Result<Vec<byte>, string> result) -> Compilation {
     return match result {
-        Ok(bytes) => new Compilation(bytes, "", None),
-        Err(message) => new Compilation(Vec::new(), message, None),
+        Ok(bytes) => new Compilation(bytes, "", None, None),
+        Err(message) => new Compilation(Vec::new(), message, None, None),
     };
 }
 
@@ -173,10 +174,35 @@ extern fn armature_compile_typed_text_v1(
     return match compile_typed_text(target, symbols, input, count, flags) {
         Ok(text) => {
             let (bytes, entries) = text;
-            new Compilation(bytes, "", Some(entries))
+            new Compilation(bytes, "", Some(entries), None)
         },
-        Err(message) => new Compilation(Vec::new(), message, None),
+        Err(message) => new Compilation(Vec::new(), message, None, None),
     };
+}
+
+extern fn armature_compile_typed_leaves_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return match compile_typed_leaves(target, symbols, input, count, flags) {
+        Ok(leaves) => {
+            let (bytes, entries, stacks) = leaves;
+            new Compilation(bytes, "", Some(entries), Some(stacks))
+        },
+        Err(message) => new Compilation(Vec::new(), message, None, None),
+    };
+}
+
+extern fn armature_leaf_stack_v1(Compilation result, int index) -> int {
+    if let Some(stacks) = result.stacks {
+        if index >= 0 && index < stacks.len() {
+            return stacks[index];
+        }
+    }
+    return -1;
 }
 
 extern fn armature_entry_offset_v1(Compilation result, int index) -> int {

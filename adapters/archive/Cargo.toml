@@ -10,7 +10,6 @@ default-run = "armature-select"
 coil-cli = { path = "coil-lang/coil-cli", optional = true }
 compiler = { path = "coil-lang/compiler" }
 common = { path = "coil-lang/common" }
-object = { version = "0.39", default-features = false, features = ["std", "read_core", "elf"], optional = true }
 
 [profile.dev]
 debug = 0
@@ -19,7 +18,7 @@ debug = 0
 default = ["cli"]
 cli = ["dep:coil-cli"]
 embedded = ["cli"]
-leaves = ["dep:object"]
+leaves = []
 
 [[bin]]
 name = "armature-select"

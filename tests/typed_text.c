@@ -24,6 +24,62 @@ static void reject(const char *names, int64_t *words, int64_t count, int flags, 
     assert(coil_handle_release(result));
 }
 
+static void reject_leaf(const char *names, int64_t *words, int64_t count, int flags, const char *why) {
+    coil_handle h = armature_compile_typed_leaves_v1("x86_64", names, words, count, flags);
+    assert(h && !armature_size_v1(h));
+    assert(strstr(armature_error_v1(h), why));
+    assert(armature_entry_offset_v1(h, 0) == -1 && armature_leaf_stack_v1(h, 0) == -1);
+    assert(coil_handle_release(h));
+}
+
+static void leaves(const char *arch, int opt) {
+    int64_t words[] = {
+        ARM_SLOT_HEADER(3, 0),
+        ARM_I64, 1, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        1, 0, ARM_RETURN, 0,
+        1, 3, ARM_SLOT, 4096, 16, ARM_STORE, 1, 4088, 0,
+              ARM_LOAD, ARM_I64, 1, 4088, ARM_RETURN, 3,
+        1, 0, ARM_RETURN, 0,
+    };
+    coil_handle h = armature_compile_typed_leaves_v1(
+        arch, "first,frame,last", words, COUNT(words), ARM_ALLOW_MEMORY | opt);
+    assert(h && armature_size_v1(h) > 0);
+    int64_t first = armature_entry_offset_v1(h, 0), second = armature_entry_offset_v1(h, 1);
+    int64_t last = armature_entry_offset_v1(h, 2), n = armature_size_v1(h);
+    assert(first == 0 && second > 0 && last > second && n - last == second);
+    uint8_t *packed = malloc(n);
+    assert(packed && armature_copy_v1(h, packed, n) == n);
+    assert(!memcmp(packed, packed + last, second));
+    // The ordinary image path uses the same encoders with aligned entries.
+    coil_handle text = armature_compile_typed_text_v1(
+        arch, "first,frame,last", words, COUNT(words), ARM_ALLOW_MEMORY | opt);
+    assert(text && armature_size_v1(text) > 0);
+    int64_t size = armature_size_v1(text);
+    uint8_t *aligned = malloc(size);
+    assert(aligned && armature_copy_v1(text, aligned, size) == size);
+    for (int i = 0; i < 3; ++i) {
+        int64_t from = armature_entry_offset_v1(h, i);
+        int64_t end = i == 2 ? n : armature_entry_offset_v1(h, i + 1);
+        int64_t at = armature_entry_offset_v1(text, i);
+        assert(at >= 0 && end - from <= size - at);
+        assert(!memcmp(packed + from, aligned + at, end - from));
+    }
+    free(aligned);
+    assert(coil_handle_release(text));
+    free(packed);
+    int64_t base = armature_leaf_stack_v1(h, 0);
+    assert(base >= (!strcmp(arch, "x86_64") ? 8 : 0) && base <= 32);
+    assert(armature_leaf_stack_v1(h, 2) == base);
+    int64_t frame = armature_leaf_stack_v1(h, 1);
+    // Optimizing may eliminate the slot entirely.
+    assert(frame >= base && (opt || frame >= 4096 + base));
+    assert(armature_leaf_stack_v1(h, -1) == -1 && armature_leaf_stack_v1(h, 3) == -1);
+    assert(armature_leaf_stack_v1(h, INT64_MAX) == -1 && armature_entry_offset_v1(h, 3) == -1);
+    assert(coil_handle_release(h));
+}
+
 int main(void) {
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
@@ -33,8 +89,9 @@ int main(void) {
     const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v"};
     for (int i = 0; i < COUNT(targets); ++i) {
         for (int opt = 0; opt <= 1; ++opt) {
+            leaves(targets[i], opt);
             coil_handle result = armature_compile_typed_text_v1(targets[i], names, code, COUNT(code), opt);
-            assert(result);
+            assert(result && armature_leaf_stack_v1(result, 0) == -1);
             int64_t n = armature_size_v1(result);
             int64_t first = armature_entry_offset_v1(result, 0);
             int64_t second = armature_entry_offset_v1(result, 1);
@@ -63,6 +120,7 @@ int main(void) {
     coil_handle object = armature_compile_typed_v1("x86_64", names, code, COUNT(code), 0);
     assert(object && armature_size_v1(object) > 0);
     assert(armature_entry_offset_v1(object, 0) == -1);
+    assert(armature_leaf_stack_v1(object, 0) == -1);
     assert(coil_handle_release(object));
 
     reject(names, code, COUNT(code), 2, "unwind");
@@ -77,6 +135,20 @@ int main(void) {
         1, 0, ARM_RETURN, 0,
     };
     reject(names, open, COUNT(open), 1, "import");
+    reject_leaf(names, open, COUNT(open), 1, "import");
+    reject_leaf(names, code, COUNT(code), 0, "cannot call");
+    reject_leaf(names, code, COUNT(code), 2, "flags");
+    reject_leaf(names, code, COUNT(code), ARM_TYPED_JOBS(2), "flags");
+    int64_t indirect[] = {
+        ARM_FFI_HEADER(1, 0), ARM_I64, 1, ARM_I64,
+        1, 1, ARM_INDIRECT, 0, 0, 1, 0, ARM_RETURN, 1,
+    };
+    reject_leaf("indirect", indirect, COUNT(indirect), 0, "cannot call");
+    int64_t trap[] = {
+        ARM_FFI_HEADER(1, 0), ARM_I64, 1, ARM_I64,
+        1, 0, ARM_TRAP, 0, 0,
+    };
+    reject_leaf("trap", trap, COUNT(trap), 0, "cannot trap");
     int64_t external[] = {
         ARM_FFI_HEADER(1, 1),
         ARM_I64, 1, ARM_I64,

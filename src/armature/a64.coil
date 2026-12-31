@@ -887,18 +887,23 @@ fn emit_body(
 
 impl GraphBackend for Aapcs {
     pub fn emit_graph(Aapcs backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-        return lower_banked(
-            machine(),
-            g,
-            types,
-            float_target,
-            emit_nodes,
-            Some(PairRule::Even),
-            Packing::Neon,
-            false,
-            Some(full_range),
-        );
+        return emit_graph_for(machine(), g, types);
     }
+}
+
+// Instrumented leaf emission installs a frame observer on this machine.
+fn emit_graph_for(Machine target, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    return lower_banked(
+        target,
+        g,
+        types,
+        float_target,
+        emit_nodes,
+        Some(PairRule::Even),
+        Packing::Neon,
+        false,
+        Some(full_range),
+    );
 }
 
 fn trap(Code code) {

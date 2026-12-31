@@ -1,6 +1,11 @@
 //! Experimental package-only integration, built in an isolated compiler tree.
 use super::*;
 
+// The Coil wrapper checks SP after reserving its frame and outgoing args.
+// Keep at least half the 64 KiB between its stack limit and the guard free.
+// The provider counts transient SP changes and the x86 call return address.
+const PRIVATE_STACK_BUDGET: usize = 32 * 1024;
+
 pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::PackageLeaf> {
     let mut result = HashMap::default();
     let Ok(request) = std::env::var("COIL_ARMATURE_LEAVES") else { return result };
@@ -34,13 +39,6 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             if !automatic { eprintln!("armature: fallback {name} (generator or runtime dependency)"); }
             continue;
         }
-        // Coil checks the stack in the wrapper. Bound the additional
-        // unchecked scalar frame until the provider returns frame sizes.
-        // Each spill is one word, with no calls or local stack objects.
-        if bodies[i].mir.types.len() > 1024 {
-            if !automatic { eprintln!("armature: fallback {name} (frame budget)"); }
-            continue;
-        }
         if plan.drop_polls.contains(&i) {
             if !automatic { eprintln!("armature: fallback {name} (drop polling)"); }
             continue;
@@ -60,7 +58,11 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
-                    Ok(leaf) => { result.insert(i, leaf); }
+                    Ok(leaf) if leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
+                        result.insert(i, leaf);
+                    }
+                    Ok(_) if automatic => {}
+                    Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
                     Err(_) if automatic => {}
                     Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
                 }

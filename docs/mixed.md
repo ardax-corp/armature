@@ -28,7 +28,9 @@ The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
 installed all 30 named fixture bodies, left a printing helper on Coil's usual path and produced
 identical output. It also compares exit status, panic messages, source
-positions and caller traces for failing inputs. Try the package manually
+positions and caller traces for failing inputs. A separate test checks
+that a chain of 1,100 floating-point additions with a small frame is
+installed and returns the expected sum. Try the package manually
 with these commands.
 
 ```sh
@@ -101,19 +103,21 @@ does not require `coil-cli`.
 
 `armature_select::compile_leaves(bodies, indices, arch, optimize)`
 takes a slice of trusted native MIR bodies, the indices to try, a Linux
-ELF target (`"x86_64"`, `"aarch64"`, `"riscv64"` or `"riscv64+v"`) and
+target (`"x86_64"`, `"aarch64"`, `"riscv64"` or `"riscv64+v"`) and
 an optimization flag. The two RISC-V profiles use LP64D and four-byte
-instructions. The ELF reader checks the machine, ABI flags, alignment and
-symbol sizes before extracting code. Choose the target explicitly for
+instructions. The adapter requests [packed leaf code](handoff.md#compile-independent-leaves-from-c)
+and checks the ranges, instruction alignment and stack metadata before
+extracting functions. Choose the target explicitly for
 the destination machine. The pinned Coil compiler can package mixed
 executables only on the x86-64 and AArch64 paths above.
 Results follow index order, including repeated requests. Each successful
-`Leaf` owns its code bytes and required byte alignment. An inner error
-declines one body. An outer error rejects the request as a whole. Install
+`Leaf` owns its code bytes, required byte alignment and a conservative
+`stack_bytes` bound. An inner error declines one body. An outer error
+rejects the request as a whole. Install
 code only after validating the results and preserve the host implementation
 for every refusal. The adapter uses a scoped worker to avoid replacing the
 calling thread's runtime. It borrows the input MIR and verifies each
-requested body once. Temporary object batches contain at most 128 requests
+requested body once. Temporary code batches contain at most 128 requests
 and normally at most 16,384 MIR values. A larger individual request gets
 a batch of its own. The example compiler separately limits frame size.
 
@@ -130,8 +134,13 @@ one aligned eight-byte output slot. Wider results use exactly the space
 needed for the fields returned in memory. Removing unused scratch space on
 x86-64 eliminated a 160-byte stack adjustment and reduced the wrappers for
 `leaf_bits` and `leaf_blend` from 79 and 80 bytes to 58 and 59 bytes.
-The experiment falls back above 1,024 MIR
-values to limit spill space until the adapter reports frame sizes.
+The wrapper checks its stack pointer after reserving space for outgoing
+arguments. The experiment accepts a private body when `leaf.code.stack_bytes`
+is at most 32 KiB, leaving at least half of the pinned Coil runtime's
+64 KiB stack reserve available. This is a mixed compiler policy. Other
+hosts can choose their own budget. The bound reflects the actual frame
+after register allocation, plus a conservative allowance for temporary
+stack use and the call itself. It excludes caller-owned arguments.
 
 The ordinary producer verifies MIR and accepts only nontrapping leaves with
 forward control flow, I64, F64 or Bool parameters and one result of any
@@ -164,7 +173,7 @@ reports the first failing operation even when later operations in the
 same function would also fail. The public Coil function keeps its original
 scalar return type. Other hosts can choose their own reporting policy.
 
-The ELF reader rejects text relocations.
+The leaf emitter rejects relocations.
 It relies on the trusted producer for instruction semantics. These raw
 bodies carry no external data, source records or unwind tables.
 
@@ -398,3 +407,10 @@ and the Coil frontend. On one x86-64 Linux host, median peak memory across
 three runs fell from 39.0 MiB with cloned MIR and fixed 128-body batches
 to 23.1 MiB with borrowed MIR and the value budget. Both versions emitted
 791,808 bytes of code. Results depend on the host, compiler and workload.
+
+A separate comparison on Linux x86-64 used the same probe with the
+ELF extraction path at `07070e4` and the packed leaf API. After one
+warm-up per version, nine runs per version alternating the order gave
+median peak memory of 26.3 MiB and 21.3 MiB respectively. Median process
+CPU time was 1.00 s and 0.94 s. Both produced 791,808 code bytes. These
+measurements include starting the probe and loading its shared library.

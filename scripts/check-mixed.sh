@@ -8,7 +8,7 @@ export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 compiler=target/mixed-build/debug/coil
 options=(package --no-build-cache --fold-calls off --auto-par off
-         --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/fixtures/mixed.coil)
+         --root "${COIL_STDLIB:-../coil-stdlib/src}")
 runner=()
 case ${1:-} in
     "") ;;
@@ -34,7 +34,7 @@ for mode in automatic mixed baseline; do
         COIL_ARMATURE_LEAVES=$(IFS=,; echo "${defined[*]},${fallback[*]},absent_function")
         export COIL_ARMATURE_LEAVES
     fi
-    "$compiler" "${options[@]}" -o "$work/$mode" 2>"$work/$mode.log" || {
+    "$compiler" "${options[@]}" adapters/fixtures/mixed.coil -o "$work/$mode" 2>"$work/$mode.log" || {
         cat "$work/$mode.log" >&2
         exit 1
     }
@@ -149,4 +149,17 @@ check_case 1 chain 1 0 1 1 -1
 check_case 1 subtract "$min" 0 0 0 0
 check_case 1 remainder 42 0 0 0 0
 check_case 1 negate "$min" 0 0 0 0
+# A chain of 1100 floating additions exceeds the old 1024-value limit,
+# but only the running sum and delta must stay live between instructions.
+{
+    printf '%s\n' 'use io::sync::println;' '#[inline(never)]' 'fn long_leaf(float value, float delta) -> float {'
+    for ((i=0; i<1100; ++i)); do echo '    value = value + delta;'; done
+    printf '%s\n' '    return value;' '}' 'fn main() { println(long_leaf(0.5, 0.25).show())?; }'
+} >"$work/long_leaf.coil"
+COIL_ARMATURE_LEAVES=long_leaf "$compiler" "${options[@]}" "$work/long_leaf.coil" \
+    -o "$work/long_leaf" 2>"$work/long_leaf.log" || { cat "$work/long_leaf.log" >&2; exit 1; }
+cat "$work/long_leaf.log" >&2
+grep -Fq 'armature: defined long_leaf (' "$work/long_leaf.log"
+"${runner[@]}" "$work/long_leaf" >"$work/long_leaf.out"
+printf '275.5\n' | cmp - "$work/long_leaf.out"
 echo "mixed Coil package passed"

@@ -1,5 +1,6 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
+use armature::leaves::emit_leaf;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::SwitchError;
@@ -248,12 +249,14 @@ class TypedImage {
 }
 
 enum Destination {
+    Leaves,
     Object,
     Image(int),
     Text,
 }
 
 enum Output {
+    Leaves((Vec<byte>, Vec<int>, Vec<int>)),
     Text((Vec<byte>, Vec<int>)),
     Object(Vec<byte>),
     Flat(TypedImage),
@@ -1693,6 +1696,36 @@ impl Input {
         self.definitions = definitions;
         // A plan only records referenced imports. Closed input also forbids
         // unused declarations, even if all their calls were optimized away.
+        if destination == Destination::Leaves {
+            if definitions != self.names.len() || self.cleanups.is_some() {
+                raise "independent leaves cannot include imports or cleanup";
+            }
+            let cpu = match spec.linux_abi() {
+                Some(value) => value,
+                None => {
+                    raise "independent leaves require a Linux target";
+                },
+            };
+            // A leaf has no fixups or dependencies on its neighbors. Stream
+            // one graph at a time and keep only the packed bytes and bounds.
+            let bytes: Vec<byte> = Vec::new();
+            let entries: Vec<int> = Vec::with_capacity(definitions);
+            let stacks: Vec<int> = Vec::with_capacity(definitions);
+            for i in 0..definitions {
+                let graph = self.read_graph(i, spec, optimize, false)?;
+                let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
+                let (body, stack) = emit_leaf(cpu, spec.riscv_v, ready)?;
+                entries.push(bytes.len());
+                stacks.push(stack);
+                for b in body {
+                    bytes.push(b);
+                }
+            }
+            if self.at != self.size {
+                raise "trailing typed input";
+            }
+            return Ok(Output::Leaves((bytes, entries, stacks)));
+        }
         if destination == Destination::Text && definitions != self.names.len() {
             raise "closed text cannot include imports";
         }
@@ -1842,6 +1875,32 @@ fn compile_typed(
     };
 }
 
+/// Compile a batch of independent functions for separate installation.
+fn compile_typed_leaves(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Result<(Vec<byte>, Vec<int>, Vec<int>), string> {
+    if (flags & ~5) != 0 {
+        raise "independent leaves accept only optimization and memory flags";
+    }
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        None,
+        Destination::Leaves,
+        None,
+    )? {
+        Output::Leaves(leaves) => Ok(leaves),
+        default => Err("expected independent leaf output"),
+    };
+}
+
 /// Emit only closed text. The caller must ensure that execution hardware
 /// supports the selected ISA, including V when requesting riscv64+v.
 fn compile_typed_text(
@@ -1962,7 +2021,7 @@ fn compile_output(
         raise "expected a nonempty typed word array";
     }
     let image: Option<Session<Image>> = None;
-    if destination != Destination::Object {
+    if destination != Destination::Object && destination != Destination::Leaves {
         if let Destination::Image(size) = destination {
             if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
                 raise "invalid image page size";

@@ -3,7 +3,7 @@
 #![cfg(feature = "leaves")]
 
 mod cleanup;
-mod leaf_object;
+mod leaf_batch;
 mod package_group;
 pub use package_group::{
     compile_checked_package_group, compile_package_group, compile_package_result_group,
@@ -32,6 +32,9 @@ pub struct Leaf {
     pub bytes: Vec<u8>,
     /// Required byte alignment of the first instruction.
     pub align: u64,
+    /// Conservative bound below the caller's SP immediately before calling,
+    /// including the x86-64 return address. Budget outgoing arguments separately.
+    pub stack_bytes: usize,
 }
 
 /// Package-only implementation. Empty sites mean a nontrapping result.
@@ -126,7 +129,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     Ok(sites)
 }
 
-/// Compile Linux ELF candidates in request order using "x86_64",
+/// Compile Linux leaf candidates in request order using "x86_64",
 /// "aarch64", "riscv64" or "riscv64+v". Both RV64 targets use LP64D.
 /// The host must submit only ordinary platform ABI implementations,
 /// excluding tail calling conventions, runtime entries, debugger stops,
@@ -138,7 +141,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
 /// A host using I64 words must normalize inputs before narrowing and mask
 /// results with 1 before widening. This also works with C `_Bool` callers.
 ///
-/// The outer error denotes a target, runtime or object failure. Each inner
+/// The outer error denotes a target, runtime or batch failure. Each inner
 /// error declines only that request. No body is installed by this call.
 pub fn compile_leaves(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
@@ -192,7 +195,7 @@ pub fn compile_package_results(
 fn run(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
-    let target = leaf_object::target(arch)?;
+    let target = leaf_batch::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
     on_worker(|| compile(bodies, indices, target, optimize, mode))
 }
@@ -219,11 +222,11 @@ fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
 }
 
 fn compile(
-    bodies: &[NativeBody], indices: &[usize], target: leaf_object::Target, optimize: bool, mode: Mode,
+    bodies: &[NativeBody], indices: &[usize], target: leaf_batch::Target, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
-    // Bound the size of temporary typed groups and object data. Use local
+    // Bound the size of temporary typed groups and machine code. Use local
     // names independent of Coil paths, overloads, labels and duplicate requests.
     let mut pending = indices;
     while !pending.is_empty() {
@@ -248,17 +251,15 @@ fn compile(
             Some(host) => host,
             None => backend.insert(bridge::Backend::new()?),
         };
-        let names: Vec<_> = (0..selected.len()).map(|i| format!("leaf_{i}")).collect();
         let status = if mode != Mode::Plain {
             slots.iter().map(|(_, sites)| !sites.is_empty()).collect()
         } else {
             Vec::new()
         };
-        let object = host.compile_verified_leaves(&selected, &names, status, target.arch, optimize)?;
-        let leaves = leaf_object::extract(&object, target, &names)?;
-        if leaves.len() != slots.len() { return Err("incomplete leaf object".into()); }
-        for ((slot, sites), leaf) in slots.into_iter().zip(leaves) {
-            results[slot] = leaf.map(|code| PackageLeaf { code, sites });
+        let (bytes, entries) = host.compile_verified_leaves(&selected, status, target.arch, optimize)?;
+        let leaves = leaf_batch::extract(bytes, target, &entries)?;
+        for ((slot, sites), code) in slots.into_iter().zip(leaves) {
+            results[slot] = Ok(PackageLeaf { code, sites });
         }
     }
     Ok(results)
@@ -355,7 +356,7 @@ mod tests {
         }
         assert!(compile_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_package_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let leaves = compile_unpolled_package_leaves(&bodies, &[0, 1], arch, optimize).unwrap();
                 assert_eq!(leaves[0].as_ref().unwrap().sites, [ValueId(4)]);
@@ -456,7 +457,7 @@ mod tests {
         assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_unpolled_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_package_functions(&bodies, &ids, arch, optimize).unwrap();
                 for (i, result) in results.into_iter().enumerate() {
@@ -495,7 +496,7 @@ mod tests {
         large.mir.params.push(ValueId(255));
         assert!(eligible(&large, Mode::Results).unwrap_err().contains("255"));
         bodies.push(large);
-        for target in leaf_object::TARGETS {
+        for target in leaf_batch::TARGETS {
             let results = compile_package_results(&bodies, &[0, 2, 1], target.arch, true).unwrap();
             assert!(results[0].as_ref().unwrap().sites.is_empty());
             assert!(results[1].is_err());
@@ -534,7 +535,7 @@ mod tests {
             let bodies = [caller, callee];
             assert!(compile_package_group(&bodies, &[0, 1], "x86_64", false).is_err());
             assert!(eligible(&bodies[0], Mode::Results).is_err());
-            for target in leaf_object::TARGETS {
+            for target in leaf_batch::TARGETS {
                 for optimize in [false, true] {
                     let group = compile_package_result_group(&bodies, &[1, 0], target.arch, optimize).unwrap();
                     assert_eq!(group.offsets.len(), 2);
@@ -672,7 +673,7 @@ mod tests {
         }
         let ids = [0, 1, 2, 3];
         assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let leaves = compile_package_leaves(&bodies, &ids, arch, optimize).unwrap();
                 for leaf in leaves {
@@ -712,7 +713,7 @@ mod tests {
         for (i, item) in raw.iter().enumerate() {
             assert_eq!(item.is_ok(), i == 1 || i == 2);
         }
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_package_leaves(&bodies, &requests, arch, optimize).unwrap();
                 for (i, result) in results.into_iter().enumerate() {
@@ -780,7 +781,7 @@ mod tests {
             lhs: ValueId(0), rhs: ValueId(1),
         };
         let bodies = [binary(MirTy::Bool, Bin::BitOr), stack, mixed];
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_leaves(&bodies, &[0, 1, 2], arch, optimize).unwrap();
                 assert_eq!(results.len(), 3);
@@ -816,20 +817,53 @@ mod tests {
     }
 
     #[test]
+    fn spill_stack_bound_is_per_leaf_in_a_packed_batch() {
+        let mut f = MirFunc::new("pressure");
+        f.types = vec![MirTy::I64; 64];
+        f.params = (0..64).map(ValueId).collect();
+        // Keep every first-round result live at once, forcing spills even
+        // on targets that can read stack arguments directly.
+        let mut inputs = f.params.clone();
+        while inputs.len() > 1 {
+            inputs = inputs.chunks_exact(2).map(|pair| {
+                let dest = ValueId(f.types.len() as u32);
+                f.types.push(MirTy::I64);
+                f.blocks[0].insts.push(MirInst::Bin {
+                    dest, ty: MirTy::I64, op: Bin::Xor, lhs: pair[0], rhs: pair[1],
+                });
+                dest
+            }).collect();
+        }
+        f.ret_ty = Some(MirTy::I64);
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(inputs[0]), hi: None, more: vec![] });
+        let pressure = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        let bodies = [binary(MirTy::I64, Bin::Xor), pressure];
+        for target in leaf_batch::TARGETS {
+            let batch = compile_leaves(&bodies, &[0, 1, 0], target.arch, false).unwrap();
+            let depth = |i: usize| batch[i].as_ref().unwrap().stack_bytes;
+            assert!(depth(1) > depth(0), "{}", target.arch);
+            assert_eq!(depth(0), depth(2));
+        }
+    }
+
+    #[test]
     fn mixed_batch_emits_only_requested_safe_bodies_in_request_order() {
         let bodies = [
             binary(MirTy::I64, Bin::Xor),
             binary(MirTy::I64, Bin::Mul),
             binary(MirTy::F64, Bin::Mul),
         ];
-        for arch in leaf_object::TARGETS.map(|target| target.arch) {
+        for arch in leaf_batch::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_leaves(&bodies, &[2, 1, 0, 2], arch, optimize).unwrap();
                 assert_eq!(results.len(), 4);
                 assert!(results[1].is_err());
                 for i in [0, 2, 3] {
                     let leaf = results[i].as_ref().unwrap();
-                    assert!(!leaf.bytes.is_empty() && leaf.align.is_power_of_two());
+                    assert!(!leaf.bytes.is_empty());
+                    assert_eq!(leaf.align, 16);
+                    let minimum = if arch == "x86_64" { 8 } else { 0 };
+                    assert!((minimum..=256).contains(&leaf.stack_bytes));
                 }
                 let bytes = |i: usize| &results[i].as_ref().unwrap().bytes;
                 assert_eq!(bytes(0), bytes(3));
