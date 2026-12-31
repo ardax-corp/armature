@@ -76,7 +76,14 @@ for ((i=0; i < $#; i++)); do
                 requests+=("forward:@${options[i+offset]:-}")
             done
             ((i+=2)) ;;
-        --retain-return|--coil-unwind|--defer|--mixed-pairs) ((i+=1)) ;;
+        --cache-dir)
+            emitter=$root/target/armature-emit-cached
+            if [[ ! -x $emitter ]]; then
+                echo "Run scripts/build-archive.sh --cache for --cache-dir" >&2
+                exit 1
+            fi
+            ((i+=1)) ;;
+        --jobs|--retain-return|--coil-unwind|--defer|--mixed-pairs) ((i+=1)) ;;
         --coil-static) ((i+=2)) ;;
         --extern)
             externs+=(--bound-extern "${options[i+1]:-}")

@@ -10,6 +10,8 @@ use armature::compile_unit::compile as lower;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::targets::TargetSpec;
+use armature::parallel::define_all as lower_all;
+use collections::map::HashMap;
 use string::to_bytes;
 
 fn checksum(string id, Vec<byte> data, int size) -> Vec<byte> {
@@ -34,6 +36,22 @@ fn restore(string id, Vec<byte> record) -> Option<Body> {
     return decode_prefix(record, size);
 }
 
+enum Pending {
+    Cached(Body),
+    Missing(int),
+}
+
+// The callback belongs to the caller, even when workers lower the inputs.
+shared class Completed {
+    pub values: Vec<Body>,
+}
+
+fn remember(Completed batch, Body body) -> Result<int, Error> {
+    let index = batch.values.len();
+    batch.values.push(body);
+    return Ok(index);
+}
+
 class Cache {
     store: Store,
     pipeline: string,
@@ -49,18 +67,14 @@ impl Cache {
         return new Cache(store, pipeline, 0, 0, 0);
     }
 
-    /// Compile the final graph. Both paths leave caller-owned logs alone.
-    /// Failed compilations count as misses and are never published.
-    pub fn compile(TargetSpec spec, bool tables, Graph graph) -> Result<Body, Error> {
-        let id = key(spec, tables, self.pipeline, graph);
+    fn lookup(string id) -> Option<Body> {
         if let Some(record) = self.store.lookup(id) {
-            if let Some(body) = restore(id, record) {
-                self.hits += 1;
-                return Ok(body);
-            }
+            return restore(id, record);
         }
-        self.misses += 1;
-        let body = lower(spec, tables, graph)?;
+        return None;
+    }
+
+    fn publish(string id, Body body) -> bool {
         let bytes = encode(body);
         let check = checksum(id, bytes, bytes.len());
         for b in check {
@@ -68,7 +82,109 @@ impl Cache {
         }
         if !self.store.publish(id, bytes) {
             self.write_failures += 1;
+            return false;
         }
+        return true;
+    }
+
+    /// Compile the final graph. Both paths leave caller-owned logs alone.
+    /// Failed compilations count as misses and are never published.
+    pub fn compile(TargetSpec spec, bool tables, Graph graph) -> Result<Body, Error> {
+        let id = key(spec, tables, self.pipeline, graph);
+        if let Some(body) = self.lookup(id) {
+            self.hits += 1;
+            return Ok(body);
+        }
+        self.misses += 1;
+        let body = lower(spec, tables, graph)?;
+        let _ = self.publish(id, body);
         return Ok(body);
+    }
+
+    /// Lower distinct misses in parallel, with all store and writer callbacks
+    /// on the calling thread. Probes may run ahead, but publication and
+    /// counters stop at the first failing job, just like a loop over compile.
+    pub fn define_all(
+        TargetSpec spec,
+        bool tables,
+        int workers,
+        Vec<(string, Graph)> functions,
+        fn(string, Body) -> Result<int, Error> define,
+    ) -> Result<int, Error> {
+        if workers < 1 {
+            raise Error::Unsupported("expected a positive compiler thread count");
+        }
+        let n = functions.len();
+        if workers == 1 || n < 2 {
+            for (name, g) in functions {
+                let _ = define(name, self.compile(spec, tables, g)?)?;
+            }
+            return Ok(n);
+        }
+        let start = 0;
+        while start < n {
+            // Match parallel's maximum batch size, avoiding workers * 32
+            // overflow even when the supplied budget exceeds the job count.
+            let end = n;
+            if workers <= (n - start) / 32 {
+                end = start + workers * 32;
+            }
+            let indices: HashMap<string, int> = HashMap::new();
+            let order: Vec<int> = Vec::with_capacity(end - start);
+            let entries: Vec<Pending> = Vec::new();
+            let misses: Vec<(string, Graph)> = Vec::new();
+            for i in start..end {
+                let (_, g) = functions[i];
+                let id = key(spec, tables, self.pipeline, g);
+                if let Some(index) = indices.get(id) {
+                    order.push(index);
+                    continue;
+                }
+                let _ = indices.insert(id, entries.len());
+                order.push(entries.len());
+                if let Some(body) = self.lookup(id) {
+                    entries.push(Pending::Cached(body));
+                } else {
+                    entries.push(Pending::Missing(misses.len()));
+                    misses.push((id, g));
+                }
+            }
+
+            let batch = new Completed(Vec::with_capacity(misses.len()));
+            let status = lower_all(
+                spec,
+                tables,
+                workers,
+                misses,
+                fn (string _name, Body body) use (batch) => remember(batch, body),
+            );
+            // Defer any lowering error until all preceding definitions have
+            // had a chance to report an earlier symbol or signature conflict.
+            for index in order {
+                let (name, _) = functions[start];
+                match entries[index] {
+                    Pending::Cached(body) => {
+                        self.hits += 1;
+                        let _ = define(name, body)?;
+                    },
+                    Pending::Missing(slot) => {
+                        self.misses += 1;
+                        if slot >= batch.values.len() {
+                            let _ = status?;
+                            raise Error::Unsupported("missing compiler result");
+                        }
+                        let body = batch.values[slot];
+                        let (id, _) = misses[slot];
+                        if self.publish(id, body) {
+                            entries[index] = Pending::Cached(body);
+                        }
+                        let _ = define(name, body)?;
+                    },
+                }
+                start += 1;
+            }
+            let _ = status?;
+        }
+        return Ok(n);
     }
 }

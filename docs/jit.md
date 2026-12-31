@@ -12,6 +12,21 @@ For a frontend that already emits typed words, use
 a plan and optional source rows. The same [ownership rules](handoff.md#opaque-handles-18)
 apply to object files and JIT images.
 
+## Compile an image in parallel
+
+Use [the parallel image example](../examples/parallel-image.coil) to
+submit graphs to `armature::parallel::define_all`. Keep a single
+`image::Module` on the assembling thread. The callback calls
+`define_compiled(name, body)` there, including for unwind-enabled modules.
+Give the workers the same target and unwind mode as the image. Finish
+the plan after all calls succeed. Only compilation uses worker threads.
+The loader and entry-point lifetime rules below still apply.
+
+Run `scripts/check-parallel-image.sh --cross` on x86-64 Linux with GCC
+cross compilers and QEMU. It compares direct and scheduled code, import
+locations and unwind data, then runs a stack walk through generated code
+on x86-64, AArch64 and RV64.
+
 ## Embed the loader
 
 1. Compile [linux_jit.c](../runtime/linux_jit.c) and

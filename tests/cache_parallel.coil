@@ -1,0 +1,159 @@
+use armature::cache::Cache;
+use armature::cache_store::Store;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use tests::{assert, matches};
+
+shared class Memory {
+    pub entries: HashMap<string, Vec<byte>>,
+    pub writes: int,
+    pub readonly: bool,
+}
+
+fn save(Memory m, string id, Vec<byte> record) -> bool {
+    m.writes += 1;
+    if m.readonly {
+        return false;
+    }
+    return m.entries.insert(id, record);
+}
+
+fn cache_for(Memory m) -> Cache {
+    let store = new Store(
+        fn (string id) use (m) => m.entries.get(id),
+        fn (string id, Vec<byte> record) use (m) => save(m, id, record),
+    );
+    return Cache::new(store, "parallel");
+}
+
+fn leaf(int value) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Const(w, value)));
+    return new Graph([b], w);
+}
+
+fn caller() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("leaf", [0], w)));
+    return new Graph([b], w);
+}
+
+test("only distinct misses are lowered and mixed windows match sequential objects") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let store = new Memory(HashMap::new(), 0, false);
+    for step in 0..3 {
+        let cache = cache_for(store);
+        let direct = spec.open_object(true)?;
+        let writer = spec.open_compiled(true)?;
+        let jobs: Vec<(string, Graph)> = [("main", caller())];
+        let name = "f";
+        for i in 0..68 {
+            let value = if step > 0 && (i == 2 || i == 66) {
+                -i
+            } else {
+                i
+            };
+            jobs.push((name, leaf(value)));
+            name = name + "x";
+        }
+        jobs.push(("leaf", leaf(67)));
+        for (symbol, g) in jobs {
+            let _ = direct.code.graph(symbol, g)?;
+        }
+        let count = cache.define_all(spec, true, 2, jobs, writer.define_compiled)?;
+        assert!(count == jobs.len() && count == 70);
+        assert!(writer.object.code.finish()? == direct.code.finish()?);
+        let misses = if step == 0 {
+            69
+        } else if step == 1 {
+            2
+        } else {
+            0
+        };
+        assert!(cache.misses == misses && cache.hits == count - misses);
+        assert!(cache.write_failures == 0);
+    }
+    assert!(store.writes == 71 && store.entries.len() == 71);
+}
+
+test("first failure wins and only its prefix is published and counted") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let bad = new Graph([Block::new([Width::I64])], Width::I64);
+    let empty = new Graph(Vec::new(), Width::I64);
+    for workers in [1, 2, 4] {
+        let store = new Memory(HashMap::new(), 0, false);
+        let warm = cache_for(store);
+        let _ = warm.compile(spec, false, leaf(1))?;
+        let writer = spec.open_compiled(false)?;
+        let cache = cache_for(store);
+        let jobs: Vec<(string, Graph)> = [
+            ("a", leaf(2)),
+            ("b", leaf(1)),
+            ("a", leaf(1)),
+            ("new", leaf(3)),
+            ("bad", bad),
+        ];
+        let conflict = cache.define_all(spec, false, workers, jobs, writer.define_compiled);
+        assert!(matches!(Err(Error::DuplicateSymbol), conflict));
+        assert!(cache.hits == 2 && cache.misses == 1 && store.writes == 2);
+        assert!(writer.object.code.graph("new", leaf(3))? == 2);
+
+        let next = cache_for(store);
+        let more: Vec<(string, Graph)> = [
+            ("ok", leaf(2)),
+            ("also", leaf(5)),
+            ("bad", bad),
+            ("new", leaf(1)),
+            ("later", empty),
+        ];
+        let error = next.define_all(spec, false, workers, more, writer.define_compiled);
+        assert!(matches!(Err(Error::MissingExit(0)), error));
+        assert!(next.hits == 1 && next.misses == 2 && store.writes == 3);
+        assert!(writer.object.code.graph("bad", leaf(1))? == 5);
+    }
+}
+
+test("a cached signature conflict rolls back before a later lowering error") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let store = new Memory(HashMap::new(), 0, false);
+    let cache = cache_for(store);
+    let _ = cache.compile(spec, true, caller())?;
+    let writer = spec.open_compiled(true)?;
+    let _ = writer.object.code.declare("leaf", [Width::I32], Width::I64)?;
+    let jobs: Vec<(string, Graph)> = [
+        ("a", leaf(4)),
+        ("main", caller()),
+        ("bad", new Graph(Vec::new(), Width::I64)),
+    ];
+    let conflict = cache.define_all(spec, true, 3, jobs, writer.define_compiled);
+    if let Err(Error::SignatureMismatch(name)) = conflict {
+        assert!(name == "leaf");
+    } else {
+        assert!(false);
+    }
+    assert!(cache.misses == 2 && cache.hits == 1 && store.writes == 2);
+    assert!(writer.object.code.graph("main", leaf(6))? == 1);
+}
+
+test("empty windows, invalid budgets and failed writes match sequential behavior") {
+    let spec = TargetSpec::parse("riscv64")?;
+    let store = new Memory(HashMap::new(), 0, true);
+    let cache = cache_for(store);
+    let writer = spec.open_compiled(false)?;
+    let jobs: Vec<(string, Graph)> = [("a", leaf(0)), ("b", leaf(0)), ("c", leaf(1))];
+    let empty: Vec<(string, Graph)> = Vec::new();
+    assert!(cache.define_all(spec, false, 0, jobs, writer.define_compiled).is_err());
+    assert!(cache.define_all(spec, false, 4, empty, writer.define_compiled)? == 0);
+    assert!(cache.misses == 0 && cache.hits == 0 && store.writes == 0);
+    assert!(cache.define_all(spec, false, 9223372036854775807, jobs, writer.define_compiled)? == 3);
+    assert!(cache.misses == 3 && cache.hits == 0 && cache.write_failures == 3);
+    assert!(store.writes == 3 && store.entries.len() == 0);
+}

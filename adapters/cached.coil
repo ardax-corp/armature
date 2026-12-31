@@ -1,0 +1,13 @@
+use armature::cache::Cache;
+use armature::cache_files::files;
+use armature::ir::Error;
+use coil::driver::{Batch, run};
+
+fn submit(Batch batch) -> Result<int, Error> {
+    let cache = Cache::new(files(batch.directory), batch.pipeline);
+    return cache.define_all(batch.spec, batch.tables, batch.workers, batch.functions, batch.define);
+}
+
+fn main() {
+    run(Some(submit))?;
+}

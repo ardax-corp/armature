@@ -558,6 +558,40 @@ from PATH or the Rust toolchain. GDB, LLVM symbolization tools and
 `dsymutil` enable additional checks when available. This driver produces a C-callable object. It does not initialize
 the Coil runtime, load external libraries or package a complete application.
 
+### Reuse archive functions and compile in parallel
+
+Use `--jobs N` to give target lowering a positive thread budget, including
+the assembling thread. With no extra options the archive driver emits
+each graph directly. Try a small budget first, since moving graphs between
+threads adds overhead. Selection, import, optimization, source-map
+resolution and final assembly run on the calling thread.
+
+For incremental builds, build the optional second emitter with file
+write access. The ordinary emitter keeps its read-only capability. With
+the group archive above, build the tools once and run the object command
+twice to reuse the generated code.
+
+```sh
+COIL_LANG=.tools/coil-lang-edge scripts/build-archive.sh --cache
+scripts/archive-object.sh target/group.ccoil --closure weighted_total \
+    x86_64 target/weighted.o --optimize --debug-lines --unwind-tables \
+    --jobs 2 --cache-dir target/weighted-cache
+```
+
+Rebuild the tools when changing compiler revisions. Choose a [trusted cache directory](cache.md).
+`--cache-dir` alone uses a single thread. With both options, the driver
+submits distinct misses to workers and installs every definition in
+selection order. Debug lines and trap-site reports come from the current
+input even on hits. Each cache file holds a relocatable body, so an edit
+to a callee with a stable contract need not invalidate its callers.
+
+The archive script selects `target/armature-emit-cached` only for
+`--cache-dir`. To work with raw native MIR, pass the same flags to that
+binary or use the ordinary `target/armature-emit` for `--jobs` alone.
+An unavailable directory costs cache hits but does not prevent emission.
+Run `scripts/check-archive-reuse.sh` after the cache-enabled build to
+compare ordinary, parallel, warm and partially damaged builds.
+
 ## Run scalar startup code
 
 Use `--closure` and `--startup PREFIX` to compile standalone functions

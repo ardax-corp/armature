@@ -31,6 +31,22 @@ The cache stores executable code. **Only use stores whose writers you
 trust.** SHA-256 detects accidental changes and entries returned for the
 wrong key. Anyone who can replace the code can also replace its checksum.
 
+## Compile a batch
+
+Use `cache.define_all(spec, tables, workers, jobs, writer.define_compiled)?`
+with the [same inputs as parallel compilation](modules.md#compile-a-list-of-graphs).
+For example, supply `jobs` as a `Vec<(string, Graph)>` in definition order.
+The return value counts installed functions. You can also use the
+[archive driver flags](coil.md#reuse-archive-functions-and-compile-in-parallel).
+
+The cache probes up to 32 functions per thread at a time. It sends only
+distinct misses to the compiler. Store callbacks and object installation
+run on the calling thread. Lookups can run ahead of a failure, so keep
+lookups free of publication side effects. The first failing definition
+stops installation. Earlier functions remain installed. The counters
+include work up to and including that definition. A failed publication
+can be retried for another occurrence of the same graph.
+
 ## What invalidates an entry
 
 The lookup key includes the graph in block order, types, operands, exact

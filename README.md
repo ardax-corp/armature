@@ -46,7 +46,9 @@ scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64-windows wind
 
 For several functions or separate compilation, the optional
 [archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
-selects optimized bodies from a trusted `.ccoil` file by name.
+selects optimized bodies from a trusted `.ccoil` file by name. Use
+[`--jobs` and `--cache-dir`](docs/coil.md#reuse-archive-functions-and-compile-in-parallel)
+to compile independent functions concurrently and reuse them across builds.
 The [Linux shared library](docs/coil.md#compile-in-process-on-linux)
 accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
