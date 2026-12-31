@@ -1,0 +1,113 @@
+# Link a flat image
+
+Use `armature::image::Module` to place generated Linux code and data at a
+known address. It supports System V x86-64, AAPCS64 and baseline RV64 LP64D.
+The compilation host can differ from the target. The result is a byte vector
+for an embedding application or a static linker script. For an executable
+with a system loader, debug information or unwind tables, use the
+[object writers](modules.md).
+
+## Compile and bind
+
+The following program emits an AArch64 function that calls an external
+`int64_t step(int64_t)`. It assumes the image starts at 0x40000000 and
+the host has placed `step` at 0x200000000. Replace these addresses with
+the ones in your target address space.
+
+```coil
+use armature::builtins::Native;
+use armature::image::Module;
+use armature::ir::{Function, Node, Width};
+use collections::map::HashMap;
+
+fn main() {
+    let m = Module::new(Native::Aapcs64);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("step", [0], w));
+    let _ = m.function("apply", f)?;
+    let plan = m.plan(4096)?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("step", 0x200000000);
+    let base = 0x40000000;
+    let entry = base + plan.offset("apply")?;
+    let bytes = plan.link(base, imports)?;
+}
+```
+
+1. Define functions with `function` or `graph`. The returned integer is
+   a definition index. Use `declare` for an explicit signature check.
+   Local forward calls are resolved when creating the plan. For handwritten
+   target code use `define_artifact` with the same ABI and relocation
+   templates as the built-in emitters.
+2. Add any static data using `data(name, bytes, alignment, writable)`,
+   `zeroed(name, size, alignment)` or
+   [data_with_pointers](modules.md#export-static-data). Offsets returned
+   while adding data are relative to their storage class.
+3. Call `plan(page)` after adding definitions. Choose a power of two
+   of at least 4096 matching the target's page granularity. The plan
+   captures a snapshot. Later module changes require a new plan.
+   `plan.offset(name)` returns an image-relative byte offset for a
+   defined function or data symbol.
+4. Resolve each name in `plan.imports()` to an explicit positive address
+   compatible with the target ABI. Use an empty map for a self-contained
+   image. Local definitions always take precedence. The linker does no
+   host symbol lookup and cannot verify the type of an external address.
+5. Choose a nonnegative page-aligned base and call `plan.link(base, imports)`.
+   This returns exactly `plan.size` bytes. Alternatively, reserve and zero
+   `plan.size` bytes and copy only the bytes from
+   `plan.link_prefix(base, imports)`. The prefix omits trailing zero storage
+   and padding. Bind again if the base or any imported address changes.
+
+A caller using the [generic object interface](targets.md) can construct
+a `Session` around the module and call
+`armature::image::image_writer(session, page, base, imports)`.
+The resulting `ObjectWriter` shares the session's definitions.
+`writer.code.finish()?` returns the complete image. Use
+`session.writer.plan(page)?` for offsets or a different binding.
+
+## Placement
+
+Each range is half-open. Empty ranges are valid.
+
+| Offsets | Contents | Final permissions |
+| --- | --- | --- |
+| 0 to `plan.readonly` | Function bodies and import jump stubs | Read and execute |
+| `plan.readonly` to `plan.writable` | Global offset table and constants | Read only |
+| `plan.writable` to `plan.size` | Initialized data followed by zero storage | Read and write |
+
+For static placement, split the bytes at the two boundaries. The
+[test assembly](../tests/image.S) uses three `.incbin` directives.
+The image contains no file headers, symbol table, entry trampoline or
+unwind registration. Keep the plan or export a list of offsets alongside
+the bytes. A host that installs code at runtime is responsible for mapping
+the memory, changing permissions from writable to executable without
+overlap, synchronizing instruction caches and keeping the image and all
+imports alive while referenced. Do not unwind through these functions.
+
+## Relocations and limits
+
+The plan patches local PC-relative calls directly and shares a 16-byte
+jump stub among all calls to the same external function. An address
+reference to that function produces its real address. Each referenced
+symbol needs at most one eight-byte global offset table slot. The plan
+patches the instructions once. Binding writes absolute addresses into
+the table and pointer initializers, leaving the instruction bytes unchanged.
+
+Use the built-in [relocation encodings](modules.md) with their original
+opcode and addend. A direct x86-64 LEA requires a local destination.
+Custom ELF relocations are unsupported. Image size including page padding
+must be below 2 GiB. The target's branch range still applies between a call
+and its destination or stub, including the AArch64 BL range. Base plus
+size and all adjusted pointers must fit nonnegative signed 64-bit values.
+An empty module, invalid alignment, unreachable target, missing import or
+malformed relocation returns an error. Only use trusted artifacts.
+
+## Run the example
+
+From the repository root, run `scripts/check-image.sh` with Coil, Clang
+and LLD. Add `--cross` with QEMU user mode installed to include AArch64
+and RV64. The [example](../examples/image.coil) emits an image for two
+placements, both calling a host function at 8 GiB. The
+[C harness](../tests/image.c) verifies address identity, repeated calls,
+constant reads and writes to initialized and zero-filled data.

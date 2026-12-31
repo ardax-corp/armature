@@ -1,0 +1,148 @@
+// Patch the exact zero-immediate instruction templates emitted by the
+// built-in Linux backends. Validate a whole pair before writing either word.
+use armature::Code;
+use armature::RelocKind;
+use armature::builtins::Native;
+use armature::ir::Error;
+
+/// ADRP computes a page difference, even for an instruction at page end.
+/// Both offsets use the same 4096-aligned image base.
+fn arm_pages(int site, int target) -> Result<int, Error> {
+    if site < 0 || target < 0 || (site & 3) != 0 || (target & 7) != 0 {
+        raise Error::BadRelocation;
+    }
+    let pages = (target >> 12) - (site >> 12);
+    if pages < -1048576 || pages > 1048575 {
+        raise Error::BadRelocation;
+    }
+    return Ok(pages);
+}
+
+/// Signed AUIPC upper immediate and signed LD/JALR displacement. On RV64
+/// AUIPC sign-extends its result before adding the PC. Check the asymmetric
+/// reach before adding the rounding bias, including for very large targets.
+fn rv_parts(int site, int target) -> Result<(int, int), Error> {
+    if site < 0 || target < 0 || ((site | target) & 3) != 0 {
+        raise Error::BadRelocation;
+    }
+    let delta = target - site;
+    if delta < -2147485696 || delta > 2147481599 {
+        raise Error::BadRelocation;
+    }
+    let high = (delta + 2048) >> 12;
+    return Ok((high, delta - (high << 12)));
+}
+
+fn x86(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
+    if at < 1 || out.read_word(at) != 0 {
+        raise Error::BadRelocation;
+    }
+    if kind == RelocKind::X86Call32 {
+        if (out.read_word(at - 1) & 255) != 0xe8 {
+            raise Error::BadRelocation;
+        }
+    } else {
+        if at < 3 {
+            raise Error::BadRelocation;
+        }
+        // REX.W MOV/LEA with RIP-relative ModR/M. Only REX.R and the
+        // destination register field vary between instances.
+        let prefix = out.read_word(at - 3) & 0xc7fffb;
+        if kind == RelocKind::X86Got32 {
+            if prefix != 0x058b48 || (target & 7) != 0 {
+                raise Error::BadRelocation;
+            }
+        } else if kind != RelocKind::X86Address32 || prefix != 0x058d48 {
+            raise Error::BadRelocation;
+        }
+    }
+    if !out.patch_x86(at, target) {
+        raise Error::BadRelocation;
+    }
+    return Ok(());
+}
+
+fn arm(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
+    let first = out.read_word(at);
+    if kind == RelocKind::ArmCall26 {
+        let delta = target - at;
+        if first != 0x94000000 ||
+           ((at | target) & 3) != 0 ||
+           delta < -134217728 ||
+           delta >= 134217728 {
+            raise Error::BadRelocation;
+        }
+        out.replace_word(at, first | ((delta >> 2) & 0x03ffffff));
+        return Ok(());
+    }
+    if kind != RelocKind::ArmGotPair || at > out.offset() - 8 {
+        raise Error::BadRelocation;
+    }
+    let pages = arm_pages(at, target)?;
+    let reg = first & 31;
+    let second = out.read_word(at + 4);
+    if reg == 31 || first != (0x90000000 | reg) || second != (0xf9400000 | (reg << 5) | reg) {
+        raise Error::BadRelocation;
+    }
+    let bits = ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5);
+    out.replace_word(at, first | bits);
+    out.replace_word(at + 4, second | (((target & 4095) >> 3) << 10));
+    return Ok(());
+}
+
+fn rv(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
+    if at > out.offset() - 8 {
+        raise Error::BadRelocation;
+    }
+    let (high, low) = rv_parts(at, target)?;
+    let first = out.read_word(at);
+    let second = out.read_word(at + 4);
+    if kind == RelocKind::RvCallPair {
+        if first != 0x97 || second != 0x80e7 {
+            raise Error::BadRelocation;
+        }
+    } else if kind == RelocKind::RvGotPair {
+        let reg = (first >> 7) & 31;
+        if (target & 7) != 0 ||
+           reg == 0 ||
+           first != (0x17 | (reg << 7)) ||
+           second != (0x3003 | (reg << 15) | (reg << 7)) {
+            raise Error::BadRelocation;
+        }
+    } else {
+        raise Error::BadRelocation;
+    }
+    out.replace_word(at, first | ((high & 0xfffff) << 12));
+    out.replace_word(at + 4, second | ((low & 4095) << 20));
+    return Ok(());
+}
+
+/// Offset is the relocated field (instruction start on ARM and RV).
+/// Target is the GOT slot for GOT accesses, otherwise the destination.
+/// The caller owns the image layout, including any forward targets beyond
+/// the bytes already emitted. This function checks the field and its reach.
+fn patch(
+    Code out,
+    Native cpu,
+    int offset,
+    RelocKind kind,
+    int addend,
+    int target,
+) -> Result<unit, Error> {
+    if offset < 0 || offset > out.offset() - 4 || target < 0 {
+        raise Error::BadRelocation;
+    }
+    if cpu == Native::SystemV64 {
+        if addend != -4 {
+            raise Error::BadRelocation;
+        }
+        return x86(out, offset, kind, target);
+    }
+    if addend != 0 {
+        raise Error::BadRelocation;
+    }
+    if cpu == Native::Aapcs64 {
+        return arm(out, offset, kind, target);
+    }
+    return rv(out, offset, kind, target);
+}

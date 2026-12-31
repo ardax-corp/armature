@@ -1,0 +1,101 @@
+// Emit a flat Linux image on stdout. The optional --layout mode reports
+// the placement contract used by scripts/check-image.sh.
+use armature::builtins::linux_target;
+use armature::data::Storage;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use env::args;
+use io::stdout;
+use io::sync::println;
+use io::sync::write_all;
+
+// Both imports are more than 4 GiB away. Direct branches cannot reach them.
+const HOST_STEP = 0x200000000;
+
+const HOST_DELTA = 0x200010000;
+
+fn small_word(int n) -> Vec<byte> {
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..8 {
+        bytes.push(((n >> (8 * i)) & 255) as byte);
+    }
+    return bytes;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 && (argv.len() != 4 || argv[3] != "--layout") {
+        raise Error::BadBody;
+    }
+    let cpu = match linux_target(argv[1]) {
+        Ok(target) => target,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let base = if argv[2] == "low" {
+        0x40000000
+    } else if argv[2] == "high" {
+        0x50000000
+    } else {
+        raise Error::BadBody;
+    };
+    let m = Module::new(cpu);
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let value = b.push(Node::Direct("advance", [0], w));
+    let scaled = b.push(Node::Direct("host_step", [value], w));
+    let delta = b.push(Node::Address("host_delta"));
+    let bias = b.push(Node::Load(w, delta));
+    let answer = b.push(Node::Apply(Binary::Add, scaled, bias));
+    let last = b.push(Node::Address("last"));
+    let _ = b.push(Node::Store(last, answer));
+    b.exit = Exit::Return(answer);
+    let _ = m.graph("run_image", new Graph([b], w))?;
+
+    let f = Function::new([w], w);
+    let step = f.push(Node::Address("step"));
+    let increment = f.push(Node::Load(w, step));
+    let counter = f.push(Node::Address("counter"));
+    let previous = f.push(Node::Load(w, counter));
+    let change = f.push(Node::Apply(Binary::Add, 0, increment));
+    let next = f.push(Node::Apply(Binary::Add, previous, change));
+    let _ = f.push(Node::Store(counter, next));
+    f.output = next;
+    let _ = m.function("advance", f)?;
+
+    let callback = Function::new(Vec::new(), w);
+    callback.output = callback.push(Node::Address("host_step"));
+    let _ = m.function("get_step", callback)?;
+    let _ = m.storage("step", Storage::Constant, 32, 8, small_word(3))?;
+    let _ = m.storage("counter", Storage::Writable, 16, 8, small_word(5))?;
+    let _ = m.storage("last", Storage::Zero, 64, 8, Vec::new())?;
+    let plan = m.plan(4096)?;
+    if argv.len() == 4 {
+        let row = base.show() + " " + HOST_STEP.show() + " " + HOST_DELTA.show() + " " +
+                  plan.readonly.show() + " " + plan.writable.show() + " " + plan.size.show();
+        for name in ["run_image", "get_step", "step", "counter", "last"] {
+            let offset = plan.offset(name)?;
+            row = row + " " + offset.show();
+        }
+        if println(row).is_err() {
+            raise Error::Unsupported("layout write failed");
+        }
+    } else {
+        let imports: HashMap<string, int> = HashMap::new();
+        imports.insert("host_step", HOST_STEP);
+        imports.insert("host_delta", HOST_DELTA);
+        let bytes = plan.link(base, imports)?;
+        if write_all(stdout(), bytes).is_err() {
+            raise Error::Unsupported("image write failed");
+        }
+    }
+}

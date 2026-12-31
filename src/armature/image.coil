@@ -1,0 +1,402 @@
+// Link ordinary target artifacts without a host loader or an object parser.
+// Layout fixes all PC-relative references once. Only address slots change
+// when the same plan is bound at a different base.
+use armature::Artifact;
+use armature::Code;
+use armature::RelocKind;
+use armature::Target;
+use armature::call_relocation;
+use armature::builtins::Native;
+use armature::builtins::elf_target;
+use armature::builtins::riscv64_elf;
+use armature::rv64::Rv64;
+use armature::data::Pointer;
+use armature::data::Storage;
+use armature::elf::patch_size;
+use armature::graph::Graph;
+use armature::image_fixups::patch;
+use armature::image_stubs::stub;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::object::Unit;
+use armature::targets::Session;
+use armature::targets::Emitter;
+use armature::targets::ObjectWriter;
+use collections::map::HashMap;
+use collections::set::HashSet;
+
+const LIMIT = 0x7fffffff;
+
+const MAX_ADDRESS = 0x7fffffffffffffff;
+
+fn advance(int start, int size, int alignment) -> Result<int, Error> {
+    if size > LIMIT - start || size < 0 {
+        raise Error::BadBody;
+    }
+    let end = start + size;
+    let aligned = (end + alignment - 1) & -alignment;
+    if aligned > LIMIT {
+        raise Error::BadBody;
+    }
+    return Ok(aligned);
+}
+
+fn pad(Code out, int until) {
+    while out.offset() < until {
+        out.emit(0);
+    }
+}
+
+fn append(Code out, Vec<byte> bytes) {
+    for b in bytes {
+        out.emit(b as int);
+    }
+}
+
+/// Regions are [0, readonly), [readonly, writable), [writable, size).
+/// All offsets are relative to the start of the image.
+class Plan {
+    pub readonly: int,
+    pub writable: int,
+    pub size: int,
+    page: int,
+    cpu: Native,
+    symbols: HashMap<string, int>,
+    template: Vec<byte>,
+    bindings: Vec<Pointer>,
+    calls: HashMap<string, int>,
+}
+
+impl Plan {
+    pub fn offset(string name) -> Result<int, Error> {
+        if let Some(offset) = self.symbols.get(name) {
+            return Ok(offset);
+        }
+        raise Error::BadSymbol;
+    }
+
+    /// Enumerate each address the caller must supply exactly once.
+    pub fn imports() -> Vec<string> {
+        let names: Vec<string> = Vec::new();
+        let seen: HashSet<string> = HashSet::new();
+        for fix in self.bindings {
+            if !self.symbols.contains(fix.symbol) && seen.insert(fix.symbol) {
+                names.push(fix.symbol);
+            }
+        }
+        return names;
+    }
+
+    /// Include trailing zero-fill for a complete flat binary.
+    pub fn link(int base, HashMap<string, int> imports) -> Result<Vec<byte>, Error> {
+        return self.bind(base, imports, self.size);
+    }
+
+    /// Copy into an already zeroed range of size bytes. The prefix omits
+    /// trailing padding and uninitialized data, even for large zero segments.
+    pub fn link_prefix(int base, HashMap<string, int> imports) -> Result<Vec<byte>, Error> {
+        return self.bind(base, imports, self.template.len());
+    }
+
+    fn bind(int base, HashMap<string, int> imports, int size) -> Result<Vec<byte>, Error> {
+        if base < 0 || base > MAX_ADDRESS - self.size || (base & (self.page - 1)) != 0 {
+            raise Error::InvalidAddress(base);
+        }
+        // A relocation-free prefix can share the immutable template. For
+        // a complete image, reserve the final size before appending zeros.
+        let out = if size == self.template.len() {
+            Code::resume_artifact(new Artifact(self.template, Vec::new()))
+        } else {
+            let bytes = Code::reserve(size);
+            append(bytes, self.template);
+            bytes
+        };
+        for fix in self.bindings {
+            let address = 0;
+            if let Some(local) = self.symbols.get(fix.symbol) {
+                address = base + local;
+            } else {
+                if let Some(external) = imports.get(fix.symbol) {
+                    address = external;
+                } else {
+                    raise Error::UnresolvedRelocations;
+                }
+                if address <= 0 {
+                    raise Error::InvalidAddress(address);
+                }
+                if self.calls.contains(fix.symbol) {
+                    if (self.cpu == Native::Aapcs64 && (address & 3) != 0) ||
+                       (self.cpu == Native::Lp64d && (address & 1) != 0) {
+                        raise Error::InvalidAddress(address);
+                    }
+                }
+            }
+            if fix.addend < -address || fix.addend > MAX_ADDRESS - address {
+                raise Error::BadRelocation;
+            }
+            let value = address + fix.addend;
+            out.replace_word(fix.offset, value);
+            out.replace_word(fix.offset + 4, value >> 32);
+        }
+        pad(out, size);
+        return Ok(out.finish());
+    }
+}
+
+class Module {
+    cpu: Native,
+    unit: Unit,
+}
+
+impl Module {
+    pub static fn new(Native cpu) -> Module {
+        let target = match cpu {
+            Native::SystemV64 => elf_target(Target::SystemV64),
+            Native::Aapcs64 => elf_target(Target::Aapcs64),
+            Native::Lp64d => riscv64_elf(Rv64::baseline()),
+        };
+        let unit = Unit::new(
+            target.instruction_bytes,
+            target.machine,
+            target.function,
+            target.graph,
+            patch_size,
+        );
+        return new Module(cpu, unit);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        return self.unit.function(name, f);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        return self.unit.graph(name, g);
+    }
+
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        return self.unit.declare(name, params, result);
+    }
+
+    pub fn define_artifact(string name, Artifact artifact) -> Result<int, Error> {
+        return self.unit.define_artifact(name, artifact);
+    }
+
+    pub fn storage(
+        string name,
+        Storage kind,
+        int alignment,
+        int size,
+        Vec<byte> bytes,
+    ) -> Result<int, Error> {
+        return self.unit.storage(name, kind, alignment, size, bytes);
+    }
+
+    pub fn data(string name, Vec<byte> bytes, int align, bool writable) -> Result<int, Error> {
+        let kind = if writable {
+            Storage::Writable
+        } else {
+            Storage::Constant
+        };
+        return self.storage(name, kind, align, bytes.len(), bytes);
+    }
+
+    pub fn zeroed(string name, int size, int align) -> Result<int, Error> {
+        return self.storage(name, Storage::Zero, align, size, Vec::new());
+    }
+
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int alignment,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        return self.unit.data_with_pointers(name, bytes, alignment, pointers);
+    }
+
+    pub fn plan(int page) -> Result<Plan, Error> {
+        if page < 4096 || page > LIMIT || (page & (page - 1)) != 0 {
+            raise Error::InvalidAlignment(0, page);
+        }
+        if self.unit.functions.len() == 0 {
+            raise Error::EmptyGraph;
+        }
+        let symbols: HashMap<string, int> = HashMap::new();
+        let cursor = 0;
+        for f in self.unit.functions {
+            let _ = symbols.insert(f.symbol, cursor);
+            cursor = advance(cursor, f.body.len(), 16)?;
+        }
+        // First-reference order makes the image independent of hash order.
+        // An import called and addressed in the same module needs one slot.
+        let slots: HashMap<string, int> = HashMap::new();
+        let names: Vec<string> = Vec::new();
+        let calls: HashMap<string, int> = HashMap::new();
+        let stubs: Vec<int> = Vec::new();
+        for f in self.unit.functions {
+            for r in f.relocations {
+                let kind = r.kind;
+                if call_relocation(kind) {
+                    if symbols.contains(r.symbol) {
+                        continue;
+                    }
+                    if !calls.contains(r.symbol) {
+                        let _ = calls.insert(r.symbol, cursor);
+                        stubs.push(slots.get_or(r.symbol, names.len()));
+                        cursor = advance(cursor, 16, 16)?;
+                    }
+                } else if kind == RelocKind::X86Address32 {
+                    continue;
+                } else if kind != RelocKind::X86Got32 &&
+                          kind != RelocKind::ArmGotPair &&
+                          kind != RelocKind::RvGotPair {
+                    raise Error::BadRelocation;
+                }
+                if !slots.contains(r.symbol) {
+                    let _ = slots.insert(r.symbol, names.len());
+                    names.push(r.symbol);
+                }
+            }
+        }
+        let initialized = cursor;
+        let ro_base = advance(cursor, 0, page)?;
+        cursor = advance(ro_base, names.len() * 8, 1)?;
+        if names.len() != 0 {
+            initialized = cursor;
+        }
+        let writable = 0;
+        let starts: Vec<int> = Vec::new();
+        for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
+            if kind == Storage::Writable {
+                writable = advance(cursor, 0, page)?;
+                cursor = writable;
+            }
+            for segment in self.unit.segments {
+                if segment.kind == kind {
+                    cursor = advance(cursor, 0, segment.alignment)?;
+                    let start = cursor;
+                    cursor = advance(start, segment.size, 1)?;
+                    starts.push(start);
+                    for item in segment.items {
+                        let _ = symbols.insert(item.symbol, start + item.offset);
+                    }
+                    if kind != Storage::Zero {
+                        initialized = cursor;
+                    }
+                }
+            }
+        }
+        let size = advance(cursor, 0, page)?;
+        let out = Code::reserve(initialized);
+        for f in self.unit.functions {
+            let start = symbols.get_or(f.symbol, -1);
+            pad(out, start);
+            append(out, f.body);
+            let end = 0;
+            for r in f.relocations {
+                // x86 fixups address a displacement. Its opcode may not
+                // overlap a preceding patch or cross a function boundary.
+                if self.cpu == Native::SystemV64 {
+                    let prefix = if r.kind == RelocKind::X86Call32 {
+                        1
+                    } else {
+                        3
+                    };
+                    if r.offset < end + prefix {
+                        raise Error::BadRelocation;
+                    }
+                    end = r.offset + 4;
+                }
+                let target = if call_relocation(r.kind) {
+                    calls.get_or(r.symbol, symbols.get_or(r.symbol, -1))
+                } else if r.kind == RelocKind::X86Address32 {
+                    symbols.get_or(r.symbol, -1)
+                } else {
+                    ro_base + slots.get_or(r.symbol, -1) * 8
+                };
+                if target < 0 {
+                    raise Error::UnresolvedRelocations;
+                }
+                patch(out, self.cpu, start + r.offset, r.kind, r.addend, target)?;
+            }
+        }
+        pad(out, (out.offset() + 15) & -16);
+        for index in stubs {
+            stub(out, self.cpu, ro_base + index * 8)?;
+        }
+        let bindings: Vec<Pointer> = Vec::new();
+        for i in 0..names.len() {
+            bindings.push(new Pointer(ro_base + i * 8, names[i], 0));
+        }
+        let index = 0;
+        for kind in [Storage::Constant, Storage::Writable] {
+            for segment in self.unit.segments {
+                if segment.kind == kind {
+                    let start = starts[index];
+                    index += 1;
+                    for item in segment.items {
+                        pad(out, start + item.offset);
+                        append(out, item.bytes);
+                    }
+                    for fix in segment.pointers {
+                        bindings.push(new Pointer(start + fix.offset, fix.symbol, fix.addend));
+                    }
+                }
+            }
+        }
+        pad(out, initialized);
+        return Ok(
+            new Plan(
+                ro_base,
+                writable,
+                size,
+                page,
+                self.cpu,
+                symbols,
+                out.finish(),
+                bindings,
+                calls,
+            ),
+        );
+    }
+}
+
+fn finish_image(
+    Session<Module> m,
+    int page,
+    int base,
+    HashMap<string, int> imports,
+) -> Result<Vec<byte>, Error> {
+    let plan = m.writer.plan(page)?;
+    return plan.link(base, imports);
+}
+
+/// Use the same producer as the relocatable object writers. Keep the
+/// session for symbol offsets or repeated binding with different imports.
+fn image_writer(
+    Session<Module> m,
+    int page,
+    int base,
+    HashMap<string, int> imports,
+) -> ObjectWriter {
+    let code = new Emitter(
+        fn (string name, Vec<Width> params, Width result) use (m) => m
+            .writer
+            .declare(name, params, result),
+        fn (string name, Function f) use (m) => m.writer.function(name, f),
+        fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+        fn () use (m, page, base, imports) => finish_image(m, page, base, imports),
+        None,
+    );
+    return new ObjectWriter(
+        code,
+        fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
+            .writer
+            .data(name, bytes, align, writable),
+        fn (string name, Vec<byte> bytes, int align, Vec<Pointer> fields) use (m) => m
+            .writer
+            .data_with_pointers(name, bytes, align, fields),
+        fn (string name, int size, int align) use (m) => m.writer.zeroed(name, size, align),
+        fn (string name, Artifact body) use (m) => m.writer.define_artifact(name, body),
+    );
+}

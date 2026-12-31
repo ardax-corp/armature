@@ -1,0 +1,145 @@
+use armature::Artifact;
+use armature::RelocKind;
+use armature::Relocation;
+use armature::builtins::Native;
+use armature::data::Pointer;
+use armature::data::Storage;
+use armature::image::Module;
+use armature::image::image_writer;
+use armature::targets::Session;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use tests::assert;
+
+fn word(Vec<byte> bytes, int offset) -> int {
+    let v = 0;
+    for i in 0..8 {
+        v |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return v;
+}
+
+fn identity() -> Function {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    return f;
+}
+
+test("plan snapshots preserve local symbols, data pointers and independent bindings") {
+    let m = Module::new(Native::SystemV64);
+    let _ = m.function("f", identity())?;
+    let empty: HashMap<string, int> = HashMap::new();
+    let old = m.plan(4096)?;
+    let _ = m.storage("bss", Storage::Zero, 64, 128, Vec::new())?;
+    let zeros: Vec<byte> = Vec::new();
+    for i in 0..24 {
+        zeros.push(0);
+    }
+    let _ = m.data_with_pointers(
+        "values",
+        zeros,
+        8,
+        [new Pointer(0, "f", 0), new Pointer(8, "bss", 8), new Pointer(16, "host", -8)],
+    )?;
+    let _ = m.storage("k", Storage::Constant, 32, 1, [99 as byte])?;
+    let plan = m.plan(4096)?;
+    assert!(old.size == 4096 && old.offset("k").is_err());
+    assert!((old.link(0, empty)?).len() == old.size);
+    assert!(plan.readonly == 4096 && plan.writable == 8192 && plan.size == 12288);
+    assert!(plan.imports().len() == 1 && plan.imports()[0] == "host");
+    assert!(plan.offset("host").is_err());
+    assert!(plan.link(0, empty).is_err());
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("f", 12);
+    let _ = imports.insert("host", 4);
+    assert!(plan.link(0, imports).is_err());
+    let _ = imports.insert("host", 0x100000008);
+    let a = plan.link(4096, imports)?;
+    let _ = imports.insert("host", 32);
+    let b = plan.link(8192, imports)?;
+    let pos = plan.offset("values")?;
+    assert!(word(a, pos) == 4096 && word(b, pos) == 8192);
+    assert!(word(a, pos + 8) == 4096 + plan.offset("bss")? + 8);
+    assert!(word(a, pos + 16) == 0x100000000 && word(b, pos + 16) == 24);
+    assert!(a[plan.offset("k")?] == 99 && word(a, plan.offset("bss")?) == 0);
+    assert!(plan.link(8192, imports)? == b);
+}
+
+test("sparse zero storage needs no initialized image pages") {
+    let m = Module::new(Native::Aapcs64);
+    let _ = m.function("f", identity())?;
+    let _ = m.storage("heap", Storage::Zero, 4096, 1 << 30, Vec::new())?;
+    let plan = m.plan(65536)?;
+    assert!(plan.offset("heap")? == 65536);
+    assert!(plan.size == (1 << 30) + 65536);
+    assert!((plan.link_prefix(65536, HashMap::new())?).len() < 64);
+    assert!(plan.link_prefix(4096, HashMap::new()).is_err());
+}
+
+test("calls and addresses share an import slot regardless of reference order") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::new(cpu);
+        let w = Width::I64;
+        let f = Function::new(Vec::new(), w);
+        let _ = f.push(Node::Direct("callee", [], w));
+        let _ = f.push(Node::Direct("callee", [], w));
+        f.output = f.push(Node::Address("callee"));
+        let _ = m.function("run", f)?;
+        let p = m.plan(4096)?;
+        assert!(p.imports().len() == 1 && p.imports()[0] == "callee");
+        let table: HashMap<string, int> = HashMap::new();
+        let _ = table.insert("callee", 0);
+        assert!(p.link(0, table).is_err());
+        let _ = table.insert("callee", 0x800000000);
+        let bytes = p.link_prefix(0, table)?;
+        assert!(bytes.len() == p.readonly + 8);
+        assert!(word(bytes, p.readonly) == 0x800000000);
+        if cpu != Native::SystemV64 {
+            let _ = table.insert("callee", 1);
+            assert!(p.link(0, table).is_err());
+        }
+    }
+}
+
+test("reject impossible placement and malformed call artifacts") {
+    let m = Module::new(Native::SystemV64);
+    assert!(m.plan(4096).is_err());
+    let _ = m.function("f", identity())?;
+    for page in [0, 1, 2048, 4097, -4096] {
+        assert!(m.plan(page).is_err());
+    }
+    let p = m.plan(4096)?;
+    for base in [-4096, 1, 0x7ffffffffffff000] {
+        assert!(p.link(base, HashMap::new()).is_err());
+    }
+    let _ = m.storage("huge", Storage::Zero, 8, 0x7fffffffffffffff, Vec::new())?;
+    assert!(m.plan(4096).is_err());
+    let n = Module::new(Native::SystemV64);
+    let r = new Relocation(0, RelocKind::X86Call32, "run", -4);
+    let _ = n.define_artifact("run", new Artifact([0, 0, 0, 0], [r]))?;
+    assert!(n.plan(4096).is_err());
+    let overlap = Module::new(Native::SystemV64);
+    let relocs: Vec<Relocation> = [
+        new Relocation(1, RelocKind::X86Call32, "target", -4),
+        new Relocation(5, RelocKind::X86Call32, "target", -4),
+    ];
+    let bytes: Vec<byte> = [0xe8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let _ = overlap.define_artifact("bad", new Artifact(bytes, relocs))?;
+    assert!(overlap.plan(4096).is_err());
+}
+
+test("object writer shares declarations, functions and storage with image layout") {
+    let session = new Session(Module::new(Native::SystemV64));
+    let imports: HashMap<string, int> = HashMap::new();
+    let writer = image_writer(session, 4096, 4096, imports);
+    let _ = writer.code.function("f", identity())?;
+    let _ = writer.zeroed("dest", 8, 8)?;
+    let _ = writer.data("constant", [7 as byte], 1, false)?;
+    let p = session.writer.plan(4096)?;
+    assert!(p.offset("constant")? == p.readonly);
+    assert!(p.offset("dest")? == p.writable);
+    assert!(writer.code.lines.is_none());
+    assert!(writer.code.finish()? == p.link(4096, imports)?);
+}

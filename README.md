@@ -135,6 +135,7 @@ to run Armature’s optional optimization passes after MIR import.
   supply [custom ELF relocations](docs/targets.md#external-elf-relocations).
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.
+- [Link a flat image](docs/images.md) at an explicit base with separate code, constants and writable data.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [named symbols or C function pointers](docs/calls.md) for outgoing calls.
   Pass [small integer structs](docs/calls.md#small-structs-by-value),

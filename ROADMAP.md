@@ -387,8 +387,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Extend cleanup to other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
-6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,
-   enforce write-then-execute permissions, synchronize instruction caches
+6. **JIT.** The [flat image linker](docs/images.md) resolves local and imported
+   symbols on Linux and can rebind a layout without recompiling functions.
+   Add a host loader to enforce write-then-execute permissions, synchronize instruction caches
    and register debug and unwind data for the lifetime of each code range.
    Test repeated load, call and unload against the same AOT fixtures.
 7. **Managed objects and runtime.** Extend the Coil adapter to the remaining

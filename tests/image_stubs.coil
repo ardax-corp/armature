@@ -1,0 +1,83 @@
+use armature::Code;
+use armature::builtins::Native;
+use armature::image_stubs::stub;
+use tests::assert;
+
+fn at(int offset) -> Code {
+    let out = Code::reserve(offset + 32);
+    while out.offset() < offset {
+        out.word(0x55555555);
+    }
+    return out;
+}
+
+test("x86 import jumps are relative to the end of the six-byte instruction") {
+    let out = at(16);
+    stub(out, Native::SystemV64, 4096)?;
+    assert!(out.offset() == 32);
+    assert!(out.read_word(12) == 0x55555555);
+    assert!((out.read_word(16) & 65535) == 0x25ff);
+    assert!(out.read_word(18) == 4096 - 22);
+    assert!(out.read_word(22) == 0x90909090);
+    assert!(out.read_word(28) == 0x90909090);
+    stub(out, Native::SystemV64, 8)?;
+    assert!(out.offset() == 48);
+    assert!(out.read_word(34) == 0xffffffe2);
+}
+
+test("AArch64 import jumps address pages from the ADRP and scale the load by eight") {
+    let out = at(4080);
+    stub(out, Native::Aapcs64, 0x5ff8)?;
+    assert!(out.offset() == 4096);
+    assert!(out.read_word(4080) == 0xb0000030); // ADRP x16, +5 pages
+    assert!(out.read_word(4084) == 0xf947fe10); // LDR x16, [x16, #4088]
+    assert!(out.read_word(4088) == 0xd61f0200);
+    assert!(out.read_word(4092) == 0xd503201f);
+    stub(out, Native::Aapcs64, 8)?;
+    assert!(out.offset() == 4112);
+    assert!(out.read_word(4096) == 0xf0fffff0); // ADRP x16, -1 page
+    assert!(out.read_word(4100) == 0xf9400610);
+}
+
+test("RV64 import jumps round AUIPC for signed LD and leave ra intact") {
+    let out = at(16);
+    stub(out, Native::Lp64d, 2064)?;
+    assert!(out.offset() == 32);
+    assert!(out.read_word(16) == 0x1317); // AUIPC t1, 1
+    assert!(out.read_word(20) == 0x80033303); // LD t1, -2048(t1)
+    assert!(out.read_word(24) == 0x30067);
+    assert!(out.read_word(28) == 0x13);
+    let back = at(4112);
+    stub(back, Native::Lp64d, 8)?;
+    assert!(back.read_word(4112) == 0xfffff317);
+    assert!(back.read_word(4116) == 0xff833303);
+}
+
+test("bad alignment, overlapping storage and out-of-range offsets leave code intact") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let bad = at(8);
+        assert!(stub(bad, cpu, 4096).is_err());
+        assert!(bad.offset() == 8);
+        let out = at(16);
+        for slot in [-8, 16, 24, 4100, 0x7ffffffffffffff8] {
+            assert!(stub(out, cpu, slot).is_err());
+            assert!(out.offset() == 16);
+            assert!(out.read_word(12) == 0x55555555);
+        }
+    }
+}
+
+test("each import stub accepts the final aligned slot within positive reach") {
+    for item in [
+        (Native::SystemV64, 0x80000000),
+        (Native::Aapcs64, 0xfffffff8),
+        (Native::Lp64d, 0x7ffff7f8),
+    ] {
+        let (cpu, last) = item;
+        let out = at(0);
+        assert!(stub(out, cpu, last + 8).is_err());
+        stub(out, cpu, last)?;
+        assert!(out.offset() == 16);
+        assert!(out.artifact().relocations.len() == 0);
+    }
+}

@@ -60,6 +60,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user lld \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+      - run: scripts/check-image.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-unwind.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src

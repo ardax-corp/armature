@@ -1,0 +1,49 @@
+use armature::Code;
+use armature::builtins::Native;
+use armature::image_fixups::arm_pages;
+use armature::image_fixups::rv_parts;
+use armature::ir::Error;
+
+/// Tail-jump through an absolute pointer at image offset slot. The image
+/// base must be page aligned so ADRP sees the same pages at run time.
+/// Check the full encoding before appending the fixed 16-byte entry.
+fn stub(Code out, Native cpu, int slot) -> Result<unit, Error> {
+    let site = out.offset();
+    if (site & 15) != 0 || slot < 0 || (slot & 7) != 0 || (slot >= site && slot - site < 16) {
+        raise Error::BadRelocation;
+    }
+    match cpu {
+        Native::SystemV64 => {
+            // JMP QWORD PTR [RIP + disp32] preserves even AL for variadic calls.
+            let disp = slot - site - 6;
+            if disp < -2147483648 || disp > 2147483647 {
+                raise Error::BadRelocation;
+            }
+            out.emit(0xff);
+            out.emit(0x25);
+            out.word(disp);
+            out.word(0x90909090);
+            out.word(0x90909090);
+            out.emit(0x90);
+            out.emit(0x90);
+        },
+        Native::Aapcs64 => {
+            // IP0 (x16) is reserved for linker veneers. Preserve x8 for sret.
+            let pages = arm_pages(site, slot)?;
+            out.word(0x90000010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5));
+            out.word(0xf9400210 | (((slot & 4095) >> 3) << 10));
+            out.word(0xd61f0200); // BR x16
+            out.word(0xd503201f); // NOP
+        },
+        Native::Lp64d => {
+            // Use t1 (x6). Using the alternate link register x5 as JALR's
+            // source would hint a return-address-stack pop on this tail jump.
+            let (hi, lo) = rv_parts(site, slot)?;
+            out.word(0x317 | ((hi & 0xfffff) << 12)); // AUIPC t1, hi
+            out.word(0x33303 | ((lo & 0xfff) << 20)); // LD t1, lo(t1)
+            out.word(0x30067); // JALR zero, 0(t1)
+            out.word(0x13); // NOP
+        },
+    }
+    return Ok(());
+}
