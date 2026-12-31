@@ -39,7 +39,13 @@ for target in x86_64 aarch64 riscv64 riscv64+v; do
             flags+=(-march=rv64gc -mabi=lp64d)
         fi
         "$arch-linux-gnu-gcc" "${flags[@]}" -static tests/vector_unwind.c "$work/vectors.o" -o "$work/walk"
-        "qemu-$arch" "$work/walk"
+        if [[ $target == riscv64+v ]]; then
+            # The statically linked Ubuntu runtime can require RVA23.
+            # Keep the freestanding test above on the minimal V profile.
+            QEMU_CPU=max,vlen=128 qemu-riscv64 "$work/walk"
+        else
+            "qemu-$arch" "$work/walk"
+        fi
     fi
     echo "$target fixed C vector and scalar calls passed"
 done
