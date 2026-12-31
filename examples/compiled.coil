@@ -1,0 +1,80 @@
+// Two independently lowered functions, committed in a fixed order.
+// The build host need not match the destination.
+use armature::compiled::Body;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+use thread::{spawn, join};
+
+fn graph(bool caller) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    if caller {
+        let square = b.push(Node::Direct("square", [0], w));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, square, 0)));
+    } else {
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, 0, 0)));
+    }
+    return new Graph([b], w);
+}
+
+// Construct the graph and any target-specific callbacks on the worker.
+fn callee(TargetSpec spec) -> Result<Body, Error> {
+    return compile(spec, true, graph(false));
+}
+
+fn build(TargetSpec spec, bool serial) -> Result<Vec<byte>, Error> {
+    let writer = match spec.open_compiled(true) {
+        Ok(w) => w,
+        Err(_) => {
+            raise Error::Unsupported("unsupported target");
+        },
+    };
+    if serial {
+        let _ = writer.object.code.graph("sum_square", graph(true))?;
+        let _ = writer.object.code.graph("square", graph(false))?;
+        return writer.object.code.finish();
+    }
+    let worker = match spawn(callee, spec) {
+        Ok(t) => t,
+        Err(_) => {
+            raise Error::Unsupported("worker startup failed");
+        },
+    };
+    // Always join, including when the caller failed. Report errors and
+    // assign function IDs in source order, independent of completion time.
+    let first = compile(spec, true, graph(true));
+    let second: Result<Body, Error> = match join(worker) {
+        Ok(result) => result,
+        Err(_) => Err(Error::Unsupported("worker failed")),
+    };
+    let _ = writer.define_compiled("sum_square", first?)?;
+    let _ = writer.define_compiled("square", second?)?;
+    return writer.object.code.finish();
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 && (argv.len() != 3 || argv[2] != "--serial") {
+        raise "expected target name and optional --serial";
+    }
+    let spec = TargetSpec::parse(argv[1])?;
+    let bytes = match build(spec, argv.len() == 3) {
+        Ok(result) => result,
+        Err(_) => {
+            raise "could not compile module";
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

@@ -7,6 +7,8 @@ use armature::RelocKind;
 use armature::Target;
 use armature::call_relocation;
 use armature::builtins::Native;
+use armature::compiled::Body;
+use armature::compiled::Platform;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::elf_unwind::with_profile;
@@ -366,6 +368,19 @@ impl Module {
 
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
         return self.unit.declare(name, params, result);
+    }
+
+    /// Flat images support the baseline Linux profiles only. In particular,
+    /// a RISC-V host is not assumed to provide the vector extension.
+    pub fn define_compiled(string name, Body body) -> Result<int, Error> {
+        let platform = Platform::Linux(self.cpu, false);
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = body.install_dwarf(self.unit, frames, name, platform);
+            self.frames = Some(frames);
+            return result;
+        }
+        return body.install(self.unit, name, platform, false);
     }
 
     /// Install a precompiled body and its matching Linux unwind rules.

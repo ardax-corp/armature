@@ -81,6 +81,10 @@ and fallthrough selection, including short branches on [RV64](docs/riscv64.md).
 All three native emitters support [named and indirect C calls](docs/calls.md) with scalar
 arguments in registers and on the stack. Functions and graph blocks accept
 up to 256 scalar parameters, including stack arguments on loop backedges.
+[Independent graph compilation](docs/modules.md#compile-functions-independently)
+returns a transferable body for all built-in object targets and baseline
+Linux images. Bounded scheduling and persistent incremental storage remain open.
+
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.
 

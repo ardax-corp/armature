@@ -1,0 +1,204 @@
+use armature::builtins::Native;
+use armature::builtins::linux_elf;
+use armature::builtins::riscv64_elf;
+use armature::cfi::Frames;
+use armature::compile_unit::compile;
+use armature::elf::Module as Elf;
+use armature::elf_unwind::riscv64_target;
+use armature::elf_unwind::target as unwind_target;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::rv64::Rv64;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use tests::assert;
+
+fn caller() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let addr = b.push(Node::Address("data"));
+    let result = b.push(Node::Direct("callee", [0, addr], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, result)));
+    return new Graph([b], w);
+}
+
+fn callee() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], w);
+}
+
+test("precompiled graphs match ELF and linked image bytes, CFI and relocation sites") {
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("data", 0x100008000);
+    for (arch, cpu) in [
+        ("x86_64", Native::SystemV64),
+        ("aarch64", Native::Aapcs64),
+        ("riscv64", Native::Lp64d),
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        for frames in [false, true] {
+            let body = compile(spec, frames, caller())?;
+            let leaf = compile(spec, frames, callee())?;
+            let calls = body.call_sites()?;
+            let refs = body.symbol_sites()?;
+            assert!(calls.len() == 1 && refs.len() == 2 && refs[1] == calls[0]);
+            let expected = if frames {
+                Elf::unwind(cpu)
+            } else {
+                Elf::with_target(linux_elf(arch)?)?
+            };
+            let object = if frames {
+                Elf::unwind(cpu)
+            } else {
+                Elf::with_target(linux_elf(arch)?)?
+            };
+            let direct = if frames {
+                Image::unwind(cpu)
+            } else {
+                Image::new(cpu)
+            };
+            let flat = if frames {
+                Image::unwind(cpu)
+            } else {
+                Image::new(cpu)
+            };
+            assert!(object.define_compiled("entry", body)? == 0);
+            assert!(flat.define_compiled("entry", body)? == 0);
+            assert!(object.call_sites(0)? == calls && object.symbol_sites(0)? == refs);
+            assert!(flat.call_sites(0)? == calls && flat.symbol_sites(0)? == refs);
+            assert!(object.define_compiled("entry", leaf).is_err());
+            assert!(flat.define_compiled("entry", leaf).is_err());
+            assert!(object.define_compiled("callee", leaf)? == 1);
+            assert!(flat.define_compiled("callee", leaf)? == 1);
+            assert!(object.define_compiled("copy", body)? == 2);
+            assert!(flat.define_compiled("copy", body)? == 2);
+            for (name, graph) in [("entry", caller()), ("callee", callee()), ("copy", caller())] {
+                let _ = expected.graph(name, graph)?;
+                let _ = direct.graph(name, graph)?;
+            }
+            assert!(object.finish() == expected.finish());
+            let plan = flat.debug_plan(4096)?;
+            let baseline = direct.debug_plan(4096)?;
+            assert!((plan.frame_offset() != 0) == frames);
+            assert!(plan.debug_frames() == baseline.debug_frames());
+            assert!(plan.link(4096, imports)? == baseline.link(4096, imports)?);
+        }
+    }
+}
+
+test("wrong target, frame mode and call signature leave no reserved names or frame records") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let arm = TargetSpec::parse("aarch64")?;
+    let w = Width::I64;
+    for tables in [false, true] {
+        let object = if tables {
+            Elf::unwind(Native::SystemV64)
+        } else {
+            Elf::with_target(linux_elf("x86_64")?)?
+        };
+        let flat = if tables {
+            Image::unwind(Native::SystemV64)
+        } else {
+            Image::new(Native::SystemV64)
+        };
+        let before = object.finish();
+        for wrong in [compile(arm, tables, caller())?, compile(spec, !tables, caller())?] {
+            assert!(object.define_compiled("f", wrong).is_err());
+            assert!(flat.define_compiled("f", wrong).is_err());
+        }
+        assert!(object.declare("callee", [w], w)? && flat.declare("callee", [w], w)?);
+        let conflict = compile(spec, tables, caller())?;
+        assert!(object.define_compiled("f", conflict).is_err());
+        assert!(flat.define_compiled("f", conflict).is_err());
+        assert!(object.finish() == before);
+        // A two-argument definition must still be accepted under the failed name.
+        let valid = compile(spec, tables, callee())?;
+        assert!(object.define_compiled("f", valid)? == 0);
+        assert!(flat.define_compiled("f", valid)? == 0);
+        let direct = if tables {
+            Image::unwind(Native::SystemV64)
+        } else {
+            Image::new(Native::SystemV64)
+        };
+        let _ = direct.graph("f", callee())?;
+        let imports: HashMap<string, int> = HashMap::new();
+        assert!(
+            (flat.plan(4096)?).link(4096, imports)? == (direct.plan(4096)?).link(4096, imports)?,
+        );
+    }
+}
+
+test("RISC-V attributes distinguish baseline from V in plain and framed modules") {
+    let rv = TargetSpec::parse("riscv64")?;
+    let rvv = TargetSpec::parse("riscv64+v")?;
+    for tables in [false, true] {
+        let base = compile(rv, tables, caller())?;
+        let vector = compile(rvv, tables, caller())?;
+        let cpu = Native::Lp64d;
+        let flat = if tables {
+            Image::unwind(cpu)
+        } else {
+            Image::new(cpu)
+        };
+        assert!(flat.define_compiled("entry", vector).is_err());
+        assert!(flat.define_compiled("entry", base)? == 0);
+        for v in [false, true] {
+            let (format, frames) = riscv64_target(new Rv64(v));
+            let module = if tables {
+                Elf::with_unwind(format, frames)?
+            } else {
+                Elf::with_target(riscv64_elf(new Rv64(v)))?
+            };
+            let expected = if tables {
+                Elf::with_unwind(format, frames)?
+            } else {
+                Elf::with_target(riscv64_elf(new Rv64(v)))?
+            };
+            let (good, bad) = if v {
+                (vector, base)
+            } else {
+                (base, vector)
+            };
+            assert!(module.define_compiled("entry", bad).is_err());
+            assert!(module.define_compiled("entry", good)? == 0);
+            let _ = expected.graph("entry", caller())?;
+            assert!(module.finish() == expected.finish());
+        }
+    }
+}
+
+test("incompatible custom ELF metadata only disables compiled installation") {
+    let body = compile(TargetSpec::parse("riscv64")?, false, callee())?;
+    for i in 0..5 {
+        let target = linux_elf("riscv64")?;
+        if i == 0 {
+            target.attributes = None;
+        } else if i == 1 {
+            target.flags = 0;
+        } else if i == 2 {
+            target.instruction_bytes = 1;
+        } else if i == 3 {
+            target.pointer_relocation = Some(99);
+        } else {
+            let bytes: Vec<byte> = [0x41];
+            target.attributes = Some((".riscv.attributes", 0x70000003, bytes));
+        }
+        let object = Elf::with_target(target)?;
+        assert!(object.define_compiled("same", body).is_err());
+        assert!(object.graph("same", callee())? == 0);
+    }
+    let (format, frames) = unwind_target(Native::SystemV64);
+    let framed = compile(TargetSpec::parse("x86_64")?, true, callee())?;
+    let invalid = Frames::new(frames.relocation, 30, Vec::new());
+    let unsupported = Elf::with_unwind(format, invalid)?;
+    assert!(unsupported.define_compiled("f", framed).is_err());
+    let valid = Elf::with_unwind(format, frames)?;
+    assert!(valid.define_compiled("f", framed)? == 0);
+}

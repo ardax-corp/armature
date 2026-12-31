@@ -1,0 +1,46 @@
+use armature::CallLog;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::ir::Node;
+
+class Isolated {
+    pub graph: Graph,
+    pub traps: TrapLog,
+    pub calls: CallLog,
+}
+
+/// Shared logs belong to the caller. Redirect every annotated site to a
+/// per-compilation sink so emission records all keys in machine layout order,
+/// even if the original graph used several different logs.
+fn isolate(Graph g) -> Isolated {
+    let copy = g;
+    let traps = new TrapLog(Vec::new());
+    let calls = new CallLog(Vec::new());
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let changed = false;
+        for j in 0..b.nodes.len() {
+            if let Node::IndirectAt(
+                pointer,
+                args,
+                sig,
+                key,
+                _,
+            ) = b.nodes[j] {
+                b.nodes[j] = Node::IndirectAt(pointer, args, sig, key, calls);
+                changed = true;
+            }
+        }
+        if let Exit::TrapAt(reason, site, key, _) = b.exit {
+            b.exit = Exit::TrapAt(reason, site, key, traps);
+            changed = true;
+        }
+        // Preserve copy-on-write sharing of blocks and node lists that
+        // contain no annotated sites.
+        if changed {
+            copy.blocks[i] = b;
+        }
+    }
+    return new Isolated(copy, traps, calls);
+}

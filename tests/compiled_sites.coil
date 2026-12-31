@@ -1,0 +1,130 @@
+use armature::CallLog;
+use armature::builtins::x86_graph;
+use armature::compiled::Body;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use tests::assert;
+use thread::{join, spawn};
+
+// The two calls with key 17 share one log. Another log records the call
+// between them. List order must follow the code, not the original sinks.
+fn example(CallLog a, CallLog b, TrapLog left, TrapLog right) -> Graph {
+    let w = Width::I64;
+    let sig = new Prototype([w], w);
+    let entry = Block::new([w, w, Width::I32]);
+    let x = entry.push(Node::IndirectAt(0, [1], sig, 17, a));
+    let y = entry.push(Node::IndirectAt(0, [x], sig, -3, b));
+    let z = entry.push(Node::IndirectAt(0, [y], sig, 17, a));
+    let reason = entry.push(Node::Direct("reason", [z], w));
+    entry.exit = Exit::Branch(2, new Edge(1, [reason, z]), new Edge(2, [reason, x]));
+    let yes = Block::new([w, w]);
+    yes.exit = Exit::TrapAt(0, 1, 73, left);
+    let no = Block::new([w, w]);
+    no.exit = Exit::TrapAt(0, 1, 2, right);
+    return new Graph([entry, yes, no], w);
+}
+
+fn check(Isa isa, Body body) {
+    let calls = body.indirect_sites();
+    let traps = body.trap_sites();
+    let art = body.artifact();
+    let bytes = art.bytes;
+    assert!(calls.len() == 3 && traps.len() == 2);
+    assert!(art.relocations.len() == 1 && art.relocations[0].symbol == "reason");
+    let keys: Vec<int> = [17, -3, 17, 73, 2];
+    let prev = -1;
+    for i in 0..3 {
+        let (key, pc) = calls[i];
+        assert!(key == keys[i] && prev < pc && pc < art.relocations[0].offset);
+        let call = match isa {
+            Isa::X86_64 => bytes[pc + 1] == 0xff as byte,
+            Isa::Aarch64 => bytes[pc + 3] == 0xd6 as byte && bytes[pc + 2] == 0x3f as byte,
+            Isa::Riscv64 => bytes[pc] == 0xe7 as byte,
+        };
+        assert!(call);
+        prev = pc;
+    }
+    prev = art.relocations[0].offset;
+    let trap: Vec<byte> = match isa {
+        Isa::X86_64 => [0x0f, 0x0b],
+        Isa::Aarch64 => [0, 0, 0x20, 0xd4],
+        Isa::Riscv64 => [0x73, 0, 0x10, 0],
+    };
+    for i in 0..2 {
+        let (key, end) = traps[i];
+        assert!(key == keys[i + 3] && prev < end && end <= bytes.len());
+        for j in 0..trap.len() {
+            assert!(bytes[end - trap.len() + j] == trap[j]);
+        }
+        prev = end;
+    }
+}
+
+test("each compiled body owns its site offsets without appending to caller logs") {
+    let a = new CallLog([(5, 6)]);
+    let b = new CallLog([]);
+    let left = new TrapLog([]);
+    let right = new TrapLog([(7, 8)]);
+    let g = example(a, b, left, right);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        let first = compile(spec, false, g)?;
+        let second = compile(spec, true, g)?;
+        check(spec.isa(), first)?;
+        check(spec.isa(), second)?;
+        let broken = g;
+        broken.blocks[2].exit = Exit::Unset;
+        assert!(compile(spec, false, broken).is_err());
+        assert!(a.sites.len() == 1 && b.sites.len() == 0);
+        assert!(left.sites.len() == 0 && right.sites.len() == 1);
+        assert!(a.sites[0] == (5, 6) && right.sites[0] == (7, 8));
+    }
+    // Ordinary emission must still log to the original sinks, independently
+    // of the compiled snapshot.
+    let body = compile(TargetSpec::parse("x86_64")?, false, g)?;
+    let code = x86_graph(g)?;
+    assert!(code.bytes == body.artifact().bytes);
+    assert!(a.sites.len() == 3 && b.sites.len() == 1);
+    assert!(left.sites.len() == 1 && right.sites.len() == 2);
+    let calls = body.indirect_sites();
+    let traps = body.trap_sites();
+    assert!(calls.len() == 3 && traps.len() == 2);
+    assert!(calls[0] == a.sites[1] && calls[1] == b.sites[0] && calls[2] == a.sites[2]);
+    assert!(traps[0] == left.sites[0] && traps[1] == right.sites[1]);
+}
+
+fn worker(TargetSpec spec) -> Result<Body, Error> {
+    let log = new CallLog([]);
+    let traps = new TrapLog([]);
+    return compile(spec, true, example(log, log, traps, traps));
+}
+
+test("compiled code, relocations and site tables survive a worker heap transfer") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let t = spawn(worker, spec)?;
+    let result = join(t)?;
+    let body = result?;
+    check(spec.isa(), body)?;
+    let local = worker(spec)?;
+    assert!(body.artifact().bytes == local.artifact().bytes);
+    assert!(body.indirect_sites() == local.indirect_sites());
+    assert!(body.trap_sites() == local.trap_sites());
+}

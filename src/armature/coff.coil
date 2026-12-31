@@ -1,5 +1,7 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
+use armature::compiled::Body;
+use armature::compiled::Platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::codeview::Symbols;
@@ -75,10 +77,21 @@ impl Module {
         return self.unit.define(name, body);
     }
 
+    fn record(int id) -> int {
+        self.framed.push(id);
+        return id;
+    }
+
+    /// Install a typed body compiled separately for this module's ABI.
+    pub fn define_compiled(string name, Body body) -> Result<int, Error> {
+        // Win64 always describes the RBP frame in .pdata and .xdata.
+        let id = body.install(self.unit, name, Platform::WindowsX64, true)?;
+        return Ok(self.record(id));
+    }
+
     pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
         let id = self.unit.define(name, body)?;
-        self.framed.push(id);
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     /// The caller guarantees the Win64 RBP frame contract throughout the
@@ -89,8 +102,7 @@ impl Module {
             raise Error::BadBody;
         }
         let id = self.unit.define_artifact(name, output)?;
-        self.framed.push(id);
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
@@ -103,14 +115,12 @@ impl Module {
 
     pub fn function(string name, Function f) -> Result<int, Error> {
         let id = self.unit.function(name, f)?;
-        self.framed.push(id);
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
-        self.framed.push(id);
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {

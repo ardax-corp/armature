@@ -1,6 +1,7 @@
 // One output object per emitter. Keep IR construction and optional passes
 // independent of the platform writer. The callbacks share one module.
 use armature::Artifact;
+use armature::compiled::Body;
 use armature::cfi::Trace;
 use armature::data::Pointer;
 use armature::ir::Function;
@@ -47,6 +48,13 @@ class ObjectWriter {
     pub data_with_pointers: fn(string, Vec<byte>, int, Vec<Pointer>) -> Result<int, Error>,
     pub zeroed: fn(string, int, int) -> Result<int, Error>,
     pub define_artifact: fn(string, Artifact) -> Result<int, Error>,
+}
+
+// This extension shares the same module with the ordinary typed and data
+// writers. Custom formats can implement only the interfaces they support.
+class CompiledWriter {
+    pub object: ObjectWriter,
+    pub define_compiled: fn(string, Body) -> Result<int, Error>,
 }
 
 // A writer can support lines alone without providing variable locations.
@@ -310,6 +318,38 @@ impl TargetSpec {
             Destination::Linux(m) => Ok(object_from_elf(m)),
             Destination::Apple(m) => Ok(object_from_macho(m)),
             Destination::Windows(m) => Ok(object_from_coff(m)),
+        };
+    }
+
+    pub fn open_compiled(bool tables) -> Result<CompiledWriter, string> {
+        return match self.destination(tables)? {
+            Destination::Linux(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new CompiledWriter(
+                        elf_object(m),
+                        fn (string name, Body body) use (m) => m.writer.define_compiled(name, body),
+                    ),
+                )
+            },
+            Destination::Apple(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new CompiledWriter(
+                        macho_object(m),
+                        fn (string name, Body body) use (m) => m.writer.define_compiled(name, body),
+                    ),
+                )
+            },
+            Destination::Windows(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new CompiledWriter(
+                        coff_object(m),
+                        fn (string name, Body body) use (m) => m.writer.define_compiled(name, body),
+                    ),
+                )
+            },
         };
     }
 

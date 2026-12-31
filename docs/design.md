@@ -31,10 +31,11 @@ particular frontend. The following rules guide new APIs.
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)
 and [incremental builds #34](https://github.com/ardax-corp/armature/issues/34)
-need the same unit of work. A worker or cache should return one relocatable
-function. The module owns symbol resolution, layout and publication. This
-is planned work. Linux already accepts precompiled `elf_unwind::Framed`
-bodies in ELF and JIT modules via `define_framed`.
+share a [relocatable function](modules.md#compile-functions-independently).
+Workers build graphs locally and return a value-only `compiled::Body`.
+The module owns symbol resolution, layout and publication. The threaded
+example exercises ordered assembly. A general scheduler and persistent
+storage remain planned.
 
 - Move mutable call and trap logging out of work sent to a worker. Collect
   function-relative offsets during emission and associate them with the

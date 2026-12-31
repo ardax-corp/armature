@@ -1,0 +1,140 @@
+use armature::coff::Module as Coff;
+use armature::macho::Module as Mach;
+use armature::compile_unit::compile;
+use armature::targets::TargetSpec;
+use armature::dwarf::Line;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use tests::{assert, matches};
+
+fn caller() -> Graph {
+    let b = Block::new([Width::I64]);
+    let pointer = b.push(Node::Address("value"));
+    let answer = b.push(Node::Direct("helper", [pointer], Width::I64));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, answer)));
+    return new Graph([b], Width::I64);
+}
+
+fn identity(Width w) -> Graph {
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], w);
+}
+
+fn mac(string arch, bool tables) -> Mach {
+    if arch == "aarch64-macos" {
+        return if tables {
+            Mach::unwind_arm64()
+        } else {
+            Mach::arm64()
+        };
+    }
+    return if tables {
+        Mach::unwind_x86_64()
+    } else {
+        Mach::x86_64()
+    };
+}
+
+test("compiled Mach-O callers match regular lowering with and without compact unwind") {
+    for arch in ["x86_64-macos", "aarch64-macos"] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            let body = compile(spec, tables, caller())?;
+            let m = mac(arch, tables);
+            let direct = mac(arch, tables);
+            assert!(direct.graph("entry", caller())? == 0);
+            assert!(m.define_compiled("entry", body)? == 0);
+            assert!(body.call_sites()? == direct.call_sites(0)?);
+            assert!(body.symbol_sites()? == direct.symbol_sites(0)?);
+            assert!(m.call_sites(0)? == body.call_sites()?);
+            assert!(m.symbol_sites(0)? == body.symbol_sites()?);
+            assert!(m.graph("helper", identity(Width::F64)).is_err());
+            assert!(m.graph("helper", identity(Width::I64))? == 1);
+            assert!(direct.graph("helper", identity(Width::I64))? == 1);
+            assert!(m.finish()? == direct.finish()?);
+            let rows: Vec<Line> = [new Line(0, 0, "caller.coil", 7, 1)];
+            assert!(m.finish_debug(rows)? == direct.finish_debug(rows)?);
+        }
+    }
+}
+
+test("compiled COFF callers always carry Win64 frames regardless of requested tables") {
+    let spec = TargetSpec::parse("x86_64-windows")?;
+    let direct = Coff::x86_64();
+    assert!(direct.graph("entry", caller())? == 0);
+    assert!(direct.graph("helper", identity(Width::I64))? == 1);
+    for tables in [false, true] {
+        let body = compile(spec, tables, caller())?;
+        let m = Coff::x86_64();
+        assert!(m.define_compiled("entry", body)? == 0);
+        assert!(body.call_sites()? == direct.call_sites(0)?);
+        assert!(body.symbol_sites()? == direct.symbol_sites(0)?);
+        assert!(m.call_sites(0)? == body.call_sites()?);
+        assert!(m.symbol_sites(0)? == body.symbol_sites()?);
+        assert!(m.graph("helper", identity(Width::F64)).is_err());
+        assert!(m.graph("helper", identity(Width::I64))? == 1);
+        assert!(m.finish()? == direct.finish()?);
+        let rows: Vec<Line> = [new Line(0, 0, "caller.coil", 7, 1)];
+        assert!(m.finish_debug(rows)? == direct.finish_debug(rows)?);
+    }
+}
+
+test("incompatible platforms and compact frame modes fail before installing any definitions") {
+    let win = compile(TargetSpec::parse("x86_64-windows")?, true, caller())?;
+    let coff = Coff::x86_64();
+    for arch in ["x86_64-macos", "aarch64-macos"] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            let m = mac(arch, tables);
+            let body = compile(spec, tables, caller())?;
+            let wrong = compile(spec, !tables, caller())?;
+            assert!(coff.define_compiled("entry", body).is_err());
+            assert!(m.define_compiled("entry", win).is_err());
+            assert!(m.define_compiled("entry", wrong).is_err());
+            let other = if arch == "x86_64-macos" {
+                "aarch64-macos"
+            } else {
+                "x86_64-macos"
+            };
+            assert!(mac(other, tables).define_compiled("entry", body).is_err());
+            assert!(m.define_compiled("entry", body)? == 0);
+            let direct = mac(arch, tables);
+            assert!(direct.graph("entry", caller())? == 0);
+            assert!(m.finish()? == direct.finish()?);
+        }
+    }
+    assert!(coff.define_compiled("entry", win)? == 0);
+    let direct = Coff::x86_64();
+    assert!(direct.graph("entry", caller())? == 0);
+    assert!(coff.finish()? == direct.finish()?);
+}
+
+test("failed compiled call signatures leave the entry signature and frame lists untouched") {
+    let w = Width::F64;
+    let coff = Coff::x86_64();
+    let win = compile(TargetSpec::parse("x86_64-windows")?, false, caller())?;
+    assert!(coff.declare("helper", [w], w)?);
+    assert!(matches!(Err(Error::SignatureMismatch(_)), coff.define_compiled("entry", win)));
+    assert!(coff.declare("entry", [w], w)?);
+    assert!(coff.graph("entry", identity(w))? == 0);
+    let expected = Coff::x86_64();
+    assert!(expected.graph("entry", identity(w))? == 0);
+    assert!(coff.finish()? == expected.finish()?);
+    for arch in ["x86_64-macos", "aarch64-macos"] {
+        let m = mac(arch, true);
+        let body = compile(TargetSpec::parse(arch)?, true, caller())?;
+        assert!(m.declare("helper", [w], w)?);
+        assert!(matches!(Err(Error::SignatureMismatch(_)), m.define_compiled("entry", body)));
+        assert!(m.declare("entry", [w], w)?);
+        assert!(m.graph("entry", identity(w))? == 0);
+        let fresh = mac(arch, true);
+        assert!(fresh.graph("entry", identity(w))? == 0);
+        assert!(m.finish()? == fresh.finish()?);
+    }
+}

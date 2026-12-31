@@ -126,6 +126,60 @@ wrappers capture a shared owner. Keep a separate owner per object, including
 its symbols and frame data. No changes to the built-in name list are
 required to pass your own emitter to the same frontend.
 
+## Compile functions independently
+
+Use [examples/compiled.coil](../examples/compiled.coil) to build a caller
+and callee concurrently. Run `scripts/check-compiled.sh` to compare the
+objects with direct emission on all seven target profiles and execute the
+x86-64 Linux result. Add `--cross` for AArch64 and RV64 Linux execution
+with cross GCC and QEMU.
+
+1. Parse a `TargetSpec` and choose whether to emit unwind tables. Create
+   one `writer = spec.open_compiled(tables)?` on the thread assembling the module.
+2. On each worker, build a graph and run any optimization passes first.
+   Call `armature::compile_unit::compile(spec, tables, graph)?` to get an
+   `armature::compiled::Body`. Return that value to the assembling thread.
+   A graph can contain shared log handles, so send the inputs needed to
+   build it to the worker. Keep the writer on its original thread.
+3. In source order, call `writer.define_compiled(name, body)?`. Use the
+   returned function ID for debug records. Add ordinary functions and
+   data through `writer.object` in the same order as a sequential build.
+   Finish with `writer.object.code.finish()?`. Join every worker even
+   if an earlier function failed.
+
+ELF, Mach-O, COFF and Linux `image::Module` also expose
+`define_compiled(name, body)` directly. Match the ABI, features and
+unwind mode at both ends. Windows always emits unwind records. Linux
+flat images accept baseline profiles only. An incompatible body, duplicate
+definition or signature conflict does not consume an ID. The module checks
+both the function signature and its named calls. Reuse a body in multiple
+modules or under multiple names. Giving the definition a new name leaves
+symbol references inside it unchanged, including recursive calls.
+
+Use `params()`, `result()`, `platform()` and `unwind()` to inspect a body.
+`artifact()` gives the code and named relocations alone. Keep the full
+body for typed installation. All site offsets are byte offsets from entry.
+
+- `call_sites()?` yields instruction offsets and names for direct calls.
+  `symbol_sites()?` also includes symbol addresses. Both read the relocations
+  on demand.
+- `indirect_sites()` yields each annotated key and the call instruction
+  offset. `trap_sites()` yields each key and the exclusive end offset.
+  Use `spec.trap_offset(end)` for the trap instruction itself.
+  Each list combines all logs of its kind in emission order, retaining
+  repeated keys. Choose distinct keys if the original logs must be
+  distinguished. Compilation leaves the graph's own logs untouched.
+
+For a custom backend, use `compile_unit::compile_with(key, lower, graph)?`
+and `body.install(unit, name, Platform::Custom(key), false)?`. The nonempty
+key must identify the ABI, features and code conventions. For DWARF,
+pass `Platform::Custom(key)`, the lowering callback, its fresh `Frames`
+and the graph to `compile_unit::compile_dwarf`. Install with
+`body.install_dwarf(unit, frames, name, Platform::Custom(key))?` using
+the destination's matching frame table. Custom backends are responsible
+for compatible initial frame rules and truthful keys. No callback or
+mutable trace travels with the result.
+
 ## Mix typed code, raw code and data
 
 Call `armature::targets::open_object(name, tables)?` or

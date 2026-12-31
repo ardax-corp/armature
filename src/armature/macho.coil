@@ -8,6 +8,8 @@ use armature::darwin_unwind::x86_graph as framed_x86_graph;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
+use armature::compiled::Body;
+use armature::compiled::Platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
@@ -127,12 +129,27 @@ impl Module {
         return self.unit.define(name, body);
     }
 
-    pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
-        let id = self.unit.define(name, body)?;
+    fn record(int id) -> int {
         if self.compact {
             self.framed.push(id);
         }
-        return Ok(id);
+        return id;
+    }
+
+    /// Install a typed body compiled separately for this module's ABI.
+    pub fn define_compiled(string name, Body body) -> Result<int, Error> {
+        let platform = if self.cpu == CPU_ARM64 {
+            Platform::AppleArm64
+        } else {
+            Platform::MacX86_64
+        };
+        let id = body.install(self.unit, name, platform, self.compact)?;
+        return Ok(self.record(id));
+    }
+
+    pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
+        let id = self.unit.define(name, body)?;
+        return Ok(self.record(id));
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
@@ -145,18 +162,12 @@ impl Module {
 
     pub fn function(string name, Function f) -> Result<int, Error> {
         let id = self.unit.function(name, f)?;
-        if self.compact {
-            self.framed.push(id);
-        }
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
-        if self.compact {
-            self.framed.push(id);
-        }
-        return Ok(id);
+        return Ok(self.record(id));
     }
 
     pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {

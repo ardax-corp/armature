@@ -1,0 +1,116 @@
+// A completed function contains only values. No graph, callbacks, absolute
+// addresses, log handles or mutable frame traces cross the worker boundary.
+use armature::Artifact;
+use armature::builtins::Native;
+use armature::cfi::Frames;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::object::Unit;
+use armature::object::artifact_sites;
+use armature::signatures::Signatures;
+
+enum Platform {
+    Linux(Native, bool),
+    MacX86_64,
+    AppleArm64,
+    WindowsX64,
+    Custom(string),
+}
+
+// Compact and Win64 records are implicit in the platform and frame mode.
+// DWARF instructions are relative to this function, independent of its FDE.
+enum Unwind {
+    Plain,
+    Compact,
+    Win64,
+    Dwarf(int, Vec<byte>),
+}
+
+class Body {
+    target: Platform,
+    frame: Unwind,
+    code: Artifact,
+    inputs: Vec<Width>,
+    output: Width,
+    calls: Signatures,
+    indirect: Vec<(int, int)>,
+    traps: Vec<(int, int)>,
+}
+
+impl Body {
+    pub fn platform() -> Platform {
+        return self.target;
+    }
+    pub fn unwind() -> Unwind {
+        return self.frame;
+    }
+    pub fn artifact() -> Artifact {
+        return self.code;
+    }
+    pub fn params() -> Vec<Width> {
+        return self.inputs;
+    }
+    pub fn result() -> Width {
+        return self.output;
+    }
+
+    /// Resolve lazily from relocations so most functions need no extra table.
+    pub fn call_sites() -> Result<Vec<(int, string)>, string> {
+        return artifact_sites(self.code.bytes, self.code.relocations, false);
+    }
+
+    pub fn symbol_sites() -> Result<Vec<(int, string)>, string> {
+        return artifact_sites(self.code.bytes, self.code.relocations, true);
+    }
+
+    /// Original frontend key and function-relative PC in emission order.
+    pub fn indirect_sites() -> Vec<(int, int)> {
+        return self.indirect;
+    }
+    pub fn trap_sites() -> Vec<(int, int)> {
+        return self.traps;
+    }
+
+    fn commit(Unit unit, string name) -> Result<int, Error> {
+        return unit.define_typed_artifact(name, self.code, self.inputs, self.output, self.calls);
+    }
+
+    /// Install plain code or code with platform-defined fixed unwind rules.
+    /// Verify all mode and ABI requirements before publishing any symbols.
+    pub fn install(Unit unit, string name, Platform platform, bool tables) -> Result<int, Error> {
+        if self.target != platform {
+            raise Error::Unsupported("compiled target mismatch");
+        }
+        let valid = match self.frame {
+            Unwind::Plain => !tables && platform != Platform::WindowsX64,
+            Unwind::Compact => tables &&
+                               (platform == Platform::MacX86_64 || platform == Platform::AppleArm64),
+            Unwind::Win64 => tables && platform == Platform::WindowsX64,
+            Unwind::Dwarf(_, _) => false,
+        };
+        if !valid {
+            raise Error::Unsupported("compiled frame mode mismatch");
+        }
+        return self.commit(unit, name);
+    }
+
+    pub fn install_dwarf(
+        Unit unit,
+        Frames frames,
+        string name,
+        Platform platform,
+    ) -> Result<int, Error> {
+        if self.target != platform {
+            raise Error::Unsupported("compiled target mismatch");
+        }
+        if let Unwind::Dwarf(relocation, rules) = self.frame {
+            if frames.relocation != relocation {
+                raise Error::Unsupported("compiled unwind target mismatch");
+            }
+            let id = self.commit(unit, name)?;
+            frames.commit_rules(id, self.code.bytes.len(), rules);
+            return Ok(id);
+        }
+        raise Error::Unsupported("compiled body lacks DWARF frame rules");
+    }
+}

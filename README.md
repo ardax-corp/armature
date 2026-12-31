@@ -145,6 +145,8 @@ to run Armature’s optional optimization passes after MIR import.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - [Register target factories](docs/targets.md#registering-a-target-by-name) and
   supply [custom ELF relocations](docs/targets.md#external-elf-relocations).
+- [Compile functions independently](docs/modules.md#compile-functions-independently)
+  and assemble worker results in source order for object files or Linux JIT images.
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.
 - [Link a flat image](docs/images.md) at an explicit base with separate code, constants and writable data.

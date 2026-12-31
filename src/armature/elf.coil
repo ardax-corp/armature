@@ -23,6 +23,9 @@ pub use armature::cleanup_plan::OnUnwind;
 pub use armature::cleanup_plan::ReleaseArg;
 pub use armature::cleanup_values::ReleaseValue;
 use armature::builtins::Native;
+use armature::compiled::Body;
+use armature::compiled::Platform;
+use armature::rv64::Rv64;
 use armature::Artifact;
 use armature::Relocation;
 use armature::RelocKind;
@@ -800,6 +803,38 @@ fn object_module(ElfTarget format) -> Result<Module, Error> {
     };
 }
 
+fn compiled_target(ElfTarget target) -> Option<(Native, bool)> {
+    // Match metadata once when a custom target is attached. Its own
+    // callbacks remain available even when precompiled bodies are unsupported.
+    let pointer = absolute64(target.machine);
+    if target.pointer_relocation.unwrap_or(pointer) != pointer {
+        return None;
+    }
+    if target.machine == 243 && target.flags == 4 && target.instruction_bytes == 4 {
+        if let Some(attributes) = target.attributes {
+            let (name, kind, bytes) = attributes;
+            if name == ".riscv.attributes" && kind == 0x70000003 {
+                if bytes == Rv64::baseline().attributes() {
+                    return Some((Native::Lp64d, false));
+                }
+                if bytes == Rv64::with_v().attributes() {
+                    return Some((Native::Lp64d, true));
+                }
+            }
+        }
+        return None;
+    }
+    if target.flags == 0 && target.attributes.is_none() {
+        if target.machine == 62 && target.instruction_bytes == 1 {
+            return Some((Native::SystemV64, false));
+        }
+        if target.machine == 183 && target.instruction_bytes == 4 {
+            return Some((Native::Aapcs64, false));
+        }
+    }
+    return None;
+}
+
 /// One ELF translation unit. Retain emitted bodies in definition order,
 /// without holding onto the input IR or relying on hash iteration order.
 class Module {
@@ -808,10 +843,15 @@ class Module {
     frames: Option<Frames>,
     profile: Option<Profile>,
     debug: Option<(int, int)>,
+    compiled: Option<(Native, bool)>,
 }
 
 impl Module {
     static fn create(ElfTarget target) -> Module {
+        return Module::create_for(target, compiled_target(target));
+    }
+
+    static fn create_for(ElfTarget target, Option<(Native, bool)> compiled) -> Module {
         let unit = Unit::new(
             target.instruction_bytes,
             target.machine,
@@ -819,13 +859,13 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(target, unit, None, None, None);
+        return new Module(target, unit, None, None, None, compiled);
     }
 
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
     pub static fn unwind(Native cpu) -> Module {
         let (target, frames, profile) = with_profile(cpu);
-        let module = Module::create(target);
+        let module = Module::create_for(target, Some((cpu, false)));
         module.profile = Some(profile);
         module.frames = Some(frames);
         return module;
@@ -874,6 +914,19 @@ impl Module {
         let module = Module::with_target(format)?;
         if frames.sites.len() != 0 || frames.relocation <= 0 || frames.relocation > 0xffffffff {
             raise CompileError::BadMachine;
+        }
+        if let Some(pair) = module.compiled {
+            let (cpu, _) = pair;
+            let (_, expected, _) = with_profile(cpu);
+            // A matching relocation alone does not guarantee the same
+            // return-address register or initial CFA rules.
+            if frames.relocation != expected.relocation ||
+               frames.data.finish() != expected.data.finish() ||
+               frames.personality != 0 ||
+               frames.handlers.len() != 0 ||
+               frames.tables.offset() != 0 {
+                module.compiled = None;
+            }
         }
         module.frames = Some(frames);
         return Ok(module);
@@ -957,6 +1010,24 @@ impl Module {
             return result;
         }
         raise Error::BadBody;
+    }
+
+    /// Attach a compiled graph with matching ISA, ABI and unwind mode.
+    pub fn define_compiled(string name, Body body) -> Result<int, Error> {
+        let (cpu, vector) = match self.compiled {
+            Some(pair) => pair,
+            None => {
+                raise Error::Unsupported("incompatible ELF target for compiled body");
+            },
+        };
+        let platform = Platform::Linux(cpu, vector);
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = body.install_dwarf(self.unit, frames, name, platform);
+            self.frames = Some(frames);
+            return result;
+        }
+        return body.install(self.unit, name, platform, false);
     }
 
     /// Install a precompiled body and its matching Linux unwind rules.
