@@ -42,9 +42,7 @@ fn main() -> Result<(), String> {
         println!(".incbin {file:?}");
         println!(".size {name}, .-{name}");
     }
-    if arch != "riscv64+v" {
-        emit_group(&bodies, arch, optimize, dir)?;
-    }
+    emit_group(&bodies, arch, optimize, dir)?;
     println!(".section .note.GNU-stack,\"\",%progbits");
     Ok(())
 }

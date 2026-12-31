@@ -30,7 +30,7 @@ int main(void) {
     coil_stats before, after;
     coil_runtime_stats(runtime, &before);
     const char *names = "entry,leaf";
-    const char *targets[] = {"x86_64", "aarch64", "riscv64"};
+    const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v"};
     for (int i = 0; i < COUNT(targets); ++i) {
         for (int opt = 0; opt <= 1; ++opt) {
             coil_handle result = armature_compile_typed_text_v1(targets[i], names, code, COUNT(code), opt);

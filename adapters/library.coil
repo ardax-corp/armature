@@ -1,5 +1,5 @@
 // Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_image, TypedCache};
+use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, TypedCache};
 use armature::cache_memory::Memory;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
@@ -163,35 +163,6 @@ extern fn armature_compile_typed_v1(
     return compilation(compile_typed(target, symbols, input, count, flags, None));
 }
 
-fn compile_text(
-    string target,
-    string symbols,
-    ptr input,
-    int count,
-    int flags,
-) -> Result<Compilation, string> {
-    if (flags & UNWIND_TABLES) != 0 {
-        raise "closed text cannot include unwind tables";
-    }
-    let image = compile_typed_image(target, symbols, input, count, flags, None, 4096)?;
-    let names = symbols.split(",");
-    let entries: Vec<int> = Vec::with_capacity(names.len());
-    // All names are unique, and only definitions have an entry. Checking
-    // every name also rules out imports without any surviving references.
-    for name in names {
-        match image.plan.entry(name) {
-            Ok(at) => entries.push(at),
-            Err(_) => {
-                raise "closed text cannot include imports: " + name;
-            },
-        }
-    }
-    return match image.plan.closed_text() {
-        Ok(bytes) => Ok(new Compilation(bytes, "", Some(entries))),
-        Err(_) => Err("closed text requires code without data or pointer fixups"),
-    };
-}
-
 extern fn armature_compile_typed_text_v1(
     string target,
     string symbols,
@@ -199,8 +170,11 @@ extern fn armature_compile_typed_text_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return match compile_text(target, symbols, input, count, flags) {
-        Ok(result) => result,
+    return match compile_typed_text(target, symbols, input, count, flags) {
+        Ok(text) => {
+            let (bytes, entries) = text;
+            new Compilation(bytes, "", Some(entries))
+        },
         Err(message) => new Compilation(Vec::new(), message, None),
     };
 }

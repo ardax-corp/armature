@@ -295,6 +295,8 @@ static int64_t wide_abi[] = {
 
 #define BUFFER_SIG ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64
 #define KERNEL(shape) 1, 1, ARM_VECTOR, shape, 3, 0, 1, 2
+static const char vector_names[] =
+    "bytes16,shift8,reverse4,product2,mix4,divide2,copy4,delta4,reverse_words";
 static int64_t vectors[] = {
     0x41524d54, 1, 19, ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_MEMORY |
     ARM_FEATURE_VECTORS | ARM_FEATURE_VECTOR_VALUES | ARM_FEATURE_I128, 0, 9, 0,
@@ -1733,6 +1735,39 @@ static void invalid(coil_runtime *runtime) {
     assert(after.live_objects <= warm.live_objects && after.heap_bytes <= warm.heap_bytes);
 }
 
+// Reuse the object runner with exactly the layout returned by the text API.
+static void vector_text(const char *arch, int flags) {
+    coil_handle h = armature_compile_typed_text_v1(
+        arch, vector_names, vectors, COUNT(vectors), flags | ARM_ALLOW_MEMORY);
+    assert(h);
+    int64_t n = armature_size_v1(h);
+    if (n <= 0) fprintf(stderr, "%s\n", armature_error_v1(h));
+    assert(n > 0 && n % 4 == 0);
+    unsigned char *bytes = malloc(n);
+    assert(bytes && armature_copy_v1(h, bytes, n) == n);
+    char symbols[sizeof(vector_names)];
+    memcpy(symbols, vector_names, sizeof(symbols));
+    puts(".text\n.balign 16");
+    int64_t pos = 0, index = 0;
+    int vector_op = 0;
+    for (char *name = strtok(symbols, ","); name; name = strtok(NULL, ",")) {
+        int64_t entry = armature_entry_offset_v1(h, index++);
+        assert(entry == pos && entry % 16 == 0);
+        int64_t end = armature_entry_offset_v1(h, index);
+        if (end == -1) end = n;
+        assert(end > pos && end <= n && end % 4 == 0);
+        printf(".globl %s\n%s:\n", name, name);
+        for (; pos < end; pos += 4) {
+            // Both RV64 profiles use uncompressed little-endian instructions.
+            vector_op |= (bytes[pos] & 127) == 0x57;
+            printf(".byte %u,%u,%u,%u\n", bytes[pos], bytes[pos+1], bytes[pos+2], bytes[pos+3]);
+        }
+    }
+    assert(pos == n && vector_op == !strcmp(arch, "riscv64+v"));
+    free(bytes);
+    assert(coil_handle_release(h));
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 3 && argc <= 5);
     assert(group[67] == ARM_CALL && group[80] == ARM_CALL);
@@ -1757,6 +1792,12 @@ int main(int argc, char **argv) {
         int jobs = atoi(argv[4]);
         assert(jobs >= 1 && jobs <= 255);
         flags |= ARM_TYPED_JOBS(jobs);
+    }
+    if (argc == 4 && !strcmp(argv[3], "vector-text")) {
+        vector_text(argv[1], flags);
+        assert(!coil_runtime_panicked(runtime));
+        coil_runtime_free(runtime);
+        return 0;
     }
     if (argc == 3 || !strcmp(argv[3], "plain")) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
@@ -1899,7 +1940,7 @@ int main(int argc, char **argv) {
         h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",
                                       wide_abi, COUNT(wide_abi), flags);
     } else if (!strcmp(argv[3], "vectors")) {
-        h = armature_compile_typed_v1(argv[1], "bytes16,shift8,reverse4,product2,mix4,divide2,copy4,delta4,reverse_words",
+        h = armature_compile_typed_v1(argv[1], vector_names,
                                       vectors, COUNT(vectors), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "slots")) {
         assert(slots[186] == ARM_CALL);

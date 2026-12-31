@@ -144,6 +144,14 @@ bits. The OS must enable vector state for the process. The compiler
 does no runtime feature detection. `Rv64::baseline()`, `new Lp64d()`
 and `linux_elf("riscv64")` keep using scalar instructions.
 
+To compile several graphs into one movable code buffer, create an
+`armature::image::Module` with `Module::rvv_text()`, add each graph with
+`graph(name, body)?` and call `closed_text()?` for bytes and entry offsets.
+The [C text API](handoff.md#copy-position-independent-text-from-c) selects
+the same profile with `riscv64+v`. Use `Module::new(Native::Lp64d)` or
+`riscv64` for the scalar fallback. The RVV writer rejects `plan` and
+`debug_plan` because the native JIT checks the machine type alone.
+
 The following example adds two arrays of four 32-bit words. Both raw
 code and the linkable object use the selected feature profile. The C
 signature is `uint32_t *add4(uint32_t *out, const uint32_t *a, const uint32_t *b)`.

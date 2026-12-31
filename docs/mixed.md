@@ -267,7 +267,7 @@ returns one error for the entire group. Keep the original implementation
 of every member in that case.
 
 The output is one position-independent region of Linux x86-64, AArch64
-or baseline RV64 LP64D code. Copy all of `group.bytes` together to a
+or RV64 LP64D code (both `riscv64` and `riscv64+v`). Copy all of `group.bytes` together to a
 base aligned to `group.align`. Each entry address is the base plus
 `group.offsets[i]`. The code already contains relative calls. Splitting
 or reordering it invalidates those calls. Use the scalar argument and
@@ -297,7 +297,7 @@ calls `compile_package_functions` and embeds each returned byte slice
 at its required alignment. The [C caller](../tests/leaf_abi.c) tests
 stack arguments, both result words, exact NaN payloads, negative zero and
 the unchanged output slot after overflow. It runs without a Coil runtime
-on the destination. The baseline targets also test a direct call group
+on the destination. All four profiles also test a direct call group
 with a Boolean stack argument and integers and doubles live across calls.
 Both RISC-V profiles exercise the scalar calling
 convention here. For vector instructions see [RISC-V](riscv64.md).

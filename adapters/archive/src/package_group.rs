@@ -18,14 +18,11 @@ pub struct PackageGroup {
 /// types. The ordinary ABI and host obligations of [crate::compile_leaves]
 /// apply at every entry, including internal calls. No polls, stack-limit
 /// checks or runtime instrumentation are inserted at those calls.
-/// Supports Linux x86_64, aarch64 and baseline riscv64.
+/// Supports Linux x86_64, aarch64, riscv64 and riscv64+v.
 pub fn compile_package_group(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<PackageGroup, String> {
-    let target = leaf_object::target(arch)?;
-    if target.arch == "riscv64+v" {
-        return Err("closed text requires baseline riscv64".into());
-    }
+    leaf_object::target(arch)?;
     if indices.is_empty() { return Err("empty package group".into()); }
     on_worker(|| {
         let mut seen = HashSet::with_capacity(indices.len());
@@ -77,7 +74,7 @@ mod tests {
                 root, make(22, ty, &[44]), make(33, ty, &[44]), make(44, ty, &[]),
                 make(55, ty, &[55]), // outside the selection
             ];
-            for arch in ["x86_64", "aarch64", "riscv64"] {
+            for arch in leaf_object::TARGETS.map(|target| target.arch) {
                 for optimize in [false, true] {
                     let group = compile_package_group(&bodies, &[1, 3, 0, 2], arch, optimize).unwrap();
                     assert_eq!(group.align, 16);
@@ -134,6 +131,6 @@ mod tests {
             dest: ValueId(1), callee: ValueId(0), args: vec![], pair: None, dicts: 0,
         });
         reject(&[foreign], &[0], "scalar package leaf");
-        assert!(compile_package_group(&[make(1, Ty::I64, &[])], &[0], "riscv64+v", false).is_err());
+        assert!(compile_package_group(&[make(1, Ty::I64, &[])], &[0], "unknown", false).is_err());
     }
 }

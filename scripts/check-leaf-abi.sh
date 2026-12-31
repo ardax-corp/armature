@@ -21,14 +21,15 @@ cargo build --manifest-path target/archive-driver/Cargo.toml --target-dir target
     --features leaves --example leaf-abi
 "${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --auto-par off --fold-calls off adapters/fixtures/leaf_abi.coil -o "$work/input.ccoil"
 for arch in "${targets[@]}"; do
-    group=()
-    if [[ $arch != riscv64+v ]]; then group=(-DCHECK_GROUP); fi
+    runner=()
+    if [[ $arch == riscv64+v ]]; then
+        runner=(env QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0)
+    fi
     for mode in plain optimized; do
         dir="$work/$arch-$mode"
         target/archive-build/debug/examples/leaf-abi "$arch" "$dir" "$work/input.ccoil" "$mode" >"$work/code.S"
-        scripts/run-linux-fixture.sh "${arch%+v}" "$dir/run" "-DEXPECTED_SITE=$(cat "$dir/site.txt")" \
-            "${group[@]}" tests/leaf_abi.c "$work/code.S"
+        "${runner[@]}" scripts/run-linux-fixture.sh "${arch%+v}" "$dir/run" "-DEXPECTED_SITE=$(cat "$dir/site.txt")" \
+            tests/leaf_abi.c "$work/code.S"
     done
-    echo "$arch raw leaf ABI passed (plain and optimized)"
-    if [[ $arch != riscv64+v ]]; then echo "$arch direct-call group passed"; fi
+    echo "$arch raw leaf ABI and direct-call group passed (plain and optimized)"
 done

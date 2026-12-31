@@ -245,7 +245,14 @@ class TypedImage {
     pub rows: Vec<Line>,
 }
 
+enum Destination {
+    Object,
+    Image(int),
+    Text,
+}
+
 enum Output {
+    Text((Vec<byte>, Vec<int>)),
     Object(Vec<byte>),
     Flat(TypedImage),
 }
@@ -1646,12 +1653,17 @@ impl Input {
         bool memory,
         Option<string> locations,
         Option<Session<Image>> image,
-        int page,
+        Destination destination,
         int workers,
         Option<TypedCache> cache,
     ) -> Result<Output, string> {
         let definitions = self.header(spec, memory, tables, image)?;
         self.definitions = definitions;
+        // A plan only records referenced imports. Closed input also forbids
+        // unused declarations, even if all their calls were optimized away.
+        if destination == Destination::Text && definitions != self.names.len() {
+            raise "closed text cannot include imports";
+        }
         let object: Option<Emitter> = None;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
@@ -1728,6 +1740,18 @@ impl Input {
             raise "trailing typed input";
         }
         if let Some(session) = image {
+            let page = match destination {
+                Destination::Text => {
+                    return match session.writer.closed_text() {
+                        Ok(text) => Ok(Output::Text(text)),
+                        Err(error) => Err("cannot lay out closed text: " + error.show()),
+                    };
+                },
+                Destination::Image(size) => size,
+                default => {
+                    raise "expected image destination";
+                },
+            };
             let rows: Vec<Line> = Vec::new();
             if let Some(source) = locations {
                 rows = resolve_rows(
@@ -1771,9 +1795,45 @@ fn compile_typed(
     int flags,
     Option<string> locations,
 ) -> Result<Vec<byte>, string> {
-    return match compile_output(target, symbols, input, count, flags, locations, None, None)? {
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Destination::Object,
+        None,
+    )? {
         Output::Object(bytes) => Ok(bytes),
         default => Err("expected object output"),
+    };
+}
+
+/// Emit only closed text. The caller must ensure that execution hardware
+/// supports the selected ISA, including V when requesting riscv64+v.
+fn compile_typed_text(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Result<(Vec<byte>, Vec<int>), string> {
+    if (flags & 2) != 0 {
+        raise "closed text cannot include unwind tables";
+    }
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        None,
+        Destination::Text,
+        None,
+    )? {
+        Output::Text(text) => Ok(text),
+        default => Err("expected closed text output"),
     };
 }
 
@@ -1787,7 +1847,16 @@ fn compile_typed_image(
     Option<string> locations,
     int page,
 ) -> Result<TypedImage, string> {
-    return match compile_output(target, symbols, input, count, flags, locations, Some(page), None)? {
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Destination::Image(page),
+        None,
+    )? {
         Output::Flat(layout) => Ok(layout),
         default => Err("expected image output"),
     };
@@ -1802,7 +1871,16 @@ fn compile_typed_cached(
     int flags,
     Option<string> locations,
 ) -> Result<Vec<byte>, string> {
-    return match compile_output(target, symbols, input, count, flags, locations, None, Some(cache))? {
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Destination::Object,
+        Some(cache),
+    )? {
         Output::Object(bytes) => Ok(bytes),
         default => Err("expected object output"),
     };
@@ -1825,7 +1903,7 @@ fn compile_typed_image_cached(
         count,
         flags,
         locations,
-        Some(page),
+        Destination::Image(page),
         Some(cache),
     )? {
         Output::Flat(layout) => Ok(layout),
@@ -1840,7 +1918,7 @@ fn compile_output(
     int count,
     int flags,
     Option<string> locations,
-    Option<int> image_page,
+    Destination destination,
     Option<TypedCache> cache,
 ) -> Result<Output, string> {
     let spec = TargetSpec::parse(target)?;
@@ -1852,22 +1930,24 @@ fn compile_output(
         raise "expected a nonempty typed word array";
     }
     let image: Option<Session<Image>> = None;
-    let page = 0;
-    if let Some(size) = image_page {
-        if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
-            raise "invalid image page size";
+    if destination != Destination::Object {
+        if let Destination::Image(size) = destination {
+            if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
+                raise "invalid image page size";
+            }
+            if spec.riscv_v {
+                raise "typed images require baseline riscv64";
+            }
         }
-        page = size;
         let cpu = match spec.linux_abi() {
             Some(value) => value,
             None => {
                 raise "typed images require a Linux target";
             },
         };
-        if spec.riscv_v {
-            raise "typed images require baseline riscv64";
-        }
-        let writer = if (flags & 2) != 0 {
+        let writer = if spec.riscv_v {
+            Image::rvv_text()
+        } else if (flags & 2) != 0 {
             Image::unwind(cpu)
         } else {
             Image::new(cpu)
@@ -1904,7 +1984,7 @@ fn compile_output(
             (flags & 4) != 0,
             locations,
             image,
-            page,
+            destination,
             flags >> 16,
             cache,
         ) {

@@ -233,7 +233,11 @@ Use `armature_compile_typed_text_v1(target, symbols, input, count, flags)`
 when a host will place a whole group of functions in a single code region.
 It takes the same typed input and returns the same kind of compilation
 handle as [the object interface](#build-a-host). Linux targets are
-`x86_64`, `aarch64` and baseline `riscv64` (LP64D). Optimization, memory
+`x86_64`, `aarch64`, `riscv64` and `riscv64+v`. Both RISC-V profiles
+use LP64D. The last profile enables
+[RVV 1.0](riscv64.md) for vector kernels. Choose it only when the destination
+supports V with VLEN of at least 128 bits. The byte buffer has no CPU
+feature metadata or runtime dispatch. Optimization, memory
 access and [parallel compilation](#compile-several-functions-in-parallel)
 use the usual flags. Omit the unwind flag.
 
@@ -255,6 +259,10 @@ to the typed signatures.
   instruction cache, and switch writable memory to executable read-only
   permissions before calling a function. Keep the region mapped while
   any code or pointer into it remains in use.
+
+Coil hosts can call `coil::handoff::compile_typed_text` with the same
+arguments. On success the result contains the code bytes and the vector
+of entry offsets in definition order. Both vectors belong to the caller.
 
 For a complete Linux example, run these commands from the repository root
 after [setting up the toolkit](coil.md#compile-in-process-on-linux).

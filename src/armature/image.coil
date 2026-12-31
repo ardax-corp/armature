@@ -282,6 +282,7 @@ impl Plan {
 class Module {
     cpu: Native,
     unit: Unit,
+    riscv_v: bool,
     frames: Option<Frames>,
     profile: Option<Profile>,
 }
@@ -294,6 +295,14 @@ impl Module {
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
         return Module::create(cpu, target, None);
+    }
+
+    /// Explicit RV64+V code generation. Only closed text can leave this
+    /// writer, since the Linux JIT checks the machine, not ISA extensions.
+    pub static fn rvv_text() -> Module {
+        let m = Module::create(Native::Lp64d, riscv64_elf(Rv64::with_v()), None);
+        m.riscv_v = true;
+        return m;
     }
 
     /// Record the frame rules emitted by the target for every function.
@@ -312,7 +321,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(cpu, unit, frames, None);
+        return new Module(cpu, unit, false, frames, None);
     }
 
     fn record(int id) -> int {
@@ -389,10 +398,9 @@ impl Module {
         return self.unit.declare_variadic(name, params, result);
     }
 
-    /// Flat images support the baseline Linux profiles only. In particular,
-    /// a RISC-V host is not assumed to provide the vector extension.
+    /// Compiled bodies must match the selected ISA, including RVV.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        let platform = Platform::Linux(self.cpu, false);
+        let platform = Platform::Linux(self.cpu, self.riscv_v);
         if let Some(frames) = self.frames {
             self.frames = None;
             let result = body.install_dwarf(self.unit, frames, name, platform);
@@ -463,12 +471,30 @@ impl Module {
         return self.unit.symbol_sites(id);
     }
 
+    /// Emit position-independent code and offsets in definition order.
+    /// No loadable Plan escapes when an ISA extension is selected.
+    pub fn closed_text() -> Result<(Vec<byte>, Vec<int>), Error> {
+        let plan = self.layout_image(4096, false)?;
+        let bytes = plan.closed_text()?;
+        let entries: Vec<int> = Vec::with_capacity(self.unit.functions.len());
+        for f in self.unit.functions {
+            entries.push(plan.entry(f.symbol)?);
+        }
+        return Ok((bytes, entries));
+    }
+
     pub fn plan(int page) -> Result<Plan, Error> {
+        if self.riscv_v {
+            raise Error::Unsupported("RVV requires closed text");
+        }
         return self.layout_image(page, false);
     }
 
     /// Retain function ranges for debuggers without changing image bytes.
     pub fn debug_plan(int page) -> Result<Plan, Error> {
+        if self.riscv_v {
+            raise Error::Unsupported("RVV requires closed text");
+        }
         return self.layout_image(page, true);
     }
 

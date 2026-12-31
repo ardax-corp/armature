@@ -88,6 +88,18 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         if [[ $arch != x86_64-windows ]]; then
             "$work/host" "$arch" "$flags" wideabi >"$work/wideabi.o"
         fi
+        if [[ $arch == riscv64 || $arch == riscv64+v ]]; then
+            "$work/host" "$arch" "$((flags & 1))" vector-text >"$work/vector-text.S"
+            if [[ ${1:-} == --cross ]]; then
+                cpu=rv64,v=false
+                if [[ $arch == riscv64+v ]]; then cpu=rv64,v=true,vlen=128,vext_spec=v1.0; fi
+                QEMU_CPU=$cpu scripts/run-linux-fixture.sh riscv64 "$work/vector-text" \
+                    tests/typed_vector_run.c "$work/vector-text.S"
+                if [[ $arch == riscv64+v ]]; then
+                    qemu-riscv64 -cpu rv64,v=true,vlen=512,vext_spec=v1.0 "$work/vector-text"
+                fi
+            fi
+        fi
         if [[ $arch == riscv64+v && ${1:-} == --cross ]]; then
             QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
                 riscv64 "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"

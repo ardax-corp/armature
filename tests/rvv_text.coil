@@ -1,0 +1,50 @@
+use armature::builtins::Native;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use tests::assert;
+
+fn subtract() -> Graph {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+    let b = Block::new(k.signature());
+    b.exit = Exit::Return(b.push(Node::Vector(k, [0, 1, 2])));
+    return new Graph([b], Width::I64);
+}
+
+test("RVV is explicit for closed text, never inferred for JIT images") {
+    let vector = Module::rvv_text();
+    let base = Module::new(Native::Lp64d);
+    let packed = compile(TargetSpec::parse("riscv64+v")?, false, subtract())?;
+    let scalar = compile(TargetSpec::parse("riscv64")?, false, subtract())?;
+    assert!(base.define_compiled("a", packed).is_err());
+    assert!(vector.define_compiled("a", scalar).is_err());
+    assert!(vector.graph("a", subtract())? == 0);
+    assert!(vector.define_compiled("b", packed)? == 1);
+    assert!(base.graph("a", subtract())? == 0);
+    assert!(base.define_compiled("b", scalar)? == 1);
+    let (text, entries) = vector.closed_text()?;
+    let (plain, offsets) = base.closed_text()?;
+    assert!(entries.len() == 2 && entries[0] == 0 && entries[1] > 0);
+    assert!(entries[1] % 16 == 0 && text.len() == 2 * entries[1]);
+    assert!(text.len() < plain.len() && offsets[1] > entries[1]);
+    let vset = false;
+    for i in 0..entries[1] {
+        assert!(text[i] == text[i + entries[1]]);
+        if i % 4 == 0 && ((text[i] as int) & 0x7f) == 0x57 {
+            vset = true;
+        }
+    }
+    assert!(vset);
+    assert!((base.plan(4096)?).closed_text()? == plain);
+    assert!(vector.plan(4096).is_err() && vector.debug_plan(4096).is_err());
+}

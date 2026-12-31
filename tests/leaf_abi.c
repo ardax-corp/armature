@@ -8,7 +8,6 @@ extern Pair abi_plain(int32_t, double);
 extern int32_t abi_bool(I, I, I, I, I, I, I, I, int32_t);
 extern double abi_float(double, double);
 
-#ifdef CHECK_GROUP
 extern I group_mix(I, I);
 extern int32_t group_test(I, I, I, I, I, I, I, I, int32_t);
 extern double group_delta(double, double);
@@ -34,7 +33,6 @@ static int check_group(void) {
     }
     return 0;
 }
-#endif
 
 int main(void) {
     const union { I bits; double value; } payload = { .bits = INT64_C(0x7ff8000000000042) };
@@ -56,9 +54,5 @@ int main(void) {
     if (!(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, 0) & 1)) return 7;
     if (abi_bool(1, 2, 3, 4, 5, 6, 7, 8, 1) & 1) return 8;
     if (abi_float(1.25, 7.75) != -6.5) return 9;
-#ifdef CHECK_GROUP
     return check_group();
-#else
-    return 0;
-#endif
 }
