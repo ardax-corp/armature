@@ -4,6 +4,7 @@ use coil::handles::Handles;
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
+use armature::graph::remap_edge;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_pairs;
 use armature::ir::result_value;
@@ -180,6 +181,15 @@ impl Input {
 
     fn value_type(bool result, bool pair) -> Result<Width, string> {
         let tag = self.word()?;
+        if tag == 10 || tag == 11 {
+            if (self.features & 256) == 0 {
+                raise "fallible handles require ARM_FEATURE_TRY_OWNER";
+            }
+            if self.block >= 0 || (tag == 10) != result {
+                raise "expected ARM_TRY_OWNER result or ARM_ON_SUCCESS parameter in an import";
+            }
+            return Ok(Width::I64);
+        }
         if tag == 8 || tag == 9 {
             if self.handles.is_none() {
                 raise "handle type requires ARM_FEATURE_HANDLES";
@@ -234,15 +244,12 @@ impl Input {
             result.push(self.value_type(false, block)?);
             if let Some(h) = self.handles {
                 let tag = self.data.at(start).read();
-                h
-                    .pending
-                    .push(
-                        if tag == 8 || tag == 9 {
-                            tag
-                        } else {
-                            0
-                        },
-                    );
+                let role = if tag == 8 || tag == 9 || tag == 11 {
+                    tag
+                } else {
+                    0
+                };
+                h.pending.push(role);
             }
         }
         return Ok(result);
@@ -267,8 +274,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~255) != 0 {
+        if (features & ~511) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 256) != 0 && (minor < 9 || (features & 128) == 0) {
+            raise "fallible handles require typed version 1.9 and ARM_FEATURE_HANDLES";
         }
         if (features & 128) != 0 {
             if minor < 8 || (features & 2) == 0 {
@@ -327,17 +337,7 @@ impl Input {
             let result = self.value_type(true, true)?;
             let params = self.params((features & 8) != 0)?;
             if let Some(h) = self.handles {
-                h
-                    .results
-                    .push(
-                        if self.data.at(start).read() == 8 {
-                            8
-                        } else {
-                            0
-                        },
-                    );
-                h.signatures.push(h.pending);
-                h.pending = [];
+                h.signature(self.data.at(start).read(), self.signatures.len() >= n)?;
             }
             if (features & 8) != 0 {
                 let plan = match plan_pairs(spec.abi, params) {
@@ -678,7 +678,25 @@ impl Input {
             }
             self.value = -1;
             let tag = self.word()?;
-            if tag == 5 {
+            if tag == 6 {
+                if (self.features & 256) == 0 {
+                    raise "ARM_CHECK_OWNER requires ARM_FEATURE_TRY_OWNER";
+                }
+                let yes = self.edge()?;
+                let no = self.edge()?;
+                if let Some(h) = self.handles {
+                    let result = h.checked(i, yes, no)?;
+                    // Validate both logical edges before remapping them.
+                    if expanded {
+                        yes = remap_edge(yes, ids);
+                        no = remap_edge(no, ids);
+                        result = ids[result];
+                    }
+                    let zero = b.push(Node::Const(Width::I64, 0));
+                    let cond = b.push(Node::Apply(Binary::Ne, result, zero));
+                    b.exit = Exit::Branch(cond, yes, no);
+                }
+            } else if tag == 5 {
                 if sig.result != Width::Void {
                     raise "void return requires a void signature";
                 }

@@ -1,13 +1,14 @@
 # Typed input from C
 
-Use this experimental version 1.8 profile to compile a group of
+Use this experimental version 1.9 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
 [local stack storage](#local-stack-storage-17),
-[opaque handles](#opaque-handles-18) and hard traps.
+[opaque handles](#opaque-handles-18),
+[fallible calls](#fallible-handle-calls-19) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -579,7 +580,8 @@ each requires a separate transfer or release. A call may borrow the same
 owner multiple times but cannot also consume it. An owned argument is
 consumed unconditionally. For a fallible operation that preserves its
 input on failure, borrow during the check and perform the transfer only
-on the success edge. Represent failures with explicit branches. Release
+on the success edge, or use a [fallible import](#fallible-handle-calls-19)
+to perform both steps in a single call. Release
 all outstanding owners before a trap, including before a reporting call
 that might never return.
 
@@ -599,6 +601,61 @@ implement vector updates with a runtime uniqueness check. A shared input
 requires a private copy. Each append consumes its input and returns a
 different handle. The loop releases the latest owner on success and on
 an injected failure. See the [measured counts](design.md#opaque-handle-verification).
+
+## Fallible handle calls (1.9)
+
+Use `ARM_TRY_HEADER(defs, imports)` when a runtime operation returns
+a new owner on success and the all-zero word on failure. The header
+selects minor 9, scalar operations, FFI, handles and
+`ARM_FEATURE_TRY_OWNER` (mask 256). A custom header must include the
+handle and FFI bits. The host chooses how to report errors. No exception
+mechanism or particular object layout is required.
+
+Declare an **import** with result `ARM_TRY_OWNER`. Both a direct call
+and an indirect call using that prototype must be the last instruction
+of their block. Follow the call with the terminator
+`ARM_CHECK_OWNER, success_edge, failure_edge`. Each edge uses the usual
+target, argument count and value IDs. The check tests the full 64-bit
+result implicitly. There is no condition ID or extra instruction to count.
+
+| Value | Success (nonzero) | Failure (zero) |
+| --- | --- | --- |
+| Call result | Pass once to an `ARM_OWNER` parameter | Unavailable |
+| Each `ARM_ON_SUCCESS` input | Consumed by the callee | Pass once as an owner |
+| Each `ARM_OWNER` input | Consumed by the callee | Consumed by the callee |
+| Other live owners, including those lent to the call | Forward once | Forward once |
+
+Use `ARM_ON_SUCCESS` only for parameters of these imports. Pass a live
+owner for each. The callee must leave each such owner valid on failure.
+A successful update may return the same address. Always use the result
+ID on success. A fallible constructor can have zero conditional inputs.
+
+For example, define `Handle grow_or_keep(Handle original)` using an
+import `Handle try_grow(Handle)`. Replace the array in [Build a host](#build-a-host)
+and use the symbol list `"grow_or_keep,try_grow"`.
+
+```c
+    int64_t words[] = {
+        ARM_TRY_HEADER(1, 1),
+        ARM_OWNER, 1, ARM_OWNER,
+        ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+        2, 1,
+        ARM_CALL, 1, 1, 0,
+        ARM_CHECK_OWNER,
+            1, 1, 1, // success moves the result to block 1
+            1, 1, 0, // failure moves the original to the same block
+        1, ARM_OWNER, 0, ARM_RETURN, 0
+    };
+```
+
+For separate cleanup, target different blocks. The
+[producer](../tests/typed_host.c) loops over a fallible append, forwarding
+the returned handle to the next iteration or releasing the surviving
+input on failure. The [runtime fixture](../tests/typed_fallible_run.c)
+also combines two conditional transfers with an unconditional one in a
+callback. The verifier checks the declared transfers. It cannot verify
+whether the host actually obeys the contract. For debug lines, record
+the word of `ARM_CALL` or `ARM_INDIRECT` as usual.
 
 ## Source locations
 

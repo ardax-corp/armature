@@ -55,7 +55,16 @@
 #define ARM_HANDLE_HEADER(defs, imports) \
     0x41524d54, 1, 8, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES), \
     0, (defs), (imports)
-enum arm_handle { ARM_OWNER = 8, ARM_BORROW = 9 };
+/* v1.9: a nonzero result commits conditional transfers. */
+#define ARM_FEATURE_TRY_OWNER 256
+#define ARM_TRY_HEADER(defs, imports) \
+    0x41524d54, 1, 9, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                      ARM_FEATURE_TRY_OWNER), 0, (defs), (imports)
+enum arm_handle {
+    ARM_OWNER = 8, ARM_BORROW = 9,
+    ARM_TRY_OWNER = 10, /* imported result only */
+    ARM_ON_SUCCESS = 11 /* parameter of an ARM_TRY_OWNER import */
+};
 
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
@@ -126,6 +135,7 @@ enum arm_instruction {
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };
 enum arm_terminator {
-    ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID
+    ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID,
+    ARM_CHECK_OWNER /* immediately after a fallible call: success edge, failure edge */
 };
 #endif

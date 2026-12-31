@@ -10,6 +10,10 @@ const OWNER = 8;
 
 const BORROW = 9;
 
+const TRY_OWNER = 10;
+
+const ON_SUCCESS = 11;
+
 const MOVED = -1;
 
 const LENT = -2;
@@ -25,11 +29,33 @@ shared class Handles {
     edges: Vec<(int, int, Vec<int>)>,
     roles: Vec<int>,
     live: int,
+    restore: Vec<int>,
+    pub waiting: bool,
 }
 
 impl Handles {
     pub static fn new() -> Handles {
-        return new Handles([], [], [], -1, [], [], [], 0);
+        return new Handles([], [], [], -1, [], [], [], 0, [], false);
+    }
+
+    pub fn signature(int tag, bool imported) -> Result<unit, string> {
+        if tag == TRY_OWNER && !imported {
+            raise "fallible owner results require an imported signature";
+        }
+        for role in self.pending {
+            if role == ON_SUCCESS && tag != TRY_OWNER {
+                raise "ARM_ON_SUCCESS requires an ARM_TRY_OWNER result";
+            }
+        }
+        let result = if tag == OWNER || tag == TRY_OWNER {
+            tag
+        } else {
+            0
+        };
+        self.results.push(result);
+        self.signatures.push(self.pending);
+        self.pending = [];
+        return Ok(());
     }
 
     pub fn begin(int index, int block) {
@@ -59,6 +85,9 @@ impl Handles {
 
     // call() already checked every operand ID and the signature arity.
     pub fn instruction(Node node) -> Result<unit, string> {
+        if self.waiting {
+            raise "fallible call must immediately precede ARM_CHECK_OWNER";
+        }
         if let Some(inputs) = call_inputs(node) {
             let (pointer, args) = inputs;
             self.scalar(pointer)?;
@@ -66,7 +95,10 @@ impl Handles {
             for i in 0..args.len() {
                 let v = args[i];
                 let role = self.roles[v];
-                if expected[i] == OWNER && role == OWNER {
+                if (expected[i] == OWNER || expected[i] == ON_SUCCESS) && role == OWNER {
+                    if expected[i] == ON_SUCCESS {
+                        self.restore.push(v);
+                    }
                     self.roles[v] = MOVED;
                     self.live -= 1;
                 } else if expected[i] == BORROW && (role == OWNER || role == LENT) {
@@ -83,6 +115,9 @@ impl Handles {
                 }
             }
             let result = self.results[self.callee];
+            if result == TRY_OWNER {
+                self.waiting = true;
+            }
             if result == OWNER {
                 self.live += 1;
             }
@@ -122,7 +157,32 @@ impl Handles {
         return Ok(());
     }
 
+    // On success the new owner replaces the conditional inputs. On
+    // failure those inputs survive and the zero result is unavailable.
+    pub fn checked(int block, Edge success, Edge failure) -> Result<int, string> {
+        if !self.waiting {
+            raise "ARM_CHECK_OWNER requires a preceding fallible call";
+        }
+        self.waiting = false;
+        let result = self.roles.len() - 1;
+        self.roles[result] = OWNER;
+        self.live += 1;
+        self.edge(block, success)?;
+        self.roles[result] = MOVED;
+        self.live -= 1;
+        for v in self.restore {
+            self.roles[v] = OWNER;
+            self.live += 1;
+        }
+        self.restore.clear();
+        self.edge(block, failure)?;
+        return Ok(result);
+    }
+
     pub fn finish(int index, int block, Exit exit) -> Result<unit, string> {
+        if self.waiting {
+            raise "fallible call requires ARM_CHECK_OWNER";
+        }
         match exit {
             Exit::Jump(e) => {
                 return self.edge(block, e);

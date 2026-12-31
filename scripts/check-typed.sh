@@ -46,13 +46,15 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
         "$work/host" "$arch" "$flags" handles >"$work/handles.o"
+        "$work/host" "$arch" "$flags" fallible >"$work/fallible.o"
+        "$work/host" "$arch" "$flags" acquire >"$work/acquire.o"
         "$work/host" "$arch" "$flags" handles-raw >"$work/handles-raw.o"
         cmp "$work/handles.o" "$work/handles-raw.o"
         "$work/host" "$arch" "$flags" division >"$work/division.o"
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact memory slots handles; do
+            for group in args pairs compact memory slots handles fallible acquire; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -61,6 +63,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" "$flags" memory-plain >"$work/memory-plain.o"
             "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
             "$work/host" "$arch" "$flags" division-plain >"$work/division-plain.o"
+            "$work/host" "$arch" "$flags" fallible-plain >"$work/fallible-plain.o"
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
                 grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
@@ -74,7 +77,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             python3 -B testing/typed_lines.py "$arch" "$flags" "$obj" "$work/debug.o" \
                 "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
                 "$work/args-plain.o" "$work/args.o" "$work/memory-plain.o" "$work/memory.o" \
-                "$work/slots-plain.o" "$work/slots.o" "$work/division-plain.o" "$work/division.o"
+                "$work/slots-plain.o" "$work/slots.o" "$work/division-plain.o" "$work/division.o" \
+                "$work/fallible-plain.o" "$work/fallible.o"
         fi
         if (( execute )); then
             python3 -B testing/typed_division.py "$arch" "$work/division" "$work/division.o"
@@ -83,6 +87,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/fallible" tests/typed_fallible_run.c "$work/fallible.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/acquire" tests/typed_acquire_run.c "$work/acquire.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
@@ -92,12 +98,14 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             # Compare flags 0 and 1 so both objects omit unwind prologues.
             "$work/host" "$arch" 1 slots >"$work/slots-opt.o"
             "$work/host" "$arch" 1 handles >"$work/handles-opt.o"
+            "$work/host" "$arch" 1 fallible >"$work/fallible-opt.o"
             "$work/host" "$arch" 1 memory >"$work/memory-opt.o"
             "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
             if (( execute )); then
                 run_memory "$arch" memory-opt 1
                 scripts/run-linux-fixture.sh "$arch" "$work/slots-opt" tests/typed_slot_run.c "$work/slots-opt.o"
                 scripts/run-linux-fixture.sh "$arch" "$work/handles-opt" tests/typed_handle_run.c "$work/handles-opt.o"
+                scripts/run-linux-fixture.sh "$arch" "$work/fallible-opt" tests/typed_fallible_run.c "$work/fallible-opt.o"
                 scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
             fi
             python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o" \

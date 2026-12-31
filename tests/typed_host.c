@@ -60,6 +60,46 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+static const char fallible_names[] =
+    "typed_build,typed_merge,host_append,host_drop,host_read,merge_type";
+static int64_t fallible[] = {
+    ARM_TRY_HEADER(2, 4),
+    ARM_I32, 2, ARM_OWNER, ARM_I32,
+    ARM_OWNER, 4, ARM_OWNER, ARM_OWNER, ARM_OWNER, ARM_I64,
+    ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_PAIR(ARM_I64, ARM_I64),
+    ARM_VOID, 1, ARM_OWNER,
+    ARM_I32, 1, ARM_BORROW,
+    ARM_TRY_OWNER, 3, ARM_ON_SUCCESS, ARM_ON_SUCCESS, ARM_OWNER,
+
+    // The failure edge carries the pre-call owner. Every successful
+    // iteration moves the returned handle back to the loop header.
+    4, 0, ARM_BRANCH, 1, 1, 2, 0, 1, 2, 1, 0,
+       2, ARM_OWNER, ARM_I32, 6, ARM_CONST, ARM_I32, 1, ARM_SUB, 1, 2,
+          ARM_ZEXT, 1, ARM_ZEXT, 3, ARM_MAKE_PAIR, 4, 5,
+          ARM_CALL, 2, 2, 0, 6, ARM_CHECK_OWNER, 0, 2, 7, 3, 3, 1, 0,
+       1, ARM_OWNER, 2, ARM_CALL, 4, 1, 0, ARM_CALL, 3, 1, 0, ARM_RETURN, 1,
+       1, ARM_OWNER, 2, ARM_CALL, 3, 1, 0, ARM_CONST, ARM_I32, -1, ARM_RETURN, 2,
+
+    // The callback always consumes the third input. On failure release
+    // the second and give the caller the original first owner back.
+    3, 1, ARM_INDIRECT, 3, 5, 3, 0, 1, 2,
+          ARM_CHECK_OWNER, 1, 1, 4, 2, 2, 0, 1,
+       1, ARM_OWNER, 0, ARM_RETURN, 0,
+       2, ARM_OWNER, ARM_OWNER, 1, ARM_CALL, 3, 1, 1, ARM_RETURN, 0,
+};
+
+// Fallible acquisition has no conditional inputs. Keep the existing owner
+// live across the call and release it only after successful replacement.
+static int64_t acquire[] = {
+    ARM_TRY_HEADER(1, 2),
+    ARM_OWNER, 2, ARM_OWNER, ARM_I32,
+    ARM_TRY_OWNER, 1, ARM_I32,
+    ARM_VOID, 1, ARM_OWNER,
+    3, 1, ARM_CALL, 1, 1, 1, ARM_CHECK_OWNER, 1, 2, 0, 2, 2, 1, 0,
+       2, ARM_OWNER, ARM_OWNER, 1, ARM_CALL, 2, 1, 0, ARM_RETURN, 1,
+       1, ARM_OWNER, 0, ARM_RETURN, 0,
+};
+
 static const char handle_names[] =
     "typed_push,typed_attempt,typed_apply,host_unique,host_copy,host_release,host_push,"
     "host_retain,host_sum";
@@ -366,6 +406,55 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_fallible(void) {
+    int64_t trial[] = {ARM_TRY_HEADER(1, 1), ARM_OWNER, 1, ARM_OWNER,
+                       ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+                       2, 1, ARM_CALL, 1, 1, 0, ARM_CHECK_OWNER, 1, 1, 1, 1, 1, 0,
+                       1, ARM_OWNER, 0, ARM_RETURN, 0};
+    assert(trial[19] == ARM_CHECK_OWNER);
+    trial[2] = 8;
+    reject("x,y", trial, COUNT(trial), "version 1.9");
+    trial[2] = 9;
+    trial[3] &= ~ARM_FEATURE_HANDLES;
+    reject("x,y", trial, COUNT(trial), "ARM_FEATURE_HANDLES");
+    trial[3] = ARM_FEATURE_HANDLES | ARM_FEATURE_FFI;
+    reject("x,y", trial, COUNT(trial), "ARM_FEATURE_TRY_OWNER");
+    trial[3] |= ARM_FEATURE_TRY_OWNER;
+    trial[7] = ARM_TRY_OWNER;
+    reject("x,y", trial, COUNT(trial), "imported signature");
+    trial[7] = ARM_OWNER;
+    trial[10] = ARM_OWNER;
+    reject("x,y", trial, COUNT(trial), "ARM_ON_SUCCESS");
+    trial[10] = ARM_TRY_OWNER;
+    trial[22] = 0;
+    reject("x,y", trial, COUNT(trial), "consumed edge value");
+    trial[22] = 1;
+    trial[25] = 1;
+    reject("x,y", trial, COUNT(trial), "consumed edge value");
+    trial[25] = 0;
+    trial[12] = ARM_OWNER;
+    reject("x,y", trial, COUNT(trial), "consumed edge value");
+    trial[12] = ARM_ON_SUCCESS;
+    trial[19] = ARM_RETURN;
+    reject("x,y", trial, COUNT(trial), "requires ARM_CHECK_OWNER");
+    trial[14] = 2;
+    trial[19] = ARM_CONST;
+    trial[20] = ARM_I32;
+    reject("x,y", trial, COUNT(trial), "immediately precede");
+    int64_t alias[] = {ARM_TRY_HEADER(1, 1), ARM_OWNER, 1, ARM_OWNER,
+                       ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_ON_SUCCESS,
+                       1, 1, ARM_CALL, 1, 2, 0, 0, ARM_RETURN, 1};
+    reject("x,y", alias, COUNT(alias), "ownership mismatch at call");
+    alias[12] = ARM_BORROW;
+    reject("x,y", alias, COUNT(alias), "ownership mismatch at call");
+    int64_t wrong_block[] = {ARM_TRY_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER,
+                             2, 0, ARM_JUMP, 1, 1, 0, 1, ARM_ON_SUCCESS, 0, ARM_RETURN, 0};
+    reject("x", wrong_block, COUNT(wrong_block), "in an import");
+    int64_t missing[] = {ARM_TRY_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER,
+                         1, 0, ARM_CHECK_OWNER, 0, 1, 0, 0, 1, 0};
+    reject("x", missing, COUNT(missing), "preceding fallible call");
+}
+
 static void invalid_handles(void) {
     int64_t identity[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER, 1, 0, ARM_RETURN, 0};
     identity[2] = 7;
@@ -492,6 +581,7 @@ static void invalid_memory(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_fallible();
     invalid_handles();
     invalid_slots();
     invalid_memory();
@@ -503,7 +593,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 256;
+    tiny[3] = 512;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -720,6 +810,19 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "acquire")) {
+        h = armature_compile_typed_v1(argv[1], "typed_acquire,host_open,host_close",
+                                      acquire, COUNT(acquire), flags);
+    } else if (!strcmp(argv[3], "fallible") || !strcmp(argv[3], "fallible-plain")) {
+        fallible[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS;
+        assert(fallible[62] == ARM_CALL && fallible[102] == ARM_INDIRECT);
+        if (!strcmp(argv[3], "fallible")) {
+            h = armature_compile_typed_debug_v1(argv[1], fallible_names, fallible, COUNT(fallible),
+                                               flags, "0\t62\t21\t4\tfallible.coil\n"
+                                                      "1\t102\t33\t4\tfallible.coil\n");
+        } else {
+            h = armature_compile_typed_v1(argv[1], fallible_names, fallible, COUNT(fallible), flags);
+        }
     } else if (!strcmp(argv[3], "handles")) {
         h = compile_handles(argv[1], flags, 1);
     } else if (!strcmp(argv[3], "handles-raw")) {
