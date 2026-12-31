@@ -318,7 +318,8 @@ On Linux x86-64, run `scripts/bench-precision.py` to measure private field
 promotion and direct call specialization. See the [baseline and measurement
 limits](docs/precision.md) for compiler time, program time, memory and code size.
 The [managed benchmarks](docs/managed-costs.md) measure unique and shared
-vector updates, checked failures and cleanup during exception unwinding.
+vector updates with C hooks or [Coil runtime vectors](docs/managed-costs.md#coil-runtime-vectors),
+checked failures and cleanup during exception unwinding.
 
 On Linux, run `scripts/bench-parallel.sh` to compare direct graph emission
 with [ordered batches](docs/modules.md#compile-a-list-of-graphs) at one,

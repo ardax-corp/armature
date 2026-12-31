@@ -11,9 +11,10 @@ scripts/bench-managed.py --json target/managed.json
 scripts/bench-cleanup.py
 ```
 
-These fixtures provide their own host hooks. Use them to check generated
+The commands above use C and C++ host hooks. Use them to check generated
 control flow and ownership traffic. Absolute timings include those hooks
 and the benchmark checks. They do not predict costs in the Coil runtime.
+To exercise Coil vectors, use the [runtime mode](#coil-runtime-vectors) below.
 The [precision measurements](precision.md) cover unboxed records and F32
 code separately.
 
@@ -100,3 +101,60 @@ Both guard functions occupied 552 code bytes each, excluding unwind tables.
 All three paths released exactly three owners per call. The timing difference
 between the two exceptional paths includes the observer, reporter and
 different throw sites. This comparison cannot isolate landing pad cost.
+
+
+## Coil runtime vectors
+
+After building the adapter, use the same Coil toolkit to run
+
+```sh
+scripts/bench-managed.py --coil-runtime --json target/coil-values.json
+```
+
+Armature compiles the [typed driver](../benchmarks/managed.c) into a
+native object. A separate [Coil shared library](../benchmarks/runtime_values.coil)
+implements the imported operations on a real `Vec<int>`. The generated
+driver sees opaque handles. The timed executable links the vector library
+and the driver object. It runs independently of the compiler adapter.
+
+Each call creates an owner with 16 elements and capacity 32. The unique
+case appends one element, reads the sum and releases the owner. The shared
+case takes a snapshot first. Its second owner has a separate object with
+the original vector value. After appending, the driver reads both sums
+and releases both owners. The original sum contributes 136 to the shared
+result. The [harness](../benchmarks/runtime_values.c) checks the contents
+and lengths before timing, including a snapshot read after releasing the
+modified object. It verifies the results, destructor counts, handle
+balance and post-collection heap usage for every sample.
+
+The public `coil_set_buffer_allocator` hooks count buffer requests across
+the embedded runtime, including internal overhead. Requested bytes include
+the full new size of each resize. Peak growth is the largest live buffer
+total above the pre-loop baseline. It counts only the size difference
+on successful resize. Object heap chunks, C allocations and allocator
+metadata lie outside these counters. Snapshot and release counts cover
+explicit handle operations. Internal retains and copy-on-write operations
+are unavailable and reported as `null`. A snapshot also incurs a second
+object, extra host calls and a second reduction. Timing the two paths
+cannot isolate the cost of a vector copy.
+
+### Runtime sample
+
+At benchmark revision `868de4c`, using the same adapter binary, compiler,
+host and CPU affinity as the [sample above](#sample-measurements), one
+warmup preceded five samples of 10,000 updates each. Runtime compilation
+used `--release --fold-calls off`. Both typed flags emitted identical
+294-byte function bodies. Median compile time was 745 ± 79 µs for flag 0
+and 1,149 ± 99 µs for flag 1. Compiler peak RSS was 14,768 and 15,708 KiB
+respectively.
+
+| Case | Flag 0 ns/update | Flag 1 ns/update | Buffer allocations / resizes / frees per update | Requested bytes/update | Peak growth in bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unique | 488 ± 42 | 513 ± 29 | 4 / 0 / 4 | 984 | 920 |
+| Shared | 1035 ± 32 | 1206 ± 74 | 8 / 1 / 8 | 2208 | 1216 |
+
+All measured samples started with 210,865 live buffer bytes, ran without
+a cycle collection during timing and had zero live handles, objects and
+heap bytes after explicit collection. All buffers were freed at teardown.
+The two flag settings exercise identical machine code here. Timing variation
+between them illustrates the noise on this shared host.

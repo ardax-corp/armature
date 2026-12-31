@@ -58,12 +58,13 @@ For other addresses the following limits apply.
 
 The portable expansion uses bytes because alignment is unknown. Use
 `UnalignedWords` only when both the target and the memory permit
-unaligned integer accesses. Each expansion loads the entire source
+unaligned integer accesses. Each guarded expansion loads the entire source
 before storing any destination byte. The last piece ends exactly at
 the requested length.
 
 A constant nonpositive count or identical operand IDs yield a constant
-zero without adding blocks. Otherwise a small positive literal adds an
+zero without adding blocks. For addresses that might alias, a small
+positive literal adds an
 address comparison, a transfer block and a continuation. The comparison
 also protects equal addresses supplied through different parameters.
 The pass expands at most eight positive-length calls per original block,
