@@ -175,4 +175,7 @@ fn main() {
     if let Ok(point) = pick_result(bad, good, false) {
         println(point.x.show())?;
     }
+    println(picked_value(Some(a), None, true, b).x.show())?;
+    println(picked_failure(Ok(a), Err(b), false, new Token(11)).x.show())?;
+    println(picked_success(Ok(a), Err(b), true, b).x.show())?;
 }

@@ -1717,10 +1717,67 @@ def tag_field_checks(header, bodies):
         del bodies[name]
 
 
+def owning_transfer_checks(header, archive):
+    options = ["--coil-unwind", "panic", "--defer", "queue_cleanup"]
+    producers = ["pick_option$own", "pick_result$own"]
+    bodies = {name: niche_owned_body(archive, name) for name in producers}
+    for name, producer, flag, payload, drop, miss in [
+        ("picked_value$own", producers[0], 5, 6, 13, 12),
+        ("picked_failure$own", producers[1], 8, 11, 17, 18),
+        ("picked_success$own", producers[1], 8, 9, 16, 15),
+    ]:
+        body = bodies[name] = niche_owned_body(archive, name, pad=True)
+        prefix = header + struct.pack("<I", 2) + bodies[producer]
+
+        def change(fmt, old, new, diagnostic):
+            original = struct.pack(fmt, *old)
+            assert body.count(original) == 1
+            reject(prefix + body.replace(original, struct.pack(fmt, *new)),
+                   diagnostic, producer + "," + name, *options)
+
+        # The match drops only the fallback, the miss only the tagged
+        # result. Neither arm may return a released input or retain twice.
+        change("<B3I", (1, flag, 1, 2), (1, flag, 2, 1), "unguarded MIR niche payload")
+        for token, owner, other in [(drop, 3, 4), (miss, 4, 3)]:
+            change("<BIIB", (53, token, owner, 0), (53, token, other, 0),
+                   "wrong MIR niche release")
+        for value, wrong in [(payload, 3), (3, payload)]:
+            change("<BBIBI", (2, 1, value, 0, 0), (2, 1, wrong, 0, 0),
+                   "wrong MIR consuming selector return")
+        if name == "picked_value$own":
+            # A second miss would discard the payload even on Some.
+            # Use a distinct token to keep the duplicate arm valid SSA.
+            clear = struct.pack("<BQI", 0, 0, 20) + struct.pack("<B3I", 34, 21, 2, 20)
+            cast = struct.pack("<3BII", 6, 2, 3, payload, 4)
+            hit = struct.pack("<II", 2, 4) + clear + struct.pack("<BIIB", 53, drop, 3, 0)
+            hit += cast + struct.pack("<BBIBI", 2, 1, payload, 0, 0)
+            replacement = struct.pack("<II", 2, 1) + struct.pack("<BIIB", 53, drop, 4, 0)
+            replacement += struct.pack("<BBIBI", 2, 1, 3, 0, 0)
+            assert body.count(hit) == 1
+            reject(prefix + body.replace(hit, replacement), "missing MIR consuming selector match",
+                   producer + "," + name, *options)
+        if name == "picked_failure$own":
+            change("<BQI", (0, 1, 9), (0, 0, 9), "wrong MIR niche transfer")
+            change("<3BII", (6, 2, 3, 11, 10), (6, 2, 3, 11, 4), "wrong MIR niche transfer")
+
+    path = Path("target/owned_forward.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    source = Path("adapters/fixtures/forward.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            run = subprocess.run(["target/test-section", arch, ",".join(bodies), path, *options,
+                                  *flags], capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]].strip() for r in rows] == [
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"pick_result(a, b, first)"]
+            Path(f"target/{arch}-owned_forward{suffix}.o").write_bytes(run.stdout)
+
+
 def forward_checks():
     header, bodies = fixture_bodies("forward")
     tag_field_checks(header, bodies)
     archive = Path("target/forward.ccoil").read_bytes()
+    owning_transfer_checks(header, archive)
     prefix = header + struct.pack("<I", 1)
     for name, kind, opposite in [("pick_option", 4, 5), ("pick_result", 5, 4)]:
         own = name + "$own"

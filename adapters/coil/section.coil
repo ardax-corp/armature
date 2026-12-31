@@ -4991,6 +4991,7 @@ impl Reader {
         let payload_reads: Vec<int> = Vec::new();
         let split_owner = -1;
         let selector_fallback = -1;
+        let selector_match = false;
         let selector_clears: HashMap<int, int> = HashMap::new();
         let field_result_body = false;
         let candidates: Vec<int> = Vec::new();
@@ -5154,9 +5155,10 @@ impl Reader {
                 // A consuming caller first drops its unused fallback.
                 let remaining = count;
                 if selector_fallback >= 0 {
-                    if count < 7 || products {
+                    if count < 4 || selector_match {
                         raise "invalid MIR consuming selector arm";
                     }
+                    selector_match = true;
                     self.clear_reference(selector_clears, 2)?;
                     self.niche_drop(block, selector_fallback, context, handler)?;
                     remaining -= 3;
@@ -5167,19 +5169,25 @@ impl Reader {
                     1
                 };
                 let payload = self.niche_cast(block, split_owner, casts, unwraps)?;
-                retained = self.temporary_fields(
-                    block,
-                    split_owner,
-                    payload,
-                    remaining - casts,
-                    context,
-                    handler,
-                    true,
-                    result,
-                    trace,
-                )?;
+                if remaining == casts {
+                    // The cast transfers the selected reference directly.
+                    // Only a field read needs a retain and a parent drop.
+                    retained = payload;
+                } else {
+                    retained = self.temporary_fields(
+                        block,
+                        split_owner,
+                        payload,
+                        remaining - casts,
+                        context,
+                        handler,
+                        true,
+                        result,
+                        trace,
+                    )?;
+                    products = true;
+                }
                 constructed = true;
-                products = true;
                 consumed = count;
             } else if split_owner >= 0 {
                 let (value, moved) = self.niche_exit(
@@ -7245,10 +7253,10 @@ impl Reader {
             block.ended = true;
             blocks.push(block);
         }
-        if selector_fallback >= 0 && !products {
-            raise "missing MIR consuming selector field";
+        if selector_fallback >= 0 && !selector_match {
+            raise "missing MIR consuming selector match";
         }
-        if field_result_body || (products && split_owner >= 0) {
+        if field_result_body || selector_match || (products && split_owner >= 0) {
             let block = blocks[0];
             // The producer can fail before its result becomes live.
             // At the call only a consuming caller owns the fallback.

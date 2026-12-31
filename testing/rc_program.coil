@@ -216,6 +216,16 @@ fn main() {
         if let Err(token) = pick_result(good, bad, n < 0) {
             println(token.x.show())?;
         }
+        // Fresh inputs let each owning wrapper transfer either its payload
+        // or its fallback without retaining the selected token.
+        let fresh: Option<Token> = Some(new Token(n + 51));
+        println(picked_value(fresh, None, n < 0, new Token(n + 52)).x.show())?;
+        let yes: Result<Token, Token> = Ok(new Token(n + 53));
+        let no: Result<Token, Token> = Err(new Token(n + 54));
+        println(picked_failure(yes, no, n < 0, new Token(n + 55)).x.show())?;
+        let hit: Result<Token, Token> = Ok(new Token(n + 56));
+        let miss: Result<Token, Token> = Err(new Token(n + 57));
+        println(picked_success(hit, miss, n < 0, new Token(n + 58)).x.show())?;
         let left = sample(n, -1.25, n < 0);
         let built: Vec<Vec<(int, int)>> = [];
         built.push(build_pairs(n + 9));

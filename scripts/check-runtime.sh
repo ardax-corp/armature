@@ -89,6 +89,7 @@ names=("${selected[@]/#/construct::}"
        child::child child::value child::maybe_child 'child::maybe_child$own'
        child::success_child 'child::success_child$own' child::error_child 'child::error_child$own'
        forward::picked_value forward::picked_failure forward::picked_success
+       'forward::picked_value$own' 'forward::picked_failure$own' 'forward::picked_success$own'
        forward::picked_x forward::failure_x forward::success_x
        forward::picked_empty forward::picked_error forward::choose_option forward::choose_result 'forward::pick_option$own' 'forward::pick_result$own'
        buffers::batch buffers::shifted buffers::shifted_bytes buffers::shifted_flags buffers::shifted_doubles buffers::shifted_singles buffers::prepend_numbers 'buffers::prepend_rows$own' buffers::build_buffers 'buffers::build_rows$own' buffers::choose_batch buffers::select_batch buffers::last_batch 'buffers::workspace$own' buffers::fill_buffers buffers::pack_buffers buffers::encode_words buffers::index_buffers buffers::repeat_buffer buffers::alternate 'buffers::index_buffers$own' 'buffers::repeat_buffer$own' 'buffers::alternate$own' construct::contains_event construct::overlap construct::active_total construct::sum_heads construct::any_positive
@@ -108,6 +109,7 @@ macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_ST
         CHILD_REF CHILD_VALUE MAYBE_CHILD MAYBE_CHILD_OWN
         SUCCESS_CHILD SUCCESS_CHILD_OWN ERROR_CHILD ERROR_CHILD_OWN
         PICKED_VALUE PICKED_FAILURE PICKED_SUCCESS
+        PICKED_VALUE_OWN PICKED_FAILURE_OWN PICKED_SUCCESS_OWN
         PICKED_X FAILURE_X SUCCESS_X
         PICKED_EMPTY PICKED_ERROR CHOOSE_OPTION CHOOSE_RESULT TAKE_OPTION TAKE_RESULT
         BATCH SHIFTED SHIFTED_BYTES SHIFTED_FLAGS SHIFTED_DOUBLES SHIFTED_SINGLES PREPEND_NUMBERS PREPEND_OWN BUILD_BUFFERS BUILD_ROWS CHOOSE_BATCH SELECT_BATCH LAST_BATCH WORKSPACE FILL_BUFFERS PACK_BUFFERS ENCODE_WORDS INDEX_BUFFERS REPEAT_BUFFER ALTERNATE INDEX_OWN REPEAT_OWN ALTERNATE_OWN CONTAINS_EVENT OVERLAP ACTIVE_TOTAL SUM_HEADS ANY_POSITIVE
@@ -147,7 +149,7 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_lanes_to_words,--wrap=coil_native_lane_push,--wrap=coil_native_lane_store,--wrap=coil_native_lane_index,--wrap=coil_native_eq,--wrap=coil_native_str_eq,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 766 lengths 4547 reads 2242 writes 340 retains 3116 releases 1982 empty 263 zero_retains 360 keeps 34 copies 17 views 102 singles 52 unique 187 pushes 214 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 341 fills 3 extends 5 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 766 lengths 4547 reads 2242 writes 340 retains 3116 releases 2084 empty 280 zero_retains 360 keeps 34 copies 17 views 102 singles 52 unique 187 pushes 214 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 341 fills 3 extends 5 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do

@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 3116 retains and 1982 release calls to the
-real runtime. Of these calls, 360 retains and 263 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 3116 retains and 2084 release calls to the
+real runtime. Of these calls, 360 retains and 280 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3866,6 +3866,35 @@ and two immediate return blocks. The adapter verifies the branch that
 guards each payload conversion. No cleanup hook is needed because
 neither arm makes another fallible call. If the helper panics, the
 caller propagates the panic before touching the payload or fallback.
+
+#### Transfer the payload or fallback on last use
+
+When the caller can give up all three references, select the consuming
+entries from the [forwarding example](../adapters/fixtures/forward.coil).
+The archive driver includes their consuming helpers with `--closure`.
+The [C test](../tests/owned_forward.c) checks the order of releases,
+aliases and the cleanup queue.
+
+```bash
+scripts/archive-object.sh target/forward.ccoil --closure \
+    'picked_value$own,picked_failure$own,picked_success$own' \
+    x86_64 target/owned-forward.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables --optimize
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_forward.c target/owned-forward.o -o target/check-owned-forward
+target/check-owned-forward
+```
+
+Pass `(context, a, b, first, fallback)` with the same encodings as
+[above](#return-a-payload-from-a-temporary). Transfer one owner per
+nonempty input and one for the fallback, even when the pointers alias.
+The selector releases the unchosen word. On a match the wrapper
+releases the fallback and returns the payload, clearing the low bit
+of an `Err`. On a miss it releases the original encoded word and
+returns the fallback. Neither path retains a reference.
+
+On success release the returned pointer once. If the selector panics,
+both encoded arguments have already moved into it. Only the fallback
+goes to `queue_cleanup`. Check the context before using the return value.
 
 #### Read a field from a temporary payload
 

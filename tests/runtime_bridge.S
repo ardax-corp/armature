@@ -180,6 +180,9 @@ four_args ERROR_CHILD_OWN, error_child$own, child
 four_args PICKED_VALUE, picked_value, forward
 four_args PICKED_FAILURE, picked_failure, forward
 four_args PICKED_SUCCESS, picked_success, forward
+four_args PICKED_VALUE_OWN, picked_value$own, forward
+four_args PICKED_FAILURE_OWN, picked_failure$own, forward
+four_args PICKED_SUCCESS_OWN, picked_success$own, forward
 three_args PICKED_X, picked_x, forward
 three_args FAILURE_X, failure_x, forward
 three_args SUCCESS_X, success_x, forward
