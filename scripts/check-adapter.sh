@@ -52,13 +52,37 @@ bb0:
 }
 MIR
 sed 's/iconst.i64 6$/iconst.i64 9223372036854775807/' target/folded.mir >target/overflow.mir
+# Range analysis proves 6*7 safe during import, before optional graph
+# optimization. Use a separate dead branch to exercise handler pruning.
+cat >target/unreachable.mir <<'MIR'
+=== mir ===
+;; fn folded
+func @folded(v0: i64) -> i64 {
+bb0:
+    v1 = bconst true
+    brif v1, bb1, bb2
+bb1:
+    return v0
+bb2:
+    v2 = imul v0, v0
+    return v2
+}
+MIR
 for arch in x86_64 aarch64 riscv64; do
-    target/test-import "$arch" folded target/folded.mir report >target/folded.o
-    nm -u target/folded.o | grep -q ' U report$'
-    target/test-import "$arch" folded target/folded.mir report --optimize >target/folded.o
-    test -z "$(nm -u target/folded.o)"
-    target/test-import "$arch" folded target/overflow.mir report --optimize >target/overflow.o
-    nm -u target/overflow.o | grep -q ' U report$'
+    for mode in plain optimized; do
+        flags_opt=()
+        if [[ $mode == optimized ]]; then flags_opt+=(--optimize); fi
+        target/test-import "$arch" folded target/folded.mir report "${flags_opt[@]}" >target/folded.o
+        nm -u target/folded.o >target/folded.undefined
+        test ! -s target/folded.undefined
+        target/test-import "$arch" folded target/overflow.mir report "${flags_opt[@]}" >target/overflow.o
+        nm -u target/overflow.o | grep -q ' U report$'
+    done
+    target/test-import "$arch" folded target/unreachable.mir report >target/unreachable.o
+    nm -u target/unreachable.o | grep -q ' U report$'
+    target/test-import "$arch" folded target/unreachable.mir report --optimize >target/unreachable.o
+    nm -u target/unreachable.o >target/unreachable.undefined
+    test ! -s target/unreachable.undefined
 done
 # Retain literal divisors in MIR so the adapter itself sees each guard.
 division=()
