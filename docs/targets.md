@@ -185,10 +185,18 @@ Construct `armature::machine::Abi` with the following fields in order.
 | `entry_bytes` | Bytes occupied by the stacked return address, zero for a link register |
 | `link` | Link register saved across calls, or -1 for a stacked return address |
 | `preserved` | Ordered list of callee-saved integer registers available for promotion |
+| `frame_limit` | Maximum aligned fixed frame size in bytes, including spills and saves |
 
-The experimental `Abi` constructor now takes `preserved` as its last
-argument. Append `[]` to an existing constructor to keep caller saves
-only. Otherwise supply distinct registers outside `available`, the result,
+Append `frame_limit` after `preserved` in existing constructors. Use
+`4080` for a target that only supports the previous range. Built-in
+targets use `armature::machine::BUILTIN_FRAME_LIMIT` (96 KiB).
+The stack callbacks must also reach incoming arguments above the frame
+and reload spills while the outgoing area is active. Probe large
+allocations in `frame` and keep unwind rules valid throughout the
+adjustment. See [guard pages](memory.md#large-frames-and-guard-pages).
+
+Set `preserved` to `[]` to keep caller saves only.
+Otherwise supply distinct registers outside `available`, the result,
 link, scratch and fixed registers. The allocator stops at the first
 duplicate or conflict with a declared register. Include only registers
 that every instruction callback can encode, including stack accesses.
@@ -393,10 +401,11 @@ A target can reject these functions with `Error::Unsupported` or call
    SP before the call. `stack_bytes` rounds up to a full save word and
    excludes any further padding for call alignment.
 
-   The last six constructor arguments of `Convention` are
+   The last seven constructor arguments of `Convention` are
    `second_integer_result`, `second_float_result`, `buffer`,
-   `mixed_return`, `stack` and `setup`. Existing custom targets can append
-   `ArgumentStack::Words, None` for the original behavior. Provide the second integer return register
+   `mixed_return`, `stack`, `setup` and `variadic`. Use
+   `ArgumentStack::Words, None, Variadic::Unsupported` for a fixed
+   word-based ABI without [variadic calls](calls.md#variadic-c-calls). Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps

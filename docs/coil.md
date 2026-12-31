@@ -2772,7 +2772,7 @@ eventually release it. The adapter passes a temporary buffer of eight-byte
 words to `coil_native_alloc(context, 0, words, count, storage)`. The runtime
 copies integer or floating-point bits for word storage (1) and packs
 booleans or bytes for byte storage (3). Only the runtime needs to know the
-heap layout. The temporary buffer shares the 4080-byte frame budget with
+heap layout. The temporary buffer shares the 96 KiB frame budget with
 spills and other stack slots.
 
 The optimized MIR must end the block with array allocation, unconditional
@@ -4132,7 +4132,7 @@ context first and check its panic flag after every call.
 
 Release each constructor result once using the matching Coil runtime.
 The importer accepts a terminal `alloc.lanes` followed by its retain.
-It stages up to 510 scalar words in the stack frame, with consistent
+It stages up to 12,288 scalar words in the stack frame, with consistent
 types per column. `coil_native_alloc` receives kind 8 and the word count.
 On allocation failure, the adapter skips the retain.
 
@@ -4929,7 +4929,7 @@ instead for standalone traps. Both modes keep the leading context argument.
 The generated function checks bounds before materializing constants
 and filling the stack buffer. Repeated constants share one IR value.
 Elements occupy one byte for booleans and bytes, eight for integers and
-floats. The buffer shares the 4080-byte frame budget with spills.
+floats. The buffer shares the 96 KiB frame budget with spills.
 No temporary owner needs release on either path.
 
 Armature can store one copy of a repeating pattern. The 33-element

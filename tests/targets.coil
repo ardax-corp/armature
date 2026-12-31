@@ -322,3 +322,15 @@ test("local snapshots share target definitions and preserve ordinary output afte
         assert!(code.finish()? == plain);
     }
 }
+
+test("Windows vector adapters can probe more than a page of argument copies") {
+    let writer = (TargetSpec::parse("x86_64-windows")?).open_framed(true)?;
+    let v = Width::I32x4;
+    let params: Vec<Width> = Vec::new();
+    for _ in 0..256 {
+        params.push(v);
+    }
+    let _ = callback(writer, "many", new Prototype(params, v))?;
+    let bytes = writer.object.code.finish()?;
+    assert!(bytes.len() > 0);
+}

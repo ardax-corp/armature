@@ -5,6 +5,10 @@ use armature::immediates::select;
 use armature::Code;
 use armature::ir::Binary;
 
+// Fixed frame budget for the built-in encoders. Outgoing calls and incoming
+// stack parameters are separate and must remain addressable above this range.
+const BUILTIN_FRAME_LIMIT = 98304;
+
 // Integer register convention. Masks use the encoder's register numbers.
 // The pointer register is reserved at block boundaries for parallel copies.
 class Abi {
@@ -17,6 +21,7 @@ class Abi {
     pub entry_bytes: int,
     pub link: int,
     pub preserved: Vec<int>,
+    pub frame_limit: int,
 }
 
 impl Abi {

@@ -1,3 +1,4 @@
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::builtins::float_result;
 use armature::fp::field_stores;
 use armature::passes::last_uses;
@@ -747,7 +748,7 @@ test("homogeneous result markers require a buffer and a compatible emitter") {
             assert!(verify(f).is_err());
         }
         let full = Function::new([w], r);
-        full.output = full.push(Node::StackSlot(4080));
+        full.output = full.push(Node::StackSlot(BUILTIN_FRAME_LIMIT));
         assert!(generate(new Aapcs(), full).is_err());
     }
 }

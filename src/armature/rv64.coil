@@ -42,6 +42,7 @@ use armature::machine::Condition;
 use armature::Code;
 use string::to_bytes;
 use armature::machine::Abi;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::machine::Machine;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -138,6 +139,7 @@ fn machine() -> Machine {
         0,
         1,
         [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+        BUILTIN_FRAME_LIMIT,
     );
     return new Machine(
         abi,
@@ -237,6 +239,26 @@ fn stack_word(Code code, int reg, int slot, bool write) {
 }
 
 fn frame_change(Code code, int size, bool enter) {
+    if enter && size >= 2048 {
+        // Probe with t6 only. The first access is at most 2 KiB below SP,
+        // then one per 4 KiB guard page and one at the exact frame bottom.
+        // Loads into x0 still raise faults. Keep SP unchanged through all
+        // probes so the adjustment remains one instruction for observers.
+        let base = 2;
+        while size > 2048 {
+            i_type(code, 0x13, 31, base, -2048);
+            i_type(code, 0x3003, 0, 31, 0);
+            base = 31;
+            size -= 2048;
+            if size > 2048 {
+                i_type(code, 0x13, 31, 31, -2048);
+                size -= 2048;
+            }
+        }
+        i_type(code, 0x3003, 0, base, -size);
+        i_type(code, 0x13, 2, base, -size);
+        return;
+    }
     let delta = if enter {
         -size
     } else {

@@ -48,7 +48,7 @@ fn trace_stack(Code code, int reg, int slot, bool store) {
 
 fn trace_machine() -> Machine {
     let m = machine();
-    m.abi = new Abi([11], 10, (1 << 10) | (1 << 11), 5, 6, 32, 0, 1, []);
+    m.abi = new Abi([11], 10, (1 << 10) | (1 << 11), 5, 6, 32, 0, 1, [], 4064);
     m.copy = trace_copy;
     m.ret = trace_return;
     m.call = trace_call;

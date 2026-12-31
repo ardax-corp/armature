@@ -1,3 +1,6 @@
+use armature::scalar_graph::emit_scalar_graph;
+use armature::graph::verify_graph;
+use armature::x64::float_target;
 use armature::CallLog;
 use armature::branches::plan_for;
 use armature::branches::Locations;
@@ -224,7 +227,9 @@ test("comparison fusion cannot push an otherwise valid block past the frame limi
         i = i + 1;
     }
     entry.exit = Exit::Branch(cmp, new Edge(1, [sum]), new Edge(1, [sum]));
-    let alloc = new LocalAllocator(native_machine(Native::SystemV64));
+    let limited = native_machine(Native::SystemV64);
+    limited.abi.frame_limit = 4080;
+    let alloc = new LocalAllocator(limited);
     let (regs, frame, saved) = alloc.allocate(entry).unwrap_or((Vec::new(), 0, Vec::new()));
     assert!(frame == 4080 && regs[cmp] >= 0);
 
@@ -232,7 +237,10 @@ test("comparison fusion cannot push an otherwise valid block past the frame limi
     let done = Block::new([w]);
     done.exit = Exit::Return(done.push(Node::Const(Width::F64, 0)));
     let g = new Graph([entry, done], Width::F64);
-    assert!(generate_graph(new SystemV(), g).is_ok());
+    let types = verify_graph(g)?;
+    assert!(emit_scalar_graph(limited, float_target(limited), g, types, None, None).is_ok());
+    limited.abi.frame_limit = 4064;
+    assert!(emit_scalar_graph(limited, float_target(limited), g, types, None, None).is_err());
 }
 
 test("every comparison can be fused or retained for an edge") {

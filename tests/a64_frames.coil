@@ -1,0 +1,109 @@
+use armature::Code;
+use armature::a64::frame_change;
+use armature::a64::local_address;
+use armature::a64::stack_word;
+use armature::a64::fp_memory;
+use armature::builtins::Native;
+use armature::darwin::stack_argument;
+use armature::darwin_unwind::arm_function;
+use armature::elf_unwind::target;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::macho::Module;
+use tests::assert;
+
+fn words(Vec<int> instructions) -> Vec<byte> {
+    let code = Code::reserve(4 * instructions.len());
+    for op in instructions {
+        code.word(op);
+    }
+    return code.finish();
+}
+
+test("AArch64 probes start at 2 KiB and touch every page and the final SP") {
+    let code = Code::reserve(96);
+    frame_change(code, 2032, true);
+    frame_change(code, 2048, true);
+    frame_change(code, 2064, true);
+    frame_change(code, 6144, true);
+    assert!(
+        code.finish() == words(
+            [
+                0xd11fc3ff, 0xd12003ff, 0xf90003ff, 0xd12003ff, 0xf90003ff, 0xd10043ff, 0xf90003ff,
+                0xd12003ff, 0xf90003ff, 0xd14007ff, 0xf90003ff,
+            ],
+        ),
+    );
+    let large = Code::reserve(48);
+    frame_change(large, 65552, true);
+    frame_change(large, 65552, false);
+    assert!(
+        large.finish() == words(
+            [
+                0xd12003ff, 0xf90003ff, 0xd28001f1, 0xd14007ff, 0xf90003ff, 0xd1000631, 0xb5ffffb1,
+                0xd12043ff, 0xf90003ff, 0x914043ff, 0x910043ff,
+            ],
+        ),
+    );
+}
+
+test("AArch64 high spill offsets preserve the cycle temporary across a page carry") {
+    let code = Code::reserve(48);
+    // A load into X17 must leave X16 intact and vice versa.
+    stack_word(code, 17, 8195, false);
+    // The 16-byte temporary push crosses a page boundary here.
+    stack_word(code, 17, 8703, true);
+    local_address(code, 16, 98336);
+    fp_memory(code, false, 2, 31, 98324, false);
+    fp_memory(code, true, 3, 31, 98336, true);
+    assert!(
+        code.finish() == words(
+            [
+                0x914043f1, 0xf9400e31, 0xf81f0ff0, 0x914047f0, 0xf9000611, 0xf84107f0, 0x914063f0,
+                0x91008210, 0x914063f1, 0xbd401622, 0x914063f1, 0xfd001223,
+            ],
+        ),
+    );
+}
+
+test("Apple stack argument offsets include a large frame and natural subword packing") {
+    let code = Code::reserve(24);
+    stack_argument(code, Width::Bool, 6, 98311, false);
+    stack_argument(code, Width::I32, 5, 98324, false);
+    stack_argument(code, Width::I64, 4, 98352, false);
+    assert!(
+        code.finish() ==
+        words([0x914063e6, 0x39401cc6, 0x914063e5, 0xb94014a5, 0x914063e4, 0xf9401884]),
+    );
+}
+
+test("Linux and Apple unwind keep a frame record around the entire probe loop") {
+    let w = Width::I64;
+    let f = Function::new(Vec::new(), w);
+    let slot = f.push(Node::StackSlot(65536));
+    f.output = f.push(Node::Direct("use_buffer", [slot], w));
+    let (format, frames) = target(Native::Aapcs64);
+    let elf = format.function(f)?;
+    let apple = arm_function(f)?;
+    let prefix = words(
+        [
+            0xa9bf7bfd, 0x910003fd, 0xd12003ff, 0xf90003ff, 0xd28001f1, 0xd14007ff, 0xf90003ff,
+            0xd1000631, 0xb5ffffb1, 0xd12003ff, 0xf90003ff,
+        ],
+    );
+    let suffix = words([0x914043ff, 0xa8c17bfd, 0xd65f03c0]);
+    for body in [elf, apple] {
+        for i in 0..prefix.len() {
+            assert!(body.bytes[i] == prefix[i]);
+        }
+        for i in 0..suffix.len() {
+            assert!(body.bytes[body.bytes.len() - suffix.len() + i] == suffix[i]);
+        }
+    }
+    frames.commit(0, elf.bytes.len());
+    assert!(frames.sites.len() == 1);
+    let m = Module::unwind_arm64();
+    let _ = m.function("large", f)?;
+    assert!((m.finish()?).len() > apple.bytes.len());
+}

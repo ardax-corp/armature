@@ -66,7 +66,7 @@ postfix interface remains specific to x86-64 and AArch64.
   extension when widening an unsigned value to I64.
 - Use naturally aligned memory. The target supports the integer loads,
   stores and [narrow operations](memory.md). The shared limits of 256
-  integer arguments and 4,080 bytes of local spills apply. A separate
+  integer arguments and 96 KiB of local spills apply. A separate
   address register handles large stack offsets.
 - [Comparison branches](blocks.md#comparison-branches) use BEQ/BNE,
   BLT/BGE and BLTU/BGEU. Short branches reach −4,096 through +4,092

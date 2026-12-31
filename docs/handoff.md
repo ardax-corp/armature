@@ -730,7 +730,7 @@ supplies a prototype and introduces no link dependency.
 Each live slot has distinct storage for one invocation. Executing the
 same instruction in a loop reuses its storage. Calls can borrow the
 pointer synchronously. Never return it or let a callee retain it beyond
-the invocation. The built-in targets allow up to 4,080 bytes for the
+the invocation. The built-in targets allow up to 96 KiB for the
 shared frame, including spills, alignment padding and other locals.
 Use caller-owned buffers for larger objects. See the [stack layout](memory.md#local-stack-storage).
 

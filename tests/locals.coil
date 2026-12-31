@@ -2,6 +2,7 @@ use tests::{assert, matches};
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::Width;
 use armature::ir::generate;
 use armature::ir::transform;
@@ -29,7 +30,7 @@ test("slot sizes are literals and unused slots do not reserve storage") {
     assert!(generate(new SystemV(), f)? == generate(new SystemV(), clean)?);
     assert!(generate(new Aapcs(), f)? == generate(new Aapcs(), clean)?);
     assert!(generate(new Lp64d(), f)? == generate(new Lp64d(), clean)?);
-    for size in [4081, 9223372036854775807] {
+    for size in [BUILTIN_FRAME_LIMIT + 1, 9223372036854775807] {
         f.nodes[1] = Node::StackSlot(size);
         assert!(matches!(Err(Error::FrameLimit(2)), generate(new Aapcs(), f)));
     }
@@ -42,7 +43,7 @@ test("slot sizes are literals and unused slots do not reserve storage") {
 test("all blocks share a bounded frame and retain independent local slots") {
     let w = Width::I64;
     let entry = Block::new([w]);
-    let first = entry.push(Node::StackSlot(4072));
+    let first = entry.push(Node::StackSlot(BUILTIN_FRAME_LIMIT - 8));
     let _ = entry.push(Node::Store(first, 0));
     entry.exit = Exit::Jump(new Edge(1, [first]));
     let finish = Block::new([w]);
@@ -62,15 +63,15 @@ test("aligned locals validate literals and account for the return address") {
     let w = Width::I64;
     let f = Function::new([w], w);
     let _ = f.push(Node::AlignedSlot(9223372036854775807, 16));
-    let local = f.push(Node::AlignedSlot(4080, 16));
+    let local = f.push(Node::AlignedSlot(BUILTIN_FRAME_LIMIT, 16));
     let _ = f.push(Node::Store(local, 0));
     f.output = f.push(Node::Load(w, local));
     let clean = transform(f, remove_unused)?;
-    assert!(matches!(Node::AlignedSlot(4080, 16), clean.nodes[0]));
+    assert!(clean.nodes[0] == Node::AlignedSlot(BUILTIN_FRAME_LIMIT, 16));
     assert!(generate(new Aapcs(), f).is_ok());
     assert!(generate(new Lp64d(), f).is_ok());
     assert!(matches!(Err(Error::FrameLimit(_)), generate(new SystemV(), f)));
-    f.nodes[1] = Node::AlignedSlot(4080, 8);
+    f.nodes[1] = Node::AlignedSlot(BUILTIN_FRAME_LIMIT, 8);
     assert!(generate(new SystemV(), f).is_ok());
     for a in [-8, 0, 4, 12, 32] {
         f.nodes[1] = Node::AlignedSlot(8, a);

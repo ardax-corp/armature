@@ -404,6 +404,7 @@ impl LocalAllocator {
             },
             abi.result,
             abi.alignment,
+            abi.frame_limit,
             abi.args,
         );
     }

@@ -35,9 +35,9 @@ def cases():
             yield op, bits, a, b, d, 0
         for op, left, n in product(range(1, 10), (0, 1), limits):
             yield 31, bits, op, left, 0, n
-    for op, size in product((22, 23), (16, 2032, 2048, 2064, 4080)):
+    for op, size in product((22, 23), (16, 2032, 2048, 2064, 4080, 6144, 6160, 65536)):
         yield op, 64, 0, 0, 0, size
-    for op, slot in product((24, 25), (0, 255, 256, 257, 509, 755)):
+    for op, slot in product((24, 25), (0, 255, 256, 257, 509, 755, 8192, 12543)):
         yield op, 64, 5, 0, 0, slot
     for op, delta in product((26, 27), (-1048576, -4100, -4096, -4092, 4092, 4096, 4100, 1048572)):
         yield op, 64, 10, 0, 0, delta
@@ -61,7 +61,14 @@ def check():
     decoder = cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64)
     cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
     cpu.mem_map(BASE - 0x100000, 0x240000)
-    cpu.mem_map(SP, 8192)
+    cpu.mem_map(SP - 65536, 65536 + 102400)
+    probes = []
+
+    def record_probe(emu, access, address, size, value, context):
+        assert size == 8 and emu.reg_read(rv.UC_RISCV_REG_SP) == SP
+        probes.append(SP - address)
+
+    cpu.hook_add(u.UC_HOOK_MEM_READ, record_probe, begin=SP - 65536, end=SP - 1)
     pc = BASE
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "requests"
@@ -100,16 +107,23 @@ def check():
             cpu.reg_write(rv.UC_RISCV_REG_T0, MASK)
             if op == 25:
                 cpu.mem_write(SP + 8 * n, struct.pack("<Q", n))
-            cpu.emu_start(pc, pc + size, count=12)
+            probes.clear()
+            cpu.emu_start(pc, pc + size, count=size // 4)
+            assert cpu.reg_read(PC) == pc + size, case
             if op == 0:
                 assert cpu.reg_read(rv.UC_RISCV_REG_X0 + d) == signed(n, bits) & MASK, case
             elif op in (22, 23):
                 assert cpu.reg_read(rv.UC_RISCV_REG_SP) == SP + (-n if op == 22 else n)
+                if op == 22 and n >= 2048:
+                    assert probes and probes[0] <= 2048 and probes[-1] == n, (case, probes)
+                    assert all(0 < b - a <= 4096 for a, b in zip(probes, probes[1:]))
+                else:
+                    assert not probes, (case, probes)
             elif op == 24:
                 assert cpu.mem_read(SP + 8 * n, 8) == bytes([255]) * 8
             else:
                 assert cpu.reg_read(rv.UC_RISCV_REG_T0) == n
-        pc += 64
+        pc += max(64, size)
     assert pos == len(data)
     print("riscv64", count, "encoding cases passed")
 

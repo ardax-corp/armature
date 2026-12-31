@@ -1,0 +1,113 @@
+use armature::Code;
+use armature::elf_unwind::rv_profile;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::rv64::machine;
+use armature::rv64::float_target;
+use armature::rv64::Rv64;
+use tests::assert;
+
+fn signed12(int field) -> int {
+    return (field ^ 2048) - 2048;
+}
+
+test("RV64 probes descend through guard pages without moving SP until the last instruction") {
+    let m = machine();
+    for size in [16, 2032, 2048, 2064, 4096, 4112, 6144, 6160, 65536, 98304] {
+        let code = Code::reserve(32);
+        m.frame(code, size, true);
+        let offset = 0;
+        let last = 0;
+        let sp = 0;
+        for i in 0..(code.offset() / 4) {
+            let ins = code.read_word(4 * i);
+            let src = (ins >> 15) & 31;
+            let dst = (ins >> 7) & 31;
+            assert!(src == 2 || src == 31);
+            let address = if src == 2 {
+                sp
+            } else {
+                offset
+            };
+            address += signed12(ins >> 20);
+            if (ins & 0x707f) == 0x3003 {
+                assert!(dst == 0 && address < last && address >= -size);
+                assert!(
+                    last - address <= if last == 0 {
+                        2048
+                    } else {
+                        4096
+                    },
+                );
+                last = address;
+            } else {
+                assert!((ins & 0x707f) == 0x13);
+                if dst == 2 {
+                    assert!((i + 1) * 4 == code.offset());
+                    sp = address;
+                } else {
+                    assert!(dst == 31);
+                    offset = address;
+                }
+            }
+        }
+        assert!(sp == -size);
+        if size >= 2048 {
+            assert!(last == sp);
+        } else {
+            assert!(last == 0 && code.offset() == 4);
+        }
+    }
+}
+
+test("large stack addresses preserve both integer spill temporaries and FP register 31") {
+    let m = machine();
+    let fp = float_target(m);
+    assert!((m.abi.available & (1 << 31)) == 0);
+    for off in [2048, 4088, 65536, 96256, 98304 + 2040] {
+        let code = Code::reserve(48);
+        m.stack(code, 5, off / 8, false);
+        m.stack(code, 6, off / 8, true);
+        fp.memory(code, true, 31, 2, off, false);
+        fp.memory(code, true, 31, 2, off, true);
+        assert!(code.offset() == 48);
+        for i in 0..4 {
+            let pos = i * 12;
+            let upper = code.read_word(pos);
+            assert!((upper & 4095) == 0xfb7); // LUI t6
+            assert!(code.read_word(pos + 4) == 0x01f10fb3); // ADD t6, sp, t6
+            let access = code.read_word(pos + 8);
+            assert!(((access >> 15) & 31) == 31);
+            let fields = [0x3003, 0x3023, 0x3007, 0x3027];
+            let registers = [5, 6, 31, 31];
+            assert!((access & 0x707f) == fields[i]);
+            let low = access >> 20;
+            let reg = (access >> 7) & 31;
+            if i % 2 == 1 {
+                low = ((access >> 20) & 0xfe0) | reg;
+                reg = (access >> 20) & 31;
+            }
+            assert!(reg == registers[i] && (upper & -4096) + signed12(low) == off);
+        }
+    }
+}
+
+test("LP64D and RVV anchor the CFA to s0 before probing a 64 KiB local frame") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(65536));
+    let _ = f.push(Node::StoreAt(p, 65528, 0));
+    f.output = f.push(Node::LoadAt(w, p, 65528));
+    for cpu in [Rv64::baseline(), Rv64::with_v()] {
+        let (target, frames, _) = rv_profile(cpu);
+        let code = Code::resume_artifact(target.function(f)?);
+        assert!(code.read_word(12) == 0x01010413); // ADDI s0, sp, 16
+        assert!(code.read_word(16) == 0x80010f93); // ADDI t6, sp, -2048
+        let rules = frames.trace.rules.finish();
+        let prefix: Vec<byte> = [0x44, 0x0e, 16, 0x44, 0x81, 1, 0x44, 0x88, 2, 0x44, 0x0c, 8, 0];
+        for i in 0..prefix.len() {
+            assert!(rules[i] == prefix[i]);
+        }
+    }
+}

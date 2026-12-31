@@ -251,7 +251,7 @@ zero-extends it to I64 for an integer sum.
 For both incoming and outgoing calls, the first eight floating parameters share one sequence across F32 and F64.
 Integer and pointer parameters advance a separate sequence. Declaration
 order determines which values overflow. All stack arguments occupy eight-byte
-slots. The limit is 256 total parameters and 4,080 bytes of local spills.
+slots. The limit is 256 total parameters and 96 KiB of local spills.
 
 | Linux target | Required instructions for floats | Floating arguments | Floating result | After eight floats |
 | --- | --- | --- | --- | --- |

@@ -1609,8 +1609,9 @@ Use scalar wrappers for I128 interfaces. [Inline vector kernels](vectors.md#inli
 can use XMM0–5 in integer-only functions, just like
 [standalone vector functions](vectors.md#selecting-the-platform-vector-abi).
 When scalar values use SIMD registers, inline kernels use XMM4 and XMM5.
-Kernels that exceed the available registers expand to scalar operations. Large local and outgoing allocations probe the stack in
-steps of at most 2 KiB before moving RSP. For [variadic C calls](calls.md#variadic-c-calls), the caller
+Kernels that exceed the available registers expand to scalar operations.
+Large local and outgoing allocations [probe the stack](memory.md#large-frames-and-guard-pages)
+before moving RSP. For [variadic C calls](calls.md#variadic-c-calls), the caller
 also populates the integer registers for floating-point arguments in
 the first four positions. DLL import tables are still pending.
 

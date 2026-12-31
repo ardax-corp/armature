@@ -1,3 +1,4 @@
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use coil::children::ChildBranch;
 use coil::children::child_prefix;
 use coil::children::child_guards;
@@ -1442,7 +1443,7 @@ impl Reader {
         let token = self.value(Width::Bool)?;
         let slot = self.word()?;
         self.pad_word(alias)?;
-        if slot >= 4080 / 8 || !self.homes.insert(slot) {
+        if slot >= BUILTIN_FRAME_LIMIT / 8 || !self.homes.insert(slot) {
             raise "invalid MIR builder home";
         }
         if slot >= self.home_limit {
@@ -2464,7 +2465,7 @@ impl Reader {
         }
         self.expect(0)?;
         let count = self.word()?;
-        if count == 0 || count > 4080 || count > (self.data.len() - self.at) / 4 {
+        if count == 0 || count > BUILTIN_FRAME_LIMIT || count > (self.data.len() - self.at) / 4 {
             raise "invalid MIR temporary size";
         }
         let elements: Vec<int> = Vec::with_capacity(count);
@@ -4281,7 +4282,9 @@ impl Reader {
             raise "unsupported MIR lane allocation shape";
         }
         let count = self.word()?;
-        if count % 2 != 0 || count > 4080 / 8 || count > (self.data.len() - self.at) / 4 {
+        if count % 2 != 0 ||
+           count > BUILTIN_FRAME_LIMIT / 8 ||
+           count > (self.data.len() - self.at) / 4 {
             raise "invalid MIR lane word count";
         }
         let zero = self.temporary(block, Node::Const(Width::I64, 0));
@@ -4329,7 +4332,9 @@ impl Reader {
         }
         self.expect(0)?; // MirAllocKind::Array
         let count = self.word()?;
-        if (empty_only && count != 0) || count > (self.data.len() - self.at) / 4 || count > 4080 / 8 {
+        if (empty_only && count != 0) ||
+           count > (self.data.len() - self.at) / 4 ||
+           count > BUILTIN_FRAME_LIMIT / 8 {
             raise "invalid MIR array size";
         }
         let kind = self.temporary(block, Node::Const(Width::I64, 0));
@@ -6784,7 +6789,8 @@ impl Reader {
             1
         };
         if elements.len() > 0 {
-            if element_homes != self.home_limit || element_homes + temporaries.len() > 4080 / 8 {
+            if element_homes != self.home_limit ||
+               element_homes + temporaries.len() > BUILTIN_FRAME_LIMIT / 8 {
                 raise "invalid MIR element home layout";
             }
             if builder {
@@ -6822,7 +6828,7 @@ impl Reader {
             for key in constructors {
                 appends.push(0);
             }
-            if element_homes + owners.len() > 4080 / 8 {
+            if element_homes + owners.len() > BUILTIN_FRAME_LIMIT / 8 {
                 raise "too many MIR builder cleanup words";
             }
             blocks = verify_elements(

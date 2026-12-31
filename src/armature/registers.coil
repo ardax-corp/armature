@@ -2,6 +2,7 @@ use armature::flow::filled;
 use armature::ir::call_inputs;
 use armature::ir::variable_inputs;
 use armature::machine::Machine;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::operands;
 use armature::ir::Error;
 use armature::passes::live_until;
@@ -46,6 +47,7 @@ fn assign(
         -1,
         -1,
         16,
+        BUILTIN_FRAME_LIMIT,
         args,
     )?;
     return Ok(regs);
@@ -111,6 +113,7 @@ fn layout_with<T: Inputs>(
         return_id,
         result_reg,
         alignment,
+        BUILTIN_FRAME_LIMIT,
         args,
     );
 }
@@ -127,6 +130,7 @@ fn layout_native<T: Inputs>(
     int return_id,
     int result_reg,
     int alignment,
+    int frame_limit,
     Vec<int> outgoing,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
@@ -143,6 +147,7 @@ fn layout_native<T: Inputs>(
         return_id,
         result_reg,
         alignment,
+        frame_limit,
         outgoing,
     );
     if direct.is_ok() {
@@ -158,6 +163,7 @@ fn layout_native<T: Inputs>(
         return_id,
         result_reg,
         alignment,
+        frame_limit,
         outgoing,
     )?;
     // Only native layouts have a prologue that can save register inputs.
@@ -354,10 +360,13 @@ fn place(
     int return_id,
     int result_reg,
     int alignment,
+    int frame_limit,
     Vec<int> outgoing,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
+    // Round down before counting slots so alignment padding also fits.
+    let slot_limit = (frame_limit & -alignment) / 8;
     // Both grow independently on first use. Leaf blocks without spills
     // only need to return the one empty vector of call masks.
     let recycled = saved;
@@ -390,6 +399,9 @@ fn place(
             free = free & ~(1 << dst);
             regs.push(dst);
         } else if spill {
+            if slots >= slot_limit {
+                raise Error::FrameLimit(id);
+            }
             regs.push(FIRST_SLOT + slots);
             slots = slots + 1;
         } else {
@@ -546,7 +558,7 @@ fn place(
             } else if recycled.len() > 0 {
                 dst = recycled.pop() ?? -1;
             } else {
-                if slots >= 510 {
+                if slots >= slot_limit {
                     raise Error::FrameLimit(id);
                 }
                 dst = FIRST_SLOT + slots;
@@ -561,7 +573,7 @@ fn place(
 
 fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let abi = target.abi;
-    return layout_with(
+    return layout_native(
         target,
         f.params.len(),
         f.nodes,
@@ -572,6 +584,8 @@ fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), E
         f.output,
         abi.result,
         abi.alignment,
+        abi.frame_limit,
+        abi.args,
     );
 }
 

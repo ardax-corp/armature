@@ -47,6 +47,7 @@ use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::machine::Machine;
 use armature::machine::Abi;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::Code;
 use armature::ir::Backend;
 use armature::ir::Function;
@@ -775,6 +776,7 @@ fn machine() -> Machine {
         0,
         30,
         [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        BUILTIN_FRAME_LIMIT,
     );
     return new Machine(
         abi,
@@ -809,34 +811,104 @@ fn copy_reg(Code code, int dst, int src) {
     code.word(0xaa0003e0 | (src << 16) | dst);
 }
 
+// Split large stack displacements at a page boundary. Register 31 is
+// SP in ADD-immediate but XZR in ADD-shifted-register.
+fn stack_page(Code code, int dst, int offset) {
+    code.word(0x914003e0 | ((offset >> 12) << 10) | dst);
+}
+
 fn local_address(Code code, int dst, int offset) {
-    code.word(0x910003e0 | (offset << 10) | dst); // ADD Xd, SP, #offset
+    let base = 31;
+    if offset >= 4096 {
+        stack_page(code, dst, offset);
+        offset = offset & 4095;
+        if offset == 0 {
+            return;
+        }
+        base = dst;
+    }
+    code.word(0x91000000 | (offset << 10) | (base << 5) | dst);
+}
+
+// Reuse the destination of an integer load for the address so a second
+// reload cannot corrupt an operand or a store address in the other scratch.
+fn stack_memory(Code code, int op, int reg, int offset, int bytes, bool store, bool fp) {
+    let base = 31;
+    if offset >= 4096 * bytes {
+        base = if fp || store {
+            17
+        } else {
+            reg
+        };
+        if store && !fp && reg == 17 {
+            // During a stack-to-stack cycle X16 may hold the displaced
+            // value. Save it without borrowing an FP register or changing
+            // the frame pointer used by both DWARF and compact unwind.
+            code.word(0xf81f0ff0); // STR X16, [SP, #-16]!
+            base = 16;
+            offset += 16;
+        }
+        stack_page(code, base, offset);
+        offset = offset & 4095;
+    }
+    code.word(op | ((offset / bytes) << 10) | (base << 5) | reg);
+    if store && !fp && base == 16 {
+        code.word(0xf84107f0); // LDR X16, [SP], #16
+    }
 }
 
 fn stack_word(Code code, int reg, int slot, bool store) {
-    let op = 0xf94003e0;
-    if store {
-        op = 0xf90003e0;
+    let op = if store {
+        0xf9000000
+    } else {
+        0xf9400000
+    };
+    stack_memory(code, op, reg, slot * 8, 8, store, false);
+}
+
+// A caller's small frame may leave almost 2 KiB untouched. Probe after
+// the first 2 KiB, every full 4 KiB thereafter, and at the exact bottom.
+// Keep SP aligned and X29 stable throughout, even inside the probe loop.
+fn probe(Code code, int size) {
+    code.word(0xd12003ff); // SUB SP, SP, #2048
+    code.word(0xf90003ff); // STR XZR, [SP]
+    size -= 2048;
+    let pages = size >> 12;
+    if pages > 2 {
+        code.word(0xd2800011 | (pages << 5)); // MOVZ X17, #pages
+        code.word(0xd14007ff); // SUB SP, SP, #1, LSL #12
+        code.word(0xf90003ff);
+        code.word(0xd1000631); // SUB X17, X17, #1
+        code.word(0xb5ffffb1); // CBNZ X17, .-12
+    } else {
+        for _ in 0..pages {
+            code.word(0xd14007ff);
+            code.word(0xf90003ff);
+        }
     }
-    code.word(op | (slot << 10) | reg);
+    if (size & 4095) != 0 {
+        code.word(0xd10003ff | ((size & 4095) << 10));
+        code.word(0xf90003ff);
+    }
 }
 
 fn frame_change(Code code, int size, bool enter) {
-    let op = 0x910003ff;
     if enter {
-        op = 0xd10003ff;
+        if size >= 2048 {
+            probe(code, size);
+        } else {
+            code.word(0xd10003ff | (size << 10));
+        }
+        return;
     }
-    // Large outgoing frames can include both a full argument list
-    // and private copies of every owner. Use the shifted immediate for
-    // whole pages, keeping SP aligned between the two instructions.
     if size >= 4096 {
-        code.word(op | (1 << 22) | ((size >> 12) << 10));
+        code.word(0x914003ff | ((size >> 12) << 10));
         size = size & 4095;
         if size == 0 {
             return;
         }
     }
-    code.word(op | (size << 10));
+    code.word(0x910003ff | (size << 10));
 }
 
 fn jump(Code code, int condition) -> int {
@@ -1166,19 +1238,16 @@ fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
     if !store {
         op = op | (1 << 22);
     }
-    code.word(
-        memory_word(
-            code,
-            op,
-            base,
-            off,
-            if wide {
-                8
-            } else {
-                4
-            },
-        ) | reg,
-    );
+    let bytes = if wide {
+        8
+    } else {
+        4
+    };
+    if base == 31 {
+        stack_memory(code, op, reg, off, bytes, store, true);
+    } else {
+        code.word(memory_word(code, op, base, off, bytes) | reg);
+    }
 }
 
 fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {

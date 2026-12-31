@@ -1001,7 +1001,7 @@ during register allocation, so a separate cleanup pass is optional.
 | `RegisterPressure(id)` | A register-only allocator ran out of registers |
 | `InvalidSlot(id, bytes)` | A [local object](memory.md#local-stack-storage) needs a positive byte count |
 | `InvalidAlignment(id, alignment)` | Use 8 or 16 bytes and check the target stack alignment |
-| `FrameLimit(id)` | Spills, local objects and padding exceed the 4,080-byte fixed frame limit |
+| `FrameLimit(id)` | Spills, local objects and padding exceed the target’s fixed frame limit (96 KiB on built-in targets) |
 | `BadSymbol` | A symbol name is empty or contains a NUL |
 | `Unsupported(reason)` | A target declined a feature |
 
@@ -1027,10 +1027,11 @@ On x86-64, division, remainder and high-half multiplication may use up to 16 ext
 stack bytes to preserve registers. These saves are restored before the
 result is spilled. Calls also use temporary space. No configuration is required.
 
-The fixed frame allows up to 4,080 bytes, shared by spills and
-[local objects](memory.md#local-stack-storage). This
-keeps the adjustment within a single AArch64 immediate and below one
-4 KiB page. If you hit the limit, consume intermediate values earlier.
+Built-in targets share a 96 KiB fixed frame budget across spills,
+[local objects](memory.md#local-stack-storage), result storage,
+callee saves and alignment padding. Outgoing arguments and caller saves
+use additional temporary space. To reduce a frame, consume intermediate
+values earlier or pass large buffers by address.
 Live stack parameters can also occupy spill slots. Run the following to inspect a function with 36 live sums.
 
 ```sh

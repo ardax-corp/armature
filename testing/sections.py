@@ -1063,7 +1063,7 @@ def lane_writes(header, bodies):
         (1 << 63, 0, 4, "unsupported MIR lane allocation shape"),
         (0, 1, 4, "unsupported MIR lane allocation shape"),
         (0, 0, 3, "invalid MIR lane word count"),
-        (0, 0, 512, "invalid MIR lane word count"),
+        (0, 0, 12290, "invalid MIR lane word count"),
     ]:
         bad = struct.pack("<BIBQBI", 16, 2, 9, mask, more, count)
         reject(data.replace(alloc, bad), error, "make_pairs", *args)
@@ -1986,7 +1986,7 @@ def arrays():
     for old, new, error in [
         (alloc, alloc[:-4] + struct.pack("<I", 2), "unsupported MIR array storage"),
         (floats, floats[:-4] + struct.pack("<I", 3), "unsupported MIR array storage"),
-        (alloc, alloc[:6] + struct.pack("<I", 511) + alloc[10:], "invalid MIR array size"),
+        (alloc, alloc[:6] + struct.pack("<I", 12289) + alloc[10:], "invalid MIR array size"),
         (alloc, alloc[:1] + bytes(4) + alloc[5:], "expected MIR array result"),
         (alloc, alloc[:10] + struct.pack("<I", 2) + alloc[14:], "unsupported MIR type 3"),
         (alloc + inc, alloc + bytes([53]) + inc[1:], "missing MIR result retain"),

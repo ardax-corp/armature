@@ -184,8 +184,24 @@ fn main() {
   for x86-64's return address. The frame rounds up to 16 bytes on
   built-in targets. A single 16-byte object aligned to 16 needs
   32 bytes on x86-64 and 16 on AArch64 and RV64.
-  Code generation returns `Error::FrameLimit` above 4,080 bytes. For
-  larger buffers, pass a pointer to caller-owned storage.
+  Built-in targets return `Error::FrameLimit` when the fixed frame
+  exceeds 96 KiB (98,304 bytes). A 64 KiB buffer leaves up to 32 KiB
+  for spills, saved registers, private results, padding and other locals.
+  Pass larger buffers by address.
+
+### Large frames and guard pages
+
+A stack allocation of at least 2 KiB touches memory 2 KiB below the
+starting stack pointer, at intervals of at most 4 KiB thereafter, and at
+the bottom of the allocation. These probes let a guard page catch
+overflow. They do not ensure that the thread has enough stack for
+recursion, callees or temporary call storage. Size the thread stack for
+the deepest call chain. Enable unwind tables on the object writer to
+walk through generated frames.
+
+See [the large-frame example](../testing/large_frames.coil). Run
+`scripts/check-graph-runtime.sh large_frames --cross` on Linux to test
+a stack walk, a protected page and a spill-heavy call on all three CPUs.
 
 ## C structs and arrays
 

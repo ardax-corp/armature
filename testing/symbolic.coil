@@ -1,3 +1,4 @@
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::is_comparison;
 use armature::preserve::function_plan;
 use armature::machine::Machine;
@@ -175,7 +176,10 @@ fn check_with(
     bool external,
     int kept,
 ) -> Result<bool, string> {
-    if regs.len() != b.params.len() + b.nodes.len() || frame < 0 || frame > 4080 || frame % 16 != 0 {
+    if regs.len() != b.params.len() + b.nodes.len() ||
+       frame < 0 ||
+       frame > BUILTIN_FRAME_LIMIT ||
+       frame % 16 != 0 {
         raise "invalid layout size";
     }
     let needs_scratch = frame > 0;
@@ -211,7 +215,7 @@ fn check_with(
         Native::Aapcs64 => [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
         Native::Lp64d => [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
     };
-    if kept < 0 || kept > preserved.len() || frame + kept * 8 > 4080 {
+    if kept < 0 || kept > preserved.len() || frame + kept * 8 > BUILTIN_FRAME_LIMIT {
         raise "invalid callee saves";
     }
     let kept_mask = 0;

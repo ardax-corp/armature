@@ -1,3 +1,4 @@
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use coil::mir::{Source, position};
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -57,7 +58,7 @@ fn local_array(
     };
     let count = stored_count(elements);
     let bytes = count * stride;
-    if bytes > 4080 {
+    if bytes > BUILTIN_FRAME_LIMIT {
         raise "invalid MIR temporary size";
     }
     let entry = Block::new(params);

@@ -421,8 +421,9 @@ fn main() {
   been read. The adapter receives the function pointer, destination and
   cell base as three I64 values and returns the destination address.
   Scalar cells use the first four or eight bytes. No heap is involved.
-- The outgoing adapter frame is limited to 4080 bytes on x86-64
-  and Arm64. LP64D uses Armature's ordinary scalar and I128 call lowering,
+- On x86-64 and Arm64 the outgoing adapter fits all 256 parameters,
+  including Windows x64 private copies. Large allocations use the
+  target's [stack probes](memory.md#large-frames-and-guard-pages). LP64D uses Armature's ordinary scalar and I128 call lowering,
   including its limits on expanded argument slots. Large signatures or
   callers can also reach the target's local frame limit.
 

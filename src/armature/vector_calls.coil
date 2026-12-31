@@ -1,6 +1,7 @@
 // Fixed C vector callbacks. The ordinary typed caller passes three pointers:
 // callback, destination, and one 16-byte input cell per argument.
 use armature::Code;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::records::Sink;
 use armature::ir::check_address;
 use armature::ir::check_symbol;
@@ -188,8 +189,7 @@ fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
     let win = abi == PlatformAbi::WindowsX64;
     let x86 = win || abi == PlatformAbi::LinuxSystemV || abi == PlatformAbi::MacX86_64;
     let frame = (outgoing(abi, sig.params) + 8 + 15) & -16;
-    // Keep Windows below one guard page and Arm in the immediate range.
-    if frame > 4080 {
+    if frame > BUILTIN_FRAME_LIMIT {
         raise Error::Unsupported("vector callback exceeds the outgoing frame limit");
     }
     let slot = frame / 8 - 1;

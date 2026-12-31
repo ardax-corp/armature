@@ -47,7 +47,7 @@ fn choose(Abi abi, Vec<int> scores, int frame) -> (int, int) {
             break;
         }
         occupied = occupied | (1 << dst);
-        if abi.aligned(frame + (count + 1) * 8) > 4080 {
+        if abi.aligned(frame + (count + 1) * 8) > abi.frame_limit {
             break;
         }
         let best = -1;

@@ -1,3 +1,4 @@
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::Unary;
 use armature::rv64::Lp64d;
 use armature::x64::function_layout;
@@ -146,22 +147,28 @@ test("frame cap checked at the first unencodable value") {
     let nodes: Vec<Node> = Vec::new();
     let roots: Vec<int> = Vec::new();
     let args: Vec<int> = Vec::new();
-    while nodes.len() < 511 {
+    let limit = BUILTIN_FRAME_LIMIT;
+    let values = limit / 8 + 1;
+    while nodes.len() < values {
         roots.push(nodes.len());
         nodes.push(Node::Const(Width::I64, 42));
     }
     match plan(0, nodes, roots, args, 1, 0) {
         Ok(pair) => {
             let (locations, size) = pair;
-            assert!(size == 4080);
+            assert!(size == limit);
         },
         Err(_) => {
             raise "maximum frame failed";
         },
     }
-    roots.push(511);
+    roots.push(values);
     nodes.push(Node::Const(Width::I64, 43));
-    assert!(matches!(Err(Error::FrameLimit(511)), plan(0, nodes, roots, args, 1, 0)));
+    if let Err(Error::FrameLimit(id)) = plan(0, nodes, roots, args, 1, 0) {
+        assert!(id == values);
+    } else {
+        raise "expected a frame limit on the next live value";
+    }
 }
 
 test("native backends accept 256 parameters and reject 257") {

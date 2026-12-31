@@ -1,0 +1,50 @@
+// Exercise stack arguments, aligned locals and a call with a 64 KiB object live.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w, w, w, w, w, w, w]);
+    let buf = b.push(Node::StackSlot(65536));
+    let extra = b.push(Node::AlignedSlot(16, 16));
+    let _ = b.push(Node::Store(buf, 1));
+    let _ = b.push(Node::StoreAt(buf, 65528, 9));
+    let _ = b.push(Node::Store(extra, 8));
+    let value = b.push(Node::Call(0, [buf, extra], w));
+    let last = b.push(Node::LoadAt(w, buf, 65528));
+    let sum = b.push(Node::Apply(Binary::Add, value, last));
+    b.exit = Exit::Return(sum);
+    let _ = m.graph("large_frame", new Graph([b], w))?;
+    // Keep 540 loaded values across a call, exceeding 510 spill slots
+    // on every built-in target. The callback overwrites the source array.
+    let pressure = Block::new([w, w]);
+    let live: Vec<int> = Vec::with_capacity(540);
+    for i in 0..540 {
+        live.push(pressure.push(Node::LoadAt(w, 1, i * 8)));
+    }
+    let total = pressure.push(Node::Call(0, [1], w));
+    for id in live {
+        total = pressure.push(Node::Apply(Binary::Add, total, id));
+    }
+    pressure.exit = Exit::Return(total);
+    let _ = m.graph("spill_frame", new Graph([pressure], w))?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

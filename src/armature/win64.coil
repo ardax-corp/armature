@@ -1,6 +1,7 @@
-// Non-variadic Windows x64. Only the volatile registers are allocatable.
+// Windows x64. Only the volatile registers are allocatable.
 // R10/R11 and XMM4/XMM5 are scratch. Keep XMM6-XMM15 untouched.
 pub use armature::win64_record::Record;
+pub use armature::x64::frame_change as checked_frame;
 use armature::Artifact;
 use armature::Code;
 use armature::convention::Variadic;
@@ -21,6 +22,7 @@ use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::generate_artifact;
 use armature::machine::Abi;
+use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
@@ -33,36 +35,10 @@ use armature::x64::float_target;
 use armature::x64::machine;
 use armature::x64::setup_frame;
 use armature::x64::return_frame;
-use armature::x64::frame_change;
 use armature::x64::saturate_with;
 use armature::x64::unary_with;
 
 class Win64 {}
-
-// There are at most two downward adjustments between return-address
-// pushes (locals and outgoing calls). Both are multiples of eight.
-// Two unprobed steps plus the push span at most 2040 + 2040 + 8 bytes.
-// For larger steps touch each half-page and the bottom before moving RSP.
-fn checked_frame(Code code, int size, bool enter) {
-    if enter && size >= 2048 {
-        let depth = 2048;
-        while true {
-            if depth > size {
-                depth = size;
-            }
-            // TEST dword ptr [rsp - depth], eax. No register clobbers.
-            code.emit(0x85);
-            code.emit(0x84);
-            code.emit(0x24);
-            code.word(-depth);
-            if depth == size {
-                break;
-            }
-            depth = depth + 2048;
-        }
-    }
-    frame_change(code, size, enter);
-}
 
 fn symbol_address(Code code, int dst, string name) {
     rip_address(code, dst, name, false);
@@ -71,9 +47,8 @@ fn symbol_address(Code code, int dst, string name) {
 fn target() -> Machine {
     let m = machine();
     m.address = symbol_address;
-    m.frame = checked_frame;
     m.ret = return_frame;
-    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 16, -1, []);
+    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 16, -1, [], BUILTIN_FRAME_LIMIT);
     return m;
 }
 

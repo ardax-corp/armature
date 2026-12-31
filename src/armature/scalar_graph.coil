@@ -517,7 +517,9 @@ fn preserve_loop_inputs(
     int frame,
     bool tracked,
 ) -> Result<int, Error> {
-    if (t.abi.setup.is_some() && !tracked) || m.abi.preserved.len() == 0 || frame >= 4080 {
+    if (t.abi.setup.is_some() && !tracked) ||
+       m.abi.preserved.len() == 0 ||
+       frame >= m.abi.frame_limit {
         return Ok(0);
     }
     let backward = false;
@@ -765,7 +767,7 @@ fn plan_blocks(
         }
         locals = locals + plan.local_bytes;
         wide = wide + plan.aligned_bytes;
-        if locals + wide > 4080 - frame {
+        if locals + wide > m.abi.frame_limit - frame {
             raise Error::FrameLimit(index);
         }
         plans.push(plan);

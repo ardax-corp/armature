@@ -49,5 +49,10 @@ test("frame budget applies to physical storage while bounds use logical length")
     assert!(graph.blocks[0].nodes[0] == Node::Const(w, 600));
     assert!(graph.blocks[1].nodes[0] == Node::StackSlot(24));
     ids[599] = 1;
+    let large = local_array([w, w, w, w], Vec::new(), ids, 3, w, 1, "", 12)?;
+    assert!(large.blocks[1].nodes[0] == Node::StackSlot(4800));
+    while ids.len() <= 12288 {
+        ids.push(0);
+    }
     assert!(local_array([w, w, w, w], Vec::new(), ids, 3, w, 1, "", 12).is_err());
 }

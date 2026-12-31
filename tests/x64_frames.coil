@@ -1,0 +1,95 @@
+use armature::Code;
+use armature::compile_unit::compile;
+use armature::compiled::Unwind;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use armature::x64::frame_change;
+use tests::assert;
+
+fn word(Vec<byte> bytes, int at) -> int {
+    let n = 0;
+    for i in 0..4 {
+        n |= (bytes[at + i] as int) << (8 * i);
+    }
+    return n;
+}
+
+// Decode the actual memory operands. A prior allocation can leave RSP
+// 2040 bytes below the most recent probe, with a CALL still to follow.
+fn probes(Vec<byte> bytes, int at, int size) -> Result<int, string> {
+    let last = -2040;
+    while bytes[at] == 0x85 as byte {
+        assert!(bytes[at + 1] == 0x84 as byte && bytes[at + 2] == 0x24 as byte);
+        let depth = 0x100000000 - word(bytes, at + 3);
+        assert!(depth > last && depth - last <= 4096 && depth <= size);
+        last = depth;
+        at += 7;
+    }
+    if size >= 2048 {
+        assert!(last == size);
+    } else {
+        assert!(last == -2040 && size - last + 8 <= 4096);
+    }
+    assert!(bytes[at] == 0x48 as byte && bytes[at + 1] == 0x81 as byte);
+    assert!(bytes[at + 2] == 0xec as byte && word(bytes, at + 3) == size);
+    return Ok(at + 7);
+}
+
+test("x64 probes downward before adjusting RSP and releases in one step") {
+    for size in [2040, 2048, 2064, 4080, 4096, 6144, 6160, 65536, 98304] {
+        let code = Code::reserve(256);
+        frame_change(code, size, true);
+        frame_change(code, size, false);
+        let bytes = code.finish();
+        let at = probes(bytes, 0, size)?;
+        assert!(bytes.len() == at + 7 && bytes[at + 2] == 0xc4 as byte);
+        assert!(word(bytes, at + 3) == size);
+    }
+}
+
+test("x64 large frames probe below an established frame pointer on all object formats") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let p = b.push(Node::StackSlot(65536));
+    let _ = b.push(Node::StoreAt(p, 65528, 0));
+    let result = b.push(Node::Direct("walk", [p], w));
+    b.exit = Exit::Return(result);
+    let g = new Graph([b], w);
+    for arch in ["x86_64", "x86_64-macos", "x86_64-windows"] {
+        let spec = TargetSpec::parse(arch)?;
+        let body = compile(spec, true, g)?;
+        let bytes = body.artifact().bytes;
+        assert!(word(bytes, 0) == 0xe5894855); // PUSH RBP; MOV RBP, RSP
+        let start = probes(bytes, 4, 65536)?;
+        let calls = body.call_sites()?;
+        assert!(calls.len() == 1);
+        let (pc, symbol) = calls[0];
+        assert!(pc >= start && symbol == "walk" && bytes[pc] == 0xe8 as byte);
+        let end = bytes.len();
+        assert!(word(bytes, end - 6) == 65536);
+        assert!(bytes[end - 2] == 0x5d as byte && bytes[end - 1] == 0xc3 as byte);
+        match body.unwind() {
+            Unwind::Dwarf(_, rules) => {
+                // At PC 4, CFA = RBP + 16, before the first stack probe.
+                assert!(arch == "x86_64" && rules[5] == 0x43 as byte);
+                assert!(rules[6] == 0x0d as byte && rules[7] == 6 as byte);
+            },
+            Unwind::Compact => {
+                assert!(arch == "x86_64-macos");
+            },
+            Unwind::Win64 => {
+                assert!(arch == "x86_64-windows");
+            },
+            default => {
+                raise "missing x64 unwind information";
+            },
+        }
+        let writer = spec.open_compiled(true)?;
+        let _ = writer.define_compiled("large", body)?;
+        let _ = writer.object.code.finish()?;
+    }
+}

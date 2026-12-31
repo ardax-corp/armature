@@ -4,6 +4,7 @@ use armature::Artifact;
 use armature::Code;
 use armature::a64::Aapcs;
 use armature::a64::machine;
+use armature::a64::stack_memory;
 use armature::a64::float_target;
 use armature::a64::full_range;
 use armature::ir::Backend;
@@ -126,15 +127,7 @@ fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
     if !store {
         op = op | (1 << 22);
     }
-    let base = 31;
-    // A large local frame can put a byte parameter beyond LDRB's
-    // 12-bit displacement. Incoming loads may use the address scratch.
-    if offset >= 4096 && bytes == 1 {
-        code.word(0x914007f1); // ADD X17, SP, #1, LSL #12
-        base = 17;
-        offset = offset - 4096;
-    }
-    code.word(op | ((offset / bytes) << 10) | (base << 5) | reg);
+    stack_memory(code, op, reg, offset, bytes, store, false);
 }
 
 fn scalar_target(Machine m) -> FloatTarget {

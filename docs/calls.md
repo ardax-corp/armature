@@ -1252,7 +1252,7 @@ keeps the usual caller saves.
 | AArch64 | X19–X28 | X29 |
 | RV64 | s1–s11 | s0 |
 
-These registers share the 4,080-byte function frame limit with spill slots.
+These registers share the 96 KiB fixed frame limit with spill slots.
 Spills take priority. If the saves would exceed the limit, the remaining
 values use caller saves. The choice is an optimization and may change
 between releases. See the [measurements](design.md#callee-saved-registers).

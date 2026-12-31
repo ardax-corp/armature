@@ -56,8 +56,16 @@ def cases(arm):
     call_regs = range(16) if arm else regs
     for a, d in product(call_regs, call_regs):
         yield 21, 64, a, 0, d, 0
+    if not arm:
+        for op, size in product((22, 23), (2040, 2048, 4096, 6144, 6160, 65536, 98304)):
+            yield op, 64, 0, 0, 0, size
+        for op, r, slot in product((24, 25), regs, (8192, 12287)):
+            yield op, 64, r, 0, 0, slot
     for op, size in product((22, 23), (0, 16, 112, 128, 144, 4080)):
         yield op, 64, 0, 0, 0, size
+    if arm:
+        for op, size in product((22, 23), (2032, 2048, 2064, 4096, 6144, 14336, 65536, 98304)):
+            yield op, 64, 0, 0, 0, size
     stack_regs = [*regs, 30] if arm else regs
     for op, r, slot in product((24, 25), stack_regs, (0, 1, 14, 15, 16, 17, 509, 4095)):
         yield op, 64, r, 0, 0, slot
@@ -227,6 +235,10 @@ def expected(arm, op, w, a, b, d, n):
     if op <= 23:
         operation = "sub" if op == 22 else "add"
         operands = "sp, sp" if arm else "rsp"
+        if not arm and op == 22 and n >= 2048:
+            # The previous RSP adjustment may already be half a page.
+            depths = [*range(2048, n, 4096), n]
+            return [*(f"test dword ptr [rsp - {d}], eax" for d in depths), f"sub rsp, {n}"]
         return [f"{operation} {operands}, {n}"] if n else []
     if op <= 25:
         if arm:
@@ -241,6 +253,27 @@ def expected(arm, op, w, a, b, d, n):
     if op == 27:
         return [f"b {BASE + n}" if arm else f"jmp {BASE + 5 + n}"]
     return postfix(arm, op, a, b)
+
+
+def check_arm_frame(code, op, size):
+    # Observe each dynamic probe, including every iteration of the loop.
+    cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+    cpu.mem_map(BASE, 4096)
+    cpu.mem_write(BASE, code)
+    top = 0x40000
+    cpu.mem_map(0x20000, 0x20000)
+    cpu.reg_write(arm64.UC_ARM64_REG_SP, top if op == 22 else top - size)
+    writes = []
+    cpu.hook_add(u.UC_HOOK_MEM_WRITE,
+                 lambda _, access, addr, width, value, data: writes.append(top - addr))
+    cpu.emu_start(BASE, BASE + len(code), count=256)
+    assert cpu.reg_read(arm64.UC_ARM64_REG_PC) == BASE + len(code)
+    assert cpu.reg_read(arm64.UC_ARM64_REG_SP) == (top - size if op == 22 else top)
+    if op == 22:
+        assert writes and writes[0] <= 2048 and writes[-1] == size, (size, writes)
+        assert all(0 < b - a <= 4096 for a, b in zip([0] + writes, writes)), writes
+    else:
+        assert not writes, writes
 
 
 def check(arch):
@@ -272,6 +305,11 @@ def check(arch):
             pc += 64
             count += 1
             continue
+        if arm and case[0] in (22, 23) and case[-1] >= 2048:
+            assert actual and length == consumed
+            check_arm_frame(code, case[0], case[-1])
+            count += 1
+            continue
         want = expected(arm, *case)
         if length != consumed or actual != want:
             raise AssertionError((arch, case, code.hex(), want, actual))
@@ -289,6 +327,8 @@ def check(arch):
         if not arm and op in (22, 23, 24, 25):
             if op < 24:
                 shortest = 0 if n == 0 else 4 if n < 128 else 7
+                if op == 22 and n >= 2048:
+                    shortest += 7 * (len(want) - 1)
             else:
                 shortest = 4 if n == 0 else 5 if n < 16 else 8
             if length != shortest:

@@ -200,6 +200,7 @@ fn bank(
         f.output,
         result,
         gp.alignment,
+        gp.frame_limit,
         gp.args,
     )?;
     return Ok((regs, frame, saves));
@@ -232,7 +233,7 @@ fn frame_size(Machine m, int spills, int locals, int wide, int id) -> Result<(in
         start = start + ((m.abi.entry_bytes - start) & 15);
     }
     let bytes = m.abi.aligned(start + wide);
-    if bytes > 4080 {
+    if bytes > m.abi.frame_limit {
         raise Error::FrameLimit(id);
     }
     return Ok((bytes, start));
@@ -279,7 +280,7 @@ fn plan_live(
             if index >= f.params.len() && last[index] >= 0 {
                 if let Some(slot) = local_slot(f.nodes[index - f.params.len()]) {
                     let (size, alignment) = slot;
-                    if size > 4080 - local_bytes - aligned_bytes {
+                    if size > m.abi.frame_limit - local_bytes - aligned_bytes {
                         raise Error::FrameLimit(index);
                     }
                     if alignment == 16 {
@@ -309,7 +310,7 @@ fn plan_live(
         gp_live = masks;
         gp = homes;
         frame = frame + bytes;
-        if frame > 4080 {
+        if frame > m.abi.frame_limit {
             raise Error::FrameLimit(widths.len() - 1);
         }
         if fp_frame > 0 && bytes > 0 {
