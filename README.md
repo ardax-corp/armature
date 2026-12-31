@@ -48,7 +48,8 @@ functions with native F32, explicit precision changes,
 [aligned local storage](docs/handoff.md#local-stack-storage-17),
 [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
 [two-field results](docs/handoff.md#two-field-results-13) and [arguments](docs/handoff.md#by-value-pair-arguments-14),
-[C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12) and
+[C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12),
+[trap reporting](docs/handoff.md#report-a-trap-to-the-host) and
 [debug lines for calls and traps](docs/handoff.md#source-locations).
 Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)
 or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)

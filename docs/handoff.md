@@ -140,6 +140,8 @@ A trap terminates execution at a native trap instruction. There is no
 recoverable exception or language panic handler. Emit explicit guards
 before wrapping arithmetic if the source language requires checked
 operations. Calls may trap and cannot be discarded as pure expressions.
+Use a [reporting callback](#report-a-trap-to-the-host) to record a
+failure before execution stops.
 
 ## Scalar extension (1.1)
 
@@ -254,6 +256,46 @@ Variadic calls and unwinding through these calls are unsupported.
 Source rows can target definition entries, direct calls (including
 imports), indirect calls and traps. Use the caller's definition index
 for a callback site, even when its signature comes from an import.
+
+### Report a trap to the host
+
+The [checked division example](../examples/checked_division.h) uses the
+1.2 FFI extension to generate this C interface on the destination target.
+
+```c
+#include <stdint.h>
+typedef void (*Reporter)(uint64_t *context, uint64_t reason, uint64_t site);
+extern uint64_t checked_divide(uint64_t numerator, uint64_t denominator,
+                               Reporter report, uint64_t *context, uint64_t site);
+```
+
+Include `examples/checked_division.h` in the [host](#build-a-host)
+with `-I.` from the repository root. Remove the local `words` array
+and replace the compile call with the following.
+
+```c
+    coil_handle h = armature_compile_typed_debug_v1(
+        "aarch64", division_symbols, division, sizeof division / sizeof division[0],
+        3, "0\t55\t14\t3\tdivision.coil\n"
+           "0\t62\t15\t3\tdivision.coil\n");
+```
+
+At execution time supply a valid callback, a live context pointer and
+an index into your own source table. On a nonzero denominator the function
+returns the unsigned quotient without calling the reporter. On zero it
+calls `report(context, 7, site)`. The example assigns reason 7 to division
+by zero. Armature reserves no reason codes. Write any diagnostic before
+returning from the callback. A native trap follows immediately after
+the call sequence, so buffered output may be lost. Do not unwind through
+the callback or try to resume execution.
+
+The source map describes the callback instruction at word 55 and
+the trap at word 62 independently. The runtime site argument can vary
+between calls even when the generated code and source map stay fixed.
+The [Linux test](../tests/typed_division_run.c) writes all three values
+to a pipe and checks that a returning reporter still leads to a trap.
+Run `scripts/check-typed.sh --cross` after building the library to test
+x86-64, AArch64 and RV64 with Clang, LLD and QEMU user mode.
 
 ## Two-field results (1.3)
 

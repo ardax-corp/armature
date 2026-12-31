@@ -1,6 +1,7 @@
 // Produce a typed group directly from a C host, independent of Coil archives.
 #include "armature.h"
 #include "typed.h"
+#include "../examples/checked_division.h"
 #include "typed_scalars.h"
 #include <assert.h>
 #include <stdio.h>
@@ -618,6 +619,13 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "division")) {
+        assert(division[55] == ARM_INDIRECT && division[62] == ARM_TRAP);
+        h = armature_compile_typed_debug_v1(argv[1], division_symbols, division, COUNT(division),
+                                           flags, "0\t55\t14\t3\tdivision.coil\n"
+                                                  "0\t62\t15\t3\tdivision.coil\n");
+    } else if (!strcmp(argv[3], "division-plain")) {
+        h = armature_compile_typed_v1(argv[1], division_symbols, division, COUNT(division), flags);
     } else if (!strcmp(argv[3], "slots")) {
         assert(slots[186] == ARM_CALL);
         h = armature_compile_typed_debug_v1(argv[1], slot_names, slots, COUNT(slots),

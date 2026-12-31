@@ -45,6 +45,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/memory.o"
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
+        "$work/host" "$arch" "$flags" division >"$work/division.o"
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
@@ -56,6 +57,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" "$flags" slots-plain >"$work/slots-plain.o"
             "$work/host" "$arch" "$flags" memory-plain >"$work/memory-plain.o"
             "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
+            "$work/host" "$arch" "$flags" division-plain >"$work/division-plain.o"
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
                 grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
@@ -69,9 +71,10 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             python3 -B testing/typed_lines.py "$arch" "$flags" "$obj" "$work/debug.o" \
                 "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
                 "$work/args-plain.o" "$work/args.o" "$work/memory-plain.o" "$work/memory.o" \
-                "$work/slots-plain.o" "$work/slots.o"
+                "$work/slots-plain.o" "$work/slots.o" "$work/division-plain.o" "$work/division.o"
         fi
         if (( execute )); then
+            python3 -B testing/typed_division.py "$arch" "$work/division" "$work/division.o"
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             run_memory "$arch" memory "$flags"
