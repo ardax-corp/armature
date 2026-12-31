@@ -41,6 +41,56 @@ fn build(Native target, int page) -> Result<Plan, Error> {
     return m.plan(page);
 }
 
+// Exercise failure paths without depending on a particular debugger.
+shared class Observer {
+    pub attempts: int,
+}
+
+fn remove_observer(Observer state, int token) -> int {
+    if token != 42 {
+        panic "observer received the wrong registration token";
+    }
+    state.attempts += 1;
+    if state.attempts == 1 {
+        return -16;
+    }
+    return 0;
+}
+
+fn install_observer(int base) -> Result<int, LoadError> {
+    if base <= 0 {
+        panic "observer received invalid base";
+    }
+    return Ok(42);
+}
+
+fn reject_observer(int base) -> Result<int, LoadError> {
+    raise LoadError::Observe(12);
+}
+
+fn check_observers(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> names,
+) -> Result<unit, LoadError> {
+    let state = new Observer(0);
+    let remove = fn (int token) use (state) => remove_observer(state, token);
+    if !Loaded::load_observed(plan, imports, names, reject_observer, remove).is_err() ||
+       state.attempts != 0 {
+        panic "failed installation triggered observer removal";
+    }
+    let code = Loaded::load_observed(plan, imports, names, install_observer, remove)?;
+    if !code.close().is_err() || !run(code, 1).is_err() {
+        panic "retiring code remained callable";
+    }
+    code.close()?;
+    code.close()?;
+    if state.attempts != 2 {
+        panic "observer removal did not retry exactly once";
+    }
+    return Ok(());
+}
+
 fn main() {
     let plan = match build(host()?, page_size()?) {
         Ok(p) => p,
@@ -58,6 +108,7 @@ fn main() {
     if !load(plan, imports, data).is_err() {
         panic "accepted a data symbol as an entry";
     }
+    check_observers(plan, imports, names)?;
     for i in 0..16 {
         let _ = imports.insert("scale", scale_address(2));
         let a = load(plan, imports, names)?;

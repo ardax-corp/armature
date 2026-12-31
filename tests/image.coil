@@ -216,3 +216,25 @@ test("unwind tables follow code, survive rebinding and preserve earlier snapshot
         assert!(again.link(0, empty)? == bytes);
     }
 }
+
+test("debug plans retain exact function ranges without changing image contents") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::new(cpu);
+        let _ = m.function("first", identity())?;
+        let _ = m.function("second", identity())?;
+        let _ = m.zeroed("count", 8, 8)?;
+        let plain = m.plan(4096)?;
+        let debug = m.debug_plan(4096)?;
+        let empty: HashMap<string, int> = HashMap::new();
+        assert!(plain.function_ranges().is_none());
+        assert!(plain.link(4096, empty)? == debug.link(4096, empty)?);
+        if let Some(info) = debug.function_ranges() {
+            let (names, starts, sizes) = info;
+            assert!(names.len() == 2 && names[0] == "first" && names[1] == "second");
+            assert!(starts[0] == 0 && starts[1] == debug.entry("second")?);
+            assert!(sizes[0] > 0 && sizes[0] <= starts[1] && sizes[0] == sizes[1]);
+        } else {
+            panic "missing debug ranges";
+        }
+    }
+}

@@ -1,0 +1,59 @@
+// Optional Linux GDB JIT interface. The symbol image has its own stable
+// storage so no Coil buffer or pointer into the plan escapes registration.
+use armature::image::Plan;
+use armature::ir::Error;
+use armature::jit::Loaded;
+use armature::jit::LoadError;
+use armature::jit_symbols::encode;
+use collections::map::HashMap;
+use mem::raw::store8;
+
+extern "armature_jit" {
+    fn armature_jit_debug_alloc(int length) -> int;
+    fn armature_jit_debug_add(int address, int length) -> int;
+    fn armature_jit_debug_remove(int handle) -> int;
+}
+
+fn register(Plan plan, int base) -> Result<int, LoadError> {
+    let (names, starts, sizes) = match plan.function_ranges() {
+        Some(info) => info,
+        None => {
+            raise LoadError::Link(Error::Unsupported("use debug_plan for JIT symbols"));
+        },
+    };
+    let bytes = match encode(plan.machine(), base, plan.readonly, names, starts, sizes) {
+        Ok(data) => data,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    let address = armature_jit_debug_alloc(bytes.len());
+    if address <= 0 {
+        raise LoadError::Observe(-address);
+    }
+    for i in 0..bytes.len() {
+        store8(address + i, bytes[i] as int);
+    }
+    // add consumes the allocation even if registration fails.
+    let handle = armature_jit_debug_add(address, bytes.len());
+    if handle <= 0 {
+        raise LoadError::Observe(-handle);
+    }
+    return Ok(handle);
+}
+
+/// Publish every local function to the debugger. The host callback API
+/// remains limited to the explicitly requested exports.
+fn load_debug(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+) -> Result<Loaded, LoadError> {
+    return Loaded::load_observed(
+        plan,
+        imports,
+        exports,
+        fn (int base) use (plan) => register(plan, base),
+        fn (int handle) => armature_jit_debug_remove(handle),
+    );
+}

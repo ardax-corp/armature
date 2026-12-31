@@ -26,6 +26,8 @@ enum LoadError {
     Publish(int),
     Register(int),
     Deregister(int),
+    Observe(int),
+    Unobserve(int),
     Release(int),
     Busy,
     Closed,
@@ -57,6 +59,8 @@ shared class Loaded {
     active: int,
     registered: int,
     retired: bool,
+    token: int,
+    observer: Option<fn(int) -> int>,
 }
 
 impl Loaded {
@@ -98,6 +102,13 @@ impl Loaded {
             // A failed munmap can be retried, but the code must never
             // run again once its frame information has been retired.
             self.retired = true;
+            if let Some(remove) = self.observer {
+                let status = remove(self.token);
+                if status != 0 {
+                    raise LoadError::Unobserve(-status);
+                }
+                self.observer = None;
+            }
             if self.registered != 0 {
                 let result = armature_jit_deregister_frames(self.registered);
                 if result != 0 {
@@ -120,6 +131,28 @@ impl Loaded {
 }
 
 impl Loaded {
+    /// Register an external observer after code and frames are live.
+    /// A successful install returns a token for removal before retirement.
+    pub static fn load_observed(
+        Plan plan,
+        HashMap<string, int> imports,
+        Vec<string> exports,
+        fn(int) -> Result<int, LoadError> install,
+        fn(int) -> int remove,
+    ) -> Result<Loaded, LoadError> {
+        let loaded = Loaded::load(plan, imports, exports)?;
+        let token = match install(loaded.base) {
+            Ok(value) => value,
+            Err(error) => {
+                loaded.close()?;
+                raise error;
+            },
+        };
+        loaded.token = token;
+        loaded.observer = Some(remove);
+        return Ok(loaded);
+    }
+
     pub static fn load(
         Plan plan,
         HashMap<string, int> imports,
@@ -153,7 +186,7 @@ impl Loaded {
         if base <= 0 {
             raise LoadError::Reserve(-base);
         }
-        let loaded = new Loaded(base, plan.size, entries, 0, 0, false);
+        let loaded = new Loaded(base, plan.size, entries, 0, 0, false, 0, None);
         if let Err(error) = link_into(plan, base, imports, base, plan.size) {
             loaded.close()?;
             raise LoadError::Link(error);

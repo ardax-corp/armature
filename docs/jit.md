@@ -46,18 +46,63 @@ native code needs a backtrace. Add functions with `function` or `graph`.
 Raw artifacts lack frame rules and are rejected in this mode. The plain
 constructor skips frame collection and registration.
 
-Each plan contains a read-only, position-independent DWARF frame table.
+Each unwind plan contains a read-only, position-independent DWARF frame table.
 The loader registers it with libgcc after publishing code and removes it
 before unmapping, even when multiple loads share one plan. The final
 executable needs libgcc's frame registration functions. The usual Linux
 GCC toolchain supplies them. Stop all stack walks before closing the image.
-Registration enables stack walking. Debugger symbols, exception handlers
-and cleanup actions are still unavailable for these images.
+Registration enables stack walking. Exception handlers and cleanup
+actions are still unavailable for these images.
 
 Run `scripts/check-jit-unwind.sh` to exercise a native
 [backtrace](../examples/jit_unwind_host.c) through two generated functions
 and their C caller. The [Coil example](../examples/jit_unwind.coil)
 shows how to obtain the function offsets used to verify the walk.
+
+## Show function names in GDB
+
+Run `scripts/check-jit-debug.sh` on a Linux host where GDB can trace its
+own child. Set `GDB` to select a debugger binary. The
+[example](../examples/jit_debug.coil) loads one plan twice and looks up
+both the public entry and its internal callee at each load address.
+
+1. Include [linux_debug.c](../runtime/linux_debug.c) in the
+   `armature_jit` archive. Link with pthread support. Preserve the
+   `__jit_debug_descriptor` and `__jit_debug_register_code` symbols so
+   GDB can locate the registry. Use a single registry in the process.
+2. Call `module.debug_plan(page_size()?)` instead of `module.plan`. This
+   works with both `Module::new` and `Module::unwind`. The plan retains
+   names, offsets and byte lengths for local functions. It emits the
+   same machine code and data as a regular plan.
+3. Call `armature::jit_debug::load_debug(plan, imports, exports)?`.
+   A regular plan without function ranges produces a link error.
+   GDB sees all local function names. Only names in `exports` are
+   callable through `with_entry`. Use `info symbol ADDRESS` at a stop
+   or `set breakpoint pending on` followed by `break FUNCTION` before
+   the image loads.
+4. Close each load as usual. The loader removes that image's symbols
+   before retiring its frames and releasing memory. Other loads keep
+   their own symbols, even when the names match.
+
+The debugger reads a compact in-memory ELF file per load. Its text
+section references the live mapping without copying the machine code.
+This provides function names and ranges. Source lines, local variables
+and type information are unavailable. Use ordinary `plan` and `load`
+to skip debugger metadata and omit the debug runtime entirely.
+
+### Integrate another observer
+
+`Loaded::load_observed(plan, imports, exports, install, remove)` lets an
+embedder register a profiler or another debugger. The loader calls
+`install(base)` after publishing code and registering frames. Return a
+`Result<int, LoadError>` containing an opaque token on success. On failure,
+undo any partial registration before returning the error. The loader
+closes the image without calling `remove` in that case.
+
+On close, `remove(token)` must return zero after releasing the registration
+or a negative errno if removal can be retried. A failed removal leaves
+the mapping intact and disables new entry calls. Retry `close` to finish.
+Avoid capturing the loaded handle in the removal callback.
 
 ## Permissions and errors
 
@@ -71,7 +116,8 @@ executable prevents loading.
 in that order. Machines use ELF numbers. `UnsupportedHost` indicates an
 unsupported platform or page size. `Link` wraps the backend error, including
 missing imports. `UnknownEntry` names a missing, non-function or unexported
-entry. `Reserve`, `Publish`, `Register`, `Deregister` and `Release` carry positive
+entry. `Reserve`, `Publish`, `Register`, `Deregister`, `Observe`,
+`Unobserve` and `Release` carry positive
 errno values. The registration wrappers check addresses. Libgcc itself
 does not report registration failure.
 If release fails, a live handle can retry `close`.

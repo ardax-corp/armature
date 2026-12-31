@@ -72,6 +72,7 @@ class Plan {
     template: Vec<byte>,
     bindings: Vec<Pointer>,
     calls: HashMap<string, int>,
+    debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)>,
 }
 
 impl Plan {
@@ -95,6 +96,11 @@ impl Plan {
             raise Error::BadBody;
         }
         return Ok(());
+    }
+
+    /// Function names, offsets and exact byte lengths in definition order.
+    pub fn function_ranges() -> Option<(Vec<string>, Vec<int>, Vec<int>)> {
+        return self.debug_info;
     }
 
     /// Start of the read-only .eh_frame table, or zero for plain images.
@@ -331,6 +337,15 @@ impl Module {
     }
 
     pub fn plan(int page) -> Result<Plan, Error> {
+        return self.layout_image(page, false);
+    }
+
+    /// Retain function ranges for debuggers without changing image bytes.
+    pub fn debug_plan(int page) -> Result<Plan, Error> {
+        return self.layout_image(page, true);
+    }
+
+    fn layout_image(int page, bool debug) -> Result<Plan, Error> {
         if page < 4096 || page > LIMIT || (page & (page - 1)) != 0 {
             raise Error::InvalidAlignment(0, page);
         }
@@ -384,17 +399,27 @@ impl Module {
         // across load addresses and need no dynamic relocations.
         let unwind_at = 0;
         let table: Vec<byte> = Vec::new();
-        if let Some(frames) = self.frames {
+        let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
+        if debug || self.frames.is_some() {
+            let functions: Vec<string> = Vec::new();
             let positions: Vec<int> = Vec::new();
             let sizes: Vec<int> = Vec::new();
             for f in self.unit.functions {
+                if debug {
+                    functions.push(f.symbol);
+                }
                 positions.push(symbols.get_or(f.symbol, -1));
                 sizes.push(f.body.len());
             }
-            unwind_at = cursor;
-            table = encode_frames(frames, positions, sizes, cursor)?;
-            cursor = advance(cursor, table.len(), 1)?;
-            initialized = cursor;
+            if let Some(frames) = self.frames {
+                unwind_at = cursor;
+                table = encode_frames(frames, positions, sizes, cursor)?;
+                cursor = advance(cursor, table.len(), 1)?;
+                initialized = cursor;
+            }
+            if debug {
+                debug_info = Some((functions, positions, sizes));
+            }
         }
         let writable = 0;
         let starts: Vec<int> = Vec::new();
@@ -494,6 +519,7 @@ impl Module {
                 out.finish(),
                 bindings,
                 calls,
+                debug_info,
             ),
         );
     }

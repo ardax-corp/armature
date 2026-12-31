@@ -24,6 +24,9 @@ for arch in "${targets[@]}"; do
     "${compiler[@]}" -std=c11 -O2 -Wall -Wextra -Werror -Iruntime \
         runtime/linux_frames.c tests/jit_frames.c -o "$work/frames"
     "${run[@]}" "$work/frames"
+    "${compiler[@]}" -std=c11 -O2 -Wall -Wextra -Werror -Iruntime -pthread \
+        runtime/linux_debug.c tests/jit_debug.c -o "$work/debug"
+    "${run[@]}" "$work/debug"
 
     for placement in low high; do
         "$work/emit" "$arch" "$placement" >"$work/$placement.bin"

@@ -1,0 +1,69 @@
+// Run under GDB with scripts/check-jit-debug.sh. Only the outer function
+// is callable through Loaded, but both functions should have symbols.
+use armature::builtins::Native;
+use armature::image::Module;
+use armature::image::Plan;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::jit::LoadError;
+use armature::jit::Loaded;
+use armature::jit::host;
+use armature::jit::page_size;
+use armature::jit_debug::load_debug;
+use collections::map::HashMap;
+use io::sync::println;
+
+extern "jit_debug_host" {
+    fn call_debug_entry(int address, int distance, int value) -> int;
+    fn jit_test_checkpoint() -> int;
+}
+
+fn build(Native cpu, int page) -> Result<(Plan, int), Error> {
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let outer = Function::new([w], w);
+    let value = outer.push(Node::Direct("armature_test_local", [0], w));
+    outer.output = outer.push(Node::Apply(Binary::Add, value, 0));
+    let _ = m.function("armature_test_entry", outer)?;
+    let inner = Function::new([w], w);
+    let one = inner.push(Node::Const(w, 1));
+    inner.output = inner.push(Node::Apply(Binary::Add, 0, one));
+    let _ = m.function("armature_test_local", inner)?;
+    let plan = m.debug_plan(page)?;
+    let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
+    return Ok((plan, distance));
+}
+
+fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
+    let result = code.with_entry(
+        "armature_test_entry",
+        fn (int address) use (distance, x) => call_debug_entry(address, distance, x),
+    )?;
+    if result != x * 2 + 1 {
+        panic "unexpected debug image result";
+    }
+    return Ok(());
+}
+
+fn main() {
+    let (plan, distance) = match build(host()?, page_size()?) {
+        Ok(layout) => layout,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    let imports: HashMap<string, int> = HashMap::new();
+    let names: Vec<string> = ["armature_test_entry"];
+    let a = load_debug(plan, imports, names)?;
+    let b = load_debug(plan, imports, names)?;
+    check(a, distance, 6)?;
+    check(b, distance, 12)?;
+    a.close()?;
+    check(b, distance, 24)?;
+    b.close()?;
+    let _ = jit_test_checkpoint();
+    let _ = println("JIT debug calls passed");
+}

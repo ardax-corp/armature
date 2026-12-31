@@ -1,0 +1,107 @@
+use armature::jit_symbols::encode;
+use string::to_bytes;
+use tests::assert;
+
+fn field(Vec<byte> bytes, int offset, int width) -> int {
+    let value = 0;
+    for i in 0..width {
+        value |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn matches(Vec<byte> bytes, int offset, string name) -> bool {
+    for b in to_bytes(name) {
+        if bytes[offset] != b {
+            return false;
+        }
+        offset += 1;
+    }
+    return bytes[offset] == 0;
+}
+
+test("JIT symbol files describe mapped text without embedding its bytes") {
+    let base = 0x123400000000;
+    for machine in [62, 183, 243] {
+        let bytes = encode(machine, base, 1 << 30, ["entry"], [0], [16])?;
+        assert!(bytes.len() < 512);
+        assert!(field(bytes, 0, 8) == 0x00010102464c457f);
+        assert!(field(bytes, 16, 2) == 2 && field(bytes, 18, 2) == machine);
+        let flags = if machine == 243 {
+            4
+        } else {
+            0
+        };
+        assert!(field(bytes, 48, 4) == flags);
+        let sections = field(bytes, 40, 8);
+        let stride = field(bytes, 58, 2);
+        let count = field(bytes, 60, 2);
+        assert!(stride == 64 && count == 4);
+        let text = sections + stride;
+        assert!(field(bytes, text + 4, 4) == 8); // SHT_NOBITS
+        assert!(field(bytes, text + 8, 8) == 6); // SHF_ALLOC | SHF_EXECINSTR
+        assert!(field(bytes, text + 16, 8) == base);
+        assert!(field(bytes, text + 32, 8) == 1 << 30);
+        let names = sections + stride * field(bytes, 62, 2);
+        assert!(field(bytes, names + 4, 4) == 3);
+        let table = field(bytes, names + 24, 8);
+        assert!(table + field(bytes, names + 32, 8) == bytes.len());
+        assert!(matches(bytes, table + field(bytes, text, 4), ".text"));
+        assert!(matches(bytes, table + field(bytes, text + stride, 4), ".symtab"));
+        assert!(matches(bytes, table + field(bytes, names, 4), ".strtab"));
+    }
+}
+
+test("symbol addresses are absolute and ranges exclude function alignment gaps") {
+    let names: Vec<string> = ["σ", "module::other", "last"];
+    let starts: Vec<int> = [0, 16, 32];
+    let sizes: Vec<int> = [1, 7, 16];
+    let base = 0x105000000;
+    let bytes = encode(62, base, 48, names, starts, sizes)?;
+    let sections = field(bytes, 40, 8);
+    let sym = sections + 2 * 64;
+    assert!(field(bytes, sym + 4, 4) == 2); // SHT_SYMTAB
+    assert!(field(bytes, sym + 32, 8) == 4 * 24);
+    assert!(field(bytes, sym + 44, 4) == 1); // first nonlocal symbol
+    assert!(field(bytes, sym + 56, 8) == 24);
+    let strings = sections + field(bytes, sym + 40, 4) * 64;
+    let table = field(bytes, strings + 24, 8);
+    let first = field(bytes, sym + 24, 8);
+    for i in 0..24 {
+        assert!(bytes[first + i] == 0);
+    }
+    for i in 0..names.len() {
+        let at = first + 24 * (1 + i);
+        assert!(matches(bytes, table + field(bytes, at, 4), names[i]));
+        assert!(bytes[at + 4] == 0x12 && bytes[at + 5] == 0);
+        assert!(field(bytes, at + 6, 2) == 1);
+        assert!(field(bytes, at + 8, 8) == base + starts[i]);
+        assert!(field(bytes, at + 16, 8) == sizes[i]);
+    }
+}
+
+test("reject invalid symbol and range metadata before debugger registration") {
+    assert!(encode(0, 4096, 8, ["f"], [0], [8]).is_err());
+    assert!(encode(62, 4096, 8, Vec::new(), Vec::new(), Vec::new()).is_err());
+    assert!(encode(62, 4096, 8, ["f", "g"], [0], [8]).is_err());
+    assert!(encode(62, 4096, 8, ["f"], [0], [8, 4]).is_err());
+    assert!(encode(62, 4096, 8, ["f", "f"], [0, 4], [4, 4]).is_err());
+    for name in ["", "split\0name"] {
+        assert!(encode(62, 4096, 8, [name], [0], [8]).is_err());
+    }
+    for base in [-1, 0x7ffffffffffffff8] {
+        assert!(encode(62, base, 8, ["f"], [0], [8]).is_err());
+    }
+    for start in [-1, 1, 8, 0x7fffffffffffffff] {
+        assert!(encode(62, 4096, 8, ["f"], [start], [8]).is_err());
+    }
+    for size in [-1, 0, 9, 0x7fffffffffffffff] {
+        assert!(encode(62, 4096, 8, ["f"], [0], [size]).is_err());
+    }
+    assert!(encode(62, 4096, 8, ["f", "g"], [0, 3], [4, 4]).is_err());
+    for machine in [183, 243] {
+        assert!(encode(machine, 4097, 8, ["f"], [0], [4]).is_err());
+        assert!(encode(machine, 4096, 8, ["f"], [2], [4]).is_err());
+        assert!(encode(machine, 4096, 8, ["f"], [0], [2]).is_err());
+    }
+}

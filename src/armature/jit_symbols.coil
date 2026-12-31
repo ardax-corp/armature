@@ -1,0 +1,137 @@
+// GDB JIT readers take an in-memory ELF file. The executable bytes are
+// already mapped at base. A NOBITS section records their extent only.
+use armature::Code;
+use armature::dwarf::quad;
+use armature::dwarf::text;
+use armature::ir::Error;
+use collections::set::HashSet;
+use string::to_bytes;
+
+const SYMTAB = 64 + 4 * 64; // ELF header followed by four section headers
+
+fn section(
+    Code out,
+    int name,
+    int kind,
+    int flags,
+    int address,
+    int offset,
+    int size,
+    int link,
+    int info,
+    int align,
+    int stride,
+) {
+    out.word(name);
+    out.word(kind);
+    quad(out, flags);
+    quad(out, address);
+    quad(out, offset);
+    quad(out, size);
+    out.word(link);
+    out.word(info);
+    quad(out, align);
+    quad(out, stride);
+}
+
+/// Build the symbol file for one loaded Linux image. Function offsets
+/// are relative to base in definition order, excluding alignment gaps.
+fn encode(
+    int machine,
+    int base,
+    int text_size,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+) -> Result<Vec<byte>, Error> {
+    let alignment = match machine {
+        62 => 1,
+        183 => 4,
+        243 => 4,
+        default => {
+            raise Error::Unsupported("unknown Linux JIT architecture");
+        },
+    };
+    let count = names.len();
+    if count == 0 || count != starts.len() || count != sizes.len() || count > 0x7fffffff {
+        raise Error::BadBody;
+    }
+    if base < 0 ||
+       text_size <= 0 ||
+       base > 0x7fffffffffffffff - text_size ||
+       (base & (alignment - 1)) != 0 {
+        raise Error::InvalidAddress(base);
+    }
+    let strings = SYMTAB + 24 * (count + 1);
+    let out = Code::reserve(strings + 23 + 16 * count);
+    out.word(0x464c457f);
+    out.word(0x00010102); // ELFCLASS64, little endian, version 1, System V
+    quad(out, 0);
+    out.word((machine << 16) | 2); // ET_EXEC gives st_value its absolute meaning
+    out.word(1);
+    quad(out, 0); // no process entry
+    quad(out, 0); // no program headers
+    quad(out, 64);
+    out.word(if machine == 243 {
+        4
+    } else {
+        0
+    }); // EF_RISCV_FLOAT_ABI_DOUBLE
+    out.word(64);
+    out.word(64 << 16); // no program headers, 64-byte section headers
+    out.word((3 << 16) | 4); // share section and symbol strings
+    section(out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    section(out, 1, 8, 6, base, SYMTAB, text_size, 0, 0, alignment, 0);
+    section(out, 7, 2, 0, 0, SYMTAB, strings - SYMTAB, 3, 1, 8, 24);
+    let length_field = out.offset() + 32;
+    section(out, 15, 3, 0, 0, strings, 0, 0, 0, 1, 0);
+
+    // Symbol zero is the only local entry. Reserve each name field so
+    // names can be encoded once, straight into the shared string table.
+    quad(out, 0);
+    quad(out, 0);
+    quad(out, 0);
+    let end = 0;
+    for i in 0..count {
+        let start = starts[i];
+        let size = sizes[i];
+        if start < end ||
+           size <= 0 ||
+           size > text_size - start ||
+           ((start | size) & (alignment - 1)) != 0 {
+            raise Error::BadBody;
+        }
+        end = start + size;
+        out.word(0);
+        out.word(0x00010012); // STB_GLOBAL | STT_FUNC, default visibility, section 1
+        quad(out, base + start);
+        quad(out, size);
+    }
+
+    text(out, "\0.text\0.symtab\0.strtab");
+    let seen: HashSet<string> = HashSet::new();
+    for i in 0..count {
+        let name = names[i];
+        if name == "" {
+            raise Error::BadSymbol;
+        }
+        if !seen.insert(name) {
+            raise Error::DuplicateSymbol;
+        }
+        let offset = out.offset() - strings;
+        let bytes = to_bytes(name);
+        if bytes.len() >= 0xffffffff - offset {
+            raise Error::BadBody;
+        }
+        out.replace_word(SYMTAB + (i + 1) * 24, offset);
+        for b in bytes {
+            if b == 0 {
+                raise Error::BadSymbol;
+            }
+            out.emit(b as int);
+        }
+        out.emit(0);
+    }
+    out.replace_word(length_field, out.offset() - strings);
+    return Ok(out.finish());
+}
