@@ -34,28 +34,40 @@ tracks [#43](https://github.com/ardax-corp/armature/issues/43) separately
 from parallel throughput and cache hits. These are host instructions per
 function on the branch-heavy loop in #35, measured with Callgrind 3.24,
 Coil build `0.1.0-a798e38240454edc10440a55feb22b78`, and 100 extra
-iterations per stage. Both builds produced the same 274 x86-64 bytes.
+iterations per stage. All three builds produced the same 274 x86-64 bytes.
 
-| Stage | c2bc1f6 | After |
-| --- | ---: | ---: |
-| Constant folding | 12,709 | 12,708 |
-| Branch propagation | 89,004 | 4,941 |
-| Jump bypass | 2,239 | 2,239 |
-| Block merging | 11,998 | 11,998 |
-| Division reduction | 34,007 | 26,627 |
-| Value reuse | 37,265 | 37,265 |
-| Dead-value elimination | 152,311 | 73,244 |
-| Block scheduling | 46,045 | 46,043 |
-| Verified emission | 932,182 | 534,448 |
-| **Total** | **1,317,760** | **749,513** |
+| Stage | c2bc1f6 | b113fbb | After |
+| --- | ---: | ---: | ---: |
+| Constant folding | 12,709 | 12,708 | 12,704 |
+| Branch propagation | 89,004 | 4,941 | 4,941 |
+| Jump bypass | 2,239 | 2,239 | 2,239 |
+| Block merging | 11,998 | 11,998 | 11,998 |
+| Division reduction | 34,007 | 26,627 | 4,958 |
+| Value reuse | 37,265 | 37,265 | 10,990 |
+| Dead-value elimination | 152,311 | 73,244 | 16,657 |
+| Block scheduling | 46,045 | 46,043 | 46,041 |
+| Verified emission | 932,182 | 534,448 | 512,365 |
+| **Total** | **1,317,760** | **749,513** | **622,892** |
 
-The total fell 43.1% on this fixture. The goal is a 50% reduction.
+The total fell 52.7% on this fixture, exceeding the 50% target.
+A second comparison with 5,000 extra iterations measured 1,318,488
+instructions before and 623,273 after, again with identical output.
 The timings on a shared host varied too much to infer a wall-time gain.
 
 - Branch propagation checks whether any exit could change before allocating
   flow tables. A function argument passed through an unconditional entry
   jump remains unknown even when a backedge supplies a constant.
-- Dead-value elimination reuses a flat stack of block and value IDs.
+- Division reduction finds a local constant divisor before allocating
+  a replacement block. Value reuse checks short blocks for repeated
+  expressions and identities before allocating a candidate table.
+  A mask collision always falls back to an exact check.
+- For up to 32 blocks with fewer than 64 values each, dead-value
+  elimination first tries to prove every value is live. A bit marks
+  a proven use. An edge propagates only the arguments whose destination
+  parameters are marked. Three reverse sweeps cover a common loop where
+  an accumulator exposes another carried input. Any uncertainty falls
+  back to the full analysis, including for larger graphs.
+- The full analysis reuses a flat stack of block and value IDs.
   Its capacity follows peak pending work. Once every value is marked,
   tracing can stop without rebuilding any blocks.
 - Matching width tags avoids structural equality calls in the verifier.

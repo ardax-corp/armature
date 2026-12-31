@@ -1,4 +1,7 @@
-use armature::vector::{Kernel, Shape, Step};
+use armature::dead::all_used;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
 use tests::{assert, matches};
 use armature::graph::Graph;
 use armature::graph::Block;
@@ -133,4 +136,72 @@ test("a returned entry parameter keeps its signature even with unused nodes") {
     b.exit = Exit::Return(0);
     let out = transform_graph(new Graph([b], w), remove_dead_values)?;
     assert!(out.blocks[0].params.len() == 2 && out.blocks[0].nodes.len() == 0);
+}
+
+test("live loop arguments reach their latch without making a forwarding cycle live") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Jump(new Edge(1, [0]));
+    let head = Block::new([w]);
+    let zero = head.push(Node::Const(w, 0));
+    let more = head.push(Node::Apply(Binary::GtS, 0, zero));
+    head.exit = Exit::Branch(more, new Edge(2, [0]), new Edge(3, [0]));
+    let body = Block::new([w]);
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Apply(Binary::Sub, 0, one));
+    body.exit = Exit::Jump(new Edge(1, [next]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, head, body, done], w);
+    assert!(all_used(g));
+    let out = transform_graph(g, remove_dead_values)?;
+    assert!(out.blocks[2].nodes == body.nodes);
+
+    body.exit = Exit::Jump(new Edge(1, [0]));
+    let unused = new Graph([entry, head, body, done], w);
+    assert!(!all_used(unused));
+    let reduced = transform_graph(unused, remove_dead_values)?;
+    assert!(reduced.blocks[2].nodes.len() == 0);
+}
+
+test("dead-value tracing handles both sides of the small block mask boundary") {
+    let w = Width::I64;
+    for count in [63, 64, 65] {
+        let b = Block::new([w]);
+        let value = 0;
+        for _ in 1..count {
+            value = b.push(Node::Apply(Binary::Add, value, 0));
+        }
+        b.exit = Exit::Return(value);
+        let g = new Graph([b], w);
+        assert!(all_used(g) == (count == 63));
+        let out = transform_graph(g, remove_dead_values)?;
+        assert!(out.blocks[0].nodes.len() == count - 1);
+
+        b.exit = Exit::Return(0);
+        let clean = transform_graph(new Graph([b], w), remove_dead_values)?;
+        assert!(clean.blocks[0].nodes.len() == 0);
+    }
+}
+
+test("an accumulator can expose a second loop-carried input") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2]));
+    let head = Block::new([w, w, w]);
+    let zero = head.push(Node::Const(w, 0));
+    let again = head.push(Node::Apply(Binary::GtS, 0, zero));
+    head.exit = Exit::Branch(again, new Edge(2, [0, 1, 2]), new Edge(3, [1]));
+    let body = Block::new([w, w, w]);
+    let one = body.push(Node::Const(w, 1));
+    let remaining = body.push(Node::Apply(Binary::Sub, 0, one));
+    let sum = body.push(Node::Apply(Binary::Add, 1, 2));
+    let next = body.push(Node::Apply(Binary::Add, 2, one));
+    body.exit = Exit::Jump(new Edge(1, [remaining, sum, next]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, head, body, done], w);
+    assert!(all_used(g));
+    let out = transform_graph(g, remove_dead_values)?;
+    assert!(out.blocks[2].nodes.len() == 4);
 }

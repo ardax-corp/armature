@@ -37,7 +37,7 @@ fn is_store(Node node) -> bool {
 fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     let count = params + nodes.len();
     let last: Vec<int> = Vec::with_capacity(count);
-    while last.len() < count {
+    for _ in 0..count {
         last.push(-1);
     }
     for root in roots {
@@ -47,7 +47,14 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
     while id > params {
         id = id - 1;
         let node = nodes[id - params];
-        if let Some(pair) = variable_inputs(node) {
+        // The common arithmetic path has no call arguments or effects.
+        // Still ask the target which operands need a physical home.
+        let variable = match node {
+            Node::Apply(_, _, _) => None,
+            Node::Const(_, _) => None,
+            default => variable_inputs(node),
+        };
+        if let Some(pair) = variable {
             let (pointer, args) = pair;
             if last[id] < 0 {
                 if let Node::Map(_, _) = node {

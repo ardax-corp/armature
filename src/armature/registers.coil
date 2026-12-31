@@ -133,7 +133,7 @@ fn layout_native<T: Inputs>(
         raise Error::TooManyParameters(params);
     }
     let last = live_with(policy, params, nodes, roots);
-    if let Ok(layout) = place(
+    let direct = place(
         params,
         nodes,
         args,
@@ -144,8 +144,9 @@ fn layout_native<T: Inputs>(
         result_reg,
         alignment,
         outgoing,
-    ) {
-        return Ok(layout);
+    );
+    if direct.is_ok() {
+        return direct;
     }
     let (regs, frame, saved) = place(
         params,
@@ -357,21 +358,29 @@ fn place(
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
-    let recycled: Vec<int> = Vec::new();
+    // Both grow independently on first use. Leaf blocks without spills
+    // only need to return the one empty vector of call masks.
+    let recycled = saved;
     let regs: Vec<int> = Vec::with_capacity(last.len());
-    let deferred: Vec<bool> = Vec::new();
-    let spill = policy != SpillPolicy::RegistersOnly;
-    if policy == SpillPolicy::SlotsAndLiterals && result_reg >= 0 {
-        deferred = recipes(params, nodes, last);
-    }
+    let deferred: Option<Vec<bool>> = None;
+    let spill = match policy {
+        SpillPolicy::RegistersOnly => false,
+        SpillPolicy::SlotsAndLiterals => {
+            if result_reg >= 0 {
+                deferred = Some(recipes(params, nodes, last));
+            }
+            true
+        },
+        default => true,
+    };
     let free = available;
-    while regs.len() < params {
-        let id = regs.len();
+    for id in 0..params {
         if last[id] < 0 {
             regs.push(-1);
         } else if id < args.len() {
-            regs.push(args[id]);
-            free = free & ~(1 << args[id]);
+            let incoming = args[id];
+            regs.push(incoming);
+            free = free & ~(1 << incoming);
         } else if free != 0 {
             // All live ABI registers are accounted for by this point.
             let dst = 0;
@@ -389,13 +398,18 @@ fn place(
     }
     for node in nodes {
         let id = regs.len();
-        if last[id] < 0 {
+        let end = last[id];
+        if end < 0 {
             regs.push(-1);
             continue;
         }
-        if free == 0 && deferred.len() > 0 && deferred[id - params] {
-            regs.push(REMATERIALIZE);
-            continue;
+        if free == 0 {
+            if let Some(allowed) = deferred {
+                if allowed[id - params] {
+                    regs.push(REMATERIALIZE);
+                    continue;
+                }
+            }
         }
         let dst = -1;
         let release = 0;
@@ -444,7 +458,7 @@ fn place(
                 // Vector stores return their destination pointer. Keep a
                 // dying register in place, especially on loop backedges.
                 let address = inputs[0];
-                if last[id] != id && last[address] == id && regs[address] < FIRST_SLOT {
+                if end != id && last[address] == id && regs[address] < FIRST_SLOT {
                     dst = regs[address];
                     free = free & ~(1 << dst);
                 }
@@ -461,7 +475,7 @@ fn place(
             a = b;
             b = -1;
         }
-        let discard = last[id] == id;
+        let discard = end == id;
         if a >= 0 && last[a] == id && regs[a] >= 0 {
             if regs[a] >= FIRST_SLOT && (free != 0 || discard) {
                 recycled.push(regs[a]);
@@ -496,7 +510,7 @@ fn place(
             if free != 0 {
                 // Keep dying-input reuse and ABI call results. Only bias
                 // a fresh allocation, before releasing the right operand.
-                if !spill && result_reg >= 0 && last[id] < last.len() {
+                if !spill && result_reg >= 0 && end < last.len() {
                     dst = match node {
                         Node::PackedCall(_, _) => -1,
                         Node::PackedDirect(_, _, _) => -1,
@@ -510,7 +524,7 @@ fn place(
                             _,
                         ) => -1,
                         Node::Direct(_, _, _) => -1,
-                        default => argument_register(nodes[last[id] - params], id, outgoing, free),
+                        default => argument_register(nodes[end - params], id, outgoing, free),
                     };
                 }
                 if dst < 0 {

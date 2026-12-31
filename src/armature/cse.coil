@@ -196,16 +196,45 @@ fn scratch() -> Candidates {
     return new Candidates(table);
 }
 
-// A lone operation has no local producer to reuse. Only an
-// idempotent bitwise operation can forward a parameter by itself.
-fn can_rewrite(Vec<Node> nodes) -> bool {
-    if nodes.len() == 1 {
-        if let Node::Apply(op, x, y) = nodes[0] {
-            return x == y && (op == Binary::And || op == Binary::Or);
-        }
-        return false;
+// A short integer block often has no repeated expressions. Prove that
+// before allocating the candidate table or an ID map. A collision, a
+// possible identity or any other kind of producer takes the full path.
+// In this subset an OR cannot reassemble halves (no ZeroExtend).
+fn can_rewrite(Vec<Node> nodes, int params) -> bool {
+    if nodes.len() > 8 {
+        return true;
     }
-    return nodes.len() > 1;
+    let operations = 0;
+    let constants = 0;
+    let literals = 0;
+    for i in 0..nodes.len() {
+        let node = nodes[i];
+        if let Node::Apply(op, a, b) = node {
+            if a == b && (op == Binary::And || op == Binary::Or) {
+                return true;
+            }
+            if literals != 0 &&
+               (literals & ((1 << (a & 63)) | (1 << (b & 63)))) != 0 &&
+               identity(nodes, params, params, op, a, b) >= 0 {
+                return true;
+            }
+            let bit = 1 << (((a ^ b) * 7 + (a & b)) & 63);
+            if (operations & bit) != 0 {
+                return true;
+            }
+            operations = operations | bit;
+        } else if let Node::Const(_, n) = node {
+            let bit = 1 << (n & 63);
+            if (constants & bit) != 0 {
+                return true;
+            }
+            constants = constants | bit;
+            literals = literals | (1 << ((params + i) & 63));
+        } else {
+            return nodes.len() > 1;
+        }
+    }
+    return false;
 }
 
 fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
@@ -339,7 +368,7 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
 }
 
 fn reuse_values(Function f) -> Function {
-    if !can_rewrite(f.nodes) {
+    if !can_rewrite(f.nodes, f.params.len()) {
         return f;
     }
     if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), scratch(), 0) {
@@ -351,11 +380,22 @@ fn reuse_values(Function f) -> Function {
 }
 
 fn reuse_graph_values(Graph g) -> Graph {
+    let first = 0;
+    while first < g.blocks.len() {
+        let b = g.blocks[first];
+        if can_rewrite(b.nodes, b.params.len()) {
+            break;
+        }
+        first += 1;
+    }
+    if first == g.blocks.len() {
+        return g;
+    }
     // Disjoint ID ranges invalidate old entries without clearing the table.
     let table = scratch();
     let base = 0;
-    for i in 0..g.blocks.len() {
-        if !can_rewrite(g.blocks[i].nodes) {
+    for i in first..g.blocks.len() {
+        if i != first && !can_rewrite(g.blocks[i].nodes, g.blocks[i].params.len()) {
             continue;
         }
         if let Some(b) = rewrite(g.blocks[i], table, base) {

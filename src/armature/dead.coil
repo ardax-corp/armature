@@ -137,8 +137,90 @@ impl Marks {
     }
 }
 
+// Propagate only proven uses. In particular a cycle of forwarded
+// parameters cannot mark itself without some other live consumer.
+fn edge_mask(Edge edge, int live) -> int {
+    let mask = 0;
+    for id in edge.args {
+        if (live & 1) != 0 {
+            mask |= 1 << id;
+        }
+        live >>= 1;
+    }
+    return mask;
+}
+
+// One mask per small block. Allow two trips around a loop after the
+// initial sweep so a live accumulator can expose another carried input.
+// A missing bit means "unknown", never "dead". Leave effects, variable
+// inputs and longer propagation chains to the general worklist as needed.
+fn all_used(Graph g) -> bool {
+    if g.blocks.len() > 32 {
+        return false;
+    }
+    let live: Vec<int> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        if b.params.len() + b.nodes.len() >= 64 {
+            return false;
+        }
+        live.push(0);
+    }
+    for _ in 0..3 {
+        let complete = true;
+        let changed = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            let b = g.blocks[i];
+            let n = b.params.len();
+            let end = n + b.nodes.len();
+            let full = ~(-1 << end);
+            if live[i] == full {
+                continue;
+            }
+            let mask = match b.exit {
+                Exit::Return(id) => 1 << id,
+                Exit::Jump(e) => edge_mask(e, live[e.target]),
+                Exit::Branch(id, yes, no) => (1 << id) | edge_mask(yes, live[yes.target]) |
+                                             edge_mask(no, live[no.target]),
+                default => 0,
+            };
+            if i == 0 {
+                mask |= ~(-1 << n);
+            }
+            let id = end;
+            while id > n {
+                id -= 1;
+                if (mask & (1 << id)) != 0 {
+                    let (a, c) = operands(b.nodes[id - n]);
+                    if a >= 0 {
+                        mask |= 1 << a;
+                    }
+                    if c >= 0 {
+                        mask |= 1 << c;
+                    }
+                }
+            }
+            if live[i] != mask {
+                live[i] = mask;
+                changed = true;
+            }
+            if mask != full {
+                complete = false;
+            }
+        }
+        if complete || !changed {
+            return complete;
+        }
+    }
+    return false;
+}
+
 /// Use with transform_graph. Keep block indices and entry parameters stable.
 fn remove_dead_values(Graph g) -> Graph {
+    if all_used(g) {
+        return g;
+    }
     let marks = new Marks(Vec::with_capacity(g.blocks.len()), Vec::new(), 0);
     if !marks.trace(g) {
         return g;

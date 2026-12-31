@@ -294,50 +294,64 @@ fn register_moves<T: MoveSink>(
     int scratch,
     int pending,
 ) {
-    while pending > 0 {
-        let used = 0;
-        for src in sources {
-            if src >= 0 && src < FIRST_SLOT {
-                used = used | (1 << src);
-            }
+    if pending == 0 {
+        return;
+    }
+    let used = 0;
+    for src in sources {
+        if src >= 0 && src < FIRST_SLOT {
+            used |= 1 << src;
         }
+    }
+    while pending > 0 {
         let cycle = -1;
-        let progress = false;
+        let next = 0;
+        let before = pending;
         let i = 0;
         while i < sources.len() {
-            if sources[i] >= 0 {
-                if (used & (1 << args[i])) == 0 {
-                    let src = sources[i];
-                    sink.move_value(target, args[i], src, scratch);
+            let src = sources[i];
+            if src >= 0 {
+                let dst = args[i];
+                if (used & (1 << dst)) == 0 {
+                    sink.move_value(target, dst, src, scratch);
                     sources[i] = -1;
+                    pending -= 1;
                     if src >= FIRST_SLOT {
-                        // This destination is final. Forward its register to
-                        // every pending reader, including earlier blocked ones.
+                        // Forward the load to all pending readers. Earlier
+                        // blocked moves have already contributed to next.
                         let k = 0;
                         while k < sources.len() {
                             if sources[k] == src {
-                                sources[k] = args[i];
+                                sources[k] = dst;
+                                if k < i {
+                                    next |= 1 << dst;
+                                }
                             }
-                            k = k + 1;
+                            k += 1;
                         }
                     }
-                    pending = pending - 1;
-                    progress = true;
                 } else {
-                    cycle = args[i];
+                    cycle = dst;
+                    if src < FIRST_SLOT {
+                        next |= 1 << src;
+                    }
                 }
             }
-            i = i + 1;
+            i += 1;
         }
-        if !progress {
+        // Only blocked copies remain. Their source mask is ready without
+        // rescanning all the completed moves at the start of each round.
+        used = next;
+        if before == pending {
             sink.move_value(target, scratch, cycle, scratch);
             i = 0;
             while i < sources.len() {
                 if sources[i] == cycle {
                     sources[i] = scratch;
                 }
-                i = i + 1;
+                i += 1;
             }
+            used = (used & ~(1 << cycle)) | (1 << scratch);
         }
     }
 }
@@ -491,13 +505,14 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
         0,
         false,
     );
+    let empty: Vec<int> = Vec::new();
     for block in g.blocks {
         if block.params.len() > MAX_ARGUMENTS {
             raise Error::TooManyParameters(block.params.len());
         }
         let index = plan.regs.len();
-        let incoming: Vec<int> = Vec::new();
-        let previous: Vec<int> = Vec::new();
+        let incoming = empty;
+        let previous = empty;
         if index > 0 && block.params.len() > 0 {
             previous = plan.regs[index - 1];
             match g.blocks[index - 1].exit {

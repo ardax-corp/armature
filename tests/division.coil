@@ -64,3 +64,26 @@ test("division remaps calls, branch arguments and trap sites without changing th
     }
     assert!(out.blocks[2].exit == Exit::Trap(two, out.blocks[2].nodes.len()));
 }
+
+test("late literal divisors preserve a dynamic prefix and remap subsequent dividends") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let q = b.push(Node::Apply(Binary::DivS, 0, 1));
+    let three = b.push(Node::Const(w, 3));
+    let r = b.push(Node::Apply(Binary::RemU, q, three));
+    let dyn = b.push(Node::Apply(Binary::DivU, 0, r));
+    let four = b.push(Node::Const(w, 4));
+    let shr = b.push(Node::Apply(Binary::DivU, dyn, four));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::RemU, shr, four)));
+    let g = new Graph([b], w);
+    let out = transform_graph(g, reduce_graph_divisions)?;
+    let body = out.blocks[0];
+    for i in 0..5 {
+        assert!(body.nodes[i] == b.nodes[i]);
+    }
+    assert!(body.nodes[5] == Node::Const(w, 2));
+    assert!(body.nodes[6] == Node::Apply(Binary::ShrU, dyn, 7));
+    assert!(body.nodes[7] == Node::Const(w, 3));
+    assert!(body.nodes[8] == Node::Apply(Binary::And, 8, 9));
+    assert!(body.exit == Exit::Return(10));
+}

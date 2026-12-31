@@ -13,17 +13,8 @@ use armature::graph::remap_exit;
 use armature::passes::remap_node;
 use armature::simplify::signed_value;
 
-fn candidate(Block b, Node node) -> Option<(Binary, int, Width, int)> {
-    let (op, x, rhs) = match node {
-        Node::Apply(kind, left, right) => (kind, left, right),
-        default => {
-            return None;
-        },
-    };
-    if !is_division(op) || rhs < b.params.len() {
-        return None;
-    }
-    if let Node::Const(w, raw) = b.nodes[rhs - b.params.len()] {
+fn literal_divisor(Node node, Binary op) -> Option<(Width, int)> {
+    if let Node::Const(w, raw) = node {
         if w != Width::I32 && w != Width::I64 {
             return None;
         }
@@ -41,7 +32,7 @@ fn candidate(Block b, Node node) -> Option<(Binary, int, Width, int)> {
             d
         };
         if (magnitude & magnitude.wrapping_sub(1)) == 0 {
-            return Some((op, x, w, d));
+            return Some((w, d));
         }
     }
     return None;
@@ -122,15 +113,23 @@ fn lower(Block out, Binary op, int x, Width w, int d) -> int {
     return q;
 }
 
-// Allocate the new block and ID map only after the first match.
-fn rewrite(Block b) -> Option<Block> {
-    let first = 0;
-    while first < b.nodes.len() && candidate(b, b.nodes[first]).is_none() {
-        first += 1;
+// A reducible divisor must be defined earlier in the same block. Avoid
+// constructing candidate tuples or an output block on the common miss.
+fn first_match(Vec<Node> nodes, int params) -> int {
+    for i in 1..nodes.len() {
+        if let Node::Apply(op, _, divisor) = nodes[i] {
+            if divisor >= params && is_division(op) {
+                if literal_divisor(nodes[divisor - params], op).is_some() {
+                    return i;
+                }
+            }
+        }
     }
-    if first == b.nodes.len() {
-        return None;
-    }
+    return -1;
+}
+
+fn rewrite(Block b, int first) -> Block {
+    let params = b.params.len();
     let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
     let out = new Block(b.params, Vec::with_capacity(b.nodes.len()), Exit::Unset);
     for p in 0..b.params.len() {
@@ -141,30 +140,39 @@ fn rewrite(Block b) -> Option<Block> {
     }
     for i in first..b.nodes.len() {
         let node = b.nodes[i];
-        if let Some(item) = candidate(b, node) {
-            let (op, a, w, d) = item;
-            ids.push(lower(out, op, ids[a], w, d));
-        } else {
-            ids.push(out.push(remap_node(node, ids)));
+        if let Node::Apply(op, a, divisor) = node {
+            if divisor >= params && is_division(op) {
+                if let Some(item) = literal_divisor(b.nodes[divisor - params], op) {
+                    let (w, d) = item;
+                    ids.push(lower(out, op, ids[a], w, d));
+                    continue;
+                }
+            }
         }
+        ids.push(out.push(remap_node(node, ids)));
     }
     out.exit = remap_exit(b.exit, ids);
-    return Some(out);
+    return out;
 }
 
 fn reduce_divisions(Function f) -> Function {
-    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output))) {
-        if let Exit::Return(id) = b.exit {
-            return new Function(f.params, f.result, b.nodes, id);
-        }
+    let first = first_match(f.nodes, f.params.len());
+    if first < 0 {
+        return f;
+    }
+    let b = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), first);
+    if let Exit::Return(id) = b.exit {
+        return new Function(f.params, f.result, b.nodes, id);
     }
     return f;
 }
 
 fn reduce_graph_divisions(Graph g) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(b) = rewrite(g.blocks[i]) {
-            g.blocks[i] = b;
+        let b = g.blocks[i];
+        let first = first_match(b.nodes, b.params.len());
+        if first >= 0 {
+            g.blocks[i] = rewrite(b, first);
         }
     }
     return g;

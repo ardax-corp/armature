@@ -1,0 +1,57 @@
+use tests::assert;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::operands;
+use armature::passes::Inputs;
+use armature::passes::live_until;
+use armature::passes::live_with;
+use armature::registers::layout;
+use armature::registers::layout_with;
+use armature::stack::FIRST_SLOT;
+
+class ImmediateRight {}
+
+impl Inputs for ImmediateRight {
+    pub fn uses(ImmediateRight policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
+        if let Node::Apply(Binary::Add, a, b) = node {
+            if b >= params && nodes[b - params] == Node::Const(Width::I64, 7) {
+                return (a, -1);
+            }
+        }
+        return operands(node);
+    }
+}
+
+test("arithmetic liveness keeps the target's operand policy on the register-only path") {
+    let nodes: Vec<Node> = [
+        Node::Const(Width::I64, 7),
+        Node::Apply(Binary::Add, 0, 1),
+        Node::Apply(Binary::Mul, 2, 1),
+    ];
+    let policy = new ImmediateRight();
+    let logical = live_until(1, nodes, [2]);
+    let physical = live_with(policy, 1, nodes, [2]);
+    assert!(logical[1] == 2 && physical[1] == -1);
+    assert!(physical[0] == 2 && physical[2] == 4 && physical[3] == -1);
+    let (regs, frame, saved) = layout_with(policy, 1, nodes, [2], [0], 1, 0, 2, 0, 16)?;
+    assert!(frame == 0 && saved.len() == 0);
+    assert!(regs[0] == 0 && regs[1] == -1 && regs[2] == 0 && regs[3] == -1);
+}
+
+test("recycled spill slots never become call masks or vice versa") {
+    let w = Width::I64;
+    let nodes: Vec<Node> = [
+        Node::Const(w, 7),
+        Node::Direct("pair", [1, 1], w),
+        Node::Direct("next", [2], w),
+    ];
+    // Keep register zero live throughout. Both calls can reuse the slot
+    // of a dying argument, even with repeated uses at the first call.
+    let (regs, frame, saved) = layout(1, nodes, [0, 3], [0], 1, 0)?;
+    assert!(frame == 16 && regs[0] == 0);
+    assert!(saved.len() == 2 && saved[0] == 1 && saved[1] == 1);
+    for i in 1..4 {
+        assert!(regs[i] == FIRST_SLOT);
+    }
+}
