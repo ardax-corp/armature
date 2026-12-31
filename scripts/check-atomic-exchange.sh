@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Standalone helper generation has no dependency on the Coil MIR adapter.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+mkdir -p target
+work=$(mktemp -d target/exchange.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+"${COIL:-coil}" package --release --fold-calls off --root src \
+    --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/emit_exchange.coil -o "$work/emit"
+for arch in x86_64 aarch64 riscv64+a x86_64-macos aarch64-macos x86_64-windows; do
+    obj="$work/$arch-exchange.o"
+    "$work/emit" "$arch" >"$obj"
+    if [[ $arch == *-* ]]; then
+        if [[ -n ${ARMATURE_GRAPH_FIXTURES:-} ]]; then
+            mkdir -p "$ARMATURE_GRAPH_FIXTURES"
+            cp "$obj" "$ARMATURE_GRAPH_FIXTURES/"
+        fi
+        continue
+    fi
+    flags=()
+    if [[ $arch == x86_64 ]]; then
+        flags+=(-DTHREAD_CHECK -pthread)
+    elif [[ ${1:-} != --cross ]]; then
+        continue
+    fi
+    scripts/run-linux-fixture.sh "${arch%+a}" "$work/run" "${flags[@]}" tests/atomic_exchange.c "$obj"
+    echo "$arch exchange passed"
+done
+if [[ ${1:-} == --cross ]]; then
+    LC_ALL=C python3 -B testing/exchange_check.py "$work"
+fi

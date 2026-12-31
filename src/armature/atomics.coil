@@ -1,5 +1,5 @@
 // Sequentially consistent read-modify-write helpers for ordinary shared
-// memory. Both return the previous word. The caller guarantees 8-byte
+// memory. All return the previous word. The caller guarantees 8-byte
 // alignment and uses atomic operations for all concurrent accesses.
 use armature::Code;
 use armature::elf::Module;
@@ -13,11 +13,12 @@ use armature::rv64::Rv64;
 enum Operation {
     CompareExchange,
     FetchAdd,
+    Exchange,
 }
 
 fn x86(Operation op, bool windows) -> Vec<byte> {
     let code = Code::reserve(9);
-    // Copy expected or delta to RAX, which receives the previous word.
+    // Copy the second argument to RAX, which receives the previous word.
     code.emit(0x48);
     code.emit(0x89);
     code.emit(if windows {
@@ -25,6 +26,18 @@ fn x86(Operation op, bool windows) -> Vec<byte> {
     } else {
         0xf0
     }); // RDX or RSI
+    if op == Operation::Exchange {
+        // Memory XCHG is implicitly locked.
+        code.emit(0x48);
+        code.emit(0x87);
+        code.emit(if windows {
+            0x01
+        } else {
+            0x07
+        }); // [rcx],rax or [rdi],rax
+        code.emit(0xc3);
+        return code.finish();
+    }
     code.emit(0xf0); // lock
     let compare = op == Operation::CompareExchange;
     code.emit(if windows && compare {
@@ -76,9 +89,14 @@ fn aapcs(Operation op) -> Vec<byte> {
         code.word(0xaa0303e0); // mov x0,x3
     } else {
         code.word(0xc85ffc02); // ldaxr x2,[x0]
-        code.word(0x8b010043); // add x3,x2,x1
-        code.word(0xc804fc03); // stlxr w4,x3,[x0]
-        code.word(0x35ffffa4); // cbnz w4,retry
+        if op == Operation::Exchange {
+            code.word(0xc804fc01); // stlxr w4,x1,[x0]
+            code.word(0x35ffffc4); // cbnz w4,retry
+        } else {
+            code.word(0x8b010043); // add x3,x2,x1
+            code.word(0xc804fc03); // stlxr w4,x3,[x0]
+            code.word(0x35ffffa4); // cbnz w4,retry
+        }
         code.word(0xaa0203e0); // mov x0,x2
     }
     code.word(0xd65f03c0); // ret
@@ -94,6 +112,8 @@ fn lp64d_a(Operation op) -> Vec<byte> {
         code.word(0x1ac5332f); // sc.d.rl t1,a2,(a0)
         code.word(0xfe031ae3); // bnez t1,retry
         code.word(0x00028513); // done: mv a0,t0
+    } else if op == Operation::Exchange {
+        code.word(0x0eb5352f); // amoswap.d.aqrl a0,a1,(a0)
     } else {
         code.word(0x06b5352f); // amoadd.d.aqrl a0,a1,(a0)
     }
@@ -104,6 +124,14 @@ fn lp64d_a(Operation op) -> Vec<byte> {
 /// Link one copy of this object per program. The symbol names are supplied
 /// by the embedding driver. Keep the RV64 A requirement off baseline objects.
 fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, string> {
+    return atomic_helpers(arch, [(Operation::CompareExchange, cas), (Operation::FetchAdd, add)]);
+}
+
+/// Emit only the requested word operations, with caller-selected C names.
+fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<byte>, string> {
+    if helpers.len() == 0 {
+        raise "no atomic operations requested";
+    }
     let atomic_rv = arch == "riscv64+a";
     let name = if atomic_rv {
         "riscv64"
@@ -122,8 +150,6 @@ fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, strin
         PlatformAbi::AppleArm64 => aapcs,
         PlatformAbi::LinuxLp64d => lp64d_a,
     };
-    let compare = emit(Operation::CompareExchange);
-    let increment = emit(Operation::FetchAdd);
     // These are stackless leaves. Use raw definitions without frame records.
     let writer = if atomic_rv {
         let target = linux_elf(name)?;
@@ -138,8 +164,10 @@ fn atomic_object(string arch, string cas, string add) -> Result<Vec<byte>, strin
     } else {
         spec.open_object(false)?
     };
-    if writer.define(cas, compare).is_err() || writer.define(add, increment).is_err() {
-        raise "invalid or duplicate atomic symbol";
+    for (op, symbol) in helpers {
+        if writer.define(symbol, emit(op)).is_err() {
+            raise "invalid or duplicate atomic symbol";
+        }
     }
     return match writer.code.finish() {
         Ok(bytes) => Ok(bytes),

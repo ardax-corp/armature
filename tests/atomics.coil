@@ -1,0 +1,37 @@
+use armature::atomics::{Operation, atomic_helpers, atomic_object};
+use tests::assert;
+
+test("atomic objects preserve the two-helper API and support standalone exchange") {
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64+a",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let ops: Vec<(Operation, string)> = [
+            (Operation::CompareExchange, "cas"),
+            (Operation::FetchAdd, "add"),
+        ];
+        let pair = atomic_object(arch, "cas", "add")?;
+        let same = atomic_helpers(arch, ops)?;
+        assert!(pair == same);
+        let swap = (Operation::Exchange, "swap");
+        let single = atomic_helpers(arch, [swap])?;
+        assert!(single.len() > 0);
+        ops.push(swap);
+        let all = atomic_helpers(arch, ops)?;
+        assert!(all.len() > pair.len());
+        ops.push(swap);
+        assert!(atomic_helpers(arch, ops).is_err());
+        assert!(atomic_helpers(arch, [(Operation::Exchange, "")]).is_err());
+    }
+}
+
+test("atomic helpers require an operation and explicit RV64 A support") {
+    assert!(atomic_helpers("x86_64", Vec::new()).is_err());
+    for arch in ["riscv64", "riscv64+v", "unknown"] {
+        assert!(atomic_helpers(arch, [(Operation::Exchange, "swap")]).is_err());
+    }
+}

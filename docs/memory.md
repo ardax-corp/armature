@@ -73,10 +73,11 @@ such accesses. Both modes copy the last partial chunk byte by byte.
 
 ## Atomic word operations
 
-Use `armature::atomics::atomic_object(arch, cas_name, add_name)` to
-generate one ELF, Mach-O or COFF object with two C-callable functions. The
-result is a `Result<Vec<byte>, string>`. Give the functions distinct
-nonempty symbol names and link the object once per program. The helpers
+Use `armature::atomics::atomic_helpers(arch, helpers)` to generate an
+ELF, Mach-O or COFF object containing just the C-callable functions you
+request. Pass a nonempty vector of `(Operation, string)` pairs with
+distinct, nonempty symbol names. The result is a
+`Result<Vec<byte>, string>`. Link the object once per program. The helpers
 need no external library. They are separate calls, so callers pay the
 ordinary [call cost](calls.md). The optimizer treats them as observable
 calls even when the previous value is unused.
@@ -85,31 +86,37 @@ calls even when the previous value is unused.
 |---|---|---|
 | Compare-exchange | address, expected, desired | Replace the word only if it equals expected. Retry a lost reservation. |
 | Fetch-add | address, delta | Add modulo 2⁶⁴. |
+| Exchange | address, desired | Replace the word unconditionally. |
 
-Both return the **previous word** and are sequentially consistent. For
+All return the **previous word** and are sequentially consistent. For
 compare-exchange, equality between the return value and expected indicates
 success. Use an eight-byte aligned, live, writable word in normal shared
 memory. All concurrent accesses to the same word must be atomic. Never mix
 ordinary IR loads or stores with concurrent atomic updates.
 
 ```coil
-use armature::atomics::atomic_object;
+use armature::atomics::{Operation, atomic_helpers};
 
 fn main() {
-    let object = atomic_object("aarch64", "compare_word", "add_word")?;
+    let object = atomic_helpers("aarch64", [(Operation::Exchange, "exchange_word")])?;
 }
 ```
 
-Call the symbols using `Node::Direct` with I64 inputs and result, or use
-the [Coil host bindings](coil.md#link-atomic-word-operations). The target
-is independent of the build machine.
+The example emits `uint64_t exchange_word(uint64_t *address, uint64_t desired)`.
+Call it from C or use `Node::Direct` with two I64 inputs and an I64 result.
+The target is independent of the build machine.
+
+For the existing [Coil host bindings](coil.md#link-atomic-word-operations),
+`atomic_object(arch, cas_name, add_name)` still emits only
+`Operation::CompareExchange` and `Operation::FetchAdd`, in that order.
+Exchange requires no change to these bindings.
 
 | Target | Implementation |
 |---|---|
-| `x86_64`, `x86_64-macos` | Locked CMPXCHG and XADD with System V registers |
-| `x86_64-windows` | Locked CMPXCHG and XADD with Windows x64 registers |
+| `x86_64`, `x86_64-macos` | Locked CMPXCHG, locked XADD and memory XCHG with System V registers |
+| `x86_64-windows` | Locked CMPXCHG, locked XADD and memory XCHG with Windows x64 registers |
 | `aarch64`, `aarch64-macos` | LDAXR and STLXR loops without an LSE requirement |
-| `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD.D.AQRL |
+| `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD.D.AQRL and AMOSWAP.D.AQRL |
 
 These helpers are leaf functions. They preserve the stack pointer and
 do not need a frame. Pass C symbol names without a leading underscore
