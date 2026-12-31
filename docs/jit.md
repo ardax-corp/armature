@@ -7,6 +7,11 @@ Set `COIL_STDLIB` if your standard library lives outside
 `../coil-stdlib/src`. The example compiles one function, binds two different
 implementations of `scale` and checks that each mapping has its own counter.
 
+For a frontend that already emits typed words, use
+[compile_typed_image](handoff.md#compile-a-typed-linux-image) to prepare
+a plan and optional source rows. The same [ownership rules](handoff.md#opaque-handles-18)
+apply to object files and JIT images.
+
 ## Embed the loader
 
 1. Compile [linux_jit.c](../runtime/linux_jit.c) and

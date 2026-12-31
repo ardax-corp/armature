@@ -90,6 +90,19 @@ fn debug_with_sites(
     Vec<int> sources,
     Vec<Vec<(int, int)>> extra,
 ) -> Result<Vec<byte>, string> {
+    let rows = resolve_rows(module.symbol_sites, orders, source, sources, extra)?;
+    return module.finish_debug(rows);
+}
+
+// Keep function-relative offsets until the object writer or JIT knows
+// final addresses. Both paths must merge the same source events.
+fn resolve_rows(
+    fn(int) -> Result<Vec<(int, string)>, string> symbol_sites,
+    Vec<Vec<(string, int)>> orders,
+    string source,
+    Vec<int> sources,
+    Vec<Vec<(int, int)>> extra,
+) -> Result<Vec<Line>, string> {
     let originals = orders.len() - sources.len();
     for source in sources {
         if source < 0 || source >= originals {
@@ -124,7 +137,7 @@ fn debug_with_sites(
         if let Some(entry) = locations.get(body << 32) {
             rows.push(new Line(id, 0, entry.path, entry.line, entry.column));
         }
-        let sites = module.symbol_sites(id)?;
+        let sites = symbol_sites(id)?;
         let order = orders[id];
         if sites.len() != order.len() {
             raise "unexpected debug symbol count";
@@ -171,5 +184,5 @@ fn debug_with_sites(
     if rows.len() == 0 {
         raise "no recorded source lines for selected bodies";
     }
-    return module.finish_debug(rows);
+    return Ok(rows);
 }

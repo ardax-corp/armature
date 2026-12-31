@@ -1,0 +1,115 @@
+// Host example for the typed word stream in tests/typed_jit_host.cpp.
+// Run with scripts/check-typed-jit.sh on a native Linux target.
+use armature::builtins::Native;
+use armature::jit::host;
+use armature::jit::page_size;
+use armature::jit_debug::load_debug_lines;
+use coil::handoff::compile_typed_image;
+use collections::map::HashMap;
+use io::sync::println;
+use env::args;
+use typed_guest::emit_guest;
+use text::Searchable;
+
+extern "typed_jit_host" {
+    fn typed_count() -> int;
+    fn typed_words(int invalid) -> ptr;
+    fn typed_make() -> int;
+    fn typed_inspect() -> int;
+    fn typed_release() -> int;
+    fn typed_personality() -> int;
+    fn typed_resume() -> int;
+    fn typed_run(int address) -> int;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 3 {
+        if let Err(message) = emit_guest(argv[1], argv[2], typed_words(0), typed_count()) {
+            panic message;
+        }
+        return Ok(());
+    }
+
+    let target = match host()? {
+        Native::SystemV64 => "x86_64",
+        Native::Aapcs64 => "aarch64",
+        Native::Lp64d => "riscv64",
+    };
+    let page = page_size()?;
+    let symbols = "outer,inner,make_child,inspect,release";
+    // Keys are word indices of the original calls, before optimization.
+    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t35\t11\t3\tmanaged.coil\n" +
+                 "0\t40\t12\t3\tmanaged.coil\n" + "0\t45\t13\t3\tmanaged.coil\n" +
+                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t53\t21\t3\tmanaged.coil\n" +
+                 "1\t58\t22\t3\tmanaged.coil\n";
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("make_child", typed_make());
+    let _ = imports.insert("inspect", typed_inspect());
+    let _ = imports.insert("release", typed_release());
+    let _ = imports.insert("__gcc_personality_v0", typed_personality());
+    let _ = imports.insert("_Unwind_Resume", typed_resume());
+
+    for flags in [2, 3] { // unwind with optimization off and on
+        let invalid = compile_typed_image(
+            target,
+            symbols,
+            typed_words(1),
+            typed_count(),
+            flags,
+            None,
+            page,
+        );
+        match invalid {
+            Ok(_) => {
+                panic "accepted a second release after ownership transfer";
+            },
+            Err(message) => {
+                if !message.contains("ownership mismatch") {
+                    panic message;
+                }
+            },
+        }
+        let image = match compile_typed_image(
+            target,
+            symbols,
+            typed_words(0),
+            typed_count(),
+            flags,
+            Some(source),
+            page,
+        ) {
+            Ok(image) => image,
+            Err(message) => {
+                panic message;
+            },
+        };
+        let expected = [10, 11, 12, 13, 20, 21, 22];
+        if image.rows.len() != expected.len() || image.plan.frame_offset() == 0 {
+            panic "missing typed debug rows or frame table";
+        }
+        for i in 0..image.rows.len() {
+            let row = image.rows[i];
+            let id = if i < 4 {
+                0
+            } else {
+                1
+            };
+            let entry = i == 0 || i == 4;
+            if row.id != id ||
+               row.line != expected[i] ||
+               row.path != "managed.coil" ||
+               (entry && (row.offset != 0 || row.column != 1)) ||
+               (!entry && (row.offset <= image.rows[i - 1].offset || row.column != 3)) {
+                panic "unexpected managed call location";
+            }
+        }
+        let code = load_debug_lines(image.plan, imports, ["outer"], image.rows)?;
+        let passed = code.with_entry("outer", fn (int entry) => typed_run(entry))?;
+        code.close()?;
+        if passed != 1 {
+            panic "typed JIT cleanup failed";
+        }
+    }
+    let _ = println("typed JIT ownership, cleanup and source maps passed");
+}

@@ -396,7 +396,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    tracks functions and source lines for each live mapping. Protected
    calls support [native exception cleanup](docs/jit.md#release-owners-during-native-unwinding).
    Add variable locations and support for other operating systems.
-7. **Managed objects and runtime.** Extend the Coil adapter to the remaining
+7. **Managed objects and runtime.** The [typed JIT](docs/handoff.md#exercise-managed-calls)
+   runs borrowed and retained handles through Coil's public embedding API.
+   Extend the Coil adapter to the remaining
    allocation, ownership, collector and error paths. Test live references
    across calls, callbacks and unwinding with the real Coil runtime. Compare
    results, cleanup, diagnostics and memory use in both AOT and JIT execution.

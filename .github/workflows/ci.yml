@@ -75,6 +75,12 @@ jobs:
       - run: scripts/check-jit-unwind.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-typed-jit.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-jit-runtime.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-image.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src

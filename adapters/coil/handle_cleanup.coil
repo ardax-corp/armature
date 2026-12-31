@@ -1,6 +1,8 @@
 // Preserve exceptional uses across typed graph rewrites. Private operands
 // are ordinary SSA uses until the final layout, never ABI arguments.
 use armature::elf::Module;
+use armature::image::Module as Image;
+use armature::builtins::Native;
 use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Graph;
@@ -19,22 +21,27 @@ use collections::map::HashMap;
 // Commas separate producer names and cannot appear in a real symbol.
 const PREFIX = ",unwind:";
 
+enum Destination {
+    Elf(Session<Module>),
+    Image(Session<Image>),
+}
+
 shared class CleanupCalls {
     pub release: int,
     symbol: string,
-    session: Session<Module>,
+    destination: Destination,
     tags: HashMap<string, (Node, int)>,
 }
 
 impl CleanupCalls {
-    pub static fn open(
+    static fn validate(
         TargetSpec spec,
         int release,
         Vec<string> names,
         Vec<Prototype> signatures,
         Handles h,
         int definitions,
-    ) -> Result<CleanupCalls, string> {
+    ) -> Result<Native, string> {
         let cpu = match spec.linux_abi() {
             Some(value) => value,
             None => {
@@ -49,19 +56,62 @@ impl CleanupCalls {
                 raise "reserved handle cleanup symbol " + name;
             }
         }
-        if release < definitions || release >= names.len() {
+        if definitions < 0 ||
+           release < definitions ||
+           release >= names.len() ||
+           release >= signatures.len() ||
+           release >= h.signatures.len() {
             raise "handle cleanup requires an imported release function";
         }
         let roles = h.signatures[release];
-        if roles.len() != 1 || roles[0] != OWNER || signatures[release].result != Width::Void {
+        let sig = signatures[release];
+        if roles.len() != 1 ||
+           roles[0] != OWNER ||
+           sig.params.len() != 1 ||
+           sig.params[0] != Width::I64 ||
+           sig.result != Width::Void {
             raise "release signature must be ARM_VOID(ARM_OWNER)";
         }
-        let session = new Session(Module::unwind(cpu));
-        return Ok(new CleanupCalls(release, names[release], session, HashMap::new()));
+        return Ok(cpu);
     }
 
-    pub fn emitter() -> Emitter {
-        return elf_code(self.session);
+    pub static fn open(
+        TargetSpec spec,
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<CleanupCalls, string> {
+        let cpu = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
+        let writer = Destination::Elf(new Session(Module::unwind(cpu)));
+        return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
+    }
+
+    /// The caller supplies its unwind-enabled image so ordinary code,
+    /// protected calls and debug sites all refer to the same definitions.
+    pub static fn open_image(
+        TargetSpec spec,
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+        Session<Image> image,
+    ) -> Result<CleanupCalls, string> {
+        let _ = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
+        return Ok(
+            new CleanupCalls(release, names[release], Destination::Image(image), HashMap::new()),
+        );
+    }
+
+    /// Only the ELF path needs to create an emitter here. Image callers
+    /// already own their emitter and its layout and import bindings.
+    pub fn emitter() -> Result<Emitter, string> {
+        if let Destination::Elf(session) = self.destination {
+            return Ok(elf_code(session));
+        }
+        raise "image cleanup has no ELF emitter";
     }
 
     // Use a unique symbol so block merging, edge splitting and dead-block
@@ -144,7 +194,11 @@ impl CleanupCalls {
     }
 
     pub fn emit(string name, Graph g, Vec<ReleaseValue> actions) -> Result<int, string> {
-        return match self.session.writer.graph_cleanup_values(name, g, actions) {
+        let result = match self.destination {
+            Destination::Elf(session) => session.writer.graph_cleanup_values(name, g, actions),
+            Destination::Image(session) => session.writer.graph_cleanup_values(name, g, actions),
+        };
+        return match result {
             Ok(id) => Ok(id),
             Err(_) => {
                 raise "cannot emit handle cleanup for this call signature or frame";
@@ -154,7 +208,10 @@ impl CleanupCalls {
 
     // Landing pads follow the body and have no producer source position.
     pub fn debug_order(int id, Vec<(string, int)> order) -> Result<Vec<(string, int)>, string> {
-        let sites = self.session.writer.symbol_sites(id)?;
+        let sites = match self.destination {
+            Destination::Elf(session) => session.writer.symbol_sites(id)?,
+            Destination::Image(session) => session.writer.symbol_sites(id)?,
+        };
         for i in order.len()..sites.len() {
             let (_, name) = sites[i];
             if name != self.symbol && name != "_Unwind_Resume" {

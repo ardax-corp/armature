@@ -64,6 +64,12 @@ use armature::records::mixed_fields;
 use armature::records::pair_result;
 use armature::records::result_fields;
 use armature::targets::TargetSpec;
+use armature::targets::Emitter;
+use armature::targets::Session;
+use armature::image::Module as Image;
+use armature::image::Plan;
+use armature::dwarf::Line;
+use coil::objects::resolve_rows;
 use armature::targets::PlatformAbi;
 use armature::wide::has_wide;
 use coil::objects::finish_object;
@@ -214,6 +220,18 @@ fn switch_error(SwitchError error) -> string {
         SwitchError::InvalidGraph(e) => exit_error(e),
         default => "invalid switch",
     };
+}
+
+/// A self-contained plan and optional function-relative source rows.
+/// The caller can release the borrowed typed input after compilation.
+class TypedImage {
+    pub plan: Plan,
+    pub rows: Vec<Line>,
+}
+
+enum Output {
+    Object(Vec<byte>),
+    Flat(TypedImage),
 }
 
 shared class Input {
@@ -394,7 +412,12 @@ impl Input {
         return Ok(ids);
     }
 
-    fn header(TargetSpec spec, bool memory, bool tables) -> Result<int, string> {
+    fn header(
+        TargetSpec spec,
+        bool memory,
+        bool tables,
+        Option<Session<Image>> image,
+    ) -> Result<int, string> {
         if self.word()? != 0x41524d54 {
             raise "expected ARMT typed input";
         }
@@ -558,9 +581,19 @@ impl Input {
         }
         if (features & 2097152) != 0 {
             if let Some(h) = self.handles {
-                self.cleanups = Some(
-                    CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
-                );
+                let hooks = match image {
+                    Some(session) => CleanupCalls::open_image(
+                        spec,
+                        release,
+                        self.names,
+                        self.signatures,
+                        h,
+                        n,
+                        session,
+                    )?,
+                    None => CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                };
+                self.cleanups = Some(hooks);
             }
         }
         return Ok(n);
@@ -1305,13 +1338,20 @@ impl Input {
         bool tables,
         bool memory,
         Option<string> locations,
-    ) -> Result<Vec<byte>, string> {
-        let definitions = self.header(spec, memory, tables)?;
+        Option<Session<Image>> image,
+        int page,
+    ) -> Result<Output, string> {
+        let definitions = self.header(spec, memory, tables, image)?;
         self.definitions = definitions;
-        let module = match self.cleanups {
-            Some(c) => c.emitter(),
-            None => spec.open(tables)?,
-        };
+        let object: Option<Emitter> = None;
+        if image.is_none() {
+            object = Some(
+                match self.cleanups {
+                    Some(c) => c.emitter()?,
+                    None => spec.open(tables)?,
+                },
+            );
+        }
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
         for i in 0..definitions {
@@ -1346,8 +1386,14 @@ impl Input {
                 if locations.is_some() && actions.len() > 0 {
                     orders[i] = cleanups.debug_order(id, orders[i])?;
                 }
-            } else if module.graph(self.function, ready).is_err() {
-                raise "target cannot emit typed function";
+            } else if let Some(session) = image {
+                if session.writer.graph(self.function, ready).is_err() {
+                    raise "target cannot emit typed image function";
+                }
+            } else if let Some(module) = object {
+                if module.graph(self.function, ready).is_err() {
+                    raise "target cannot emit typed function";
+                }
             }
             if let Some(log) = self.log {
                 if let Some(calls) = self.callbacks {
@@ -1358,13 +1404,39 @@ impl Input {
         if self.at != self.size {
             raise "trailing typed input";
         }
-        if let Some(source) = locations {
-            if let Some(lines) = module.lines {
-                return debug_with_sites(lines, orders, source, Vec::new(), extra);
+        if let Some(session) = image {
+            let rows: Vec<Line> = Vec::new();
+            if let Some(source) = locations {
+                rows = resolve_rows(
+                    fn (int id) use (session) => session.writer.symbol_sites(id),
+                    orders,
+                    source,
+                    Vec::new(),
+                    extra,
+                )?;
             }
-            raise "target has no source line writer";
+            let layout = if locations.is_some() {
+                session.writer.debug_plan(page)
+            } else {
+                session.writer.plan(page)
+            };
+            return match layout {
+                Ok(plan) => Ok(Output::Flat(new TypedImage(plan, rows))),
+                Err(error) => Err("cannot lay out typed image: " + error.show()),
+            };
         }
-        return finish_object(module);
+        if let Some(module) = object {
+            if let Some(source) = locations {
+                if let Some(lines) = module.lines {
+                    return Ok(
+                        Output::Object(debug_with_sites(lines, orders, source, Vec::new(), extra)?),
+                    );
+                }
+                raise "target has no source line writer";
+            }
+            return Ok(Output::Object(finish_object(module)?));
+        }
+        raise "missing typed output";
     }
 }
 
@@ -1376,6 +1448,37 @@ fn compile_typed(
     int flags,
     Option<string> locations,
 ) -> Result<Vec<byte>, string> {
+    return match compile_output(target, symbols, input, count, flags, locations, None)? {
+        Output::Object(bytes) => Ok(bytes),
+        default => Err("expected object output"),
+    };
+}
+
+/// Compile for a named Linux target without loading code or binding imports.
+fn compile_typed_image(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    int page,
+) -> Result<TypedImage, string> {
+    return match compile_output(target, symbols, input, count, flags, locations, Some(page))? {
+        Output::Flat(layout) => Ok(layout),
+        default => Err("expected image output"),
+    };
+}
+
+fn compile_output(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    Option<int> image_page,
+) -> Result<Output, string> {
     let spec = TargetSpec::parse(target)?;
     if (flags & ~7) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
@@ -1383,6 +1486,29 @@ fn compile_typed(
     let data = input as ptr<int>;
     if data.is_null() || count <= 0 {
         raise "expected a nonempty typed word array";
+    }
+    let image: Option<Session<Image>> = None;
+    let page = 0;
+    if let Some(size) = image_page {
+        if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
+            raise "invalid image page size";
+        }
+        page = size;
+        let cpu = match spec.linux_abi() {
+            Some(value) => value,
+            None => {
+                raise "typed images require a Linux target";
+            },
+        };
+        if spec.riscv_v {
+            raise "typed images require baseline riscv64";
+        }
+        let writer = if (flags & 2) != 0 {
+            Image::unwind(cpu)
+        } else {
+            Image::new(cpu)
+        };
+        image = Some(new Session(writer));
     }
     let reader = new Input(
         data,
@@ -1405,7 +1531,8 @@ fn compile_typed(
         false,
         None,
     );
-    return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {
+    return match reader
+        .emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations, image, page) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();

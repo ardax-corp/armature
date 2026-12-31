@@ -1,0 +1,73 @@
+// Compile a handle-only program against a separate embedded Coil runtime.
+use armature::builtins::Native;
+use armature::jit::host;
+use armature::jit::load;
+use armature::jit::page_size;
+use coil::handoff::compile_typed_image;
+use collections::map::HashMap;
+use io::sync::println;
+use text::Searchable;
+
+extern "jit_runtime_host" {
+    fn history_program() -> ptr;
+    fn history_words() -> int;
+    fn history_import(int index) -> int;
+    fn check_history(int address) -> int;
+}
+
+fn main() {
+    let target = match host()? {
+        Native::SystemV64 => "x86_64",
+        Native::Aapcs64 => "aarch64",
+        Native::Lp64d => "riscv64",
+    };
+    let page = page_size()?;
+    let names = "update,retain,length,last,append,release";
+    let imports: HashMap<string, int> = HashMap::new();
+    let symbols = names.split(",");
+    for i in 1..symbols.len() {
+        let _ = imports.insert(symbols[i], history_import(i));
+    }
+    let exports: Vec<string> = ["update"];
+    // Reject invalid destinations before producing or loading any code.
+    for rejected in ["x86_64-windows", "aarch64-macos", "riscv64+v"] {
+        if compile_typed_image(rejected, names, history_program(), history_words(), 0, None, page)
+            .is_ok() {
+            panic "accepted an unsupported JIT target";
+        }
+    }
+    if compile_typed_image(target, names, history_program(), history_words(), 0, None, 4097).is_ok() {
+        panic "accepted invalid page alignment";
+    }
+    if compile_typed_image(target, names, history_program(), history_words() - 1, 0, None, page)
+        .is_ok() {
+        panic "accepted truncated managed program";
+    }
+    for flags in 0..4 {
+        let image = match compile_typed_image(
+            target,
+            names,
+            history_program(),
+            history_words(),
+            flags,
+            None,
+            page,
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                panic message;
+            },
+        };
+        if image.plan.function_ranges().is_some() ||
+           image.rows.len() != 0 ||
+           ((image.plan.frame_offset() != 0) != ((flags & 2) != 0)) {
+            panic "unexpected optional metadata";
+        }
+        let code = load(image.plan, imports, exports)?;
+        if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
+            panic "managed runtime check failed";
+        }
+        code.close()?;
+    }
+    let _ = println("Typed JIT and Coil runtime handles passed");
+}

@@ -1,0 +1,107 @@
+#include "typed.h"
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <initializer_list>
+#include <unwind.h>
+
+extern "C" _Unwind_Reason_Code __gcc_personality_v0(
+    int, _Unwind_Action, _Unwind_Exception_Class, _Unwind_Exception *, _Unwind_Context *);
+
+using Word = std::int64_t;
+
+// Outer owns the parent throughout. It lends it to make_child, then
+// transfers the new child unconditionally to the generated inner function.
+static constexpr Word program[] = {
+    ARM_CLEANUP_HEADER(2, 3, 4),
+    ARM_I64, 2, ARM_OWNER, ARM_I64,    // outer
+    ARM_I64, 2, ARM_OWNER, ARM_I64,    // inner
+    ARM_OWNER, 2, ARM_BORROW, ARM_I64, // make_child
+    ARM_I64, 2, ARM_BORROW, ARM_I64,   // inspect
+    ARM_VOID, 1, ARM_OWNER,            // release
+    1, 5,
+    ARM_CONST, ARM_I64, 0, ARM_ADD, 1, 2, // removable without affecting the source keys
+    ARM_CALL, 2, 2, 0, 3,
+    ARM_CALL, 1, 2, 4, 3,
+    ARM_CALL, 4, 1, 0,
+    ARM_RETURN, 5,
+    1, 2,
+    ARM_CALL, 3, 2, 0, 1,
+    ARM_CALL, 4, 1, 0,
+    ARM_RETURN, 2,
+};
+static_assert(program[35] == ARM_CALL && program[40] == ARM_CALL && program[45] == ARM_CALL);
+static_assert(program[53] == ARM_CALL && program[58] == ARM_CALL && program[48] == 0);
+
+extern "C" Word typed_count() { return sizeof(program) / sizeof(Word); }
+extern "C" const Word *typed_words(Word invalid) {
+    if (!invalid) return program;
+    static Word duplicate[sizeof(program) / sizeof(Word)];
+    std::memcpy(duplicate, program, sizeof(program));
+    duplicate[48] = 4; // release the child again after moving it into inner
+    return duplicate;
+}
+
+struct Handle { Word value; };
+struct Failure { int site; Word value; };
+static Handle *parent, *child;
+static int throwing, calls, drops;
+
+static Word make_child(Word owner, Word input) {
+    assert(owner == (intptr_t)parent && !child && !calls && !drops);
+    ++calls;
+    if (throwing == 1) throw Failure{1, input};
+    child = new Handle{parent->value + input};
+    return (intptr_t)child;
+}
+
+static Word inspect(Word owner, Word input) {
+    assert(child && owner == (intptr_t)child && calls == 1 && !drops);
+    ++calls;
+    if (throwing == 2) throw Failure{2, input};
+    return child->value + input;
+}
+
+static void release(Word owner) noexcept {
+    assert(std::uncaught_exceptions() == (throwing ? 1 : 0));
+    if (child) {
+        assert(!drops && calls == 2 && owner == (intptr_t)child);
+        delete child;
+        child = nullptr;
+    } else {
+        assert(parent && owner == (intptr_t)parent && drops == calls - 1);
+        delete parent;
+        parent = nullptr;
+    }
+    ++drops;
+}
+
+extern "C" Word typed_make() { return (intptr_t)make_child; }
+extern "C" Word typed_inspect() { return (intptr_t)inspect; }
+extern "C" Word typed_release() { return (intptr_t)release; }
+extern "C" Word typed_personality() { return (intptr_t)__gcc_personality_v0; }
+extern "C" Word typed_resume() { return (intptr_t)_Unwind_Resume; }
+
+// Keep the catch boundary inside C++. Exceptions never cross the Coil
+// callback which borrows this entry from the live JIT mapping.
+extern "C" Word typed_run(Word address) noexcept {
+    using Entry = Word (*)(Word, Word);
+    const auto entry = (Entry)(intptr_t)address;
+    for (int site : {0, 1, 2, 0}) {
+        throwing = site;
+        calls = drops = 0;
+        const Word input = 0x100000001LL + site;
+        parent = new Handle{37};
+        try {
+            Word result = entry((intptr_t)parent, input);
+            assert(!site && result == 37 + 2 * input);
+        } catch (const Failure &failure) {
+            assert(site && failure.site == site && failure.value == input);
+        } catch (...) {
+            return 0;
+        }
+        assert(!parent && !child && drops == (site == 1 ? 1 : 2) && calls == drops);
+    }
+    return 1;
+}

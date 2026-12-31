@@ -30,6 +30,65 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## Compile a typed Linux image
+
+A Coil host can send the same [typed words](../adapters/typed.h) to
+`coil::handoff::compile_typed_image` and load the result in memory.
+Use the `src`, `adapters` and standard library roots. The
+[managed host](../testing/jit_runtime.coil) and its
+[build script](../scripts/check-jit-runtime.sh) show the complete setup.
+
+```text
+compile_typed_image(target, symbols, input, count, flags, locations, page)
+    -> Result<TypedImage, string>
+```
+
+| Input | Contract |
+| --- | --- |
+| `target` | Linux `x86_64`, `aarch64` or `riscv64` (baseline LP64D). |
+| `symbols` | Comma-separated definition names followed by import names, in signature order. |
+| `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
+| `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Zero selects ordinary emission. |
+| `locations` | `None` or `Some(text)` in the [source location format](#source-locations). |
+| `page` | Destination page size in bytes, a power of two from 4096 through 2³⁰. For local execution use `armature::jit::page_size()?`. |
+
+The input can be released immediately after compilation. The returned
+`TypedImage` holds a reusable `plan` and a vector of function-relative
+`rows`. Compilation does not reserve executable pages. Cross-compiling
+works without a native loader. The [flat image API](images.md) can also
+bind the result for an explicit target address.
+
+For local execution, enumerate `image.plan.imports()`, build a
+`HashMap<string, int>` of native addresses and choose the local entries to
+expose. With no locations use `armature::jit::load(image.plan, imports, exports)`.
+With locations use
+`armature::jit_debug::load_debug_lines(image.plan, imports, exports, image.rows)`.
+See [the Linux JIT guide](jit.md) for linking the native runtime, borrowing
+an entry with the right signature and closing its mapping. Each load can
+bind different imports. Keep the corresponding runtime alive through
+the last use of any returned owner.
+
+### Exercise managed calls
+
+Run `scripts/check-jit-runtime.sh` on x86-64 Linux to build an embedded
+[Coil library](../testing/jit_values.coil) and run a generated update
+function against it. The [bridge](../tests/jit_runtime.c) passes opaque
+handles to the library's public API. The function borrows a history,
+retains it while reading and appending, returns a new owner and releases
+its temporary owner. Releasing the original handle leaves the returned
+one usable. The test checks the destructor count, live handles and heap
+usage after collection with optimization and unwind tables independently
+enabled and disabled.
+
+For throwing hooks, use the [cleanup extension](#handle-cleanup-on-unwind-122)
+and flag 2. Bind the release hook and both native unwinder imports. A
+native bridge must catch the exception before returning to Coil. See the
+[typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
+Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
+and after transferring an owner to a nested call. Add `--cross` on x86-64
+Linux to execute the same program under QEMU on AArch64 and RV64. These
+guest checks use C++ hooks. The public Coil runtime test runs natively.
+
 ## Build a host
 
 On x86-64 Linux, follow the [toolkit setup](coil.md#compile-in-process-on-linux)

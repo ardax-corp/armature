@@ -1,0 +1,38 @@
+// A separate Coil runtime owns these objects. The JIT sees only handles
+// from this library's generated C header.
+static let destroyed: int = 0;
+
+shared class History {
+    pub values: Vec<int>,
+}
+
+impl History {
+    fn drop() {
+        destroyed += 1;
+    }
+}
+
+extern fn history_new(int initial) -> History {
+    let values: Vec<int> = [initial];
+    return new History(values);
+}
+
+extern fn history_retain(History history) -> History {
+    return history;
+}
+
+extern fn history_length(History history) -> int {
+    return history.values.len();
+}
+
+extern fn history_last(History history) -> int {
+    return history.values[history.values.len() - 1];
+}
+
+extern fn history_append(History history, int value) {
+    history.values.push(value);
+}
+
+extern fn history_destroyed() -> int {
+    return destroyed;
+}
