@@ -314,6 +314,10 @@ or predict overall application performance.
 
 ## Compare graph compilation
 
+On Linux x86-64, run `scripts/bench-precision.py` to measure private field
+promotion and direct call specialization. See the [baseline and measurement
+limits](docs/precision.md) for compiler time, program time, memory and code size.
+
 On Linux, run `scripts/bench-parallel.sh` to compare direct graph emission
 with [ordered batches](docs/modules.md#compile-a-list-of-graphs) at one,
 two and four threads. The script checks complete objects and measures

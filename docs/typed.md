@@ -718,7 +718,7 @@ Each field needs a store before its first load. Reads must match the
 stored memory width and offset exactly. A store result still denotes the
 original input. Calls may occur between stores and loads if the slot
 address stays private. The allocator can spill the surviving values.
-Measure call-heavy code before enabling this pass by default.
+See the [call-heavy benchmarks](precision.md) before enabling this pass by default.
 
 ### Carry fields through joins and loops
 
