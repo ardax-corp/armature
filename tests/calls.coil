@@ -1,3 +1,4 @@
+use armature::win64::Win64;
 use armature::CallLog;
 use armature::ir::Prototype;
 use armature::ssa::Builder;
@@ -212,4 +213,11 @@ test("packed vector calls require pairs of words and preserve effects") {
     assert!(generate(new SystemV(), live).is_ok());
     assert!(generate(new Aapcs(), live).is_ok());
     assert!(generate(new Lp64d(), live).is_err());
+}
+
+test("Windows unpacks a vector return before writing an ordinary struct result") {
+    let w = Width::I64;
+    let f = Function::new([w], Width::I64Pair);
+    f.output = f.push(Node::PackedCall(0, []));
+    assert!(generate(new Win64(), f).is_ok());
 }

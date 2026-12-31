@@ -321,8 +321,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    accept mixed FP and vector arguments. Plans lower named and indirect
    calls to ordinary LP64D calls on RV64. On Linux and macOS, x86-64
    and Arm64 pass the first eight arguments in SIMD registers and
-   the rest on the stack. Signatures above 256 operand slots on these
-   targets and Windows x64 calls use adapters.
+   the rest on the stack. Windows x64 passes private vector copies by
+   address. On x86-64 and Arm64, only signatures above 256 operand
+   slots need adapters.
    Extend ordinary call signatures
    with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.

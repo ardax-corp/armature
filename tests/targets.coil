@@ -187,16 +187,12 @@ test("vector call plans select the platform route and keep logical types") {
         let writer = target.open_framed(true)?;
         let sig = new Prototype([v, s], v);
         let calls = plan(writer, "bridge", sig)?;
-        let native = target.abi != PlatformAbi::WindowsX64;
-        assert!(calls.needs_adapter() != native);
+        assert!(!calls.needs_adapter());
         sig.params[0] = Width::F32x4;
         let f = Function::new([w, w, s], w);
         let x = f.push(Node::Load(v, 1));
         let bad = f.push(Node::Load(Width::F32x4, 1));
         let row = infer(f.params, f.nodes)?;
-        if !native {
-            assert!(calls.direct(f, row, "bridge", [x, 2]).is_err());
-        }
         assert!(calls.direct(f, row, "", [x, 2]).is_err());
         assert!(calls.direct(f, row, "scale", [bad, 2]).is_err());
         assert!(calls.invoke(f, row, 2, [x, 2]).is_err());
@@ -205,14 +201,14 @@ test("vector call plans select the platform route and keep logical types") {
         let _ = f.push(Node::Store(1, y));
         f.output = 1;
         let id = writer.object.code.function("caller", f)?;
-        assert!((id == 0) == native);
+        assert!(id == 0);
         let slots = 0;
         for node in f.nodes {
             if let Node::AlignedSlot(_, _) = node {
                 slots += 1;
             }
         }
-        assert!((slots == 0) == native);
+        assert!(slots == 0);
         if target.abi == PlatformAbi::LinuxLp64d {
             let many: Vec<Width> = Vec::new();
             for i in 0..129 {
@@ -228,10 +224,10 @@ test("vector call plans select the platform route and keep logical types") {
 test("packed vector calls use the full operand budget before falling back") {
     let v = Width::I32x4;
     let w = Width::I64;
-    for arch in ["x86_64", "aarch64", "x86_64-macos", "aarch64-macos"] {
+    for arch in ["x86_64", "aarch64", "x86_64-macos", "aarch64-macos", "x86_64-windows"] {
         let target = TargetSpec::parse(arch)?;
         let writer = target.open_framed(true)?;
-        let f = Function::new([w, w], w);
+        let f = Function::new([w, w, Width::F32], w);
         let x = f.push(Node::Load(v, 1));
         let params: Vec<Width> = Vec::new();
         let args: Vec<int> = Vec::new();
@@ -249,6 +245,11 @@ test("packed vector calls use the full operand budget before falling back") {
         params.push(Width::F32);
         let large = plan(writer, "bridge", new Prototype(params, v))?;
         assert!(large.needs_adapter());
+        args.push(2);
+        let sink = Function::new(f.params, w);
+        let _ = sink.push(Node::Load(v, 1));
+        assert!(large.direct(sink, row, "bridge", args).is_err());
+        assert!(sink.nodes.len() == 1);
         let bytes = writer.object.code.finish()?;
         assert!(bytes.len() > 0);
     }

@@ -46,7 +46,21 @@ static double check(int a, double b, word c, double d, float e, _Bool f) {
 
 #include "static_data.h"
 
+extern singles4 overwrite_vectors(singles4, double, float, singles4, singles4, singles4,
+                                  singles4, singles4);
+
+static int check_private_copies(void) {
+    singles4 inputs[6];
+    for (int i = 0; i < 6; ++i) inputs[i] = (singles4){i + 1, 2, 3, 4};
+    if (typed_many(overwrite_vectors, inputs, 2, 3.5) != 7) return 0;
+    for (int i = 1; i < 6; ++i)
+        if (inputs[i][0] != i + 1 || inputs[i][3] != 4) return 0;
+    return inputs[0][0] == 21 && inputs[0][1] == 12 &&
+           inputs[0][2] == 18 && inputs[0][3] == 24;
+}
+
 word run_win64(word a, word b) {
+    if (!check_private_copies()) return 9;
     if (!check_vectors(a, b)) return 8;
 #ifdef CHECK_IMPORTS
     if (!check_imports(a)) return 6;

@@ -303,7 +303,7 @@ fn plan(FramedWriter writer, string fallback, Prototype sig) -> Result<CallPlan,
         }
     }
     if writer.abi != PlatformAbi::LinuxLp64d {
-        if writer.abi != PlatformAbi::WindowsX64 && slots <= MAX_ARGUMENTS {
+        if slots <= MAX_ARGUMENTS {
             return Ok(new CallPlan(Route::Packed, snapshot(sig)));
         }
         let _ = emit(writer, fallback, sig)?;

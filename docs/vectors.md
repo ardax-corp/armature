@@ -400,16 +400,20 @@ fn main() {
   across the call may still require saves or spills. Named calls
   take the [symbol address](modules.md#take-the-address-of-a-symbol)
   and call through it.
-- On those targets above 256 operand slots, and on Windows x64
-  for every signature, `needs_adapter()` returns true. A named call
-  also takes the symbol address.
+- On Windows x64, `needs_adapter()` also returns false through 256
+  operand slots. Each vector gets a private 16-byte aligned copy in
+  the outgoing frame. The first four parameters use the corresponding
+  integer register for a vector pointer or XMM register for a scalar.
+  Later pointers and scalars follow the 32-byte home area. The vector
+  result arrives in XMM0. Named calls use the symbol address.
+- Above 256 operand slots on x86-64 or Arm64, `needs_adapter()`
+  returns true. A named call also takes the symbol address.
   Each invocation reserves one aligned 16-byte cell per argument, with
   a minimum of one. The result reuses cell zero after all inputs have
   been read. The adapter receives the function pointer, destination and
   cell base as three I64 values and returns the destination address.
   Scalar cells use the first four or eight bytes. No heap is involved.
-- Windows x64 passes private aligned vector copies and reserves home
-  space. The outgoing adapter frame is limited to 4080 bytes on x86-64
+- The outgoing adapter frame is limited to 4080 bytes on x86-64
   and Arm64. LP64D uses Armature's ordinary scalar and I128 call lowering,
   including its limits on expanded argument slots. Large signatures or
   callers can also reach the target's local frame limit.
@@ -423,7 +427,9 @@ See the [C integration tests](../tests/platform_vectors.h) for stack
 arguments and overlapping buffers. Run `scripts/check-vector-abi.sh --cross`
 to include libgcc stack walks on AArch64 and RV64 with the cross GCC
 toolchains and QEMU. The Linux host check walks through both the adapter
-and the generated typed caller.
+and the generated typed caller. The Windows integration tests overwrite
+the home area and private copies, and use `RtlVirtualUnwind` to walk
+through a mixed vector and scalar call.
 
 ## Calling a kernel with I128 values
 

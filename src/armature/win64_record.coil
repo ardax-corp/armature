@@ -212,6 +212,14 @@ fn receive_pair(
     return Ok(block.push(Node::Words(x, y)));
 }
 
+// A packed result uses I64Pair internally, but arrives in XMM0.
+fn record_call(Node node) -> bool {
+    if let Node::PackedCall(_, _) = node {
+        return false;
+    }
+    return record_width(call_result(node));
+}
+
 // Run only after signature checking. The public symbol table and call
 // metadata retain the original types and instruction order.
 fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
@@ -220,7 +228,7 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
     if !needed {
         for b in g.blocks {
             for node in b.nodes {
-                if record_width(call_result(node)) {
+                if record_call(node) {
                     needed = true;
                     break;
                 }
@@ -260,8 +268,8 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         let buffer = -1;
         for node in b.nodes {
             let mapped = remap_node(node, ids);
-            let w = call_result(mapped);
-            if record_width(w) {
+            if record_call(mapped) {
+                let w = call_result(mapped);
                 // Both words become SSA values immediately, so calls in
                 // this block can share one aligned result buffer.
                 if two_fields(w) && buffer < 0 {

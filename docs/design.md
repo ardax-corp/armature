@@ -1808,23 +1808,36 @@ signatures remain open optimization and ABI work.
 
 Use a [call plan](vectors.md#calling-a-c-function-pointer-with-vectors)
 to check the logical prototype before lowering. `Node::PackedCall` is
-the physical indirect call for ABIs with eight consecutive SIMD argument
-positions shared by scalars and vectors. A pair of I64 IDs, low word
-first, denotes one vector. Each F32 or F64 consumes one position. The
-result uses `I64Pair` internally, but arrives in a single SIMD register.
+the physical indirect call for targets with a vector result register.
+A pair of I64 IDs, low word first, denotes one vector. Each F32 or F64
+consumes one position. The result uses `I64Pair` internally and arrives
+in a single SIMD register.
 Returning it as an ordinary two-word record requires unpacking it first.
 
 The mixed allocator reserves the outgoing area below the caller saves.
-After eight parameters, it aligns each vector to 16 bytes and uses
+On System V x86-64 and Arm64, the first eight parameters occupy SIMD
+registers. For later parameters it aligns each vector to 16 bytes and uses
 `Convention.stack_end` for scalar arguments. It rounds the end up to a
 whole word before saving live FP registers. Stack stores run first, so
 repeated inputs can feed both register and stack arguments without a
 temporary copy. The allocator then schedules scalar FP moves before
 filling the remaining positions from integer words, since a scalar
-source can occupy a vector destination. A target
-opting in supplies eight `abi.floats` entries and a `FloatTarget.vector_high`
-hook. With `(code, dst, src, true)`, insert the low 64 bits of `src` into
-the high half of `dst`, preserving its low half. With `false`, copy the
-high half of `src` to the low half of `dst`. Leave the hook as `None`
+source can occupy a vector destination.
+
+For `ArgumentStack::Positional` (Windows x64), the integer and floating
+banks must have the same number of argument registers. Reserve one
+eight-byte slot per position, including home slots for all register
+positions. Round that space up to 16 bytes and append one private copy
+per vector argument. Store the words and capture the call target before
+assigning pointers, since an argument register can hold either source.
+Struct lowering skips `PackedCall`, including when the enclosing function
+returns a struct through a hidden destination.
+
+A target opting in supplies its argument registers in `abi.floats`
+and a `FloatTarget.vector_high` hook. With `(code, dst, src, true)`, insert
+the low 64 bits of `src` into the high half of `dst`, preserving its low
+half. With `false`, copy the high half of `src` to the low half of `dst`.
+Leave the hook as `None`
 for incompatible conventions. The planner uses ordinary I128 calls on
-LP64D and an explicit adapter for Windows x64.
+LP64D. On x86-64 and Arm64 it retains the adapter for signatures
+exceeding the allocator's 256 operand slots.
