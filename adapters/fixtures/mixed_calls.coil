@@ -1,0 +1,101 @@
+use env::args;
+use conv::parse_int;
+use io::sync::println;
+
+#[inline(never)]
+fn prefix_add(int a, int b) -> int {
+    return a + b;
+}
+
+#[inline(never)]
+fn prefix_multiply(int x, int y) -> int {
+    return x * y;
+}
+
+#[inline(never)]
+fn add_then_scale(int x, int y, int factor) -> int {
+    let sum = prefix_add(x, y);
+    return sum * factor;
+}
+
+#[inline(never)]
+fn chain_calls(int x, int y, int factor, int divisor) -> int {
+    let sum = prefix_add(x, y);
+    let product = prefix_multiply(sum, factor);
+    return product / divisor;
+}
+
+#[inline(never)]
+fn prefix_less(int x, int y) -> bool {
+    return x < y;
+}
+
+#[inline(never)]
+fn prefix_diff(float x, float y) -> float {
+    return x - y;
+}
+
+#[inline(never)]
+fn mixed_branch(int x, int y, float a, float b) -> float {
+    let less = prefix_less(x, y);
+    let diff = prefix_diff(a, b);
+    return if less {
+        diff + a
+    } else {
+        diff - b
+    };
+}
+
+#[inline(never)]
+fn prefix_pair(int x, int y) -> (int, bool) {
+    return (x + y, x < y);
+}
+
+#[inline(never)]
+fn pair_tail(int x, int y, int factor) -> (bool, int) {
+    let (sum, less) = prefix_pair(x, y);
+    return (!less, sum * factor);
+}
+
+#[inline(never)]
+fn prefix_wide(int x, int y, float amount) -> (float, bool, int) {
+    return (amount, x < y, x + y);
+}
+
+#[inline(never)]
+fn wide_tail(int x, int y, float amount, int factor) -> (int, float, bool) {
+    let (value, less, sum) = prefix_wide(x, y, amount);
+    return (sum * factor, -value, !less);
+}
+
+#[inline(never)]
+fn late_call(int x, int y, int z) -> int {
+    let product = x * y;
+    let sum = prefix_add(product, z);
+    return sum ^ x;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 6 {
+        let x = parse_int(argv[2]).unwrap_or(0);
+        let y = parse_int(argv[3]).unwrap_or(0);
+        let factor = parse_int(argv[4]).unwrap_or(0);
+        let divisor = parse_int(argv[5]).unwrap_or(0);
+        if argv[1] == "scale" {
+            println(add_then_scale(x, y, factor).show())?;
+        } else if argv[1] == "chain" {
+            println(chain_calls(x, y, factor, divisor).show())?;
+        } else if argv[1] == "branch" {
+            println(mixed_branch(x, y, 4.5, 1.25).show())?;
+        } else if argv[1] == "pair" {
+            let (flag, value) = pair_tail(x, y, factor);
+            println(flag.show() + "," + value.show())?;
+        } else if argv[1] == "wide" {
+            let (value, amount, flag) = wide_tail(x, y, 3.25, factor);
+            println(value.show() + "," + amount.show() + "," + flag.show())?;
+        } else if argv[1] == "late" {
+            println(late_call(x, y, factor).show())?;
+        }
+    }
+}

@@ -27,6 +27,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
     let automatic = request == "*";
     let mut requested: HashSet<_> = request.split(',').filter(|s| !s.is_empty()).collect();
     let mut candidates = Vec::new();
+    let mut continuations = Vec::new();
     for &i in &plan.compile {
         let name = &bodies[i].name;
         if !automatic && !requested.remove(name.as_str()) {
@@ -47,34 +48,91 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             if !automatic { eprintln!("armature: fallback {name} (loop polling)"); }
             continue;
         }
-        candidates.push(i);
+        if prefix(&bodies[i].mir).is_empty() {
+            candidates.push(i);
+        } else if ordinary_calls(plan, bodies, i) {
+            continuations.push(i);
+        } else if !automatic {
+            eprintln!("armature: fallback {name} (call requirements)");
+        }
     }
     if !automatic {
         for name in request.split(',').filter(|name| requested.remove(name)) {
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_package_results(bodies, &candidates, arch, true) {
-        Ok(leaves) if leaves.len() == candidates.len() => {
-            for (i, leaf) in candidates.into_iter().zip(leaves) {
-                match leaf {
-                    Ok(leaf) if leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
-                        result.insert(i, leaf);
+    for (indices, compile) in [
+        (candidates, armature_select::compile_package_results as Provider),
+        (continuations, armature_select::compile_package_continuations as Provider),
+    ] {
+        if indices.is_empty() { continue; }
+        match compile(bodies, &indices, arch, true) {
+            Ok(leaves) if leaves.len() == indices.len() => {
+                for (i, leaf) in indices.into_iter().zip(leaves) {
+                    match leaf {
+                        Ok(leaf) if leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
+                            let count = prefix(&bodies[i].mir).len();
+                            if count != 0 {
+                                eprintln!("armature: continuation {} ({count} leading calls)", bodies[i].name);
+                            }
+                            result.insert(i, leaf);
+                        }
+                        Ok(_) if automatic => {}
+                        Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
+                        Err(_) if automatic => {}
+                        Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
                     }
-                    Ok(_) if automatic => {}
-                    Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
-                    Err(_) if automatic => {}
-                    Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
                 }
             }
+            Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
+            Err(why) => eprintln!("armature: fallback ({why})"),
         }
-        Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
-        Err(why) => eprintln!("armature: fallback ({why})"),
     }
     if automatic {
         eprintln!("armature: selected {} of {} package bodies", result.len(), plan.compile.len());
     }
     result
+}
+
+type Provider = fn(&[NativeBody], &[usize], &str, bool)
+    -> Result<Vec<Result<armature_select::PackageLeaf, String>>, String>;
+
+fn prefix(f: &MirFunc) -> &[MirInst] {
+    let Some(entry) = f.blocks.first() else { return &[] };
+    let count = entry.insts.iter().take_while(|op| matches!(op, MirInst::Call { .. })).count();
+    &entry.insts[..count]
+}
+
+// The wrapper keeps Coil's own calls and bail paths. Decline any site
+// that needs special ownership, tail transfer or collection machinery.
+fn ordinary_calls(plan: &Plan, bodies: &[NativeBody], i: usize) -> bool {
+    let f = &bodies[i].mir;
+    if plan.may_gc.contains(&i) || plan.tail_sites.get(&i).is_some_and(|s| s.contains(&f.entry)) {
+        return false;
+    }
+    for inst in prefix(f) {
+        let MirInst::Call { target, args, .. } = inst else { return false };
+        let Some(&id) = plan.by_label.get(target) else { return false };
+        if plan.compile.binary_search(&id).is_err() || plan.steps.contains_key(&id)
+            || plan.drops.contains(&id) || plan.runtime_reach.contains(&id)
+            || plan.may_gc.contains(&id) || plan.pair_ops.contains_key(&id)
+            || plan.pair_access.contains_key(target)
+        {
+            return false;
+        }
+        let g = &bodies[id].mir;
+        let results = g.ret_ty.into_iter().chain(g.ret_hi_ty).chain(g.ret_more_tys.iter().copied());
+        if !args.iter().map(|&v| f.ty(v)).eq(g.params.iter().map(|&v| g.ty(v)))
+            || !inst.dests().map(|v| f.ty(v)).eq(results)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn private_params(f: &MirFunc) -> impl Iterator<Item = ValueId> + '_ {
+    f.params.iter().copied().chain(prefix(f).iter().flat_map(MirInst::dests))
 }
 
 // Entry checks cannot replace a poll on a backedge. Use the same
@@ -97,7 +155,9 @@ fn needs_loop_poll(plan: &Plan, i: usize, f: &MirFunc) -> bool {
 // see the original signature, including its word-sized boolean convention.
 pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Signature {
     let mut sig = impl_signature(module, f, false, false);
-    for (arg, &id) in sig.params.iter_mut().zip(&f.params) {
+    sig.params.extend(prefix(f).iter().flat_map(MirInst::dests)
+        .map(|id| AbiParam::new(cl_ty(f.ty(id)))));
+    for (arg, id) in sig.params.iter_mut().zip(private_params(f)) {
         if f.ty(id) == MirTy::Bool {
             *arg = AbiParam::new(types::I32);
         }
@@ -120,8 +180,8 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
 }
 
 impl Lower<'_> {
-    // The provider has verified that this body has no homes, managed
-    // values, cleanup or required loop polls. Skip the normal per-block MIR analysis.
+    // Keep leading calls in the original wrapper. The private body sees
+    // the original parameters followed by each result in MIR field order.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
         // The wrapper has no array views. Reuse its aligned scratch slot
         // for exactly the fields that do not fit in the private return ABI.
@@ -129,9 +189,22 @@ impl Lower<'_> {
         self.b.func.sized_stack_slots[self.view_slot].size = 8 * slots as u32;
         let entry = self.b.current_block().expect("leaf entry");
         let mut args = self.b.block_params(entry).to_vec();
+        let calls = prefix(f);
         self.pinned = true;
+        if !calls.is_empty() {
+            for (&id, &value) in f.params.iter().zip(&args) {
+                self.set(f, id, value);
+            }
+        }
         self.entry_checks(self.body_index.is_some_and(|i| self.plan.may_gc.contains(&i)));
-        for (arg, &id) in args.iter_mut().zip(&f.params) {
+        for inst in calls {
+            self.at(Some(f.op_loc(inst.dest())));
+            self.inst(f, inst)?;
+            // self.call has already branched to the caller's bail block
+            // on failure. Only a successful call supplies these values.
+            args.extend(inst.dests().map(|id| self.get(f, id)));
+        }
+        for (arg, id) in args.iter_mut().zip(private_params(f)) {
             if f.ty(id) == MirTy::Bool {
                 let truth = self.b.ins().icmp_imm_u(IntCC::NotEqual, *arg, 0);
                 *arg = self.b.ins().uextend(types::I32, truth);

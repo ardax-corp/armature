@@ -56,7 +56,8 @@ runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
 use Armature for selected scalar functions in a Linux executable, including
-[functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields).
+[functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields)
+and [scalar work after direct calls](docs/mixed.md#keep-leading-calls-in-coil).
 Hosts can [get stack bounds for independent functions](docs/handoff.md#compile-independent-leaves-from-c)
 or [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
 with [stack bounds](docs/handoff.md#budget-the-stack-for-a-group-of-direct-calls)

@@ -3,6 +3,8 @@
 #![cfg(feature = "leaves")]
 
 mod cleanup;
+mod continuation;
+pub use continuation::package_continuation;
 mod leaf_batch;
 mod package_group;
 pub use package_group::{
@@ -51,7 +53,7 @@ pub struct PackageLeaf {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Plain, Package, Unpolled, Functions, Results, Group, ResultGroup,
+    Plain, Package, Unpolled, Functions, Results, Continuations, Group, ResultGroup,
     CheckedGroup { allow_loops: bool },
 }
 
@@ -192,6 +194,17 @@ pub fn compile_package_results(
     run(bodies, indices, arch, optimize, Mode::Results)
 }
 
+/// Compile only the code following leading direct calls. See
+/// [package_continuation] for the parameter order and host obligations.
+/// As in [compile_package_results], callers must check polling requirements
+/// and keep the original implementation on refusal. Transformed bodies
+/// are retained for at most one batch, even when selecting a whole package.
+pub fn compile_package_continuations(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    run(bodies, indices, arch, optimize, Mode::Continuations)
+}
+
 fn run(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
@@ -234,18 +247,31 @@ fn compile(
         pending = rest;
         let mut selected = Vec::new();
         let mut slots = Vec::new();
+        let mut continuations = Vec::new();
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
-                .and_then(|body| eligible(body, mode).map(|sites| (body, sites)));
+                .and_then(|body| {
+                    if mode == Mode::Continuations {
+                        let (suffix, sites) = continuation::prepare(body)?;
+                        continuations.push(suffix);
+                        Ok(sites)
+                    } else {
+                        let sites = eligible(body, mode)?;
+                        selected.push(body);
+                        Ok(sites)
+                    }
+                });
             match candidate {
                 Err(reason) => results.push(Err(reason)),
-                Ok((body, sites)) => {
+                Ok(sites) => {
                     slots.push((results.len(), sites));
                     results.push(Err(String::new()));
-                    selected.push(body);
                 }
             }
         }
+        // The whole batch uses one mode. Borrow transformed MIR only after
+        // its storage has stopped growing and keep original leaves borrowed.
+        selected.extend(continuations.iter());
         if selected.is_empty() { continue; }
         let host = match &mut backend {
             Some(host) => host,

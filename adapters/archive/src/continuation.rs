@@ -1,0 +1,181 @@
+//! Extract a private scalar implementation following a prefix of direct calls.
+//! The host retains the original entry, all call sites and their ABI checks.
+use compiler::native_mir::{MirInst, NativeBody, Terminator, ValueId};
+
+/// Split off the maximal sequence of direct calls at the start of the entry
+/// block. Pass the original arguments, then *every* result of those calls in
+/// instruction and field order, to the returned body. The host must verify
+/// the callees and execute each call exactly once, in order, before entering
+/// the continuation. The poll and result ABI rules of [crate::compile_package_results]
+/// apply to the continuation, including its optional final output pointer.
+pub fn package_continuation(body: &NativeBody) -> Result<NativeBody, String> {
+    prepare(body).map(|(tail, _)| tail)
+}
+
+pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), String> {
+    let f = &body.mir;
+    let entry = f.blocks.first().ok_or("missing continuation entry")?;
+    let direct = |op: &MirInst| matches!(op, MirInst::Call { .. });
+    let count = entry.insts.iter().take_while(|op| direct(op)).count();
+    if count == 0 || f.entry.index() != 0 {
+        return Err("expected leading direct calls in block zero".into());
+    }
+    if count == entry.insts.len() && matches!(entry.term, Some(Terminator::Return { .. })) {
+        return Err("no work after leading calls".into());
+    }
+    // Reject ineligible callers before copying their MIR.
+    if f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
+        || f.opaque_words || f.wait_owners.is_some() || !f.region_calls.is_empty()
+    {
+        return Err("continuation requires ordinary scalar frame and calls".into());
+    }
+    if f.blocks.iter().flat_map(|b| &b.insts).skip(count)
+        .any(|op| direct(op) || matches!(op, MirInst::CallIndirect { .. }))
+    {
+        return Err("additional call after entry prefix".into());
+    }
+    let results = || entry.insts[..count].iter().flat_map(MirInst::dests);
+    let extra = results().count();
+    if f.params.len() + extra > 256 {
+        return Err("continuation exceeds 256 arguments".into());
+    }
+    f.verify()?;
+    let scalar = crate::typed::live_calls::scalar;
+    // Optimized MIR can retain unused type slots. Only actual definitions
+    // (parameters included) participate in the caller's scalar dataflow.
+    if !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some_and(|t| !scalar(t))
+        || !f.ret_more_tys.iter().copied().all(scalar)
+        || f.params.iter().any(|&v| !scalar(f.ty(v)))
+        || f.blocks.iter().flat_map(|b| &b.insts).flat_map(MirInst::dests).any(|v| !scalar(f.ty(v)))
+    {
+        return Err("continuation requires scalar arguments, results and locals".into());
+    }
+    // Check the original uses before turning any definition into a parameter.
+    f.verify_dominance()?;
+    let mut tail = body.clone();
+    tail.entry = None;
+    let g = &mut tail.mir;
+    g.params.reserve(extra);
+    g.params.extend(results());
+    g.blocks[0].insts.drain(..count);
+    g.pure_calls.clear();
+    g.steady_calls.clear();
+    g.tail_targets.clear();
+    // This also budgets the hidden output pointer on checked and wide returns.
+    let sites = crate::eligible(&tail, crate::Mode::Results)?;
+    Ok((tail, sites))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compiler::native_mir::{Label, MirBinOp, MirFunc, MirTy};
+
+    fn caller() -> NativeBody {
+        let mut f = MirFunc::new("caller");
+        f.params = vec![ValueId(0), ValueId(1)];
+        f.types = vec![MirTy::I64, MirTy::Bool, MirTy::I64, MirTy::F64, MirTy::I64, MirTy::I64, MirTy::Bool];
+        f.ret_ty = Some(MirTy::I64);
+        // IDs are intentionally not in field or call order. The final bool
+        // is unused, but omitting it would change the wrapper's signature.
+        f.blocks[0].insts = vec![
+            MirInst::Call {
+                target: Label(8), args: f.params.clone(), dest: ValueId(5),
+                dest_hi: Some(ValueId(3)), dest_more: vec![ValueId(6)],
+            },
+            MirInst::Call {
+                target: Label(9), args: vec![ValueId(3), ValueId(5)], dest: ValueId(2),
+                dest_hi: None, dest_more: vec![],
+            },
+            MirInst::Bin {
+                dest: ValueId(4), op: MirBinOp::Add, ty: MirTy::I64, lhs: ValueId(0), rhs: ValueId(2),
+            },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(4)), hi: None, more: vec![] });
+        f.value_locs.insert(ValueId(4), common::DebugLoc::span(2, 10, 20));
+        f.op_locs.insert(ValueId(4), common::DebugLoc::span(2, 14, 16));
+        NativeBody { name: f.name.clone(), entry: Some(Label(7)), mir: f }
+    }
+
+    #[test]
+    fn dependent_calls_append_all_words_and_preserve_failure_sites() {
+        let body = caller();
+        let (tail, sites) = prepare(&body).unwrap();
+        assert_eq!(sites, [ValueId(4)]);
+        assert_eq!(tail.mir.op_loc(sites[0]), common::DebugLoc::span(2, 14, 16));
+        assert_eq!(tail.mir.params, [0, 1, 5, 3, 6, 2].map(ValueId));
+        assert_eq!(tail.mir.blocks[0].insts, body.mir.blocks[0].insts[2..]);
+        assert_eq!(tail.entry, None);
+        assert_eq!(body.mir.params.len(), 2);
+        assert_eq!(body.mir.blocks[0].insts.len(), 3);
+    }
+
+    #[test]
+    fn batch_matches_private_body_and_keeps_refusals_in_request_order() {
+        let original = caller();
+        let tail = package_continuation(&original).unwrap();
+        let bodies = [tail, original];
+        for arch in crate::leaf_batch::TARGETS.map(|t| t.arch) {
+            let expected = crate::compile_package_results(&bodies, &[0], arch, true).unwrap();
+            let expected = expected[0].as_ref().unwrap();
+            let batch = crate::compile_package_continuations(&bodies, &[1, 0, 2, 1], arch, true).unwrap();
+            assert_eq!(batch.len(), 4);
+            assert!(batch[1].is_err() && batch[2].is_err());
+            for i in [0, 3] {
+                let result = batch[i].as_ref().unwrap();
+                assert_eq!(result.code.bytes, expected.code.bytes);
+                assert_eq!(result.code.stack_bytes, expected.code.stack_bytes);
+                assert_eq!(result.sites, [ValueId(4)]);
+            }
+        }
+    }
+
+    #[test]
+    fn decline_nonprefix_calls_trivial_returns_managed_state_and_invalid_uses() {
+        let reject = |change: fn(&mut MirFunc)| {
+            let mut body = caller();
+            change(&mut body.mir);
+            assert!(package_continuation(&body).is_err());
+        };
+        reject(|f| {
+            f.blocks[0].insts.pop();
+            f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(2)), hi: None, more: vec![] });
+        });
+        reject(|f| {
+            let MirInst::Bin { rhs, .. } = &mut f.blocks[0].insts[2] else { unreachable!() };
+            *rhs = ValueId(0);
+            f.blocks[0].insts.swap(1, 2);
+        });
+        reject(|f| f.blocks[0].insts.swap(0, 2));
+        reject(|f| f.types[1] = MirTy::HeapRef);
+        reject(|f| f.types[6] = MirTy::HeapRef);
+        reject(|f| f.cleanup = Some(Box::new(MirFunc::new("cleanup"))));
+        reject(|f| f.homes.push(MirTy::I64));
+        reject(|f| f.home_base = Some(0));
+        // Replacing this call with a parameter before dominance checking
+        // would conceal an invalid use of the call's own result.
+        reject(|f| {
+            let MirInst::Call { args, .. } = &mut f.blocks[0].insts[0] else { unreachable!() };
+            args[0] = ValueId(5);
+        });
+    }
+
+    #[test]
+    fn budget_includes_all_prefix_words_and_checked_pair_output() {
+        let mut body = caller();
+        body.mir.params.extend((7..257).map(ValueId));
+        body.mir.types.resize(257, MirTy::I64);
+        assert_eq!(package_continuation(&body).unwrap().mir.params.len(), 256);
+        let mut pair = body.clone();
+        let Some(Terminator::Return { hi, .. }) = &mut pair.mir.blocks[0].term else { unreachable!() };
+        *hi = Some(ValueId(3));
+        pair.mir.ret_hi_ty = Some(MirTy::F64);
+        let mut pair = crate::typed::two_slot(pair);
+        assert!(package_continuation(&pair).unwrap_err().contains("255"));
+        pair.mir.params.pop();
+        assert_eq!(package_continuation(&pair).unwrap().mir.params.len(), 255);
+        body.mir.params.push(ValueId(257));
+        body.mir.types.push(MirTy::I64);
+        assert!(package_continuation(&body).unwrap_err().contains("256"));
+    }
+}

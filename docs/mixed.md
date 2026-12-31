@@ -211,7 +211,7 @@ header's GC safepoint even though the iteration count is known.
 
 ### Return multiple scalar fields
 
-The mixed compiler calls `armature_select::compile_package_results`.
+For complete leaf bodies the mixed compiler calls `armature_select::compile_package_results`.
 This API accepts the same arguments and requires the same loop poll checks
 as `compile_unpolled_package_leaves`. It accepts any combination of I64,
 F64 and Bool up to the compiler's MIR limit (currently 16 fields). Hosts
@@ -265,6 +265,76 @@ target/mixed-demo checked-pair 9223372036854775807 1 0 0 0
 target/mixed-demo triple -3 7 0 0 0  # true,-3.25,-6
 target/mixed-demo wide -3 7 0 0 0    # -4.5,4,true,-21
 ```
+
+## Keep leading calls in Coil
+
+A function can start with one or more direct calls and then do scalar
+work. The mixed compiler can keep those calls in the original Coil
+wrapper and compile the rest of the function with Armature. This
+remaining code is the **continuation**. For example, in
+[the call fixture](../adapters/fixtures/mixed_calls.coil) the function
+`chain_calls` first calls `prefix_add(x, y)`, passes the sum and `factor`
+to `prefix_multiply`, then divides the product by `divisor`. Coil performs
+both calls in order. Armature compiles the final checked division.
+
+After [building the mixed compiler](#run-the-example), try the fixture.
+
+```sh
+LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=chain_calls \
+  target/mixed-build/debug/coil package --no-build-cache \
+    --fold-calls off --auto-par off --root "$COIL_STDLIB" \
+    adapters/fixtures/mixed_calls.coil -o target/mixed-calls-demo
+target/mixed-calls-demo chain -9 2 6 4
+target/mixed-calls-demo chain 9223372036854775807 1 2 0
+```
+
+Look for both `armature: continuation chain_calls` and
+`armature: defined chain_calls` in the build log. The first invocation
+prints `-10`. The second reports the overflow in `prefix_add`, even
+though the later division would also fail. Each call retains Coil's
+callee entry checks and its original caller location. A failed call
+takes the caller's normal error path before any later call or entry
+into the continuation. Each callee can independently use a full Coil
+body or an Armature implementation behind its own wrapper.
+
+The direct calls must be consecutive at the start of the entry block.
+A computation before the first call, a later call, an entry tail call,
+or a body that simply returns after the calls stays on Coil's usual path.
+Inlining and constant folding can change which instructions qualify.
+The wrapper requires exact scalar signatures and excludes calls needing
+collection, finalizers, special pair operations, generators or runtime
+services. The continuation must meet the same ownership, loop polling
+and stack budget requirements as an ordinary package leaf.
+
+Run `scripts/check-mixed-calls.sh` or
+`scripts/check-mixed-calls.sh --aarch64` to compare the default compiler
+with named and automatic selection. The test checks the output, exit
+status and full panic diagnostics for integer, Boolean, floating-point
+and multi-field calls.
+
+### Compile continuations from Rust
+
+Call `armature_select::compile_package_continuations(bodies, indices, arch, optimize)`
+with the same arguments and error handling as `compile_package_results`.
+It returns one result per requested index. To inspect the transformed MIR
+alone, use `armature_select::package_continuation(&bodies[i])`. The new
+body has no entry label because its private signature differs from the
+original. The input body is unchanged.
+
+1. Verify call targets, signatures, calling conventions, runtime checks
+   and polling requirements in the host. Keep the original implementation
+   available until compilation and installation succeed.
+2. In the wrapper, execute all leading calls once in order. On failure
+   follow the original call's error path immediately.
+3. Pass the original arguments followed by **all** results of each call
+   in instruction order and field order, including unused fields. For
+   `chain_calls` the private arguments are `x, y, factor, divisor, sum, product`.
+   Convert Boolean words to I32 zero or one at this boundary. Append
+   the [output pointer](#return-multiple-scalar-fields) if required.
+4. Use the usual package result and [failure convention](#preserve-checked-arithmetic-diagnostics).
+   Checked sites still refer to the original MIR destinations. Budget
+   `code.stack_bytes` for the continuation independently of the leading
+   calls and the wrapper's outgoing arguments.
 
 ## Compile functions that call each other
 
@@ -357,8 +427,8 @@ covers the entire call chain, including temporary storage for wide results
 inside the group. Allow separate space for the host's arguments and any
 host-owned result buffer. To allow entry at any function, use the largest
 bound in the vector. The group has no unwind metadata, stack checks or
-runtime polls. The experimental mixed compiler continues to
-use Coil's usual path for callers that require checks at each call.
+runtime polls. The mixed compiler uses [continuations](#keep-leading-calls-in-coil)
+for eligible callers so that Coil still performs its per-call checks.
 
 See [the Rust example](../adapters/archive/examples/leaf-abi.rs) for
 assembly embedding, or the [C interface](handoff.md#budget-the-stack-for-a-group-of-direct-calls)

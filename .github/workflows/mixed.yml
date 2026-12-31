@@ -10,10 +10,11 @@ on:
       - 'adapters/archive/src/typed.rs'
       - 'adapters/archive/src/bridge.rs'
       - 'adapters/archive/src/leaf_batch.rs'
+      - 'adapters/archive/src/continuation.rs'
       - 'adapters/archive/Cargo.toml'
       - 'src/armature/leaves.coil'
       - 'adapters/fixtures/mixed*.coil'
-      - 'scripts/check-mixed-poll.sh'
+      - 'scripts/check-mixed-*.sh'
       - 'adapters/archive/src/live_calls.rs'
       - 'scripts/*-mixed.sh'
   pull_request:
@@ -24,10 +25,11 @@ on:
       - 'adapters/archive/src/typed.rs'
       - 'adapters/archive/src/bridge.rs'
       - 'adapters/archive/src/leaf_batch.rs'
+      - 'adapters/archive/src/continuation.rs'
       - 'adapters/archive/Cargo.toml'
       - 'src/armature/leaves.coil'
       - 'adapters/fixtures/mixed*.coil'
-      - 'scripts/check-mixed-poll.sh'
+      - 'scripts/check-mixed-*.sh'
       - 'adapters/archive/src/live_calls.rs'
       - 'scripts/*-mixed.sh'
 permissions:
@@ -62,4 +64,7 @@ jobs:
           scripts/build-mixed.sh
           scripts/check-mixed.sh
           scripts/check-mixed-poll.sh
-          CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu scripts/check-mixed.sh --aarch64
+          scripts/check-mixed-calls.sh
+          export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
+          scripts/check-mixed.sh --aarch64
+          scripts/check-mixed-calls.sh --aarch64
