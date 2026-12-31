@@ -185,6 +185,8 @@ const PAIR_TRANSFERS = 8388608;
 
 const GUARD_CLEANUP = 16777216;
 
+const SELECT = 33554432;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -512,8 +514,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~33554431) != 0 {
+        if (features & ~67108863) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & SELECT) != 0 && minor < 26 {
+            raise "scalar select requires typed version 1.26";
         }
         if (features & GUARD_CLEANUP) != 0 &&
            (minor < 25 || (features & 2097152) == 0 || (features & 1024) == 0) {
@@ -1031,6 +1036,15 @@ impl Input {
                 raise "indirect call requires ARM_FEATURE_FFI";
             }
             return self.call(widths, self.at - 1, op == 5);
+        }
+        if op == 8 {
+            if (self.features & SELECT) == 0 {
+                raise "select requires ARM_FEATURE_SELECT";
+            }
+            let cond = self.word()?;
+            let yes = self.word()?;
+            let no = self.word()?;
+            return Ok(Node::Select(cond, yes, no));
         }
         if op == 6 || op == 7 {
             if (self.features & 4) == 0 {

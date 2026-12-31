@@ -224,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_select_continuations_and_checks_managed_groups_on_the_original_graph() {
+    fn scalar_select_precedes_switch_without_splitting_the_head() {
         let mut body = ladder(7);
         let f = &mut body.mir;
         let flag = ValueId(f.types.len() as u32);
@@ -238,8 +238,9 @@ mod tests {
             args[0].1 = choice;
         }
         let encoded = encode(&body, true);
-        assert_eq!(encoded.words[13], 4); // head, select continuation, join, fallback
-        assert!(encoded.words.windows(6).any(|w| w == [SWITCH, 1, 7, 3, 1, 1]));
+        assert_eq!(encoded.words[2], 26);
+        assert_eq!(&encoded.words[13..21], &[3, 1, super::super::SELECT, 3, 1, 2, SWITCH, 0]);
+        assert_eq!(&encoded.words[21..25], &[7, 2, 1, 0]);
         let mut managed = Imports { balance_switches: true, ..Default::default() };
         managed.hook("--release", "release").unwrap();
         let original = Group::encode(&[body], false, false, &managed, "aarch64", true).unwrap();

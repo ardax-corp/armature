@@ -2188,11 +2188,17 @@ impl Reader {
                 scalar(kind)?
             };
             let dst = self.choice_value(kind, w)?;
-            block.operand = self.value(Width::Bool)?;
+            let cond = self.value(Width::Bool)?;
             let yes = self.choice_input(kind, w, dst)?;
             let no = self.choice_input(kind, w, dst)?;
-            block.split = Some(new Split(false, dst, w, yes, no, Vec::new()));
-            block.ended = true;
+            if kind == 3 {
+                block.operand = cond;
+                block.split = Some(new Split(false, dst, w, yes, no, Vec::new()));
+                block.ended = true;
+            } else {
+                block.nodes.push(Node::Select(cond, yes, no));
+                block.outputs.push(dst);
+            }
         } else {
             raise "unsupported MIR instruction " + tag.show();
         }

@@ -169,6 +169,11 @@ enum arm_shape {
                        ARM_FEATURE_CLEANUP | ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_CLEANUP), \
     0, (defs), (imports), (release)
 
+/* v1.26 selects one of two already evaluated values. */
+#define ARM_FEATURE_SELECT 33554432
+#define ARM_SELECT_HEADER(defs) \
+    0x41524d54, 1, 26, (ARM_FEATURE_SCALARS | ARM_FEATURE_SELECT), 0, (defs)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -186,6 +191,7 @@ enum arm_instruction {
     ARM_CONST = 1, ARM_CALL, ARM_PROMOTE, ARM_DEMOTE,
     ARM_INDIRECT = 5, /* pointer ID, signature index, argument count, IDs */
     ARM_MAKE_PAIR = 6, ARM_FIELD = 7,
+    ARM_SELECT = 8, /* condition ID, true ID, false ID */
     ARM_FADD = 10, ARM_FSUB, ARM_FMUL, ARM_FDIV, ARM_FEQ, ARM_FLT,
     ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT,
     /* ARM_FEATURE_SCALARS */

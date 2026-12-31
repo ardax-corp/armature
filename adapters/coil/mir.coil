@@ -177,7 +177,7 @@ fn float_expression(string op, int a, int b) -> Result<Node, string> {
     raise "unsupported MIR operation " + op;
 }
 
-// Both select and ipow split a MIR block at a value-producing operation.
+// Integer powers and callback choices need a continuation block.
 class Split {
     pub power: bool,
     pub dst: int,
@@ -357,6 +357,7 @@ impl Source {
 
     pub fn instruction(
         string line,
+        Vec<Width> choices,
         HashMap<int, bool> flags,
         string name,
         int self_label,
@@ -437,11 +438,12 @@ impl Source {
                 } else {
                     Width::I64
                 };
-                self.operand = number(words[3].replace_first(",", ""), "v")?;
+                let cond = number(words[3].replace_first(",", ""), "v")?;
                 let yes = number(words[4].replace_first(",", ""), "v")?;
                 let no = number(words[5], "v")?;
-                self.split = Some(new Split(false, dst, width, yes, no, Vec::new()));
-                self.ended = true;
+                choices.push(width);
+                self.outputs.push(dst);
+                self.nodes.push(Node::Select(cond, yes, no));
                 return;
             }
             if op.starts_with("host.num_") {
@@ -632,6 +634,30 @@ fn lower(
     HashSet<int> wrapping,
     Trace trace,
 ) -> Result<Graph, string> {
+    return lower_checked(
+        blocks,
+        labels,
+        result_type,
+        flags,
+        handler,
+        check_text_calls,
+        wrapping,
+        trace,
+        [],
+    );
+}
+
+fn lower_checked(
+    Vec<Source> blocks,
+    Vec<int> labels,
+    Width result_type,
+    HashMap<int, bool> flags,
+    string handler,
+    bool check_text_calls,
+    HashSet<int> wrapping,
+    Trace trace,
+    Vec<Width> choices,
+) -> Result<Graph, string> {
     for block in blocks {
         if !block.ended {
             raise "unterminated block";
@@ -652,6 +678,13 @@ fn lower(
                 for arg in args {
                     value_use(flags, arg);
                 }
+            }
+            if let Node::Select(_, yes, no) = node {
+                // Comparisons can feed a selection directly. Only the arms
+                // require materialized Bool values.
+                value_use(flags, yes);
+                value_use(flags, no);
+                continue;
             }
             let (a, b, extra) = fixed_inputs(node);
             value_use(flags, a);
@@ -765,6 +798,16 @@ fn lower(
                     };
                     let _ = block.push(Node::Convert(op, input));
                 },
+                Node::Select(cond, yes, no) => {
+                    let _ = block
+                        .push(
+                            Node::Select(
+                                lookup(values, cond)?,
+                                lookup(values, yes)?,
+                                lookup(values, no)?,
+                            ),
+                        );
+                },
                 Node::Apply(op, a, b) => {
                     let lhs = if a == -1 {
                         base + params.len() + position(src.outputs, -1)
@@ -850,10 +893,19 @@ fn lower(
     if g.blocks.len() != out.len() {
         raise "unreachable MIR block";
     }
-    if check_text_calls {
+    if check_text_calls || choices.len() != 0 {
         let i = 0;
+        let choice = 0;
         for block in g.blocks {
             for node in block.nodes {
+                // Text MIR carries a result suffix even for a dead select.
+                // Binary MIR checks these types while reading its value table.
+                if let Node::Select(_, yes, _) = node {
+                    if choice >= choices.len() || widths[i][yes] != choices[choice] {
+                        raise "MIR select result type disagrees with its arms";
+                    }
+                    choice += 1;
+                }
                 if let Node::Direct(_, args, result) = node {
                     if result == Width::F64 {
                         if args.len() != 2 ||
@@ -922,6 +974,7 @@ fn parse_body(
     let labels: Vec<int> = Vec::new();
     let blocks: Vec<Source> = Vec::new();
     let defined: Vec<int> = Vec::new();
+    let choices: Vec<Width> = Vec::new();
     let signature: Vec<Width> = Vec::new();
     let result_type = Width::I64;
     let flags: HashMap<int, bool> = HashMap::new();
@@ -1003,7 +1056,7 @@ fn parse_body(
                 raise "missing block";
             }
             let last = blocks.len() - 1;
-            blocks[last].instruction(line, flags, name, self_label, libm, wrapping)?;
+            blocks[last].instruction(line, choices, flags, name, self_label, libm, wrapping)?;
             if let Some(choice) = blocks[last].split {
                 // Keep the MIR label for outgoing phi inputs. A negative
                 // label prevents MIR jumps into the middle of a block.
@@ -1018,7 +1071,7 @@ fn parse_body(
     if !closed || blocks.len() == 0 {
         raise "missing or incomplete MIR function";
     }
-    return lower(
+    return lower_checked(
         blocks,
         labels,
         result_type,
@@ -1027,5 +1080,6 @@ fn parse_body(
         self_label >= 0 || libm,
         wrapping,
         Trace::new(false),
+        choices,
     );
 }

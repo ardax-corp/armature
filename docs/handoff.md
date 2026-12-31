@@ -1,8 +1,9 @@
 # Typed input from C
 
-Use this experimental version 1.25 profile to compile a group of
+Use this experimental version 1.26 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
+[scalar selection](#scalar-selection-126),
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
@@ -405,6 +406,35 @@ int64_t words[] = {
     ARM_RETURN, 3
 };
 ```
+
+## Scalar selection (1.26)
+
+Use `ARM_SELECT_HEADER(definitions)` for a group with scalar operations
+and selections. For a custom header set minor version 26 or later and
+include `ARM_FEATURE_SELECT` (33554432) alongside any other required bits.
+The instruction has four words, `ARM_SELECT, condition, yes, no`. Each
+operand is a previously defined value ID in the current block.
+
+For example, pass the symbol `"pick"` and the following input to produce
+`float pick(unsigned condition, float a, float b)`.
+
+```c
+int64_t words[] = {
+    ARM_SELECT_HEADER(1),
+    ARM_F32, 3, ARM_I32, ARM_F32, ARM_F32,
+    1, 1,
+    ARM_SELECT, 0, 1, 2,
+    ARM_RETURN, 3
+};
+```
+
+A nonzero I32 or true Bool selects the first arm. The two arms must
+have the same type. Bool, I32, I64, F32 and F64 are accepted, plus
+I128 with `ARM_FEATURE_I128`. Selection preserves the chosen bits,
+including signed zeros and NaN payloads. Use a branch for managed
+handles, or when only one of the two computations should execute.
+Calls and checked operations that produce either input run before
+the selection. The record itself makes no promise about branch timing.
 
 ## C imports and callbacks (1.2)
 

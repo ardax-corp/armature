@@ -607,6 +607,35 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_select(void) {
+    int64_t pick[] = {ARM_SELECT_HEADER(1), ARM_I64, 3, ARM_BOOL, ARM_I64, ARM_I64,
+                      1, 1, ARM_SELECT, 0, 1, 2, ARM_RETURN, 3};
+    pick[2] = 25;
+    reject("pick", pick, COUNT(pick), "version 1.26");
+    pick[2] = 26;
+    pick[3] = ARM_FEATURE_SCALARS;
+    reject("pick", pick, COUNT(pick), "requires ARM_FEATURE_SELECT");
+    pick[3] |= ARM_FEATURE_SELECT;
+    for (int i = 14; i <= 16; ++i) {
+        int64_t saved = pick[i];
+        pick[i] = 3;
+        reject("pick", pick, COUNT(pick), "invalid operand");
+        pick[i] = saved;
+    }
+    pick[8] = ARM_I64;
+    reject("pick", pick, COUNT(pick), "invalid operand");
+    pick[8] = ARM_BOOL;
+    pick[10] = ARM_I32;
+    reject("pick", pick, COUNT(pick), "invalid operand");
+
+    // A handle lowers to an I64 but must never escape through a scalar arm.
+    int64_t handle[] = {ARM_HANDLE_HEADER(1, 0), ARM_I64, 3, ARM_BOOL, ARM_I64, ARM_BORROW,
+                        1, 1, ARM_SELECT, 0, 1, 2, ARM_RETURN, 3};
+    handle[2] = 26;
+    handle[3] |= ARM_FEATURE_SELECT;
+    reject("pick", handle, COUNT(handle), "received handle");
+}
+
 static void invalid_checked(void) {
     int64_t op[] = {ARM_CHECKED_HEADER(1, 1), ARM_I64, 2, ARM_I64, ARM_I64,
                     ARM_I64, 2, ARM_I64, ARM_I64,
@@ -1420,6 +1449,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_managed_pairs();
     invalid_pair_transfers();
     cleanup_contract();
+    invalid_select();
     invalid_checked();
     invalid_failure();
     invalid_fallible();
@@ -1491,7 +1521,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 33554432;
+    tiny[3] = 67108864;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1916,6 +1946,22 @@ int main(int argc, char **argv) {
                                            "1\t88\t13\t1\tffi.coil\n");
     } else if (!strcmp(argv[3], "ffi-plain")) {
         h = armature_compile_typed_v1(argv[1], ffi_names, ffi, COUNT(ffi), flags);
+    } else if (!strcmp(argv[3], "select")) {
+        int64_t pick[] = {
+            ARM_SELECT_HEADER(4),
+            ARM_F32, 3, ARM_I32, ARM_F32, ARM_F32,
+            ARM_BOOL, 3, ARM_BOOL, ARM_BOOL, ARM_BOOL,
+            ARM_I32, 3, ARM_I32, ARM_I32, ARM_I32,
+            ARM_I64, 5, ARM_BOOL, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+            1, 1, ARM_SELECT, 0, 1, 2, ARM_RETURN, 3,
+            1, 1, ARM_SELECT, 0, 1, 2, ARM_RETURN, 3,
+            1, 1, ARM_SELECT, 0, 1, 2, ARM_RETURN, 3,
+            1, 6, ARM_JOIN128, 1, 2, ARM_JOIN128, 3, 4, ARM_SELECT, 0, 5, 6,
+            ARM_WORD128, 7, 0, ARM_WORD128, 7, 1, ARM_XOR, 8, 9, ARM_RETURN, 10,
+        };
+        pick[3] |= ARM_FEATURE_I128;
+        h = armature_compile_typed_v1(argv[1], "pick_float,pick_flag,pick_word,pick_both",
+                                      pick, COUNT(pick), flags);
     } else if (!strcmp(argv[3], "scalars")) {
         h = armature_compile_typed_v1(argv[1], scalar_names + 1, scalars, COUNT(scalars), flags);
     } else {

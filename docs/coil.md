@@ -293,9 +293,9 @@ For example, `select.f64 v2, v0, v1` picks `v0` when `v2` is true and `v1`
 otherwise. Both inputs have already been computed, so an earlier checked
 operation can trap even when its result isn't picked. Selection preserves
 the exact bits of the chosen value, including signed zeros and NaN payloads.
-The adapter currently emits a branch with two edges passing different
-values to one continuation block. Each selection adds a block and counts
-toward the same live parameter limits as other branches.
+The text and archive readers lower each scalar selection to one
+`Node::Select` in the current block. The text reader checks the type
+suffix even when the result is unused.
 
 Floating constants use unsigned decimal encodings from the dump, preserving
 negative zero and NaN payloads. Of the listed predicates, only `fcmp.une`
@@ -1234,8 +1234,11 @@ condition. Both inputs to a MIR select have already been computed.
 The selected value preserves its bits, including negative zero and NaN
 payloads. For example, `typed_pick_float` has the C signature
 `double typed_pick_float(_Bool condition, double a, double b)`.
-A selection can carry up to 255 additional live values into its
-continuation. Earlier values with no later use do not count.
+The producer requests [typed 1.26](handoff.md#scalar-selection-126)
+when a group contains a scalar select. Values live across the selection
+stay in the same block, so the selection adds no block parameters.
+Callback choices still use a continuation with space for the selected
+value and up to 255 additional arguments.
 
 Conversions follow Coil's scalar semantics.
 

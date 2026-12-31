@@ -257,15 +257,17 @@ phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
 each block signature. A local ID table is reused across blocks.
 
-Scalar MIR selections use the same public branch and edge records.
-The producer counts selections while indexing definitions and reserves
-the corresponding continuation block numbers. Only blocks containing
-selections need a reverse scan. It starts with terminator operands,
-outgoing phi inputs and values forwarded to successors, then records
-the values still needed after each selection. Both edges lead to the
-same block with the selected value first. This preserves incoming loop
-edges, keeps unused temporaries out of the block signature and requires
-no target-specific conditional move or new wire version.
+Scalar MIR selections lower to [one typed instruction](handoff.md#scalar-selection-126).
+The condition and both arms keep their existing IDs. This avoids a
+live-value scan and a continuation block per scalar choice. The text
+and binary readers use the same backend node. A comparison used only
+as the condition can stay in predicate form. A comparison used as a
+Boolean arm needs a materialized value.
+
+Callback choices still split the source block. Only these selections
+require a reverse scan to find values needed after the choice. Both
+edges pass the selected callback first, followed by the live values.
+This keeps handle validation separate from scalar bit selection.
 
 The typed and format 35 paths share the [power loop](../adapters/coil/power_loop.coil).
 Format 35 inserts the loop before assigning block-local IDs, so the usual
@@ -348,11 +350,25 @@ Within the typed path it also checks byte equality between captured and
 archived inputs for this target-independent source.
 
 The same fixture includes `typed_checked_choices`, a loop with two
-selections and a checked accumulator. With `--optimize --unwind-tables`,
-the typed and format 35 paths respectively emitted 347 and 349 bytes
-on x86-64, 360 and 356 on AArch64, and 352 and 348 on RV64. The three
-standalone selections, float-to-int conversion and Boolean-to-integer
-conversion had equal sizes between paths on each architecture.
+selections and a checked accumulator. To measure the effect of replacing
+continuation blocks, compile [direct.coil](../adapters/fixtures/direct.coil)
+with call folding and automatic parallelization disabled. Select
+`typed_pick_int,typed_pick_bool,typed_pick_float,typed_checked_choices`
+in that order and use `--optimize --unwind-tables`. Compare function
+sizes from `readelf -Ws` with and without `--typed`.
+
+| Linux target | Integer choice (bytes) | Boolean choice | F64 choice | Checked loop |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 36 → 23 | 39 → 32 | 24 → 24 | 176 → 202 |
+| AArch64 | 40 → 32 | 48 → 40 | 40 → 40 | 168 → 152 |
+| RV64 | 64 → 52 | 52 → 48 | 72 → 72 | 192 → 192 |
+
+The first measurement used the format 35 reader with continuation
+blocks. With scalar selection, both readers produced byte-identical
+objects on each target for this group. The x86-64 checked loop grew
+despite eliminating the two choice branches. It saves two nonvolatile
+registers and materializes both predicates before conditional moves.
+These sizes do not establish a runtime speedup.
 
 ### Opaque handle verification
 

@@ -59,6 +59,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/debug.o"
         "$work/host" "$arch" "$flags" scalars >"$work/scalars.o"
         test -s "$work/scalars.o"
+        "$work/host" "$arch" "$flags" select >"$work/select.o"
+        compare_workers "$arch" "$flags" select 2 "$work/select.o"
         "$work/host" "$arch" "$flags" ffi >"$work/ffi.o"
         test -s "$work/ffi.o"
         "$work/host" "$arch" "$flags" pairs >"$work/pairs.o"
@@ -170,6 +172,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/cleanup" tests/typed_cleanup_run.c "$work/cleanup.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/select" tests/typed_select_run.c "$work/select.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
             scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
         fi

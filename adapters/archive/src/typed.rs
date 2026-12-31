@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.22
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.26
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -42,6 +42,8 @@ const FEATURE_PAIRS: i64 = 4;
 const PAIR: i64 = 7;
 const MAKE_PAIR: i64 = 6;
 const FIELD: i64 = 7;
+const SELECT: i64 = 8;
+const FEATURE_SELECT: i64 = 33554432;
 const CHECKED: i64 = 99;
 const IPOW: i64 = 100;
 const FEATURE_POWER: i64 = 2048;
@@ -212,7 +214,7 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
             }
             next += match inst {
                 Inst::Index { dest, .. } if access.is_some_and(|j| j.result == *dest) => 2,
-                Inst::Select { .. } => 1,
+                _ if split_select(inst) => 1,
                 // A terminal constructor checks the returned owner, then
                 // either transfers it or reports failure and traps.
                 Inst::Alloc { kind: MirAllocKind::Array, .. } => 2,
@@ -267,7 +269,13 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
     Ok(Flow { live, starts, local_borrows, switches })
 }
 
-// A select splits a MIR block into two wire blocks. Its continuation
+// Test the MIR kind before lowering callback tokens to I64. They must
+// still pass through a checked continuation, never a scalar operation.
+fn split_select(inst: &Inst) -> bool {
+    matches!(inst, Inst::Select { ty, .. } if !live_calls::scalar(*ty))
+}
+
+// A non-scalar select splits a MIR block into two wire blocks. Its continuation
 // receives the chosen value followed by the live-through values. Compute
 // those only in blocks containing selects, in one backwards traversal.
 fn select_inputs(
@@ -285,7 +293,7 @@ fn select_inputs(
     let mut inputs = Vec::new();
     for inst in b.insts.iter().rev() {
         for dest in inst.dests() { needed.remove(&dest); }
-        if matches!(inst, Inst::Select { .. }) {
+        if split_select(inst) {
             if needed.len() >= 256 {
                 return Err(format!("select in {block} exceeds 256 continuation parameters"));
             }
@@ -771,11 +779,15 @@ impl Group {
             group.words[3] |= features;
         }
         calls.dispatchers.emit(&mut group, &imports.callbacks, &calls.named, lines)?;
-        // Keep groups readable by the earliest compatible reader.
         if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
         if imports.cleanup_on_unwind {
-            group.words[2] = 22;
             group.words[7] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
+        }
+        // Keep groups readable by the earliest compatible reader.
+        if group.words[3] & FEATURE_SELECT != 0 {
+            group.words[2] = 26;
+        } else if imports.cleanup_on_unwind {
+            group.words[2] = 22;
         } else if group.words[3] & FEATURE_SWITCH != 0 {
             group.words[2] = 21;
         } else if group.words[3] & FEATURE_MOVE != 0 {
@@ -991,7 +1003,7 @@ impl Group {
             }
             let mut block = starts[b.id.index()];
             let mut splits = if starts[b.id.index() + 1] > block + 1
-                && b.insts.iter().any(|i| matches!(i, Inst::Select { .. })) {
+                && b.insts.iter().any(split_select) {
                 select_inputs(f, b.id, &live)?
             } else {
                 Vec::new()
@@ -1163,6 +1175,13 @@ impl Group {
                     {
                         // A borrowed callback has no scanned root in this frame.
                         out.extend([CONST, 1, 0]);
+                    }
+                    Inst::Select { cond, then, els, ty, .. } if live_calls::scalar(*ty) => {
+                        if f.ty(*cond) != Ty::Bool || f.ty(*then) != *ty || f.ty(*els) != *ty || f.ty(dest) != *ty {
+                            return Err(format!("invalid scalar select at {dest}"));
+                        }
+                        features |= FEATURE_SELECT;
+                        out.extend([SELECT, id(cond)?, id(then)?, id(els)?]);
                     }
                     Inst::Select { cond, then, els, .. } => {
                         let carry = splits.pop().ok_or("missing select continuation")?;
@@ -1802,8 +1821,8 @@ mod tests {
             index: 1, result: Ty::I64, high: Some(high), option_tag: false,
         })]);
         assert_eq!(encode_with(&f, labels(Ty::Bool)).unwrap(), [
-            3, 0, BRANCH, 0, 1, 1, 1, 1, 1, 2,
-            1, 3, 4, CALL, 1, 1, 0, FIELD, 1, 0, FIELD, 1, 1, TO_BOOL, 3, JUMP, 2, 1, 4,
+            2, 5, SELECT, 0, 1, 2,
+            CALL, 1, 1, 3, FIELD, 4, 0, FIELD, 4, 1, TO_BOOL, 6, JUMP, 1, 1, 7,
             1, 1, 0, RETURN, 0,
         ]);
         assert!(encode_with(&f, labels(Ty::I64)).unwrap_err().contains("call result mismatch"));
@@ -1932,7 +1951,46 @@ mod tests {
     }
 
     #[test]
-    fn select_counts_only_live_inputs_and_the_chosen_value() {
+    fn scalar_choices_use_one_record_and_keep_the_release_index() {
+        let mut imports = Imports { cleanup_on_unwind: true, ..Default::default() };
+        imports.hook("--release", "drop_owner").unwrap();
+        for ty in [Ty::I64, Ty::Bool, Ty::F64] {
+            let mut f = MirFunc::new("choose");
+            f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+            f.types = vec![Ty::Bool, ty, ty, ty];
+            f.ret_ty = Some(ty);
+            f.blocks[0].insts.push(Inst::Select {
+                dest: ValueId(3), ty, cond: ValueId(0), then: ValueId(2), els: ValueId(1),
+            });
+            f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+            let body = NativeBody { name: "choose".into(), entry: None, mir: f };
+            let g = Group::encode(&[body], true, true, &imports, "x86_64", false).unwrap();
+            assert_eq!(g.words[2], 26);
+            assert_ne!(g.words[3] & FEATURE_SELECT, 0);
+            assert_eq!(g.words[7], 2);
+            assert!(g.words.ends_with(&[1, 1, SELECT, 0, 2, 1, RETURN, 3]));
+        }
+    }
+
+    #[test]
+    fn only_callback_choices_split_mixed_blocks() {
+        // Test the planner directly since current Coil emits callback phis.
+        let mut f = MirFunc::new("mixed");
+        f.params = (0..5).map(ValueId).collect();
+        f.types = vec![Ty::Bool, Ty::HeapRef, Ty::HeapRef, Ty::I64, Ty::I64, Ty::HeapRef, Ty::I64];
+        f.ret_ty = Some(Ty::I64);
+        f.blocks[0].insts = vec![
+            Inst::Select { dest: ValueId(5), ty: Ty::HeapRef, cond: ValueId(0), then: ValueId(1), els: ValueId(2) },
+            Inst::Select { dest: ValueId(6), ty: Ty::I64, cond: ValueId(0), then: ValueId(3), els: ValueId(4) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(6)), hi: None, more: vec![] });
+        let flow = analyze(&f, None, false).unwrap();
+        assert_eq!(flow.starts, [0, 2]);
+        assert_eq!(select_inputs(&f, f.entry, &flow.live).unwrap(), [vec![ValueId(0), ValueId(3), ValueId(4)]]);
+    }
+
+    #[test]
+    fn scalar_select_has_no_continuation_parameter_limit() {
         for carried in [255, 256] {
             let mut f = MirFunc::new("pressure");
             f.params.push(ValueId(0));
@@ -1957,12 +2015,10 @@ mod tests {
                 acc = dest;
             }
             f.blocks[0].term = Some(Terminator::Return { lo: Some(acc), hi: None, more: vec![] });
-            let words = encode(&f);
-            if carried == 255 {
-                assert_eq!(words.unwrap()[0], 2);
-            } else {
-                assert!(words.unwrap_err().contains("256 continuation parameters"));
-            }
+            let words = encode(&f).unwrap();
+            assert_eq!(words[0], 1);
+            assert_eq!(&words[902..906], &[SELECT, 0, 299, 300]);
+            assert_eq!(&words[words.len() - 2..], &[RETURN, i64::from(acc.0)]);
         }
     }
 }
