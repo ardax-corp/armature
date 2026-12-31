@@ -2,10 +2,14 @@
 .globl _start
 _start:
 #if defined(__aarch64__)
+    ldr x0, [sp]
+    add x1, sp, #8
     bl main
     mov x8, #93
     svc #0
 #elif defined(__riscv) && __riscv_xlen == 64
+    ld a0, 0(sp)
+    addi a1, sp, 8
     call main
     li a7, 93
     ecall

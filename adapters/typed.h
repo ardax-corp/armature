@@ -111,6 +111,13 @@ enum arm_shape {
     0x41524d54, 1, 17, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_I128 | \
                         ARM_FEATURE_SAT128), 0, (defs), (imports)
 
+/* v1.18: ARM_CHECKED on matching I32, I64 or I128 operands.
+ * Add ARM_FEATURE_POWER or ARM_FEATURE_BOUNDS for the optional checks. */
+#define ARM_FEATURE_CHECKED_WIDTHS 131072
+#define ARM_CHECKED_WIDTHS_HEADER(defs, imports) \
+    0x41524d54, 1, 18, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED | \
+                        ARM_FEATURE_CHECKED_WIDTHS | ARM_FEATURE_I128), 0, (defs), (imports)
+
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */

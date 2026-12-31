@@ -78,7 +78,7 @@ impl Powers {
         self.append(entry, site);
         self.append(fail, site);
 
-        for part in power_loop(start + 2, done, [], true, -1, site) {
+        for part in power_loop(start + 2, done, [], true, -1, site, Width::I64) {
             self.append(part, site);
         }
     }

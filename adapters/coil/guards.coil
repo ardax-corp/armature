@@ -22,6 +22,7 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Width;
+use armature::ir::width_bytes;
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::graph::Edge;
@@ -41,9 +42,19 @@ fn literal(Block b, int id) -> Option<int> {
 // A negative result means no check. Zero means that the operands
 // determine the reason at runtime, otherwise this is a fixed reason code.
 fn reason_for(Binary op, Option<int> rhs) -> int {
-    if let Some(n) = rhs {
+    return width_reason(op, rhs, Width::I64);
+}
+
+fn width_reason(Binary op, Option<int> rhs, Width w) -> int {
+    if let Some(value) = rhs {
+        // An I32 literal can have noncanonical upper bits in the input.
+        let n = if w == Width::I32 {
+            (value << 32) >> 32
+        } else {
+            value
+        };
         if op == Binary::Shl || op == Binary::ShrS {
-            return if n < 0 || n >= 64 {
+            return if n < 0 || n >= 8 * width_bytes(w) {
                 4
             } else {
                 -1
@@ -77,9 +88,12 @@ fn reason_for(Binary op, Option<int> rhs) -> int {
 
 // Return the predicate and, for dynamic division, the zero-divisor bit.
 fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
-    let w = Width::I64;
+    return width_guard(b, op, x, y, value, Width::I64);
+}
+
+fn width_guard(Block b, Binary op, int x, int y, int value, Width w) -> (int, int) {
     if op == Binary::Shl || op == Binary::ShrS {
-        let limit = b.push(Node::Const(w, 64));
+        let limit = b.push(Node::Const(w, 8 * width_bytes(w)));
         return (b.push(Node::Apply(Binary::GeU, y, limit)), -1);
     }
     if op == Binary::Add || op == Binary::Sub || op == Binary::Mul {
@@ -94,7 +108,11 @@ fn guard(Block b, Binary op, int x, int y, int value) -> (int, int) {
     if op == Binary::RemS {
         return (b.push(Node::Apply(Binary::Eq, y, zero)), -1);
     }
-    let min = b.push(Node::Const(w, -9223372036854775807 - 1));
+    let min = if w == Width::I128 {
+        b.push(Node::WideConst(0, 1 << 63))
+    } else {
+        b.push(Node::Const(w, 1 << (8 * width_bytes(w) - 1)))
+    };
     let neg = b.push(Node::Const(w, -1));
     let left = b.push(Node::Apply(Binary::Eq, x, min));
     let right = b.push(Node::Apply(Binary::Eq, y, neg));
@@ -185,6 +203,7 @@ fn combine(int prior, int reason) -> int {
 // arithmetic. Site IDs stay stable through phi localization and splits.
 fn site_reason(
     Block b,
+    Width w,
     Binary op,
     int rhs,
     int site,
@@ -200,14 +219,20 @@ fn site_reason(
             return 0;
         }
     }
-    let kind = reason_for(op, literal(b, rhs));
+    let kind = width_reason(op, literal(b, rhs), w);
     if kind >= 0 && wrapping.contains(site) {
         return -1;
     }
     return kind;
 }
 
-fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping, Vec<GuardSite> guards) -> int {
+fn block_reason(
+    Block b,
+    Vec<Width> widths,
+    Vec<int> sites,
+    HashSet<int> wrapping,
+    Vec<GuardSite> guards,
+) -> int {
     let i = 0;
     let prior = -1;
     for node in b.nodes {
@@ -217,7 +242,10 @@ fn block_reason(Block b, Vec<int> sites, HashSet<int> wrapping, Vec<GuardSite> g
             return 0;
         }
         if let Node::Apply(op, _, rhs) = node {
-            prior = combine(prior, site_reason(b, op, rhs, sites[i], wrapping, guards));
+            prior = combine(
+                prior,
+                site_reason(b, widths[rhs], op, rhs, sites[i], wrapping, guards),
+            );
             if prior == 0 {
                 break;
             }
@@ -297,7 +325,7 @@ fn split_checks(
         let reason = if row.len() == 0 {
             -1
         } else {
-            block_reason(block, row, wrapping, guards)
+            block_reason(block, widths[out.len()], row, wrapping, guards)
         };
         reasons.push(reason);
         common = combine(common, reason);
@@ -357,7 +385,8 @@ fn split_checks(
                 active.push(at);
             }
             if let Node::Apply(op, a, c) = node {
-                let kind = site_reason(src, op, c, location, wrapping, guards);
+                let w = widths[index][c];
+                let kind = site_reason(src, w, op, c, location, wrapping, guards);
                 if kind < 0 {
                     continue;
                 }
@@ -403,12 +432,11 @@ fn split_checks(
                 }
                 active = live;
                 if power {
-                    let w = Width::I64;
                     let zero = b.push(Node::Const(w, 0));
                     let one = b.push(Node::Const(w, 1));
                     let negative = b.push(Node::Apply(Binary::LtS, y, zero));
-                    let reason = b.push(Node::Const(w, 3));
-                    let site = b.push(Node::Const(w, number));
+                    let reason = b.push(Node::Const(Width::I64, 3));
+                    let site = b.push(Node::Const(Width::I64, number));
                     let start = out.len();
                     let initial: Vec<int> = [x, y, one];
                     for arg in args {
@@ -420,7 +448,7 @@ fn split_checks(
                         new Edge(start, initial),
                     );
                     let keep = last[at] >= 0;
-                    for part in power_loop(start, start + 4, params, keep, fail, number) {
+                    for part in power_loop(start, start + 4, params, keep, fail, number, w) {
                         out.push(part);
                     }
                     if keep {
@@ -432,7 +460,7 @@ fn split_checks(
                     let (bad, zero) = if mode == GuardKind::Bounds {
                         (b.push(Node::Apply(Binary::GeU, x, y)), -1)
                     } else {
-                        guard(b, op, x, y, result)
+                        width_guard(b, op, x, y, result, w)
                     };
                     let metadata: Vec<int> = Vec::new();
                     if kind == 0 {

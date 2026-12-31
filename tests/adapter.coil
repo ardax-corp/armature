@@ -409,3 +409,27 @@ test("typed bounds checks keep dead uses and forward only the index") {
         }
     }
 }
+
+test("checked shift limits and signed divisors follow the operand width") {
+    for (w, bits) in [(Width::I32, 32), (Width::I64, 64), (Width::I128, 128)] {
+        for (op, n, safe) in [
+            (Binary::Shl, bits - 1, true),
+            (Binary::ShrS, bits, false),
+            (Binary::Shl, -1, false),
+            (Binary::DivS, 4294967296, w != Width::I32),
+            (Binary::DivS, 4294967295, w != Width::I32),
+            (Binary::RemS, -1, true),
+        ] {
+            let b = Block::new([w]);
+            let rhs = b.push(Node::Const(w, n));
+            let value = b.push(Node::Apply(op, 0, rhs));
+            b.exit = Exit::Return(value);
+            let guards: Vec<GuardSite> = [
+                new GuardSite(0, 1, 101, "", 1, None, GuardKind::Arithmetic),
+            ];
+            let types: Vec<Width> = [w, w, w];
+            let g = explicit_checks(new Graph([b], w), [types], guards);
+            assert!((g.blocks.len() == 1) == safe);
+        }
+    }
+}

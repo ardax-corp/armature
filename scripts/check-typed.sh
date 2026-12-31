@@ -45,6 +45,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/memory.o"
         "$work/host" "$arch" "$flags" vectors >"$work/vectors.o"
         test -s "$work/vectors.o"
+        "$work/host" "$arch" "$flags" widths >"$work/widths.o"
         "$work/host" "$arch" "$flags" wide >"$work/wide.o"
         if [[ $arch != x86_64-windows ]]; then
             "$work/host" "$arch" "$flags" wideabi >"$work/wideabi.o"
@@ -69,7 +70,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             if [[ $arch != x86_64-windows ]]; then
                 cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
             fi
-            for group in args pairs compact memory slots vectors wide handles fallible acquire cleanup; do
+            for group in args pairs compact memory slots vectors wide widths handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -103,6 +104,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 scripts/run-linux-fixture.sh "$arch" "$work/walk" -DWALK_CLEANUP \
                     -fasynchronous-unwind-tables -fomit-frame-pointer tests/typed_cleanup_run.c "$work/cleanup.o"
             fi
+            python3 -B testing/typed_widths.py "$arch" "$work/widths" "$work/widths.o"
             python3 -B testing/typed_division.py "$arch" "$work/division" "$work/division.o"
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"

@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.17 profile to compile a group of
+Use this experimental version 1.18 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -12,7 +12,8 @@ loops, [two-field results](#two-field-results-13),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
 [vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116),
-[wide saturation](#wide-saturation-117) and hard traps.
+[wide saturation](#wide-saturation-117), [checked integer widths](#checked-integer-widths-118)
+and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -720,8 +721,8 @@ Do not allow foreign exceptions to escape through a generated frame.
 
 Use `ARM_CHECKED_HEADER(definitions, imports)` to enable scalar operations,
 fixed C calls and `ARM_FEATURE_CHECKED` (mask 1024). The check bit alone
-requires minor 11 or later. Each checked operation produces one I64
-value. Ordinary arithmetic keeps its existing behavior, even within
+requires minor 11 or later. With this header each checked operation produces
+one I64 value. For I32 and I128 use [version 1.18](#checked-integer-widths-118). Ordinary arithmetic keeps its existing behavior, even within
 the same block.
 
 To compile `int64_t checked_sum(int64_t, int64_t)`, replace the word array
@@ -971,7 +972,7 @@ on the same operands to share the [partial products](design.md#full-width-i128-m
 With `ARM_FEATURE_SCALARS`, `ARM_SI_F32`, `ARM_UI_F32`, `ARM_SI_F64`
 and `ARM_UI_F64` also accept I128. Select the destination precision
 directly to [avoid double rounding](floating.md#converting-integers-to-floats).
-`ARM_CHECKED` on I128 remains unsupported.
+Use [checked integer widths](#checked-integer-widths-118) to trap on overflow.
 
 For 16-byte little-endian loads and stores, also set `ARM_FEATURE_MEMORY`
 in header word 3 and pass `ARM_ALLOW_MEMORY` in the host flags. Addresses
@@ -1001,6 +1002,52 @@ int64_t high_word[] = {
     ARM_RETURN, 2
 };
 ```
+
+## Checked integer widths (1.18)
+
+Use `ARM_CHECKED_WIDTHS_HEADER(defs, imports)` for checked I32, I64 and
+I128 operations in the same module. Each `ARM_CHECKED` takes two IDs
+of the same integer width and produces a value of that width. The
+[reason codes and reporter](#checked-arithmetic-111) stay the same.
+The reporter always receives two I64 values, including the full site ID.
+
+A custom header needs minor 18 or later, `ARM_FEATURE_CHECKED_WIDTHS`
+(mask 131072) and `ARM_FEATURE_CHECKED`. Include `ARM_FEATURE_I128` for
+I128. Older I64-only producers can continue using their existing header.
+For [powers](#integer-powers-112) or [bounds](#bounds-checks-113), also
+set `ARM_FEATURE_POWER` or `ARM_FEATURE_BOUNDS` in word 3.
+
+| Rule | I32 | I64 | I128 |
+| --- | --- | --- | --- |
+| Signed minimum | −2³¹ | −2⁶³ | −2¹²⁷ |
+| Signed maximum | 2³¹ − 1 | 2⁶³ − 1 | 2¹²⁷ − 1 |
+| Valid shift counts | 0–31 | 0–63 | 0–127 |
+
+Add, subtract, multiply and power trap on signed overflow. Dividing
+the signed minimum by −1 traps, while the corresponding remainder is
+zero. Shifts validate the entire count before accepting the result.
+Bounds use an unsigned comparison at the operand width.
+
+For example, this function accepts the two words of a signed I128 and
+returns the high word of its checked square. A square outside the signed
+range traps at site 77. The scalar signature also works on Win64.
+
+```c
+int64_t checked_square[] = {
+    ARM_CHECKED_WIDTHS_HEADER(1, 0),
+    ARM_I64, 2, ARM_I64, ARM_I64,
+    1, 3,
+    ARM_JOIN128, 0, 1,
+    ARM_CHECKED, ARM_MUL, 2, 2, 77, -1,
+    ARM_WORD128, 3, 1,
+    ARM_RETURN, 4
+};
+```
+
+See the [C boundary cases](../tests/typed_width_run.c) and
+[reporter checks](../testing/typed_widths.py). Run
+`scripts/check-typed.sh --cross` after building the shared library
+to verify both successful results and the hardware traps on Linux.
 
 ## Source locations
 

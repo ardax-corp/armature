@@ -229,6 +229,21 @@ static int64_t slots[] = {
           ARM_MAKE_PAIR, 5, 6, ARM_RETURN, 7,
 };
 
+// Each function overwrites the first operand in a 32-byte buffer.
+// Keep the site above 32 bits to catch accidental truncation by I32 guards.
+#define CHECK_SIG ARM_VOID, 1, ARM_I64
+#define CHECK_SIGS CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG, CHECK_SIG
+#define CHECK_BODY(w, op) 1, 4, ARM_LOAD, w, 0, 0, ARM_LOAD, w, 0, 16, \
+    ARM_CHECKED, op, 1, 2, 0x100000000LL + (w) * 256 + (op), 18, ARM_STORE, 0, 0, 3, ARM_RETURN_VOID
+#define CHECK_BODIES(w) CHECK_BODY(w, ARM_ADD), CHECK_BODY(w, ARM_SUB), CHECK_BODY(w, ARM_MUL), \
+    CHECK_BODY(w, ARM_SDIV), CHECK_BODY(w, ARM_SREM), CHECK_BODY(w, ARM_SHL), \
+    CHECK_BODY(w, ARM_ASHR), CHECK_BODY(w, ARM_IPOW), CHECK_BODY(w, ARM_BOUNDS)
+static int64_t checked_widths[] = {
+    ARM_CHECKED_WIDTHS_HEADER(18, 1),
+    CHECK_SIGS, CHECK_SIGS, ARM_I64, 2, ARM_I64, ARM_I64,
+    CHECK_BODIES(ARM_I32), CHECK_BODIES(ARM_I128)
+};
+
 // These scalar boundaries also work on Win64.
 static int64_t wide[] = {
     ARM_SAT128_HEADER(13, 0),
@@ -540,8 +555,18 @@ static void invalid_checked(void) {
     reject("x,report", op, COUNT(op), "unsupported checked");
     op[18] = ARM_ADD;
     op[20] = 2;
-    reject("x,report", op, COUNT(op), "two I64");
+    reject("x,report", op, COUNT(op), "matching integer");
     op[20] = 1;
+    op[7] = op[9] = op[10] = ARM_I32;
+    reject("x,report", op, COUNT(op), "ARM_FEATURE_CHECKED_WIDTHS");
+    op[3] |= ARM_FEATURE_CHECKED_WIDTHS;
+    reject("x,report", op, COUNT(op), "version 1.18");
+    op[2] = 18;
+    op[10] = ARM_I64;
+    reject("x,report", op, COUNT(op), "matching integer");
+    op[7] = op[9] = op[10] = ARM_F64;
+    reject("x,report", op, COUNT(op), "integer operands");
+    op[7] = op[9] = op[10] = ARM_I64;
     op[22] = 0;
     reject("x,report", op, COUNT(op), "imported trap reporter");
     op[22] = 1;
@@ -883,7 +908,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 131072;
+    tiny[3] = 262144;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1100,6 +1125,12 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "widths")) {
+        checked_widths[3] |= ARM_FEATURE_MEMORY | ARM_FEATURE_POWER | ARM_FEATURE_BOUNDS;
+        h = armature_compile_typed_v1(argv[1],
+            "add32,sub32,mul32,div32,rem32,left32,right32,pow32,index32,"
+            "add128,sub128,mul128,div128,rem128,left128,right128,pow128,index128,report_width",
+            checked_widths, COUNT(checked_widths), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "checked")) {
         int64_t checks[] = {ARM_BOUNDS_HEADER(4, 1),
                             ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,

@@ -293,8 +293,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~131071) != 0 {
+        if (features & ~262143) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 131072) != 0 && (minor < 18 || (features & 1024) == 0) {
+            raise "checked widths require typed version 1.18 and ARM_FEATURE_CHECKED";
         }
         if (features & 65536) != 0 && (minor < 17 || (features & 32768) == 0) {
             raise "wide saturation requires typed version 1.17 and ARM_FEATURE_I128";
@@ -523,13 +526,16 @@ impl Input {
         let y = self.word()?;
         let site = self.word()?;
         let index = self.word()?;
-        if x < 0 ||
-           x >= widths.len() ||
-           widths[x] != Width::I64 ||
-           y < 0 ||
-           y >= widths.len() ||
-           widths[y] != Width::I64 {
-            raise "checked arithmetic requires two I64 operands";
+        if x < 0 || x >= widths.len() || y < 0 || y >= widths.len() || widths[x] != widths[y] {
+            raise "checked arithmetic requires two matching integer operands";
+        }
+        if widths[x] != Width::I64 {
+            if widths[x] != Width::I32 && widths[x] != Width::I128 {
+                raise "checked arithmetic requires integer operands";
+            }
+            if (self.features & 131072) == 0 {
+                raise "checked arithmetic on I32 or I128 requires ARM_FEATURE_CHECKED_WIDTHS";
+            }
         }
         let handler = "";
         if index != -1 {

@@ -24,15 +24,22 @@ fn product_exit(Block b, int x, int y, int low, Edge next, int fail, int site) -
     if fail < 0 {
         return Exit::Jump(next);
     }
-    let w = Width::I64;
+    let w = b.params[0];
     let bad = overflow_bit(b, w, Extension::Signed, Arithmetic::Mul, x, y, low);
-    let reason = b.push(Node::Const(w, 1));
-    let location = b.push(Node::Const(w, site));
+    let reason = b.push(Node::Const(Width::I64, 1));
+    let location = b.push(Node::Const(Width::I64, site));
     return Exit::Branch(bad, new Edge(fail, [reason, location]), next);
 }
 
-fn power_loop(int start, int done, Vec<Width> carry, bool keep, int fail, int site) -> Vec<Block> {
-    let w = Width::I64;
+fn power_loop(
+    int start,
+    int done,
+    Vec<Width> carry,
+    bool keep,
+    int fail,
+    int site,
+    Width w,
+) -> Vec<Block> {
     let params: Vec<Width> = [w, w, w];
     let results: Vec<int> = [];
     for i in 0..carry.len() {
