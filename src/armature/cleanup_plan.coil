@@ -4,6 +4,7 @@ use armature::flow::filled;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::call_inputs;
 use armature::ir::call_result;
+use armature::ir::record_width;
 use armature::ir::is_packed_call;
 use armature::ir::check_symbol;
 use armature::ir::Error;
@@ -65,9 +66,12 @@ fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error
             raise Error::Unsupported("unwind cleanup requires scalar arguments");
         }
     }
+    // PairPlan lowers aggregate arguments to scalar ABI slots before
+    // verification. A register pair result leaves those slots unchanged
+    // and is captured by the normal call emitter after the protected PC.
     let result = call_result(node);
-    if !scalar(result) && result != Width::Void {
-        raise Error::Unsupported("unwind cleanup requires a scalar or void result");
+    if !scalar(result) && !record_width(result) && result != Width::Void {
+        raise Error::Unsupported("unwind cleanup requires a scalar, pair or void result");
     }
     return Ok(());
 }

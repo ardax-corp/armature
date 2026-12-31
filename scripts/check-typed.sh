@@ -7,11 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
-for flags in 2 3; do
-    "$work/host" x86_64 "$flags" throwing >"$work/throwing.o"
-    c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/typed_throwing.cpp "$work/throwing.o" -o "$work/throwing"
-    "$work/throwing"
-done
+scripts/check-typed-unwind.sh "$@"
 
 run_memory() {
     local arch=$1 name=$2 flags=$3
@@ -194,5 +190,3 @@ PY
     fi
     echo "$arch typed standalone emission passed"
 done
-
-scripts/check-typed-conditional.sh "$@"

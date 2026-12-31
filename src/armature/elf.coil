@@ -983,7 +983,7 @@ impl Module {
         return Ok(self.record(id));
     }
 
-    /// Attach cleanup actions to scalar calls in the final input graph.
+    /// Attach cleanup actions to calls with scalar ABI slots in the final graph.
     /// Release callbacks consume the first I64 argument only during unwind.
     pub fn graph_cleanup(string name, Graph g, Vec<OnUnwind> actions) -> Result<int, Error> {
         if actions.len() == 0 {

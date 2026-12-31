@@ -102,7 +102,7 @@ test("cleanup supports scalar pointer calls and keeps argument positions indepen
     assert!(log.sites.len() == 0);
 }
 
-test("cleanup rejects non-scalar calls and owners other than I64") {
+test("cleanup rejects wide values, buffer returns and owners other than I64") {
     let w = Width::I64;
     let b = Block::new([w, Width::I32, Width::F64]);
     let wide = b.push(Node::WideConst(0, 0));
@@ -110,7 +110,7 @@ test("cleanup rejects non-scalar calls and owners other than I64") {
     let _ = b.push(Node::Direct("narrow_owner", [1], w));
     let _ = b.push(Node::Direct("float_owner", [2], w));
     let _ = b.push(Node::Direct("wide_arg", [0, wide], w));
-    let _ = b.push(Node::Call(0, [0], Width::I64Pair));
+    let _ = b.push(Node::Call(0, [0], Width::I128));
     let _ = b.push(Node::Direct("buffer", [0], Width::IndirectResult));
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);

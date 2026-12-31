@@ -16,6 +16,8 @@ use armature::ir::Prototype;
 use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Width;
+use armature::pair_args::plan_pairs;
+use armature::targets::PlatformAbi;
 use armature::wide_div::expand;
 use tests::assert;
 
@@ -164,4 +166,65 @@ test("removing unreachable wide blocks does not retarget their cleanup actions")
     assert!(arg_sites.len() == 3);
     let (_, arg_name) = arg_sites[1];
     assert!(arg_name == "drop_arg");
+}
+
+test("protected pair calls preserve ABI slots, result registers and pointer call logs") {
+    let w = Width::I64;
+    for target in [
+        (Native::SystemV64, PlatformAbi::LinuxSystemV),
+        (Native::Aapcs64, PlatformAbi::LinuxAapcs64),
+        (Native::Lp64d, PlatformAbi::LinuxLp64d),
+    ] {
+        let (cpu, abi) = target;
+        for pair in [
+            Width::I64Pair,
+            Width::F64Pair,
+            Width::I64F64,
+            Width::F64I64,
+            Width::F32Pair,
+            Width::I32F32,
+            Width::F32I32,
+        ] {
+            let logical: Vec<Width> = [w, w, pair];
+            let plan = match plan_pairs(abi, logical)? {
+                Some(value) => value,
+                None => {
+                    raise "missing argument plan";
+                },
+            };
+            let b = Block::new(plan.slots);
+            let args = plan.incoming(b);
+            let owner = b.push(Node::Load(w, args[0]));
+            let first = plan.lower_call(b, Node::Direct("transform", args, pair))?;
+            let direct = b.push(first);
+            // Repack the first result, then forward the final result directly.
+            let log = new CallLog(Vec::new());
+            let proto = new Prototype(logical, pair);
+            let second = Node::IndirectAt(args[1], [args[0], args[1], direct], proto, 61, log);
+            let indirect = b.push(plan.lower_call(b, second)?);
+            b.exit = Exit::Return(indirect);
+            let g = new Graph([b], pair);
+            let m = Module::unwind(cpu);
+            let local: Vec<ReleaseValue> = [
+                new ReleaseValue(0, direct, owner, "release"),
+                new ReleaseValue(0, indirect, owner, "release"),
+            ];
+            let id = m.graph_cleanup_values("invoke", g, local)?;
+            assert!(!(m.declare("transform", plan.slots, pair)?));
+            assert!(!(m.declare("invoke", plan.slots, pair)?));
+            let sites = m.call_sites(id)?;
+            let (start, name) = sites[0];
+            let (pad, release) = sites[1];
+            assert!(name == "transform" && release == "release" && log.sites.len() == 1);
+            let (key, pc) = log.sites[0];
+            assert!(key == 61 && start < pc && pc < pad);
+            let physical: Vec<ReleaseArg> = [
+                new ReleaseArg(0, direct, 0, "release"),
+                new ReleaseArg(0, indirect, 0, "release"),
+            ];
+            let other = m.graph_cleanup_args("invoke_arg", g, physical)?;
+            assert!(other != id && log.sites.len() == 2);
+            let _ = m.finish();
+        }
+    }
 }

@@ -145,8 +145,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
    [Exceptional cleanup](docs/handoff.md#handle-cleanup-on-unwind-122)
-   is opt-in for scalar calls, including definitions with conditional
-   transfers. Extend this to managed records.
+   is opt-in for scalar and pair calls, including definitions with conditional
+   transfers. Extend this to owners embedded in managed records.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)
@@ -376,11 +376,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
    release explicit owners and resume system exceptions on x86-64,
-   AArch64 and RV64. [Scalar graph calls](docs/modules.md#stack-arguments-and-indirect-calls)
+   AArch64 and RV64. [Graph calls](docs/modules.md#stack-arguments-and-indirect-calls)
    can [release several arguments in order](docs/modules.md#release-several-arguments-on-unwind).
-   Direct and indirect calls support stack arguments and
-   [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list).
-   Extend cleanup to aggregates and other target ABIs. Test native
+   Direct and indirect calls support stack arguments,
+   [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list)
+   and [pair returns](docs/modules.md#protect-a-call-that-returns-a-pair). Extend cleanup to result buffers and other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,

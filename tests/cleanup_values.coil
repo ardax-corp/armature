@@ -75,7 +75,7 @@ test("local owner IDs must precede the scalar call in its own block") {
         new ReleaseValue(0, 1, 0, "release"),
         new ReleaseValue(0, later, 0, "release"),
         new ReleaseValue(0, packed, 0, "release"),
-        new ReleaseValue(0, pair, 0, "release"),
+        new ReleaseValue(0, call, pair, "release"),
         new ReleaseValue(0, call, -1, "release"),
         new ReleaseValue(0, call, 1, "release"),
         new ReleaseValue(0, call, call, "release"),

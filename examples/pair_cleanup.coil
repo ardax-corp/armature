@@ -1,0 +1,94 @@
+// Protect a two-word C result and an unrelated, computed scalar owner.
+use armature::elf::Module;
+use armature::elf::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::pair_args::plan_pairs;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    let target = match TargetSpec::parse(argv[1]) {
+        Ok(t) => t,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let cpu = match target.linux_abi() {
+        Some(cpu) => cpu,
+        None => {
+            raise Error::BadBody;
+        },
+    };
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    for indirect in [false, true] {
+        let params: Vec<Width> = [w, w, w];
+        if indirect {
+            params.push(w);
+        }
+        let b = Block::new(params);
+        let mask = b.push(Node::Const(w, 123));
+        let owner = b.push(Node::Apply(Binary::Xor, 0, mask));
+        let input = b.push(Node::Words(2, 1));
+        let widths: Vec<Width> = Vec::new();
+        let ids: Vec<int> = Vec::new();
+        if indirect {
+            // Leave only one integer argument register on AArch64 and
+            // RV64. The two ABIs place this pair differently.
+            for i in 1..8 {
+                widths.push(w);
+                ids.push(b.push(Node::Const(w, i)));
+            }
+        }
+        widths.push(pair);
+        widths.push(w);
+        ids.push(input);
+        ids.push(0);
+        let logical = if indirect {
+            Node::Indirect(3, ids, new Prototype(widths, pair))
+        } else {
+            Node::Direct("pair_step", ids, pair)
+        };
+        let plan = match plan_pairs(target.abi, widths) {
+            Ok(Some(plan)) => plan,
+            default => {
+                raise Error::BadBody;
+            },
+        };
+        let lowered = match plan.lower_call(b, logical) {
+            Ok(node) => node,
+            Err(_) => {
+                raise Error::BadBody;
+            },
+        };
+        let call = b.push(lowered);
+        b.exit = Exit::Return(call);
+        let name = if indirect {
+            "pair_indirect"
+        } else {
+            "pair_guard"
+        };
+        let _ = m.graph_cleanup_values(
+            name,
+            new Graph([b], pair),
+            [new ReleaseValue(0, call, owner, "drop_pair_owner")],
+        )?;
+    }
+    if write_all(stdout(), m.finish()).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

@@ -1290,7 +1290,7 @@ int64_t words[] = {
 ```
 
 The verifier identifies the obligations that remain with the caller at
-each scalar call. Cleanup runs in descending local value ID order.
+each protected call. Cleanup runs in descending local value ID order.
 Block parameters precede instruction results. Order block parameters
 accordingly if the release sequence matters.
 
@@ -1315,15 +1315,22 @@ and a temporary unconditionally to an inner function. If the inner
 function forwards the original to a throwing import, its cleanup releases
 only the temporary. The outer cleanup releases the original, even if both
 handles have the same bits. See [the typed host](../tests/typed_host.c)
-and run `scripts/check-typed-conditional.sh` after building the library.
+and run `scripts/check-typed-unwind.sh` after building the library.
 Use `--cross` to include AArch64 and RV64 with cross G++ and QEMU.
 
 Passing a conditional input as `ARM_OWNER` to a potentially throwing
 function is rejected, as is calling a trap reporter after consuming it.
 The verifier treats direct and indirect calls as potentially throwing
 except for the designated direct release hook and inline moves.
-Protected calls require scalar arguments and a scalar or void result. A release hook
-must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
+
+Protected calls accept scalar and pair arguments and can return a scalar,
+a pair or void. Add `ARM_FEATURE_PAIRS` for pair results and also
+`ARM_FEATURE_PAIR_ARGS` for pair parameters. Compact layouts require
+`ARM_FEATURE_F32_PAIRS`. Keep each owner in its own handle parameter.
+[The pair cleanup fixture](../tests/pair_cleanup.cpp) exercises both
+return fields across an explicit release and checks the unwind path.
+
+A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
 to the system unwinder. The feature does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).

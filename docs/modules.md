@@ -771,8 +771,8 @@ fn main() {
 ```
 
 The caller must supply a valid function pointer matching the prototype.
-Protected calls accept I32,
-I64, F32, F64 and Bool arguments and results, plus Void results.
+Protected calls accept I32, I64, F32, F64 and Bool argument slots.
+They can return any of those scalars, Void or a register pair.
 Only I64 arguments can own resources. The frontend supplies the owners
 explicitly. An empty action list works like `Module.graph`.
 
@@ -840,6 +840,26 @@ Remove unreachable blocks before assigning IDs to avoid this error.
 See `pressure` in [the example](../examples/graph_cleanup.coil) for more
 owners than available registers. The `remapped` function uses the high
 word of an I128 sum as an owner after a vector operation.
+
+### Protect a call that returns a pair
+
+Use the same cleanup APIs for I64/I64, F64/F64, I64/F64, F64/I64,
+F32/F32, I32/F32 and F32/I32 results. The normal path receives both
+fields. An exception skips the result and releases the specified owners.
+
+For pair arguments, call `plan_pairs` on the logical parameter widths
+and use `PairPlan.lower_call` before pushing the call into the block.
+Use the resulting call ID in cleanup actions. `ReleaseArg` positions count
+the lowered ABI slots, including padding. Use `ReleaseValue` for an
+independent handle to avoid computing its ABI position. Keep owners in
+separate I64 values. Packed calls and caller-provided result buffers
+remain unsupported at protected sites.
+
+[The pair example](../examples/pair_cleanup.coil) passes a two-word
+structure directly and through a function pointer with seven preceding
+integer arguments. Run `scripts/check-pair-cleanup.sh --cross` to verify
+both the normal return and the original exception on all three Linux
+targets.
 
 ### Supply a landing pad in machine code
 

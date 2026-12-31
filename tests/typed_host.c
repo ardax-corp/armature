@@ -1430,13 +1430,29 @@ int main(int argc, char **argv) {
         "3\t153\t20\t2\ttyped.coil\n";
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
-    if (!strcmp(argv[1], "x86_64")) invalid(runtime);
+    // The malformed streams exercise both optimization modes internally.
+    // Run them once before emitting the first normal object in check-typed.sh.
+    if (argc == 3 && !strcmp(argv[1], "x86_64") && !strcmp(argv[2], "0")) invalid(runtime);
     // A compatible newer minor carries the same required records.
     group[2] = 1;
     coil_handle h;
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "pair_cleanup")) {
+        // Keep the owner outside the pair ABI. Release it on normal
+        // return while both words of the result are still live.
+        int64_t input[] = {
+            ARM_CLEANUP_HEADER(1, 2, 2),
+            WORDS, 4, ARM_OWNER, ARM_I64, ARM_I64, ARM_I64,
+            WORDS, 2, WORDS, ARM_I64,
+            ARM_VOID, 1, ARM_OWNER,
+            1, 3, ARM_MAKE_PAIR, 3, 2, ARM_CALL, 1, 2, 4, 1,
+            ARM_CALL, 2, 1, 0, ARM_RETURN, 5,
+        };
+        input[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS;
+        h = armature_compile_typed_v1(argv[1], "pair_guard,pair_step,drop_pair_owner",
+                                      input, COUNT(input), flags);
     } else if (!strcmp(argv[3], "conditional")) {
         int64_t input[] = {
             ARM_CLEANUP_HEADER(2, 2, 3),
