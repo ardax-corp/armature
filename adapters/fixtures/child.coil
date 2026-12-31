@@ -1,0 +1,51 @@
+use io::sync::println;
+
+shared class Leaf {
+    pub x: int,
+}
+
+shared class Parent {
+    pub leaf: Leaf,
+}
+
+#[inline(never)]
+fn pick(Parent a, Parent b, bool first) -> Parent {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn child(Parent a, Parent b, bool first) -> Leaf {
+    return pick(a, b, first).leaf;
+}
+
+#[inline(never)]
+fn value(Parent a, Parent b, bool first) -> int {
+    return pick(a, b, first).leaf.x;
+}
+
+#[inline(never)]
+fn optional(Option<Parent> a, Option<Parent> b, bool first) -> Option<Parent> {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn maybe_child(Option<Parent> a, Option<Parent> b, bool first, Leaf other) -> Leaf {
+    if let Some(t) = optional(a, b, first) {
+        return t.leaf;
+    }
+    return other;
+}
+
+fn main() {
+    let a = new Parent(new Leaf(1));
+    let b = new Parent(new Leaf(2));
+    println(child(a, b, true).x.show())?;
+    println(value(a, b, false).show())?;
+    println(maybe_child(Some(a), None, true, b.leaf).x.show())?;
+}

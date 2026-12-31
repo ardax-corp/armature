@@ -3629,22 +3629,105 @@ impl Reader {
             block.outputs.push(dst);
             return Ok(dst);
         }
-        let payload = self.niche_cast(block, owner, count - 2, unwraps)?;
-        self.expect(11)?;
-        let dst = self.value(width)?;
-        if self.word()? != payload {
-            raise "wrong MIR niche field source";
-        }
-        let slot = self.temporary(block, Node::Const(Width::I64, self.word()?));
-        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
-        let address = self.temporary(
+        let casts = if self.at < self.data.len() && self.data[self.at] as int == 0 {
+            3
+        } else {
+            1
+        };
+        let payload = self.niche_cast(block, owner, casts, unwraps)?;
+        return self.temporary_fields(
             block,
-            Node::Direct(handler + "!field", [payload, slot, site, owner], Width::I64),
+            owner,
+            payload,
+            count - casts,
+            context,
+            handler,
+            false,
+            width,
+            trace,
         );
-        self.load_word(block, width, address, 0);
-        block.outputs.push(dst);
+    }
+
+    // One retained parent protects every borrowed intermediate. A
+    // reference result must acquire its own owner before dropping it.
+    fn temporary_fields(
+        Source block,
+        int owner,
+        int object,
+        int count,
+        int context,
+        string handler,
+        bool reference,
+        Width width,
+        Trace trace,
+    ) -> Result<int, string> {
+        let fields = count - if reference {
+            2
+        } else {
+            1
+        };
+        if fields < 1 {
+            raise "missing MIR temporary field";
+        }
+        let current = object;
+        for i in 0..fields {
+            self.expect(11)?;
+            let dst = self.word()?;
+            if self.word()? != current {
+                raise "wrong MIR niche field source";
+            }
+            let w = if reference || i + 1 < fields {
+                if dst >= self.count || self.data[self.types + dst] as int != 3 {
+                    raise "expected MIR temporary reference field";
+                }
+                Width::I64
+            } else {
+                if self.width(dst)? != width {
+                    raise "wrong MIR temporary field type";
+                }
+                width
+            };
+            let slot = self.temporary(block, Node::Const(Width::I64, self.word()?));
+            let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+            let address = self.temporary(
+                block,
+                Node::Direct(handler + "!field", [current, slot, site, owner], Width::I64),
+            );
+            self.load_word(block, w, address, 0);
+            block.outputs.push(dst);
+            current = dst;
+        }
+        if reference {
+            self.expect(52)?;
+            let token = self.value(Width::Bool)?;
+            if self.word()? != current {
+                raise "wrong MIR temporary field retain";
+            }
+            self.expect(0)?;
+            let _ = self.home_words.insert(token);
+            self.runtime_count(block, handler, context, current, 0);
+        }
         self.niche_drop(block, owner, context, handler)?;
-        return Ok(dst);
+        return Ok(current);
+    }
+
+    // Format 35 single-result call followed by ProductLoad. Leave the
+    // full signature and argument checks to read_managed_call.
+    fn field_call() -> Result<bool, string> {
+        let start = self.at;
+        if self.data.len() - start < 18 || self.data[start + 4] as int != 0 {
+            return Ok(false);
+        }
+        let dst = self.word()?;
+        self.at = start + 13;
+        let arity = self.word()?;
+        self.at = start;
+        return Ok(
+            dst < self.count &&
+            self.data[self.types + dst] as int == 3 &&
+            arity <= (self.data.len() - start - 18) / 4 &&
+            self.data[start + 17 + 4 * arity] as int == 11,
+        );
     }
 
     fn niche_cast(Source block, int owner, int count, Vec<Unwrap> unwraps) -> Result<int, string> {
@@ -4861,6 +4944,7 @@ impl Reader {
         let payload_returns: Vec<(int, int)> = Vec::new();
         let payload_reads: Vec<int> = Vec::new();
         let split_owner = -1;
+        let field_result_body = false;
         let candidates: Vec<int> = Vec::new();
         let tokens: Vec<int> = Vec::new();
         let references: Vec<int> = Vec::new();
@@ -4989,6 +5073,27 @@ impl Reader {
                     result,
                     trace,
                 )?;
+                products = true;
+                consumed = count;
+            } else if split_owner >= 0 && count >= 4 && retention == Retention::Cleanup {
+                let casts = if self.at < self.data.len() && self.data[self.at] as int == 0 {
+                    3
+                } else {
+                    1
+                };
+                let payload = self.niche_cast(block, split_owner, casts, unwraps)?;
+                retained = self.temporary_fields(
+                    block,
+                    split_owner,
+                    payload,
+                    count - casts,
+                    context,
+                    handler,
+                    true,
+                    result,
+                    trace,
+                )?;
+                constructed = true;
                 products = true;
                 consumed = count;
             } else if split_owner >= 0 {
@@ -5124,6 +5229,47 @@ impl Reader {
                     child_homes = 2;
                     constructed = true;
                     checked_helpers = true;
+                    break;
+                }
+                if tag == 8 &&
+                   i == 0 &&
+                   n == 1 &&
+                   count >= 3 &&
+                   !owned &&
+                   retention == Retention::Cleanup &&
+                   high == 255 &&
+                   (kind == 3 || scalar_return) &&
+                   self.field_call()? {
+                    let (owner, _, _) = self.read_managed_call(
+                        3,
+                        true,
+                        element_uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    let value = self.temporary_fields(
+                        block,
+                        owner,
+                        owner,
+                        count - 1,
+                        context,
+                        handler,
+                        kind == 3,
+                        result,
+                        trace,
+                    )?;
+                    if scalar_return {
+                        field_result = value;
+                    } else {
+                        retained = value;
+                        constructed = true;
+                    }
+                    checked_helpers = true;
+                    products = true;
+                    field_result_body = true;
                     break;
                 }
                 if tag == 8 &&
@@ -6743,15 +6889,6 @@ impl Reader {
                niche_owner == first_owner &&
                tested_owner &&
                retention == Retention::Cleanup {
-                // The producer can fail before its result becomes live.
-                // Keep one cleanup slot on every trap edge, zero at the call
-                // and the selected word at the checked field address.
-                let empty = self.next;
-                self.next += 1;
-                block.nodes = prepend(Node::Const(Width::I64, 0), block.nodes);
-                block.outputs = prepend(empty, block.outputs);
-                block = child_guards(block, handler, Vec::new(), 1, 0, empty, 1, empty)?;
-                child_homes = 1;
                 split_owner = first_owner;
             }
             if split_owner >= 0 && index == 0 {
@@ -7019,6 +7156,19 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if field_result_body || (products && split_owner >= 0) {
+            let block = blocks[0];
+            // The producer can fail before its result becomes live.
+            // Keep one cleanup slot on every trap edge, zero at the call
+            // and the selected word at the checked field address.
+            let empty = self.next;
+            self.next += 1;
+            block.nodes = prepend(Node::Const(Width::I64, 0), block.nodes);
+            block.outputs = prepend(empty, block.outputs);
+            block = child_guards(block, handler, Vec::new(), 1, 0, empty, 1, empty)?;
+            child_homes = 1;
+            blocks[0] = block;
         }
         if let Some(plan) = child_branch {
             blocks = verify_children(plan, blocks, starts, child_homes, handler)?;

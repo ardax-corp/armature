@@ -1539,6 +1539,54 @@ def payload_checks(header, bodies, options):
                    struct.pack("<BBBIII", 3, 7, 5, 10, 0, 9), "wrong MIR niche transfer")
 
 
+def child_checks():
+    header, bodies = fixture_bodies("child")
+    options = ["--coil-unwind", "panic", "--defer", "queue_cleanup"]
+
+    def change(name, old, new, diagnostic):
+        producer = "optional" if name == "maybe_child" else "pick"
+        assert bodies[name].count(old) == 1
+        data = header + struct.pack("<I", 2) + bodies[producer] + bodies[name].replace(old, new)
+        reject(data, diagnostic, producer + "," + name, *options)
+
+    # The retained field must belong to this temporary. Releasing it
+    # before retaining the child could invalidate the last parent owner.
+    for name, owner, source, field, token in [
+        ("child", 3, 3, 4, 5), ("maybe_child", 4, 6, 7, 11),
+    ]:
+        load = struct.pack("<B3I", 11, field, source, 0)
+        retain = struct.pack("<BIIB", 52, token, field, 0)
+        drop = struct.pack("<BIIB", 53, token + 1, owner, 0)
+        change(name, load, struct.pack("<B3I", 11, field, 0, 0), "wrong MIR niche field source")
+        change(name, retain, struct.pack("<BIIB", 52, token, source, 0),
+               "wrong MIR temporary field retain")
+        change(name, drop, struct.pack("<BIIB", 53, token + 1, field, 0),
+               "wrong MIR niche release")
+        change(name, retain + drop, drop + retain, "unexpected MIR tag")
+        change(name, drop + struct.pack("<BBI", 2, 1, field),
+               drop + struct.pack("<BBI", 2, 1, source), "wrong retained MIR return")
+    change("value", struct.pack("<B3I", 11, 5, 4, 0), struct.pack("<B3I", 11, 5, 3, 0),
+           "wrong MIR niche field source")
+    change("value", struct.pack("<BIIB", 53, 7, 3, 0), struct.pack("<BIIB", 53, 7, 4, 0),
+           "wrong MIR niche release")
+    change("maybe_child", struct.pack("<B3I", 1, 5, 1, 2), struct.pack("<B3I", 1, 5, 2, 1),
+           "unguarded MIR niche payload")
+
+    path = Path("target/child.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    source = Path("adapters/fixtures/child.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            run = subprocess.run(["target/test-section", arch, ",".join(bodies), path, *options,
+                                  *flags], capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]].strip() for r in rows] == [
+                b"pick(a, b, first)", b"return pick(a, b, first).leaf",
+                b"pick(a, b, first)", b"return pick(a, b, first).leaf.x",
+                b"return pick(a, b, first).leaf.x", b"optional(a, b, first)", b"return t.leaf"]
+            Path(f"target/{arch}-child{suffix}.o").write_bytes(run.stdout)
+
+
 def tag_field_checks(header, bodies):
     # The field load needs the original owner on its failure edge. A
     # failed producer instead queues an empty slot.
@@ -2661,6 +2709,7 @@ if __name__ == "__main__":
     constructors()
     niche_checks()
     forward_checks()
+    child_checks()
     product_mutations()
     nested_writes()
     text_writes()

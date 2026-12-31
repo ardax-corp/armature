@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2938 retains and 1770 release calls to the
-real runtime. Of these calls, 351 retains and 237 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 3023 retains and 1821 release calls to the
+real runtime. Of these calls, 360 retains and 246 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3900,6 +3900,46 @@ After reporting the panic, release each queued nonzero word once with
 Coil's reference counter. Follow the [cleanup rules](#propagate-a-panic-to-coil)
 and check the context before using the scalar result. The untagged
 address used for the load never replaces the cleanup word.
+
+#### Return a child or read nested fields from a temporary parent
+
+The [child example](../adapters/fixtures/child.coil) selects a parent
+with a borrowed helper and accesses its leaf. Compile the five entries
+together. The [C test](../tests/child.c) supplies the runtime hooks and
+checks the order of ownership operations on x86-64 Linux.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/child.coil -o target/child.ccoil
+scripts/archive-object.sh target/child.ccoil pick,child,value,optional,maybe_child \
+    x86_64 target/child.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables --optimize
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/child.c target/child.o -o target/check-child
+target/check-child
+```
+
+Pass a live context, two borrowed parents and a C `_Bool`. True selects
+the first parent. For `maybe_child`, pass option words for the parents
+and an additional borrowed leaf pointer as the last argument.
+
+| Entry | Result | Caller cleanup |
+| --- | --- | --- |
+| `child` | Selected parent's leaf | Release the leaf once |
+| `value` | Integer field `leaf.x` | None |
+| `maybe_child` | Selected parent's leaf, or the fallback for `None` | Release the returned leaf once |
+
+The callee supplies one parent owner. A chain of consecutive field loads
+borrows each intermediate reference under that owner. Returning a leaf
+requires retaining it before releasing the parent. Returning a scalar
+requires only the parent release. The fallback can alias the selected
+leaf. Keep the inputs live until the call returns.
+
+A panic in the producer queues zero. A failed field check queues the
+original parent, even if a nested load has already read a child. Check
+the context before using the result and drain the queue as described
+[above](#read-a-field-from-a-temporary-payload). The adapter requires
+a single block for an ordinary parent or a checked tag branch with
+two immediate return blocks for a one-word option or result.
 
 #### Consume an option or result
 
