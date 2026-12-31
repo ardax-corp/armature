@@ -7,7 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 compiler=target/mixed-build/debug/coil
-options=(package --no-build-cache --strip-debug --fold-calls off --auto-par off
+options=(package --no-build-cache --fold-calls off --auto-par off
          --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/fixtures/mixed.coil)
 runner=()
 case ${1:-} in
@@ -19,8 +19,9 @@ case ${1:-} in
         ;;
     *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
 esac
-defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack)
-fallback=(needs_check needs_bool_check)
+defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
+         needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power)
+fallback=(fallback_loop)
 for mode in automatic mixed baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == automatic ]]; then
@@ -51,4 +52,42 @@ printf '%s\n' 251 4.5 true false 107 251 245 255 -256 >"$work/expected.out"
 cmp "$work/expected.out" "$work/baseline.out"
 cmp "$work/baseline.out" "$work/mixed.out"
 cmp "$work/baseline.out" "$work/automatic.out"
+# Require the same runtime status, panic reason, failing source position
+# and caller trace as Coil. The first failing operation wins.
+check_case() {
+    local want=$1 mode rc
+    shift
+    for mode in baseline mixed automatic; do
+        rc=0
+        "${runner[@]}" "$work/$mode" "$@" >"$work/$mode.stdout" 2>"$work/$mode.stderr" || rc=$?
+        if [[ $rc != "$want" ]]; then
+            echo "unexpected exit $rc in $mode for $*" >&2
+            cat "$work/$mode.stderr" >&2
+            exit 1
+        fi
+        if [[ $mode == baseline && $want == 1 ]]; then
+            grep -q '^panic: .*mixed[.]coil:' "$work/$mode.stderr"
+        elif [[ $mode != baseline ]]; then
+            cmp "$work/baseline.stdout" "$work/$mode.stdout"
+            cmp "$work/baseline.stderr" "$work/$mode.stderr"
+        fi
+    done
+}
+min=-9223372036854775808
+check_case 0 chain 3 4 6 2 1
+check_case 0 remainder "$min" -1 0 0 0
+check_case 0 loop 5 7 0 0 0
+check_case 0 power 2 10 0 0 0
+check_case 0 power -2 63 0 0 0
+check_case 1 power 2 -1 0 0 0
+check_case 1 power 2 63 0 0 0
+check_case 1 chain 9223372036854775807 1 2 0 64
+check_case 1 chain 4611686018427387904 0 2 0 0
+check_case 1 chain 1 0 1 0 0
+check_case 1 chain "$min" 0 1 -1 0
+check_case 1 chain 1 0 1 1 64
+check_case 1 chain 1 0 1 1 -1
+check_case 1 subtract "$min" 0 0 0 0
+check_case 1 remainder 42 0 0 0 0
+check_case 1 negate "$min" 0 0 0 0
 echo "mixed Coil package passed"

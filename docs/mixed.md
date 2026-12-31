@@ -26,15 +26,19 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
-installed six integer, floating-point and boolean functions, declined
-two checked arithmetic functions and produced identical output. To try a package manually:
+installed twelve bodies, left a loop on Coil's usual path and produced
+identical output. It also compares exit status, panic messages, source
+positions and caller traces for failing inputs. Try the package manually
+with these commands.
 
 ```sh
 LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES='*' \
-  target/mixed-build/debug/coil package --no-build-cache --strip-debug \
+  target/mixed-build/debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed.coil -o target/mixed-demo
 target/mixed-demo
+# The first addition overflows. Expect a panic at checked_chain and exit 1.
+target/mixed-demo chain 9223372036854775807 1 2 0 64
 ```
 
 The shared library is a dependency of this experimental compiler. The
@@ -48,7 +52,7 @@ Look for `armature: defined` on standard error to confirm dispatch.
 Automatic mode reports a selection count for the package and leaves
 ineligible functions on Coil's usual path. To see why a function was
 declined, retry with its exact name, for example
-`COIL_ARMATURE_LEAVES=leaf_bits,needs_check`. Named mode reports
+`COIL_ARMATURE_LEAVES=leaf_bits,fallback_loop`. Named mode reports
 missing names separately from known functions that require fallback.
 
 The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
@@ -58,7 +62,7 @@ manually for backend changes.
 ## Cross-compile the example
 
 With an AArch64 Linux GNU toolchain and QEMU user mode on `PATH`, run
-both packages under emulation. Set the loader prefix to the directory
+all three packages under emulation. Set the loader prefix to the directory
 containing the target's `lib/ld-linux-aarch64.so.1`. A statically linked
 executable does not need the loader prefix.
 
@@ -67,7 +71,7 @@ CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu \
   scripts/check-mixed.sh --aarch64
 ```
 
-Both builds should print the following values, one per line.
+All three builds should print the following values, one per line.
 
 ```text
 251
@@ -119,13 +123,34 @@ removed a 160-byte stack adjustment and reduced the wrappers for
 The experiment falls back above 1,024 MIR
 values to limit spill space until the adapter reports frame sizes.
 
-The producer verifies MIR and accepts only nontrapping scalar leaves with
+The ordinary producer verifies MIR and accepts only nontrapping leaves with
 forward control flow, I64, F64 or Bool parameters and one result of any
 of these types. The external Coil signature stays unchanged. The wrapper
 converts a word-sized Boolean argument to I32 zero or one by testing the
 whole word for nonzero. For a Boolean result it takes bit zero of the I32
 and zero-extends that bit to I64. The same rules apply to stack arguments
 and register arguments.
+
+### Preserve checked arithmetic diagnostics
+
+Use `armature_select::compile_package_leaves` with the same arguments
+when the host can route failures to its own runtime. Each success contains
+a `PackageLeaf`. Install its `code` using the ordinary scalar signature
+when `sites` is empty. Otherwise the private body returns two I64 words
+using the target ABI. This path requires an I64 function result and
+supports checked integer addition, subtraction, multiplication, negation,
+division, remainder, powers and shifts.
+
+- A zero second word means the first word is the result.
+- A nonzero second word is the [failure reason](handoff.md#returning-check-failures-128).
+  The first word identifies the failing MIR instruction by its destination
+  value ID. Look up that ID among `sites` to recover the source location.
+  The ID is local to the function and can be zero.
+
+The Coil wrapper branches to its existing panic path on failure. It
+reports the first failing operation even when later operations in the
+same function would also fail. The public Coil function still returns
+a single integer. Other hosts can choose their own reporting policy.
 
 The ELF reader rejects text relocations.
 It relies on the trusted producer for instruction semantics. These raw

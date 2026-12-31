@@ -1,3 +1,5 @@
+use env::args;
+use conv::parse_int;
 use io::sync::println;
 
 #[inline(never)]
@@ -54,7 +56,69 @@ fn needs_bool_check(bool up, int value) -> int {
     };
 }
 
+// Several failure sites share one status return. Keep operations on
+// different lines so the host must preserve the exact failed operation.
+#[inline(never)]
+fn checked_chain(int a, int b, int scale, int divisor, int shift) -> int {
+    let sum = a + b;
+    let product = sum * scale;
+    let quotient = product / divisor;
+    return quotient << shift;
+}
+
+#[inline(never)]
+fn checked_remainder(int a, int b) -> int {
+    return a % b;
+}
+
+#[inline(never)]
+fn checked_negate(int a) -> int {
+    return -a;
+}
+
+#[inline(never)]
+fn checked_power(int a, int b) -> int {
+    return a ** b;
+}
+
+#[inline(never)]
+fn fallback_loop(int n, int delta) -> int {
+    let total = 0;
+    while n > 0 {
+        total = total + delta;
+        n = n - 1;
+    }
+    return total;
+}
+
 fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 7 {
+        let x = parse_int(argv[2]).unwrap_or(0);
+        let y = parse_int(argv[3]).unwrap_or(0);
+        let value = if argv[1] == "remainder" {
+            checked_remainder(x, y)
+        } else if argv[1] == "negate" {
+            checked_negate(x)
+        } else if argv[1] == "power" {
+            checked_power(x, y)
+        } else if argv[1] == "loop" {
+            fallback_loop(x, y)
+        } else if argv[1] == "subtract" {
+            needs_bool_check(false, x)
+        } else {
+            checked_chain(
+                x,
+                y,
+                parse_int(argv[4]).unwrap_or(0),
+                parse_int(argv[5]).unwrap_or(0),
+                parse_int(argv[6]).unwrap_or(0),
+            )
+        };
+        println(value.show())?;
+        return;
+    }
+
     let value = leaf_bits(-1, 7);
     println(needs_check(value, 3).show())?;
     println(leaf_blend(11.0, 2.0).show())?;

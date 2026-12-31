@@ -1,7 +1,7 @@
 //! Experimental package-only integration, built in an isolated compiler tree.
 use super::*;
 
-pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::Leaf> {
+pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::PackageLeaf> {
     let mut result = HashMap::default();
     let Ok(request) = std::env::var("COIL_ARMATURE_LEAVES") else { return result };
     if request.is_empty() {
@@ -48,7 +48,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_leaves(bodies, &candidates, arch, true) {
+    match armature_select::compile_package_leaves(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
@@ -69,7 +69,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
 
 // The private entry follows the target's scalar C ABI. Coil callers still
 // see the original signature, including its word-sized boolean convention.
-pub(super) fn signature(module: &impl Module, f: &MirFunc) -> Signature {
+pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Signature {
     let mut sig = impl_signature(module, f, false, false);
     for (arg, &id) in sig.params.iter_mut().zip(&f.params) {
         if f.ty(id) == MirTy::Bool {
@@ -79,13 +79,17 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc) -> Signature {
     if f.ret_ty == Some(MirTy::Bool) {
         sig.returns[0] = AbiParam::new(types::I32);
     }
+    if checked {
+        // Linux x86-64 and AArch64 return a pair of words in two registers.
+        sig.returns.push(AbiParam::new(types::I64));
+    }
     sig
 }
 
 impl Lower<'_> {
     // The provider has verified that this body has no homes, managed
     // values, cleanup or loops. Skip the normal per-block MIR analysis.
-    pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef) -> Result<(), String> {
+    pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
         // Lower reserves scratch space for array views. Neither the scalar
         // wrapper nor its cold panic path accesses that slot.
         self.b.func.sized_stack_slots[self.view_slot].size = 0;
@@ -105,8 +109,36 @@ impl Lower<'_> {
             let bit = self.b.ins().band_imm_u(value, 1);
             value = self.b.ins().uextend(types::I64, bit);
         }
+        if !sites.is_empty() {
+            let reason = self.b.inst_results(call)[1];
+            self.check_status(f, sites, value, reason);
+        }
         self.leave();
         self.b.ins().return_(&[value]);
         self.finish_body(f)
+    }
+
+    // On error the low word is the failed MIR destination. The high word
+    // carries the reason. Only the cold edge needs to resolve the site.
+    fn check_status(&mut self, f: &MirFunc, sites: &[ValueId], dest: cranelift_codegen::ir::Value, reason: cranelift_codegen::ir::Value) {
+        const _: () = assert!(TRAP_OVERFLOW == 1 && TRAP_DIV_ZERO == 2
+            && TRAP_NEGATIVE_EXPONENT == 3 && TRAP_SHIFT == 4);
+        let success = self.b.create_block();
+        let failure = self.b.create_block();
+        self.b.ins().brif(reason, failure, &[], success, &[]);
+        self.b.set_cold_block(failure);
+        self.b.switch_to_block(failure);
+        self.at(Some(f.op_loc(sites[0])));
+        let first = self.site();
+        let mut site = self.b.ins().iconst(types::I64, first);
+        for &id in &sites[1..] {
+            self.at(Some(f.op_loc(id)));
+            let index = self.site();
+            let current = self.b.ins().iconst(types::I64, index);
+            let matches = self.b.ins().icmp_imm_u(IntCC::Equal, dest, i64::from(id.0));
+            site = self.b.ins().select(matches, current, site);
+        }
+        self.b.ins().jump(self.bail, &[reason.into(), site.into()]);
+        self.b.switch_to_block(success);
     }
 }
