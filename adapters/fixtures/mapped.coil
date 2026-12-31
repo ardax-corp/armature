@@ -1,0 +1,53 @@
+use io::sync::println;
+
+#[inline(never)]
+fn weighted_sum(Vec<int> xs, int start, int scale) -> int {
+    let acc = 7;
+    let i = start;
+    while i < xs.len() {
+        acc += xs[i] * (i + scale);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn weighted_float(Vec<float> xs, float scale) -> float {
+    let acc = 0.5;
+    let i = 0;
+    while i < xs.len() {
+        acc += (xs[i] - i as float) * scale;
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn divided(Vec<int> xs, int numerator) -> int {
+    let acc = 0;
+    let i = 0;
+    while i < xs.len() {
+        acc += numerator / xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn shifted_product(Vec<int> xs, int shift) -> int {
+    let acc = 1;
+    let i = 0;
+    while i < xs.len() {
+        acc *= xs[i] - shift;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3, 4, 5];
+    println(weighted_sum(xs, 1, 3).show())?;
+    println(weighted_float([1.0, 2.0, 3.0, 4.0, 5.0], 0.25).show())?;
+    println(divided(xs, 12).show())?;
+    println(shifted_product(xs, -1).show())?;
+}

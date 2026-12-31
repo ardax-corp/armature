@@ -270,7 +270,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Integer reductions](docs/coil.md#reduce-an-integer-vector) support ordered
    scalar execution and precise resumption after overflow.
    [F64 and float32 sums and products](docs/coil.md#reduce-a-floating-point-vector)
-   round at each step. [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
+   round at each step. [Expression reductions](docs/coil.md#reduce-an-expression-over-a-vector)
+   combine one input load with the logical index and invariant operands,
+   including the two matrix loops in Coil's spectral norm benchmark.
+   [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
    preserve comparison order, signed-zero ties and unordered inputs.
    Ordered folds read directly from validated word
    or packed single-precision views. Bitwise reductions use packed

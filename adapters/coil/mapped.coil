@@ -1,0 +1,197 @@
+// Format 35 store-free reductions with a lane expression. The scalar
+// continuation owns diagnostics, so stop before committing a failed lane.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::passes::remap_node;
+use coil::guards::guard;
+
+fn with_inputs(Vec<int> prefix, int start, int count) -> Vec<int> {
+    for i in 0..count {
+        prefix.push(start + i);
+    }
+    return prefix;
+}
+
+fn with_types(Vec<Width> prefix, Vec<Width> splats) -> Vec<Width> {
+    for w in splats {
+        prefix.push(w);
+    }
+    return prefix;
+}
+
+// The decoder accepts only checked integer operations, total floating
+// operations and casts. All Armature integer operations are total too,
+// including division. Combine the flags before the single commit point.
+fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
+    let (failed, _) = guard(b, op, x, y, value);
+    if prior < 0 {
+        return failed;
+    }
+    return b.push(Node::Apply(Binary::Or, prior, failed));
+}
+
+fn append_loop(
+    Vec<Block> blocks,
+    int fold,
+    Width lane,
+    Vec<Width> splats,
+    Vec<Node> term,
+    bool packed,
+) {
+    // Loop arguments are cursor, logical index, limit, accumulator, splats.
+    let w = Width::I64;
+    let params = with_types([w, w, w, lane], splats);
+    let loop_id = blocks.len();
+    let body = Block::new(params);
+    let element = if packed {
+        let single = body.push(Node::Load(Width::F32, 0));
+        body.push(Node::Convert(Conversion::Promote, single))
+    } else {
+        body.push(Node::Load(lane, 0))
+    };
+    let ids = with_inputs([1, element], 4, splats.len());
+    let failed = -1;
+    for node in term {
+        let mapped = remap_node(node, ids);
+        let value = body.push(mapped);
+        if let Node::Apply(op, x, y) = mapped {
+            failed = checked(body, failed, op, x, y, value);
+        }
+        ids.push(value);
+    }
+    let value = ids[ids.len() - 1];
+    let updated = if lane == Width::I64 {
+        let op = if fold == 0 {
+            Binary::Add
+        } else {
+            Binary::Mul
+        };
+        let next = body.push(Node::Apply(op, 3, value));
+        failed = checked(body, failed, op, 3, value, next);
+        next
+    } else {
+        let op = if fold == 0 {
+            FloatOp::Add
+        } else {
+            FloatOp::Mul
+        };
+        body.push(Node::Float(op, 3, value))
+    };
+    let commit = new Edge(loop_id + 1, with_inputs([0, 1, 2, updated], 4, splats.len()));
+    body.exit = if failed < 0 {
+        Exit::Jump(commit)
+    } else {
+        Exit::Branch(failed, new Edge(1, [3, 1]), commit)
+    };
+    blocks.push(body);
+
+    let advance = Block::new(params);
+    let stride = advance.push(Node::Const(w, if packed {
+        4
+    } else {
+        8
+    }));
+    let cursor = advance.push(Node::Apply(Binary::Add, 0, stride));
+    let one = advance.push(Node::Const(w, 1));
+    let pos = advance.push(Node::Apply(Binary::Add, 1, one));
+    let more = advance.push(Node::Apply(Binary::LtS, pos, 2));
+    let again = new Edge(loop_id, with_inputs([cursor, pos, 2, 3], 4, splats.len()));
+    advance.exit = Exit::Branch(more, again, new Edge(1, [3, pos]));
+    blocks.push(advance);
+}
+
+// Inputs: context, array, logical start, limit, offset, initial accumulator,
+// a two-word view buffer, then invariants in the order used by the term.
+fn mapped(string handler, int fold, Width lane, Vec<Width> splats, Vec<Node> term) -> Graph {
+    let w = Width::I64;
+    let floating = lane == Width::F64;
+    let params = with_types([w, w, w, w, w, lane, w], splats);
+    let entry = Block::new(params);
+    let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
+    let retry = new Edge(1, [5, 2]);
+    entry.exit = Exit::Branch(more, new Edge(2, with_inputs([], 0, params.len())), retry);
+
+    let done = Block::new([lane, w]);
+    let bits = if floating {
+        done.push(Node::Convert(Conversion::Bitcast, 0))
+    } else {
+        0
+    };
+    done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
+
+    let range = Block::new(params);
+    let length = range.push(Node::Direct(handler + "!len", [1], w));
+    let first = range.push(Node::Apply(Binary::Add, 2, 4));
+    let (overflow, _) = guard(range, Binary::Add, 2, 4, first);
+    let outside = range.push(Node::Apply(Binary::GeU, first, length));
+    let count = range.push(Node::Apply(Binary::Sub, 3, 2));
+    let room = range.push(Node::Apply(Binary::Sub, length, first));
+    let exceeds = range.push(Node::Apply(Binary::GtU, count, room));
+    let invalid = range.push(Node::Apply(Binary::Or, overflow, outside));
+    let skip = range.push(Node::Apply(Binary::Or, invalid, exceeds));
+    let valid = new Edge(3, with_inputs([1, 2, 3, 5, 6, first, count], 7, splats.len()));
+    range.exit = Exit::Branch(skip, retry, valid);
+
+    // From here carry array, index, limit, accumulator, buffer, first and
+    // count. Never inspect the buffer for an unrecognized runtime layout.
+    let view_params = with_types([w, w, w, lane, w, w, w], splats);
+    let setup = Block::new(view_params);
+    let zero = setup.push(Node::Const(w, 0));
+    let state = setup.push(Node::Direct(handler + "!view", [0, zero, 4], w));
+    let plain = setup.push(Node::Const(w, 1));
+    let words = setup.push(Node::Apply(Binary::Eq, state, plain));
+    let supported = if floating {
+        let singles = setup.push(Node::Const(w, -3));
+        let packed = setup.push(Node::Apply(Binary::Eq, state, singles));
+        setup.push(Node::Apply(Binary::Or, words, packed))
+    } else {
+        words
+    };
+    let args = with_inputs([words, 1, 2, 3, 4, 5, 6], 7, splats.len());
+    let fallback = new Edge(1, [3, 1]);
+    setup.exit = Exit::Branch(supported, new Edge(4, args), fallback);
+
+    let check = Block::new(with_types([Width::I32, w, w, lane, w, w, w], splats));
+    let data = check.push(Node::Load(w, 4));
+    let length = check.push(Node::LoadAt(w, 4, 8));
+    let end = check.push(Node::Apply(Binary::Add, 5, 6));
+    let fits = check.push(Node::Apply(Binary::LeU, end, length));
+    let three = check.push(Node::Const(w, 3));
+    let shift = if floating {
+        let two = check.push(Node::Const(w, 2));
+        check.push(Node::Select(0, three, two))
+    } else {
+        three
+    };
+    let offset = check.push(Node::Apply(Binary::Shl, 5, shift));
+    let cursor = check.push(Node::Apply(Binary::Add, data, offset));
+    let next = with_inputs([cursor, 1, 2, 3], 7, splats.len());
+    let blocks: Vec<Block> = [entry, done, range, setup];
+    if floating {
+        next.push(0);
+        check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
+        blocks.push(check);
+        // Dispatch once, keeping the element width fixed in the loop.
+        let types = with_types([w, w, w, lane], splats);
+        let args = with_inputs([], 0, types.len());
+        types.push(Width::I32);
+        let dispatch = Block::new(types);
+        dispatch.exit = Exit::Branch(args.len(), new Edge(6, args), new Edge(8, args));
+        blocks.push(dispatch);
+    } else {
+        check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
+        blocks.push(check);
+    }
+    append_loop(blocks, fold, lane, splats, term, false);
+    if floating {
+        append_loop(blocks, fold, lane, splats, term, true);
+    }
+    return new Graph(blocks, Width::I128);
+}

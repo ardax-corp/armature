@@ -5079,8 +5079,69 @@ the seed rounded to single precision.
 
 Both precisions use scalar instructions. The importer accepts one direct
 load, optionally rounded to F32, and follows the MIR accumulator rounding
-independently. Explicit row owners, other compound lane expressions and
-stores remain unsupported.
+independently. For F64 expressions that include arithmetic before the
+fold, see [expression reductions](#reduce-an-expression-over-a-vector).
+Explicit row owners and stores remain unsupported.
+
+### Reduce an expression over a vector
+
+A sum or product may compute a term from the current element, the
+logical index and values that stay constant during the loop. The
+[mapped reduction example](../adapters/fixtures/mapped.coil) includes
+`acc += xs[i] * (i + scale)`. The adapter reads the expression from
+Coil's format 35 `vecloop` and emits a single traversal. It needs no
+intermediate vector.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/mapped.coil -o target/mapped.ccoil
+scripts/archive-object.sh target/mapped.ccoil weighted_sum,weighted_float,divided,shifted_product \
+    x86_64 target/mapped.o --coil-unwind report_panic --optimize --unwind-tables
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/mapped.c target/mapped.o -o target/check-mapped
+target/check-mapped
+```
+
+Pass a live context and a stable borrowed vector. The [C test](../tests/mapped.c)
+provides the runtime hooks. The two integer parameters of `weighted_sum`
+after the handle are the starting index and the scale. The index used in
+the expression remains absolute even when the start is nonzero.
+
+| Call | Initial accumulator | Update |
+| --- | --- | --- |
+| `weighted_sum(ctx, xs, start, scale)` | 7 | Add `xs[i] * (i + scale)` for each index from `start` |
+| `weighted_float(ctx, xs, scale)` | 0.5 | Add `(xs[i] - float(i)) * scale` |
+| `divided(ctx, xs, numerator)` | 0 | Add signed `numerator / xs[i]` |
+| `shifted_product(ctx, xs, shift)` | 1 | Multiply by `xs[i] - shift` |
+
+This path accepts one vector load per term, binary addition, subtraction,
+multiplication and division, and signed I64 to F64 conversion. The loaded
+element and accumulator must have the same type. Operations run in source
+order. A nonempty valid range can use a read-only word view, or packed F32
+storage for F64 elements. An unavailable or short view leaves the entire
+range to Coil's scalar continuation. If an integer operation would trap,
+only earlier elements contribute to the accumulator. The scalar continuation
+resumes at the failing index and reports the original operation's source
+location. Multiple vector loads and stores inside the expression remain
+unsupported.
+
+#### Check the spectral norm workload
+
+With the [archive driver](#compile-selected-functions-from-a-coil-archive)
+built, run the following on a supported 64-bit Linux host.
+
+```bash
+COIL_LANG=../coil-lang scripts/bench-spectral.py --rounds 15
+```
+
+The script compiles `times_a` and `times_at` from Coil's
+`examples/perf/nbody.coil`. The [host harness](../benchmarks/spectral.c)
+supplies vector storage and runs the same 250-element calculation for ten
+rounds. Every run must agree with the scaled norm printed by Coil. The
+script reports median process times for a contiguous view and for a
+declined view. Compilation is excluded. To compare code generators,
+pass `--baseline-object PATH` with another object defining those same two
+functions and hooks. This comparison times the generated matrix kernels
+inside the C harness. It does not time the entire Coil runtime.
 
 ### Choose a minimum or maximum
 

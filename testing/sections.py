@@ -2151,6 +2151,51 @@ def extrema():
                 reject(header + struct.pack("<I", 1) + malformed, "unsupported MIR reduction", name, "--coil-rc")
 
 
+def mapped_reductions():
+    header, bodies = fixture_bodies("mapped")
+    options = ["--coil-unwind", "report_panic"]
+    source = Path("adapters/fixtures/mapped.coil").read_bytes()
+    path = Path("target/mapped.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
+    expected = [
+        b"xs[i]", b"i + scale", b"xs[i] * (i + scale)", b"acc += xs[i] * (i + scale)", b"i += 1",
+        b"xs[i]", b"i += 1", b"xs[i]", b"numerator / xs[i]", b"acc += numerator / xs[i]", b"i += 1",
+        b"xs[i]", b"xs[i] - shift", b"acc *= xs[i] - shift", b"i += 1"]
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
+            run = subprocess.run(["target/test-section", arch, ",".join(bodies), path,
+                                  *options, *flags], capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]].strip() for r in rows] == expected
+            obj = Path(f"target/{arch}-mapped{suffix}.o")
+            obj.write_bytes(run.stdout)
+            undefined = subprocess.check_output(["nm", "-u", obj])
+            assert b"coil_native_view" in undefined and b"!mapped" not in undefined
+
+    def change(name, original, replacement, diagnostic):
+        assert bodies[name].count(original) == 1
+        data = header + struct.pack("<I", 1) + bodies[name].replace(original, replacement)
+        reject(data, diagnostic, name, *options)
+
+    # xs[i] * (i + scale). The position is internal and must agree with
+    # the Index leaf. The view can only come from the borrowed input.
+    pos = struct.pack("<BIBI", 66, 32, 1, 33)
+    change("weighted_sum", pos, struct.pack("<BIBI", 66, 32, 1, 1), "invalid MIR lane position")
+    change("weighted_sum", pos, struct.pack("<BIB", 66, 32, 0), "invalid MIR reduction inputs")
+    load = struct.pack("<BIIB", 2, 0, 25, 1)
+    scale = struct.pack("<BIB", 0, 2, 1)
+    term = bytes([3, 2]) + load + bytes([3, 0, 1]) + scale
+    for replacement, diagnostic in [
+        (bytes([3, 12]) + term[2:], "unsupported MIR reduction operation"),
+        (term.replace(load, scale), "invalid MIR reduction inputs"),
+        (term.replace(scale, load), "unsupported MIR reduction term"),
+        (term.replace(load, struct.pack("<BIIB", 2, 1, 25, 1)), "expected borrowed MIR reduction input"),
+        (bytes([3, 0]) * 65 + term + scale * 65, "MIR reduction expression too deep"),
+    ]:
+        change("weighted_sum", term, replacement, diagnostic)
+    change("weighted_float", bytes([4, 38, 1]), bytes([4, 37, 1]), "unsupported MIR reduction term")
+
+
 def reductions():
     header, bodies = fixture_bodies("reduce")
     names = ["total", "parity", "product", "common_bits", "any_bits", "sum_float", "product_float",
@@ -2222,7 +2267,7 @@ def reductions():
     for offset, value, error in [
         (19, 2, "unexpected MIR tag"),
         (20, 5, "unsupported MIR reduction"),
-        (21, 3, "unsupported MIR reduction"),
+        (21, 5, "unsupported MIR reduction"),
         (22, 1, "expected borrowed MIR reduction input"),
         (30, 2, "unexpected MIR tag"),
         (31, 1, "MIR reduction stores unsupported"),
@@ -2854,6 +2899,7 @@ if __name__ == "__main__":
     indexed()
     retained_elements()
     reductions()
+    mapped_reductions()
     extrema()
     temporary_arrays()
     small_arrays()
