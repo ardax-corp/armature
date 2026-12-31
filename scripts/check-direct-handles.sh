@@ -70,28 +70,62 @@ reject 'conflicts with import' "$work/input.ccoil" pick_items x86_64 --retain-re
 "$coil" compile --memory none "${args[@]}" -o "$work/none.ccoil"
 reject 'reference-counted Coil MIR' "$work/none.ccoil" pick_items x86_64 --retain-return keep
 
-# Redirect five private entries in a disposable object. The context shim is
-# specific to this toolkit, independent of the target-neutral hook signatures.
-"$coil" package --release --emit obj "${args[@]}" -o "$work/program.o"
-python3 testing/runtime_symbols.py "$work/program.o" relay_handle pick_handle handle_length handle_fits 'pick_items$own' >"$work/ids"
-mapfile -t ids <"$work/ids"
+# Redirect private entries in a disposable object. Only this test shim
+# knows the toolkit's private context register.
+mixed_link() {
+    "$coil" package --release --emit obj "${args[@]}" -o "$work/program.o"
+    python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" >"$work/ids"
+    mapfile -t ids <"$work/ids"
+    expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc)
+    weaken=()
+    defines=("$@")
+    for i in "${!ids[@]}"; do
+        expose+=("--globalize-symbol=${ids[i]}")
+        weaken+=("--weaken-symbol=${ids[i]}")
+        defines+=("-D${macros[i]}=${ids[i]}")
+    done
+    objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
+    objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
+    cc "${defines[@]}" tests/direct_handles_bridge.S tests/direct_handles_runtime.c \
+        "$work/runtime.o" "$work/x86_64.o" -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -o "$work/mixed"
+    "$work/mixed" >"$work/output" 2>"$work/counts"
+    grep -Fxq "$counts" "$work/counts" || { cat "$work/counts" >&2; exit 1; }
+    for engine in native wasm; do
+        "$coil" --engine "$engine" "${args[@]}" >"$work/$engine"
+        diff -u "$work/$engine" "$work/output"
+    done
+    echo "$src matched native and Wasm"
+}
+names=(relay_handle pick_handle handle_length handle_fits 'pick_items$own')
 macros=(RELAY PICK LENGTH FITS TAKE)
-expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len)
-weaken=()
-defines=()
-for i in "${!ids[@]}"; do
-    expose+=("--globalize-symbol=${ids[i]}")
-    weaken+=("--weaken-symbol=${ids[i]}")
-    defines+=("-D${macros[i]}=${ids[i]}")
+counts='retains 6 releases 3 lengths 9'
+mixed_link
+
+src=adapters/fixtures/direct_arrays.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(int_array double_array bool_array byte_array choose_array empty_array single_array)
+roots=$(IFS=,; echo "${names[*]}")
+hooks=(--typed --array-new test_array --allow-memory)
+reject 'requires --allow-memory' "$work/input.ccoil" int_array x86_64 --array-new test_array
+reject 'requires --array-new' "$work/input.ccoil" int_array x86_64 --retain-return test_retain
+for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+    opts=("$roots" "$arch" report "${hooks[@]}" --optimize --debug-lines --unwind-tables)
+    "$host" "$work/input.ccoil" "${opts[@]}" >"$work/checked.o"
+    if [[ $arch == x86_64 ]]; then
+        "$host" --source --root "$stdlib" "$src" "${opts[@]}" >"$work/source.o"
+        cmp "$work/source.o" "$work/checked.o"
+    fi
+    if [[ $arch == x86_64 || ( ${1:-} == --cross && $arch != *-* ) ]]; then
+        "$host" "$work/input.ccoil" "$roots" "$arch" "${hooks[@]}" >"$work/$arch.o"
+        for obj in "$work/$arch.o" "$work/checked.o"; do
+            scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/direct_arrays.c "$obj"
+        done
+        python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
+    elif [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
+        cp "$work/checked.o" "$ARMATURE_TYPED_FIXTURES/$arch-direct_arrays.o"
+    fi
 done
-objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
-objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
-cc "${defines[@]}" tests/direct_handles_bridge.S tests/direct_handles_runtime.c \
-    "$work/runtime.o" "$work/x86_64.o" -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -o "$work/mixed"
-"$work/mixed" >"$work/output" 2>"$work/counts"
-grep -Fxq 'retains 6 releases 3 lengths 9' "$work/counts" || { cat "$work/counts" >&2; exit 1; }
-for engine in native wasm; do
-    "$coil" --engine "$engine" "${args[@]}" >"$work/$engine"
-    diff -u "$work/$engine" "$work/output"
-done
-echo "direct handle calls matched native and Wasm"
+macros=(INTS DOUBLES FLAGS BYTES CHOOSE EMPTY SINGLES)
+counts='allocations 21 retains 21 releases 0 lengths 0'
+mixed_link -DARRAYS

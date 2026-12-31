@@ -5,6 +5,10 @@ extern long coil_native_len(long);
 
 long direct_context;
 static int retains, releases, lengths;
+#ifdef ARRAYS
+extern long coil_native_alloc(long, long, long, long, long);
+static int allocations;
+#endif
 
 long test_retain(long word) {
     ++retains;
@@ -22,6 +26,17 @@ long test_length(long word) {
     return coil_native_len(word);
 }
 
+#ifdef ARRAYS
+long test_array(long words, long count, long storage) {
+    ++allocations;
+    long word = coil_native_alloc(direct_context, 0, words, count, storage);
+    return word ? test_retain(word) : 0;
+}
+#endif
+
 __attribute__((destructor)) static void report(void) {
+#ifdef ARRAYS
+    fprintf(stderr, "allocations %d ", allocations);
+#endif
     fprintf(stderr, "retains %d releases %d lengths %d\n", retains, releases, lengths);
 }

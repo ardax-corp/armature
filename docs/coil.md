@@ -1177,13 +1177,12 @@ target/direct-extern
 
 All [scalar binding types](#link-a-scalar-c-extern) are supported.
 Use a distinct destination symbol for each binding and match the actual
-target C prototype. Add `--allow-memory` for raw pointers. In this host
-that option only permits pointer bindings. The caller owns pointer
+target C prototype. Add `--allow-memory` for raw pointers. The caller owns pointer
 validity and lifetime. Direct linkage bypasses Coil's dynamic loader.
 The host accepts only the recognized loader setup and cleanup, and
 rejects variadic calls, by-value structs and unrelated cleanup.
 
-The exact compiled MIR determines eligibility. Managed allocation,
+The exact compiled MIR determines eligibility. General heap allocation,
 indirect calls, multiword results, general cleanup bodies and panic
 propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit
@@ -1209,6 +1208,7 @@ owns the object representation and provides these C functions.
 | `--retain-return keep` | `H keep(H h)` | Acquire one owner and return the same word |
 | `--release drop` | `void drop(H h)` | Consume exactly one owner |
 | `--array-len size_of` | `int64_t size_of(H h)` | Borrow a vector and return its logical element count |
+| [`--array-new make`](#allocate-scalar-vectors-directly) | `H make(const uint64_t *words, int64_t count, int64_t storage)` | Copy the elements and return one owned vector, or zero on failure |
 
 The hooks must return normally. These ordinary C calls have no implicit
 runtime context. Use wrappers if your runtime needs one. In particular,
@@ -1250,6 +1250,55 @@ link against the real Coil runtime on x86-64 Linux and run token checks
 under AArch64 and RV64 QEMU. The [test bridge](../tests/direct_handles_bridge.S)
 depends on the toolkit's private entry convention and assumes a single
 active context.
+
+### Allocate scalar vectors directly
+
+Use `--array-new SYMBOL --allow-memory` with `--typed` to return a fresh
+vector literal. The [example](../adapters/fixtures/direct_arrays.coil)
+includes two branches that allocate different lengths. On x86-64 Linux
+after [building the host](#build-and-try-the-rust-host), run
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_arrays.coil \
+    int_array,double_array,bool_array,byte_array,choose_array,empty_array,single_array \
+    x86_64 report --typed --array-new test_array --allow-memory \
+    --optimize --debug-lines --unwind-tables >target/direct-arrays.o
+cc -std=c11 -O2 tests/direct_arrays.c target/direct-arrays.o -o target/direct-arrays
+target/direct-arrays
+```
+
+The [test allocator](../tests/direct_arrays.c) checks word order and
+contents. Replace it with a runtime function matching the prototype
+above. The pointer is null for an empty vector. Otherwise it points to
+`count` consecutive eight-byte words aligned to eight bytes on the
+caller's stack. Copy them before returning. The pointer expires when
+the constructor returns. All temporary buffers share the target's
+[frame budget](memory.md#local-stack-storage) with locals and spills.
+
+| Storage | Element types | Input to the allocator |
+| --- | --- | --- |
+| 1 | `int`, `float` | 64-bit integer or IEEE double bits |
+| 3 | `bool`, `byte` | One word per element. Pack the low byte. Booleans are zero or one |
+| 5 | `float32` | Double bits after Coil's explicit single-precision rounding. The runtime can pack them into four-byte elements |
+
+On success the allocator returns a nonzero handle with **one owner**.
+The generated function transfers that owner directly to its caller.
+The [Coil runtime test wrapper](../tests/direct_handles_runtime.c)
+invokes the native allocator and retains the new object once. No separate
+`--retain-return` binding is needed for these constructors.
+
+Zero signals failure. With the optional positional `report` above, the
+generated function calls `report(0, site)` with the allocation's MIR
+destination ID. A native trap follows if the reporter returns or is
+omitted. With `--debug-lines`, the allocation call, report and trap
+share the literal's source location when available.
+
+The direct producer recognizes a final array allocation, unconditional
+retain and return of the same handle. Intermediate arrays, reference
+elements and implicit panic cleanup remain unsupported here. Use
+`scripts/check-direct-handles.sh --cross` for the real runtime comparison
+and failure injection tests.
 
 ### Use captured bodies in a Rust driver
 

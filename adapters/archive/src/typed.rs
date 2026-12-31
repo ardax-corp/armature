@@ -2,7 +2,7 @@
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
-    BlockId, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
+    BlockId, MirAllocKind, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
     MirInst as Inst, MirTy as Ty, MirUnaryOp, NativeBody, Terminator, ValueId,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -24,6 +24,14 @@ const SAT_I64: i64 = 80;
 const RETURN: i64 = 1;
 const JUMP: i64 = 2;
 const BRANCH: i64 = 3;
+const TRAP: i64 = 4;
+const CHECK_OWNER: i64 = 6;
+const TRY_OWNER: i64 = 10;
+const SLOT: i64 = 98;
+const STORE: i64 = 91;
+const FEATURE_MEMORY: i64 = 32;
+const FEATURE_SLOTS: i64 = 64;
+const FEATURE_TRY_OWNER: i64 = 256;
 
 fn scalar(ty: Ty) -> Result<i64, String> {
     match ty {
@@ -82,7 +90,13 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
         next += 1;
         for inst in &block.insts {
             defs[inst.dest().index()] = Some(block.id);
-            next += i64::from(matches!(inst, Inst::Select { .. }));
+            next += match inst {
+                Inst::Select { .. } => 1,
+                // A terminal constructor checks the returned owner, then
+                // either transfers it or reports failure and traps.
+                Inst::Alloc { kind: MirAllocKind::Array, .. } => 2,
+                _ => 0,
+            };
         }
     }
     starts.push(next);
@@ -195,11 +209,12 @@ pub struct Imports {
     retain: Option<String>,
     release: Option<String>,
     length: Option<String>,
+    array: Option<String>,
 }
 
 impl Imports {
     pub fn managed(&self) -> bool {
-        self.retain.is_some() || self.release.is_some() || self.length.is_some()
+        self.retain.is_some() || self.release.is_some() || self.length.is_some() || self.array.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -207,6 +222,7 @@ impl Imports {
             "--retain-return" => &mut self.retain,
             "--release" => &mut self.release,
             "--array-len" => &mut self.length,
+            "--array-new" => &mut self.array,
             _ => return Err(format!("unknown handle hook {flag}")),
         };
         if slot.is_some() || name.is_empty() || name.starts_with("--") || name.contains([',', '\0', '\n', '\r']) {
@@ -226,6 +242,7 @@ struct Calls<'a> {
     retain: Option<i64>,
     release: Option<i64>,
     length: Option<i64>,
+    array: Option<i64>,
 }
 
 // Ordinary entries borrow all HeapRef inputs. A counting compiler's
@@ -234,21 +251,68 @@ fn owning(name: &str) -> bool {
     name.ends_with(common::OWN_TWIN_SUFFIX)
 }
 
+// The hook copies full-width words synchronously and returns one owner.
+// Only the hook knows the heap layout. A zero result is a failed allocation.
+fn array_call(
+    f: &MirFunc, elems: &[ValueId], storage: u32, callee: i64,
+    id: impl Fn(&ValueId) -> Result<i64, String>, out: &mut Vec<i64>, mut next: i64,
+) -> Result<(i64, i64), String> {
+    let count = elems.len() as i64;
+    let element = elems.first().map(|&v| f.ty(v));
+    // Keep Coil's F64 carrier even for explicitly rounded float32 values.
+    // The runtime chooses whether the backing store can pack them.
+    let valid = match u8::try_from(storage) {
+        Ok(common::WORD_SCALAR) => matches!(element, None | Some(Ty::I64 | Ty::F64)),
+        Ok(common::WORD_BYTE) => matches!(element, None | Some(Ty::I64 | Ty::Bool)),
+        Ok(common::WORD_F32) => matches!(element, None | Some(Ty::F64)),
+        _ => false,
+    };
+    if !valid {
+        return Err("unsupported array storage or element type".into());
+    }
+    let address = next;
+    if count == 0 {
+        out.extend([CONST, 3, 0]);
+    } else {
+        out.extend([SLOT, count * 8, 8]);
+    }
+    next += 1;
+    for (i, &v) in elems.iter().enumerate() {
+        if Some(f.ty(v)) != element { return Err("mixed array elements".into()); }
+        let mut word = id(&v)?;
+        if element == Some(Ty::Bool) {
+            out.extend([BOOL_I32, word, ZEXT, next]);
+            word = next + 1;
+            next += 2;
+        }
+        out.extend([STORE, address, i as i64 * 8, word]);
+        next += 1;
+    }
+    out.extend([CONST, 3, count, CONST, 3, storage as i64]);
+    let site = out.len() as i64;
+    out.extend([CALL, callee, 3, address, next, next + 1]);
+    Ok((next + 2, site))
+}
+
 pub struct Group {
     pub imports: Vec<String>,
     pub words: Vec<i64>,
     pub sites: HashMap<(usize, ValueId), i64>,
+    // Only fallible sites have extra source positions. Scalar groups
+    // retain a single offset per site and never allocate this table.
+    pub failures: HashMap<(usize, ValueId), (Option<i64>, i64)>,
 }
 
 impl Group {
-    fn hook(&mut self, symbol: &Option<String>, result: i64, param: i64) -> Result<Option<i64>, String> {
+    fn hook(&mut self, symbol: &Option<String>, result: i64, params: &[i64]) -> Result<Option<i64>, String> {
         let Some(name) = symbol else { return Ok(None) };
         if self.imports.contains(name) {
             return Err(format!("conflicting import {name}"));
         }
         let index = self.words[5] + self.words[6];
         self.words[6] += 1;
-        self.words.extend([result, 1, param]);
+        self.words.extend([result, params.len() as i64]);
+        self.words.extend_from_slice(params);
         self.imports.push(name.clone());
         Ok(Some(index))
     }
@@ -260,9 +324,14 @@ impl Group {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
+            failures: HashMap::new(),
         };
         let managed = imports.managed();
         if managed { group.words[3] |= FEATURE_HANDLES; }
+        if imports.array.is_some() {
+            if !imports.memory { return Err("--array-new requires --allow-memory".into()); }
+            group.words[3] |= FEATURE_MEMORY | FEATURE_SLOTS | FEATURE_TRY_OWNER;
+        }
         let mut labels = HashMap::new();
         for (i, body) in bodies.iter().enumerate() {
             if let Some(label) = body.entry {
@@ -321,9 +390,10 @@ impl Group {
             labels, reporter, math,
             bindings: &imports.bindings,
             first: imports.bindings.signatures(&mut group.words, &mut group.imports, imports.memory)?,
-            retain: group.hook(&imports.retain, OWNER, BORROW)?,
-            release: group.hook(&imports.release, 6, OWNER)?,
-            length: group.hook(&imports.length, 3, BORROW)?,
+            retain: group.hook(&imports.retain, OWNER, &[BORROW])?,
+            release: group.hook(&imports.release, 6, &[OWNER])?,
+            length: group.hook(&imports.length, 3, &[BORROW])?,
+            array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
             let power = group.body(&body.mir, i, lines, owning(&body.name), &calls)
@@ -354,7 +424,7 @@ impl Group {
         let out = &mut self.words;
         out.push(starts[f.blocks.len()]);
         let mut ids = HashMap::new();
-        for b in &f.blocks {
+        'blocks: for b in &f.blocks {
             ids.clear();
             if b.id == f.entry {
                 for &v in &f.params {
@@ -374,7 +444,8 @@ impl Group {
                 out[start] = ids.len() as i64;
             }
             let mut block = starts[b.id.index()];
-            let mut splits = if starts[b.id.index() + 1] > block + 1 {
+            let mut splits = if starts[b.id.index() + 1] > block + 1
+                && b.insts.iter().any(|i| matches!(i, Inst::Select { .. })) {
                 select_inputs(f, b.id, &live)?
             } else {
                 Vec::new()
@@ -389,6 +460,33 @@ impl Group {
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
+                if let Inst::Alloc { kind: MirAllocKind::Array, elems, kinds, .. } = inst {
+                    let callee = calls.array.ok_or("array allocation requires --array-new")?;
+                    if !matches!(b.insts.as_slice(), [.., Inst::Alloc { dest: v, .. },
+                        Inst::RcInc { src, guard: None, .. }] if *v == dest && *src == dest)
+                        || !matches!(&b.term, Some(Terminator::Return { lo: Some(v), hi: None, more })
+                            if *v == dest && more.is_empty())
+                    {
+                        return Err("expected final array allocation, retain and return".into());
+                    }
+                    let (result, site) = array_call(f, elems, *kinds, callee, id, out, next)?;
+                    out[count] = result + 1 - base;
+                    out.extend([CHECK_OWNER, block + 1, 1, result, block + 2, 0]);
+                    out.extend([1, OWNER, 0, RETURN, 0]);
+                    // A zero return has no owner. No release or retain is valid.
+                    out.extend([0, 2 + i64::from(reporter >= 0), CONST, 3, 0, CONST, 3, dest.0 as i64]);
+                    let report = (reporter >= 0).then(|| {
+                        let at = out.len() as i64;
+                        out.extend([CALL, reporter, 2, 0, 1]);
+                        at
+                    });
+                    if lines {
+                        self.sites.insert((index, dest), site);
+                        self.failures.insert((index, dest), (report, out.len() as i64));
+                    }
+                    out.extend([TRAP, 0, 1]);
+                    continue 'blocks;
+                }
                 if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. }) {
                     return Err(format!("unsupported managed definition at {dest}"));
                 }
@@ -603,13 +701,31 @@ mod tests {
 
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
         f.verify()?;
-        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new() };
+        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), failures: HashMap::new() };
         let calls = Calls {
             labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
-            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None,
+            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None, array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
+    }
+
+    #[test]
+    fn array_storage_requires_matching_scalar_words() {
+        let mut f = MirFunc::new("literal");
+        f.types = vec![Ty::I64, Ty::F64, Ty::Bool, Ty::HeapRef];
+        let emit = |storage, elems: &[ValueId]| {
+            array_call(&f, elems, storage, 1, |v| Ok(v.0.into()), &mut Vec::new(), 4)
+        };
+        let [word, float, flag, handle] = [ValueId(0), ValueId(1), ValueId(2), ValueId(3)];
+        assert!(emit(1, &[word, float]).is_err());
+        assert!(emit(1, &[flag]).is_err());
+        assert!(emit(2, &[handle]).is_err());
+        assert!(emit(3, &[float]).is_err());
+        assert!(emit(5, &[word]).is_err());
+        assert!(emit(257, &[word]).is_err());
+        assert!(emit(1, &[handle]).is_err());
+        assert!(emit(5, &[float]).is_ok());
     }
 
     #[test]

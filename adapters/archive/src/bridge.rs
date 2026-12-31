@@ -131,14 +131,17 @@ impl Backend {
         }
         let words = group.words.as_ptr();
         let count = group.words.len() as i64;
-        let flags = i64::from(optimize) | (i64::from(tables) << 1);
+        let flags = i64::from(optimize) | (i64::from(tables) << 1) | (i64::from(imports.memory) << 2);
         // All exports borrow aligned words synchronously. Map call and trap origins
         // after the encoder has assigned absolute instruction positions.
         let handle = if let Some(debug) = debug {
             let mut rows = Vec::new();
             crate::locations::write_mapped(&mut rows, bodies, debug, true, |id, dest| {
-                group.sites.get(&(id, dest)).copied()
-                    .ok_or_else(|| format!("missing source origin for {id}:{dest}"))
+                let key = (id, dest);
+                let site = group.sites.get(&key).copied()
+                    .ok_or_else(|| format!("missing source origin for {id}:{dest}"))?;
+                let failure = group.failures.get(&key);
+                Ok([Some(site), failure.and_then(|v| v.0), failure.map(|v| v.1)].into_iter().flatten())
             })?;
             let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
             unsafe {

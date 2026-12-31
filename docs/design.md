@@ -195,6 +195,26 @@ redirects five compiled entries and checks six retains, three releases
 and nine lengths against actual Coil objects, with output compared to
 the native and Wasm engines.
 
+[Scalar vector constructors](coil.md#allocate-scalar-vectors-directly)
+use existing typed slot, store and fallible-call records. Each allocation
+adds two blocks. The success edge forwards exactly one owner. Failure
+forwards no handle and reports the original allocation site before trapping.
+Only the runtime hook interprets the storage kind or packs the words.
+The temporary buffer costs eight bytes per element before frame alignment
+and spills. The [mixed fixture](../adapters/fixtures/direct_arrays.coil)
+checks 21 allocations and 21 initial retains against the Coil runtime.
+
+For [samples.coil](../adapters/fixtures/samples.coil), with
+`--typed --array-new test_array --allow-memory --optimize --unwind-tables`
+and no reporter, the measured ELF function sizes in bytes include the
+zero-result check and hard trap. They exclude the host allocator.
+
+| Target | numbers | doubles | flags | octets |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 82 | 82 | 98 | 78 |
+| AArch64 | 92 | 72 | 112 | 88 |
+| RV64 | 132 | 128 | 144 | 128 |
+
 The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
 The table counts dynamic operations during one `typed_attempt` call,
 excluding setup and teardown. A move to fresh storage on every append

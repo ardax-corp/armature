@@ -1,0 +1,55 @@
+use io::sync::println;
+
+#[inline(never)]
+fn int_array(int x, int y) -> Vec<int> {
+    return [x, y, x];
+}
+
+#[inline(never)]
+fn double_array(float x, float y) -> Vec<float> {
+    return [y, x];
+}
+
+#[inline(never)]
+fn bool_array(bool x, bool y) -> Vec<bool> {
+    return [x, y];
+}
+
+#[inline(never)]
+fn byte_array(byte x, byte y) -> Vec<byte> {
+    return [y, x];
+}
+
+#[inline(never)]
+fn choose_array(bool short, int a, int b) -> Vec<int> {
+    if short {
+        return [a];
+    }
+    return [b, a];
+}
+
+#[inline(never)]
+fn empty_array() -> Vec<int> {
+    return [];
+}
+
+#[inline(never)]
+fn single_array(float x, float y) -> Vec<float32> {
+    return [x as float32, y as float32];
+}
+
+fn main() {
+    let n = 0;
+    while n < 3 {
+        let xs = int_array(n, -13);
+        println(xs[1].show())?;
+        println(xs[2].show())?;
+        println(double_array(n as float, -0.5)[0].show())?;
+        println(bool_array(n == 0, n < 2)[1].show())?;
+        println(byte_array(1 as byte, 255 as byte)[0].show())?;
+        println(choose_array(n == 0, n, -3)[0].show())?;
+        println(empty_array().len().show())?;
+        println((single_array(16777217.0, n as float)[0] as float).show())?;
+        n += 1;
+    }
+}

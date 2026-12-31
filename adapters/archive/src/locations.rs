@@ -6,13 +6,13 @@ use std::io::Write;
 pub fn write(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
 ) -> Result<(), String> {
-    write_mapped(rows, selected, debug, false, |_, dest| Ok(dest.0 as i64))
+    write_mapped(rows, selected, debug, false, |_, dest| Ok([dest.0 as i64]))
 }
 
-pub fn write_mapped(
+pub fn write_mapped<I: IntoIterator<Item = i64>>(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
     checked: bool,
-    key: impl Fn(usize, compiler::native_mir::ValueId) -> Result<i64, String>,
+    key: impl Fn(usize, compiler::native_mir::ValueId) -> Result<I, String>,
 ) -> Result<(), String> {
     for (id, body) in selected.iter().enumerate() {
         let position = |loc| {
@@ -35,12 +35,18 @@ pub fn write_mapped(
         if let Some(first) = entry {
             record(-1, first)?;
         }
-        for (block, inst) in mir.blocks.iter().flat_map(|b| b.insts.iter().map(move |i| (b.id, i))) {
+        for (block, insts, offset) in mir.blocks.iter().flat_map(|b| {
+            (0..b.insts.len()).map(move |i| (b.id, &b.insts, i))
+        }) {
+            let inst = &insts[offset];
             let dest = match inst {
                 // In the typed subset these are validated loader reads,
                 // removed together with the corresponding release sequence.
                 MirInst::LoadStatic { .. } if checked => continue,
-                MirInst::ArrayLen { dest, .. } if checked => *dest,
+                MirInst::ArrayLen { dest, .. } | MirInst::Alloc { dest, .. } if checked => *dest,
+                // The constructor hook already returns an owner.
+                MirInst::RcInc { .. } if checked && offset > 0
+                    && matches!(insts[offset - 1], MirInst::Alloc { .. }) => continue,
                 MirInst::RcInc { dest, src, .. } | MirInst::RcDec { dest, src, .. }
                     if checked && mir.ty(*src) == MirTy::HeapRef => *dest,
                 MirInst::Bin {
@@ -68,7 +74,7 @@ pub fn write_mapped(
                 _ => None,
             });
             if let Some(loc) = origin {
-                record(key(id, dest)?, loc)?;
+                for target in key(id, dest)? { record(target, loc)?; }
             }
         }
     }
