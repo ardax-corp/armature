@@ -210,21 +210,22 @@ impl Replacement {
 }
 
 #[cfg(test)]
+pub(crate) fn single_drop() -> Box<MirFunc> {
+    let mut pad = MirFunc::new("cleanup");
+    pad.blocks[0].insts = vec![
+        Inst::HomeLoad { dest: ValueId(0), home: 0 },
+        Inst::RcDec { dest: ValueId(1), src: ValueId(0), guard: None },
+        Inst::HostInvoke { dest: ValueId(2), dest_hi: None, native_id: common::UNWIND_RESUME_ID,
+                           layout: 0, args: vec![] },
+        Inst::Const { dest: ValueId(3), c: MirConst::I64(0) },
+    ];
+    pad.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+    Box::new(pad)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn single_drop() -> Box<MirFunc> {
-        let mut pad = MirFunc::new("cleanup");
-        pad.blocks[0].insts = vec![
-            Inst::HomeLoad { dest: ValueId(0), home: 0 },
-            Inst::RcDec { dest: ValueId(1), src: ValueId(0), guard: None },
-            Inst::HostInvoke { dest: ValueId(2), dest_hi: None, native_id: common::UNWIND_RESUME_ID,
-                               layout: 0, args: vec![] },
-            Inst::Const { dest: ValueId(3), c: MirConst::I64(0) },
-        ];
-        pad.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
-        Box::new(pad)
-    }
 
     #[test]
     fn returned_row_requires_distinct_original_and_share_lifetimes() {

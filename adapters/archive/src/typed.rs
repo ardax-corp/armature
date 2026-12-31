@@ -10,6 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 
 #[path = "callbacks.rs"]
 mod callbacks;
+#[path = "named.rs"]
+mod named;
 #[path = "switches.rs"]
 mod switches;
 
@@ -183,7 +185,9 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
                 for &(pred, value) in args {
                     require(pred, value);
                 }
-            } else {
+            } else if !matches!(inst, Inst::ClearWord { .. }) {
+                // A verified callback clear becomes a false constant. Its
+                // former root must not stay live across a dispatcher call.
                 for v in inst.operands() {
                     require(block.id, v);
                 }
@@ -236,7 +240,7 @@ fn select_inputs(
             }
             inputs.push(needed.iter().copied().collect());
         }
-        if !matches!(inst, Inst::Phi { .. }) {
+        if !matches!(inst, Inst::Phi { .. } | Inst::ClearWord { .. }) {
             needed.extend(inst.operands());
         }
     }
@@ -290,6 +294,7 @@ const FEATURE_HANDLES: i64 = 128;
 pub struct Imports {
     pub bindings: Bindings,
     pub callbacks: callbacks::Bindings,
+    functions: named::Functions,
     pub memory: bool,
     pub atomic_runtime: bool,
     pub balance_switches: bool,
@@ -307,6 +312,13 @@ pub struct Imports {
 }
 
 impl Imports {
+    pub fn function(&mut self, target: &str, handle: &str, symbol: &str, signature: &str)
+        -> Result<(), String>
+    {
+        let dispatcher = self.callbacks.dispatcher(symbol, signature)?;
+        self.functions.add(target, handle, dispatcher)
+    }
+
     pub fn check_options(&self, optimize: bool) -> Result<(), String> {
         if !self.callbacks.is_empty() && self.managed() {
             return Err("--callback cannot be combined with managed handle hooks".into());
@@ -350,6 +362,7 @@ impl Imports {
 
 struct Calls<'a> {
     callbacks: Option<callbacks::Plan>,
+    named: named::Plan,
     switches: bool,
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
@@ -588,11 +601,13 @@ impl Group {
                 }
             }
         }
+        let mut named = named::Plan::default();
         let callbacks = if imports.callbacks.is_empty() { None } else {
-            Some(imports.callbacks.plan(bodies, &labels, &mut group)?)
+            named = imports.functions.plan(bodies, &imports.callbacks)?;
+            Some(imports.callbacks.plan(bodies, &labels, &mut group, &named)?)
         };
         let calls = Calls {
-            labels, reporter, math, atomics, callbacks,
+            labels, reporter, math, atomics, callbacks, named,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
@@ -710,8 +725,9 @@ impl Group {
         if let Some(plan) = Replacement::find(f, owned)? {
             return self.replacement(plan, index, lines, calls);
         }
-        let access = OwnedRead::find(f)?;
-        let skipped = if access.is_some() { Vec::new() } else { loader_values(f)? };
+        let rooted = calls.named.has_cleanup(index);
+        let access = if rooted { None } else { OwnedRead::find(f)? };
+        let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
         let Flow { live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
@@ -769,6 +785,14 @@ impl Group {
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
+                if rooted && calls.named.skip(index, dest) {
+                    // Word zero is the header. Mark validated, erased release
+                    // sites explicitly so missing real calls remain errors.
+                    if lines && matches!(inst, Inst::RcDec { .. }) {
+                        self.sites.insert((index, dest), 0);
+                    }
+                    continue;
+                }
                 if let Some(read) = terminal_read.filter(|r| r.owner == dest) {
                     let owner = if let Some(row) = read.returned {
                         // Acquire a share before dropping the call result. The
@@ -836,12 +860,24 @@ impl Group {
                 }
                 if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. })
                     && !local_borrows.contains(&dest)
+                    && !calls.callbacks.as_ref().is_some_and(|map| map.contains_key(&(index, dest)))
                 {
                     return Err(format!("unsupported managed definition at {dest}"));
                 }
                 let ty = local(dest)?;
                 match inst {
                     Inst::Phi { .. } => continue,
+                    Inst::Alloc { kind: MirAllocKind::Fn { .. }, .. } => {
+                        let token = calls.named.handle(index, dest).ok_or("unbound function target")?;
+                        if lines { self.sites.insert((index, dest), 0); }
+                        out.extend([CONST, 3, token]);
+                    }
+                    Inst::ClearWord { value, .. } if f.ty(dest) == Ty::Bool
+                        && calls.callbacks.as_ref().is_some_and(|map| map.contains_key(&(index, *value))) =>
+                    {
+                        // A borrowed callback has no scanned root in this frame.
+                        out.extend([CONST, 1, 0]);
+                    }
                     Inst::Select { cond, then, els, .. } => {
                         let carry = splits.pop().ok_or("missing select continuation")?;
                         out[count] = next - base;
@@ -1207,7 +1243,7 @@ mod tests {
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             memory: crate::raw::Access::Disabled,
-            callbacks: None,
+            callbacks: None, named: named::Plan::default(),
             switches: false,
             labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,

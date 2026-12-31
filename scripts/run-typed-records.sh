@@ -18,12 +18,13 @@ for flags in 0 3; do
         clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_direct_atomics.c \
             "$fixtures/$arch-direct_atomics-$flags.o" "$fixtures/$arch-atomic_helpers.o" -o "$output"
         "$output"
-        for group in direct_pairs direct_select direct_memory direct_switch direct_callbacks; do
+        for group in direct_pairs direct_select direct_memory direct_switch direct_callbacks direct_choices; do
             src=tests/pairs.c
             if [[ $group == direct_select ]]; then src=tests/typed_direct_pairs.c; fi
             if [[ $group == direct_memory ]]; then src=tests/typed_direct_memory.c; fi
             if [[ $group == direct_switch ]]; then src=tests/typed_direct_switch.c; fi
             if [[ $group == direct_callbacks ]]; then src=tests/typed_direct_callbacks.c; fi
+            if [[ $group == direct_choices ]]; then src=tests/typed_direct_choices.c; fi
             output="$fixtures/$arch-$group-$flags.exe"
             clang -std=c11 -O2 -Wall -Wextra -Werror "$src" "$fixtures/$arch-$group-$flags.o" -o "$output"
             "$output"

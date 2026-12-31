@@ -1246,8 +1246,8 @@ must agree on the dispatcher and signature.
 
 Functions accepting a callback must return one scalar. Dispatcher
 results and explicit arguments may use `i64`, `bool` or
-`f64`. A token must come from a function parameter. Returning a token,
-selecting one at a join, constructing a closure, passing dictionaries
+`f64`. Tokens can come from parameters or [named function values](#choose-a-function-in-the-direct-producer).
+Returning a token, constructing a closure with captures, passing dictionaries
 or combining these bindings with managed ownership hooks is unsupported.
 See [archive callback dispatch](#dispatch-function-parameters) for
 separately compiled consumers and providers.
@@ -1266,6 +1266,50 @@ gdb -q -batch -ex 'break apply_word' -ex run -ex bt target/callback-stack
 The test walks through three generated frames on each invocation. At
 the breakpoint, expect `compose_word` at line 20, `relay_word` at line 38
 and `chain_word` at line 48 of `callbacks.coil`, followed by C `main`.
+
+### Choose a function in the direct producer
+
+A Coil branch can choose between borrowed functions. A loop can carry
+that choice into the next iteration. For a call through the chosen value,
+bind every possible source parameter to the same dispatcher and signature.
+If the function only forwards the choice, the eventual caller's binding
+is sufficient. The host checks both incoming paths and loop backedges.
+The current Coil frontend represents these choices with MIR phi nodes.
+
+To pass a named function from Coil, add
+`--function @NAME HANDLE DISPATCHER RESULT,i64[,PARAM...]`. The handle is
+a signed 64-bit integer unique within the dispatcher. You can also use
+a numeric label from the same archive in place of `@NAME`. The host
+selects the target automatically and checks its signature against the
+dispatcher after removing the initial handle argument.
+
+In the [choices fixture](../adapters/fixtures/choices.coil), `pick_word`
+calls one of two parameters, and `pick_loop` changes the selected function
+between calls. `named_choice` passes `bump` and `decrease` to `pick_word`.
+The [C provider](../tests/choices.c) implements the mapping from 11 to
+`bump` and 22 to `decrease`. Run on x86-64 Linux after building the host.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/choices.coil \
+    named_choice,pick_loop x86_64 --typed --optimize \
+    --function @bump 11 invoke_choice i64,i64,i64 \
+    --function @decrease 22 invoke_choice i64,i64,i64 \
+    --callback pick_word 1 invoke_choice i64,i64,i64 \
+    --callback pick_word 2 invoke_choice i64,i64,i64 \
+    --callback pick_loop 1 invoke_choice i64,i64,i64 \
+    --callback pick_loop 2 invoke_choice i64,i64,i64 >target/direct-choices.o
+cc -std=c11 -O2 -DCHOICES_MAIN tests/choices.c target/direct-choices.o -o target/run-choices
+target/run-choices
+```
+
+The program prints three results for each input from −2 through 16.
+The caller keeps borrowed tokens alive for the entire call. Named values
+compile to constants with no runtime allocation. Only capture-free targets
+with no partially applied arguments are supported. For counted MIR the
+producer checks the private root saves, clears, releases and exception
+cleanup before removing them. Each save and its matching clear must
+occur in one block. Custom cleanup is unsupported.
 
 ### Return pairs directly
 

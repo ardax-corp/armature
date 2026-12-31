@@ -1,6 +1,6 @@
 //! Scalar callbacks borrow opaque handles. Prove each handle's role on
 //! the original MIR before encoding any of them as ordinary I64 values.
-use super::{Callee, Group, Inst, NativeBody, Ty, ValueId, owning, scalar};
+use super::{Callee, Group, Inst, MirFunc, NativeBody, Ty, ValueId, owning, scalar};
 use std::collections::{HashMap, HashSet};
 
 struct Dispatcher {
@@ -21,7 +21,7 @@ struct Slot {
     sources: Vec<usize>,
 }
 
-// Maps a selected body and original MIR parameter to its typed import.
+// Maps a selected body and original handle value to its typed import.
 pub(super) type Plan = HashMap<(usize, ValueId), usize>;
 
 fn resolve(slots: &mut [Slot], pending: &mut Vec<usize>, slot: usize, dispatcher: usize)
@@ -40,20 +40,66 @@ fn resolve(slots: &mut [Slot], pending: &mut Vec<usize>, slot: usize, dispatcher
     Ok(())
 }
 
+// Connect local choices before adding direct-call forwarding edges.
+// Visit unbound origins first. A merge reachable from even one unbound
+// entry can only be forwarded, never invoked locally. A bound merge gets
+// a representative contract. The reverse dispatch walk below checks it
+// against *all* origins, including backedges and forwarding wrappers.
+fn connect_choices(
+    handles: &Plan, slots: &mut [Slot], links: Vec<((usize, ValueId), usize)>,
+) -> Result<(), String> {
+    if links.is_empty() { return Ok(()); }
+    let mut outgoing = vec![Vec::new(); slots.len()];
+    for (input, dst) in links {
+        let &src = handles.get(&input).ok_or("callback choice requires handle inputs")?;
+        outgoing[src].push(dst);
+        slots[dst].sources.push(src);
+    }
+    let mut reached = vec![false; slots.len()];
+    let mut pending = Vec::new();
+    for bound in [false, true] {
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.sources.is_empty() && slot.binding.is_some() == bound && !outgoing[i].is_empty() {
+                pending.push(i);
+            }
+        }
+        while let Some(src) = pending.pop() {
+            for &dst in &outgoing[src] {
+                if !reached[dst] {
+                    reached[dst] = true;
+                    slots[dst].binding = slots[src].binding;
+                    pending.push(dst);
+                }
+            }
+        }
+    }
+    if slots.iter().enumerate().any(|(i, slot)| !slot.sources.is_empty() && !reached[i]) {
+        return Err("callback choice has no local origin".into());
+    }
+    Ok(())
+}
+
 impl Bindings {
-    pub fn is_empty(&self) -> bool { self.functions.is_empty() }
+    pub fn is_empty(&self) -> bool { self.dispatchers.is_empty() }
 
     pub fn add(&mut self, function: &str, position: &str, symbol: &str, signature: &str)
         -> Result<(), String>
     {
-        if [function, symbol].iter().any(|name| name.is_empty() || name.starts_with("--")
-            || name.contains([',', '\0', '\n', '\r']))
-        {
-            return Err("invalid callback function or symbol".into());
+        if function.is_empty() || function.starts_with("--") || function.contains([',', '\0', '\n', '\r']) {
+            return Err("invalid callback function".into());
         }
         let index = position.parse::<usize>().map_err(|_| "invalid callback index")?;
         if self.functions.get(function).is_some_and(|map| map.contains_key(&index)) {
             return Err(format!("duplicate callback binding for {function} {index}"));
+        }
+        let id = self.dispatcher(symbol, signature)?;
+        self.functions.entry(function.into()).or_default().insert(index, id);
+        Ok(())
+    }
+
+    pub(super) fn dispatcher(&mut self, symbol: &str, signature: &str) -> Result<usize, String> {
+        if symbol.is_empty() || symbol.starts_with("--") || symbol.contains([',', '\0', '\n', '\r']) {
+            return Err("invalid callback symbol".into());
         }
         let mut types = signature.split(',').map(|tag| match tag {
             "i64" => Ok(Ty::I64),
@@ -76,16 +122,28 @@ impl Bindings {
             self.dispatchers.push(Dispatcher { name: symbol.into(), result, params });
             self.dispatchers.len() - 1
         };
-        self.functions.entry(function.into()).or_default().insert(index, id);
+        Ok(id)
+    }
+
+    pub(super) fn check_target(&self, id: usize, f: &MirFunc) -> Result<(), String> {
+        let sig = self.dispatchers.get(id).ok_or("unknown callback dispatcher")?;
+        if f.ret_ty != Some(sig.result) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+            || f.params.len() + 1 != sig.params.len()
+            || f.params.iter().zip(&sig.params[1..]).any(|(&v, &ty)| f.ty(v) != ty)
+        {
+            return Err(format!("{}: callback signature mismatch for {}", f.name, sig.name));
+        }
         Ok(())
     }
 
     pub(super) fn plan(
         &self, bodies: &[NativeBody], labels: &HashMap<u32, Callee>, group: &mut Group,
+        named: &super::named::Plan,
     ) -> Result<Plan, String> {
         let mut params = HashMap::new();
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
+        let mut links = Vec::new();
         for (i, body) in bodies.iter().enumerate() {
             let bindings = self.functions.get(&body.name);
             if let Some(declared) = bindings {
@@ -109,21 +167,50 @@ impl Bindings {
                 let binding = bindings.and_then(|m| m.get(&position)).copied();
                 slots.push(Slot { binding, resolved: None, sources: Vec::new() });
             }
+            // Declare every handle before resolving phi sources. Loop
+            // backedges can refer to values in later blocks.
+            let f = &body.mir;
+            for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                if !inst.dests().any(|v| f.ty(v) == Ty::HeapRef) { continue; }
+                let dest = inst.dest();
+                let slot = slots.len();
+                let binding = match inst {
+                    Inst::Phi { ty: Ty::HeapRef, args, .. } if !args.is_empty() => {
+                        links.extend(args.iter().map(|&(_, v)| ((i, v), slot)));
+                        None
+                    }
+                    Inst::Select { ty: Ty::HeapRef, cond, then, els, .. } if f.ty(*cond) == Ty::Bool => {
+                        links.extend([((i, *then), slot), ((i, *els), slot)]);
+                        None
+                    }
+                    Inst::Alloc { .. } => Some(named.dispatcher(i, dest)
+                        .ok_or("callback allocation requires a validated named function")?),
+                    _ => return Err(format!("{}: unsupported callback handle definition", body.name)),
+                };
+                if f.ty(dest) != Ty::HeapRef || params.insert((i, dest), slot).is_some() {
+                    return Err("invalid callback handle definition".into());
+                }
+                slots.push(Slot { binding, resolved: None, sources: Vec::new() });
+            }
         }
         if seen.len() != self.functions.len() {
             return Err("unused callback binding (expected a selected HeapRef parameter)".into());
         }
 
+        connect_choices(&params, &mut slots, links)?;
         let mut pending = Vec::new();
         for (i, body) in bodies.iter().enumerate() {
             let f = &body.mir;
             let handle = |v| f.ty(v) == Ty::HeapRef;
             for block in &f.blocks {
                 for inst in &block.insts {
-                    if inst.dests().any(handle) {
-                        return Err(format!("{}: expected callback handles only in parameters", body.name));
-                    }
+                    if named.has_cleanup(i) && named.skip(i, inst.dest()) { continue; }
                     match inst {
+                        Inst::Phi { .. } | Inst::Select { .. } | Inst::Alloc { .. }
+                            if params.contains_key(&(i, inst.dest())) => {}
+                        Inst::ClearWord { dest, value }
+                            if f.ty(*dest) == Ty::Bool && params.contains_key(&(i, *value)) => {}
+
                         Inst::CallIndirect { callee, args, dest, pair, dicts } => {
                             let slot = *params.get(&(i, *callee)).ok_or("unbound callback parameter")?;
                             let id = slots[slot].binding.ok_or_else(|| {
@@ -189,7 +276,7 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{CALL, Imports, MirFunc, Terminator};
+    use super::super::{CALL, Imports, Terminator};
     use compiler::native_mir::Label;
 
     fn body(name: &str, label: u32, targets: &[u32], invoke: bool) -> NativeBody {
@@ -287,4 +374,112 @@ mod tests {
         }
         assert!(encode(&[pair], &bindings).is_err());
     }
+    fn choose(forward: bool) -> NativeBody {
+        use super::super::BlockId;
+        let mut f = MirFunc::new("choose");
+        f.ret_ty = Some(Ty::I64);
+        f.params = (0..4).map(ValueId).collect();
+        f.types = vec![Ty::Bool, Ty::HeapRef, Ty::HeapRef, Ty::I64, Ty::HeapRef, Ty::I64, Ty::Bool];
+        for i in 1..=3 {
+            let mut block = f.blocks[0].clone();
+            block.id = BlockId(i);
+            block.term = Some(Terminator::Jump { dest: BlockId(3) });
+            f.blocks.push(block);
+        }
+        f.blocks[0].term = Some(Terminator::Br {
+            cond: ValueId(0), taken: BlockId(1), not_taken: BlockId(2),
+        });
+        let join = &mut f.blocks[3];
+        join.insts.push(Inst::Phi {
+            dest: ValueId(4), ty: Ty::HeapRef,
+            args: vec![(BlockId(1), ValueId(1)), (BlockId(2), ValueId(2))],
+        });
+        join.insts.push(if forward {
+            Inst::Call {
+                dest: ValueId(5), target: Label(2), dest_hi: None, dest_more: vec![],
+                args: vec![ValueId(4), ValueId(3)],
+            }
+        } else {
+            Inst::CallIndirect {
+                dest: ValueId(5), callee: ValueId(4), dicts: 0, pair: None, args: vec![ValueId(3)],
+            }
+        });
+        join.insts.push(Inst::ClearWord { dest: ValueId(6), value: ValueId(4) });
+        join.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
+        NativeBody { name: "choose".into(), entry: Some(Label(1)), mir: f }
+    }
+
+    #[test]
+    fn invoked_choice_requires_agreeing_bindings_on_every_input() {
+        let mut opts = Imports::default();
+        opts.callbacks.add("choose", "1", "apply", "i64,i64,i64").unwrap();
+        let encode = |opts: &Imports| Group::encode(&[choose(false)], true, false, opts, "x86_64", false);
+        assert!(encode(&opts).err().unwrap().contains("unbound callback"));
+        opts.callbacks.add("choose", "2", "apply", "i64,i64,i64").unwrap();
+        let group = encode(&opts).unwrap();
+        assert_eq!(group.imports, ["apply"]);
+        let site = group.sites[&(0, ValueId(5))] as usize;
+        assert_eq!(&group.words[site..site + 8], &[CALL, 1, 2, 0, 1, super::super::CONST, 1, 0]);
+        let mut bad = Imports::default();
+        bad.callbacks.add("choose", "1", "apply", "i64,i64,i64").unwrap();
+        bad.callbacks.add("choose", "2", "other", "i64,i64,i64").unwrap();
+        assert!(encode(&bad).err().unwrap().contains("conflicting callback"));
+    }
+
+    #[test]
+    fn forwarded_choice_inherits_the_receiving_contract() {
+        let bodies = [choose(true), body("receiver", 2, &[], true)];
+        let group = encode(&bodies, &[("receiver", "apply")]).unwrap();
+        assert_eq!(group.imports, ["apply"]);
+        let mut bad = Imports::default();
+        bad.callbacks.add("receiver", "0", "apply", "i64,i64,i64").unwrap();
+        bad.callbacks.add("choose", "2", "other", "i64,i64,i64").unwrap();
+        assert!(Group::encode(&bodies, false, false, &bad, "aarch64", true)
+            .err().unwrap().contains("conflicting callback"));
+    }
+
+    #[test]
+    fn choice_cycles_need_a_real_origin_and_propagate_unbound_sources() {
+        let handles = (0..4).map(|i| ((0, ValueId(i)), i as usize)).collect();
+        let slot = |binding| Slot { binding, resolved: None, sources: Vec::new() };
+        let mut slots = [slot(Some(0)), slot(None), slot(None), slot(None)];
+        let cycle = vec![((0, ValueId(3)), 2), ((0, ValueId(2)), 3)];
+        assert!(connect_choices(&handles, &mut slots, cycle.clone()).is_err());
+        let mut slots = [slot(Some(0)), slot(None), slot(None), slot(None)];
+        let mut links = cycle;
+        links.extend([((0, ValueId(0)), 2), ((0, ValueId(1)), 3)]);
+        connect_choices(&handles, &mut slots, links).unwrap();
+        assert_eq!(slots[2].binding, None);
+        assert_eq!(slots[3].binding, None);
+    }
+
+    #[test]
+    fn select_planner_checks_both_handles_and_rejects_an_integer_alias() {
+        // This compiler revision only emits phis for HeapRef choices.
+        // Test the planner directly, keeping the outer MIR verifier intact.
+        let mut body = choose(false);
+        let mut ops = std::mem::take(&mut body.mir.blocks[3].insts);
+        ops[0] = Inst::Select {
+            dest: ValueId(4), ty: Ty::HeapRef, cond: ValueId(0), then: ValueId(1), els: ValueId(2),
+        };
+        let term = body.mir.blocks[3].term.take();
+        body.mir.blocks.truncate(1);
+        body.mir.blocks[0].insts = ops;
+        body.mir.blocks[0].term = term;
+        let mut bindings = Bindings::default();
+        bindings.add("choose", "1", "apply", "i64,i64,i64").unwrap();
+        bindings.add("choose", "2", "apply", "i64,i64,i64").unwrap();
+        let plan = |body: &NativeBody| {
+            let mut group = Group {
+                words: vec![0; 7], imports: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new(),
+            };
+            bindings.plan(std::slice::from_ref(body), &HashMap::new(), &mut group, &Default::default())
+        };
+        assert_eq!(plan(&body).unwrap()[&(0, ValueId(4))], 0);
+        if let Inst::Select { els, .. } = &mut body.mir.blocks[0].insts[0] {
+            *els = ValueId(3);
+        }
+        assert!(plan(&body).is_err());
+    }
+
 }

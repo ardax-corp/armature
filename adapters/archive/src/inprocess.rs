@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
@@ -51,6 +51,11 @@ fn run() -> Result<(), String> {
             flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read" | "--array-borrow" | "--array-write" | "--array-replace" | "--share-row" | "--keep-text" | "--array-new") => {
                 let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
                 imports.hook(flag, symbol)?;
+            }
+            "--function" => {
+                let mut arg = || options.next().map(|(_, v)| v.as_str())
+                    .ok_or("expected --function LABEL HANDLE SYMBOL SIG");
+                imports.function(arg()?, arg()?, arg()?, arg()?)?;
             }
             "--callback" => {
                 let mut arg = || options.next().map(|(_, v)| v.as_str())
