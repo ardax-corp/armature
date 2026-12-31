@@ -1,12 +1,18 @@
 // scripts/check-jit-inspect.sh stops in a native probe called by two
 // nested JIT functions. Inspect their caller-owned locals in GDB, then
 // continue so the probe can walk the registered frames using libgcc.
-use armature::dwarf::InlineSite;
 use armature::dwarf::Scalar;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::image::Module;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement as InlineStatement;
+use armature::inline_debug::call_statements;
+use armature::inline_debug::compile_unwind as compile_inline;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
 use armature::inspect::Point;
 use armature::inspect::Statement;
 use armature::inspect::Watch;
@@ -47,7 +53,7 @@ fn outer() -> (Graph, Statement) {
         values.push(new Watch(cost, "cost_" + i.show(), Scalar::F64));
     }
     let nested = block.push(Node::Direct("inspect_inner", [0, 1], w));
-    let point = new Point(nested, "examples/jit_inspect.coil", 49, 5, values);
+    let point = new Point(nested, "examples/jit_inspect.coil", 55, 5, values);
     let total = block.push(Node::Apply(Binary::Add, nested, 1));
     let sum = costs[0];
     for i in 0..terms.len() {
@@ -61,20 +67,33 @@ fn outer() -> (Graph, Statement) {
     return (new Graph([block], w), new Statement(0, point, nested + 1));
 }
 
-// Inline this helper without introducing an extra machine call or frame.
-fn forward_probe() -> Node {
-    // The last two or more arguments travel on the outgoing stack.
-    return Node::Direct("probe", [0, 1, 1, 1, 1, 1, 1, 1, 1, 1], Width::I64);
+fn at(int line) -> Source {
+    return new Source("examples/jit_inspect.coil", line, 5);
 }
 
-fn inner() -> (Graph, Statement) {
+fn forward_probe() -> Result<Mapped, string> {
     let w = Width::I64;
     let block = Block::new([w, w]);
-    let call = block.push(forward_probe());
+    // The last two or more arguments travel on the outgoing stack.
+    let call = block.push(Node::Direct("probe", [0, 1, 1, 1, 1, 1, 1, 1, 1, 1], w));
+    let sum = block.push(Node::Apply(Binary::Add, call, 1));
+    block.exit = Exit::Return(sum);
     let values: Vec<Watch> = [new Watch(1, "input_value", Scalar::I64)];
-    let point = new Point(call, "examples/jit_inspect.coil", 67, 5, values);
-    block.exit = Exit::Return(block.push(Node::Apply(Binary::Add, call, 1)));
-    return (new Graph([block], w), new Statement(0, point, call + 1));
+    let positions: Vec<Source> = [at(78), at(79), at(80)];
+    return call_statements(
+        new Graph([block], w),
+        positions,
+        [new InlineStatement(0, call, call + 1, values)],
+    );
+}
+
+fn inner() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let block = Block::new([w, w]);
+    let forwarded = block.push(Node::Direct("forward_probe", [0, 1], w));
+    block.exit = Exit::Return(forwarded);
+    let caller = mapped(new Graph([block], w), [at(93), at(94)])?;
+    return expand(caller, "forward_probe", forward_probe()?);
 }
 
 fn linked<T>(Result<T, Error> result) -> Result<T, LoadError> {
@@ -95,9 +114,9 @@ fn main() {
     let cpu = host()?;
     let m = Module::unwind(cpu);
     let (caller, nested) = outer();
-    let (callee, call) = inner();
     let a = checked(compile_unwind(cpu, caller, [nested]))?;
-    let b = checked(compile_unwind(cpu, callee, [call]))?;
+    let expanded = checked(inner())?;
+    let b = checked(compile_inline(cpu, expanded))?;
     let first = linked(m.define_framed("inspect_outer", a.body))?;
     let second = linked(m.define_framed("inspect_inner", b.body))?;
     let rows = a.rows(first);
@@ -105,26 +124,14 @@ fn main() {
     for row in b.rows(second) {
         rows.push(row);
     }
-    // The helper's single statement may have several location ranges
-    // as the outgoing frame is allocated and registers are saved.
-    let inside = b.scopes(second);
-    let site = new InlineSite(
-        second,
-        inside[0].start,
-        inside[inside.len() - 1].end,
-        "forward_probe",
-        "examples/jit_inspect.coil",
-        73,
-        5,
-    );
-    for scope in inside {
+    for scope in b.scopes(second) {
         scopes.push(scope);
     }
     let plan = linked(m.debug_plan(page_size()?))?;
     let distance = linked(plan.entry("inspect_inner"))? - linked(plan.entry("inspect_outer"))?;
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("probe", probe_address());
-    let image = load_debug_inline(plan, imports, ["inspect_outer"], rows, scopes, [site])?;
+    let image = load_debug_inline(plan, imports, ["inspect_outer"], rows, scopes, b.sites(second))?;
     let result = image
         .with_entry(
             "inspect_outer",

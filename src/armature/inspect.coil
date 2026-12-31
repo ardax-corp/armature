@@ -311,7 +311,7 @@ fn in_frame(
 fn frame_variables(
     int stack,
     ScalarPlan plan,
-    Point p,
+    Vec<Watch> watches,
     Vec<Variable> homes,
     CallFrame frame,
     bool saved,
@@ -321,7 +321,7 @@ fn frame_variables(
     let values: Vec<Variable> = Vec::new();
     for i in 0..homes.len() {
         let v = homes[i];
-        let loc = in_frame(stack, plan, p.values[i], v.location, frame, saved);
+        let loc = in_frame(stack, plan, watches[i], v.location, frame, saved);
         if loc == v.location {
             if values.len() > 0 {
                 values.push(v);
@@ -363,6 +363,45 @@ fn add_scope(Vec<Scope> scopes, int first, int start, int end, Vec<Variable> val
         }
     }
     scopes.push(new Scope(0, start, end, values));
+}
+
+// Consume the call frames for one statement and return the next frame index.
+// Do not merge equal locations across source statement boundaries.
+fn append_scopes(
+    Profile target,
+    Block b,
+    ScalarPlan plan,
+    Vec<Watch> watches,
+    Vec<Scope> scopes,
+    int start,
+    int end,
+    Vec<CallFrame> frames,
+    int cursor,
+    int index,
+) -> Result<int, string> {
+    if end <= start {
+        raise "empty inspection instruction";
+    }
+    let variables: Vec<Variable> = Vec::with_capacity(watches.len());
+    for v in watches {
+        variables.push(new Variable(v.name, v.kind, locate(target, b, plan, v)?));
+    }
+    let first = scopes.len();
+    let pc = start;
+    while cursor < frames.len() && frames[cursor].statement == index {
+        let frame = frames[cursor];
+        add_scope(scopes, first, pc, frame.allocated, variables);
+        if frame.allocated < frame.saved {
+            let shifted = frame_variables(target.stack, plan, watches, variables, frame, false);
+            add_scope(scopes, first, frame.allocated, frame.saved, shifted);
+        }
+        let saved = frame_variables(target.stack, plan, watches, variables, frame, true);
+        add_scope(scopes, first, frame.saved, frame.released, saved);
+        pc = frame.released;
+        cursor += 1;
+    }
+    add_scope(scopes, first, pc, end, variables);
+    return Ok(cursor);
 }
 
 fn compile_statements_with(
@@ -453,36 +492,19 @@ fn compile_body(
             for i in 0..marks.ranges.len() {
                 let p = points[lines.len()].point;
                 let (start, end) = marks.ranges[i];
-                if end <= start {
-                    raise "empty inspection instruction";
-                }
-                let variables: Vec<Variable> = Vec::with_capacity(p.values.len());
-                for v in p.values {
-                    variables.push(new Variable(v.name, v.kind, locate(target, b, plan, v)?));
-                }
+                cursor = append_scopes(
+                    target,
+                    b,
+                    plan,
+                    p.values,
+                    scopes,
+                    start,
+                    end,
+                    marks.frames,
+                    cursor,
+                    i,
+                )?;
                 lines.push(new Line(0, start, p.path, p.line, p.column));
-                let first = scopes.len();
-                let pc = start;
-                while cursor < marks.frames.len() && marks.frames[cursor].statement == i {
-                    let frame = marks.frames[cursor];
-                    add_scope(scopes, first, pc, frame.allocated, variables);
-                    if frame.allocated < frame.saved {
-                        let shifted = frame_variables(
-                            target.stack,
-                            plan,
-                            p,
-                            variables,
-                            frame,
-                            false,
-                        );
-                        add_scope(scopes, first, frame.allocated, frame.saved, shifted);
-                    }
-                    let saved = frame_variables(target.stack, plan, p, variables, frame, true);
-                    add_scope(scopes, first, frame.saved, frame.released, saved);
-                    pc = frame.released;
-                    cursor += 1;
-                }
-                add_scope(scopes, first, pc, end, variables);
             }
         }
     }
@@ -555,15 +577,9 @@ impl FramedInspection {
     }
 }
 
-/// Compile one Linux scalar graph with both local locations and CFI.
-/// The target's prologue restarts its trace on every branch-layout retry.
-fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedInspection, string> {
-    let (_, frames, p) = with_profile(cpu);
-    let (m, saves) = prepare_frame(p, p.machine());
-    let target = linux_profile(cpu, m, scalar(p, m));
+fn frame_signatures(Graph g, Vec<Vec<Width>> types) -> Result<Signatures, string> {
     // Keep staging local until capture. An Option payload is a value
     // copy and mutations to its signature map would be lost.
-    let types = checked_types(g)?;
     let pending = Signatures::new();
     let empty = Signatures::new();
     for i in 0..g.blocks.len() {
@@ -572,6 +588,17 @@ fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedIn
             raise "inconsistent inspected call signatures";
         }
     }
+    return Ok(pending);
+}
+
+/// Compile one Linux scalar graph with both local locations and CFI.
+/// The target's prologue restarts its trace on every branch-layout retry.
+fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedInspection, string> {
+    let (_, frames, p) = with_profile(cpu);
+    let (m, saves) = prepare_frame(p, p.machine());
+    let target = linux_profile(cpu, m, scalar(p, m));
+    let types = checked_types(g)?;
+    let pending = frame_signatures(g, types)?;
     let inspected = compile_body(target, g, points, false, stable_or_call, Some(saves), types)?;
     let body = Framed::capture(frames, inspected.artifact, g, pending);
     return Ok(new FramedInspection(body, inspected));

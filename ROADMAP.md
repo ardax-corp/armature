@@ -396,7 +396,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [inline call chains](docs/modules.md#inspect-inline-calls). The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)
    carries source history, [watch stops](docs/blocks.md#watch-variables-through-inlining)
    and [statement ranges](docs/blocks.md#step-through-an-inlined-statement)
-   across nested expansions. Extend this to CodeView inline records.
+   across nested expansions. [Framed inline graphs](docs/blocks.md#unwind-an-expanded-graph)
+   preserve saved locals and unwind information at retained Linux calls
+   in ELF objects and JIT images. Extend inline records to CodeView.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)

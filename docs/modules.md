@@ -806,6 +806,10 @@ The [Linux example](../examples/inspect_calls.coil) follows these steps.
    sections. In GDB, break inside the callee, run `bt`, select the caller
    with `up` and run `info locals`. The callee must also be unwindable.
 
+For an [expanded graph](blocks.md#unwind-an-expanded-graph), use
+`inline_debug::compile_unwind` and `finish_debug_inline` to include the
+logical frames in the same stack trace.
+
 The body owns its relocations, frame rules and checked function and call
 signatures. You can reuse it in another matching ELF or [JIT module](jit.md#inspect-suspended-jit-callers).
 Always use the ID returned by that module. A target mismatch, plain module,

@@ -51,8 +51,8 @@ done
 echo continue >>"$work/check.gdb"
 "${GDB:-gdb}" -nx -batch -x "$work/check.gdb" "$work/jit-inspect" 2>&1 | tee "$work/log"
 grep -Eq '^#0 .*probe ' "$work/log"
-helper=$(grep -n 'return Node::Direct' examples/jit_inspect.coil | cut -d: -f1)
-inner=$(grep -n 'let call = block.push' examples/jit_inspect.coil | cut -d: -f1)
+helper=$(grep -n 'let call = block.push' examples/jit_inspect.coil | cut -d: -f1)
+inner=$(grep -n 'let forwarded = block.push' examples/jit_inspect.coil | cut -d: -f1)
 outer=$(grep -n 'let nested = block.push' examples/jit_inspect.coil | cut -d: -f1)
 grep -Eq "^#1 .*forward_probe .*jit_inspect.coil:$helper$" "$work/log"
 grep -Eq "^#2 .*inspect_inner .*jit_inspect.coil:$inner$" "$work/log"

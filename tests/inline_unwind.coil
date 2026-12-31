@@ -1,0 +1,232 @@
+use armature::builtins::Native;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::call_statements;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::inline_debug::statements;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use string::to_bytes;
+use tests::{assert, matches};
+
+fn helper() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    // Stack arguments precede the saved copy of x on every Linux target.
+    let result = b.push(Node::Direct("probe", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, result, 0)));
+    let x = new Watch(0, "x", Scalar::I64);
+    return call_statements(
+        new Graph([b], w),
+        [new Source("inner", 10, 3), new Source("inner", 11, 5), new Source("inner", 12, 1)],
+        [new Statement(0, result, result + 1, [x]), new Statement(0, result + 1, result + 1, [x])],
+    );
+}
+
+fn read(Vec<byte> data, int at, int size) -> int {
+    let value = 0;
+    for i in 0..size {
+        value |= (data[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn section(Vec<byte> elf, string name) -> Result<(int, int), string> {
+    let headers = read(elf, 40, 8);
+    let names = read(elf, headers + 64 * read(elf, 62, 2) + 24, 8);
+    let key = to_bytes(name);
+    for i in 1..read(elf, 60, 2) {
+        let h = headers + i * 64;
+        let at = names + read(elf, h, 4);
+        let j = 0;
+        while j < key.len() && elf[at + j] == key[j] {
+            j += 1;
+        }
+        if j == key.len() && elf[at + j] == 0 {
+            return Ok((read(elf, h + 24, 8), read(elf, h + 32, 8)));
+        }
+    }
+    raise "missing " + name;
+}
+
+// The inline helper is a logical frame only. One FDE must cover both
+// the outer function and the retained call, with CFA based on the frame
+// pointer before the outgoing argument area changes the stack pointer.
+fn check_frame(Vec<byte> elf, Native cpu, int pc, int end) {
+    let (text, size) = section(elf, ".text")?;
+    let (table, bytes) = section(elf, ".eh_frame")?;
+    let (reloc, length) = section(elf, ".rela.eh_frame")?;
+    let (_, info) = section(elf, ".debug_info")?;
+    let (_, lines) = section(elf, ".debug_line")?;
+    assert!(info > 0 && lines > 0 && text > 0 && length == 24);
+    let offset = 4 + read(elf, table, 4);
+    let fde = table + offset;
+    assert!(offset + 4 + read(elf, fde, 4) == bytes);
+    assert!(read(elf, fde + 4, 4) == offset + 4);
+    assert!(read(elf, reloc, 8) == offset + 8 && read(elf, reloc + 16, 8) == 0);
+    let covered = read(elf, fde + 12, 4);
+    assert!(pc < end && end <= covered && covered <= size);
+    let (kind, ra, prologue) = match cpu {
+        Native::SystemV64 => (2, 16, 4),
+        Native::Aapcs64 => (261, 30, 8),
+        Native::Lp64d => (57, 1, 16),
+    };
+    assert!(read(elf, reloc + 8, 4) == kind && read(elf, table + 14, 1) == ra);
+    assert!(pc >= prologue && read(elf, fde + 16, 1) == 0);
+    let rules: Vec<byte> = match cpu {
+        Native::SystemV64 => [0x41, 14, 16, 0x86, 2, 0x43, 13, 6],
+        Native::Aapcs64 => [0x44, 14, 16, 0x9d, 2, 0x9e, 1, 0x44, 13, 29],
+        Native::Lp64d => [0x44, 14, 16, 0x44, 0x81, 1, 0x44, 0x88, 2, 0x44, 12, 8, 0],
+    };
+    for j in 0..rules.len() {
+        assert!(elf[fde + 17 + j] == rules[j]);
+    }
+}
+
+test("a suspended inline helper exposes the saved value and a single unwind frame") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("helper", [0], w)));
+    let outer = mapped(new Graph([b], w), [new Source("outer", 5, 7), new Source("outer", 6, 1)])?;
+    let combined = expand(outer, "helper", helper()?)?;
+    assert!(combined.stops.len() == 2);
+    for (cpu, sp, saved, step) in [
+        (Native::SystemV64, 7, 32, 1),
+        (Native::Aapcs64, 31, 16, 4),
+        (Native::Lp64d, 2, 16, 4),
+    ] {
+        let out = compile_unwind(cpu, combined)?;
+        let elf = Module::unwind(cpu);
+        let id = elf.define_framed("outer", out.body)?;
+        let calls = elf.call_sites(id)?;
+        assert!(calls.len() == 1);
+        let (pc, symbol) = calls[0];
+        assert!(symbol == "probe");
+        let sites = out.sites(id);
+        let scopes = out.scopes(id);
+        let rows = out.rows(id);
+        assert!(sites.len() == 1 && scopes.len() >= 3);
+        let site = sites[0];
+        assert!(site.id == id && site.name == "helper" && site.path == "outer");
+        assert!(site.line == 5 && site.column == 7 && site.start <= pc && pc < site.end);
+        let first = scopes[0].start;
+        let home = scopes[0].variables[0].location;
+        let point = scopes[scopes.len() - 1];
+        assert!(matches!(Location::Register(_), home));
+        assert!(point.end == point.start + step && point.variables[0].location == home);
+        let cursor = first;
+        let suspended = false;
+        for scope in scopes {
+            assert!(scope.id == id && scope.variables.len() == 1);
+            assert!(scope.start == cursor && scope.start < scope.end);
+            assert!(site.start <= scope.start && scope.end <= site.end);
+            let v = scope.variables[0];
+            assert!(v.name == "x" && v.kind == Scalar::I64);
+            if scope.start <= pc && pc < scope.end {
+                assert!(v.location == Location::Relative(sp, saved));
+                suspended = true;
+            }
+            cursor = scope.end;
+        }
+        assert!(suspended && first < pc && pc < point.start);
+        let seen = 0;
+        for row in rows {
+            if first <= row.offset && row.offset <= point.start {
+                assert!(row.id == id && row.path == "inner");
+                if row.offset == first {
+                    assert!(row.line == 10 && row.column == 3);
+                } else {
+                    assert!(row.offset == point.start && row.line == 11 && row.column == 5);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen == 2);
+        let bytes = elf.finish_debug_inline(rows, scopes, sites)?;
+        check_frame(bytes, cpu, pc, site.end)?;
+    }
+}
+
+test("a watched call cannot be expanded or share its range with other instructions") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let first = b.push(Node::Direct("identity", [0], w));
+    let call = b.push(Node::Direct("probe", [first], w));
+    let sum = b.push(Node::Apply(Binary::Add, 0, call));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, sum, 0)));
+    let g = new Graph([b], w);
+    let p = new Source("p", 1, 1);
+    let rows: Vec<Source> = [p, p, p, p, p];
+    let x = new Watch(0, "x", Scalar::I64);
+    let range = new Statement(0, call, sum, [x]);
+    assert!(statements(g, rows, [range]).is_err());
+    for bad in [
+        new Statement(0, first, sum, [x]),
+        new Statement(0, call, sum + 1, [x]),
+        new Statement(0, call, sum, [new Watch(first, "dies", Scalar::I64)]),
+        new Statement(0, call, sum, [new Watch(call, "future", Scalar::I64)]),
+    ] {
+        assert!(call_statements(g, rows, [bad]).is_err());
+    }
+    let input = call_statements(g, rows, [range])?;
+    let identity = Block::new([w]);
+    identity.exit = Exit::Return(0);
+    let body = mapped(new Graph([identity], w), [p])?;
+    assert!(expand(input, "probe", body).is_err());
+    let after = expand(input, "identity", body)?;
+    assert!(after.stops.len() == 1 && after.stops[0].until == after.stops[0].before + 1);
+    assert!(expand(after, "probe", body).is_err());
+    let _ = compile_unwind(Native::SystemV64, after)?;
+}
+
+test("unframed mapped calls also follow saved inputs across adjacent calls") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let first = b.push(Node::Direct("one", [0], w));
+    let second = b.push(Node::Direct("two", [first], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, second, 0)));
+    let x = new Watch(0, "x", Scalar::I64);
+    let p = new Source("retained", 7, 1);
+    let input = call_statements(
+        new Graph([b], w),
+        [p, p, p, p],
+        [new Statement(0, first, second, [x]), new Statement(0, second, second + 1, [x])],
+    )?;
+    for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"] {
+        let out = compile(TargetSpec::parse(arch)?, input)?;
+        let scopes = out.scopes(0);
+        let seen = 0;
+        for relocation in out.artifact.relocations {
+            for scope in scopes {
+                if scope.start <= relocation.offset && relocation.offset < scope.end {
+                    assert!(matches!(Location::Relative(_, _), scope.variables[0].location));
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen == 2);
+    }
+}
+
+test("framed inline compilation rejects incompatible retained signatures") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let first = b.push(Node::Direct("same", [0], w));
+    b.exit = Exit::Return(b.push(Node::Direct("same", [0, first], w)));
+    let p = new Source("conflict", 1, 1);
+    let input = mapped(new Graph([b], w), [p, p, p])?;
+    assert!(compile_unwind(Native::SystemV64, input).is_err());
+}

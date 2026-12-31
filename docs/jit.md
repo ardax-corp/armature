@@ -244,10 +244,13 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
 
 1. Select `armature::jit::host()?` and create an
    `armature::image::Module::unwind(cpu)`.
-2. For each graph, use [`compile_unwind`](modules.md#inspect-a-suspended-caller)
-   and call `m.define_framed(name, inspected.body)?`. Append its rows
-   and scopes using the returned ID. Include a watch range covering
-   each call whose suspended locals you want to see.
+2. Compile the outer graph with [`inspect::compile_unwind`](modules.md#inspect-a-suspended-caller).
+   For the inner graph, use [`inline_debug::call_statements`](blocks.md#unwind-an-expanded-graph)
+   to watch the argument during the call to `probe`. Expand `forward_probe`
+   into `inspect_inner` and call `inline_debug::compile_unwind(cpu, expanded)?`.
+   For each result, call `m.define_framed(name, result.body)?`. Append
+   rows and scopes using the returned ID. Obtain the inline site list
+   from the inner result's `sites(id)` method.
 3. Create a `debug_plan` with the host page size and pass the plan, imports,
    exports, rows, scopes and [inline sites](modules.md#inspect-inline-calls)
    to `armature::jit_debug::load_debug_inline(plan, imports, exports, rows, scopes, sites)?`.

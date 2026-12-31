@@ -2,9 +2,17 @@
 // The normal graph and inliner carry no per-node debugging fields.
 use armature::Artifact;
 use armature::dwarf::Scope;
-use armature::dwarf::Variable;
+use armature::builtins::Native;
+use armature::elf_unwind::Framed;
+use armature::elf_unwind::with_profile;
+use armature::elf_unwind::prepare_frame;
+use armature::elf_unwind::scalar;
+use armature::fp::SaveMap;
+use armature::inspect_target::linux_profile;
+use armature::inspect::frame_signatures;
+use armature::ir::call_inputs;
 use armature::inspect::Watch;
-use armature::inspect::locate;
+use armature::inspect::append_scopes;
 use armature::inspect::stable;
 use armature::inspect::check_watches;
 use armature::passes::live_until;
@@ -78,7 +86,12 @@ fn mapped(Graph g, Vec<Source> positions) -> Result<Mapped, string> {
     return statements(g, positions, Vec::new());
 }
 
-fn validate_stops(Graph g, Vec<Statement> stops, Vec<Vec<Width>> types) -> Result<(), string> {
+fn validate_stops(
+    Graph g,
+    Vec<Statement> stops,
+    Vec<Vec<Width>> types,
+    bool allow_calls,
+) -> Result<(), string> {
     let cursor = 0;
     while cursor < stops.len() {
         let i = stops[cursor].block;
@@ -99,7 +112,9 @@ fn validate_stops(Graph g, Vec<Statement> stops, Vec<Vec<Width>> types) -> Resul
                 raise "invalid or overlapping inline statement";
             }
             for id in stop.before..stop.until {
-                if !stable(b.nodes[id - b.params.len()]) {
+                let node = b.nodes[id - b.params.len()];
+                if !stable(node) &&
+                   !(allow_calls && stop.until == stop.before + 1 && call_inputs(node).is_some()) {
                     raise "split inline statement around calls or temporary register changes";
                 }
             }
@@ -125,8 +140,23 @@ fn watched(Graph g, Vec<Source> positions, Vec<Stop> stops) -> Result<Mapped, st
 /// Keep watches visible to an exclusive endpoint. Accept stable operations
 /// only, so inlining cannot split a range at a call.
 fn statements(Graph g, Vec<Source> positions, Vec<Statement> stops) -> Result<Mapped, string> {
+    return prepare(g, positions, stops, false);
+}
+
+/// Also permit a single retained call as a statement. Keep the watched
+/// values live across the call and split surrounding expressions from it.
+fn call_statements(Graph g, Vec<Source> positions, Vec<Statement> stops) -> Result<Mapped, string> {
+    return prepare(g, positions, stops, true);
+}
+
+fn prepare(
+    Graph g,
+    Vec<Source> positions,
+    Vec<Statement> stops,
+    bool allow_calls,
+) -> Result<Mapped, string> {
     if stops.len() > 0 {
-        validate_stops(g, stops, checked_types(g)?)?;
+        validate_stops(g, stops, checked_types(g)?, allow_calls)?;
     } else if validate_graph(g).is_err() {
         raise "invalid source graph";
     }
@@ -237,6 +267,9 @@ fn remap_stops(
             if p.block > block || (p.block == block && p.before > before) {
                 break;
             }
+            if p.block == block && p.until > before {
+                raise "cannot expand a call covered by an inline statement";
+            }
             ordered.push(p);
             cursor += 1;
         }
@@ -271,7 +304,7 @@ fn remap_stops(
                 watches.push(new Watch(id, v.name, v.kind));
                 j += 1;
             }
-            // A validated range contains no calls. Its nodes move together
+            // No call inside this range was expanded. Its nodes move together
             // even if the block gains parameters or splits before the start.
             let length = original.until - original.before;
             stops.push(new Statement(i, before, before + length, watches));
@@ -430,14 +463,55 @@ fn compile(TargetSpec spec, Mapped input) -> Result<Output, string> {
 /// Supply the scalar profile for a custom DWARF target. It must support
 /// any calls still present after expansion, including indirect calls.
 fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
+    return compile_body(target, input, checked_types(input.graph)?, None);
+}
+
+/// One physical Linux frame with a source map for all logical frames.
+class FramedOutput {
+    pub body: Framed,
+    output: Output,
+}
+
+impl FramedOutput {
+    pub fn rows(int id) -> Vec<Line> {
+        return self.output.rows(id);
+    }
+
+    pub fn scopes(int id) -> Vec<Scope> {
+        return self.output.scopes(id);
+    }
+
+    pub fn sites(int id) -> Vec<InlineSite> {
+        return self.output.sites(id);
+    }
+}
+
+/// Capture unwind rules and source boundaries in the same layout pass.
+/// Only calls left in the expanded graph contribute external signatures.
+fn compile_unwind(Native cpu, Mapped input) -> Result<FramedOutput, string> {
+    let types = checked_types(input.graph)?;
+    let pending = frame_signatures(input.graph, types)?;
+    let (_, frames, p) = with_profile(cpu);
+    let (m, saves) = prepare_frame(p, p.machine());
+    let target = linux_profile(cpu, m, scalar(p, m));
+    let output = compile_body(target, input, types, Some(saves))?;
+    let body = Framed::capture(frames, output.artifact, input.graph, pending);
+    return Ok(new FramedOutput(body, output));
+}
+
+fn compile_body(
+    Profile target,
+    Mapped input,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+) -> Result<Output, string> {
     check_layout(input)?;
     let g = input.graph;
     if buffer_result(g.result) {
         raise "inline debugging requires a scalar result";
     }
-    let types = checked_types(g)?;
     let stops = input.stops;
-    validate_stops(g, stops, types)?;
+    validate_stops(g, stops, types, true)?;
     let cursor = 0;
     let blocks: Vec<Option<Markers>> = Vec::with_capacity(g.blocks.len());
     for b in g.blocks {
@@ -451,10 +525,15 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         for j in 0..positions.len() {
             let id = b.params.len() + j;
             if cursor < stops.len() && stops[cursor].block == i && stops[cursor].before == id {
-                // Record a point here and a zero-byte boundary at the end.
-                // This leaves source changes inside the statement visible.
-                bounds.push((id, id));
+                // Keep a single call range open in the emitter so the save
+                // and restore transitions refer to this marker index.
+                // Other ranges can contain interior source changes.
                 endpoint = stops[cursor].until;
+                if endpoint == id + 1 && call_inputs(b.nodes[j]).is_some() {
+                    bounds.push((id, endpoint));
+                } else {
+                    bounds.push((id, id));
+                }
                 cursor += 1;
                 continue;
             }
@@ -476,7 +555,7 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         target.scalar,
         g,
         types,
-        None,
+        saves,
         None,
         Some(trace),
         offsets,
@@ -498,6 +577,7 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
             if marks.ranges.len() != marks.bounds.len() {
                 raise "missing node boundary";
             }
+            let frame = 0;
             for j in 0..marks.ranges.len() {
                 let (pc, _) = marks.ranges[j];
                 if pc >= offsets[i + 1] {
@@ -513,7 +593,7 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
                 if until != SOURCE_ONLY {
                     let (_, end) = marks.ranges[j];
                     let limit = stops[cursor].until;
-                    if limit > id {
+                    if limit > until {
                         // Non-overlap bounds this search to one pass per block.
                         let k = j + 1;
                         while k < marks.bounds.len() {
@@ -536,16 +616,25 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
                     if end <= pc || end > offsets[i + 1] {
                         raise "invalid inline watch marker";
                     }
-                    let variables: Vec<Variable> = Vec::new();
-                    for v in stops[cursor].values {
-                        let location = locate(target, g.blocks[i], trace.plans[i], v)?;
-                        variables.push(new Variable(v.name, v.kind, location));
-                    }
-                    scopes.push(new Scope(0, pc, end, variables));
+                    frame = append_scopes(
+                        target,
+                        g.blocks[i],
+                        trace.plans[i],
+                        stops[cursor].values,
+                        scopes,
+                        pc,
+                        end,
+                        marks.frames,
+                        frame,
+                        j,
+                    )?;
                     cursor += 1;
                 }
                 let p = input.positions[i][id - g.blocks[i].params.len()];
                 lines.push(new Line(0, pc, p.path, p.line, p.column));
+            }
+            if frame != marks.frames.len() {
+                raise "unmatched inline call frame";
             }
         }
     }

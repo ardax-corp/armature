@@ -694,6 +694,39 @@ Run `scripts/check-inline-graph.sh --cross` to check the DWARF scopes
 on Linux and macOS targets and step through the Linux x86-64 example
 in GDB. At the exclusive endpoint GDB should no longer list the local.
 
+### Unwind an expanded graph
+
+Use `armature::inline_debug::compile_unwind(cpu, expanded)?` to compile
+a mapped graph with Linux unwind information. The physical frame and the
+inline source ranges come from the same final machine layout, including
+any retries for long branches. The returned `FramedOutput` works with
+both ELF objects and JIT images on x86-64, AArch64 and RV64.
+
+1. To inspect a caller inside a callee, use
+   `armature::inline_debug::call_statements(graph, positions, ranges)?`.
+   It accepts the same stable ranges as `statements` plus ranges covering
+   exactly one retained scalar call. If `call` is the call node's local
+   ID, use `new Statement(block, call, call + 1, watches)`. Each value
+   must be live after the call. To inspect a value only before the call,
+   use a point ending at `call`.
+2. Expand other functions as usual. The inliner rejects expansion of
+   a call covered by a call range. For a call you plan to expand, put
+   the range on a retained call inside the callee instead. The
+   [JIT example](../examples/jit_inspect.coil) expands `forward_probe`
+   while keeping its call to the native `probe`. The watch on
+   `input_value` belongs to `forward_probe`.
+3. Compile the expanded graph and pass `result.body` to
+   `define_framed` on a matching `Module::unwind(cpu)`. Use the returned
+   definition ID for `result.rows(id)`, `result.scopes(id)` and
+   `result.sites(id)`. A single call can produce several scopes as
+   registers are saved and the stack pointer changes. Keep all three
+   lists independent.
+4. For [ELF](modules.md#inspect-a-suspended-caller), pass the three
+   lists to `finish_debug_inline`. For a [JIT image](jit.md#inspect-suspended-jit-callers),
+   use `load_debug_inline` with the module's debug plan. Only physical
+   frames are registered with the system unwinder. The debugger uses
+   the inline sites to reconstruct the logical call chain.
+
 ## Passing private fields to a fixed callee
 
 Use `armature::field_calls::FieldCall` when you control both ends of a
