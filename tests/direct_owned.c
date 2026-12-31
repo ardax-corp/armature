@@ -44,29 +44,18 @@ H test_read(H h, H i) {
     return bits;
 }
 
-#ifdef WALK_JOIN
-#include <unwind.h>
-int main(void);
-static _Unwind_Reason_Code visit(struct _Unwind_Context *context, void *data) {
-    unsigned *depth = data;
-    uintptr_t pc = _Unwind_GetRegionStart(context);
-    if (*depth == 1) {
-        if (pc != (uintptr_t)main) __builtin_trap();
-        *depth = 2;
-        return _URC_END_OF_STACK;
-    }
-    if (pc == (uintptr_t)measure || pc == (uintptr_t)pick_double ||
-        pc == (uintptr_t)pick_flag || pc == (uintptr_t)choose_row ||
-        pc == (uintptr_t)mixed_row) *depth = 1;
-    return _URC_NO_REASON;
+#ifdef WALK_OWNER
+static int generated_frame(uintptr_t pc) {
+    return pc == (uintptr_t)measure || pc == (uintptr_t)pick_double ||
+           pc == (uintptr_t)pick_flag || pc == (uintptr_t)choose_row ||
+           pc == (uintptr_t)mixed_row;
 }
+#include "walk_owner.h"
 #endif
 
 void test_release(H h) {
-#ifdef WALK_JOIN
-    unsigned depth = 0;
-    _Unwind_Backtrace(visit, &depth);
-    if (depth != 2) __builtin_trap();
+#ifdef WALK_OWNER
+    check_stack();
 #endif
     if (!live || live != h) __builtin_trap();
     record(6);

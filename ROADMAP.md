@@ -102,8 +102,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and [scalar writes](docs/coil.md#write-scalar-vectors-directly).
    [A selected row](docs/coil.md#use-a-temporary-vector-owner) can have
    one temporary owner with explicit cleanup on success and bounds failure.
-   Extend it to managed element replacement and multiple live owners while
-   preserving source locations.
+   [Managed element replacement](docs/coil.md#replace-managed-vector-elements-directly)
+   handles borrowed strings and rows, including a consuming row entry with
+   two live owners. Extend cleanup to longer sequences and nested calls
+   while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)

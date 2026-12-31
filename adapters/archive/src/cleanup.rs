@@ -1,7 +1,7 @@
 //! Recognize counted MIR lifetimes that can be expressed with explicit
 //! ownership edges. Unrecognized cleanup must never be silently discarded.
 use compiler::native_mir::{
-    BlockId, MirCastKind as Cast, MirConst, MirFunc, MirInst as Inst, MirTy as Ty, Terminator, ValueId,
+    BlockId, MirCastKind as Cast, MirConst, MirFunc, MirGcKind, MirInst as Inst, MirTy as Ty, Terminator, ValueId,
 };
 use std::collections::HashSet;
 
@@ -85,9 +85,144 @@ impl OwnerJoin {
     }
 }
 
+// The store takes the prepared owner. Its source may name a different
+// object after copy-on-write or string compaction.
+pub struct Replacement {
+    pub retain: ValueId,
+    pub keep: Option<ValueId>,
+    pub store: ValueId,
+    pub drops: Option<(ValueId, ValueId)>,
+}
+
+impl Replacement {
+    pub fn find(f: &MirFunc, owning: bool) -> Result<Option<Self>, String> {
+        if f.homes.is_empty() { return Ok(None); }
+        let ([b], [outer, index, input]) = (f.blocks.as_slice(), f.params.as_slice())
+            else { return Ok(None) };
+        if !b.insts.iter().any(|op| matches!(op, Inst::StoreIndex { owned: Some(_), .. })) {
+            return Ok(None);
+        }
+        let bad = "unsupported managed replacement or cleanup";
+        if f.ty(*outer) != Ty::HeapRef || f.ty(*index) != Ty::I64 || f.ty(*input) != Ty::HeapRef
+            || f.ret_ty != Some(Ty::I64)
+        {
+            return Err(bad.into());
+        }
+        let ops = if owning {
+            let [Inst::Cast { dest, kind: Cast::Word, src, to: Ty::I64 },
+                 Inst::HomeStore { home: 0, value, .. }, rest @ ..] = b.insts.as_slice()
+                else { return Err(bad.into()) };
+            if src != outer || dest != value { return Err(bad.into()); }
+            rest
+        } else {
+            b.insts.as_slice()
+        };
+        let (retain, keep, saved, stored, rest) = match ops {
+            [Inst::Cow { dest, src, unique: false, field: None },
+             Inst::GcBarrier { dest: alias, kind: MirGcKind::Safepoint, object },
+             Inst::RcInc { dest: rc, src: share, guard: None }, rest @ ..]
+                if src == input && dest == object && dest == share =>
+                (*rc, None, dest, alias, rest),
+            [Inst::RcInc { dest: rc, src, guard: None },
+             Inst::HostInvoke { dest, dest_hi: None, native_id: common::STRING_KEEP_ID,
+                                layout: 0, args }, rest @ ..]
+                if !owning && src == input && args.as_slice() == [*input] =>
+                (*rc, Some(*dest), dest, dest, rest),
+            _ => return Err(bad.into()),
+        };
+        let [Inst::Cast { dest: word, kind: Cast::Word, src, to: Ty::I64 },
+             Inst::HomeStore { home, value, .. }, middle @ ..,
+             Inst::Const { dest: zero, c: MirConst::I64(0) },
+             Inst::HomeStore { home: clear, value: v, .. },
+             Inst::Const { dest: unit, c: MirConst::I64(0) }] = rest else { return Err(bad.into()) };
+        if src != saved || word != value || *home != u16::from(owning) || home != clear || zero != v
+            || !matches!(&b.term, Some(Terminator::Return { lo: Some(x), hi: None, more })
+                if x == unit && more.is_empty())
+        {
+            return Err(bad.into());
+        }
+        let (op, drops) = match middle {
+            [op] if !owning => (op, None),
+            [Inst::RcDec { dest: a, src, guard: None }, op,
+             Inst::Const { dest: z, c: MirConst::I64(0) },
+             Inst::HomeStore { home: 0, value: w, .. },
+             Inst::RcDec { dest: b, src: xs, guard: None }]
+                if owning && src == input && xs == outer && z == w => (op, Some((*a, *b))),
+            _ => return Err(bad.into()),
+        };
+        let Inst::StoreIndex { dest, array, index: at, value: new, scalar: false,
+                               owned: Some(owner), .. } = op else { return Err(bad.into()) };
+        if array != outer || at != index || new != stored || owner != stored {
+            return Err(bad.into());
+        }
+        verify_cleanup(f, (0..=*home).collect())?;
+        // The consuming failure path drops the destination before the
+        // prepared child. A set of home numbers alone cannot prove order.
+        if owning && !matches!(f.cleanup.as_ref().and_then(|p| p.blocks[0].insts.first()),
+                              Some(Inst::HomeLoad { home: 0, .. })) {
+            return Err(bad.into());
+        }
+        Ok(Some(Self { retain, keep, store: *dest, drops }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn single_drop() -> Box<MirFunc> {
+        let mut pad = MirFunc::new("cleanup");
+        pad.blocks[0].insts = vec![
+            Inst::HomeLoad { dest: ValueId(0), home: 0 },
+            Inst::RcDec { dest: ValueId(1), src: ValueId(0), guard: None },
+            Inst::HostInvoke { dest: ValueId(2), dest_hi: None, native_id: common::UNWIND_RESUME_ID,
+                               layout: 0, args: vec![] },
+            Inst::Const { dest: ValueId(3), c: MirConst::I64(0) },
+        ];
+        pad.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        Box::new(pad)
+    }
+
+    #[test]
+    fn replacement_checks_the_actual_owner_not_just_the_slot() {
+        let mut f = MirFunc::new("write");
+        f.types = vec![Ty::HeapRef, Ty::I64, Ty::HeapRef, Ty::HeapRef, Ty::HeapRef,
+                       Ty::Bool, Ty::I64, Ty::Bool, Ty::HeapRef, Ty::I64, Ty::Bool, Ty::I64];
+        f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+        f.ret_ty = Some(Ty::I64);
+        f.homes.push(Ty::I64);
+        f.cleanup = Some(single_drop());
+        f.blocks[0].insts = vec![
+            Inst::Cow { dest: ValueId(3), src: ValueId(2), unique: false, field: None },
+            Inst::GcBarrier { dest: ValueId(4), kind: MirGcKind::Safepoint, object: ValueId(3) },
+            Inst::RcInc { dest: ValueId(5), src: ValueId(3), guard: None },
+            Inst::Cast { dest: ValueId(6), kind: Cast::Word, src: ValueId(3), to: Ty::I64 },
+            Inst::HomeStore { dest: ValueId(7), home: 0, value: ValueId(6) },
+            Inst::StoreIndex { dest: ValueId(8), array: ValueId(0), index: ValueId(1),
+                value: ValueId(4), unchecked: true, scalar: false, owned: Some(ValueId(4)) },
+            Inst::Const { dest: ValueId(9), c: MirConst::I64(0) },
+            Inst::HomeStore { dest: ValueId(10), home: 0, value: ValueId(9) },
+            Inst::Const { dest: ValueId(11), c: MirConst::I64(0) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(11)), hi: None, more: vec![] });
+        let plan = Replacement::find(&f, false).unwrap().unwrap();
+        assert_eq!(plan.store, ValueId(8));
+        assert!(Replacement::find(&f, true).is_err());
+        for (i, replacement) in [
+            (0, Inst::Cow { dest: ValueId(3), src: ValueId(2), unique: true, field: None }),
+            (1, Inst::GcBarrier { dest: ValueId(4), kind: MirGcKind::Safepoint, object: ValueId(2) }),
+            (2, Inst::RcInc { dest: ValueId(5), src: ValueId(2), guard: None }),
+            (5, Inst::StoreIndex { dest: ValueId(8), array: ValueId(0), index: ValueId(1),
+                value: ValueId(4), unchecked: false, scalar: false, owned: Some(ValueId(2)) }),
+            (7, Inst::HomeStore { dest: ValueId(10), home: 0, value: ValueId(6) }),
+        ] {
+            let original = std::mem::replace(&mut f.blocks[0].insts[i], replacement);
+            assert!(Replacement::find(&f, false).is_err());
+            f.blocks[0].insts[i] = original;
+        }
+        f.cleanup = None;
+        assert!(Replacement::find(&f, false).is_err());
+    }
 
     #[test]
     fn owner_join_requires_matching_retain_clear_drop_and_pad() {
@@ -112,16 +247,7 @@ mod tests {
         ];
         tail.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
         f.blocks.push(tail);
-        let mut pad = MirFunc::new("cleanup");
-        pad.blocks[0].insts = vec![
-            Inst::HomeLoad { dest: ValueId(0), home: 0 },
-            Inst::RcDec { dest: ValueId(1), src: ValueId(0), guard: None },
-            Inst::HostInvoke { dest: ValueId(2), dest_hi: None, native_id: common::UNWIND_RESUME_ID,
-                               layout: 0, args: vec![] },
-            Inst::Const { dest: ValueId(3), c: MirConst::I64(0) },
-        ];
-        pad.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
-        f.cleanup = Some(Box::new(pad));
+        f.cleanup = Some(single_drop());
         assert!(OwnerJoin::find(&f).unwrap().is_some());
         for (i, replacement) in [
             (3, Inst::ArrayLen { dest: ValueId(5), array: ValueId(0) }),

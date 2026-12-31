@@ -72,6 +72,7 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
             // Counting inserts retain/release nodes after source mapping.
             // Attribute these to the exit they implement, then the entry.
             let origin = position(mir.op_loc(dest)).or_else(|| match inst {
+                MirInst::HostInvoke { native_id: common::STRING_KEEP_ID, .. } if checked => entry,
                 MirInst::RcInc { .. } | MirInst::RcDec { .. } => position(mir.term_loc(block)).or(entry),
                 _ => None,
             });

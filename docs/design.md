@@ -277,6 +277,28 @@ The check stays in source order even for an unchecked MIR store because
 the interface carries no proof about intervening calls or changes to
 the backing storage.
 
+[Managed element replacement](coil.md#replace-managed-vector-elements-directly)
+uses ordinary imports, an unsigned comparison and two ownership edges.
+The [producer](../adapters/archive/src/cleanup.rs) validates that the
+saved row and the stored safepoint alias name the same allocation. For
+text it checks the exact string keep operation and the owner it receives.
+The success edge consumes the prepared child in the store. The failure
+edge follows the validated cleanup order, then reports and traps. The
+consuming row entry carries both the outer owner and the prepared child
+through the branch. This needs no new target operation or type tag.
+The x86-64 Linux fixture walks the stack from the preparation, length,
+store and release hooks, including both drops on the consuming failure
+path. It checks that unwinding resumes in the caller.
+
+ELF function sizes in bytes with optimization and unwind tables enabled,
+without a reporter or source lines, exclude runtime helpers.
+
+| Target | `replace` | `replace$own` | `write_text` |
+| --- | ---: | ---: | ---: |
+| x86-64 | 140 | 253 | 179 |
+| AArch64 | 136 | 232 | 172 |
+| RV64 | 200 | 320 | 244 |
+
 The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
 The table counts dynamic operations during one `typed_attempt` call,
 excluding setup and teardown. A move to fresh storage on every append

@@ -78,7 +78,7 @@ mixed_link() {
     python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" >"$work/ids"
     mapfile -t ids <"$work/ids"
     expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_index
-            --globalize-symbol=coil_native_store_index)
+            --globalize-symbol=coil_native_store_index --globalize-symbol=coil_native_cow --globalize-symbol=coil_native_host)
     weaken=()
     defines=("$@")
     for i in "${!ids[@]}"; do
@@ -126,7 +126,7 @@ check_operators() {
             for obj in "$work/$arch.o" "$work/checked.o"; do
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
             done
-            if [[ $fixture == direct_owned ]]; then
+            if [[ $fixture == direct_owned || $fixture == direct_replace || $fixture == direct_keep ]]; then
                 python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" - "$fixture"
             elif [[ $fixture != direct_arrays ]]; then
                 scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
@@ -198,3 +198,30 @@ check_operators direct_owned "${1:-}"
 macros=(OWN_CHOOSE OWN_MIXED OWN_MEASURE OWN_DOUBLE OWN_FLAG)
 counts='borrows 7 reads 4 retains 8 releases 8 lengths 15'
 mixed_link -DOWNED -DELEMENTS
+
+src=adapters/fixtures/nested.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+roots='replace,replace$own'
+base=(--array-len test_length --release test_release --array-replace test_replace)
+hooks=(--typed "${base[@]}" --share-row test_share)
+reject 'requires --share-row' "$work/input.ccoil" replace x86_64 "${base[@]}"
+reject 'requires --array-replace' "$work/input.ccoil" replace x86_64 --array-len size --share-row share
+check_operators direct_replace "${1:-}"
+names=('replace$own')
+macros=(TAKE_ROW)
+counts='stores 1 retains 1 releases 3 lengths 1'
+mixed_link -DREPLACE_ROW
+
+src=adapters/fixtures/text_rows.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+roots=write_text
+hooks=(--typed "${base[@]}" --retain-return test_retain --keep-text test_keep)
+reject 'requires --keep-text' "$work/input.ccoil" write_text x86_64 "${base[@]}" --retain-return retain
+reject 'requires --retain-return' "$work/input.ccoil" write_text x86_64 "${base[@]}" --keep-text compact
+check_operators direct_keep "${1:-}"
+names=(write_text)
+macros=(PUT_TEXT)
+counts='stores 1 retains 1 releases 1 lengths 1'
+mixed_link -DKEEP_TEXT

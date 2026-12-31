@@ -60,7 +60,32 @@ void test_write(long handle, long index, long bits) {
 }
 #endif
 
+#if defined(REPLACE_ROW) || defined(KEEP_TEXT)
+extern long coil_native_store_index(long, long, long, long);
+static int stores;
+void test_replace(long outer, long index, long child) {
+    ++stores;
+    // The native helper acquires its own reference for the slot.
+    coil_native_store_index(direct_context, outer, index, child);
+    test_release(child);
+}
+#ifdef REPLACE_ROW
+extern long coil_native_cow(long, long, long);
+long test_share(long child) {
+    return test_retain(coil_native_cow(direct_context, child, 0));
+}
+#else
+extern long coil_native_host(long, long, long, const long *, long);
+long test_keep(long child) {
+    return coil_native_host(direct_context, 245, 0, &child, 1);
+}
+#endif
+#endif
+
 __attribute__((destructor)) static void report(void) {
+#if defined(REPLACE_ROW) || defined(KEEP_TEXT)
+    fprintf(stderr, "stores %d ", stores);
+#endif
 #ifdef ELEMENTS
     fprintf(stderr, "borrows %d ", borrows);
 #endif

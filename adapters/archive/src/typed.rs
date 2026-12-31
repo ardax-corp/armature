@@ -1,6 +1,6 @@
 //! Translate a scalar subset of Coil MIR to the public typed 1.14
 //! protocol. No archive encoding, target registers or stack offsets here.
-use crate::cleanup::OwnerJoin;
+use crate::cleanup::{OwnerJoin, Replacement};
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
     BlockId, MirAllocKind, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
@@ -227,6 +227,9 @@ pub struct Imports {
     read: Option<String>,
     borrow: Option<String>,
     write: Option<String>,
+    replace: Option<String>,
+    share: Option<String>,
+    keep: Option<String>,
     array: Option<String>,
 }
 
@@ -234,6 +237,7 @@ impl Imports {
     pub fn managed(&self) -> bool {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
             || self.read.is_some() || self.borrow.is_some() || self.write.is_some() || self.array.is_some()
+            || self.replace.is_some() || self.share.is_some() || self.keep.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -244,6 +248,9 @@ impl Imports {
             "--array-borrow" => &mut self.borrow,
             "--array-read" => &mut self.read,
             "--array-write" => &mut self.write,
+            "--array-replace" => &mut self.replace,
+            "--share-row" => &mut self.share,
+            "--keep-text" => &mut self.keep,
             "--array-new" => &mut self.array,
             _ => return Err(format!("unknown handle hook {flag}")),
         };
@@ -267,6 +274,9 @@ struct Calls<'a> {
     read: Option<i64>,
     borrow: Option<i64>,
     write: Option<i64>,
+    replace: Option<i64>,
+    share: Option<i64>,
+    keep: Option<i64>,
     array: Option<i64>,
 }
 
@@ -476,6 +486,9 @@ impl Group {
             borrow: group.hook(&imports.borrow, BORROW, &[BORROW, 3])?,
             read: group.hook(&imports.read, 3, &[BORROW, 3])?,
             write: group.hook(&imports.write, 6, &[BORROW, 3, 3])?,
+            replace: group.hook(&imports.replace, 6, &[BORROW, 3, OWNER])?,
+            share: group.hook(&imports.share, OWNER, &[BORROW])?,
+            keep: group.hook(&imports.keep, OWNER, &[OWNER])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
@@ -495,10 +508,87 @@ impl Group {
         Ok(group)
     }
 
+    fn replacement(&mut self, plan: Replacement, index: usize, lines: bool, calls: &Calls)
+        -> Result<i64, String>
+    {
+        let length = calls.length.ok_or("managed replacement requires --array-len")?;
+        let replace = calls.replace.ok_or("managed replacement requires --array-replace")?;
+        let release = calls.release.ok_or("managed replacement requires --release")?;
+        let out = &mut self.words;
+        let mut mark = |v, pos: usize| {
+            if lines { self.sites.insert((index, v), pos as i64); }
+        };
+        // Parameters are the destination, index and source. Acquire the new
+        // owner before releasing the source, even when both words are equal.
+        let owned = plan.drops.is_some();
+        let preparation = 1 + i64::from(owned || plan.keep.is_some());
+        let length_id = 3 + preparation;
+        out.extend([3, preparation + 2]); // prepare, query length, compare
+        mark(plan.retain, out.len());
+        let child = if let Some(keep) = plan.keep {
+            let retain = calls.retain.ok_or("string replacement requires --retain-return")?;
+            let compact = calls.keep.ok_or("string replacement requires --keep-text")?;
+            out.extend([CALL, retain, 1, 2]);
+            mark(keep, out.len());
+            out.extend([CALL, compact, 1, 3]);
+            4
+        } else {
+            let share = calls.share.ok_or("row replacement requires --share-row")?;
+            out.extend([CALL, share, 1, 2]);
+            3
+        };
+        if let Some((drop, _)) = plan.drops {
+            mark(drop, out.len());
+            out.extend([CALL, release, 1, 2]);
+        }
+        mark(plan.store, out.len());
+        out.extend([CALL, length, 1, 0, compare(Ty::I64, Cmp::ULt)?, 1, length_id]);
+        out.extend([BRANCH, length_id + 1, 1, 3, 0, 1, child]);
+        if owned { out.extend([2, 2, 0, child]); } else { out.extend([2, 1, child]); }
+
+        // Success transfers the temporary to the vector, including when
+        // replacing a slot with the same object. Unit is the zero word.
+        out.extend([3, if owned { OWNER } else { BORROW }, 3, OWNER, 2 + i64::from(owned)]);
+        let store = out.len() as i64;
+        out.extend([CALL, replace, 3, 0, 1, 2]);
+        if let Some((_, drop)) = plan.drops {
+            mark(drop, out.len());
+            out.extend([CALL, release, 1, 0]);
+        }
+        out.extend([CONST, 3, 0, RETURN, 4 + i64::from(owned)]);
+
+        // Failure has no store. Discharge every remaining obligation
+        // before reporting, since the reporter is allowed to terminate.
+        let n = 1 + i64::from(owned);
+        out.push(n);
+        if owned { out.push(OWNER); }
+        out.extend([OWNER, n + 2 + i64::from(calls.reporter >= 0)]);
+        if let Some((_, drop)) = plan.drops {
+            if lines { self.extra_sites.insert((index, drop), [out.len() as i64, 0, 0]); }
+            out.extend([CALL, release, 1, 0]);
+        }
+        if lines {
+            self.extra_sites.insert((index, plan.keep.unwrap_or(plan.retain)), [out.len() as i64, 0, 0]);
+        }
+        out.extend([CALL, release, 1, n - 1, CONST, 3, 5, CONST, 3, plan.store.0 as i64]);
+        let reason = 2 * n;
+        let mut report = 0;
+        if calls.reporter >= 0 {
+            report = out.len() as i64;
+            out.extend([CALL, calls.reporter, 2, reason, reason + 1]);
+        }
+        if lines { self.extra_sites.insert((index, plan.store), [store, report, out.len() as i64]); }
+        out.extend([TRAP, reason, reason + 1]);
+        Ok(0)
+    }
+
     fn body(
         &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &Calls,
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
+        if let Some(plan) = Replacement::find(f, owned)? {
+            return self.replacement(plan, index, lines, calls);
+        }
         let join = OwnerJoin::find(f)?;
         let skipped = if join.is_some() { Vec::new() } else { loader_values(f)? };
         let Flow { live, starts, local_borrows } = analyze(f, join)?;
@@ -875,6 +965,7 @@ mod tests {
         let calls = Calls {
             labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
+            replace: None, share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
         };
         group.body(f, 0, false, false, &calls)?;

@@ -1212,6 +1212,9 @@ owns the object representation and provides these C functions.
 | [`--array-borrow child`](#read-managed-elements-directly) | `H child(H h, int64_t index)` | Borrow an in-range managed element through the enclosing call |
 | [`--array-read get`](#read-scalar-vectors-directly) | `int64_t get(H h, int64_t index)` | Borrow a vector and return one element as raw bits |
 | [`--array-write put`](#write-scalar-vectors-directly) | `void put(H h, int64_t index, int64_t bits)` | Update one scalar element in a borrowed vector |
+| [`--share-row share`](#replace-managed-vector-elements-directly) | `H share(H row)` | Borrow a row and return one owned copy-on-write share |
+| [`--keep-text compact`](#replace-managed-vector-elements-directly) | `H compact(H text)` | Consume a string owner and return one owner, possibly for a compact copy |
+| [`--array-replace put_owned`](#replace-managed-vector-elements-directly) | `void put_owned(H vector, int64_t index, H child)` | Borrow the vector, consume one child owner and release the old element |
 | [`--array-new make`](#allocate-scalar-vectors-directly) | `H make(const uint64_t *words, int64_t count, int64_t storage)` | Copy the elements and return one owned vector, or zero on failure |
 
 The hooks must return normally. These ordinary C calls have no implicit
@@ -1443,9 +1446,69 @@ original typed value. The example functions return Coil unit (a zero word).
 Each store checks bounds before invoking the hook. Failure reports the
 same reason and site convention as reads. Earlier effects remain visible.
 In `swap`, both reads precede both writes, so an invalid second index
-leaves the vector unchanged. Only scalar stores without ownership transfer
-are supported. For a minimal host implementation, see
+leaves the vector unchanged. Use `--array-write` only for scalar stores
+without ownership transfer. For a minimal host implementation, see
 [direct_writes.c](../tests/direct_writes.c).
+
+### Replace managed vector elements directly
+
+Use `--array-replace` with `--array-len` and `--release` for a single
+assignment of a vector row or string to an indexed slot. The generated
+entry takes three arguments, `(H vector, int64_t index, H value)`, and
+returns zero for Coil unit. Supply a live vector that permits mutation.
+The vector must keep its length through the store. Any
+[borrowed projections](handoff.md#borrowed-projections-114) must remain
+valid through their enclosing calls, even if an alias updates a slot.
+
+| Entry | Caller supplies | Preparation before checking the index |
+| --- | --- | --- |
+| `replace` | Borrowed vector and row | `--share-row` acquires one owner of a shareable row, copying a pinned row if needed |
+| `replace$own` | One owner of the vector and one of the row | Acquire the share, then release the incoming row owner |
+| `write_text` | Borrowed vector and string | `--retain-return` acquires a temporary owner and `--keep-text` consumes it, returning one owner |
+
+Both preparation hooks must return a valid owner. They may return the
+same handle or a different one. Keep the original string buffer or copy
+a small view according to the host's retention policy. The hooks must
+return normally. This interface has no recoverable allocation failure
+result for these operations.
+
+On success the replacement hook takes the prepared owner. Install it
+and release the previous slot owner exactly once, even for equal handles.
+If an existing runtime store acquires its own reference, release the
+prepared owner inside the wrapper after the store. See the
+[Coil runtime bridge](../tests/direct_handles_runtime.c).
+
+On a bounds failure, the replacement hook never runs. The generated code
+releases the prepared owner before reporting reason 5 and the MIR store
+destination. The consuming entry also releases the vector owner, after
+the store on success or before the prepared owner on failure. The
+original slot is unchanged on failure. Execution traps if the reporter
+returns.
+
+After [building the host](#build-and-try-the-rust-host), run these
+examples on x86-64 Linux. The [test runtime](../tests/replacement.h)
+exercises distinct and aliased values, with and without copying.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/nested.coil 'replace,replace$own' x86_64 report --typed \
+    --array-len test_length --array-replace test_replace --share-row test_share \
+    --release test_release --debug-lines --optimize --unwind-tables >target/direct-replace.o
+cc -std=c11 -O2 tests/direct_replace.c target/direct-replace.o -o target/direct-replace
+target/direct-replace
+
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/text_rows.coil write_text x86_64 report --typed \
+    --array-len test_length --array-replace test_replace --keep-text test_keep \
+    --retain-return test_retain --release test_release --debug-lines --optimize \
+    --unwind-tables >target/direct-keep.o
+cc -std=c11 -O2 tests/direct_keep.c target/direct-keep.o -o target/direct-keep
+target/direct-keep
+```
+
+The producer accepts the complete single-block Coil preparation, store
+and cleanup sequences for these entries. It rejects arbitrary host
+calls, uniqueness assertions and mismatched cleanup records.
 
 ### Use captured bodies in a Rust driver
 

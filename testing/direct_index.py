@@ -24,13 +24,23 @@ def readelf(option):
 
 borrows = retains = releases = extra_lengths = Counter()
 images = [(obj, [])]
-if fixture == "direct_owned":
+extra_calls = []
+if fixture in ("direct_replace", "direct_keep"):
+    assert reference == "-"
+    text = fixture == "direct_keep"
+    source = "text_rows" if text else "nested"
+    reads = writes = Counter()
+    failures = extra_lengths = Counter({5: 1 if text else 2})
+    releases = Counter({5: 1 if text else 5})
+    extra_calls = [("test_replace", failures), ("test_keep" if text else "test_share", failures)]
+    if text:
+        retains = failures
+    define = "BAD_REPLACE"
+    # Both original and copied children, with borrowed and consuming calls.
+    cases = [(2346, 5, 3)] * 4 if text else [(146, 5, 5)] * 4 + [(18476, 5, 5)] * 4
+elif fixture == "direct_owned":
     # The format 35 importer does not handle these owning joins.
     assert reference == "-"
-    if arch == "x86_64":
-        images = [(obj, ["-DWALK_JOIN"])]
-        subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, "tests/direct_owned.c",
-                        obj, "-DWALK_JOIN"], check=True, timeout=30)
     source = "direct_owned"
     borrows = Counter([6, 8, 16, 26, 28, 36, 38, 46, 48])
     retains = Counter([5, 5, 15, 15, 25, 25, 35, 35, 45, 45])
@@ -72,7 +82,7 @@ rows = re.findall(rf"{source}\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
 lines = {int(pc, 0): int(line) for line, pc in rows}
 for name, expected in [("test_length", reads + writes + borrows + extra_lengths),
                        ("test_borrow", borrows), ("test_retain", retains), ("test_read", reads),
-                       ("test_release", releases), ("test_write", writes), ("report", failures)]:
+                       ("test_release", releases), ("test_write", writes), ("report", failures)] + extra_calls:
     calls = [int(r[0], 16) - (machine == 62) for r in map(str.split, readelf("-Wr").splitlines())
              if len(r) >= 5 and r[4] == name]
     assert Counter(lines[pc] for pc in calls) == expected, (arch, name, lines)
@@ -86,7 +96,11 @@ for name, code in functions(Path(obj), machine).items():
 assert traps == failures, (arch, traps)
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-if fixture != "direct_owned":
+if reference == "-" and arch == "x86_64":
+    images = [(obj, ["-DWALK_OWNER"])]
+    subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",
+                    obj, "-DWALK_OWNER"], check=True, timeout=30)
+if reference != "-":
     images.append((reference, ["-DARCHIVE"]))
 # Each record carries hook activity, reason and MIR destination.
 for case, expected in enumerate(cases):

@@ -7,7 +7,11 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef OWNED
+#ifdef REPLACE_ROW
+wrap TAKE_ROW, replace$own
+#elif defined(KEEP_TEXT)
+wrap PUT_TEXT, write_text
+#elif defined(OWNED)
 wrap OWN_CHOOSE, choose_row
 wrap OWN_MIXED, mixed_row
 wrap OWN_MEASURE, measure
