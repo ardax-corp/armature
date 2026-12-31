@@ -36,7 +36,7 @@ const TRAP: i64 = 4;
 const CHECK_OWNER: i64 = 6;
 const TRY_OWNER: i64 = 10;
 const SLOT: i64 = 98;
-const STORE: i64 = 91;
+pub(crate) const STORE: i64 = 91;
 const FEATURE_MEMORY: i64 = 32;
 const FEATURE_SLOTS: i64 = 64;
 const FEATURE_TRY_OWNER: i64 = 256;
@@ -305,6 +305,7 @@ impl Imports {
 }
 
 struct Calls<'a> {
+    memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
     reporter: i64,
     math: [Option<i64>; MATH.len()],
@@ -447,7 +448,7 @@ impl Group {
     }
 
     pub fn encode(
-        bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports,
+        bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str,
     ) -> Result<Self, String> {
         let mut group = Self {
             imports: Vec::new(),
@@ -526,6 +527,7 @@ impl Group {
         }
         let calls = Calls {
             labels, reporter, math,
+            memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
             first: imports.bindings.signatures(&mut group.words, &mut group.imports, imports.memory)?,
             retain: group.hook(&imports.retain, OWNER, &[BORROW])?,
@@ -981,6 +983,12 @@ impl Group {
                         next += 1;
                         continue;
                     }
+                    Inst::HostInvoke { native_id: common::MEM_LOAD8_ID..=common::MEM_STORE64_ID, .. } => {
+                        calls.memory.emit(f, inst, id, out, &mut next)?;
+                        features |= FEATURE_MEMORY;
+                        ids.insert(dest, next - 1);
+                        continue;
+                    }
                     Inst::ExternCall { .. } => {
                         if skipped.is_empty() { return Err("missing extern loader".into()); }
                         let site = calls.bindings.emit(f, inst, calls.first, id, out, &mut next)?;
@@ -1085,6 +1093,7 @@ mod tests {
         f.verify()?;
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
+            memory: crate::raw::Access::Disabled,
             labels, reporter: -1, math: [None; MATH.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, keep: None,

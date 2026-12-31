@@ -4927,6 +4927,9 @@ and multiword returns require additional runtime integration.
 
 ### Compile raw memory operations
 
+For the in-process host, [compile raw loads and stores directly](direct-memory.md)
+with `--typed --allow-memory`. This grants memory access to all source modules.
+
 For a trusted module using `mem::raw`, explicitly enable memory access
 both when compiling Coil source and when importing its MIR. For example,
 after [building the archive driver](#compile-selected-functions-from-a-coil-archive)

@@ -19,11 +19,15 @@ fn triple(target: &str) -> Result<&'static str, String> {
 }
 
 pub fn compile(
-    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool, libc: bool, managed: bool,
+    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool, libc: bool,
+    imports: &crate::typed::Imports,
 ) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, common::ProgramDebug), String> {
     let mut pipeline = Pipeline::new();
     let mut grants = pipeline.host_grants().clone();
     grants.allow_libc = libc;
+    if imports.memory {
+        grants.allow_memory.push(String::new()); // --allow-memory for all source modules
+    }
     grants.target = Some(triple(target)?.into());
     pipeline.set_host_grants(grants);
     pipeline.bind_project_root(std::env::current_dir().map_err(|e| e.to_string())?, roots);
@@ -37,7 +41,7 @@ pub fn compile(
     }
     let bodies = native_mir::take_native_capture();
     pipeline.finish_reporting().map_err(|e| e.to_string())?;
-    if managed && pipeline.memory() != common::MemoryStrategy::Counting {
+    if imports.managed() && pipeline.memory() != common::MemoryStrategy::Counting {
         return Err("handle hooks require reference-counted Coil MIR".into());
     }
     native_mir::archive::validate_memory_hooks(&bodies, pipeline.memory())?;

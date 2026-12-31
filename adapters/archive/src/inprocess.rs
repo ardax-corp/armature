@@ -4,6 +4,7 @@ mod cleanup;
 mod frontend;
 mod externs;
 mod locations;
+mod raw;
 mod selection;
 mod typed;
 
@@ -67,7 +68,7 @@ fn run() -> Result<(), String> {
         return Err("--libm requires --typed in the in-process host".into());
     }
     let (bodies, ids, debug) = if source {
-        frontend::compile(path, target, roots, lines, typed, libc, imports.managed())?
+        frontend::compile(path, target, roots, lines, typed, libc, &imports)?
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;

@@ -43,6 +43,9 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
                 // In the typed subset these are validated loader reads,
                 // removed together with the corresponding release sequence.
                 MirInst::LoadStatic { .. } if checked => continue,
+                // Inlined memory accesses have no call or trap site.
+                MirInst::HostInvoke { native_id: common::MEM_LOAD8_ID..=common::MEM_STORE64_ID, .. }
+                    if checked => continue,
                 MirInst::Index { dest, .. } | MirInst::StoreIndex { dest, .. }
                 | MirInst::ArrayLen { dest, .. }
                 | MirInst::Alloc { dest, .. } if checked => *dest,
