@@ -1,0 +1,145 @@
+// The allocation graph contains real inputs followed by private uses.
+// Legalize it once so even an owner with no ordinary uses is threaded
+// through new division-loop edges. Recover the original ABI at the end.
+use armature::cleanup_plan::scalar_inputs;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::passes::remap_node;
+use armature::wide_div::needs_loop;
+
+// Division expansion removes unreachable blocks, retaining the layout
+// order of surviving calls. Other legalizations preserve all calls.
+fn source_sites(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<(int, string, Vec<(int, string)>)> entries,
+) -> Result<Vec<(int, int, int)>, Error> {
+    let rank: Vec<int> = Vec::new();
+    for b in 0..g.blocks.len() {
+        if needs_loop(g.blocks[b].nodes, types[b]) {
+            let flow = analyze_flow(g.blocks)?;
+            rank = flow.rank;
+            break;
+        }
+    }
+    let sites: Vec<(int, int, int)> = Vec::with_capacity(entries.len());
+    let ordinal = 0;
+    let live = 0;
+    for b in 0..g.blocks.len() {
+        let nodes = g.blocks[b].nodes;
+        let reachable = rank.len() == 0 || rank[b] >= 0;
+        for i in 0..nodes.len() {
+            if scalar_inputs(nodes[i]).is_none() {
+                continue;
+            }
+            let (expected, _, _) = entries[sites.len()];
+            if ordinal == expected {
+                if !reachable {
+                    raise Error::Unsupported("cleanup call removed by division lowering");
+                }
+                sites.push((live, b, i));
+                if sites.len() == entries.len() {
+                    return Ok(sites);
+                }
+            }
+            ordinal += 1;
+            if reachable {
+                live += 1;
+            }
+        }
+    }
+    raise Error::BadBody;
+}
+
+fn restore_calls(
+    Graph original,
+    Vec<Vec<Width>> types,
+    Graph allocation,
+    Graph lowered,
+    Vec<(int, string, Vec<(int, string)>)> entries,
+) -> Result<(Graph, Vec<(int, string, Vec<(int, string)>)>), Error> {
+    let sites = source_sites(original, types, entries)?;
+    let plan: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(entries.len());
+    let ordinal = 0;
+    let previous = -1;
+    let ids: Vec<int> = Vec::new();
+    let body = lowered;
+    for b in 0..lowered.blocks.len() {
+        let nodes = lowered.blocks[b].nodes;
+        for i in 0..nodes.len() {
+            if let Some(pair) = scalar_inputs(nodes[i]) {
+                let (ptr, args) = pair;
+                let (expected, block, index) = sites[plan.len()];
+                ordinal += 1;
+                if ordinal - 1 != expected {
+                    continue;
+                }
+                let (_, name, releases) = entries[plan.len()];
+                let actual = match nodes[i] {
+                    Node::Direct(symbol, _, _) => symbol,
+                    default => "",
+                };
+                let (old_ptr, old_args) = match scalar_inputs(
+                    allocation.blocks[block].nodes[index],
+                ) {
+                    Some(pair) => pair,
+                    None => {
+                        raise Error::BadBody;
+                    },
+                };
+                // Protected scalar calls never split an operand or add ABI
+                // padding. Refuse an unrecognized rewrite before emitting code.
+                if name != actual || (ptr < 0) != (old_ptr < 0) || args.len() != old_args.len() {
+                    raise Error::BadBody;
+                }
+                if previous != block {
+                    ids = filled(types[block].len(), -1);
+                    previous = block;
+                }
+                if old_ptr >= 0 {
+                    ids[old_ptr] = ptr;
+                }
+                for j in 0..args.len() {
+                    ids[old_args[j]] = args[j];
+                }
+                let mapped: Vec<(int, string)> = Vec::with_capacity(releases.len());
+                for release in releases {
+                    let (owner, symbol) = release;
+                    if ids[owner] < 0 {
+                        raise Error::BadBody;
+                    }
+                    mapped.push((ids[owner], symbol));
+                }
+                plan.push((expected, name, mapped));
+                // Remapping the original node restores IndirectAt logs and
+                // prototypes and omits every allocator-only operand.
+                body.blocks[b].nodes[i] = remap_node(original.blocks[block].nodes[index], ids);
+                if plan.len() == entries.len() {
+                    return Ok((body, plan));
+                }
+            }
+        }
+    }
+    raise Error::BadBody;
+}
+
+// Argument annotations already use ABI positions. Only call ordinals
+// can change when the division pass removes unreachable blocks.
+fn remap_arguments(
+    Graph original,
+    Vec<Vec<Width>> types,
+    Vec<(int, string, Vec<(int, string)>)> entries,
+) -> Result<Vec<(int, string, Vec<(int, string)>)>, Error> {
+    let sites = source_sites(original, types, entries)?;
+    let mapped: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
+    for i in 0..sites.len() {
+        let (ordinal, _, _) = sites[i];
+        let (_, name, owners) = entries[i];
+        mapped.push((ordinal, name, owners));
+    }
+    return Ok(mapped);
+}

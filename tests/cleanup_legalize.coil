@@ -1,0 +1,167 @@
+use armature::CallLog;
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::elf::ReleaseValue;
+use armature::elf::ReleaseArg;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::wide_div::expand;
+use tests::assert;
+
+test("cleanup-only owners survive division loops and original block renumbering") {
+    let w = Width::I64;
+    let q = Width::I128;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let entry = Block::new([q, q, w, w]);
+        // Only the exceptional path needs this load. The quotient forces
+        // the lowering pass to carry it through a new SSA loop.
+        let owner = entry.push(Node::Load(w, 2));
+        let quotient = entry.push(Node::Apply(Binary::DivU, 0, 1));
+        let low = entry.push(Node::Word(quotient, 0));
+        let direct = entry.push(Node::Direct("consume_low", [low], w));
+        entry.exit = Exit::Jump(new Edge(1, [direct, 3, 0, 1]));
+        let tail = Block::new([w, w, q, q]);
+        // This quotient is dead. Its removal changes the call's local ID.
+        let _ = tail.push(Node::Apply(Binary::DivS, 2, 3));
+        let log = new CallLog(Vec::new());
+        let proto = new Prototype([], w);
+        let indirect = tail.push(Node::IndirectAt(1, [], proto, 73, log));
+        tail.exit = Exit::Return(indirect);
+        let g = new Graph([entry, tail], w);
+        let lowered = expand(g, verify_graph(g)?)?;
+        assert!(lowered.blocks.len() == 4);
+
+        let m = Module::unwind(cpu);
+        let before = m.finish();
+        let after = new ReleaseValue(1, indirect, 0, "drop_result");
+        // Parameter 0 is an I128 in the original graph, even though it
+        // becomes two I64 ABI slots. Reject before touching the call log.
+        let bad = new ReleaseValue(0, direct, 0, "bad_release");
+        assert!(m.graph_cleanup_values("invoke", g, [after, bad]).is_err());
+        assert!(m.finish() == before && log.sites.len() == 0 && m.call_sites(0).is_err());
+        assert!(m.declare("bad_release", Vec::new(), w)?);
+
+        let first = new ReleaseValue(0, direct, owner, "drop_loaded");
+        let id = m.graph_cleanup_values("invoke", g, [after, first])?;
+        assert!(id == 0 && log.sites.len() == 1);
+        let (key, pc) = log.sites[0];
+        let calls = m.call_sites(id)?;
+        let expected = [
+            "consume_low",
+            "drop_loaded",
+            "_Unwind_Resume",
+            "drop_result",
+            "_Unwind_Resume",
+        ];
+        assert!(calls.len() == expected.len());
+        for i in 0..calls.len() {
+            let (_, symbol) = calls[i];
+            assert!(symbol == expected[i]);
+        }
+        let (start, _) = calls[0];
+        let (pad, _) = calls[1];
+        assert!(key == 73 && start < pc && pc < pad);
+        let _ = m.finish_debug([new Line(id, pc, "division.coil", 8, 1)])?;
+        assert!(log.sites.len() == 1);
+        assert!(!(m.declare("consume_low", [w], w)?));
+        assert!(!(m.declare("invoke", [q, q, w, w], w)?));
+        assert!(
+            g.blocks.len() == 2 && g.blocks[0].nodes.len() == 4 && g.blocks[1].nodes.len() == 2,
+        );
+    }
+}
+
+test("a quotient used only by cleanup stays live while an unused quotient disappears") {
+    let w = Width::I64;
+    let q = Width::I128;
+    let b = Block::new([q, q, w]);
+    let quotient = b.push(Node::Apply(Binary::DivU, 0, 1));
+    let projected = b.push(Node::Word(quotient, 0));
+    let call = b.push(Node::Direct("probe", [], w));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let unused = m.graph_cleanup_values("unused", g, [new ReleaseValue(0, call, 2, "drop")])?;
+        let live = m.graph_cleanup_values(
+            "live",
+            g,
+            [new ReleaseValue(0, call, projected, "drop")],
+        )?;
+        let (early, a) = (m.call_sites(unused)?)[0];
+        let (late, c) = (m.call_sites(live)?)[0];
+        assert!(a == "probe" && c == "probe" && early < late);
+        assert!(!(m.declare("probe", Vec::new(), w)?));
+    }
+}
+
+test("scalarizing a vector kernel preserves later owner and call IDs") {
+    let w = Width::I64;
+    let k = Kernel::new(Shape::I64x2, 2);
+    k.output = k.push(Step::Apply(Binary::Mul, 0, 1));
+    // A live scalar F64 shares the vector register bank. The I64 product
+    // must expand on these targets and shifts both subsequent local IDs.
+    let b = Block::new([w, w, w, Width::F64]);
+    let _ = b.push(Node::Vector(k, [0, 1, 2]));
+    let owner = b.push(Node::Load(w, 0));
+    let call = b.push(Node::Direct("probe_float", [3], w));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let action = new ReleaseValue(0, call, owner, "drop");
+        let id = m.graph_cleanup_values("vector", g, [action])?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 3);
+        let (start, name) = sites[0];
+        let (pad, release) = sites[1];
+        assert!(name == "probe_float" && release == "drop" && start < pad);
+        assert!(!(m.declare("probe_float", [Width::F64], w)?));
+    }
+}
+
+test("removing unreachable wide blocks does not retarget their cleanup actions") {
+    let w = Width::I64;
+    let q = Width::I128;
+    let entry = Block::new([q, q, w]);
+    let quotient = entry.push(Node::Apply(Binary::DivU, 0, 1));
+    let low = entry.push(Node::Word(quotient, 0));
+    entry.exit = Exit::Jump(new Edge(2, [2, low]));
+    let dead = Block::new([w, w]);
+    let removed = dead.push(Node::Direct("probe", [1], w));
+    dead.exit = Exit::Return(removed);
+    let live = Block::new([w, w]);
+    let kept = live.push(Node::Direct("probe", [1], w));
+    live.exit = Exit::Return(kept);
+    let g = new Graph([entry, dead, live], w);
+    let m = Module::unwind(Native::SystemV64);
+    let before = m.finish();
+    let bad = new ReleaseValue(1, removed, 0, "wrong_drop");
+    assert!(m.graph_cleanup_values("invoke", g, [bad]).is_err());
+    let bad_arg = new ReleaseArg(1, removed, 0, "wrong_arg_drop");
+    assert!(m.graph_cleanup_args("invoke_arg", g, [bad_arg]).is_err());
+    assert!(m.finish() == before);
+    let valid = new ReleaseValue(2, kept, 0, "drop_value");
+    let id = m.graph_cleanup_values("invoke", g, [valid])?;
+    let sites = m.call_sites(id)?;
+    assert!(sites.len() == 3);
+    let (_, name) = sites[1];
+    assert!(name == "drop_value");
+    let valid_arg = new ReleaseArg(2, kept, 0, "drop_arg");
+    let other = m.graph_cleanup_args("invoke_arg", g, [valid_arg])?;
+    let arg_sites = m.call_sites(other)?;
+    assert!(arg_sites.len() == 3);
+    let (_, arg_name) = arg_sites[1];
+    assert!(arg_name == "drop_arg");
+}

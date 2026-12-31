@@ -119,6 +119,30 @@ extern "C" void drop_value(Word owner) noexcept {
     if (++dropped == 33) record(Released);
 }
 
+extern "C" Word remapped(Word owner, Word x, Word *lanes);
+
+struct Lanes {
+    alignas(16) Word data[2];
+    ~Lanes() {
+        // Check the in-place vector result on normal return and on unwinding.
+        assert(data[0] == (handle == INT64_MAX ? 25 : 0));
+        assert(data[1] == input * 25);
+    }
+};
+
+static Word run_remapped(Word owner, Word x) {
+    Lanes lanes{{owner == INT64_MAX ? 1 : 0, x}};
+    Word result = remapped(owner, x, lanes.data);
+    return result ^ (x * 25);
+}
+
+extern "C" void drop_remapped(Word owner) noexcept {
+    // Adding the unsigned low word -25 carries exactly when lane zero is 25.
+    uint64_t high = static_cast<uint64_t>(handle) + 7 + (handle == INT64_MAX);
+    assert(std::uncaught_exceptions() == 1 && static_cast<uint64_t>(owner) == high);
+    record(Released);
+}
+
 using Graph = Word (*)(Word, Word);
 static void normal(Graph graph) {
     throw_on = 0;
@@ -165,5 +189,6 @@ int main() {
         dropped = 0;
         check(pressure, wide - 11, 1, {Step, LeaveStep, Released, LeaveCaller, Caught, Destroyed});
         assert(dropped == 33);
+        check(run_remapped, -wide + 17, 1, {Step, LeaveStep, Released, LeaveCaller, Caught, Destroyed});
     }
 }

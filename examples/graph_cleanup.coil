@@ -14,6 +14,9 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
 use io::stdout;
 use io::sync::write_all;
 
@@ -128,6 +131,41 @@ fn main() {
         drops.push(new ReleaseValue(0, probe, owners[owners.len() - 1 - i], "drop_value"));
     }
     let _ = m.graph_cleanup_values("pressure", new Graph([pressure], w), drops)?;
+    // All 25 inputs are live together, exceeding both native SIMD banks.
+    // The scalar expansion and the I128 addition each change local IDs.
+    let remap = Block::new([w, w, w]);
+    let kernel = Kernel::new(Shape::I64x2, 25);
+    let pointers: Vec<int> = [2, 2];
+    let sum = 0;
+    for i in 1..25 {
+        pointers.push(2);
+        sum = kernel.push(Step::Apply(Binary::Add, sum, i));
+    }
+    kernel.output = sum;
+    let dst = remap.push(Node::Vector(kernel, pointers));
+    let low = remap.push(Node::Load(w, dst));
+    let pair = remap.push(Node::Join(low, 0));
+    let delta = remap.push(Node::WideConst(-25, 7));
+    let bumped = remap.push(Node::Apply(Binary::Add, pair, delta));
+    let owner = remap.push(Node::Word(bumped, 1));
+    let other = remap.push(Node::LoadAt(w, dst, 8));
+    // The variable divisor creates a loop. Its continuation needs the
+    // owner only on unwind, and the second lane only on normal return.
+    let zero_word = remap.push(Node::Const(w, 0));
+    let one = remap.push(Node::Const(w, 1));
+    let factor = remap.push(Node::Apply(Binary::Or, low, one));
+    let divisor = remap.push(Node::Join(factor, zero_word));
+    let original = remap.push(Node::Join(1, zero_word));
+    let product = remap.push(Node::Apply(Binary::Mul, original, divisor));
+    let quotient = remap.push(Node::Apply(Binary::DivU, product, divisor));
+    let index = remap.push(Node::Word(quotient, 0));
+    let guarded = remap.push(Node::Direct("probe", [index], w));
+    remap.exit = Exit::Return(remap.push(Node::Apply(Binary::Xor, guarded, other)));
+    let _ = m.graph_cleanup_values(
+        "remapped",
+        new Graph([remap], w),
+        [new ReleaseValue(0, guarded, owner, "drop_remapped")],
+    )?;
     if write_all(stdout(), m.finish()).is_err() {
         raise Error::Unsupported("write failed");
     }

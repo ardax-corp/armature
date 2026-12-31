@@ -621,7 +621,13 @@ A target can reject these functions with `Error::Unsupported` or call
    allocation graph must retain the input block order, IDs and original
    operands. Append extra local IDs only to call inputs for liveness.
    Never emit this extended argument list. The original graph determines
-   the ABI and call instruction. Read an integer value's location with
+   the ABI and call instruction. When lowering can renumber values,
+   legalize the allocation graph with `scalar_graph::legalize_classified`
+   before assigning capture IDs. Remap the original calls to their new
+   operands, removing private uses from the emitted graph. The ELF
+   implementation in `cleanup_lower::restore_calls` also preserves the
+   original indirect prototypes and call logs across this step.
+   Read an integer value's location with
    `armature::calls::source(gp[id], words)` to adjust spilled values
    for the outgoing frame. Write only the reserved slots starting at
    `base` and preserve all argument sources. See

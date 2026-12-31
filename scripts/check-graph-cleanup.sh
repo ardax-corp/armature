@@ -31,6 +31,7 @@ plans = {
     "via_name": ("wide_step", 1, ordered),
     "via_pointer": (None, 0, ordered),
     "pressure": ("probe", 1, [["drop_value"] * 33]),
+    "remapped": ("probe", 1, [["drop_remapped"]]),
 }
 assert set(symbols) == set(plans), symbols
 

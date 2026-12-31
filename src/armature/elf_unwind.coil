@@ -32,6 +32,10 @@ use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_classified_with_saves;
+use armature::scalar_graph::legalize_classified;
+use armature::scalar_graph::emit_scalar_graph;
+use armature::cleanup_lower::remap_arguments;
+use armature::cleanup_lower::restore_calls;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
@@ -189,6 +193,10 @@ fn emit(
             distance,
         ),
     );
+    // Protected calls have already been mapped to the final graph.
+    if t.hooks.is_some() {
+        return emit_scalar_graph(m, t, g, types, Some(saves), Some(p.unshared));
+    }
     return lower_classified_with_saves(
         m,
         g,
@@ -220,11 +228,33 @@ fn protected_graph(
 ) -> Result<(Artifact, Vec<Cleanup>), Error> {
     let types = verify_graph(g)?;
     let m = p.machine();
+    let t = p.make_float(m);
     let uses: Option<CallUses> = None;
     let sites = if values.len() == 0 {
-        Sites::new(plan(g, types, actions)?)
+        let entries = plan(g, types, actions)?;
+        let (lowered, widths, changed) = legalize_classified(g, types, t, Some(p.pairs), p.packing)?;
+        if changed {
+            entries = remap_arguments(g, types, entries)?;
+            g = lowered;
+            types = widths;
+        }
+        Sites::new(entries)
     } else {
         let (entries, allocation) = plan_values(g, types, values)?;
+        let (lowered, widths, changed) = legalize_classified(
+            allocation,
+            types,
+            t,
+            Some(p.pairs),
+            p.packing,
+        )?;
+        if changed {
+            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries)?;
+            entries = mapped;
+            g = body;
+            types = widths;
+            allocation = lowered;
+        }
         let log = Sites::new(entries);
         uses = Some(
             new CallUses(
@@ -240,7 +270,6 @@ fn protected_graph(
         );
         log
     };
-    let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
     t.hooks = Some(
         new CallHooks(

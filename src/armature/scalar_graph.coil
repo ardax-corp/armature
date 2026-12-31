@@ -174,21 +174,37 @@ fn lower_classified_with_saves(
     Packing packing,
     Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
+    let (lowered, widths, changed) = legalize_classified(g, types, t, pairs, packing)?;
+    if changed && captures_values(t) {
+        raise Error::Unsupported("remap local call uses after legalization");
+    }
+    return emit_scalar_graph(target, t, lowered, widths, saves, Some(unshared));
+}
+
+// Return whether any local IDs may have changed. Clients with additional
+// allocation operands can legalize those uses alongside ordinary ones.
+fn legalize_classified(
+    Graph g,
+    Vec<Vec<Width>> types,
+    FloatTarget t,
+    Option<PairRule> pairs,
+    Packing packing,
+) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
+    let wide = false;
     for row in types {
         if has_wide(row) {
-            if captures_values(t) {
-                raise Error::Unsupported("legalize wide values before attaching local call uses");
-            }
             let policy: Option<Policy> = None;
             if let Some(rule) = pairs {
                 policy = Some(new Policy(t.abi, rule));
             }
             g = expand_graph_for(g, types, policy)?;
             types = verify_graph(g)?;
+            wide = true;
             break;
         }
     }
-    return lower_ranges(target, g, types, t, unshared, packing, saves);
+    let (lowered, widths, changed) = legalize_ranges(g, types, packing)?;
+    return Ok((lowered, widths, wide || changed));
 }
 
 fn lower_ranges(
@@ -200,6 +216,15 @@ fn lower_ranges(
     Packing packing,
     Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
+    let (lowered, widths, _) = legalize_ranges(g, types, packing)?;
+    return emit_scalar_graph(target, t, lowered, widths, saves, Some(unshared));
+}
+
+fn legalize_ranges(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Packing packing,
+) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
     // Block parameters carry every live value across edges. A floating
     // tail therefore need not reserve registers in an integer-only loop
     // body. Revisit earlier kernels only within a block where fallback
@@ -210,9 +235,6 @@ fn lower_ranges(
         let (_, shared) = bank_usage(block.nodes, types[i]);
         let (needed, after) = requirements(block.nodes, packing, shared);
         if needed {
-            if captures_values(t) {
-                raise Error::Unsupported("lower vector kernels before attaching local call uses");
-            }
             g.blocks[i] = expand_vectors(block, packing, after)?;
             changed = true;
         }
@@ -220,7 +242,7 @@ fn lower_ranges(
     if changed {
         types = verify_graph(g)?;
     }
-    return emit_scalar_graph(target, t, g, types, saves, Some(unshared));
+    return Ok((g, types, changed));
 }
 
 // A legalized I128 return joins its two integer halves after the

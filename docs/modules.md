@@ -825,14 +825,21 @@ list by their local IDs. Each call accepts up to 256 distinct I64 owners
 in the desired release order, independent of its argument count.
 The release and exception rules are the same as for `ReleaseArg`.
 
-Finish graph transformations before choosing IDs. This API requires
-I128 and SIMD values and vector kernels that need expansion to be
-lowered first. Keep the owner definitions intact during optimization,
-even when cleanup is their only use. Armature extends liveness through
-the protected call and saves owners before placing arguments. It leaves
-the callee prototype and the original graph unchanged. See `pressure`
-in [the example](../examples/graph_cleanup.coil) for a case with more
-owners than available registers.
+Choose IDs after the frontend finishes optimizing the graph. Keep owner
+definitions intact during those optimizations, even if cleanup is their
+only use. Supply IDs from that graph directly. Armature tracks owners
+when it splits I128 values, builds division loops, or expands SIMD
+kernels into scalar operations. The owner itself must still be an I64.
+For an I128 value, select the appropriate word with `Node::Word` first.
+
+Armature saves the owners before placing call arguments. The original
+graph, callee prototype, and indirect call log stay intact. An annotation
+on a call that division lowering removes as unreachable is rejected.
+Remove unreachable blocks before assigning IDs to avoid this error.
+
+See `pressure` in [the example](../examples/graph_cleanup.coil) for more
+owners than available registers. The `remapped` function uses the high
+word of an I128 sum as an owner after a vector operation.
 
 ### Supply a landing pad in machine code
 
