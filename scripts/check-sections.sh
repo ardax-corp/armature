@@ -43,6 +43,10 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
+for mode in niche niche-opt; do
+    cc -std=c11 -O2 -Wall -Wextra -Werror tests/niche.c "target/$host-$mode.o" -o target/check-niche
+    target/check-niche
+done
 for mode in pairs pairs-opt split; do
     objects=("target/$host-$mode.o")
     if [[ $mode == split ]]; then

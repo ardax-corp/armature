@@ -3720,11 +3720,20 @@ word is not a pointer you can dereference. The `status` example uses
 `niche_opt` for `Result<(), Sample>` because success has no payload.
 Check the MIR layout for each signature and pass valid Coil values.
 
-The reader accepts borrowed inputs and verifies that every incoming
-branch proves the expected variant before exposing the reference.
-The test must be in the immediate predecessor. A returned reference
-must wrap a borrowed parameter and end with an unconditional retain of
-the encoded word. A zero literal needs no retain in `niche_opt` returns.
+The reader accepts borrowed inputs. Every path from entry to a payload
+cast must prove the expected variant of the same parameter. For example,
+after testing that `item` is `Some`, both arms of an unrelated branch
+can rejoin and read `item`’s payload. Separate tests on the two arms also
+work when both successful edges establish `Some`. A path from `None`
+that bypasses the test makes the cast invalid. A test on a loop backedge
+alone cannot guard the first iteration.
+
+The [branch fixture](../testing/sections.py) exercises these forms with
+Coil format 35 archives. The [runtime test](../tests/niche.c) checks the
+selected references and retain counts. The guard adds no runtime calls.
+A returned reference must wrap a borrowed parameter and end with an
+unconditional retain of the encoded word. A zero literal needs no retain
+in `niche_opt` returns.
 Multiword results are still unsupported.
 
 #### Consume an option or result

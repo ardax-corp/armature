@@ -1368,6 +1368,17 @@ def constructors():
 def niche_checks():
     header, bodies = fixture_bodies("construct")
     prefix = header + struct.pack("<I", 1)
+
+    delayed = {}
+
+    def accept(name, body):
+        path = Path("target/niche-delayed.cnmir")
+        path.write_bytes(prefix + body)
+        assert subprocess.check_output(["target/test-section", "x86_64", name, path, "--coil-rc"])
+
+    def jump(label, dest):
+        return struct.pack("<IIBI", label, 0, 0, dest)
+
     # A cast is only valid on the matching path, including every incoming edge.
     for name, flag in [("optional_x", 1), ("optional_value", 2),
                        ("result_x", 4), ("result_error", 5)]:
@@ -1379,6 +1390,53 @@ def niche_checks():
         target = 1 if name == "result_error" else 2
         reject(data.replace(branch, struct.pack("<B3I", 1, flag, target, target)),
                "unguarded MIR niche payload", name, "--coil-rc")
+
+        # Route only the matching edge through two empty blocks. Serialize
+        # them before and after the cast, preserving the fixture's metadata.
+        body = bodies[name]
+        split = body.index(branch)
+        start = body.rindex(struct.pack("<III", 3, 0, 1 if flag < 4 else 4), 0, split)
+        last = {"optional_x": 3, "optional_value": 3, "result_x": 6, "result_error": 1}[name]
+        ret = struct.pack("<BBIBI", 2, 1, last, 0, 0)
+        end = body.index(ret, split + len(branch)) + len(ret)
+        arms = body[split + len(branch):end]
+        head = body[:start] + struct.pack("<I", 5) + body[start + 4:split]
+        taken, other = (3, 2) if target == 1 else (1, 3)
+        guard = struct.pack("<B3I", 1, flag, taken, other)
+        links = jump(3, 4) + jump(4, target)
+        accept(name, head + guard + links + arms + body[end:])
+        delayed[name] = head + guard + arms + jump(4, target) + jump(3, 4) + body[end:]
+        accept(name, delayed[name])
+        wrong = struct.pack("<B3I", 1, flag, other, taken)
+        reject(prefix + head + wrong + arms + links + body[end:],
+               "unguarded MIR niche payload", name, "--coil-rc")
+
+        if name == "optional_x":
+            # An unrelated Bool v5 chooses between two independent tests of
+            # the same Option, neither of which dominates the payload cast.
+            signature = struct.pack("<I5BII", 5, 4, 2, 3, 0, 0, 1, 0)
+            extended = struct.pack("<I7BIII", 7, 4, 2, 3, 0, 0, 2, 2, 2, 0, 5)
+            assert body[:start].count(signature) == 1
+            diamond = body[:start].replace(signature, extended)
+            diamond += struct.pack("<IIIB3I", 7, 0, 0, 1, 5, 3, 4)
+            left = struct.pack("<II", 3, 1) + body[start + 12:split]
+            left += struct.pack("<B3I", 1, 1, 1, 5)
+            right = struct.pack("<IIBBIIB3I", 4, 1, 5, 1, 6, 0, 1, 6, 1, 6)
+            join = diamond + arms + jump(5, 2) + jump(6, 2) + left
+            delayed[name] = join + right + body[end:]
+            accept(name, delayed[name])
+            # One successful proof cannot excuse the unguarded second path.
+            reject(prefix + join + jump(4, 6) + body[end:],
+                   "unguarded MIR niche payload", name, "--coil-rc")
+
+    # Exercise both paths through the diamond and exact reference transfers.
+    path = Path("target/niche-group.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(delayed)) + b"".join(delayed.values()))
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            obj = subprocess.check_output(["target/test-section", arch, ",".join(delayed),
+                                           path, "--coil-rc", *flags])
+            Path(f"target/{arch}-niche{suffix}.o").write_bytes(obj)
 
     for name, id_ in [("result_x", 1), ("result_error", 6)]:
         data = prefix + bodies[name]

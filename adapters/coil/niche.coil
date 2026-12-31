@@ -2,6 +2,7 @@
 // these opaque words into ordinary scalar arithmetic or heap operations.
 use armature::ir::{Node, Binary, Width};
 use coil::mir::{Source, position};
+use collections::map::HashMap;
 
 fn literal(Source block, int id, int value) -> bool {
     let index = position(block.outputs, id);
@@ -46,23 +47,87 @@ class Unwrap {
     pub error: bool,
 }
 
-// Check all incoming edges, including any serialized after the cast.
-// SSA validation separately rejects uses outside the definition's scope.
-fn verify_unwraps(Vec<Source> blocks, Vec<Unwrap> uses) {
-    for use_site in uses {
-        let found = false;
-        for block in blocks {
-            for i in 0..block.successors.len() {
-                if block.successors[i] == use_site.label {
-                    if !proves(block, i, use_site.object, use_site.kind, use_site.error) {
-                        raise "unguarded MIR niche payload";
-                    }
-                    found = true;
-                }
-            }
-        }
-        if !found || use_site.label == 0 {
+// Follow every edge except those proving the requested variant. Branch
+// arms stay distinct even if both targets are the same. Stamps let all
+// searches reuse one table without clearing it for every payload.
+fn walk(
+    Vec<Source> blocks,
+    HashMap<int, int> exits,
+    Vec<int> work,
+    Vec<int> marks,
+    int stamp,
+    Option<Unwrap> cut,
+) -> Result<unit, string> {
+    while work.len() > 0 {
+        let label = work.pop() ?? -1;
+        let index = exits.get_or(label, -1);
+        if index < 0 {
             raise "missing MIR niche guard";
         }
+        if marks[index] == stamp {
+            continue;
+        }
+        marks[index] = stamp;
+        let block = blocks[index];
+        for arm in 0..block.successors.len() {
+            if let Some(site) = cut {
+                if proves(block, arm, site.object, site.kind, site.error) {
+                    continue;
+                }
+            }
+            work.push(block.successors[arm]);
+        }
     }
+    return Ok(());
+}
+
+fn verify_unwraps(Vec<Source> blocks, Vec<Unwrap> uses) -> Result<unit, string> {
+    if uses.len() == 0 {
+        return Ok(());
+    }
+    // A synthetic select splits one MIR block into sources with the
+    // same label. Both arms rejoin before the original terminator.
+    let exits: HashMap<int, int> = HashMap::new();
+    let marks: Vec<int> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        if block.split.is_none() && !exits.insert(block.label, marks.len()) {
+            raise "invalid MIR block";
+        }
+        marks.push(0);
+    }
+
+    // Reject disconnected ancestors, including a cycle that could
+    // otherwise appear to prove its own guard.
+    let work: Vec<int> = [0];
+    walk(blocks, exits, work, marks, 1, None)?;
+    for i in 0..blocks.len() {
+        if marks[i] == 0 && blocks[i].split.is_none() {
+            work.push(blocks[i].label);
+        }
+    }
+    if work.len() > 0 {
+        walk(blocks, exits, work, marks, 2, None)?;
+    }
+    for site in uses {
+        let index = exits.get_or(site.label, -1);
+        if site.label == 0 || index < 0 {
+            raise "missing MIR niche guard";
+        }
+        if marks[index] != 1 {
+            raise "unguarded MIR niche payload";
+        }
+    }
+
+    // A cast is safe exactly when cutting the proving edges disconnects
+    // it from entry. The tested SSA parameter cannot change at a join
+    // or backedge. A test inside a loop cannot justify its first entry.
+    for i in 0..uses.len() {
+        let site = uses[i];
+        work.push(0);
+        walk(blocks, exits, work, marks, i + 3, Some(site))?;
+        if marks[exits.get_or(site.label, -1)] == i + 3 {
+            raise "unguarded MIR niche payload";
+        }
+    }
+    return Ok(());
 }
