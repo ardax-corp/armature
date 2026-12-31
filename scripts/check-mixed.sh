@@ -9,6 +9,16 @@ export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 compiler=target/mixed-build/debug/coil
 options=(package --no-build-cache --strip-debug --fold-calls off --auto-par off
          --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/fixtures/mixed.coil)
+runner=()
+case ${1:-} in
+    "") ;;
+    --aarch64)
+        export CC=${CC:-aarch64-linux-gnu-gcc}
+        options+=(--target aarch64-unknown-linux-gnu)
+        runner=(qemu-aarch64)
+        ;;
+    *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
+esac
 for mode in mixed baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == mixed ]]; then
@@ -19,7 +29,7 @@ for mode in mixed baseline; do
         exit 1
     }
     cat "$work/$mode.log" >&2
-    "$work/$mode" >"$work/$mode.out"
+    "${runner[@]}" "$work/$mode" >"$work/$mode.out"
 done
 if grep -q '^armature: defined ' "$work/baseline.log"; then exit 1; fi
 grep -q '^armature: defined leaf_bits ' "$work/mixed.log"

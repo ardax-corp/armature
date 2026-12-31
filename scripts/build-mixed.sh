@@ -3,13 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source_dir=${COIL_LANG:-../coil-lang}
-test -f target/libarmature.so || scripts/build-library.sh
+revision=${COIL_LANG_REF:-HEAD}
 mkdir -p target
 work=$(mktemp -d target/mixed-source.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/coil-lang" "$work/adapter"
-git -C "$source_dir" archive HEAD | tar -x -C "$work/coil-lang"
-git -C "$work/coil-lang" apply --no-index "$PWD/adapters/mixed/coil.patch"
+git -C "$source_dir" archive "$revision" | tar -x -C "$work/coil-lang"
+if ! git -C "$work/coil-lang" apply --no-index "$PWD/adapters/mixed/coil.patch"; then
+    echo "Incompatible Coil sources at $revision. See docs/mixed.md for the tested COIL_LANG_REF." >&2
+    exit 1
+fi
+test -f target/libarmature.so || scripts/build-library.sh
 cp adapters/mixed/leaves.rs "$work/coil-lang/coil-native/src/"
 cp -R adapters/archive/src "$work/adapter/"
 sed 's|path = "coil-lang/|path = "../coil-lang/|g' adapters/archive/Cargo.toml >"$work/adapter/Cargo.toml"

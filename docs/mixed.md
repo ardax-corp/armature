@@ -11,11 +11,13 @@ the defaults for Coil packages or the JIT.
 Use a Linux x86-64 host with a Coil toolkit, the matching Coil and
 standard library sources, Cargo and a C toolchain. The integration
 patch targets Coil commit `bffb8ce98d235a91210067cbe02b9cdc3b42670c`.
-The script reads committed sources from `COIL_LANG` using Git. Changes
+The script reads `COIL_LANG_REF` (default `HEAD`) from the local Git
+repository at `COIL_LANG`. The revision must exist locally. Changes
 in the compiler's internal APIs may require rebasing the patch.
 
 ```sh
 export COIL_LANG=../coil-lang COIL_STDLIB=../coil-stdlib/src
+export COIL_LANG_REF=bffb8ce98d235a91210067cbe02b9cdc3b42670c
 scripts/build-library.sh
 scripts/build-mixed.sh
 scripts/check-mixed.sh
@@ -42,6 +44,24 @@ also uses `--no-build-cache` for the baseline.
 Use `#[inline(never)]` on functions you want to observe. Inlined,
 eliminated or unmatched functions have no implementation to replace.
 Look for `armature: defined` on standard error to confirm dispatch.
+
+## Cross-compile the example
+
+With an AArch64 Linux GNU toolchain and QEMU user mode on `PATH`, run
+both packages under emulation. Set the loader prefix to the directory
+containing the target's `lib/ld-linux-aarch64.so.1`. A statically linked
+executable does not need the loader prefix.
+
+```sh
+CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu \
+  scripts/check-mixed.sh --aarch64
+```
+
+Both builds should print `251` followed by `4.5` when run directly.
+The script captures this output and checks for the two definitions and
+the checked-add fallback. With the tested revision the integer and
+floating-point bodies occupied 14 and 26 bytes on x86-64, and 16 and
+20 on AArch64. These sizes exclude the Coil wrappers.
 
 ## Embed the producer in a Rust host
 
