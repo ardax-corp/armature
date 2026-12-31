@@ -429,7 +429,8 @@ fn floating_hosts_are_safe_in_a_leaf_but_never_replayed_as_integer_guards() {
     f.blocks[0].term = Some(ret(4));
     f.verify().unwrap();
     assert!(super::super::live_calls::safe(&f));
-    assert!(template(&f, &HashMap::new(), &mut Some(100), false).is_none());
+    let plan = template(&f, &HashMap::new(), &mut Some(100), true).unwrap();
+    assert!(plan.steps.is_empty() && matches!(plan.result, Input::Runtime));
 }
 
 #[test]

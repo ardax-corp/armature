@@ -2046,9 +2046,35 @@ Supported floating operations include addition, subtraction, multiplication,
 division, negation, comparisons, `sqrt`, rounding to F32, `f32_bits` and
 `f32_from_bits`. Conversions between F64 and I64 use Coil's ordinary
 numeric cast semantics. Floating power and remainder require external
-math calls and are excluded. Keep floating calculations separate from
-helpers that need checked integer arithmetic. The caller can only predict
-arithmetic failures using integers and Booleans.
+math calls and are excluded.
+
+You can mix floating-point work and checked integer arithmetic in one
+helper when the caller can predict every integer check using just integers
+and Booleans. This applies to both operands and the branches that lead to
+the check, including inside nested calls. Floating-point operations run
+only in the original helper, so predicting cleanup never repeats them.
+
+For example, [mixed_index](../adapters/fixtures/live_num.coil) checks the
+sum before converting it to a float.
+
+```coil
+fn mixed_index(int a, int b, float scale) -> int {
+    let sum = a + b;
+    return floating_product(sum as float, scale) as int;
+}
+```
+
+With `a = 5`, `b = 2` and `scale = 0.5`, the index is 3. With
+`a = 9223372036854775807` and `b = 1`, addition fails even when
+`scale` is zero. The row is released before the helper reports overflow.
+A valid sum can still produce an invalid index after scaling. In that
+case the caller reports a bounds failure at the read.
+
+The same fixture includes a rejected example, `dependent_index`.
+Its checked sum `(x as int) + bias` depends on a floating-point conversion.
+When the conversion can legally run before acquiring the row, pass the
+converted integer to the helper instead. Preserve the evaluation order
+of calls, reads and potentially failing operations.
 
 Run `scripts/check-live-num.sh --cross` to check the calls and release
 order on Linux, including when sharing a row returns the original handle.
@@ -2111,8 +2137,9 @@ true and `a - b` otherwise. With `(1, 0)` only the subtraction runs.
 With `(9223372036854775807, 0)` the addition fails in `checked_less`
 before either branch runs.
 
-For checked arithmetic, nested calls accept I64 and Boolean arguments
-and return one I64 or Boolean. You can combine predicates using Boolean equality, negation,
+Nested calls can pass and return floating-point values subject to the
+[dependency rules above](#use-a-floating-point-index-calculation).
+You can combine predicates using Boolean equality, negation,
 bitwise AND and OR, or use a predicate to select an integer value.
 Keep the call graph acyclic. To bound compiler memory for repeated
 calls, the host rejects plans that copy more than 65,536 arithmetic

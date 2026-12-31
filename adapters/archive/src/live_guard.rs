@@ -13,6 +13,9 @@ enum Input {
     Slot(usize),
     Literal(i64),
     Flag(bool),
+    // Computed by the original helper only. Never speculate floating-point
+    // operations, even on paths that appear to return normally.
+    Runtime,
 }
 
 struct Step {
@@ -47,17 +50,35 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn push(&mut self, tag: i64, left: Input, right: Input, when: Option<Input>) -> Input {
+    fn append(&mut self, tag: i64, left: Input, right: Input, when: Option<Input>) -> Input {
         let result = Input::Slot(self.f.params.len() + self.steps.len());
         self.steps.push(Step { tag, left, right, when, used: false });
         result
+    }
+
+    fn push(&mut self, tag: i64, left: Input, right: Input) -> Input {
+        if matches!(left, Input::Runtime) || matches!(right, Input::Runtime) {
+            return Input::Runtime;
+        }
+        self.append(tag, left, right, None)
+    }
+
+    // Check dependencies here and again when substituting actual arguments
+    // into a child. Neither operands nor reachability may require replay.
+    fn checked(&mut self, tag: i64, left: Input, right: Input, active: Input) -> Option<Input> {
+        if matches!(left, Input::Runtime) || matches!(right, Input::Runtime)
+            || matches!(active, Input::Runtime)
+        {
+            return None;
+        }
+        Some(self.append(tag, left, right, Some(active)))
     }
 
     fn and(&mut self, a: Input, b: Input) -> Input {
         match (a, b) {
             (Input::Flag(true), v) | (v, Input::Flag(true)) => v,
             (Input::Flag(false), _) | (_, Input::Flag(false)) => Input::Flag(false),
-            _ => self.push(AND, a, b, None),
+            _ => self.push(AND, a, b),
         }
     }
 
@@ -70,13 +91,14 @@ impl Builder<'_> {
     // the predicate to all bits before selecting a value.
     fn masked(&mut self, ty: Ty, flag: Input, value: Input) -> Option<Input> {
         match ty {
+            Ty::F64 => Some(Input::Runtime),
             Ty::Bool => Some(self.and(flag, value)),
             Ty::I64 => Some(match flag {
                 Input::Flag(true) => value,
                 Input::Flag(false) => Input::Literal(0),
                 _ => {
-                    let bit = self.push(ZEXT, flag, flag, None);
-                    let mask = self.push(SUB, Input::Literal(0), bit, None);
+                    let bit = self.push(ZEXT, flag, flag);
+                    let mask = self.push(SUB, Input::Literal(0), bit);
                     self.and(mask, value)
                 }
             }),
@@ -94,7 +116,7 @@ impl Builder<'_> {
             let part = self.masked(ty, flag, self.get(v, ty)?)?;
             result = Some(match result {
                 None => part,
-                Some(prev) => self.push(OR, prev, part, None),
+                Some(prev) => self.push(OR, prev, part),
             });
         }
         result
@@ -118,8 +140,13 @@ impl Builder<'_> {
             let value = if step.tag == BOOL_I32 {
                 left
             } else {
-                let when = step.when.map(|flag| self.and(active, resolve(flag, &slots)));
-                self.push(step.tag, left, resolve(step.right, &slots), when)
+                let right = resolve(step.right, &slots);
+                if let Some(flag) = step.when {
+                    let when = self.and(active, resolve(flag, &slots));
+                    self.checked(step.tag, left, right, when)?
+                } else {
+                    self.push(step.tag, left, right)
+                }
             };
             slots.push(value);
         }
@@ -132,22 +159,22 @@ impl Builder<'_> {
             Operation::Add(x, y) => (ADD, x, y),
             Operation::Sub(x, y) => (SUB, x, y),
             Operation::Mul(x, y) => (MUL, x, y),
-            Operation::Sqrt(_) | Operation::Bits(_) | Operation::FromBits(_) => return None,
+            Operation::Sqrt(_) | Operation::Bits(_) | Operation::FromBits(_) => return Some(Input::Runtime),
             Operation::Neg(x) => {
-                return Some(self.push(SUB, Input::Literal(0), self.get(x, Ty::I64)?, None));
+                return Some(self.push(SUB, Input::Literal(0), self.get(x, Ty::I64)?));
             }
             Operation::Fits(x, y) => {
                 let x = self.get(x, Ty::I64)?;
                 let y = self.get(y, Ty::I64)?;
-                let low = self.push(MUL, x, y, None);
-                let high = self.push(SMUL_HIGH, x, y, None);
-                let sign = self.push(ASHR, low, Input::Literal(63), None);
+                let low = self.push(MUL, x, y);
+                let high = self.push(SMUL_HIGH, x, y);
+                let sign = self.push(ASHR, low, Input::Literal(63));
                 // Guard predicates already use I32 for Bool. No TO_BOOL
                 // conversion is needed here, even for a nested result.
-                return Some(self.push(EQ, high, sign, None));
+                return Some(self.push(EQ, high, sign));
             }
         };
-        Some(self.push(tag, self.get(lhs, Ty::I64)?, self.get(rhs, Ty::I64)?, None))
+        Some(self.push(tag, self.get(lhs, Ty::I64)?, self.get(rhs, Ty::I64)?))
     }
 
     fn block(&mut self, id: BlockId, active: Input,
@@ -165,33 +192,34 @@ impl Builder<'_> {
                 Inst::Cmp { op, ty: t, lhs, rhs, .. }
                     if ty == Ty::Bool && matches!(t, Ty::I64 | Ty::Bool) =>
                     self.push(super::compare(*t, *op).ok()?, self.get(*lhs, *t)?,
-                              self.get(*rhs, *t)?, None),
+                              self.get(*rhs, *t)?),
                 Inst::Bin { op, ty: Ty::Bool, lhs, rhs, .. } if ty == Ty::Bool => {
                     let x = self.get(*lhs, ty)?;
                     let y = self.get(*rhs, ty)?;
                     match op {
                         Bin::BitAnd => self.and(x, y),
-                        Bin::BitOr => self.push(OR, x, y, None),
+                        Bin::BitOr => self.push(OR, x, y),
                         _ => return None,
                     }
                 }
                 Inst::Unary { op: MirUnaryOp::Not, src, .. } if ty == Ty::Bool => {
                     match self.f.ty(*src) {
-                        Ty::Bool => self.push(XOR, self.get(*src, Ty::Bool)?, Input::Flag(true), None),
-                        Ty::I64 => self.push(EQ, self.get(*src, Ty::I64)?, Input::Literal(0), None),
+                        Ty::Bool => self.push(XOR, self.get(*src, Ty::Bool)?, Input::Flag(true)),
+                        Ty::I64 => self.push(EQ, self.get(*src, Ty::I64)?, Input::Literal(0)),
                         _ => return None,
                     }
                 }
-                Inst::Cast { kind: super::Cast::Word, src, to: Ty::I64, .. } if ty == Ty::I64 => {
+                Inst::Cast { kind: super::Cast::Word, src, to: Ty::I64, .. }
+                    if ty == Ty::I64 && self.f.ty(*src) == Ty::Bool => {
                     let bit = self.get(*src, Ty::Bool)?;
-                    self.push(ZEXT, bit, bit, None)
+                    self.push(ZEXT, bit, bit)
                 }
                 Inst::Select { cond, then, els, ty: t, .. } if ty == *t => {
                     let yes = self.get(*cond, Ty::Bool)?;
-                    let no = self.push(XOR, yes, Input::Flag(true), None);
+                    let no = self.push(XOR, yes, Input::Flag(true));
                     let a = self.masked(ty, yes, self.get(*then, ty)?)?;
                     let b = self.masked(ty, no, self.get(*els, ty)?)?;
-                    self.push(OR, a, b, None)
+                    self.push(OR, a, b)
                 }
                 Inst::Bin { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::I64 => {
                     let tag = match op {
@@ -200,16 +228,21 @@ impl Builder<'_> {
                         Bin::BitAnd => AND, Bin::BitOr => OR, Bin::Xor => XOR,
                         _ => return None,
                     };
-                    let when = if matches!(tag, AND | OR | XOR) { None } else {
+                    let (x, y) = (self.get(*lhs, ty)?, self.get(*rhs, ty)?);
+                    if matches!(tag, AND | OR | XOR) {
+                        self.push(tag, x, y)
+                    } else {
                         self.site.get_or_insert(i64::from(dest.0));
-                        Some(active)
-                    };
-                    self.push(tag, self.get(*lhs, ty)?, self.get(*rhs, ty)?, when)
+                        self.checked(tag, x, y, active)?
+                    }
                 }
                 Inst::Unary { op: MirUnaryOp::Neg, src, .. } if ty == Ty::I64 => {
                     self.site.get_or_insert(i64::from(dest.0));
-                    self.push(SUB, Input::Literal(0), self.get(*src, ty)?, Some(active))
+                    self.checked(SUB, Input::Literal(0), self.get(*src, ty)?, active)?
                 }
+                // Inline floating arithmetic, comparisons and conversions
+                // can contribute to the real result without entering a guard.
+                _ if super::live_calls::safe_inst(self.f, op) => Input::Runtime,
                 _ => return None,
             };
             self.values[dest.index()] = Some(value);
@@ -240,7 +273,7 @@ impl Builder<'_> {
                 Some(&pred) => *edges.get(&(pred, id))?,
             };
             for &pred in incoming {
-                active = self.push(OR, active, *edges.get(&(pred, id))?, None);
+                active = self.push(OR, active, *edges.get(&(pred, id))?);
             }
             self.block(id, active, &edges)?;
             let mut send = |to: BlockId, flag| {
@@ -254,7 +287,7 @@ impl Builder<'_> {
                 Terminator::Jump { dest } => send(*dest, active)?,
                 Terminator::Br { cond, taken, not_taken } => {
                     let yes = self.and(active, self.get(*cond, Ty::Bool)?);
-                    let no = self.push(XOR, active, yes, None);
+                    let no = self.push(XOR, active, yes);
                     send(*taken, yes)?;
                     send(*not_taken, no)?;
                 }
@@ -277,7 +310,7 @@ impl Builder<'_> {
         let part = self.masked(ty, active, value)?;
         self.result = Some(match self.result {
             None => part,
-            Some(prev) => self.push(OR, prev, part, None),
+            Some(prev) => self.push(OR, prev, part),
         });
         more.is_empty().then_some(())
     }
@@ -285,7 +318,7 @@ impl Builder<'_> {
 
 fn template(f: &MirFunc, children: &HashMap<u32, Template>,
             remaining: &mut Option<usize>, needs_result: bool) -> Option<Template> {
-    if f.entry.index() != 0 || f.blocks.is_empty() || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool))
+    if f.entry.index() != 0 || f.blocks.is_empty() || !f.ret_ty.is_some_and(super::live_calls::scalar)
         || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
         || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()
@@ -300,8 +333,8 @@ fn template(f: &MirFunc, children: &HashMap<u32, Template>,
         let arg = Input::Slot(i);
         plan.values[v.index()] = match f.ty(v) {
             Ty::I64 => Some(arg),
-            Ty::Bool => Some(plan.push(BOOL_I32, arg, arg, None)),
-            Ty::F64 => None,
+            Ty::Bool => Some(plan.push(BOOL_I32, arg, arg)),
+            Ty::F64 => Some(Input::Runtime),
             _ => return None,
         };
     }
@@ -329,7 +362,9 @@ pub(super) fn analyze(root: u32, bodies: &[super::NativeBody],
             if remaining.is_none() {
                 format!("{}: nested live owner checks exceed {MAX_COPIED_STEPS} copied steps", body.name)
             } else {
-                format!("{}: live owner requires a nontrapping scalar helper or a supported check", body.name)
+                format!("{}: live owner requires a nontrapping scalar helper or a supported check. \
+                         Checked operands and branch conditions must be predictable from integers and Booleans",
+                        body.name)
             }
         })?;
         if label == root { return Ok(finish(&body.mir, plan)); }
@@ -398,6 +433,7 @@ impl Guard {
             }
             let mut read = |v| match v {
                 Input::Slot(i) => slots[i],
+                Input::Runtime => unreachable!("runtime value in integer guard"),
                 Input::Literal(n) => emit(CONST, I64, n),
                 Input::Flag(v) => emit(CONST, 2, i64::from(v)),
             };
@@ -488,6 +524,10 @@ impl Guard {
         failed.expect("guard contains a checked operation")
     }
 }
+
+#[cfg(test)]
+#[path = "live_mixed_tests.rs"]
+mod mixed_tests;
 
 #[cfg(test)]
 #[path = "live_guard_tests.rs"]

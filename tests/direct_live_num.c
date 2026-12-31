@@ -6,6 +6,7 @@ typedef long long H;
 #define COPY (INT64_MIN + 17)
 extern H guard_numeric(H, H, H, H);
 extern H guard_floating(H, double, double);
+extern H guard_mixed(H, H, H, double);
 extern void write_report(const H *);
 
 static H shared, events;
@@ -73,6 +74,11 @@ static int floating(double x, double scale, H expected) {
     return guard_floating(ROWS, x, scale) == expected && events == 12345678;
 }
 
+static int mixed(H a, H b, double scale, H expected) {
+    events = 0;
+    return guard_mixed(ROWS, a, b, scale) == expected && events == 12345678;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) {
         shared = argv[1][1] == '1' ? COPY : ROW;
@@ -91,6 +97,12 @@ int main(int argc, char **argv) {
         case 'g': guard_floating(ROWS, 2., -3.); break;
         case 'h': guard_floating(ROWS, 0x1p62, 2.); break;
         case 'i': guard_floating(ROWS, __builtin_inf(), 1.); break;
+        // The integer addition must fail even if scaling would yield index zero.
+        case 'j': guard_mixed(ROWS, INT64_MAX, 1, 0.); break;
+        case 'k': guard_mixed(ROWS, INT64_MIN, -1, __builtin_nan("")); break;
+        // Valid sums can still fail the bounds check after conversion.
+        case 'l': guard_mixed(ROWS, -2, 3, -1.); break;
+        case 'm': guard_mixed(ROWS, INT64_MAX, 0, 1.); break;
         }
         return 1;
     }
@@ -110,6 +122,12 @@ int main(int argc, char **argv) {
         if (!floating(-0., 4., 0)) return 12;
         if (!floating(__builtin_nan(""), 4., 0)) return 13;
         if (!floating(0x1.fffffffffffffp62, 1., INT64_MAX - 1023)) return 14;
+        if (!mixed(5, 2, 0.5, 3)) return 15;
+        if (!mixed(INT64_MIN, 0, -0x1p-63, 1)) return 16;
+        if (!mixed(INT64_MAX, 0, 0x1p-62, 2)) return 17;
+        // Adding before the conversion preserves the one-unit difference.
+        if (!mixed(INT64_MIN, INT64_MAX, -3.5, 3)) return 18;
+        if (!mixed(INT64_MAX, -1, __builtin_nan(""), 0)) return 19;
     }
     return 0;
 }
