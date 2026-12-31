@@ -65,9 +65,55 @@ Those two cases form one run. Zero remains separate. For unsigned I64,
 `new Case(-1, hit)` matches 18446744073709551615. The selector passed as an
 edge argument always retains its original bits.
 
+## Lowering several switches
+
+Use `lower_many(graph, sites)` to fill several unset exits together. Each
+`Dispatch` gives the source block, local selector ID, cases, fallback and
+a Boolean that selects unsigned ordering. This example tests a signed
+tag and an unsigned index. It returns the third input when the tag is
+−1 and the index is 4294967295. Otherwise it returns the fourth input.
+
+```coil
+use armature::graph::{Block, Edge, Exit, Graph, validate_graph};
+use armature::ir::Width;
+use armature::switches::{Case, Dispatch, lower_many};
+use tests::assert;
+
+fn main() {
+    let w = Width::I32;
+    let entry = Block::new([w, w, w, w]);
+    let check = Block::new([w, w, w]);
+    let end = new Block([w], Vec::new(), Exit::Return(0));
+    let g = new Graph([entry, check, end], w);
+    let next = new Edge(1, [1, 2, 3]);
+    let hit = new Edge(2, [1]);
+    let sites: Vec<Dispatch> = [
+        new Dispatch(0, 0, [new Case(-1, next)], new Edge(2, [3]), false),
+        new Dispatch(1, 0, [new Case(4294967295, hit)], new Edge(2, [2]), true),
+    ];
+    let out = match lower_many(g, sites) {
+        Ok(result) => result,
+        Err(_) => { raise "invalid switch batch"; },
+    };
+    assert!(validate_graph(out).is_ok());
+}
+```
+
+All sources and targets refer to the **original** graph. A switch can
+target any original block, including itself, another switch in the batch
+or a block whose exit is still unset. A nonempty batch also checks existing
+jump and branch destinations. This prevents a dangling edge from landing
+in a newly generated decision tree. A repeated source produces
+`AlreadyTerminated`. An empty batch returns the input unchanged.
+
+The builder appends trees in site order to a single output vector. It
+checks original block destinations once and processes each site's cases
+independently. The input graph remains unchanged even if a later site
+fails. Validate the complete graph after filling any remaining exits.
+
 ## Validation
 
-Both builders return `Result<Graph, SwitchError>`. The source must exist
+All three builders return `Result<Graph, SwitchError>`. The source must exist
 (`InvalidBlock`) and have an unset exit (`AlreadyTerminated`). The selector
 must be an existing I32 or I64 value (`InvalidSelector`).
 Out-of-range I32 keys produce `KeyRange`. Repeated keys produce

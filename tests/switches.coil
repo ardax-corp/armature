@@ -10,6 +10,8 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::switches::Case;
+use armature::switches::Dispatch;
+use armature::switches::lower_many;
 use armature::switches::SwitchError;
 use armature::switches::lower;
 use armature::switches::lower_unsigned;
@@ -256,5 +258,120 @@ test("unsigned endpoints stay separate and use unsigned splits") {
         let top = lower_unsigned(g, 0, 0, [new Case(last - 1, e), new Case(last, e)], d)
             .unwrap_or(g);
         assert!(matches!(Node::Apply(Binary::GeU, 0, 3), top.blocks[0].nodes[1]));
+    }
+}
+
+fn chain() -> Graph {
+    let params: Vec<Width> = [Width::I32, Width::I64, Width::I64];
+    let a = Block::new(params);
+    let delta = a.push(Node::Const(Width::I32, 1));
+    let _ = a.push(Node::Apply(Binary::Add, 0, delta));
+    let b = Block::new(params);
+    let done = new Block([Width::I64], Vec::new(), Exit::Return(0));
+    return new Graph([a, b, done], Width::I64);
+}
+
+fn signed_site() -> Dispatch {
+    let cases: Vec<Case> = [new Case(1, new Edge(2, [2])), new Case(-3, new Edge(1, [4, 1, 2]))];
+    return new Dispatch(0, 4, cases, new Edge(2, [1]), false);
+}
+
+test("a mixed batch preserves computed IDs, forward edges and backedges in either order") {
+    let g = chain();
+    let first = signed_site();
+    let cases: Vec<Case> = [
+        new Case(4294967295, new Edge(0, [0, 2, 1])),
+        new Case(0, new Edge(2, [1])),
+    ];
+    let second = new Dispatch(1, 0, cases, new Edge(2, [2]), true);
+    let ordered: Vec<Dispatch> = [first, second];
+    let reverse: Vec<Dispatch> = [second, first];
+    for sites in [ordered, reverse] {
+        let out = lower_many(g, sites).unwrap_or(g);
+        assert!(verify_graph(out).is_ok());
+        assert!(out.blocks.len() == 6);
+        assert!(out.blocks[0].nodes[0] == g.blocks[0].nodes[0]);
+        assert!(out.blocks[0].nodes[1] == g.blocks[0].nodes[1]);
+        assert!(out.blocks[0].nodes[3] == Node::Apply(Binary::LtS, 4, 5));
+        assert!(out.blocks[1].nodes[1] == Node::Apply(Binary::LtU, 0, 3));
+        if let Exit::Branch(_, _, back) = out.blocks[1].exit {
+            let args: Vec<int> = [0, 2, 1];
+            assert!(back.target == 0 && back.args == args);
+        } else {
+            assert!(false);
+        }
+        assert!(matches!(Exit::Return(0), out.blocks[2].exit));
+    }
+    assert!(matches!(Exit::Unset, g.blocks[0].exit));
+    assert!(matches!(Exit::Unset, g.blocks[1].exit));
+    assert!(first.cases[0].key == 1 && second.cases[0].key == 4294967295);
+}
+
+test("reject attempts to enter a previous tree even with matching argument widths") {
+    let g = chain();
+    let first = signed_site();
+    let hit = new Edge(3, [0, 1, 2]);
+    let fallback = new Edge(2, [2]);
+    let bad_case = new Dispatch(1, 0, [new Case(2, hit)], fallback, false);
+    let bad_default = new Dispatch(1, 0, [], hit, false);
+    for site in [bad_case, bad_default] {
+        assert!(
+            matches!(
+                Err(SwitchError::InvalidGraph(Error::InvalidTarget(1, 3))),
+                lower_many(g, [first, site]),
+            ),
+        );
+    }
+    let bad_source = new Dispatch(3, 0, [], fallback, false);
+    assert!(matches!(Err(SwitchError::InvalidBlock(3)), lower_many(g, [first, bad_source])));
+    for exit in [Exit::Jump(hit), Exit::Branch(0, hit, fallback), Exit::Branch(0, fallback, hit)] {
+        let invalid = g;
+        invalid.blocks[1].exit = exit;
+        assert!(
+            matches!(
+                Err(SwitchError::InvalidGraph(Error::InvalidTarget(1, 3))),
+                lower_many(invalid, [first]),
+            ),
+        );
+    }
+    assert!(matches!(Exit::Unset, g.blocks[0].exit));
+}
+
+test("empty, partial and duplicate batches retain the original graph on failure") {
+    let g = chain();
+    let d = new Edge(2, [1]);
+    let site = new Dispatch(0, 0, [], d, false);
+    let unchanged = lower_many(g, Vec::new()).unwrap_or(g);
+    assert!(matches!(Exit::Unset, unchanged.blocks[0].exit));
+    let partial = lower_many(g, [site]).unwrap_or(g);
+    assert!(matches!(Exit::Jump(_), partial.blocks[0].exit));
+    assert!(matches!(Exit::Unset, partial.blocks[1].exit));
+    assert!(matches!(Err(SwitchError::AlreadyTerminated(0)), lower_many(g, [site, signed_site()])));
+    let invalid = new Dispatch(1, 0, [new Case(-1, d)], d, true);
+    assert!(matches!(Err(SwitchError::KeyRange(-1)), lower_many(g, [signed_site(), invalid])));
+    assert!(matches!(Exit::Unset, g.blocks[0].exit));
+}
+
+test("many sparse switches append separate trees without moving original destinations") {
+    let n = 1024;
+    let blocks: Vec<Block> = Vec::new();
+    let sites: Vec<Dispatch> = Vec::new();
+    for i in 0..n {
+        blocks.push(Block::new([Width::I64]));
+        let next = new Edge(i + 1, [0]);
+        let cases: Vec<Case> = [new Case(1, next), new Case(3, next)];
+        sites.push(new Dispatch(i, 0, cases, new Edge(i, [0]), false));
+    }
+    blocks.push(new Block([Width::I64], Vec::new(), Exit::Return(0)));
+    let g = new Graph(blocks, Width::I64);
+    let out = lower_many(g, sites).unwrap_or(g);
+    assert!(out.blocks.len() == 3 * n + 1);
+    assert!(verify_graph(out).is_ok());
+    for i in 0..n {
+        if let Exit::Branch(_, yes, no) = out.blocks[i].exit {
+            assert!(yes.target == n + 1 + 2 * i && no.target == yes.target + 1);
+        } else {
+            assert!(false);
+        }
     }
 }

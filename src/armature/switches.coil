@@ -20,6 +20,14 @@ class Case {
     pub edge: Edge,
 }
 
+class Dispatch {
+    pub source: int,
+    pub selector: int,
+    pub cases: Vec<Case>,
+    pub fallback: Edge,
+    pub unsigned: bool,
+}
+
 enum SwitchError {
     InvalidBlock(int),
     AlreadyTerminated(int),
@@ -95,8 +103,14 @@ fn runs(Vec<Case> cases, Edge fallback, int sign) -> Result<Vec<Run>, SwitchErro
     return Ok(out);
 }
 
-shared class Tree {
+// One mutable output vector for the entire batch. Each tree shares this
+// owner instead of taking a fresh copy-on-write reference to the vector.
+shared class Output {
     pub blocks: Vec<Block>,
+}
+
+shared class Tree {
+    output: Output,
     source: int,
     selector: int,
     widths: Vec<Width>,
@@ -121,7 +135,7 @@ impl Tree {
         let incoming: Vec<int> = Vec::new();
         let key = self.selector;
         if root {
-            block = self.blocks[self.source];
+            block = self.output.blocks[self.source];
         } else {
             incoming.push(key);
             self.slots[key] = 0;
@@ -154,10 +168,10 @@ impl Tree {
         block.exit = Exit::Branch(test, yes, no);
         let index = self.source;
         if root {
-            self.blocks[index] = block;
+            self.output.blocks[index] = block;
         } else {
-            index = self.blocks.len();
-            self.blocks.push(block);
+            index = self.output.blocks.len();
+            self.output.blocks.push(block);
         }
         return Ok(new Edge(index, incoming));
     }
@@ -256,10 +270,56 @@ fn construct(
     Edge fallback,
     bool unsigned,
 ) -> Result<Graph, SwitchError> {
+    let output = new Output(g.blocks);
+    fill(g, output, new Dispatch(source, selector, cases, fallback, unsigned))?;
+    return Ok(new Graph(output.blocks, g.result));
+}
+
+fn check_target(int count, int source, Edge edge) -> Result<unit, SwitchError> {
+    if edge.target < 0 || edge.target >= count {
+        raise SwitchError::InvalidGraph(Error::InvalidTarget(source, edge.target));
+    }
+    return Ok(());
+}
+
+/// Lower signed and unsigned switches together. Original edges and all
+/// sites use the block numbering on entry, independent of site order.
+fn lower_many(Graph g, Vec<Dispatch> sites) -> Result<Graph, SwitchError> {
+    if sites.len() == 0 {
+        return Ok(g);
+    }
+    // A dangling jump must not become valid by accidentally landing
+    // inside a generated tree. Other exits may still be under construction.
+    let count = g.blocks.len();
+    for i in 0..count {
+        match g.blocks[i].exit {
+            Exit::Jump(e) => check_target(count, i, e)?,
+            Exit::Branch(_, yes, no) => {
+                check_target(count, i, yes)?;
+                check_target(count, i, no)?;
+            },
+            default => {},
+        }
+    }
+    let output = new Output(g.blocks);
+    for site in sites {
+        fill(g, output, site)?;
+    }
+    return Ok(new Graph(output.blocks, g.result));
+}
+
+fn fill(Graph g, Output output, Dispatch site) -> Result<unit, SwitchError> {
+    let source = site.source;
+    let selector = site.selector;
+    let cases = site.cases;
+    let fallback = site.fallback;
+    let unsigned = site.unsigned;
     if source < 0 || source >= g.blocks.len() {
         raise SwitchError::InvalidBlock(source);
     }
-    let b = g.blocks[source];
+    // Read the current exit to catch repeated sources. All edge checks
+    // still use the original graph so no site can enter an earlier tree.
+    let b = output.blocks[source];
     match b.exit {
         Exit::Unset => {},
         default => {
@@ -318,16 +378,15 @@ fn construct(
         } else {
             arms[0].edge
         };
-        let blocks = g.blocks;
-        blocks[source] = new Block(b.params, b.nodes, Exit::Jump(target));
-        return Ok(new Graph(blocks, g.result));
+        output.blocks[source] = new Block(b.params, b.nodes, Exit::Jump(target));
+        return Ok(());
     }
     let slots = if arms.len() > 1 {
         filled(widths.len(), -1)
     } else {
         Vec::new()
     };
-    let tree = new Tree(g.blocks, source, selector, widths, arms, fallback, slots, sign);
+    let tree = new Tree(output, source, selector, widths, arms, fallback, slots, sign);
     let _ = tree.build(0, arms.len(), lower_bound, upper_bound, true)?;
-    return Ok(new Graph(tree.blocks, g.result));
+    return Ok(());
 }
