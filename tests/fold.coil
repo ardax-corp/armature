@@ -1,3 +1,5 @@
+use arith::INT_MIN;
+use armature::ir::Unary;
 use tests::{assert, matches};
 use armature::ir::Width;
 use armature::ir::Node;
@@ -96,4 +98,79 @@ test("fold boolean conversions and bit operations using declared widths") {
     f.output = f.push(Node::Convert(Conversion::BoolToI32, c));
     let out = transform(f, fold_constants)?;
     assert!(out.nodes[5] == Node::Const(Width::I32, 1));
+}
+
+test("fold boolean not through both truth values but preserve dynamic negation") {
+    let w = Width::Bool;
+    let f = Function::new([w], w);
+    let zero = f.push(Node::Const(w, 0));
+    let one = f.push(Node::Unary(Unary::Not, zero));
+    let _ = f.push(Node::Unary(Unary::Not, one));
+    f.output = f.push(Node::Unary(Unary::Not, 0));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes[1] == Node::Const(w, 1));
+    assert!(out.nodes[2] == Node::Const(w, 0));
+    assert!(out.nodes[3] == f.nodes[3]);
+}
+
+test("F32 bitcasts and sign operations discard high bits and preserve NaN payloads") {
+    for magnitude in [0, 1, 0x7f800000, 0x7f812345, 0x7fc01234] {
+        for sign in [0, 0x80000000] {
+            let bits = magnitude + sign;
+            let raw = 0x1234567800000000 + bits;
+            let f = Function::new(Vec::new(), Width::I32);
+            let i = f.push(Node::Const(Width::I32, raw));
+            let x = f.push(Node::Convert(Conversion::Bitcast, i));
+            let _ = f.push(Node::Convert(Conversion::Bitcast, x));
+            let y = f.push(Node::Const(Width::F32, raw));
+            let neg = f.push(Node::Unary(Unary::FloatNeg, y));
+            let _ = f.push(Node::Unary(Unary::FloatAbs, y));
+            f.output = f.push(Node::Convert(Conversion::Bitcast, neg));
+            let out = transform(f, fold_constants)?;
+            assert!(out.nodes[1] == Node::Const(Width::F32, bits));
+            assert!(out.nodes[2] == Node::Const(Width::I32, magnitude - sign));
+            assert!(out.nodes[4] == Node::Const(Width::F32, bits ^ 0x80000000));
+            assert!(out.nodes[5] == Node::Const(Width::F32, magnitude));
+            assert!(out.nodes[6] == Node::Const(Width::I32, bits - 0x80000000));
+        }
+    }
+}
+
+test("graph folding preserves F64 signed zeros and NaN payloads across bitcasts") {
+    for magnitude in [0, 1, 0x7ff0000000000000, 0x7ff0000000000123, 0x7ff8123456789abc] {
+        for sign in [0, INT_MIN] {
+            let bits = magnitude + sign;
+            let b = Block::new([Width::F64]);
+            let i = b.push(Node::Const(Width::I64, bits));
+            let x = b.push(Node::Convert(Conversion::Bitcast, i));
+            let neg = b.push(Node::Unary(Unary::FloatNeg, x));
+            let _ = b.push(Node::Unary(Unary::FloatAbs, x));
+            let _ = b.push(Node::Unary(Unary::FloatNeg, 0));
+            b.exit = Exit::Return(b.push(Node::Convert(Conversion::Bitcast, neg)));
+            let g = new Graph([b], Width::I64);
+            let folded = transform_graph(g, fold_graph_constants)?;
+            let nodes = folded.blocks[0].nodes;
+            assert!(nodes[1] == Node::Const(Width::F64, bits));
+            assert!(nodes[2] == Node::Const(Width::F64, bits ^ INT_MIN));
+            assert!(nodes[3] == Node::Const(Width::F64, magnitude));
+            assert!(nodes[4] == b.nodes[4]);
+            assert!(nodes[5] == Node::Const(Width::I64, bits ^ INT_MIN));
+            assert!(folded.blocks[0].exit == b.exit);
+        }
+    }
+}
+
+test("leave floating point evaluation and dynamic sign operations and bitcasts intact") {
+    let f = Function::new([Width::F32, Width::I64], Width::F64);
+    let a = f.push(Node::Const(Width::F32, 0x40800000));
+    let b = f.push(Node::Const(Width::F64, 0x4010000000000000));
+    let _ = f.push(Node::Convert(Conversion::Promote, a));
+    let _ = f.push(Node::Convert(Conversion::Demote, b));
+    let _ = f.push(Node::Unary(Unary::Sqrt, a));
+    let _ = f.push(Node::Unary(Unary::Sqrt, b));
+    let _ = f.push(Node::Unary(Unary::FloatAbs, 0));
+    let _ = f.push(Node::Convert(Conversion::Bitcast, 0));
+    f.output = f.push(Node::Convert(Conversion::Bitcast, 1));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes == f.nodes);
 }

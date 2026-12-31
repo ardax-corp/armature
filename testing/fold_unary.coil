@@ -1,0 +1,114 @@
+// Emit the same batch with and without folding. Store every result as raw
+// integer bits so neither the C ABI nor a conversion can quiet a signaling NaN.
+use armature::fold::fold_constants;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::passes::remove_unused;
+use armature::targets::open_target;
+use conv::parse_int;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn record(Function f, Width w, int id, int offset) -> int {
+    let value = if w == Width::I32 {
+        f.push(Node::Convert(Conversion::ZeroExtend, id))
+    } else {
+        id
+    };
+    let _ = f.push(Node::StoreAt(0, offset, value));
+    return offset + 8;
+}
+
+fn batch(Vec<int> inputs) -> Function {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let offset = 0;
+    for flag in [0, 1] {
+        let value = f.push(Node::Const(Width::Bool, flag));
+        let inverse = f.push(Node::Unary(Unary::Not, value));
+        let result = f.push(Node::Convert(Conversion::BoolToI32, inverse));
+        offset = record(f, Width::I32, result, offset);
+    }
+    for (w, fp) in [(Width::I32, Width::F32), (Width::I64, Width::F64)] {
+        for bits in inputs {
+            let x = f.push(Node::Const(w, bits));
+            for op in [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount] {
+                let result = f.push(Node::Unary(op, x));
+                offset = record(f, w, result, offset);
+            }
+            let literal = f.push(Node::Const(fp, bits));
+            let cast = f.push(Node::Convert(Conversion::Bitcast, x));
+            let neg = f.push(Node::Unary(Unary::FloatNeg, cast));
+            let abs = f.push(Node::Unary(Unary::FloatAbs, literal));
+            for value in [literal, cast, neg, abs] {
+                let result = f.push(Node::Convert(Conversion::Bitcast, value));
+                offset = record(f, w, result, offset);
+            }
+        }
+    }
+    // Compare sign-extended literals with full-width patterns, inspecting
+    // both halves of every result even for counts that fit in one byte.
+    for i in 0..inputs.len() {
+        let lo = inputs[i];
+        let hi = inputs[(i + 1) % inputs.len()];
+        let signed = f.push(Node::Const(Width::I128, lo));
+        let pair = f.push(Node::WideConst(lo, hi));
+        for value in [signed, pair] {
+            for op in [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount] {
+                let result = f.push(Node::Unary(op, value));
+                for index in [0, 1] {
+                    let limb = f.push(Node::Word(result, index));
+                    offset = record(f, Width::I64, limb, offset);
+                }
+            }
+        }
+        for op in [Binary::Eq, Binary::LtS, Binary::LtU] {
+            let test = f.push(Node::Apply(op, signed, pair));
+            offset = record(f, Width::I32, test, offset);
+        }
+    }
+    return f;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], false) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let inputs: Vec<int> = Vec::new();
+    for i in 2..argv.len() {
+        if let Ok(bits) = parse_int(argv[i]) {
+            inputs.push(bits);
+        } else {
+            raise Error::Unsupported("expected signed integer bits");
+        }
+    }
+    let f = batch(inputs);
+    let _ = m.function("literal_ops", f)?;
+    let folded = transform(f, fold_constants)?;
+    // Equivalence alone would also accept a pass that folds nothing.
+    for node in folded.nodes {
+        match node {
+            Node::Const(_, _) => {},
+            Node::WideConst(_, _) => {},
+            Node::StoreAt(_, _, _) => {},
+            default => {
+                raise Error::Unsupported("unfolded literal expression");
+            },
+        }
+    }
+    let _ = m.function("folded_ops", transform(folded, remove_unused)?)?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

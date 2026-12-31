@@ -1,0 +1,68 @@
+use arith::{Wrapping, INT_MIN, INT_MAX};
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::fold_bits::unary_bits;
+use tests::assert;
+
+fn check(Width w, int x) {
+    let bits = if w == Width::I32 {
+        32
+    } else {
+        64
+    };
+    let first = bits;
+    let last = -1;
+    let count = 0;
+    let swapped = 0;
+    for i in 0..bits {
+        if ((x >> i) & 1) != 0 {
+            if count == 0 {
+                first = i;
+            }
+            count += 1;
+            last = i;
+            let destination = bits - 8 - 8 * (i / 8) + (i % 8);
+            swapped = swapped | (1 << destination);
+        }
+    }
+    if bits == 32 && swapped >= 2147483648 {
+        swapped -= 4294967296;
+    }
+    assert!(unary_bits(Unary::PopCount, w, x) == count);
+    assert!(unary_bits(Unary::Clz, w, x) == bits - last - 1);
+    assert!(unary_bits(Unary::Ctz, w, x) == first);
+    assert!(unary_bits(Unary::ByteSwap, w, x) == swapped);
+}
+
+test("zero, signed limits, single bits and complements in either width") {
+    for w in [Width::I32, Width::I64] {
+        for x in [
+            0,
+            -1,
+            INT_MIN,
+            INT_MAX,
+            0x80000000,
+            0xffffffff,
+            0x100000000,
+            -4294967296,
+            0x0123456789abcdef,
+            0x0102030480808080,
+            0x5555555555555555,
+        ] {
+            check(w, x)?;
+        }
+        for i in 0..64 {
+            check(w, 1 << i)?;
+            check(w, ~(1 << i))?;
+        }
+    }
+}
+
+test("mixed patterns agree with a one-bit-at-a-time reference") {
+    let x = 105;
+    for _ in 0..1024 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        check(Width::I32, x)?;
+        check(Width::I64, x)?;
+    }
+}

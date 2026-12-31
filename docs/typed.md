@@ -684,12 +684,32 @@ A zero divisor produces an all-ones quotient and leaves the dividend as
 the remainder. A [checked operation](#checked-arithmetic) retains its
 overflow flag and the graph retains any explicit trap paths.
 
-It also handles binary Bool operations, integer truncation, sign and zero
-extension from I32, conversions to and from Bool, and comparisons between
-I128 literals. I128 arithmetic, unary operations, floating point and
-bitcasts stay unchanged. The original IDs and operation order remain
-valid. Run `remove_unused` or `remove_dead_values` afterwards if later
-passes need a compact list. These cleanup passes can change IDs.
+The same pass evaluates these operations when their inputs are literals.
+
+| Inputs | Operations |
+| --- | --- |
+| Bool | Negation, binary operations and conversion to I32 |
+| I32, I64 and I128 | Byte swap, leading and trailing zero counts, population count, conversion to Bool |
+| I32 and I64 | Signed and unsigned extension to a wider integer, truncation from I64 to I32 |
+| I128 | Join two I64 words, extract either word, truncate to I32, signed and unsigned comparisons |
+| F32 and F64 | Sign negation, absolute value and bitcasts in both directions with the same-width integer |
+
+For example, applying `Unary::Ctz` to `Node::WideConst(0, 1)` gives
+`Node::Const(Width::I128, 64)`. Both zero counts return 128 for an
+all-zero I128. A byte swap reverses all 16 bytes, exchanging the two
+words as well as reversing the bytes within each word.
+
+Floating-point sign operations and bitcasts use the raw bits. Negating
+positive zero yields negative zero, and NaN payloads survive unchanged.
+Floating-point arithmetic, square roots, precision changes and numeric
+float conversions stay in the generated code. I128 binary arithmetic
+also stays in the graph.
+
+The original IDs and operation order remain valid. Run `remove_unused`
+or `remove_dead_values` afterwards if later passes need a compact list.
+These cleanup passes can change IDs. To compare emitted functions before
+and after folding with an independent bit-level reference, run
+`scripts/check-fold-unary.sh --cross` on Linux with Clang, LLD and QEMU.
 
 ## Promoting stack fields to SSA
 

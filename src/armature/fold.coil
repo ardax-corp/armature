@@ -1,6 +1,9 @@
 // Fold verified, block-local expressions in definition order. Keep the
 // original IDs so later guards and observable operations stay in place.
-use arith::{Wrapping, INT_MAX};
+use arith::{Wrapping, INT_MIN, INT_MAX};
+use armature::fold_bits::unary_bits;
+use armature::ir::Unary;
+use armature::ir::Extension;
 use armature::graph::Graph;
 use armature::graph::Block;
 use armature::ir::Function;
@@ -171,6 +174,110 @@ fn binary(Binary op, Width w, int x, int y) -> Option<Node> {
     return Some(Node::Const(w, signed_value(w, result)));
 }
 
+// Keep the raw IEEE payload in an integer. Host floating-point arithmetic
+// could quiet signaling NaNs or apply a different rounding mode.
+fn bitcast(Width w, int x) -> Option<Node> {
+    return match w {
+        Width::I32 => Some(Node::Const(Width::F32, x & MASK32)),
+        Width::F32 => Some(Node::Const(Width::I32, signed_value(Width::I32, x))),
+        Width::I64 => Some(Node::Const(Width::F64, x)),
+        Width::F64 => Some(Node::Const(Width::I64, x)),
+        default => None,
+    };
+}
+
+fn limbs(Node node) -> Option<(int, int)> {
+    return match node {
+        Node::WideConst(lo, hi) => Some((lo, hi)),
+        Node::Const(Width::I128, x) => Some((x, x >> 63)),
+        default => None,
+    };
+}
+
+fn wide_unary(Unary op, int lo, int hi) -> Node {
+    let w = Width::I64;
+    if op == Unary::ByteSwap {
+        return Node::WideConst(unary_bits(op, w, hi), unary_bits(op, w, lo));
+    }
+    let count = if op == Unary::Clz && hi != 0 {
+        unary_bits(op, w, hi)
+    } else if op == Unary::Ctz && lo != 0 {
+        unary_bits(op, w, lo)
+    } else {
+        unary_bits(op, w, lo) + unary_bits(op, w, hi)
+    };
+    return Node::Const(Width::I128, count);
+}
+
+fn unary(Unary op, Node src) -> Option<Node> {
+    if let Node::Const(w, x) = src {
+        if w == Width::Bool {
+            return Some(Node::Const(w, 1 - x));
+        }
+        if w == Width::I32 || w == Width::I64 {
+            return Some(Node::Const(w, unary_bits(op, w, x)));
+        }
+        if op == Unary::FloatNeg || op == Unary::FloatAbs {
+            let sign = if w == Width::F32 {
+                2147483648
+            } else {
+                INT_MIN
+            };
+            let bits = if w == Width::F32 {
+                x & MASK32
+            } else {
+                x
+            };
+            let result = if op == Unary::FloatNeg {
+                bits ^ sign
+            } else {
+                bits & ~sign
+            };
+            return Some(Node::Const(w, result));
+        }
+    }
+    if let Some(lo_pair) = limbs(src) {
+        let (lo, hi) = lo_pair;
+        return Some(wide_unary(op, lo, hi));
+    }
+    return None;
+}
+
+fn wide_comparison(Binary op, Node a, Node b) -> Option<Node> {
+    if let Some(lo_pair) = limbs(a) {
+        let (lo, hi) = lo_pair;
+        if let Some(other_pair) = limbs(b) {
+            let (other, top) = other_pair;
+            // When high words tie, low words always compare unsigned.
+            let signed = op == Binary::LtS ||
+                         op == Binary::LeS ||
+                         op == Binary::GtS ||
+                         op == Binary::GeS;
+            let bias = if signed {
+                INT_MIN
+            } else {
+                0
+            };
+            let result = if hi == top {
+                compare(op, lo ^ bias, other ^ bias)
+            } else {
+                compare(op, hi, top)
+            };
+            return Some(
+                Node::Const(
+                    Width::I32,
+                    if result {
+                        1
+                    } else {
+                        0
+                    },
+                ),
+            );
+        }
+    }
+    return None;
+}
+
 fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
     if let Node::Apply(op, a, b) = node {
         if a >= base && b >= base {
@@ -179,12 +286,58 @@ fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
                     return binary(op, w, signed_value(w, x), signed_value(w, y));
                 }
             }
+            if is_comparison(op) {
+                return wide_comparison(op, nodes[a - base], nodes[b - base]);
+            }
         }
+        return None;
+    }
+    if let Node::Unary(op, a) = node {
+        if a >= base {
+            return unary(op, nodes[a - base]);
+        }
+        return None;
+    }
+    if let Node::Join(a, b) = node {
+        if a >= base && b >= base {
+            if let Node::Const(_, lo) = nodes[a - base] {
+                if let Node::Const(_, hi) = nodes[b - base] {
+                    return Some(Node::WideConst(lo, hi));
+                }
+            }
+        }
+        return None;
+    }
+    if let Node::Word(a, index) = node {
+        if a >= base {
+            if let Some(lo_pair) = limbs(nodes[a - base]) {
+                let (lo, hi) = lo_pair;
+                return Some(
+                    Node::Const(
+                        Width::I64,
+                        if index == 0 {
+                            lo
+                        } else {
+                            hi
+                        },
+                    ),
+                );
+            }
+        }
+        return None;
     }
     if let Node::Convert(kind, a) = node {
         if a >= base {
             if let Node::Const(w, x) = nodes[a - base] {
                 return match kind {
+                    Conversion::Bitcast => bitcast(w, x),
+                    Conversion::Extend128(ext) => {
+                        if ext == Extension::Signed {
+                            Some(Node::Const(Width::I128, signed_value(w, x)))
+                        } else {
+                            Some(Node::WideConst(unsigned(w, x), 0))
+                        }
+                    },
                     Conversion::Truncate => Some(
                         Node::Const(Width::I32, signed_value(Width::I32, x)),
                     ),
@@ -201,6 +354,23 @@ fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
                     },
                     default => None,
                 };
+            }
+            if let Node::WideConst(lo, hi) = nodes[a - base] {
+                if kind == Conversion::Truncate {
+                    return Some(Node::Const(Width::I32, signed_value(Width::I32, lo)));
+                }
+                if kind == Conversion::ToBool {
+                    return Some(
+                        Node::Const(
+                            Width::Bool,
+                            if (lo | hi) == 0 {
+                                0
+                            } else {
+                                1
+                            },
+                        ),
+                    );
+                }
             }
         }
     }
