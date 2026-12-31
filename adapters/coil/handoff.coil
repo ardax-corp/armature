@@ -664,6 +664,9 @@ impl Input {
             }
         }
         if let Some(h) = self.handles {
+            if self.cleanups.is_some() && index >= 0 && !h.permits_unwind() {
+                raise "trap reporter after consuming ARM_ON_SUCCESS input";
+            }
             if !h.permits_guard(index) {
                 raise "checked arithmetic requires no live owners and a scalar reporter";
             }

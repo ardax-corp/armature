@@ -145,8 +145,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
    [Exceptional cleanup](docs/handoff.md#handle-cleanup-on-unwind-122)
-   is opt-in for scalar calls. Extend this to managed records and
-   definitions with conditional transfers.
+   is opt-in for scalar calls, including definitions with conditional
+   transfers. Extend this to managed records.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)

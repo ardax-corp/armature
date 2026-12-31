@@ -33,6 +33,7 @@ shared class Handles {
     live: int,
     restore: Vec<(int, int)>,
     conditional: int,
+    intact: int,
     waiting: bool,
     unwind_ids: Vec<int>,
     scanned: int,
@@ -40,7 +41,7 @@ shared class Handles {
 
 impl Handles {
     pub static fn new() -> Handles {
-        return new Handles([], [], [], -1, [], [], [], 0, [], 0, false, [], 0);
+        return new Handles([], [], [], -1, [], [], [], 0, [], 0, 0, false, [], 0);
     }
 
     pub fn signature(int tag, bool allow_try, bool imported) -> Result<unit, string> {
@@ -78,25 +79,33 @@ impl Handles {
             self.params.clear();
             self.edges.clear();
             self.pending = self.signatures[index];
-            self.conditional = 0;
-            for role in self.pending {
-                if role == ON_SUCCESS {
-                    self.conditional += 1;
-                }
-            }
         }
         self.params.push(self.pending);
         self.roles.clear();
         self.unwind_ids.clear();
         self.scanned = 0;
         self.live = 0;
+        self.intact = 0;
         for role in self.pending {
             self.roles.push(role);
+            if role == ON_SUCCESS {
+                self.intact += 1;
+            }
             if owned(role) {
                 self.live += 1;
             }
         }
+        if block == 0 {
+            self.conditional = self.intact;
+        }
         self.pending = [];
+    }
+
+    // Edges preserve the exact role and never duplicate owners. Only the
+    // entry supplies ON_SUCCESS obligations. A pending transfer still
+    // belongs to the caller on throw. The success block loses that role.
+    pub fn permits_unwind() -> bool {
+        return self.intact == self.conditional;
     }
 
     // A hard trap cannot run implicit destructors. An optional reporter
@@ -147,6 +156,8 @@ impl Handles {
                 if owned(expected[i]) && owned(role) {
                     if expected[i] == ON_SUCCESS {
                         self.restore.push((v, role));
+                    } else if role == ON_SUCCESS {
+                        self.intact -= 1;
                     }
                     self.roles[v] = MOVED;
                     self.live -= 1;
@@ -193,6 +204,9 @@ impl Handles {
     pub fn unwind_owners(Node node) -> Result<Vec<int>, string> {
         if call_inputs(node).is_none() || self.roles.len() == 0 {
             raise "expected a checked call for unwind cleanup";
+        }
+        if !self.permits_unwind() {
+            raise "potentially throwing call after consuming ARM_ON_SUCCESS input";
         }
         let result = self.roles.len() - 1;
         let acquired = if self.roles[result] == OWNER {
@@ -309,16 +323,10 @@ impl Handles {
         if self.waiting {
             raise "fallible call requires ARM_CHECK_OWNER";
         }
-        let surviving = 0;
-        for role in self.roles {
-            if role == ON_SUCCESS {
-                surviving += 1;
-            }
-        }
-        if surviving != self.conditional {
+        if !self.permits_unwind() {
             raise "conditional owner consumed before failure return";
         }
-        if surviving != self.live {
+        if self.intact != self.live {
             raise "unreleased owner at failure return";
         }
         return Ok(());

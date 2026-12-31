@@ -194,3 +194,5 @@ PY
     fi
     echo "$arch typed standalone emission passed"
 done
+
+scripts/check-typed-conditional.sh "$@"

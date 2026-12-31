@@ -95,3 +95,95 @@ test("empty fast path still exposes a newly returned owner to the next call") {
     assert!(after_call(h, visit, Vec::new())? == second);
     h.finish(entry, 0, Exit::Return(3))?;
 }
+
+test("a consumed conditional input blocks unwinding even with no local owners") {
+    let h = Handles::new();
+    let entry = signature(h, [ON_SUCCESS], TRY_OWNER)?;
+    let consume = signature(h, [OWNER], 0)?;
+    let visit = signature(h, [], 0)?;
+    h.begin(entry, 0);
+    assert!(h.permits_unwind());
+    let call = Node::Direct("consume", [0], Width::Void);
+    h.callee = consume;
+    h.instruction(call)?;
+    assert!(!h.permits_unwind());
+    assert!(h.unwind_owners(call).is_err());
+    assert!(after_call(h, visit, Vec::new()).is_err());
+}
+
+test("a local conditional transfer cannot replace a released entry input") {
+    let h = Handles::new();
+    let entry = signature(h, [ON_SUCCESS, OWNER], TRY_OWNER)?;
+    let release = signature(h, [OWNER], 0)?;
+    let probe = signature(h, [BORROW], 0)?;
+    let attempt = signature(h, [ON_SUCCESS], TRY_OWNER)?;
+    h.begin(entry, 0);
+    // The designated release itself is nonthrowing. Check the next call.
+    h.callee = release;
+    h.instruction(Node::Direct("release", [0], Width::Void))?;
+    assert!(!h.permits_unwind());
+    assert!(after_call(h, probe, [1]).is_err());
+    // Only a local OWNER would be restored if this new call threw.
+    let call = Node::Direct("forward", [1], Width::I64);
+    h.callee = attempt;
+    h.instruction(call)?;
+    assert!(!h.permits_unwind());
+    assert!(h.unwind_owners(call).is_err());
+}
+
+test("pending inputs are intact on throw and failure but committed on success") {
+    let h = Handles::new();
+    let entry = signature(h, [ON_SUCCESS, ON_SUCCESS, OWNER], TRY_OWNER)?;
+    let attempt = signature(h, [ON_SUCCESS, ON_SUCCESS], TRY_OWNER)?;
+    let probe = signature(h, [BORROW, BORROW], 0)?;
+    h.begin(entry, 0);
+    let call = Node::Direct("try_forward", [0, 2], Width::I64);
+    h.callee = attempt;
+    h.instruction(call)?;
+    assert!(h.permits_unwind());
+    let expected: Vec<int> = [2];
+    assert!(h.unwind_owners(call)? == expected);
+    assert!(h.permits_unwind());
+    let _ = h.checked(0, new Edge(1, [1, 3]), new Edge(2, [2, 1, 0]))?;
+
+    // The new owner at position 1 does not replace the original input.
+    h.pending = [ON_SUCCESS, OWNER];
+    h.begin(entry, 1);
+    assert!(!h.permits_unwind());
+    assert!(after_call(h, probe, [0, 1]).is_err());
+
+    h.pending = [OWNER, ON_SUCCESS, ON_SUCCESS];
+    h.begin(entry, 2);
+    assert!(h.permits_unwind());
+    let restored: Vec<int> = [0];
+    assert!(after_call(h, probe, [2, 0])? == restored);
+    h.verify()?;
+}
+
+test("reordered conditional owners stay intact across a join and a back edge") {
+    let h = Handles::new();
+    let entry = signature(h, [ON_SUCCESS, OWNER, 0], TRY_OWNER)?;
+    let probe = signature(h, [BORROW, BORROW], 0)?;
+    let release = signature(h, [OWNER], 0)?;
+    h.begin(entry, 0);
+    h.finish(entry, 0, Exit::Branch(2, new Edge(1, [1, 0, 2]), new Edge(2, [0, 1, 2])))?;
+    h.pending = [OWNER, ON_SUCCESS, 0];
+    h.begin(entry, 1);
+    h.finish(entry, 1, Exit::Jump(new Edge(3, [2, 1, 0])))?;
+    h.pending = [ON_SUCCESS, OWNER, 0];
+    h.begin(entry, 2);
+    h.finish(entry, 2, Exit::Jump(new Edge(3, [2, 0, 1])))?;
+    h.pending = [0, ON_SUCCESS, OWNER];
+    h.begin(entry, 3);
+    assert!(h.permits_unwind());
+    let expected: Vec<int> = [2];
+    assert!(after_call(h, probe, [1, 2])? == expected);
+    h.finish(entry, 3, Exit::Branch(0, new Edge(3, [0, 1, 2]), new Edge(4, [1, 2])))?;
+    h.pending = [ON_SUCCESS, OWNER];
+    h.begin(entry, 4);
+    h.callee = release;
+    h.instruction(Node::Direct("release", [1], Width::Void))?;
+    assert!(h.permits_unwind());
+    h.failure(entry)?;
+    h.verify()?;
+}

@@ -13,7 +13,7 @@ use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::Emitter;
 use armature::targets::elf_code;
-use coil::handles::{Handles, OWNER, ON_SUCCESS};
+use coil::handles::{Handles, OWNER};
 use collections::map::HashMap;
 
 // Commas separate producer names and cannot appear in a real symbol.
@@ -55,15 +55,6 @@ impl CleanupCalls {
         let roles = h.signatures[release];
         if roles.len() != 1 || roles[0] != OWNER || signatures[release].result != Width::Void {
             raise "release signature must be ARM_VOID(ARM_OWNER)";
-        }
-        // A definition could consume a conditional argument and then
-        // unwind. Its caller would still believe it owns that argument.
-        for i in 0..definitions {
-            for role in h.signatures[i] {
-                if role == ON_SUCCESS {
-                    raise "handle cleanup requires ARM_ON_SUCCESS parameters to be imported";
-                }
-            }
         }
         let session = new Session(Module::unwind(cpu));
         return Ok(new CleanupCalls(release, names[release], session, HashMap::new()));

@@ -225,7 +225,13 @@ implicit uniqueness, alias or purity guarantees.
 
 The [1.22 extension](handoff.md#handle-cleanup-on-unwind-122) snapshots
 caller obligations after checking each call. A conditional transfer
-remains with the caller on throw. Newly produced owners exist only on
+remains with the original caller on throw. At block entry the verifier
+counts surviving conditional inputs. Edges cannot duplicate them or
+create new ones, so comparing this count to the signature is sufficient.
+An unconditional transfer reduces the count before checking the call.
+A pending conditional transfer still counts until the success edge.
+This keeps the check constant time at each call, even with no local
+cleanup to emit. Newly produced owners exist only on
 normal return. A per-block cursor scans new values and compacts the
 outstanding owner list. The adapter tags protected calls with private
 operands so graph passes can move or remove them together with their

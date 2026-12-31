@@ -1299,11 +1299,30 @@ accordingly if the release sequence matters.
 | Live local owner or an owner lent as `ARM_BORROW` | The generated caller releases it |
 | Incoming borrow | The original lender remains responsible |
 | Argument transferred as `ARM_OWNER` | The callee must consume it even if it throws |
-| Argument passed as `ARM_ON_SUCCESS` | The generated caller releases it. The import must leave it valid on throw |
+| Argument passed as `ARM_ON_SUCCESS` | The original owner releases it. Every callee must preserve it on throw |
 | New call result | No result exists on the exceptional path |
 
-Conditional inputs are supported on imports only in this mode. Protected
-calls require scalar arguments and a scalar or void result. A release hook
+Both imports and generated definitions can take `ARM_ON_SUCCESS` inputs.
+Use the [failure return rules](#failure-returns-110) and keep every
+conditional input intact until the last potentially throwing call.
+Forwarding an input as `ARM_ON_SUCCESS` is safe. A throw or zero return
+leaves the original caller responsible. On the success edge the transfer
+has committed, so finish with nonthrowing work such as a direct release
+of a temporary and a return.
+
+For example, let an outer function pass an original handle conditionally
+and a temporary unconditionally to an inner function. If the inner
+function forwards the original to a throwing import, its cleanup releases
+only the temporary. The outer cleanup releases the original, even if both
+handles have the same bits. See [the typed host](../tests/typed_host.c)
+and run `scripts/check-typed-conditional.sh` after building the library.
+Use `--cross` to include AArch64 and RV64 with cross G++ and QEMU.
+
+Passing a conditional input as `ARM_OWNER` to a potentially throwing
+function is rejected, as is calling a trap reporter after consuming it.
+The verifier treats direct and indirect calls as potentially throwing
+except for the designated direct release hook and inline moves.
+Protected calls require scalar arguments and a scalar or void result. A release hook
 must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
 to the system unwinder. The feature does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those

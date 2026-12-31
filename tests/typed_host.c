@@ -1111,12 +1111,40 @@ static void cleanup_contract(void) {
     v[16] = ARM_OWNER;
     reject_flags("invoke,callback,_Unwind_Resume", v, COUNT(v), "reserved", 2);
     for (int i = 0; i < COUNT(v); ++i) reject_flags(symbols, v, i, "", 2);
-    // A local conditional definition may already have consumed its
-    // input when another operation throws. Reject ambiguous ownership.
-    v[3] |= ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE;
-    v[8] = ARM_TRY_OWNER;
-    v[10] = ARM_ON_SUCCESS;
-    reject_flags(symbols, v, COUNT(v), "ARM_ON_SUCCESS", 2);
+    const int64_t fallible = ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE;
+    // Even with another local owner to clean up, a throw would leave
+    // the caller holding an already released conditional argument.
+    int64_t spent[] = {
+        ARM_CLEANUP_HEADER(1, 2, 2),
+        ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_OWNER,
+        ARM_I64, 0,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 2, ARM_CALL, 2, 1, 0, ARM_CALL, 1, 0, ARM_RETURN, 1,
+    };
+    spent[3] |= fallible;
+    reject_flags(symbols, spent, COUNT(spent), "ARM_ON_SUCCESS", 2);
+
+    // An unconditional transfer to the throwing callee itself is unsafe
+    // even when no other owner is live at the call.
+    int64_t taken[] = {
+        ARM_CLEANUP_HEADER(1, 2, 2),
+        ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+        ARM_OWNER, 1, ARM_OWNER,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 1,
+    };
+    taken[3] |= fallible;
+    reject_flags(symbols, taken, COUNT(taken), "ARM_ON_SUCCESS", 2);
+
+    int64_t reporter[] = {
+        ARM_CLEANUP_HEADER(1, 2, 2),
+        ARM_TRY_OWNER, 3, ARM_ON_SUCCESS, ARM_I64, ARM_I64,
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 2, ARM_CALL, 2, 1, 0, ARM_CHECKED, ARM_ADD, 1, 2, 555, 1, ARM_RETURN_FAILURE,
+    };
+    reporter[3] |= fallible | ARM_FEATURE_CHECKED;
+    reject_flags(symbols, reporter, COUNT(reporter), "trap reporter", 2);
 }
 
 static void invalid(coil_runtime *runtime) {
@@ -1409,6 +1437,24 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "conditional")) {
+        int64_t input[] = {
+            ARM_CLEANUP_HEADER(2, 2, 3),
+            ARM_OWNER, 3, ARM_OWNER, ARM_OWNER, ARM_I64,
+            ARM_TRY_OWNER, 3, ARM_ON_SUCCESS, ARM_OWNER, ARM_I64,
+            ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_I64,
+            ARM_VOID, 1, ARM_OWNER,
+            // Outer returns either the replacement or the original.
+            2, 1, ARM_CALL, 1, 3, 0, 1, 2, ARM_CHECK_OWNER, 1, 1, 3, 1, 1, 0,
+            1, ARM_OWNER, 0, ARM_RETURN, 0,
+            // Inner releases its temporary on both normal edges.
+            3, 1, ARM_CALL, 2, 2, 0, 2, ARM_CHECK_OWNER, 1, 2, 3, 1, 2, 2, 0, 1,
+            2, ARM_OWNER, ARM_OWNER, 1, ARM_CALL, 3, 1, 1, ARM_RETURN, 0,
+            2, ARM_ON_SUCCESS, ARM_OWNER, 1, ARM_CALL, 3, 1, 1, ARM_RETURN_FAILURE,
+        };
+        input[3] |= ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE;
+        h = armature_compile_typed_v1(argv[1], "conditional_outer,conditional_inner,conditional_try,conditional_drop",
+                                      input, COUNT(input), flags);
     } else if (!strcmp(argv[3], "throwing")) {
         // The inner frame takes owner 1 unconditionally, then lends it
         // to the callback. The outer frame retains owner 0 throughout.
