@@ -20,7 +20,8 @@ case ${1:-} in
     *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
 esac
 defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
-         needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power)
+         needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power
+         checked_bool checked_float)
 fallback=(fallback_loop)
 for mode in automatic mixed baseline; do
     unset COIL_ARMATURE_LEAVES
@@ -74,6 +75,22 @@ check_case() {
     done
 }
 min=-9223372036854775808
+# Check the payload independently of the agreement between compilers.
+check_value() {
+    local expected=$1
+    shift
+    check_case 0 "$@"
+    printf '%s\n' "$expected" | cmp - "$work/baseline.stdout"
+}
+check_value true bool -9 4 0 0 0
+check_value false bool -9 9 0 0 0
+check_case 1 bool 9223372036854775807 1 0 0 0
+check_value -4.5 float -7 2 finite 0 0
+check_value -zero float -7 2 zero 0 0
+check_value +zero float 7 2 zero 0 0
+check_value nan float 7 2 nan 0 0
+check_case 1 float 7 0 nan 0 0
+check_case 1 float "$min" -1 zero 0 0
 check_case 0 chain 3 4 6 2 1
 check_case 0 remainder "$min" -1 0 0 0
 check_case 0 loop 5 7 0 0 0

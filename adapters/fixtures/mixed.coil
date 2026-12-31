@@ -82,6 +82,20 @@ fn checked_power(int a, int b) -> int {
 }
 
 #[inline(never)]
+fn checked_bool(int a, int b) -> bool {
+    return a + b < 0;
+}
+
+#[inline(never)]
+fn checked_float(int a, int b, float value) -> float {
+    return if a / b < 0 {
+        -value
+    } else {
+        value
+    };
+}
+
+#[inline(never)]
 fn fallback_loop(int n, int delta) -> int {
     let total = 0;
     while n > 0 {
@@ -96,6 +110,36 @@ fn main() {
     if argv.len() == 7 {
         let x = parse_int(argv[2]).unwrap_or(0);
         let y = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "bool" {
+            println(checked_bool(x, y).show())?;
+            return;
+        }
+        if argv[1] == "float" {
+            let zero = leaf_blend(1.0, 1.0);
+            let input = if argv[4] == "nan" {
+                zero / zero
+            } else if argv[4] == "zero" {
+                zero
+            } else {
+                4.5
+            };
+            let result = checked_float(x, y, input);
+            if result != result {
+                println("nan")?;
+            } else if result == 0.0 {
+                // Equality cannot distinguish the signs of zero.
+                println(
+                    if 1.0 / result < 0.0 {
+                        "-zero"
+                    } else {
+                        "+zero"
+                    },
+                )?;
+            } else {
+                println(result.show())?;
+            }
+            return;
+        }
         let value = if argv[1] == "remainder" {
             checked_remainder(x, y)
         } else if argv[1] == "negate" {

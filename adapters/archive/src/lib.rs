@@ -30,7 +30,8 @@ pub struct Leaf {
 }
 
 /// Package-only implementation. Empty sites mean the ordinary scalar ABI.
-/// Checked implementations return (value, 0) or (MIR destination, reason).
+/// Checked implementations return (value, 0) or (MIR destination, reason)
+/// in two I64 words. F64 values keep their original bits, Bool is 0 or 1.
 #[derive(Debug)]
 pub struct PackageLeaf {
     pub code: Leaf,
@@ -52,7 +53,7 @@ fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
     }
     f.verify()?;
     let mut sites = Vec::new();
-    if package && f.ret_ty == Some(MirTy::I64) {
+    if package {
         let accepted = typed::live_calls::safe_body(f, |inst| {
             let dest = match inst {
                 MirInst::Bin {
@@ -240,16 +241,54 @@ mod tests {
     }
 
     #[test]
-    fn package_checked_rejects_malformed_arithmetic_and_noninteger_returns() {
+    fn package_checked_results_preserve_signed_zero_nan_and_boolean_words() {
+        // The checked subtraction may fail even though its value is unused.
+        // Only the normal return path converts the actual result to a word.
+        let mut bodies = Vec::new();
+        for c in [
+            MirConst::F64((-0.0_f64).to_bits()), MirConst::F64(0x7ff8000000000042),
+            MirConst::Bool(false), MirConst::Bool(true),
+        ] {
+            let mut body = binary(MirTy::I64, Bin::Sub);
+            body.mir.types.push(c.ty());
+            body.mir.ret_ty = Some(c.ty());
+            body.mir.blocks[0].insts.push(MirInst::Const { dest: ValueId(3), c });
+            body.mir.blocks[0].term = Some(Terminator::Return {
+                lo: Some(ValueId(3)), hi: None, more: vec![],
+            });
+            let mut options = typed::Imports::default();
+            options.guard_status = vec![true];
+            let group = typed::Group::encode(std::slice::from_ref(&body), false, false, &options, "x86_64", false).unwrap();
+            assert_eq!(&group.words[7..10], &[7, 3, 3]); // Pair(I64, I64)
+            match c {
+                MirConst::F64(bits) => assert!(group.words.ends_with(&[
+                    1, 5, bits as i64, 73, 3, 1, 3, 0, 6, 4, 5, 1, 6,
+                ])),
+                MirConst::Bool(flag) => assert!(group.words.ends_with(&[
+                    1, 1, i64::from(flag), 72, 3, 70, 4, 1, 3, 0, 6, 5, 6, 1, 7,
+                ])),
+                _ => unreachable!(),
+            }
+            bodies.push(body);
+        }
+        let ids = [0, 1, 2, 3];
+        assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
+        for arch in ["x86_64", "aarch64"] {
+            for optimize in [false, true] {
+                let leaves = compile_package_leaves(&bodies, &ids, arch, optimize).unwrap();
+                for leaf in leaves {
+                    let leaf = leaf.unwrap();
+                    assert_eq!(leaf.sites, [ValueId(2)]);
+                    assert!(!leaf.code.bytes.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn package_checked_rejects_malformed_arithmetic_and_unsafe_bodies() {
         let mut malformed = binary(MirTy::I64, Bin::Add);
         malformed.mir.types[0] = MirTy::F64;
-        let mut floating = binary(MirTy::I64, Bin::Sub);
-        floating.mir.types.push(MirTy::F64);
-        floating.mir.ret_ty = Some(MirTy::F64);
-        floating.mir.blocks[0].insts.push(MirInst::Const { dest: ValueId(3), c: MirConst::F64(0) });
-        floating.mir.blocks[0].term = Some(Terminator::Return {
-            lo: Some(ValueId(3)), hi: None, more: vec![],
-        });
         let mut cycle = split_checked();
         cycle.mir.blocks[2].term = Some(Terminator::Jump { dest: BlockId(2) });
         let mut call = binary(MirTy::I64, Bin::Add);
@@ -258,8 +297,8 @@ mod tests {
             dest: ValueId(3), target: compiler::native_mir::Label(99),
             args: vec![ValueId(2)], dest_hi: None, dest_more: vec![],
         });
-        let rejected = [malformed, floating, cycle, call, binary(MirTy::F64, Bin::Pow)];
-        let result = compile_package_leaves(&rejected, &[0, 1, 2, 3, 4], "aarch64", true).unwrap();
+        let rejected = [malformed, cycle, call, binary(MirTy::F64, Bin::Pow)];
+        let result = compile_package_leaves(&rejected, &[0, 1, 2, 3], "aarch64", true).unwrap();
         assert!(result.iter().all(Result::is_err));
     }
 

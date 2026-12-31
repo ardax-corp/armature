@@ -76,12 +76,12 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
             *arg = AbiParam::new(types::I32);
         }
     }
-    if f.ret_ty == Some(MirTy::Bool) {
-        sig.returns[0] = AbiParam::new(types::I32);
-    }
     if checked {
         // Linux x86-64 and AArch64 return a pair of words in two registers.
+        sig.returns[0] = AbiParam::new(types::I64);
         sig.returns.push(AbiParam::new(types::I64));
+    } else if f.ret_ty == Some(MirTy::Bool) {
+        sig.returns[0] = AbiParam::new(types::I32);
     }
     sig
 }
@@ -105,13 +105,17 @@ impl Lower<'_> {
         }
         let call = self.b.ins().call(leaf, &args);
         let mut value = self.b.inst_results(call)[0];
-        if f.ret_ty == Some(MirTy::Bool) {
-            let bit = self.b.ins().band_imm_u(value, 1);
-            value = self.b.ins().uextend(types::I64, bit);
-        }
         if !sites.is_empty() {
             let reason = self.b.inst_results(call)[1];
             self.check_status(f, sites, value, reason);
+            // The checked ABI returns boolean values as canonical words.
+            // Interpret floating bits only after excluding a failure ID.
+            if f.ret_ty == Some(MirTy::F64) {
+                value = self.b.ins().bitcast(types::F64, MemFlagsData::new(), value);
+            }
+        } else if f.ret_ty == Some(MirTy::Bool) {
+            let bit = self.b.ins().band_imm_u(value, 1);
+            value = self.b.ins().uextend(types::I64, bit);
         }
         self.leave();
         self.b.ins().return_(&[value]);

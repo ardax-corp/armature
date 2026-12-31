@@ -689,8 +689,8 @@ impl Group {
                 }
             };
             if imports.guard_status.get(i) == Some(&true) {
-                if report || f.ret_hi_ty.is_some() || result != Ty::I64 {
-                    return Err("guard status requires one I64 result and no reporter".into());
+                if report || f.ret_hi_ty.is_some() || !live_calls::scalar(result) {
+                    return Err("guard status requires one scalar result and no reporter".into());
                 }
                 group.words[3] |= FEATURE_GUARD_STATUS | FEATURE_PAIRS;
                 group.words.extend([PAIR, 3, 3]);
@@ -1559,8 +1559,22 @@ impl Group {
                     if reporter == -2 {
                         // Only the private wire ABI has a status word. Preserve the
                         // verified MIR signature and original destination IDs.
+                        let word = match f.ty(*v) {
+                            Ty::I64 => value,
+                            Ty::F64 => {
+                                out.extend([BITCAST, value]);
+                                next += 1;
+                                next - 1
+                            }
+                            Ty::Bool => {
+                                out.extend([BOOL_I32, value, ZEXT, next]);
+                                next += 2;
+                                next - 1
+                            }
+                            _ => return Err("expected scalar package result".into()),
+                        };
                         out[count] = next - base + 2;
-                        out.extend([CONST, 3, 0, MAKE_PAIR, value, next, RETURN, next + 1]);
+                        out.extend([CONST, 3, 0, MAKE_PAIR, word, next, RETURN, next + 1]);
                     } else {
                         out.extend([RETURN, value]);
                     }

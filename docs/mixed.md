@@ -26,7 +26,7 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
-installed twelve bodies, left a loop on Coil's usual path and produced
+installed fourteen bodies, left a loop on Coil's usual path and produced
 identical output. It also compares exit status, panic messages, source
 positions and caller traces for failing inputs. Try the package manually
 with these commands.
@@ -137,11 +137,13 @@ Use `armature_select::compile_package_leaves` with the same arguments
 when the host can route failures to its own runtime. Each success contains
 a `PackageLeaf`. Install its `code` using the ordinary scalar signature
 when `sites` is empty. Otherwise the private body returns two I64 words
-using the target ABI. This path requires an I64 function result and
-supports checked integer addition, subtraction, multiplication, negation,
+using the target ABI. This path supports checked integer addition, subtraction, multiplication, negation,
 division, remainder, powers and shifts.
 
-- A zero second word means the first word is the result.
+- A zero second word means the first word holds the result. Read an
+  integer directly, interpret a Boolean as zero or one and reinterpret
+  the bits of a double without converting the number. This preserves
+  signed zero and NaN payloads.
 - A nonzero second word is the [failure reason](handoff.md#returning-check-failures-128).
   The first word identifies the failing MIR instruction by its destination
   value ID. Look up that ID among `sites` to recover the source location.
@@ -149,8 +151,8 @@ division, remainder, powers and shifts.
 
 The Coil wrapper branches to its existing panic path on failure. It
 reports the first failing operation even when later operations in the
-same function would also fail. The public Coil function still returns
-a single integer. Other hosts can choose their own reporting policy.
+same function would also fail. The public Coil function keeps its original
+scalar return type. Other hosts can choose their own reporting policy.
 
 The ELF reader rejects text relocations.
 It relies on the trusted producer for instruction semantics. These raw
