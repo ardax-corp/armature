@@ -42,7 +42,7 @@ pub(super) fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
 }
 
 pub(crate) fn safe(f: &MirFunc) -> bool {
-    safe_body(f, |_| false)
+    safe_body(f, false, |_| false)
 }
 
 // Only discharge direct calls after validating every signature and ruling
@@ -53,14 +53,14 @@ pub(super) fn checked_order(
     let order = super::live_graph::order(root, bodies, labels)?;
     // The caller already tried the leaf case.
     if order.len() > 1 && order.iter().all(|label| {
-        safe_body(&bodies[labels[label].index as usize].mir, |op| matches!(op, Inst::Call { .. }))
+        safe_body(&bodies[labels[label].index as usize].mir, false, |op| matches!(op, Inst::Call { .. }))
     }) {
         return Ok(None);
     }
     Ok(Some(order))
 }
 
-pub(crate) fn safe_body(f: &MirFunc, mut extra: impl FnMut(&Inst) -> bool) -> bool {
+pub(crate) fn safe_body(f: &MirFunc, allow_loops: bool, mut extra: impl FnMut(&Inst) -> bool) -> bool {
     if f.entry.index() != 0 || f.blocks.is_empty()
         || !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.params.iter().any(|&v| !scalar(f.ty(v)))
@@ -69,21 +69,22 @@ pub(crate) fn safe_body(f: &MirFunc, mut extra: impl FnMut(&Inst) -> bool) -> bo
     {
         return false;
     }
-    // Strictly increasing targets establish termination without building
-    // a second CFG. Check both arms even for a constant condition.
+    // Live-owner proofs require strictly increasing targets. Only package
+    // callers that have ruled out poll obligations may allow backedges.
+    // Entry receives ABI arguments and cannot be an internal destination.
     for (i, b) in f.blocks.iter().enumerate() {
         if b.id.index() != i || !b.insts.iter().all(|op| {
             safe_inst(f, op) || extra(op)
         }) {
             return false;
         }
-        let forward = |j: usize| i < j && j < f.blocks.len();
+        let target = |j: usize| j != 0 && j < f.blocks.len() && (allow_loops || i < j);
         match &b.term {
             Some(Terminator::Return { lo: Some(v), hi: None, more })
                 if more.is_empty() && Some(f.ty(*v)) == f.ret_ty => {}
-            Some(Terminator::Jump { dest }) if forward(dest.index()) => {}
+            Some(Terminator::Jump { dest }) if target(dest.index()) => {}
             Some(Terminator::Br { cond, taken, not_taken })
-                if f.ty(*cond) == Ty::Bool && forward(taken.index()) && forward(not_taken.index()) => {}
+                if f.ty(*cond) == Ty::Bool && target(taken.index()) && target(not_taken.index()) => {}
             _ => return false,
         }
     }

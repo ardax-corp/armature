@@ -41,6 +41,14 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             if !automatic { eprintln!("armature: fallback {name} (frame budget)"); }
             continue;
         }
+        if plan.drop_polls.contains(&i) {
+            if !automatic { eprintln!("armature: fallback {name} (drop polling)"); }
+            continue;
+        }
+        if needs_loop_poll(plan, i, &bodies[i].mir) {
+            if !automatic { eprintln!("armature: fallback {name} (loop polling)"); }
+            continue;
+        }
         candidates.push(i);
     }
     if !automatic {
@@ -48,7 +56,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_package_leaves(bodies, &candidates, arch, true) {
+    match armature_select::compile_unpolled_package_leaves(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
@@ -65,6 +73,22 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
         eprintln!("armature: selected {} of {} package bodies", result.len(), plan.compile.len());
     }
     result
+}
+
+// Entry checks cannot replace a poll on a backedge. Use the same
+// cancellation and collector analyses as Lower::body. A loop without
+// allocating instructions needs no extra GC safepoint in a scalar body.
+fn needs_loop_poll(plan: &Plan, i: usize, f: &MirFunc) -> bool {
+    let cancel = plan.speculative.contains(&i);
+    let gc = plan.may_gc.contains(&i);
+    if !(cancel || gc || plan.stills) || !f.blocks.iter().any(|b| {
+        b.term.as_ref().is_some_and(|t| t.successors().any(|dest| dest.index() <= b.id.index()))
+    }) {
+        return false;
+    }
+    (cancel && !compiler::native_mir::spin_headers(f).is_empty())
+        || (plan.stills && !compiler::native_mir::long_headers(f).is_empty())
+        || (gc && !loop_facts(f, &f.preds(), true, false).gc_headers.is_empty())
 }
 
 // The private entry follows the target's scalar C ABI. Coil callers still
@@ -88,7 +112,7 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
 
 impl Lower<'_> {
     // The provider has verified that this body has no homes, managed
-    // values, cleanup or loops. Skip the normal per-block MIR analysis.
+    // values, cleanup or required loop polls. Skip the normal per-block MIR analysis.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
         // Lower reserves scratch space for array views. Neither the scalar
         // wrapper nor its cold panic path accesses that slot.

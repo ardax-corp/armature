@@ -26,7 +26,7 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
-installed fourteen bodies, left a loop on Coil's usual path and produced
+installed sixteen bodies, left a printing helper on Coil's usual path and produced
 identical output. It also compares exit status, panic messages, source
 positions and caller traces for failing inputs. Try the package manually
 with these commands.
@@ -52,7 +52,7 @@ Look for `armature: defined` on standard error to confirm dispatch.
 Automatic mode reports a selection count for the package and leaves
 ineligible functions on Coil's usual path. To see why a function was
 declined, retry with its exact name, for example
-`COIL_ARMATURE_LEAVES=leaf_bits,fallback_loop`. Named mode reports
+`COIL_ARMATURE_LEAVES=leaf_bits,fallback_print`. Named mode reports
 missing names separately from known functions that require fallback.
 
 The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
@@ -119,7 +119,7 @@ debug tables and instrumentation. A normal
 Coil wrapper performs the entry stack check, cancellation check and any
 required GC safepoint before calling the private Armature body. Both
 driver entries and direct callers use this wrapper. This adds a call
-and a second stack frame. The scalar path skips the usual block and
+and a second stack frame. The wrapper skips the usual block and
 loop analyses and reserves no array-view scratch space. On x86-64 this
 removed a 160-byte stack adjustment and reduced the wrappers for
 `leaf_bits` and `leaf_blend` from 79 and 80 bytes to 58 and 59 bytes.
@@ -160,6 +160,38 @@ scalar return type. Other hosts can choose their own reporting policy.
 The ELF reader rejects text relocations.
 It relies on the trusted producer for instruction semantics. These raw
 bodies carry no external data, source records or unwind tables.
+
+### Compile loops that need no runtime polls
+
+Use `armature_select::compile_unpolled_package_leaves` only when the
+host has established that no selected loop needs a runtime poll. It
+accepts the same arguments and returns the same status pairs as
+`compile_package_leaves`. Both older APIs still require forward branches.
+The loop variant checks dominance, rejects jumps into the entry block
+and requires unambiguous values on incoming edges. It does not guarantee
+termination.
+
+The mixed compiler asks Coil which loop headers need a cancellation
+check, a GC safepoint or a pause for another thread's collector. A body
+with any of those obligations stays on Coil's usual path. The wrapper
+retains its entry stack check and any required entry safepoint.
+
+For example, `target/mixed-demo loop 5 7 0 0 0` prints 35. The following
+input overflows on the fourth addition. It reports the operation in
+`checked_loop` and its caller, then exits with status 1.
+
+```sh
+target/mixed-demo loop 4 2305843009213693952 0 0 0
+```
+
+On Linux x86-64, run `scripts/check-mixed-poll.sh` with Python 3 to test
+[signal delivery](../adapters/fixtures/mixed_poll.coil). The test checks
+that Armature compiles a counted loop in the same package as a loop with
+a runtime step. Coil keeps the latter because a step of zero may spin
+forever. The test sends SIGTERM to that process and expects the handler's
+exit code of 7. A third loop calls `wrapping_add`. Coil marks this host
+operation as potentially allocating, so the compiler preserves the loop
+header's GC safepoint even though the iteration count is known.
 
 ## Measure batch memory on Linux
 

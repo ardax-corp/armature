@@ -21,8 +21,8 @@ case ${1:-} in
 esac
 defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
          needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power
-         checked_bool checked_float)
-fallback=(fallback_loop)
+         checked_bool checked_float checked_loop checked_float_loop)
+fallback=(fallback_print)
 for mode in automatic mixed baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == automatic ]]; then
@@ -93,7 +93,19 @@ check_case 1 float 7 0 nan 0 0
 check_case 1 float "$min" -1 zero 0 0
 check_case 0 chain 3 4 6 2 1
 check_case 0 remainder "$min" -1 0 0 0
-check_case 0 loop 5 7 0 0 0
+check_value 35 loop 5 7 0 0 0
+check_value -77 loop 11 -7 0 0 0
+check_value 0 loop 0 "$min" 0 0 0
+check_value 0 loop -1 17 0 0 0
+# The fourth positive addition overflows. The negative path reaches MIN
+# exactly on the fourth iteration and first overflows on the fifth.
+check_case 1 loop 4 2305843009213693952 0 0 0
+check_value "$min" loop 4 -2305843009213693952 0 0 0
+check_case 1 loop 5 -2305843009213693952 0 0 0
+check_value 0.25 float-loop 0 3 0 0 0
+check_value 7.75 float-loop 5 3 0 0 0
+check_value -4.25 float-loop 3 -3 0 0 0
+check_value -42 print 6 -7 0 0 0
 check_case 0 power 2 10 0 0 0
 check_case 0 power -2 63 0 0 0
 check_case 1 power 2 -1 0 0 0

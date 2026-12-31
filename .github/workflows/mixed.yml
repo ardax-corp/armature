@@ -8,7 +8,9 @@ on:
       - 'adapters/mixed/**'
       - 'adapters/archive/src/lib.rs'
       - 'adapters/archive/src/leaf_object.rs'
-      - 'adapters/fixtures/mixed.coil'
+      - 'adapters/fixtures/mixed*.coil'
+      - 'scripts/check-mixed-poll.sh'
+      - 'adapters/archive/src/live_calls.rs'
       - 'scripts/*-mixed.sh'
   pull_request:
     paths:
@@ -16,7 +18,9 @@ on:
       - 'adapters/mixed/**'
       - 'adapters/archive/src/lib.rs'
       - 'adapters/archive/src/leaf_object.rs'
-      - 'adapters/fixtures/mixed.coil'
+      - 'adapters/fixtures/mixed*.coil'
+      - 'scripts/check-mixed-poll.sh'
+      - 'adapters/archive/src/live_calls.rs'
       - 'scripts/*-mixed.sh'
 permissions:
   contents: read
@@ -49,4 +53,5 @@ jobs:
         run: |
           scripts/build-mixed.sh
           scripts/check-mixed.sh
+          scripts/check-mixed-poll.sh
           CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu scripts/check-mixed.sh --aarch64

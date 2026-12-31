@@ -39,7 +39,10 @@ pub struct PackageLeaf {
     pub sites: Vec<ValueId>,
 }
 
-fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
+#[derive(Clone, Copy, PartialEq)]
+enum Mode { Plain, Package, Unpolled }
+
+fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
     if f.debug_keep || f.keep_lines {
         return Err("requires debug or coverage instrumentation".into());
@@ -53,8 +56,9 @@ fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
     }
     f.verify()?;
     let mut sites = Vec::new();
-    if package {
-        let accepted = typed::live_calls::safe_body(f, |inst| {
+    if mode != Mode::Plain {
+        let loops = mode == Mode::Unpolled;
+        let accepted = typed::live_calls::safe_body(f, loops, |inst| {
             let dest = match inst {
                 MirInst::Bin {
                     dest, ty: MirTy::I64, lhs, rhs,
@@ -68,7 +72,23 @@ fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
             true
         });
         if !accepted {
-            return Err("requires scalar package leaf MIR with forward branches only".into());
+            return Err(if loops { "requires scalar package leaf MIR without incoming entry edges" }
+                else { "requires scalar package leaf MIR with forward branches only" }.into());
+        }
+        if loops && f.blocks.len() > 1 {
+            // Ordinary MIR verification permits later definitions for phi
+            // operands. Check they are actually available on each backedge.
+            f.verify_dominance()?;
+            // Phi inputs in the typed producer are keyed by predecessor
+            // block, so they cannot distinguish two edges from one branch.
+            for block in &f.blocks {
+                if let Some(compiler::native_mir::Terminator::Br { taken, not_taken, .. }) = &block.term
+                    && taken == not_taken
+                    && matches!(f.block(*taken).insts.first(), Some(MirInst::Phi { .. }))
+                {
+                    return Err("ambiguous parallel edges into phi block".into());
+                }
+            }
         }
     } else if !typed::live_calls::safe(f) {
         return Err("requires nontrapping scalar leaf MIR with forward branches only".into());
@@ -92,7 +112,7 @@ fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
 pub fn compile_leaves(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<Leaf, String>>, String> {
-    Ok(run(bodies, indices, arch, optimize, false)?.into_iter()
+    Ok(run(bodies, indices, arch, optimize, Mode::Plain)?.into_iter()
         .map(|item| item.map(|leaf| leaf.code)).collect())
 }
 
@@ -101,11 +121,21 @@ pub fn compile_leaves(
 pub fn compile_package_leaves(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
-    run(bodies, indices, arch, optimize, true)
+    run(bodies, indices, arch, optimize, Mode::Package)
+}
+
+/// Like `compile_package_leaves`, also accepts scalar loops. The caller must
+/// establish that no loop requires a cancellation, stack, GC or other runtime
+/// poll. The wrapper must still perform the usual entry checks. This API
+/// makes no termination guarantee and is not a live-owner safety proof.
+pub fn compile_unpolled_package_leaves(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    run(bodies, indices, arch, optimize, Mode::Unpolled)
 }
 
 fn run(
-    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, package: bool,
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     if !matches!(arch, "x86_64" | "aarch64") {
         return Err(format!("unsupported Linux leaf target {arch:?}"));
@@ -115,7 +145,7 @@ fn run(
     // replace an embedding runtime, even if entered from a Coil callback.
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            compile(bodies, indices, arch, optimize, package)
+            compile(bodies, indices, arch, optimize, mode)
         }).map_err(|e| e.to_string())?;
         worker.join().map_err(|_| "Armature leaf worker panicked")?
     })
@@ -134,7 +164,7 @@ fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
 }
 
 fn compile(
-    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, package: bool,
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
@@ -148,7 +178,7 @@ fn compile(
         let mut slots = Vec::new();
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
-                .and_then(|body| eligible(body, package).map(|sites| (body, sites)));
+                .and_then(|body| eligible(body, mode).map(|sites| (body, sites)));
             match candidate {
                 Err(reason) => results.push(Err(reason)),
                 Ok((body, sites)) => {
@@ -164,7 +194,7 @@ fn compile(
             None => backend.insert(bridge::Backend::new()?),
         };
         let names: Vec<_> = (0..selected.len()).map(|i| format!("leaf_{i}")).collect();
-        let status = if package {
+        let status = if mode != Mode::Plain {
             slots.iter().map(|(_, sites)| !sites.is_empty()).collect()
         } else {
             Vec::new()
@@ -223,6 +253,85 @@ mod tests {
         body
     }
 
+    // do { x = x + 1 } while x < 4; return x. The checked version
+    // reuses one status site on every iteration, including a first-step
+    // overflow when entered with i64::MAX.
+    fn counting_loop(ty: MirTy) -> NativeBody {
+        let mut f = MirFunc::new("counting_loop");
+        let number = |v: i64| if ty == MirTy::I64 { MirConst::I64(v) }
+            else { MirConst::F64((v as f64).to_bits()) };
+        f.params = vec![ValueId(0)];
+        f.ret_ty = Some(ty);
+        f.types = vec![ty, ty, ty, ty, ty, MirTy::Bool];
+        f.blocks[0].insts = vec![
+            MirInst::Const { dest: ValueId(1), c: number(1) },
+            MirInst::Const { dest: ValueId(2), c: number(4) },
+        ];
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let mut header = MirBlock::new(BlockId(1));
+        header.insts = vec![
+            MirInst::Phi {
+                dest: ValueId(3), ty, args: vec![(BlockId(0), ValueId(0)), (BlockId(1), ValueId(4))],
+            },
+            MirInst::Bin { dest: ValueId(4), ty, op: Bin::Add, lhs: ValueId(3), rhs: ValueId(1) },
+            MirInst::Cmp {
+                dest: ValueId(5), ty, op: compiler::native_mir::MirCmpOp::Lt,
+                lhs: ValueId(4), rhs: ValueId(2),
+            },
+        ];
+        header.term = Some(Terminator::Br {
+            cond: ValueId(5), taken: BlockId(1), not_taken: BlockId(2),
+        });
+        let mut exit = MirBlock::new(BlockId(2));
+        exit.term = Some(Terminator::Return { lo: Some(ValueId(4)), hi: None, more: vec![] });
+        f.blocks.extend([header, exit]);
+        NativeBody { name: "counting_loop".into(), entry: None, mir: f }
+    }
+
+    #[test]
+    fn only_unpolled_package_accepts_repeated_phi_iterations_and_checked_sites() {
+        let bodies = [counting_loop(MirTy::I64), counting_loop(MirTy::F64)];
+        assert!(!typed::live_calls::safe(&bodies[1].mir));
+        assert!(compile_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
+        assert!(compile_package_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
+        for arch in ["x86_64", "aarch64"] {
+            for optimize in [false, true] {
+                let leaves = compile_unpolled_package_leaves(&bodies, &[0, 1], arch, optimize).unwrap();
+                assert_eq!(leaves[0].as_ref().unwrap().sites, [ValueId(4)]);
+                assert!(leaves[1].as_ref().unwrap().sites.is_empty());
+                assert!(leaves.iter().all(|leaf| !leaf.as_ref().unwrap().code.bytes.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn unpolled_still_rejects_entry_edges_and_bad_phi_inputs() {
+        let mut missing = counting_loop(MirTy::I64);
+        let mut wrong_edge = counting_loop(MirTy::I64);
+        for (body, id) in [(&mut missing, 6), (&mut wrong_edge, 4)] {
+            body.mir.types.push(MirTy::I64);
+            let MirInst::Phi { args, .. } = &mut body.mir.blocks[1].insts[0] else { unreachable!() };
+            args[0].1 = ValueId(id);
+            body.mir.verify().unwrap();
+        }
+        let mut jump = split_checked();
+        jump.mir.blocks[1].term = Some(Terminator::Jump { dest: BlockId(0) });
+        let mut branch = split_checked();
+        branch.mir.blocks[2].term = Some(Terminator::Br {
+            cond: ValueId(3), taken: BlockId(2), not_taken: BlockId(0),
+        });
+        let mut parallel = counting_loop(MirTy::I64);
+        parallel.mir.blocks[1].term = Some(Terminator::Br {
+            cond: ValueId(5), taken: BlockId(1), not_taken: BlockId(1),
+        });
+        let MirInst::Phi { args, .. } = &mut parallel.mir.blocks[1].insts[0] else { unreachable!() };
+        args.push((BlockId(1), ValueId(1)));
+        parallel.mir.verify().unwrap();
+        let bodies = [missing, wrong_edge, jump, branch, parallel];
+        let results = compile_unpolled_package_leaves(&bodies, &[0, 1, 2, 3, 4], "x86_64", true).unwrap();
+        assert!(results.iter().all(Result::is_err));
+    }
+
     #[test]
     fn borrowed_leaf_batches_match_detached_bodies_with_duplicate_labels_and_requests() {
         let mut checked = split_checked();
@@ -231,7 +340,7 @@ mod tests {
         plain.entry = checked.entry;
         let selected = [&checked, &plain, &checked];
         let status: Vec<_> = selected.iter()
-            .map(|body| !eligible(body, true).unwrap().is_empty()).collect();
+            .map(|body| !eligible(body, Mode::Package).unwrap().is_empty()).collect();
         // Reproduce the previous detached group as an independent reference.
         let detached: Vec<_> = selected.iter().enumerate().map(|(i, body)| NativeBody {
             name: format!("leaf_{i}"), entry: None, mir: body.mir.clone(),

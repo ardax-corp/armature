@@ -1,0 +1,47 @@
+use env::args;
+use prelude::num::wrapping_add;
+use io::sync::println;
+use signal::{Signal, Action, on};
+
+// The runtime step can be zero. This loop needs a poll in a package
+// with signal handlers even when the particular invocation terminates.
+#[inline(never)]
+fn poll_loop(int n, int step) -> int {
+    while n > 0 {
+        n = n - step;
+    }
+    return n;
+}
+
+#[inline(never)]
+fn counted_loop(int n, int delta) -> int {
+    let total = 0;
+    while n > 0 {
+        total = total + delta;
+        n = n - 1;
+    }
+    return total;
+}
+
+// The host call gives this counted loop a GC safepoint in Coil.
+#[inline(never)]
+fn poll_host(int n, int delta) -> int {
+    let total = 0;
+    while n > 0 {
+        total = wrapping_add(total, delta);
+        n = n - 1;
+    }
+    return total;
+}
+
+fn main() {
+    let _ = on(Signal::Terminate, fn (Signal s) => Action::Exit(7));
+    let argv = args().unwrap_or(Vec::new());
+    let step = if argv.len() > 1 {
+        0
+    } else {
+        2
+    };
+    println(counted_loop(4, poll_host(3, 1)).show())?;
+    println(poll_loop(7, step).show())?;
+}

@@ -96,7 +96,7 @@ fn checked_float(int a, int b, float value) -> float {
 }
 
 #[inline(never)]
-fn fallback_loop(int n, int delta) -> int {
+fn checked_loop(int n, int delta) -> int {
     let total = 0;
     while n > 0 {
         total = total + delta;
@@ -105,11 +105,34 @@ fn fallback_loop(int n, int delta) -> int {
     return total;
 }
 
+#[inline(never)]
+fn checked_float_loop(int n, float delta) -> float {
+    let total = 0.25;
+    while n > 0 {
+        total = total + delta;
+        n = n - 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn fallback_print(int value) {
+    println(value.show())?;
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() == 7 {
         let x = parse_int(argv[2]).unwrap_or(0);
         let y = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "float-loop" {
+            println(checked_float_loop(x, (y as float) * 0.5).show())?;
+            return;
+        }
+        if argv[1] == "print" {
+            fallback_print(checked_loop(x, y))?;
+            return;
+        }
         if argv[1] == "bool" {
             println(checked_bool(x, y).show())?;
             return;
@@ -147,7 +170,7 @@ fn main() {
         } else if argv[1] == "power" {
             checked_power(x, y)
         } else if argv[1] == "loop" {
-            fallback_loop(x, y)
+            checked_loop(x, y)
         } else if argv[1] == "subtract" {
             needs_bool_check(false, x)
         } else {
