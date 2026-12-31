@@ -2,6 +2,7 @@ use armature::machine::BUILTIN_FRAME_LIMIT;
 use coil::children::ChildBranch;
 use coil::children::child_prefix;
 use coil::children::child_guards;
+use coil::children::empty_enum_guards;
 use coil::children::verify_children;
 use coil::sites::CallOrigins;
 use coil::transfers::PairEntries;
@@ -4614,6 +4615,64 @@ impl Reader {
         block.outputs.push(dst);
     }
 
+    // Format 35 AllocAt without a reuse slot. Each recursive result
+    // transfers exactly once, in field order. The last child has no MIR
+    // home, but is still live if the parent allocation fails.
+    fn recursive_enum(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int label,
+        int count,
+    ) -> Result<(int, Source), string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        for id in block.outputs {
+            let _ = defs.insert(id, 0);
+        }
+        let children: Vec<int> = Vec::with_capacity(count);
+        let uses: Vec<int> = Vec::new();
+        let empty = self.temporary(block, Node::Const(Width::I64, 0));
+        for slot in 0..count {
+            if slot > 0 {
+                self.expect(8)?;
+            }
+            if !self.calls_entry(label)? {
+                raise "expected recursive MIR child call";
+            }
+            let (id, _, _) = self.managed_call(true, uses, entry, block, context, handler, trace)?;
+            if uses.len() != 0 || !defs.insert(id, 0) {
+                raise "invalid MIR child constructor call";
+            }
+            children.push(id);
+            if slot + 1 < count {
+                self.reference_home(defs, slot, id)?;
+            }
+        }
+        self.expect(57)?;
+        if self.word()? != (1 << count) - 1 {
+            raise "invalid MIR enum owner mask";
+        }
+        self.expect(0)?; // No recycled slot.
+        let dst = self.heap_def(defs)?;
+        self.expect(2)?;
+        let _ = self.runtime_enum(entry, block, handler, context, trace, 2, defs, dst, children)?;
+        for slot in 0..count - 1 {
+            self.clear_reference(defs, slot)?;
+        }
+        // coil_native_alloc retains the copied fields. Give back each
+        // temporary only after the parent has acquired its own reference.
+        for child in children {
+            self.runtime_count(block, handler, context, child, 1);
+        }
+        let guarded = child_guards(block, handler, children, count, 0, empty, count + 1, empty)?;
+        return Ok((dst, guarded));
+    }
+
     // Enum payloads use the allocation helper's copy and retain path.
     // The first sixteen words carry two bits each of tracing metadata.
     fn runtime_enum(
@@ -4625,9 +4684,14 @@ impl Reader {
         int remaining,
         HashMap<int, int> defs,
         int dst,
+        Vec<int> children,
     ) -> Result<int, string> {
         let tag = self.word()?;
         let count = self.word()?;
+        let moved = children.len() > 0;
+        if moved && count != children.len() {
+            raise "invalid MIR owned enum size";
+        }
         let expected = if count == 0 {
             1
         } else {
@@ -4655,9 +4719,18 @@ impl Reader {
             let stored = value;
             let layout = 1;
             if self.data[self.types + value] as int == 3 {
-                self.borrowed_argument(entry, value)?;
+                if moved {
+                    if value != children[i] {
+                        raise "invalid MIR owned enum child";
+                    }
+                } else {
+                    self.borrowed_argument(entry, value)?;
+                }
                 layout = 2;
             } else {
+                if moved {
+                    raise "invalid MIR owned enum child";
+                }
                 let width = self.width(value)?;
                 stored = self.scalar_word(block, value, width);
                 if width == Width::I64 {
@@ -4668,6 +4741,9 @@ impl Reader {
             let _ = self.temporary(block, Node::StoreAt(words, 8 * i, stored));
         }
         let kinds = self.word()?;
+        if moved && kinds != inferred {
+            raise "invalid MIR owned enum layout";
+        }
         if kinds == 0 {
             kinds = inferred;
         }
@@ -4916,7 +4992,17 @@ impl Reader {
         let dst = self.heap_def(defs)?;
         let allocation = self.octet()?;
         if allocation == 2 && !wrap_builder && children.len() == 0 {
-            return self.runtime_enum(entry, block, handler, context, trace, remaining, defs, dst);
+            return self.runtime_enum(
+                entry,
+                block,
+                handler,
+                context,
+                trace,
+                remaining,
+                defs,
+                dst,
+                children,
+            );
         }
         if allocation != 3 {
             raise "unsupported MIR object allocation";
@@ -5451,6 +5537,8 @@ impl Reader {
         let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
         let child_homes = 0;
+        let enum_homes = 0;
+        let enum_paths = true;
         let consuming_constructor = false;
         let child_branch: Option<ChildBranch> = None;
         let cleared: Vec<(int, int)> = Vec::new();
@@ -5757,6 +5845,45 @@ impl Reader {
                 }
                 if i == 0 && tag == 0 {
                     leading_integer = true;
+                }
+                // k calls, k-1 home bindings and clears (two operations
+                // each), then allocation and retain. Decode the entire
+                // suffix before admitting any transferred child.
+                let suffix = count - i;
+                if tag == 8 &&
+                   kind == 3 &&
+                   !owned &&
+                   !niche &&
+                   high == 255 &&
+                   retention == Retention::Cleanup &&
+                   label_id != 0xffffffff &&
+                   n > 1 &&
+                   suffix >= 8 &&
+                   suffix <= 78 &&
+                   suffix % 5 == 3 &&
+                   self.calls_entry(label_id)? {
+                    let slots = (suffix + 2) / 5;
+                    if enum_homes != 0 && enum_homes != slots {
+                        raise "inconsistent MIR enum homes";
+                    }
+                    let (object, guarded) = self.recursive_enum(
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                        label_id,
+                        slots,
+                    )?;
+                    enum_homes = slots;
+                    block = guarded;
+                    retained = object;
+                    constructed = true;
+                    checked_helpers = true;
+                    break;
+                }
+                if tag > 6 && !(tag == 16 && suffix == 1) {
+                    enum_paths = false;
                 }
                 let recursive = tag == 8 &&
                                 scalar_return &&
@@ -7803,6 +7930,22 @@ impl Reader {
             // Indexed references keep their usual lifetime rules. Count
             // each call once even when it takes several borrowed arguments.
             mutations += recursive_calls;
+        }
+        if enum_homes > 0 {
+            if !enum_paths ||
+               child_homes > 0 ||
+               elements.len() > 0 ||
+               self.homes.len() + 1 != enum_homes {
+                raise "invalid MIR recursive enum body";
+            }
+            child_homes = enum_homes;
+            let empty = self.next;
+            self.next += 1;
+            empty_enum_guards(blocks, handler, empty, enum_homes);
+            let first_block = blocks[0];
+            first_block.nodes = prepend(Node::Const(Width::I64, 0), first_block.nodes);
+            first_block.outputs = prepend(empty, first_block.outputs);
+            blocks[0] = first_block;
         }
         if selector_fallback >= 0 && !selector_match {
             raise "missing MIR consuming selector match";

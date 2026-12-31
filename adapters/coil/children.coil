@@ -1,6 +1,9 @@
 // A conditional constructor builds a common prefix, then selects children
 // in order. The arms may appear before or after their join in the archive.
-use armature::ir::Node;
+use armature::ir::{Node, Width};
+use coil::guards::OWNER_SNAPSHOT;
+use coil::guards::reason_for;
+use coil::words::prepend;
 use coil::mir::Source;
 use collections::map::HashMap;
 
@@ -154,4 +157,37 @@ fn verify_children(
         raise "expected final MIR child join";
     }
     return Ok(blocks);
+}
+
+// Before a recursive constructor's first call, arithmetic failures
+// and unit-variant allocations have no live owners. Supply an empty
+// snapshot of the same width as the recursive failure edges.
+fn empty_enum_guards(Vec<Source> blocks, string handler, int empty, int homes) {
+    let zeros: Vec<int> = Vec::with_capacity(homes);
+    for i in 0..homes {
+        zeros.push(empty);
+    }
+    for i in 0..blocks.len() {
+        let block = blocks[i];
+        let arithmetic = false;
+        for j in 0..block.nodes.len() {
+            if let Node::Apply(op, _, _) = block.nodes[j] {
+                arithmetic = arithmetic || reason_for(op, None) >= 0;
+            }
+            if let Node::Direct(key, args, w) = block.nodes[j] {
+                if key == handler + "!bail" && args.len() == 2 {
+                    for zero in zeros {
+                        args.push(zero);
+                    }
+                    block.nodes[j] = Node::Direct(key, args, w);
+                }
+            }
+        }
+        if arithmetic {
+            let marker = Node::Direct("!owners", zeros, Width::I64);
+            block.nodes = prepend(marker, block.nodes);
+            block.outputs = prepend(OWNER_SNAPSHOT, block.outputs);
+        }
+        blocks[i] = block;
+    }
 }

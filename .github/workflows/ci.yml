@@ -168,6 +168,7 @@ jobs:
           scripts/check-archive.sh
           scripts/check-tree.sh --cross
           scripts/check-eval.sh --cross
+          scripts/check-binary-trees.sh --cross
           scripts/check-runtime.sh
       - name: Compare in-process and command-line object emission
         working-directory: armature

@@ -1,0 +1,32 @@
+use armature::ir::{Binary, Node, Width};
+use coil::mir::Source;
+use coil::children::child_guards;
+use coil::children::empty_enum_guards;
+use coil::guards::OWNER_SNAPSHOT;
+use tests::assert;
+
+test("constructor failures carry only previously completed children") {
+    let b = Source::new(1);
+    let w = Width::I64;
+    let children: Vec<int> = [10, 11, 12];
+    b.nodes.push(Node::Apply(Binary::Sub, 1, 2));
+    b.outputs.push(3);
+    for i in 0..4 {
+        b.nodes.push(Node::Direct("p!bail", [0, i + 4], w));
+        b.outputs.push(20 + i);
+    }
+    let leaf = Source::new(2);
+    leaf.nodes.push(Node::Direct("p!bail", [0, 8], w));
+    leaf.outputs.push(24);
+    let blocks: Vec<Source> = [child_guards(b, "p", children, 3, 0, 9, 4, 9)?, leaf];
+    empty_enum_guards(blocks, "p", 9, 3);
+    assert!(blocks[0].outputs[0] == OWNER_SNAPSHOT);
+    assert!(blocks[0].nodes[0] == Node::Direct("!owners", [9, 9, 9], w));
+    assert!(blocks[0].nodes[1] == Node::Apply(Binary::Sub, 1, 2));
+    assert!(blocks[0].nodes[2] == Node::Direct("p!bail", [0, 4, 9, 9, 9], w));
+    assert!(blocks[0].nodes[3] == Node::Direct("p!bail", [0, 5, 10, 9, 9], w));
+    assert!(blocks[0].nodes[4] == Node::Direct("p!bail", [0, 6, 10, 11, 9], w));
+    assert!(blocks[0].nodes[5] == Node::Direct("p!bail", [0, 7, 10, 11, 12], w));
+    assert!(blocks[1].nodes.len() == 1);
+    assert!(blocks[1].nodes[0] == Node::Direct("p!bail", [0, 8, 9, 9, 9], w));
+}

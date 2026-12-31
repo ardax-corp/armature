@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Build the recursive constructor and its reader together, then exercise
+# every allocation failure against the same source sites on each target.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
+source_file=${COIL_LANG:-../coil-lang}/examples/perf/binary_trees.coil
+selector=target/archive-build/debug/armature-select
+emitter=${ARMATURE_EMIT:-target/armature-emit}
+if [[ ! -x $selector || ! -x $emitter ]]; then
+    echo "Run scripts/build-archive.sh first" >&2
+    exit 1
+fi
+if [[ ! -f $source_file ]]; then
+    echo "Set COIL_LANG to the Coil checkout containing examples/perf/binary_trees.coil" >&2
+    exit 1
+fi
+root=$(mktemp -d target/binary-trees-XXXXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+host=$(uname -m)
+check_constructor() {
+    local source=$1 selection=$2
+    shift 2
+    local names arch mode flags base
+    local work="$root/$selection"
+    mkdir "$work"
+    "${COIL:-coil}" compile --auto-par off --fold-calls off --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+        "$source" -o "$work/example.ccoil"
+    names=$("$selector" --line-map "$work/lines" "$work/example.ccoil" --select "$selection" "$work/example.cnmir")
+    [[ $names == "$selection" ]]
+    for arch in x86_64 aarch64 riscv64; do
+        for mode in normal optimized; do
+            flags=()
+            if [[ $mode == optimized ]]; then flags+=(--optimize --unwind-tables --line-map "$work/lines"); fi
+            base="$work/$arch-$mode"
+            "$emitter" "$arch" "$names" "$work/example.cnmir" --coil-unwind report_panic \
+                --defer queue_cleanup "${flags[@]}" >"$base.o" 2>"$base.sites" || {
+                    cat "$base.sites" >&2
+                    exit 1
+                }
+            if [[ $arch == x86_64 && $mode == normal ]]; then
+                if [[ $selection != grow ]]; then
+                    python3 testing/binary_trees.py "$source" "$emitter" "$work"
+                fi
+            else
+                cmp "$work/x86_64-normal.sites" "$base.sites"
+            fi
+            if [[ $arch == "$host" ]]; then
+                cc -O2 -Wall -Wextra -Werror "$@" tests/binary_trees.c "$base.o" -o "$base"
+                "$base"
+            elif [[ $cross == --cross ]]; then
+                scripts/run-linux-fixture.sh "$arch" "$base" "$@" tests/binary_trees.c "$base.o"
+            else
+                continue
+            fi
+            echo "$arch $mode $selection passed"
+        done
+    done
+}
+
+cross=${1:-}
+check_constructor "$source_file" bottom_up,item_check
+if [[ $(uname -sm) == 'Linux x86_64' ]]; then
+    scripts/check-binary-runtime.sh "$root/bottom_up,item_check/x86_64-normal.o" "$root/bottom_up,item_check/x86_64-optimized.o"
+fi
+check_constructor adapters/fixtures/wide_tree.coil grow -DWIDE_TREE

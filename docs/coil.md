@@ -3471,10 +3471,67 @@ The format 35 adapter accepts a final enum allocation with up to 16
 payload words, the capacity of the packed tracing metadata. It checks
 the scalar, byte and reference layouts against the inputs. If the
 archive omits the layout, the adapter derives it from the MIR types.
-Payload references must be borrowed parameters. Variants with custom
+This form borrows payload references from parameters. For children created
+inside the function, see [recursive construction](#build-a-recursive-enum).
+Variants with custom
 drop handlers and specialized multi-result `$words` calls are unsupported.
 To confirm which body a caller uses, check `coil dissect --mir` for a
 single `call.heapref` result and match the label to the constructor.
+
+### Build a recursive enum
+
+Use the boxed constructor and reader from Coil’s binary trees benchmark.
+The [C harness](../tests/binary_trees.c) supplies the runtime hooks and
+checks the tree on success and the cleanup queue on failure.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/binary_trees.coil -o target/binary_trees.ccoil
+scripts/archive-object.sh target/binary_trees.ccoil bottom_up,item_check \
+    x86_64 target/binary_trees.o --coil-unwind report_panic --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-binary-trees \
+    tests/binary_trees.c target/binary_trees.o
+scripts/check-binary-runtime.sh target/binary_trees.o
+```
+
+Pass a nonnegative depth to `bottom_up(context, depth)`. On success the
+caller owns the returned tree. A depth of zero produces an interned leaf.
+`item_check(context, tree)` borrows the tree and returns its node count.
+Release the root once with `coil_native_rc(context, tree, 1)` after its
+last use. Both functions use the native stack. Limit depth to fit both
+the stack and the exponentially growing tree.
+
+Check the context for panic before using a result. The constructor calls
+`coil_native_alloc` with the children in field order. The allocator copies
+and retains the fields. Once the parent has been retained, the constructor
+releases each temporary child. On failure it reports the source site
+and passes two words to `queue_cleanup` for each unwinding constructor frame.
+
+| Failure in this frame | First word | Second word |
+| --- | --- | --- |
+| Arithmetic, leaf allocation or first child | 0 | 0 |
+| Second child | First child | 0 |
+| Parent allocation | First child | Second child |
+
+Copy the words before the hook returns. Drain the queue by releasing
+each nonzero word once, including repeated handles. The last child
+needs a queue slot even though the archive transfers it directly to the
+parent. Do not release the placeholder returned by a failed call.
+
+The format 35 importer supports a sequence of 2 to 16 direct self calls
+followed by an enum allocation that consumes all children in call order.
+Each recursive arm must use the same number of children. Compute scalar
+arguments before beginning that sequence. Recycled slots, mixed payloads
+and partial transfers are unsupported here. The [wide fixture](../adapters/fixtures/wide_tree.coil)
+exercises all 16 fields.
+
+On Linux x86-64, the last command links the boxed functions to Coil’s
+allocator. A C driver reproduces the benchmark and compares its checksum
+with the native program. Coil’s own entry point uses specialized
+multi-result calls, so the test replaces that entry point. Run
+`scripts/check-binary-trees.sh --cross` to also test the failure paths
+on AArch64 and RV64 under QEMU.
 
 ### Match a borrowed enum
 

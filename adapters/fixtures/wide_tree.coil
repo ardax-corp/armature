@@ -1,0 +1,52 @@
+enum Tree {
+    Leaf,
+    Fork(
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+        Tree,
+    ),
+}
+
+fn grow(int depth) -> Tree {
+    if depth == 0 {
+        return Tree::Leaf();
+    }
+    let d = depth - 1;
+    return Tree::Fork(
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+    );
+}
+
+fn main() {
+    let a = grow(2);
+    let b = grow(1);
+    let _ = a == b;
+}
