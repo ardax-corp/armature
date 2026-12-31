@@ -41,9 +41,9 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    // Format 1, codegen 1. Update this fixture on deliberate version bumps.
-    // SHA-256 of 0e "armature.graph" 0101 000000 00 01 01 0101 00 0100.
-    assert!(id(g) == "cc45ce7cb5b0cdc5270e6bfa6502e92f3737d49cef766e2c7094762f429447e5");
+    // Format 1, codegen 2. Update this fixture on deliberate version bumps.
+    // SHA-256 of 0e "armature.graph" 0102 000000 00 01 01 0101 00 0100.
+    assert!(id(g) == "c10626f744b599712d31c432e8eff1531d9ed3b39f7d716555b7d1a35089f0b5");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",

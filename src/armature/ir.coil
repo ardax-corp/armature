@@ -705,6 +705,19 @@ fn local_slot(Node node) -> Option<(int, int)> {
     };
 }
 
+// Verified integer comparisons and widened Booleans already produce
+// exactly zero or one. An arbitrary I32 parameter still needs a test.
+fn is_flag_word(Vec<Node> nodes, int params, int id) -> bool {
+    if id < params {
+        return false;
+    }
+    return match nodes[id - params] {
+        Node::Apply(op, _, _) => is_comparison(op),
+        Node::Convert(Conversion::BoolToI32, _) => true,
+        default => false,
+    };
+}
+
 fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
     for node in nodes {
         if let Some(_) = local_slot(node) {

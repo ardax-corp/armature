@@ -95,3 +95,41 @@ test("boolean equality keeps the I32 comparison contract") {
     assert!(generate(new Aapcs(), f).is_ok());
     assert!(generate(new Lp64d(), f).is_ok());
 }
+
+// The allocator can move the comparison result to the return register.
+// A second test would cost more than one register copy on every target.
+test("returning an integer comparison as Bool needs at most one move") {
+    for w in [Width::I32, Width::I64] {
+        for op in [Binary::Eq, Binary::LtS, Binary::GeU] {
+            let f = Function::new([w, w], Width::I32);
+            f.output = f.push(Node::Apply(op, 0, 1));
+            let g = f;
+            g.result = Width::Bool;
+            g.output = g.push(Node::Convert(Conversion::ToBool, f.output));
+            let x = generate(new SystemV(), f)?;
+            let y = generate(new Aapcs(), f)?;
+            let z = generate(new Lp64d(), f)?;
+            assert!((generate(new SystemV(), g)?).len() <= x.len() + 3);
+            assert!((generate(new Aapcs(), g)?).len() <= y.len() + 4);
+            assert!((generate(new Lp64d(), g)?).len() <= z.len() + 4);
+        }
+    }
+}
+
+test("canonical boolean conversion leaves arbitrary words needing normalization") {
+    let i = Width::I32;
+    let flag = Width::Bool;
+    let b = Block::new([i, i, flag]);
+    let cmp = b.push(Node::Apply(Binary::Eq, 0, 1));
+    let add = b.push(Node::Apply(Binary::Add, 0, 1));
+    let word = b.push(Node::Convert(Conversion::BoolToI32, 2));
+    let x = b.push(Node::Convert(Conversion::ToBool, cmp));
+    let y = b.push(Node::Convert(Conversion::ToBool, word));
+    let z = b.push(Node::Convert(Conversion::ToBool, add));
+    let t = b.push(Node::Convert(Conversion::ToBool, 0));
+    b.exit = Exit::Return(b.push(Node::Direct("observe", [x, y, z, t, cmp], flag)));
+    let graph = new Graph([b], flag);
+    for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(check_case(target, graph).is_ok());
+    }
+}

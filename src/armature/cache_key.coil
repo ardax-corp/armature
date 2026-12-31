@@ -24,7 +24,7 @@ use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
 // record format has its own independent revision.
-const CODEGEN_VERSION = 1;
+const CODEGEN_VERSION = 2;
 
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.

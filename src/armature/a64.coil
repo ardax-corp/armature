@@ -51,6 +51,7 @@ use armature::ir::Backend;
 use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Node;
+use armature::ir::is_flag_word;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::registers::layout_for;
@@ -533,13 +534,20 @@ fn emit_body(
                     Conversion::MixedBits(_) => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
-                    Conversion::ToBool => normalize_bool(
-                        code,
-                        dst,
-                        src,
-                        widths[value] == Width::I64,
-                    ),
-                    Conversion::BoolToI32 => copy_reg(code, dst, src),
+                    Conversion::ToBool => {
+                        if is_flag_word(nodes, params, value) {
+                            if dst != src {
+                                copy_reg(code, dst, src);
+                            }
+                        } else {
+                            normalize_bool(code, dst, src, widths[value] == Width::I64);
+                        }
+                    },
+                    Conversion::BoolToI32 => {
+                        if dst != src {
+                            copy_reg(code, dst, src);
+                        }
+                    },
                     Conversion::Truncate => {
                         if dst != src {
                             code.word(0x2a0003e0 | (src << 16) | dst);

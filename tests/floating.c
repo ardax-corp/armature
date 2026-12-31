@@ -42,6 +42,8 @@ _Bool flag_mixed(_Bool a, _Bool b, double value) {
 
 extern _Bool invoke_flags(_Bool, uint64_t, uint64_t, uint64_t, uint64_t,
                           uint64_t, uint64_t, uint64_t, _Bool, __typeof__(&flag_probe));
+extern uint32_t flag_words(uint64_t, uint32_t, _Bool, uint32_t *);
+extern uint32_t flag_pressure(const uint64_t *, uint64_t, unsigned char *);
 extern uint32_t mixed_flags(_Bool, uint64_t, uint64_t, uint64_t, uint64_t,
                             uint64_t, uint64_t, uint64_t, _Bool, double);
 
@@ -88,6 +90,28 @@ static uint64_t bits64(double d) {
 // A freestanding C entry point for all three targets. Return the line of
 // the first failure so ABI or instruction regressions are easy to locate.
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
+int run_flag_words(void) {
+    const uint64_t words[] = {0, 2, 256, 1ULL << 31, 1ULL << 32, 1ULL << 63, ~0ULL};
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        uint64_t x = words[i];
+        uint32_t y = (uint32_t)x;
+        uint32_t bits[5];
+        CHECK(flag_words(x, y, i & 1, bits) == (i & 1));
+        CHECK(bits[0] == x >> 63 && bits[1] == y >> 31 && bits[2] == (i & 1));
+        CHECK(bits[3] == (x != 0) && bits[4] == (y != 0));
+    }
+    uint64_t inputs[32];
+    unsigned char flags[32];
+    const uint64_t high = 1ULL << 63;
+    for (unsigned i = 0; i < 32; ++i) inputs[i] = high + ((i * 11) % 32);
+    for (unsigned n = 0; n <= 32; n += 8) {
+        uint64_t pivot = high + n;
+        CHECK(flag_pressure(inputs, pivot, flags) == ((inputs[0] < pivot) != (inputs[31] < pivot)));
+        for (unsigned i = 0; i < 32; ++i) CHECK(flags[i] == (inputs[i] < pivot));
+    }
+    return 0;
+}
+
 int run_floating(void) {
     struct batch batch;
     batch.tag = 123;
@@ -206,5 +230,8 @@ int run_floating(void) {
     return 0;
 }
 #ifdef NATIVE_TEST
-int main(void) { return run_floating(); }
+int main(void) {
+    int status = run_floating();
+    return status ? status : run_flag_words();
+}
 #endif

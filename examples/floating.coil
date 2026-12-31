@@ -23,6 +23,53 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
+// Comparisons and BoolToI32 already produce 0 or 1. The other words
+// must test every bit of the source width, even when the low byte is zero.
+fn flag_words() -> Function {
+    let w = Width::I64;
+    let i = Width::I32;
+    let f = Function::new([w, i, Width::Bool, w], i);
+    let zero = f.push(Node::Const(w, 0));
+    let limit = f.push(Node::Const(i, 0x80000000));
+    let negative = f.push(Node::Apply(Binary::LtS, 0, zero));
+    let a = f.push(Node::Convert(Conversion::ToBool, negative));
+    let high = f.push(Node::Apply(Binary::GeU, 1, limit));
+    let b = f.push(Node::Convert(Conversion::ToBool, high));
+    let bit = f.push(Node::Convert(Conversion::BoolToI32, 2));
+    let c = f.push(Node::Convert(Conversion::ToBool, bit));
+    let d = f.push(Node::Convert(Conversion::ToBool, 0));
+    let e = f.push(Node::Convert(Conversion::ToBool, 1));
+    let offset = 0;
+    for flag in [a, b, c, d, e] {
+        let word = f.push(Node::Convert(Conversion::BoolToI32, flag));
+        let _ = f.push(Node::StoreAt(3, offset, word));
+        offset += 4;
+    }
+    f.output = bit;
+    return f;
+}
+
+// Keep all comparison results live through a call. Most must be reloaded
+// from spill slots before conversion, with no dependence on CPU flags.
+fn flag_pressure() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], Width::I32);
+    let comparisons: Vec<int> = Vec::new();
+    for i in 0..32 {
+        let word = f.push(Node::LoadAt(w, 0, 8 * i));
+        comparisons.push(f.push(Node::Apply(Binary::LtU, word, 1)));
+    }
+    let first = f.push(Node::Convert(Conversion::ToBool, comparisons[0]));
+    let last = f.push(Node::Convert(Conversion::ToBool, comparisons[31]));
+    let reply = f.push(Node::Direct("flag_probe", [first, last], Width::Bool));
+    for i in 0..32 {
+        let flag = f.push(Node::Convert(Conversion::ToBool, comparisons[i]));
+        let _ = f.push(Node::StoreAt(2, i, flag));
+    }
+    f.output = f.push(Node::Convert(Conversion::BoolToI32, reply));
+    return f;
+}
+
 // Store the sum of the first 32 elements at out[0]. Keeping the loaded
 // values live together exercises spill slots without reassociating sums.
 fn reduction(Width w, int stride) -> Function {
@@ -333,6 +380,8 @@ fn build(ElfTarget target) -> Result<Vec<byte>, Error> {
     let accepted = via_name.push(Node::Direct("flag_mixed", [0, 8, 9], flag));
     via_name.output = via_name.push(Node::Convert(Conversion::BoolToI32, accepted));
     let _ = m.function("mixed_flags", via_name)?;
+    let _ = m.function("flag_words", flag_words())?;
+    let _ = m.function("flag_pressure", flag_pressure())?;
     let adjust = match adjust_sample() {
         Ok(f) => f,
         Err(_) => {

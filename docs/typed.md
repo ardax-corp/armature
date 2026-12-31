@@ -110,8 +110,11 @@ function results must match their declared types exactly.
 For short-circuit evaluation put the second operation in a separate
 [block](blocks.md) and branch on the first. Both Bool and I32 can be
 branch conditions. Integer comparisons still produce I32. Use `ToBool`
-to pass one into a Bool parameter. To widen a Bool to I64, first convert
-it to I32 and then use `ZeroExtend`.
+to pass one into a Bool parameter. When the input comes directly from an
+integer comparison or `BoolToI32` in the same block, all three native
+targets reuse its zero-or-one value. Other integers still require a
+nonzero test. To widen a Bool to I64, first convert it to I32 and then
+use `ZeroExtend`.
 
 The following function sets a byte to one when its previous value was
 zero and to zero otherwise. Its C signature is

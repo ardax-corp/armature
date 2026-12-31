@@ -926,6 +926,7 @@ if __name__ == "__main__":
         check_c_entry(target, "void")
         check_c_entry(target, "data")
         check_c_entry(target, "floating")
+        check_c_entry(target, "floating", "run_flag_words")
         # Keep independent instruction budgets for both groups of C callers.
         check_c_entry(target, "records", "run_float_records")
         check_c_entry(target, "records", "run_integer_records")
