@@ -6,13 +6,12 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
-use armature::graph::transform_graph;
 use armature::ir::Node;
 use armature::ir::Narrow;
 use armature::ir::Extension;
 use armature::ir::Width;
 use armature::ir::local_slot;
-use armature::scalarize::promote_graph_slots;
+use armature::scalarize::promote_checked_graph;
 use armature::targets::open_target;
 use env::args;
 use io::stdout;
@@ -59,8 +58,7 @@ fn call_sample() -> Graph {
     return new Graph([b], Width::I32);
 }
 
-fn compact(Graph g) -> Result<Graph, Error> {
-    let promoted = transform_graph(g, promote_graph_slots)?;
+fn require_compact(Graph promoted) -> Result<Graph, Error> {
     for block in promoted.blocks {
         for node in block.nodes {
             if local_slot(node).is_some() {
@@ -81,18 +79,18 @@ fn main() {
     };
     let g = sample();
     let _ = m.graph("stack_fields", g)?;
-    let _ = m.graph("ssa_fields", compact(g)?)?;
+    let _ = m.graph("ssa_fields", require_compact(promote_checked_graph(g)?)?)?;
     let reader = new Graph([g.blocks[2]], Width::I32);
     let plan = FieldCall::new("read_record", reader, 0, "read_values")?;
     let caller = call_sample();
-    let (expanded, changed) = plan.rewrite(caller)?;
+    let (promoted, changed) = plan.rewrite_and_promote(caller)?;
     if changed != 1 {
         raise Error::BadBody;
     }
     let _ = m.graph("read_record", reader)?;
     let _ = m.graph("read_values", plan.body())?;
     let _ = m.graph("stack_call", caller)?;
-    let _ = m.graph("ssa_call", compact(expanded)?)?;
+    let _ = m.graph("ssa_call", require_compact(promoted)?)?;
     if write_all(stdout(), m.finish()?).is_err() {
         raise Error::Unsupported("write failed");
     }

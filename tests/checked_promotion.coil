@@ -1,0 +1,123 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::scalarize::promote_checked_graph;
+use armature::scalarize::promote_graph_slots;
+use tests::{assert, matches};
+
+fn same(Graph a, Graph b) -> bool {
+    if a.result != b.result || a.blocks.len() != b.blocks.len() {
+        return false;
+    }
+    for i in 0..a.blocks.len() {
+        let x = a.blocks[i];
+        let y = b.blocks[i];
+        if x.nodes != y.nodes || x.params != y.params {
+            return false;
+        }
+        if let Exit::Jump(e) = x.exit {
+            if let Exit::Jump(other) = y.exit {
+                if e.target != other.target || e.args != other.args {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        } else if x.exit != y.exit {
+            return false;
+        }
+    }
+    return true;
+}
+
+test("slot-free graphs still validate all blocks and malformed inputs fail before planning") {
+    let w = Width::I64;
+    let empty = new Graph(Vec::new(), w);
+    assert!(matches!(Err(Error::EmptyGraph), promote_checked_graph(empty)));
+    let first = Block::new([w]);
+    first.exit = Exit::Return(0);
+    let free = new Graph([first], w);
+    assert!(same(free, promote_checked_graph(free)?));
+    let missing = Block::new([w]);
+    let bad = new Graph([first, missing], w);
+    assert!(matches!(Err(Error::MissingExit(1)), promote_checked_graph(bad)));
+    let b = Block::new([w]);
+    let p = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(p, 0));
+    b.exit = Exit::Jump(new Edge(1, [99]));
+    let invalid = new Graph([b, first], w);
+    assert!(matches!(Err(Error::InvalidLocal(0, 99)), promote_checked_graph(invalid)));
+    b.exit = Exit::Jump(new Edge(2, [p]));
+    assert!(
+        matches!(Err(Error::InvalidTarget(0, 2)), promote_checked_graph(new Graph([b, first], w))),
+    );
+    b.exit = Exit::Jump(new Edge(1, [p]));
+    let wrong = Block::new([Width::I32]);
+    wrong.exit = Exit::Return(0);
+    assert!(
+        matches!(Err(Error::EdgeWidth(0, 1, 0)), promote_checked_graph(new Graph([b, wrong], w))),
+    );
+    let _ = b.push(Node::Store(p, 100));
+    assert!(promote_checked_graph(new Graph([b, first], w)).is_err());
+    assert!(promote_checked_graph(new Graph([first], Width::IndirectResult)).is_ok());
+    assert!(promote_checked_graph(new Graph([wrong], Width::IndirectResult)).is_err());
+}
+
+test("local promotion after many slot-free blocks preserves input IDs and result type") {
+    let i = Width::I32;
+    let blocks: Vec<Block> = Vec::new();
+    for index in 0..256 {
+        let b = Block::new([i]);
+        let _ = b.push(Node::Const(Width::F32, 0));
+        b.exit = Exit::Jump(new Edge(index + 1, [0]));
+        blocks.push(b);
+    }
+    let end = Block::new([i]);
+    let p = end.push(Node::StackSlot(4));
+    let _ = end.push(Node::Store(p, 0));
+    end.exit = Exit::Return(end.push(Node::Load(i, p)));
+    blocks.push(end);
+    let g = new Graph(blocks, i);
+    let out = promote_checked_graph(g)?;
+    assert!(out.blocks[256].nodes.len() == 0 && out.blocks[256].exit == Exit::Return(0));
+    assert!(g.blocks[256].nodes.len() == 3);
+    assert!(same(out, transform_graph(g, promote_graph_slots)?));
+    assert!(same(out, promote_checked_graph(out)?));
+}
+
+test("mixed propagated fields, local slots and late escapes match general checked passes") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let first = Block::new([w, i]);
+    let p = first.push(Node::StackSlot(16));
+    let _ = first.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+    let _ = first.push(Node::StoreAt(p, 8, 1));
+    first.exit = Exit::Jump(new Edge(1, [p]));
+    let mid = Block::new([w]);
+    let v = mid.push(Node::LoadAt(i, 0, 8));
+    let _ = mid.push(Node::StoreNarrow(Narrow::Byte, 0, v));
+    mid.exit = Exit::Jump(new Edge(2, [0]));
+    let end = Block::new([w]);
+    let n = end.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, i, 0));
+    let q = end.push(Node::StackSlot(4));
+    let _ = end.push(Node::Store(q, n));
+    end.exit = Exit::Return(end.push(Node::Load(i, q)));
+    let g = new Graph([first, mid, end], i);
+    let out = promote_checked_graph(g)?;
+    assert!(out.blocks[0].nodes.len() == 0 && out.blocks[1].params.len() == 2);
+    assert!(same(out, transform_graph(g, promote_graph_slots)?));
+    let exposed = end;
+    let _ = exposed.push(Node::Direct("observe", [0], w));
+    let escaped = new Graph([first, mid, exposed], i);
+    let kept = promote_checked_graph(escaped)?;
+    assert!(kept.blocks[0].nodes == first.nodes && kept.blocks[2].nodes.len() == 2);
+    assert!(same(kept, transform_graph(escaped, promote_graph_slots)?));
+    assert!(same(kept, promote_checked_graph(kept)?));
+}

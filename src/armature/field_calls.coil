@@ -26,6 +26,7 @@ use armature::ir::record_width;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
 use armature::passes::remap_node;
+use armature::scalarize::promote_checked_graph;
 
 fn reads(Node node, int param) -> bool {
     if let Some(inputs) = variable_inputs(node) {
@@ -201,9 +202,18 @@ impl FieldCall {
         return Ok(false);
     }
 
-    /// Return the caller and number of changed call sites. Run
-    /// promote_graph_slots afterwards to remove private materializations.
+    /// Return the caller and number of changed call sites, keeping all loads.
     pub fn rewrite(Graph caller) -> Result<(Graph, int), Error> {
+        return self.apply(caller, false);
+    }
+
+    /// Promote eligible slots throughout the caller only if a call changed.
+    /// The count is the number of rewritten calls, even if some slots escape.
+    pub fn rewrite_and_promote(Graph caller) -> Result<(Graph, int), Error> {
+        return self.apply(caller, true);
+    }
+
+    fn apply(Graph caller, bool promote) -> Result<(Graph, int), Error> {
         check_entry(caller)?;
         let widths: Vec<Width> = Vec::new();
         let changed = 0;
@@ -266,6 +276,10 @@ impl FieldCall {
         }
         if changed > 0 {
             let rewritten = new Graph(blocks, caller.result);
+            if promote {
+                // Promotion checks its input, including rewritten call sites.
+                return Ok((promote_checked_graph(rewritten)?, changed));
+            }
             validate_graph(rewritten)?;
             return Ok((rewritten, changed));
         }

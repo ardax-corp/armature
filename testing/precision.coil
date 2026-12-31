@@ -5,7 +5,6 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
-use armature::graph::transform_graph;
 use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Error;
@@ -13,7 +12,7 @@ use armature::ir::Width;
 use armature::ir::Conversion;
 use armature::ir::Extension;
 use armature::ir::FloatOp;
-use armature::scalarize::promote_graph_slots;
+use armature::scalarize::promote_checked_graph;
 use armature::targets::open_target;
 use armature::targets::Emitter;
 use env::args;
@@ -142,8 +141,7 @@ fn fields(int pairs) -> (Graph, Graph) {
 // replacement of the caller's private pair storage.
 fn specialize(string name, string variant, Graph callee, Graph g) -> Result<(Graph, Graph), Error> {
     let plan = FieldCall::new(name, callee, 1, variant)?;
-    let (expanded, count) = plan.rewrite(g)?;
-    let compact = transform_graph(expanded, promote_graph_slots)?;
+    let (compact, count) = plan.rewrite_and_promote(g)?;
     if count != 1 {
         raise Error::BadBody;
     }
@@ -174,7 +172,7 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
             "single"
         };
         let _ = m.graph("stack_" + name, g)?;
-        let promoted = transform_graph(g, promote_graph_slots)?;
+        let promoted = promote_checked_graph(g)?;
         if promoted.blocks[0].nodes.len() != 49 {
             raise Error::BadBody;
         }
@@ -182,7 +180,7 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
     }
     let loop_graph = carried();
     let _ = m.graph("stack_carried", loop_graph)?;
-    let compact = transform_graph(loop_graph, promote_graph_slots)?;
+    let compact = promote_checked_graph(loop_graph)?;
     if compact.blocks[0].nodes.len() != 0 || compact.blocks[1].params.len() != 3 {
         raise Error::BadBody;
     }

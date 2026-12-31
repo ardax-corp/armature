@@ -658,9 +658,8 @@ calls, recursion and callers that still pass an address.
 
 ```coil
 use armature::field_calls::FieldCall;
-use armature::graph::{Block, Exit, Graph, transform_graph};
+use armature::graph::{Block, Exit, Graph};
 use armature::ir::{Error, Node, Width, FloatOp};
-use armature::scalarize::promote_graph_slots;
 use armature::targets::open_target;
 
 fn main() {
@@ -677,8 +676,7 @@ fn main() {
     let _ = b.push(Node::Store(pair, 0));
     let _ = b.push(Node::StoreAt(pair, 4, 1));
     b.exit = Exit::Return(b.push(Node::Direct("difference", [pair], s)));
-    let (caller, changed) = plan.rewrite(new Graph([b], s))?;
-    let compact = transform_graph(caller, promote_graph_slots)?;
+    let (compact, changed) = plan.rewrite_and_promote(new Graph([b], s))?;
     let module = match open_target("x86_64", false) {
         Ok(writer) => writer,
         Err(message) => { raise Error::Unsupported(message); },
@@ -717,10 +715,17 @@ bodies return an error so a driver can keep the original calls.
 the argument is a sufficiently large stack slot defined in the same
 block. The driver must provide initialized, correctly aligned storage
 as for the original call. Each rewritten call reads the fields immediately
-before the call. Follow with [slot promotion](typed.md#promoting-stack-fields-to-ssa)
-to replace eligible loads with SSA values. Measure both code size and
-argument traffic before applying this to large records. Keeping both
-definitions can increase total object size.
+before the call.
+
+Use `rewrite_and_promote` to follow a successful rewrite with
+[slot promotion](typed.md#promoting-stack-fields-to-ssa) throughout the
+caller. This checks the intermediate graph once. Both methods return
+the number of rewritten calls, including calls whose storage must stay
+in memory. If no calls change, both return the original caller and zero.
+Use `rewrite` alone to apply several plans before one promotion pass.
+
+Measure both code size and argument traffic before applying this to large
+records. Keeping both definitions can increase total object size.
 
 ## Comparison branches
 

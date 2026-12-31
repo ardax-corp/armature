@@ -5,6 +5,9 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::graph::check_entry;
+use armature::graph::validate_graph;
+use armature::graph::verify_exit;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
 use armature::ir::Binary;
@@ -16,7 +19,9 @@ use armature::ir::Function;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::ir::Error;
 use armature::ir::infer;
+use armature::ir::infer_into;
 use armature::ir::local_slot;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
@@ -141,12 +146,18 @@ fn has_slot(Block b) -> bool {
     return false;
 }
 
-fn start_plan(Block b) -> Option<Plan> {
-    let widths = match infer(b.params, b.nodes) {
-        Ok(types) => types,
-        Err(_) => {
-            return None;
-        },
+// An empty table selects the ordinary pass, which infers only on demand.
+// Checked promotion retains just the rows that can require a plan.
+fn start_plan(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Plan> {
+    let widths = if saved.len() > 0 {
+        saved[index]?
+    } else {
+        match infer(b.params, b.nodes) {
+            Ok(types) => types,
+            Err(_) => {
+                return None;
+            },
+        }
     };
     let count = widths.len();
     let plan = new Plan(Vec::new(), filled(count, -1), filled(count, -1), widths);
@@ -325,9 +336,12 @@ fn rebuild(Block b, Plan plan) -> Option<Block> {
     return Some(out);
 }
 
-fn rewrite(Block b) -> Option<Block> {
+fn rewrite(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Block> {
+    if saved.len() > 0 && saved[index].is_none() {
+        return None;
+    }
     if has_slot(b) {
-        if let Some(plan) = start_plan(b) {
+        if let Some(plan) = start_plan(b, saved, index) {
             plan.scan(b);
             for id in exit_inputs(b.exit) {
                 plan.escape(id);
@@ -339,7 +353,7 @@ fn rewrite(Block b) -> Option<Block> {
 }
 
 fn promote_slots(Function f) -> Function {
-    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output))) {
+    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), Vec::new(), 0) {
         if let Exit::Return(id) = b.exit {
             return new Function(f.params, f.result, b.nodes, id);
         }
@@ -347,13 +361,14 @@ fn promote_slots(Function f) -> Function {
     return f;
 }
 
-fn local_graph(Graph g, int start) -> Graph {
+fn local_graph(Graph g, int start, Vec<Option<Vec<Width>>> saved, bool changed) -> (Graph, bool) {
     for i in start..g.blocks.len() {
-        if let Some(b) = rewrite(g.blocks[i]) {
+        if let Some(b) = rewrite(g.blocks[i], saved, i) {
             g.blocks[i] = b;
+            changed = true;
         }
     }
-    return g;
+    return (g, changed);
 }
 
 // Propagate the first incoming origin for each parameter. Every later
@@ -478,15 +493,16 @@ impl Origins {
     }
 }
 
-fn promote_graph_slots(Graph g) -> Graph {
+fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
+    let changed = false;
     let n = g.blocks.len();
     if n < 2 || !has_slot(g.blocks[0]) {
-        return local_graph(g, 0);
+        return local_graph(g, 0, saved, false);
     }
-    let entry = match start_plan(g.blocks[0]) {
+    let entry = match start_plan(g.blocks[0], saved, 0) {
         Some(plan) => plan,
         None => {
-            return g;
+            return (g, false);
         },
     };
     entry.scan(g.blocks[0]);
@@ -499,8 +515,9 @@ fn promote_graph_slots(Graph g) -> Graph {
     if !crosses {
         if let Some(first) = rebuild(g.blocks[0], entry) {
             g.blocks[0] = first;
+            changed = true;
         }
-        return local_graph(g, 1);
+        return local_graph(g, 1, saved, changed);
     }
     let rows: Vec<Vec<int>> = Vec::with_capacity(n);
     let plans: Vec<Option<Plan>> = [Some(entry)];
@@ -509,7 +526,7 @@ fn promote_graph_slots(Graph g) -> Graph {
     }
     let origins = new Origins(entry, rows, [0], filled(entry.index.len(), -1), filled(n, -1));
     if !origins.trace(g) {
-        return local_graph(g, 0);
+        return local_graph(g, 0, saved, false);
     }
     for i in 1..n {
         let needed = false;
@@ -520,12 +537,12 @@ fn promote_graph_slots(Graph g) -> Graph {
             }
         }
         if needed {
-            if let Some(plan) = start_plan(g.blocks[i]) {
+            if let Some(plan) = start_plan(g.blocks[i], saved, i) {
                 origins.prepare(i, g.blocks[i], plan);
                 plans.push(Some(plan));
                 continue;
             }
-            return g;
+            return (g, false);
         }
         plans.push(None);
     }
@@ -541,10 +558,89 @@ fn promote_graph_slots(Graph g) -> Graph {
             }
             if let Some(b) = rebuild(g.blocks[i], plan) {
                 g.blocks[i] = b;
+                changed = true;
             }
-        } else if let Some(b) = rewrite(g.blocks[i]) {
+        } else if let Some(b) = rewrite(g.blocks[i], saved, i) {
             g.blocks[i] = b;
+            changed = true;
         }
     }
-    return g;
+    return (g, changed);
+}
+
+fn promote_graph_slots(Graph g) -> Graph {
+    let (out, _) = promote(g, Vec::new());
+    return out;
+}
+
+fn can_carry(Block b) -> bool {
+    for width in b.params {
+        if width == Width::I64 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn sends_slot(Block b) -> bool {
+    for id in exit_inputs(b.exit) {
+        if id >= b.params.len() && local_slot(b.nodes[id - b.params.len()]).is_some() {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Perform verify_graph's checks in block order, recycling the scratch row
+// for blocks without slots or possible incoming private addresses. A graph
+// without allocations needs no table at all.
+fn checked_rows(Graph g) -> Result<Vec<Option<Vec<Width>>>, Error> {
+    check_entry(g)?;
+    let rows: Vec<Option<Vec<Width>>> = Vec::new();
+    let widths: Vec<Width> = Vec::new();
+    let crosses = false;
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        widths = infer_into(widths, b.params, b.nodes)?;
+        verify_exit(g, i, widths, b.exit)?;
+        let local = has_slot(b);
+        if i == 0 && local && g.blocks.len() > 1 {
+            crosses = sends_slot(b);
+        }
+        if local || (crosses && can_carry(b)) {
+            if rows.len() == 0 {
+                rows = Vec::with_capacity(g.blocks.len());
+                for _ in 0..i {
+                    rows.push(None);
+                }
+            }
+            rows.push(Some(widths));
+            widths = Vec::new();
+        } else if rows.len() > 0 {
+            rows.push(None);
+        }
+    }
+    return Ok(rows);
+}
+
+/// Validate the input once and reuse its inferred types for promotion.
+/// Only a rebuilt graph needs a second validation and signature check.
+fn promote_checked_graph(Graph g) -> Result<Graph, Error> {
+    let rows = checked_rows(g)?;
+    if rows.len() == 0 {
+        return Ok(g);
+    }
+    let params = g.blocks[0].params;
+    let result = g.result;
+    // Direct Coil calls can write back through a class argument. Stage the
+    // rewrite on a copy-on-write snapshot until output validation succeeds.
+    let work = g;
+    let (out, changed) = promote(work, rows);
+    if changed {
+        validate_graph(out)?;
+        if out.result != result || out.blocks[0].params != params {
+            raise Error::ChangedSignature;
+        }
+    }
+    return Ok(out);
 }

@@ -693,8 +693,17 @@ passes need a compact list. These cleanup passes can change IDs.
 For fields that remain in memory, [remove overwritten stores](dead-stores.md)
 within each block after promotion.
 
-Use `armature::scalarize::promote_slots` on a typed function or
-`transform_graph(g, promote_graph_slots)?` on a graph. Both are opt-in.
+For a typed function use `transform(f, promote_slots)?`. For a graph use
+`armature::scalarize::promote_checked_graph(g)?`. This opt-in entry point
+checks every input block, including unreachable ones. It reuses inferred
+widths for blocks that could need promotion and checks the output again
+when it rebuilds any block. A graph with no slots needs only one validation
+and no saved width table.
+
+For an ordered list of passes, use `promote_graph_slots` with
+`transform_graph_many`. For a single fixed callee,
+[`FieldCall.rewrite_and_promote`](blocks.md#passing-private-fields-to-a-fixed-callee)
+combines call rewriting and promotion and skips promotion on a miss.
 A good point to run the graph pass is after inlining and merging blocks,
 before common subexpression elimination and dead value removal.
 

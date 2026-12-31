@@ -108,25 +108,32 @@ def profile_run(profile, args, directory, coil):
     subprocess.run(["cc", *LINK, "benchmarks/precision.c", *objects, "-o", runtime], check=True)
     print(f"{profile}: times per definition batch and per invocation, RSS in KiB")
     print("entry            def_us   pass_us   run_ns   code  stack   cc_RSS  run_RSS   def_delta")
+    modes = (*MODES, "steps") if args.compare_passes else MODES
     for case in CASES:
+        if args.compare_passes:
+            data["steps_" + case] = dict(samples=[], object_sha256=data["ssa_" + case]["object_sha256"])
         for trial in range(args.warmups + args.repeat):
             fingerprints = set()
-            for mode in (MODES if trial % 2 == 0 else reversed(MODES)):
+            for mode in (modes if trial % 2 == 0 else reversed(modes)):
                 name = mode + "_" + case
                 row = data[name]
                 obj = directory / "repeat.o"
                 elapsed, passes, rss = map(int, output(binary, case, mode, str(args.count), obj).split())
                 if hashlib.sha256(obj.read_bytes()).hexdigest() != row["object_sha256"]:
-                    raise ValueError(f"non-repeatable object for {name}")
-                sample = json.loads(output(runtime, case, mode, str(args.iterations)))
-                fingerprints.add(sample["fingerprint"])
-                sample.update(definition_ns=elapsed / args.count, transform_ns=passes / args.count,
-                              compiler_peak_kib=rss, ns_per_call=sample["runtime_ns"] / args.iterations)
+                    raise ValueError(f"unexpected object for {name}")
+                sample = dict(definition_ns=elapsed / args.count, transform_ns=passes / args.count,
+                              compiler_peak_kib=rss)
+                # The separate passes must produce exactly the SSA object.
+                # Timing the same linked code twice adds no execution coverage.
+                if mode != "steps":
+                    sample.update(json.loads(output(runtime, case, mode, str(args.iterations))))
+                    fingerprints.add(sample["fingerprint"])
+                    sample["ns_per_call"] = sample["runtime_ns"] / args.iterations
                 if trial >= args.warmups:
                     row["samples"].append(sample)
             if len(fingerprints) != 1:
                 raise ValueError(f"output mismatch for {case}")
-        for mode in MODES:
+        for mode in modes:
             name = mode + "_" + case
             row = data[name]
             med = row["median"] = {}
@@ -134,7 +141,15 @@ def profile_run(profile, args, directory, coil):
                 if isinstance(value, int | float):
                     med[key] = statistics.median(s[key] for s in row["samples"])
             row["mad"] = {k: statistics.median(abs(s[k] - med[k]) for s in row["samples"])
-                          for k in ("definition_ns", "transform_ns", "ns_per_call")}
+                          for k in ("definition_ns", "transform_ns", "ns_per_call") if k in med}
+            if mode == "steps":
+                combined = data["ssa_" + case]["samples"]
+                ratios = [a["transform_ns"] / b["transform_ns"]
+                          for a, b in zip(combined, row["samples"])]
+                row["paired_transform_ratio"] = statistics.median(ratios)
+                print(f"{name:15} {med['definition_ns']/1000:7.2f} {med['transform_ns']/1000:9.2f}"
+                      f"   combined/separate pass time {row['paired_transform_ratio']:.2%}", flush=True)
+                continue
             delta = med["definition_ns"] / data["stack_" + case]["median"]["definition_ns"] - 1
             row["definition_delta"] = delta
             row["transform_fraction_of_baseline"] = (
@@ -147,6 +162,8 @@ def profile_run(profile, args, directory, coil):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-passes", action="store_true",
+                        help="time separate validation steps and require identical SSA objects")
     parser.add_argument("--profile", choices=("dev", "release", "both"), default="both")
     parser.add_argument("--count", type=int, default=50, help="definitions per sample")
     parser.add_argument("--iterations", type=int, default=200000, help="calls per sample")
@@ -170,7 +187,7 @@ def main():
                   dirty=bool(output("git", "status", "--porcelain")), coil=output(coil, "--version"),
                   coil_sha256=hashlib.sha256(kit.read_bytes()).hexdigest(), cc=output("cc", "--version").splitlines()[0],
                   link_flags=LINK, count=args.count, iterations=args.iterations, warmups=args.warmups,
-                  repeat=args.repeat, profiles={},
+                  repeat=args.repeat, compare_passes=args.compare_passes, profiles={},
                   managed_operations=dict(retains=None, releases=None, copy_on_write=None))
     Path("target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="target") as tmp:

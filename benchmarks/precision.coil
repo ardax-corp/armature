@@ -1,6 +1,8 @@
 // Invoke once per workload and mode. Reuse the original graph inputs across
 // iterations and start with a fresh module for every definition batch.
 use armature::graph::Graph;
+use armature::field_calls::FieldCall;
+use armature::scalarize::promote_checked_graph;
 use armature::graph::transform_graph;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -54,7 +56,17 @@ fn workload(string name, string mode) -> Result<Input, string> {
     raise "expected single, wide, carried, call1 or call8";
 }
 
-fn define(Emitter m, Input input, bool ssa) -> Result<int, Error> {
+// Reference pipeline keeps the public checks at each pass boundary.
+fn separate(Input input, Graph callee) -> Result<(Graph, Graph), Error> {
+    let plan = FieldCall::new(input.pointer, callee, 1, input.variant)?;
+    let (expanded, count) = plan.rewrite(input.caller)?;
+    if count != 1 {
+        raise Error::BadBody;
+    }
+    return Ok((plan.body(), transform_graph(expanded, promote_graph_slots)?));
+}
+
+fn define(Emitter m, Input input, bool ssa, bool steps) -> Result<int, Error> {
     if input.reset {
         let _ = m.declare("reset_pairs", [Width::I64, Width::F32], Width::F32)?;
     }
@@ -66,14 +78,22 @@ fn define(Emitter m, Input input, bool ssa) -> Result<int, Error> {
         let _ = m.graph(input.pointer, callee)?;
         if ssa {
             let start = mono_nanos();
-            let (body, compact) = specialize(input.pointer, input.variant, callee, caller)?;
+            let (body, compact) = if steps {
+                separate(input, callee)?
+            } else {
+                specialize(input.pointer, input.variant, callee, caller)?
+            };
             elapsed = mono_nanos() - start;
             let _ = m.graph(input.variant, body)?;
             caller = compact;
         }
     } else if ssa {
         let start = mono_nanos();
-        caller = transform_graph(caller, promote_graph_slots)?;
+        caller = if steps {
+            transform_graph(caller, promote_graph_slots)?
+        } else {
+            promote_checked_graph(caller)?
+        };
         elapsed = mono_nanos() - start;
     }
     let _ = m.graph(input.name, caller)?;
@@ -95,10 +115,15 @@ fn main() {
     if argv.len() != 5 && argv.len() != 6 {
         raise "expected CASE MODE COUNT OUTPUT [ARCH]";
     }
-    let mode = argv[2];
+    let steps = argv[2] == "steps";
+    let mode = if steps {
+        "ssa"
+    } else {
+        argv[2]
+    };
     let count = parse_int(argv[3])?;
     if (mode != "stack" && mode != "ssa") || count < 1 {
-        raise "expected stack or ssa and a positive iteration count";
+        raise "expected stack, ssa or steps and a positive iteration count";
     }
     let arch = if argv.len() == 6 {
         argv[5]
@@ -112,7 +137,7 @@ fn main() {
     for i in 0..count {
         let m = open_target(arch, true)?;
         let start = mono_nanos();
-        let elapsed = match define(m, input, mode == "ssa") {
+        let elapsed = match define(m, input, mode == "ssa", steps) {
             Ok(ns) => ns,
             Err(_) => {
                 raise "precision definition failed";

@@ -1,9 +1,12 @@
 use armature::field_calls::FieldCall;
 use armature::fold::fold_constants;
 use armature::graph::Block;
+use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
+use armature::graph::exit_inputs;
+use armature::ir::Error;
 use armature::ir::Extension;
 use armature::ir::Function;
 use armature::ir::Narrow;
@@ -111,4 +114,83 @@ test("narrow reads cannot bypass offset, prefix or maximum field checks") {
     assert!(FieldCall::new("read", new Graph([b], w), 0, "fields").is_ok());
     let _ = b.push(load);
     assert!(FieldCall::new("read", new Graph([b], w), 0, "fields").is_err());
+}
+
+fn byte_reader() -> Result<FieldCall, Error> {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, 0)));
+    return FieldCall::new("read", new Graph([b], w), 0, "fields");
+}
+
+test("combined promotion matches separate passes through repeated calls and a successor") {
+    let w = Width::I64;
+    let plan = byte_reader()?;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(1));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, slot, 0));
+    let first = b.push(Node::Direct("read", [slot], w));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, slot, first));
+    let second = b.push(Node::Direct("read", [slot], w));
+    b.exit = Exit::Jump(new Edge(1, [slot, second]));
+    let end = Block::new([w, w]);
+    let field = end.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 0));
+    end.exit = Exit::Return(end.push(Node::Direct("finish", [field, 1], w)));
+    let input = new Graph([b, end], w);
+    let (expanded, count) = plan.rewrite(input)?;
+    let expected = transform_graph(expanded, promote_graph_slots)?;
+    let (compact, hits) = plan.rewrite_and_promote(input)?;
+    assert!(count == 2 && hits == count);
+    assert!(compact.result == expected.result && compact.blocks.len() == 2);
+    for i in 0..2 {
+        let actual = compact.blocks[i];
+        let reference = expected.blocks[i];
+        assert!(actual.params == reference.params && actual.nodes == reference.nodes);
+        assert!(exit_inputs(actual.exit) == exit_inputs(reference.exit));
+    }
+    if let Exit::Jump(next) = compact.blocks[0].exit {
+        assert!(next.target == 1);
+    } else {
+        assert!(false);
+    }
+    assert!(compact.blocks[1].exit == expected.blocks[1].exit);
+    assert!(expanded.blocks[0].nodes[0] == Node::StackSlot(1));
+    assert!(compact.blocks[0].nodes[0] != Node::StackSlot(1));
+    assert!(input.blocks[0].nodes == b.nodes);
+}
+
+test("a zero-hit rewrite leaves unrelated eligible slots intact and checks the caller") {
+    let w = Width::I64;
+    let plan = byte_reader()?;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let _ = b.push(Node::Direct("read", [0], w));
+    b.exit = Exit::Return(b.push(Node::Load(w, slot)));
+    let input = new Graph([b], w);
+    let (untouched, count) = plan.rewrite_and_promote(input)?;
+    assert!(count == 0 && untouched.blocks == input.blocks);
+    assert!((transform_graph(input, promote_graph_slots)?).blocks[0].nodes.len() == 1);
+    let bad = b;
+    let _ = bad.push(Node::Direct("read", [slot], Width::I32));
+    assert!(plan.rewrite_and_promote(new Graph([bad], w)).is_err());
+    b.exit = Exit::Return(999);
+    assert!(plan.rewrite_and_promote(new Graph([b], w)).is_err());
+}
+
+test("combined promotion counts a rewritten call even when its slot escapes") {
+    let w = Width::I64;
+    let plan = byte_reader()?;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(1));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, slot, 0));
+    let _ = b.push(Node::Direct("mutate", [slot], w));
+    b.exit = Exit::Return(b.push(Node::Direct("read", [slot], w)));
+    let (caller, hits) = plan.rewrite_and_promote(new Graph([b], w))?;
+    let nodes = caller.blocks[0].nodes;
+    assert!(hits == 1 && nodes.len() == 5);
+    assert!(nodes[0] == Node::StackSlot(1));
+    assert!(nodes[2] == Node::Direct("mutate", [slot], w));
+    assert!(nodes[3] == Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, slot, 0));
+    assert!(nodes[4] == Node::Direct("fields", [4], w));
 }
