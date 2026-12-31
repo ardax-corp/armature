@@ -165,7 +165,9 @@ impl Backend {
         let target = CString::new(arch).map_err(|_| "invalid target")?;
         let names = CString::new(names.join(",")).map_err(|_| "invalid leaf name")?;
         let group = crate::typed::Group::encode_verified_leaves(leaves, status, arch, optimize)?;
-        self.submit_typed(&target, &names, group, i64::from(optimize), None)
+        let memory = group.words[3] & crate::typed::FEATURE_MEMORY != 0;
+        let flags = i64::from(optimize) | (i64::from(memory) << 2);
+        self.submit_typed(&target, &names, group, flags, None)
     }
 
     fn submit_typed(

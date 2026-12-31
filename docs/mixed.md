@@ -26,7 +26,7 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
-installed sixteen bodies, left a printing helper on Coil's usual path and produced
+installed all 28 named fixture bodies, left a printing helper on Coil's usual path and produced
 identical output. It also compares exit status, panic messages, source
 positions and caller traces for failing inputs. Try the package manually
 with these commands.
@@ -120,8 +120,9 @@ Coil wrapper performs the entry stack check, cancellation check and any
 required GC safepoint before calling the private Armature body. Both
 driver entries and direct callers use this wrapper. This adds a call
 and a second stack frame. The wrapper skips the usual block and
-loop analyses and reserves no array-view scratch space. On x86-64 this
-removed a 160-byte stack adjustment and reduced the wrappers for
+loop analyses. It needs no array-view scratch space. A checked pair uses
+one aligned eight-byte output slot. Removing unused scratch space on
+x86-64 eliminated a 160-byte stack adjustment and reduced the wrappers for
 `leaf_bits` and `leaf_blend` from 79 and 80 bytes to 58 and 59 bytes.
 The experiment falls back above 1,024 MIR
 values to limit spill space until the adapter reports frame sizes.
@@ -192,6 +193,47 @@ forever. The test sends SIGTERM to that process and expects the handler's
 exit code of 7. A third loop calls `wrapping_add`. Coil marks this host
 operation as potentially allocating, so the compiler preserves the loop
 header's GC safepoint even though the iteration count is known.
+
+### Return two scalar fields
+
+The mixed compiler calls `armature_select::compile_package_functions`.
+This API accepts the same arguments and requires the same loop poll checks
+as `compile_unpolled_package_leaves`. It also accepts two results in any
+combination of I64, F64 and Bool. Use the original function's
+`mir.ret_hi_ty` and the returned `PackageLeaf.sites` to select the private
+calling convention. The ordinary parameter rules above apply in all cases.
+
+| MIR results | Sites | Extra argument | Private return on success |
+| --- | --- | --- | --- |
+| One | Empty | None | Original scalar (I32 for Bool) |
+| One | Present | None | First word, zero |
+| Two | Empty | None | First word, second word |
+| Two | Present | Output address | First word, zero |
+
+A result word contains the integer, a Boolean zero or one, or the exact
+bits of a double. With two results and no sites, the second word is
+always data, even when its value matches a failure reason.
+
+For a checked pair, append a final I64 argument holding the address of
+a writable, eight-byte aligned word that remains valid for the call.
+This leaves room for up to 255 explicit parameters. Internal blocks
+can likewise receive at most 255 other arguments alongside the pointer. The address follows
+the normal integer argument rules and can be passed on the stack.
+On success read the second field from that word. A failure leaves the
+output untouched and returns the same site and reason as checked scalar
+arithmetic. Check the reason before reading either result. The example
+wrapper restores Coil's declared result types and field order before
+returning to the caller.
+
+Run these examples with the executable built above. The first exercises
+all nine two-field combinations. The second prints `3,true`. The last
+reports an overflow in `checked_pair`.
+
+```sh
+target/mixed-demo pairs 4294967297 -7 0 0 0
+target/mixed-demo checked-pair -4 7 0 0 0
+target/mixed-demo checked-pair 9223372036854775807 1 0 0 0
+```
 
 ## Measure batch memory on Linux
 

@@ -120,11 +120,149 @@ fn fallback_print(int value) {
     println(value.show())?;
 }
 
+// Return fields in the opposite order from the parameters. Exercise each
+// scalar result bank and both directions of the Boolean ABI conversion.
+#[inline(never)]
+fn pair_ii(int x, int y) -> (int, int) {
+    return (y, x);
+}
+
+#[inline(never)]
+fn pair_if(float y, int x) -> (int, float) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn pair_ib(bool y, int x) -> (int, bool) {
+    return (x, !y);
+}
+
+#[inline(never)]
+fn pair_fi(int y, float x) -> (float, int) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn pair_ff(float x, float y) -> (float, float) {
+    return (y, x);
+}
+
+#[inline(never)]
+fn pair_fb(bool y, float x) -> (float, bool) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn pair_bi(int y, bool x) -> (bool, int) {
+    return (x, y);
+}
+
+#[inline(never)]
+fn pair_bf(float y, bool x) -> (bool, float) {
+    return (!x, y);
+}
+
+#[inline(never)]
+fn pair_bb(bool x, bool y) -> (bool, bool) {
+    return (y, x);
+}
+
+#[inline(never)]
+fn checked_pair(int x, int y) -> (int, bool) {
+    return (x + y, x < y);
+}
+
+// Eight integer arguments force the additional checked pair argument
+// onto the stack on both Linux ABIs. Keep every incoming value live.
+#[inline(never)]
+fn checked_stack_pair(
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f,
+    int g,
+    int h,
+    float x,
+) -> (int, float) {
+    let sum = a + b;
+    let mask = (c ^ d ^ e ^ f ^ g) & h;
+    let signed = if sum < 0 {
+        -x
+    } else {
+        x
+    };
+    return (sum ^ mask, signed);
+}
+
+#[inline(never)]
+fn checked_loop_pair(int n, int delta, float step) -> (float, int) {
+    let value = 0.25;
+    let total = 0;
+    while n > 0 {
+        value = value + step;
+        total = total + delta;
+        n = n - 1;
+    }
+    return (value, total);
+}
+
+fn print_pairs(int x, int y) {
+    let less = x < y;
+    let zero = leaf_blend(1.0, 1.0);
+    let (i0, i1) = pair_ii(x, y);
+    let (i2, f0) = pair_if(-3.25, x);
+    let (i3, b0) = pair_ib(less, y);
+    let (f1, i4) = pair_fi(y, 4.5);
+    let (nan, negative_zero) = pair_ff(-zero, zero / zero);
+    let (f2, b1) = pair_fb(less, -1.25);
+    let (b2, i5) = pair_bi(x, less);
+    let (b3, f3) = pair_bf(7.75, less);
+    let (b4, b5) = pair_bb(less, !less);
+    println(i0.show() + "," + i1.show())?;
+    println(i2.show() + "," + f0.show())?;
+    println(i3.show() + "," + b0.show())?;
+    println(f1.show() + "," + i4.show())?;
+    let signed_zero = negative_zero == 0.0 && 1.0 / negative_zero < 0.0;
+    println((nan != nan).show() + "," + signed_zero.show())?;
+    println(f2.show() + "," + b1.show())?;
+    println(b2.show() + "," + i5.show())?;
+    println(b3.show() + "," + f3.show())?;
+    println(b4.show() + "," + b5.show())?;
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() == 7 {
         let x = parse_int(argv[2]).unwrap_or(0);
         let y = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "pairs" {
+            print_pairs(x, y)?;
+            return;
+        }
+        if argv[1] == "checked-pair" {
+            let (sum, less) = checked_pair(x, y);
+            println(sum.show() + "," + less.show())?;
+            return;
+        }
+        if argv[1] == "stack-pair" {
+            let (bits, value) = checked_stack_pair(x, y, 1, 2, 4, 8, 16, 17, 0.0);
+            let sign = if value != 0.0 {
+                "nonzero"
+            } else if 1.0 / value < 0.0 {
+                "-zero"
+            } else {
+                "+zero"
+            };
+            println(bits.show() + "," + sign)?;
+            return;
+        }
+        if argv[1] == "loop-pair" {
+            let (value, total) = checked_loop_pair(x, y, -0.5);
+            println(value.show() + "," + total.show())?;
+            return;
+        }
         if argv[1] == "float-loop" {
             println(checked_float_loop(x, (y as float) * 0.5).show())?;
             return;

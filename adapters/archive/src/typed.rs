@@ -70,7 +70,7 @@ const TRY_OWNER: i64 = 10;
 const ON_SUCCESS: i64 = 11;
 const SLOT: i64 = 98;
 pub(crate) const STORE: i64 = 91;
-const FEATURE_MEMORY: i64 = 32;
+pub(crate) const FEATURE_MEMORY: i64 = 32;
 const FEATURE_MOVE: i64 = 524288;
 const FEATURE_SWITCH: i64 = 1048576;
 const FEATURE_CLEANUP: i64 = 2097152;
@@ -268,6 +268,25 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
     }
     let switches = switches::plan(f, &candidates, &preds, &live, &defs, &mut starts)?;
     Ok(Flow { live, starts, local_borrows, switches })
+}
+
+// One extra I64 is carried on every edge of a checked package pair.
+// Only large candidates need a liveness preflight before batching.
+#[cfg(feature = "leaves")]
+pub(crate) fn check_pair_buffer(f: &MirFunc) -> Result<(), String> {
+    if f.params.len() > 255 {
+        return Err("checked pair requires room for an extra output pointer (255 parameters max)".into());
+    }
+    if f.types.len() > 255 && f.blocks.len() > 1 {
+        let flow = analyze(f, None, false)?;
+        for block in &f.blocks[1..] {
+            let phis = block.insts.iter().take_while(|op| op.is_phi()).count();
+            if phis + flow.live[block.id.index()].len() > 255 {
+                return Err(format!("{}: checked pair output pointer exceeds 256 block arguments", block.id));
+            }
+        }
+    }
+    Ok(())
 }
 
 // Test the MIR kind before lowering callback tokens to I64. They must
@@ -707,11 +726,18 @@ impl Group {
                     scalar(ty).map_err(|e| format!("{}: {e}", body.name))
                 }
             };
-            if imports.guard_status.get(i) == Some(&true) {
-                if report || f.ret_hi_ty.is_some() || !live_calls::scalar(result) {
-                    return Err("guard status requires one scalar result and no reporter".into());
+            let status = imports.guard_status.get(i) == Some(&true);
+            let private_pair = !verified.is_empty() && f.ret_hi_ty.is_some();
+            let buffer = factory || (status && private_pair);
+            if status || private_pair {
+                if report || !live_calls::scalar(result)
+                    || f.ret_hi_ty.is_some_and(|high| !private_pair || !live_calls::scalar(high))
+                {
+                    return Err("expected scalar package results without reporter".into());
                 }
-                group.words[3] |= FEATURE_GUARD_STATUS | FEATURE_PAIRS;
+                group.words[3] |= FEATURE_PAIRS;
+                if status { group.words[3] |= FEATURE_GUARD_STATUS; }
+                if buffer { group.words[3] |= FEATURE_MEMORY; }
                 group.words.extend([PAIR, 3, 3]);
             } else if let Some(high) = f.ret_hi_ty {
                 group.words[3] |= FEATURE_PAIRS;
@@ -727,7 +753,7 @@ impl Group {
                     index: i as i64, result, high: f.ret_hi_ty, option_tag: literal_tags(f),
                 });
             }
-            group.words.push(f.params.len() as i64 + i64::from(factory));
+            group.words.push(f.params.len() as i64 + i64::from(buffer));
             for &v in &f.params {
                 if f.ty(v) == Ty::HeapRef && !imports.callbacks.is_empty() {
                     group.words.push(3); // provisional until callback forwarding is validated
@@ -735,7 +761,7 @@ impl Group {
                     group.words.push(tag(f.ty(v), owning(&body.name))?);
                 }
             }
-            if factory { group.words.push(3); }
+            if buffer { group.words.push(3); }
         }
         let mut dispatchers = environments::Dispatchers::default();
         let mut callbacks = if imports.callbacks.is_empty() { None } else {
@@ -804,7 +830,7 @@ impl Group {
         };
         for (i, body) in definitions() {
             calls.reporter = if imports.guard_status.get(i) == Some(&true) { -2 } else { reporter };
-            let features = group.body(&body.mir, i, lines, owning(&body.name), &mut calls)
+            let features = group.body(&body.mir, i, lines, owning(&body.name), !verified.is_empty(), &mut calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             group.words[3] |= features;
         }
@@ -956,7 +982,7 @@ impl Group {
     }
 
     fn body(
-        &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &mut Calls,
+        &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, package: bool, calls: &mut Calls,
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
         if let Some(plan) = Replacement::find(f, owned)? {
@@ -986,6 +1012,7 @@ impl Group {
         let capacity = |id: usize| environments::size(calls.dispatchers.tags[id],
             calls.named.captures[id].fields.len());
         let factory = calls.named.factories.contains_key(&index);
+        let buffer = factory || (package && reporter == -2 && f.ret_hi_ty.is_some());
         // The previous address is also the next spare, even if its last
         // ordinary use was in the loop header.
         if let Some(pair) = swap { live[2].insert(pair.previous); }
@@ -1008,14 +1035,14 @@ impl Group {
             if starts[b.id.index()] == starts[b.id.index() + 1] { continue; }
             let switch = switches.get(&b.id);
             ids.clear();
-            // A factory buffer, spare address or rotation offset follows
+            // An output buffer, spare address or rotation offset follows
             // ordinary parameters, phis and live-through arguments.
             let mut extra = None;
             if b.id == f.entry {
                 for &v in &f.params {
                     ids.insert(v, ids.len() as i64);
                 }
-                if factory { extra = Some(ids.len() as i64); }
+                if buffer { extra = Some(ids.len() as i64); }
             } else {
                 let start = out.len();
                 out.push(0);
@@ -1027,7 +1054,7 @@ impl Group {
                     ids.insert(v, ids.len() as i64);
                     out.push(local(v)?);
                 }
-                if factory || (ring.is_some() && matches!(b.id.index(), 1 | 2)) {
+                if buffer || (ring.is_some() && matches!(b.id.index(), 1 | 2)) {
                     extra = Some(ids.len() as i64);
                     out.push(3);
                 }
@@ -1541,8 +1568,8 @@ impl Group {
                     out.push(transfer.take().unwrap_or(id(&v)?));
                     Ok(())
                 })?;
-                if factory || (ring.is_some() && matches!(to.index(), 1 | 2)) {
-                    out.push(extra.ok_or("missing environment argument")?);
+                if buffer || (ring.is_some() && matches!(to.index(), 1 | 2)) {
+                    out.push(extra.ok_or("missing extra block argument")?);
                 }
                 out[start + 1] = (out.len() - start - 2) as i64;
                 Ok(())
@@ -1558,45 +1585,47 @@ impl Group {
                 continue;
             }
             match b.term.as_ref().ok_or("missing terminator")? {
-                Terminator::Return { lo: Some(lo), hi: Some(hi), more } if more.is_empty() => {
-                    if retained.is_some() || Some(f.ty(*lo)) != f.ret_ty || Some(f.ty(*hi)) != f.ret_hi_ty {
+                Terminator::Return { lo: Some(lo), hi, more } if more.is_empty() => {
+                    let low = retained.unwrap_or(id(lo)?);
+                    let status = reporter == -2;
+                    if hi.is_none() && f.ret_hi_ty.is_none() && !status {
+                        out.extend([RETURN, low]);
+                        continue;
+                    }
+                    if retained.is_some() || Some(f.ty(*lo)) != f.ret_ty || hi.map(|h| f.ty(h)) != f.ret_hi_ty {
                         return Err("invalid pair return".into());
                     }
-                    let mut fields = [id(lo)?, id(hi)?];
-                    for (field, value) in fields.iter_mut().zip([lo, hi]) {
-                        if f.ty(*value) == Ty::Bool {
-                            out.extend([BOOL_I32, *field, ZEXT, next]);
-                            *field = next + 1;
+                    // Ordinary archive pairs retain native float fields. The
+                    // private package ABI transports all fields as I64 bits.
+                    let mut field = |ty, value| match ty {
+                        Ty::Bool => {
+                            out.extend([BOOL_I32, value, ZEXT, next]);
                             next += 2;
+                            next - 1
                         }
-                    }
-                    out[count] = next - base + 1;
-                    out.extend([MAKE_PAIR, fields[0], fields[1], RETURN, next]);
-                }
-                Terminator::Return { lo: Some(v), hi: None, more } if more.is_empty() && f.ret_hi_ty.is_none() => {
-                    let value = retained.unwrap_or(id(v)?);
-                    if reporter == -2 {
-                        // Only the private wire ABI has a status word. Preserve the
-                        // verified MIR signature and original destination IDs.
-                        let word = match f.ty(*v) {
-                            Ty::I64 => value,
-                            Ty::F64 => {
-                                out.extend([BITCAST, value]);
-                                next += 1;
-                                next - 1
-                            }
-                            Ty::Bool => {
-                                out.extend([BOOL_I32, value, ZEXT, next]);
-                                next += 2;
-                                next - 1
-                            }
-                            _ => return Err("expected scalar package result".into()),
-                        };
-                        out[count] = next - base + 2;
-                        out.extend([CONST, 3, 0, MAKE_PAIR, word, next, RETURN, next + 1]);
+                        Ty::F64 if package || status => {
+                            out.extend([BITCAST, value]);
+                            next += 1;
+                            next - 1
+                        }
+                        _ => value,
+                    };
+                    let first = field(f.ty(*lo), low);
+                    let high = hi.map(|h| id(&h).map(|v| field(f.ty(h), v))).transpose()?;
+                    let second = if status {
+                        if let Some(word) = high {
+                            // Guard failures exit before this success-only store.
+                            out.extend([STORE, extra.ok_or("missing high result slot")?, 0, word]);
+                            next += 1;
+                        }
+                        out.extend([CONST, 3, 0]);
+                        next += 1;
+                        next - 1
                     } else {
-                        out.extend([RETURN, value]);
-                    }
+                        high.ok_or("missing high result")?
+                    };
+                    out[count] = next - base + 1;
+                    out.extend([MAKE_PAIR, first, second, RETURN, next]);
                 }
                 Terminator::Jump { dest } => {
                     out.push(JUMP);
@@ -1636,7 +1665,7 @@ mod tests {
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
             try_length: None, try_read: None,
         };
-        group.body(f, 0, false, false, &mut calls)?;
+        group.body(f, 0, false, false, false, &mut calls)?;
         Ok(group.words)
     }
 

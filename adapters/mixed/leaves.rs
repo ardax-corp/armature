@@ -56,7 +56,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_unpolled_package_leaves(bodies, &candidates, arch, true) {
+    match armature_select::compile_package_functions(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
@@ -100,8 +100,15 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
             *arg = AbiParam::new(types::I32);
         }
     }
-    if checked {
-        // Linux x86-64 and AArch64 return a pair of words in two registers.
+    if f.ret_hi_ty.is_some() {
+        // The private ABI carries both fields as words, including F64 bits.
+        sig.returns[0] = AbiParam::new(types::I64);
+        sig.returns[1] = AbiParam::new(types::I64);
+        if checked {
+            // The second return register holds the status instead.
+            sig.params.push(AbiParam::new(types::I64));
+        }
+    } else if checked {
         sig.returns[0] = AbiParam::new(types::I64);
         sig.returns.push(AbiParam::new(types::I64));
     } else if f.ret_ty == Some(MirTy::Bool) {
@@ -114,9 +121,10 @@ impl Lower<'_> {
     // The provider has verified that this body has no homes, managed
     // values, cleanup or required loop polls. Skip the normal per-block MIR analysis.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
-        // Lower reserves scratch space for array views. Neither the scalar
-        // wrapper nor its cold panic path accesses that slot.
-        self.b.func.sized_stack_slots[self.view_slot].size = 0;
+        // The wrapper has no array views. Reuse one aligned word of its
+        // otherwise unused slot only when a checked pair needs an output.
+        let checked_pair = f.ret_hi_ty.is_some() && !sites.is_empty();
+        self.b.func.sized_stack_slots[self.view_slot].size = if checked_pair { 8 } else { 0 };
         let entry = self.b.current_block().expect("leaf entry");
         let mut args = self.b.block_params(entry).to_vec();
         self.pinned = true;
@@ -127,22 +135,36 @@ impl Lower<'_> {
                 *arg = self.b.ins().uextend(types::I32, truth);
             }
         }
+        if checked_pair {
+            args.push(self.b.ins().stack_addr(types::I64, self.view_slot, 0));
+        }
         let call = self.b.ins().call(leaf, &args);
-        let mut value = self.b.inst_results(call)[0];
+        let mut low = self.b.inst_results(call)[0];
         if !sites.is_empty() {
             let reason = self.b.inst_results(call)[1];
-            self.check_status(f, sites, value, reason);
-            // The checked ABI returns boolean values as canonical words.
-            // Interpret floating bits only after excluding a failure ID.
-            if f.ret_ty == Some(MirTy::F64) {
-                value = self.b.ins().bitcast(types::F64, MemFlagsData::new(), value);
-            }
-        } else if f.ret_ty == Some(MirTy::Bool) {
-            let bit = self.b.ins().band_imm_u(value, 1);
-            value = self.b.ins().uextend(types::I64, bit);
+            self.check_status(f, sites, low, reason);
         }
-        self.leave();
-        self.b.ins().return_(&[value]);
+        // A status failure carries a site ID, not a value. Interpret the
+        // result bits and load the optional output only on the success edge.
+        if f.ret_hi_ty.is_some() || !sites.is_empty() {
+            low = self.coerce(low, self.ret);
+        } else if f.ret_ty == Some(MirTy::Bool) {
+            let bit = self.b.ins().band_imm_u(low, 1);
+            low = self.b.ins().uextend(types::I64, bit);
+        }
+        if let Some(ty) = f.ret_hi_ty {
+            let high = if checked_pair {
+                self.b.ins().stack_load(types::I64, cl_ty(ty), self.view_slot, 0)
+            } else {
+                let word = self.b.inst_results(call)[1];
+                self.coerce(word, cl_ty(ty))
+            };
+            self.leave();
+            self.b.ins().return_(&[low, high]);
+        } else {
+            self.leave();
+            self.b.ins().return_(&[low]);
+        }
         self.finish_body(f)
     }
 

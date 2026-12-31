@@ -29,7 +29,9 @@ pub struct Leaf {
     pub align: u64,
 }
 
-/// Package-only implementation. Empty sites mean the ordinary scalar ABI.
+/// Package-only implementation. Empty sites mean a nontrapping result.
+/// Two-result implementations use an I64 pair, or (when checked) an
+/// extra trailing pointer to the caller's second result word.
 /// Checked implementations return (value, 0) or (MIR destination, reason)
 /// in two I64 words. F64 values keep their original bits, Bool is 0 or 1.
 #[derive(Debug)]
@@ -40,25 +42,26 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled }
+enum Mode { Plain, Package, Unpolled, Functions }
 
 fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
     if f.debug_keep || f.keep_lines {
         return Err("requires debug or coverage instrumentation".into());
     }
-    let scalar = |ty| matches!(ty, MirTy::I64 | MirTy::F64 | MirTy::Bool);
+    let scalar = typed::live_calls::scalar;
+    let pairs = mode == Mode::Functions;
     if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
-        || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+        || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty)) || !f.ret_more_tys.is_empty()
         || f.params.iter().any(|&p| !scalar(f.ty(p)))
     {
-        return Err("expected I64/F64/Bool parameters and one I64/F64/Bool result".into());
+        return Err("unsupported scalar parameter or result signature".into());
     }
     f.verify()?;
     let mut sites = Vec::new();
     if mode != Mode::Plain {
-        let loops = mode == Mode::Unpolled;
-        let accepted = typed::live_calls::safe_body(f, loops, |inst| {
+        let loops = matches!(mode, Mode::Unpolled | Mode::Functions);
+        let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
             let dest = match inst {
                 MirInst::Bin {
                     dest, ty: MirTy::I64, lhs, rhs,
@@ -74,6 +77,9 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         if !accepted {
             return Err(if loops { "requires scalar package leaf MIR without incoming entry edges" }
                 else { "requires scalar package leaf MIR with forward branches only" }.into());
+        }
+        if f.ret_hi_ty.is_some() && !sites.is_empty() {
+            typed::check_pair_buffer(f)?;
         }
         if loops && f.blocks.len() > 1 {
             // Ordinary MIR verification permits later definitions for phi
@@ -132,6 +138,17 @@ pub fn compile_unpolled_package_leaves(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     run(bodies, indices, arch, optimize, Mode::Unpolled)
+}
+
+/// As `compile_unpolled_package_leaves`, also accepting two scalar results.
+/// Nontrapping pairs return two I64 words directly. Checked pairs take an
+/// extra final I64 pointing at a writable, aligned eight-byte slot. On
+/// success they store the second result there and return (first, 0).
+/// Failure leaves the slot untouched and returns (site, reason).
+pub fn compile_package_functions(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    run(bodies, indices, arch, optimize, Mode::Functions)
 }
 
 fn run(
@@ -330,6 +347,140 @@ mod tests {
         let bodies = [missing, wrong_edge, jump, branch, parallel];
         let results = compile_unpolled_package_leaves(&bodies, &[0, 1, 2, 3, 4], "x86_64", true).unwrap();
         assert!(results.iter().all(Result::is_err));
+    }
+
+    // The compiler exports the layout field but keeps its TwoSlot variant
+    // private. Locate the discriminant through two public layout constructors
+    // and round-trip a TwoSlot (archive tag 1) without assuming byte offsets.
+    fn two_slot(mut body: NativeBody) -> NativeBody {
+        use compiler::native_mir::archive;
+        let encode = |b: &NativeBody| archive::encode(std::slice::from_ref(b), &Default::default(), &[]);
+        let mut bytes = encode(&body);
+        body.mir.ret_layout = MirTy::NicheOpt.layout();
+        let other = encode(&body);
+        let mut changed = bytes.iter_mut().zip(other).filter(|(a, b)| **a != *b);
+        let (layout, tag) = changed.next().unwrap();
+        assert_eq!((*layout, tag), (0, 2));
+        *layout = 1;
+        assert!(changed.next().is_none());
+        archive::decode(&bytes).unwrap().0.pop().unwrap()
+    }
+
+    fn pair_body(low: MirTy, high: MirTy, checked: bool) -> NativeBody {
+        let mut f = MirFunc::new("pair");
+        f.params = (0..4).map(ValueId).collect();
+        f.types = vec![MirTy::I64, MirTy::I64, low, high];
+        f.ret_ty = Some(low);
+        f.ret_hi_ty = Some(high);
+        if checked {
+            f.types.push(MirTy::I64);
+            f.blocks[0].insts.push(MirInst::Bin {
+                dest: ValueId(4), op: Bin::Add, ty: MirTy::I64, lhs: ValueId(0), rhs: ValueId(1),
+            });
+        }
+        f.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: Some(ValueId(3)), more: vec![],
+        });
+        two_slot(NativeBody { name: "pair".into(), entry: None, mir: f })
+    }
+
+    #[test]
+    fn package_pairs_share_word_conversions_and_only_checked_pairs_enable_stores() {
+        let ordinary = pair_body(MirTy::F64, MirTy::Bool, false);
+        let checked = pair_body(MirTy::F64, MirTy::Bool, true);
+        let archive = typed::Group::encode(std::slice::from_ref(&ordinary), false, false,
+            &Default::default(), "x86_64", true).unwrap();
+        assert_eq!(&archive.words[7..10], &[7, 5, 3]); // Public archive keeps F64.
+        let direct = typed::Group::encode_verified_leaves(&[&ordinary], vec![false], "x86_64", true).unwrap();
+        assert_eq!(direct.words[3] & (134217728 | 32), 0);
+        assert_eq!(&direct.words[7..], &[
+            7, 3, 3, 4, 3, 3, 5, 1, 1, 4,
+            73, 2, 72, 3, 70, 5, 6, 4, 6, 1, 7,
+        ]);
+        let status = typed::Group::encode_verified_leaves(&[&checked], vec![true], "x86_64", true).unwrap();
+        assert_eq!(status.words[3] & (134217728 | 32), 134217728 | 32);
+        assert_eq!(&status.words[7..], &[
+            7, 3, 3, 5, 3, 3, 5, 1, 3, 1, 7,
+            99, 20, 0, 1, 4, -2, 73, 2, 72, 3, 70, 7,
+            91, 4, 0, 8, 1, 3, 0, 6, 6, 10, 1, 11,
+        ]);
+    }
+
+    #[test]
+    fn only_package_functions_accepts_scalar_pairs_and_checked_pair_loops() {
+        let mut bodies = Vec::new();
+        for lo in [MirTy::I64, MirTy::Bool, MirTy::F64] {
+            for hi in [MirTy::I64, MirTy::Bool, MirTy::F64] {
+                bodies.push(pair_body(lo, hi, false));
+                bodies.push(pair_body(lo, hi, true));
+            }
+        }
+        let mut looping = counting_loop(MirTy::I64);
+        looping.mir.ret_hi_ty = Some(MirTy::I64);
+        looping.mir.blocks[2].term = Some(Terminator::Return {
+            lo: Some(ValueId(4)), hi: Some(ValueId(3)), more: vec![],
+        });
+        bodies.push(two_slot(looping));
+        let ids: Vec<_> = (0..bodies.len()).collect();
+        assert!(!typed::live_calls::safe(&bodies[0].mir));
+        assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
+        assert!(compile_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
+        assert!(compile_unpolled_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
+        for arch in ["x86_64", "aarch64"] {
+            for optimize in [false, true] {
+                let results = compile_package_functions(&bodies, &ids, arch, optimize).unwrap();
+                for (i, result) in results.into_iter().enumerate() {
+                    let leaf = result.unwrap();
+                    assert!(!leaf.code.bytes.is_empty());
+                    if i % 2 == 1 || i == 18 {
+                        assert_eq!(leaf.sites, [ValueId(4)]);
+                    } else {
+                        assert!(leaf.sites.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_pair_reserves_one_argument_and_requires_both_fields() {
+        let mut body = pair_body(MirTy::I64, MirTy::I64, true);
+        body.mir.types.resize(257, MirTy::I64);
+        body.mir.params.extend((5..256).map(ValueId));
+        assert!(eligible(&body, Mode::Functions).is_ok());
+        body.mir.params.push(ValueId(256));
+        assert!(eligible(&body, Mode::Functions).unwrap_err().contains("255"));
+        body.mir.params.pop();
+        body.mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: None, more: vec![],
+        });
+        assert!(eligible(&body, Mode::Functions).is_err());
+    }
+
+    #[test]
+    fn checked_pair_counts_phis_and_live_ins_before_batching() {
+        let mut body = pair_body(MirTy::I64, MirTy::I64, true);
+        let f = &mut body.mir;
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let mut exit = MirBlock::new(BlockId(1));
+        // 255 phis plus one live input already use every argument.
+        for _ in 0..255 {
+            let dest = ValueId(f.types.len() as u32);
+            f.types.push(MirTy::I64);
+            exit.insts.push(MirInst::Phi {
+                dest, ty: MirTy::I64, args: vec![(BlockId(0), ValueId(4))],
+            });
+        }
+        exit.term = Some(Terminator::Return {
+            lo: Some(ValueId(0)), hi: Some(ValueId(5)), more: vec![],
+        });
+        f.blocks.push(exit);
+        let mut bodies = [body, binary(MirTy::I64, Bin::Xor)];
+        let results = compile_package_functions(&bodies, &[0, 1], "x86_64", true).unwrap();
+        assert!(results[0].as_ref().unwrap_err().contains("256 block arguments"));
+        assert!(results[1].is_ok());
+        bodies[0].mir.blocks[1].insts.pop();
+        assert!(eligible(&bodies[0], Mode::Functions).is_ok());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use compiler::native_mir::{MirFunc, MirInst as Inst, MirTy as Ty, MirUnaryOp as Unary, Terminator};
 use std::collections::HashMap;
 
-pub(super) fn scalar(ty: Ty) -> bool {
+pub(crate) fn scalar(ty: Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::Bool | Ty::F64)
 }
 
@@ -42,7 +42,7 @@ pub(super) fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
 }
 
 pub(crate) fn safe(f: &MirFunc) -> bool {
-    safe_body(f, false, |_| false)
+    safe_body(f, false, false, |_| false)
 }
 
 // Only discharge direct calls after validating every signature and ruling
@@ -53,16 +53,19 @@ pub(super) fn checked_order(
     let order = super::live_graph::order(root, bodies, labels)?;
     // The caller already tried the leaf case.
     if order.len() > 1 && order.iter().all(|label| {
-        safe_body(&bodies[labels[label].index as usize].mir, false, |op| matches!(op, Inst::Call { .. }))
+        safe_body(&bodies[labels[label].index as usize].mir, false, false, |op| matches!(op, Inst::Call { .. }))
     }) {
         return Ok(None);
     }
     Ok(Some(order))
 }
 
-pub(crate) fn safe_body(f: &MirFunc, allow_loops: bool, mut extra: impl FnMut(&Inst) -> bool) -> bool {
+pub(crate) fn safe_body(
+    f: &MirFunc, allow_loops: bool, allow_pair: bool, mut extra: impl FnMut(&Inst) -> bool,
+) -> bool {
     if f.entry.index() != 0 || f.blocks.is_empty()
-        || !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+        || !f.ret_ty.is_some_and(scalar) || !f.ret_more_tys.is_empty()
+        || f.ret_hi_ty.is_some_and(|ty| !allow_pair || !scalar(ty))
         || f.params.iter().any(|&v| !scalar(f.ty(v)))
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
         || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()
@@ -80,8 +83,9 @@ pub(crate) fn safe_body(f: &MirFunc, allow_loops: bool, mut extra: impl FnMut(&I
         }
         let target = |j: usize| j != 0 && j < f.blocks.len() && (allow_loops || i < j);
         match &b.term {
-            Some(Terminator::Return { lo: Some(v), hi: None, more })
-                if more.is_empty() && Some(f.ty(*v)) == f.ret_ty => {}
+            Some(Terminator::Return { lo: Some(v), hi, more })
+                if more.is_empty() && Some(f.ty(*v)) == f.ret_ty
+                    && hi.map(|h| f.ty(h)) == f.ret_hi_ty => {}
             Some(Terminator::Jump { dest }) if target(dest.index()) => {}
             Some(Terminator::Br { cond, taken, not_taken })
                 if f.ty(*cond) == Ty::Bool && target(taken.index()) && target(not_taken.index()) => {}

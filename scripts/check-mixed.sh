@@ -21,7 +21,9 @@ case ${1:-} in
 esac
 defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
          needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power
-         checked_bool checked_float checked_loop checked_float_loop)
+         checked_bool checked_float checked_loop checked_float_loop
+         pair_ii pair_if pair_ib pair_fi pair_ff pair_fb pair_bi pair_bf pair_bb
+         checked_pair checked_stack_pair checked_loop_pair)
 fallback=(fallback_print)
 for mode in automatic mixed baseline; do
     unset COIL_ARMATURE_LEAVES
@@ -82,6 +84,25 @@ check_value() {
     check_case 0 "$@"
     printf '%s\n' "$expected" | cmp - "$work/baseline.stdout"
 }
+check_pairs() {
+    local x=$1 y=$2 less=$3 other=$4
+    check_case 0 pairs "$x" "$y" 0 0 0
+    # The F64 pair reports whether the fields are NaN and negative zero.
+    printf '%s\n' "$y,$x" "$x,-3.25" "$y,$other" "4.5,$y" true,true \
+        "-1.25,$less" "$less,$x" "$other,7.75" "$other,$less" | cmp - "$work/baseline.stdout"
+}
+check_pairs "$min" 9223372036854775807 true false
+check_pairs 4294967297 -7 false true
+check_value 3,true checked-pair -4 7 0 0 0
+check_value -1,false checked-pair 2 -3 0 0 0
+check_case 1 checked-pair 9223372036854775807 1 0 0 0
+check_value 22,+zero stack-pair 3 4 0 0 0
+check_value -24,-zero stack-pair -9 2 0 0 0
+check_case 1 stack-pair "$min" -1 0 0 0
+check_value -3.25,-42 loop-pair 7 -6 0 0 0
+check_value 0.25,0 loop-pair 0 "$min" 0 0 0
+# The fourth addition overflows after three successful backedges.
+check_case 1 loop-pair 4 2305843009213693952 0 0 0
 check_value true bool -9 4 0 0 0
 check_value false bool -9 9 0 0 0
 check_case 1 bool 9223372036854775807 1 0 0 0
