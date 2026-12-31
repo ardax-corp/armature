@@ -1,0 +1,73 @@
+use armature::ir::{Binary, Node, Width};
+use coil::mir::Source;
+use collections::map::HashMap;
+
+// A successful !tag guard proves a non-null enum on both the hit and
+// miss edges. Only propagate to a unique successor entry, never through
+// joins, effects or a loop backedge. Out-of-order blocks keep their checks.
+fn share_match_checks(Vec<Source> blocks, string handler) -> bool {
+    let incoming: HashMap<int, (int, int)> = HashMap::new();
+    for block in blocks {
+        for target in block.successors {
+            if !incoming.insert(target, (-1, -1)) {
+                let _ = incoming.insert(target, (-2, -2));
+            }
+        }
+    }
+    let tag = handler + "!tag";
+    let field = handler + "!field";
+    let payload = handler + "!payload";
+    let changed = false;
+    for i in 0..blocks.len() {
+        let block = blocks[i];
+        let (object, known) = incoming.get_or(block.label, (-1, -1));
+        let n = block.nodes.len();
+        if n < 3 || block.split.is_some() {
+            continue;
+        }
+        // The payload decoder emits two constants (slot and source site)
+        // followed by the field check. Keep its storage and bounds guards.
+        if i > 0 && object >= 0 {
+            if let Node::Direct(key, args, w) = block.nodes[2] {
+                if key == field &&
+                   args[0] == object &&
+                   constant(block.nodes[0]) &&
+                   constant(block.nodes[1]) {
+                    block.nodes[2] = Node::Direct(payload, args, w);
+                    blocks[i] = block;
+                    changed = true;
+                }
+            }
+        }
+        if n < 4 || block.successors.len() != 2 {
+            continue;
+        }
+        // enum_branch ends with site, checked tag, expected tag, equality.
+        // Discard the first two only for an uninterrupted chain of tests.
+        if let Node::Direct(key, args, _) = block.nodes[n - 3] {
+            if key != tag {
+                continue;
+            }
+            let actual = block.outputs[n - 3];
+            if i > 0 && n == 4 && object == args[0] && constant(block.nodes[0]) {
+                actual = known;
+                block.nodes = [block.nodes[2], Node::Apply(Binary::Eq, actual, block.outputs[2])];
+                block.outputs = [block.outputs[2], block.outputs[3]];
+                blocks[i] = block;
+            }
+            for target in block.successors {
+                if incoming.get_or(target, (-2, -2)) == (-1, -1) {
+                    let _ = incoming.insert(target, (args[0], actual));
+                }
+            }
+        }
+    }
+    return changed;
+}
+
+fn constant(Node node) -> bool {
+    if let Node::Const(Width::I64, _) = node {
+        return true;
+    }
+    return false;
+}

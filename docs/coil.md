@@ -3586,6 +3586,12 @@ the miss edge without loading any fields. A child from a different
 variant cannot be used there, even when both variants have identical
 storage. The order of blocks in the archive does not affect this check.
 
+Consecutive tests on the same handle can reuse a checked tag when the
+next block has only one incoming edge. The first test checks the handle
+and enum kind. A selected arm still validates the storage format, inline
+capacity or spill pointer, and payload length before reading any field.
+A join or an intervening operation keeps a separate tag check.
+
 Keep the traversal read-only. The adapter rejects calls to other helpers
 or mutations anywhere in a traversal that recursively borrows a payload.
 It checks each recursive result for panic before proceeding to the next

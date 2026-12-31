@@ -91,5 +91,14 @@ int main(void) {
     if (!failed(branch, min, -1, mul, then_call, -1)) return 11;
     context = frames = 0;
     if (eval(&context, branch, 6, 9) != 54 || context || frames) return 12;
+    // A validated tag does not prove that the payload storage is valid.
+    num[2] = 5 << 8;
+    if (!failed(num, 0, 0, num_payload, -1, -1)) return 13;
+    num[2] = 2;
+    if (!failed(num, 0, 0, num_payload, -1, -1)) return 14;
+    branch[3] = 0;
+    if (!failed(branch, 0, 0, if_payload, -1, -1)) return 15;
+    bin[2] = 2 << 8;
+    if (!failed(bin, 0, 0, bin_payload, -1, -1)) return 16;
     return 0;
 }

@@ -1,0 +1,68 @@
+use tests::{assert, matches};
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use coil::product::{payload_address, product_address, with_homes};
+
+test("a checked enum skips handle checks but still validates both storage variants") {
+    let g = payload_address("panic");
+    assert!(verify_graph(g).is_ok());
+    assert!(g.result == Width::I64);
+    assert!(g.blocks.len() == 7);
+    let entry = g.blocks[0];
+    assert!(entry.params.len() == 3);
+    for w in entry.params {
+        assert!(w == Width::I64);
+    }
+    assert!(entry.nodes.len() == 3);
+    assert!(matches!(Node::Const(Width::I64, 0), entry.nodes[0]));
+    assert!(matches!(Node::LoadNarrowAt(_, _, _, 0, 16), entry.nodes[1]));
+    assert!(matches!(Node::Apply(Binary::Eq, 4, 3), entry.nodes[2]));
+
+    let inline_slots = g.blocks[1].nodes;
+    assert!(matches!(Node::LoadNarrowAt(_, _, _, 0, 17), inline_slots[0]));
+    assert!(matches!(Node::Const(Width::I64, 4), inline_slots[3]));
+    assert!(matches!(Node::Apply(Binary::LeU, _, _), inline_slots[4]));
+    let heap = g.blocks[5].nodes;
+    assert!(matches!(Node::LoadAt(Width::I64, 0, 24), heap[0]));
+    assert!(matches!(Node::LoadAt(Width::I64, 0, 32), heap[1]));
+    assert!(matches!(Node::Apply(Binary::Ne, _, 3), heap[2]));
+    assert!(matches!(Node::Apply(Binary::LtU, 1, 4), g.blocks[3].nodes[0]));
+    assert!(matches!(Exit::Return(_), g.blocks[6].exit));
+}
+
+test("payload failures preserve the helper reason, site and caller homes") {
+    let guard = payload_address("panic");
+    let fail = guard.blocks[4];
+    if let Node::Direct(handler, args, Width::I64) = fail.nodes[0] {
+        assert!(handler == "panic");
+        assert!(args.len() == 2 && args[0] == 0 && args[1] == 1);
+    } else {
+        assert!(false);
+    }
+    assert!(matches!(Exit::Trap(0, 1), fail.exit));
+    let owned = with_homes(guard, 2);
+    assert!(verify_graph(owned).is_ok());
+    assert!(owned.blocks[0].params.len() == 5);
+    assert!(owned.blocks[4].params.len() == 4);
+    assert!(owned.blocks[6].params.len() == 2);
+    assert!(verify_graph(payload_address("")).is_ok());
+}
+
+test("ordinary product reads and writes still check handles and kinds") {
+    for writing in [false, true] {
+        let g = product_address("panic", writing);
+        assert!(verify_graph(g).is_ok());
+        assert!(g.blocks.len() == 9);
+        assert!(matches!(Node::Apply(Binary::Ne, 0, _), g.blocks[0].nodes[1]));
+        let header = g.blocks[1].nodes;
+        assert!(matches!(Node::LoadNarrowAt(_, _, _, 0, 0), header[0]));
+        if writing {
+            assert!(matches!(Node::Apply(Binary::Eq, _, _), header[2]));
+        } else {
+            assert!(matches!(Node::Apply(Binary::LtU, _, _), header[3]));
+        }
+    }
+}

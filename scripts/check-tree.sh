@@ -28,13 +28,13 @@ work=$(mktemp -d target/$fixture-XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 args=(--auto-par off --fold-calls off --root "${COIL_STDLIB:-../coil-stdlib/src}" "$source_file")
 "${COIL:-coil}" compile "${args[@]}" -o "$work/example.ccoil"
-names=$("$selector" "$work/example.ccoil" --select "$body" "$work/example.cnmir")
+names=$("$selector" --line-map "$work/lines" "$work/example.ccoil" --select "$body" "$work/example.cnmir")
 [[ $names == "$body" ]]
 host=$(uname -m)
 for arch in x86_64 aarch64 riscv64; do
     for mode in normal optimized; do
         flags=()
-        if [[ $mode == optimized ]]; then flags+=(--optimize --unwind-tables); fi
+        if [[ $mode == optimized ]]; then flags+=(--optimize --unwind-tables --line-map "$work/lines"); fi
         base="$work/$arch-$mode"
         "$emitter" "$arch" "$names" "$work/example.cnmir" --coil-unwind report_panic \
             "${flags[@]}" >"$base.o" 2>"$base.sites" || { cat "$base.sites" >&2; exit 1; }
@@ -42,6 +42,9 @@ for arch in x86_64 aarch64 riscv64; do
             python3 "testing/$fixture.py" "$source_file" "$emitter" "$work"
         else
             cmp "$work/x86_64-normal.sites" "$base.sites"
+        fi
+        if [[ $mode == optimized && $body == eval ]]; then
+            python3 testing/eval.py "$source_file" --debug "$base.o" "$arch"
         fi
         if [[ $arch == "$host" ]]; then
             cc -O2 -Wall -Wextra -Werror "tests/$body.c" "$base.o" -o "$base"

@@ -15,6 +15,8 @@ use coil::niche::Unwrap;
 use coil::niche::verify_unwraps;
 use coil::niche::literal;
 use coil::product::product_address;
+use coil::product::payload_address;
+use coil::match_checks::share_match_checks;
 use coil::product::with_homes;
 use coil::product::checked_bail;
 use coil::product::checked_enum_tag;
@@ -8060,6 +8062,7 @@ impl Reader {
         if let Some(path) = fallback {
             path.verify(blocks)?;
         }
+        let checked_payloads = matches && share_match_checks(blocks, handler);
         let graph = lower(blocks, labels, result, flags, handler, false, wrapping, trace)?;
         if let Some(path) = fallback {
             path.install(graph, handler);
@@ -8122,6 +8125,18 @@ impl Reader {
                 Ok(expanded) => expanded,
                 Err(_) => {
                     raise "invalid MIR enum match";
+                },
+            };
+        }
+        if checked_payloads {
+            graph = match inline_calls(
+                graph,
+                handler + "!payload",
+                with_homes(payload_address(handler), live_homes),
+            ) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR enum payload";
                 },
             };
         }

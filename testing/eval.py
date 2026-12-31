@@ -1,5 +1,6 @@
 """Check source mapping and control-flow-dependent borrows in Coil's Expr evaluator."""
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -51,7 +52,29 @@ def check_edges(emitter, work):
     assert not run.returncode and run.stdout.startswith(b"\x7fELF"), run.stderr
 
 
+def check_debug(source, obj, arch):
+    # The x86 relocation points at the displacement after the CALL opcode.
+    # The other two targets relocate the instruction itself.
+    def dump(option):
+        return subprocess.check_output(["readelf", option, obj], text=True)
+
+    calls = {int(offset, 16) - (arch == "x86_64") for offset in
+             re.findall(r"^([0-9a-f]+)\s+.*\seval [+-]", dump("-Wr"), re.M)}
+    lines = {int(pc, 0): int(line) for line, pc in
+             re.findall(r"enum_payload_walk\.coil\s+(\d+)\s+(\S+)\s+x", dump("-wL"))}
+    expected = {i for i, line in enumerate(source.splitlines(), 1)
+                if re.search(rb"eval\([clrtf], x, y\)", line)}
+    assert len(calls) == len(expected) == 5
+    assert {lines[pc] for pc in calls} == expected, lines
+    length, = re.findall(r"FDE .*pc=0+\.\.([0-9a-f]+)", dump("-wf"))
+    assert max(calls) < int(length, 16)
+
+
 if __name__ == "__main__":
-    directory = Path(sys.argv[3])
-    check_sites(Path(sys.argv[1]).read_bytes(), directory)
-    check_edges(sys.argv[2], directory)
+    source = Path(sys.argv[1]).read_bytes()
+    if sys.argv[2] == "--debug":
+        check_debug(source, sys.argv[3], sys.argv[4])
+    else:
+        directory = Path(sys.argv[3])
+        check_sites(source, directory)
+        check_edges(sys.argv[2], directory)
