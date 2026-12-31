@@ -40,7 +40,8 @@ use armature::fp::frame_size;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
-use armature::fp::scalar_nodes;
+use armature::fp::marked_nodes;
+use armature::fp::Markers;
 use armature::fp::scalar_result;
 use armature::convention::Signature;
 use armature::machine::Machine;
@@ -301,6 +302,13 @@ fn block_target(
     return t;
 }
 
+// One optional request per block. Expose the final allocation after loop
+// preservation, before the edge scheduler combines the two register banks.
+shared class GraphMarkers {
+    pub blocks: Vec<Option<Markers>>,
+    pub plans: Vec<ScalarPlan>,
+}
+
 // Use one location namespace for a simultaneous transfer. Integer
 // registers and slots keep their normal IDs. Floating registers follow
 // the last slot of the shared frame. A slot can change register files
@@ -316,6 +324,7 @@ class ScalarBody {
     pub local_bases: Vec<(int, int)>,
     pub kept: int,
     pub saves: Option<SaveMap>,
+    pub markers: Option<GraphMarkers>,
 }
 
 class EdgeMoves {
@@ -413,7 +422,15 @@ impl GraphBody for ScalarBody {
         } else {
             body.local_bases[index]
         };
-        return scalar_nodes(
+        let markers: Option<Markers> = None;
+        if let Some(trace) = body.markers {
+            markers = trace.blocks[index];
+            if let Some(points) = markers {
+                // A long-branch retry rewrites the whole body.
+                points.ranges.clear();
+            }
+        }
+        return marked_nodes(
             code,
             m,
             block_target(body.target, block.nodes, widths, body.unshared),
@@ -422,6 +439,7 @@ impl GraphBody for ScalarBody {
             body.plans[index],
             start,
             aligned,
+            markers,
         );
     }
     pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
@@ -526,9 +544,22 @@ fn emit_scalar_graph(
     Option<SaveMap> saves,
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
 ) -> Result<Artifact, Error> {
+    return emit_marked_graph(m, t, g, types, saves, unshared, None);
+}
+
+fn emit_marked_graph(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     if n == 1 &&
+       markers.is_none() &&
        !captures_values(t) &&
        (result_bytes(sig) > 0 || (sig.stack_bytes > 0 && g.blocks[0].nodes.len() == 1)) {
         let entry = g.blocks[0];
@@ -549,15 +580,25 @@ fn emit_scalar_graph(
             allocation = uses.allocation;
         }
     }
-    let first = plan_blocks(m, t, allocation, types, sig, true);
+    // A watched branch predicate needs a real home before the terminator.
+    let fuse = markers.is_none();
+    let first = plan_blocks(m, t, allocation, types, sig, fuse);
     let (plans, cursor, aligned, frame, has_locals) = match first {
-        Err(Error::FrameLimit(_)) => plan_blocks(m, t, allocation, types, sig, false)?,
+        Err(Error::FrameLimit(id)) => {
+            if !fuse {
+                raise Error::FrameLimit(id);
+            }
+            plan_blocks(m, t, allocation, types, sig, false)?
+        },
         Err(e) => {
             raise e;
         },
         Ok(plan) => plan,
     };
     let kept = preserve_loop_inputs(m, t, g, plans, frame, saves.is_some())?;
+    if let Some(trace) = markers {
+        trace.plans = plans;
+    }
     let local_bases: Vec<(int, int)> = Vec::new();
     if has_locals {
         local_bases = Vec::with_capacity(n);
@@ -593,7 +634,7 @@ fn emit_scalar_graph(
         homes.push(row);
     }
     return emit_layout(
-        new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves),
+        new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers),
         m,
         g,
         types,

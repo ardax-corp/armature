@@ -81,6 +81,18 @@ impl Module {
         return Ok(id);
     }
 
+    /// The caller guarantees the Win64 RBP frame contract throughout the
+    /// body. Reject an incompatible prologue before publishing the function.
+    pub fn define_frame_artifact(string name, Artifact output) -> Result<int, Error> {
+        let b = output.bytes;
+        if b.len() <= 4 || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5 {
+            raise Error::BadBody;
+        }
+        let id = self.unit.define_artifact(name, output)?;
+        self.framed.push(id);
+        return Ok(id);
+    }
+
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
         return self.unit.define_artifact(name, output);
     }

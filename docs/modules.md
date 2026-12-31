@@ -545,7 +545,8 @@ Run `scripts/check-inspect-values.sh` on Linux x86-64 with GDB. Add
    `writer.object.define_artifact(name, inspected.artifact)`. Use its returned
    ID in `writer.finish_debug_locals(inspected.rows(id), inspected.scopes(id))?`.
    For several definitions concatenate rows and scopes in definition order.
-   Raw artifacts do not carry unwind rules.
+   Raw artifacts do not carry unwind rules. For Windows stack walking,
+   use [the framed COFF method](#windows-x64-stack-walking) shown in the example.
 
 A value must already exist and have a live use at or after the point.
 For example, stop before an addition to inspect its operands and before
@@ -557,7 +558,7 @@ Each point adds one target no-op and can prevent instruction fusion across
 that position. Break on the requested line. The reported locations apply
 only to the marker instruction, since the next instruction may reuse a
 register. Regular compilation emits no markers. All built-in profiles
-support scalar integer, Boolean, F32 and F64 watches. For graphs, vectors,
+support I32, I64, Boolean, F32 and F64 watches. For vectors,
 aggregate results or longer lifetimes use [explicit scopes](#inspect-local-variables).
 
 Custom backends can use `compile_with(profile, f, points, coff)`. Supply
@@ -565,6 +566,37 @@ an `armature::inspect_target::Profile` with the machine and scalar ABI
 configured for the function, integer and floating register maps to DWARF
 numbers, the stack pointer's DWARF number and a callback that emits one
 flag-preserving no-op. Set `coff` for CodeView source position limits.
+
+### Inspect branches and loops
+
+Use `armature::inspect::compile_graph(spec, graph, points)?` to follow
+values through control flow. It returns the same `Inspection` as `compile`.
+The [loop example](../examples/inspect_graph.coil) shows the incoming
+Fibonacci pair and running total at the loop header, the updated values
+before the backedge and the final result. Run `scripts/check-inspect-graph.sh`
+with GDB on Linux x86-64 to verify every stop, including zero iterations.
+Add `--cross` for Linux AArch64 and RV64 execution and macOS and Windows
+object checks.
+
+- Wrap each point in `new BlockPoint(block_index, point)` from
+  `armature::inspect`. Sort by block index, then position within that
+  block. You can skip blocks. Use IDs from the graph after transformations.
+- Each block starts numbering its parameters at zero. Stop at
+  `block.params.len()` to see incoming values after the edge has copied
+  them. On a loop this marker executes on every visit.
+- Stop at `block.params.len() + block.nodes.len()` to see values **before**
+  the terminator transfers control. A branch condition, trap operands and
+  values passed on either outgoing edge are live here. An empty block has
+  a single position, so combine its watches in one point.
+- A name can refer to different IDs at successive points. To track a value
+  through a jump, watch the source ID before the jump and the corresponding
+  parameter ID in the destination. Scopes apply only at those stops.
+
+Inspection materializes branch comparisons so a debugger can read the
+predicate. This may change register pressure. All blocks must use supported
+scalar types, including blocks without watches. Custom backends can call
+`compile_graph_with(profile, graph, points, coff)` with the same profile
+contract as `compile_with`.
 
 ## Inspect local variables
 
@@ -1359,9 +1391,14 @@ established before locals and outgoing argument space. Each typed
 function currently spends one stack word on the saved RBP, including
 leaf functions. A terminal trap keeps the saved RBP for stack walking.
 
-`define` and `define_artifact` accept opaque machine code. They do
-not infer unwind records. Supply separate metadata for raw framed code
-or use the typed methods. For dynamically loaded bytes the host still
+For an inspection compiled for `x86_64-windows`, use
+`armature::coff::Module::x86_64()` and call
+`m.define_frame_artifact(name, inspected.artifact)`. This keeps relocations
+and writes the same unwind record as a typed definition. It checks for
+the four-byte Armature prologue (push RBP followed by mov RBP, RSP).
+The caller must ensure the frame remains valid and all exits follow the
+Win64 frame convention. The generic `define` and `define_artifact` methods
+accept opaque machine code and omit unwind records. For dynamically loaded bytes the host still
 has to register function tables. Stack walking does not install language
 exception handlers or perform Coil resource cleanup.
 

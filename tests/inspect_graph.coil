@@ -1,0 +1,293 @@
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_locals;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::BlockPoint;
+use armature::inspect::Point;
+use armature::inspect::Watch;
+use armature::inspect::compile_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use collections::set::HashSet;
+use tests::{assert, matches};
+
+fn profiles() -> Vec<string> {
+    return [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ];
+}
+
+fn at(int block, int before, int line, Vec<Watch> watches) -> BlockPoint {
+    return new BlockPoint(block, new Point(before, "branch.coil", line, 3, watches));
+}
+
+// The condition and both incoming values die on the branch. Each value
+// is required on only one successor. Both successors restart numbering.
+fn diamond() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([Width::Bool, w, w]);
+    entry.exit = Exit::Branch(0, new Edge(2, [1]), new Edge(1, [2]));
+    let plus = Block::new([w]);
+    let k = plus.push(Node::Const(w, 7));
+    let sum = plus.push(Node::Apply(Binary::Add, 0, k));
+    plus.exit = Exit::Jump(new Edge(3, [sum]));
+    let minus = Block::new([w]);
+    let n = minus.push(Node::Const(w, -7));
+    let diff = minus.push(Node::Apply(Binary::Add, 0, n));
+    minus.exit = Exit::Jump(new Edge(3, [diff]));
+    let join = Block::new([w]);
+    join.exit = Exit::Return(0);
+    return new Graph([entry, plus, minus, join], w);
+}
+
+test("graph inspection preserves both outgoing argument sets, Bool and local numbering") {
+    let g = diamond();
+    let input = new Watch(0, "x", Scalar::I64);
+    let delta = new Watch(1, "delta", Scalar::I64);
+    let result = new Watch(2, "x", Scalar::U64);
+    let points: Vec<BlockPoint> = [
+        at(
+            0,
+            3,
+            1,
+            [
+                new Watch(0, "cond", Scalar::Bool),
+                new Watch(1, "left", Scalar::I64),
+                new Watch(2, "right", Scalar::I64),
+            ],
+        ),
+        at(1, 2, 2, [input, delta]),
+        at(1, 3, 3, [result]),
+        at(2, 2, 4, [input, delta]),
+        at(2, 3, 5, [result]),
+        at(3, 1, 6, [input]),
+    ];
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let plan = compile_graph(spec, g, points)?;
+        let rows = plan.rows(17);
+        let scopes = plan.scopes(17);
+        let bytes = plan.artifact.bytes;
+        let nop: Vec<byte> = match spec.isa() {
+            Isa::X86_64 => [0x90],
+            Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::Riscv64 => [0x13, 0, 0, 0],
+        };
+        assert!(rows.len() == 6 && scopes.len() == 6);
+        let seen: HashSet<int> = HashSet::new();
+        let end = 0;
+        for i in 0..rows.len() {
+            let row = rows[i];
+            let scope = scopes[i];
+            assert!(row.path == "branch.coil" && row.column == 3 && seen.insert(row.line));
+            assert!(row.id == 17 && scope.id == 17 && row.offset == scope.start);
+            assert!(scope.start >= end && scope.end == scope.start + nop.len());
+            assert!(scope.end <= bytes.len() && scope.start % nop.len() == 0);
+            for j in 0..nop.len() {
+                assert!(bytes[scope.start + j] == nop[j]);
+            }
+            end = scope.end;
+            let vars = scope.variables;
+            if row.line == 1 {
+                assert!(vars.len() == 3 && vars[0].kind == Scalar::Bool);
+                assert!(
+                    vars[0].name == "cond" && vars[1].name == "left" && vars[2].name == "right",
+                );
+                assert!(
+                    vars[0].location != vars[1].location && vars[0].location != vars[2].location,
+                );
+                assert!(vars[1].location != vars[2].location);
+            } else if row.line == 2 || row.line == 4 {
+                assert!(vars.len() == 2 && vars[0].name == "x" && vars[1].name == "delta");
+                if row.line == 2 {
+                    assert!(matches!(Location::Constant(7), vars[1].location));
+                } else {
+                    assert!(matches!(Location::Constant(-7), vars[1].location));
+                }
+            } else {
+                assert!(row.line == 3 || row.line == 5 || row.line == 6);
+                assert!(vars.len() == 1 && vars[0].name == "x");
+                assert!((vars[0].kind == Scalar::I64) == (row.line == 6));
+            }
+        }
+        let _ = encode_jit_locals(
+            4096,
+            nop.len(),
+            ["f"],
+            [0],
+            [bytes.len()],
+            plan.rows(0),
+            plan.scopes(0),
+        )?;
+    }
+}
+
+test("graph inspection accepts sparse points on a floating loop with a call and backedge") {
+    let w = Width::F64;
+    let entry = Block::new([w, Width::Bool]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let header = Block::new([w, Width::Bool]);
+    header.exit = Exit::Branch(1, new Edge(2, [0]), new Edge(3, [0]));
+    let body = Block::new([w]);
+    let value = body.push(Node::Direct("step", [0], w));
+    let stop = body.push(Node::Const(Width::Bool, 0));
+    body.exit = Exit::Jump(new Edge(1, [value, stop]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, header, body, done], w);
+    let x = new Watch(0, "x", Scalar::F64);
+    let points: Vec<BlockPoint> = [
+        at(1, 2, 1, [x, new Watch(1, "go", Scalar::Bool)]),
+        at(2, 1, 2, [x]),
+        at(2, 3, 3, [new Watch(value, "x", Scalar::F64), new Watch(stop, "go", Scalar::Bool)]),
+    ];
+    for arch in profiles() {
+        let plan = compile_graph(TargetSpec::parse(arch)?, g, points)?;
+        let rows = plan.rows(0);
+        let scopes = plan.scopes(0);
+        assert!(scopes.len() == 3 && rows.len() == 3);
+        let start = -1;
+        let end = -1;
+        for i in 0..3 {
+            let vars = scopes[i].variables;
+            assert!(vars[0].kind == Scalar::F64 && vars[0].name == "x");
+            if rows[i].line == 2 {
+                start = scopes[i].end;
+            } else if rows[i].line == 3 {
+                end = scopes[i].start;
+                assert!(matches!(Location::Constant(0), vars[1].location));
+            }
+        }
+        assert!(start >= 0 && end > start);
+        let seen = false;
+        for reloc in plan.artifact.relocations {
+            if reloc.symbol == "step" {
+                assert!(start <= reloc.offset && reloc.offset < end);
+                seen = true;
+            }
+        }
+        assert!(seen);
+    }
+}
+
+test("trap operands remain inspectable at block exit") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let site = b.push(Node::Const(w, 0x100000005));
+    b.exit = Exit::Trap(0, site);
+    let g = new Graph([b], w);
+    let p = at(
+        0,
+        2,
+        1,
+        [new Watch(0, "reason", Scalar::I64), new Watch(site, "site", Scalar::U64)],
+    );
+    for arch in profiles() {
+        let plan = compile_graph(TargetSpec::parse(arch)?, g, [p])?;
+        let scope = plan.scopes(0)[0];
+        assert!(scope.end < plan.artifact.bytes.len());
+        assert!(matches!(Location::Constant(0x100000005), scope.variables[1].location));
+    }
+}
+
+test("inspection rejects bad block and local indices, stale values and unordered positions") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let g = diamond();
+    let x = new Watch(0, "x", Scalar::I64);
+    let y = new Watch(1, "y", Scalar::I64);
+    let p = at(1, 1, 1, [x]);
+    let q = at(1, 2, 2, [y]);
+    let r = at(2, 1, 3, [x]);
+    assert!(compile_graph(spec, g, [p, q, r]).is_ok());
+    assert!(compile_graph(spec, g, []).is_err());
+    assert!(compile_graph(spec, g, [q, p]).is_err());
+    assert!(compile_graph(spec, g, [r, q]).is_err());
+    assert!(compile_graph(spec, g, [q, at(1, 2, 3, [x])]).is_err());
+    for bad in [
+        at(-1, 1, 1, [x]),
+        at(4, 1, 1, [x]),
+        at(1, 0, 1, [x]),
+        at(1, 4, 1, [x]),
+        at(1, 1, 1, [y]), // future local
+        at(1, 3, 1, [x]), // dead after addition
+        at(1, 3, 1, [y]), // dead literal
+        at(0, 3, 1, [x]), // ID 0 is Bool in the entry
+        at(3, 1, 1, [y]), // ID 1 only exists in predecessors
+        at(1, 2, 1, [x, x]),
+        at(1, 1, 0, [x]),
+        at(1, 1, 1, []),
+    ] {
+        assert!(compile_graph(spec, g, [bad]).is_err());
+    }
+    g.blocks[2].exit = Exit::Jump(new Edge(3, [7]));
+    assert!(compile_graph(spec, g, [p]).is_err());
+}
+
+test("RV64 long conditional replay publishes only final inspection offsets") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Branch(0, new Edge(1, [0]), new Edge(2, [0]));
+    let gap = Block::new([w]);
+    let value = 0;
+    for i in 0..1050 {
+        value = gap.push(Node::Apply(Binary::Add, value, 0));
+    }
+    gap.exit = Exit::Return(value);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, gap, done], w);
+    let x = new Watch(0, "x", Scalar::I32);
+    let points: Vec<BlockPoint> = [
+        at(0, 1, 1, [x]),
+        at(1, 1, 2, [x]),
+        at(1, value + 1, 3, [new Watch(value, "sum", Scalar::I32)]),
+        at(2, 1, 4, [x]),
+    ];
+    let plan = compile_graph(TargetSpec::parse("riscv64")?, g, points)?;
+    let bytes = plan.artifact.bytes;
+    let rows = plan.rows(0);
+    assert!(rows.len() == 4 && rows[3].offset - rows[0].offset >= 4096);
+    let jump = false;
+    for i in 0..(rows[1].offset / 4) {
+        if ((bytes[4 * i] as int) & 0x7f) == 0x6f {
+            jump = true;
+        }
+    }
+    assert!(jump);
+    for i in 0..rows.len() {
+        let pc = rows[i].offset;
+        assert!(rows[i].line == i + 1 && pc + 4 <= bytes.len());
+        assert!(bytes[pc] == 0x13 && bytes[pc + 1] == 0 && bytes[pc + 2] == 0 && bytes[pc + 3] == 0);
+    }
+}
+
+test("a watched comparison is materialized before a branch that normally fuses it") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cond = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(cond, new Edge(1, [0]), new Edge(2, [1]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w]);
+    no.exit = Exit::Return(0);
+    let g = new Graph([entry, yes, no], w);
+    let p = at(0, 3, 1, [new Watch(cond, "less", Scalar::I32)]);
+    for arch in profiles() {
+        let plan = compile_graph(TargetSpec::parse(arch)?, g, [p])?;
+        let scope = plan.scopes(0)[0];
+        assert!(scope.start > 0 && scope.end < plan.artifact.bytes.len());
+        assert!(matches!(Location::Register(_), scope.variables[0].location));
+    }
+}

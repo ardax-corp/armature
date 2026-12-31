@@ -27,7 +27,9 @@ if [[ ${1:-} == --cross ]]; then
         "${LLVM_DWARFDUMP:-llvm-dwarfdump}" --verify "$work/$arch.o"
     done
     "$work/emit" x86_64-windows > "$work/win.obj"
-    "${LLVM_READOBJ:-llvm-readobj}" --codeview "$work/win.obj" > "$work/cv"
+    "${LLVM_READOBJ:-llvm-readobj}" --codeview --unwind "$work/win.obj" > "$work/cv"
+    grep -q 'SET_FPREG.*RBP' "$work/cv"
+    grep -q 'PUSH_NONVOL.*RBP' "$work/cv"
     [[ $(grep -c 'Kind: S_BLOCK32' "$work/cv") == 3 ]]
     [[ $(grep -Ec 'Kind: S_(REGISTER|REGREL32)([[:space:]]|$)' "$work/cv") == 77 ]]
     grep -q 'Kind: S_REGREL32' "$work/cv"

@@ -13,6 +13,8 @@ use armature::ir::FloatOp;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::coff::Module as Coff;
+use armature::targets::ObjectFormat;
 use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
@@ -55,6 +57,17 @@ fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
     points.push(new Point(f.params.len() + f.nodes.len(), path, 4, 6, result));
 
     let inspected = compile(spec, f, points)?;
+    if spec.format() == ObjectFormat::Coff {
+        // Win64 inspection uses Armature's standard frame pointer prologue.
+        let m = Coff::x86_64();
+        let id = match m.define_frame_artifact("inspect_values", inspected.artifact) {
+            Ok(index) => index,
+            Err(_) => {
+                raise "cannot define framed inspection object";
+            },
+        };
+        return m.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+    }
     let writer = spec.open_locals(false)?;
     let id = match writer.object.define_artifact("inspect_values", inspected.artifact) {
         Ok(index) => index,

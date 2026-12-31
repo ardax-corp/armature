@@ -379,8 +379,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Local scopes](docs/modules.md#inspect-local-variables) support explicit
    register, memory and constant locations across these formats.
    [Inspection points](docs/modules.md#inspect-allocated-values) derive
-   locations from scalar allocation. Extend tracking to control flow,
-   statement ranges and inline scopes. Check
+   locations from scalar allocation across [branches and loops](docs/modules.md#inspect-branches-and-loops).
+   Extend tracking to statement ranges and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.

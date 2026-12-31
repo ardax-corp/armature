@@ -1,0 +1,117 @@
+// Sum the first count Fibonacci numbers, starting from a floating bias.
+//   remaining, current, following, total = count, 0, 1, bias
+//   while remaining > 0
+//       remaining, current, following, total = remaining-1, following, current+following, total+current
+//   return total
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::BlockPoint;
+use armature::inspect::Point;
+use armature::inspect::Watch;
+use armature::inspect::compile_graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::coff::Module as Coff;
+use armature::targets::ObjectFormat;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn mark(int block, int before, int line, Vec<Watch> values) -> BlockPoint {
+    return new BlockPoint(block, new Point(before, "examples/inspect_graph.coil", line, 6, values));
+}
+
+fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, d]);
+    let first = entry.push(Node::Const(w, 0));
+    let second = entry.push(Node::Const(w, 1));
+    entry.exit = Exit::Jump(new Edge(1, [0, first, second, 1]));
+
+    let header = Block::new([w, w, w, d]);
+    let zero = header.push(Node::Const(w, 0));
+    let more = header.push(Node::Apply(Binary::GtS, 0, zero));
+    header.exit = Exit::Branch(more, new Edge(2, [0, 1, 2, 3]), new Edge(3, [3]));
+
+    let step = Block::new([w, w, w, d]);
+    let one = step.push(Node::Const(w, 1));
+    let left = step.push(Node::Apply(Binary::Sub, 0, one));
+    let sum = step.push(Node::Apply(Binary::Add, 1, 2));
+    let value = step.push(Node::Convert(Conversion::ToF64(Extension::Signed), 1));
+    let subtotal = step.push(Node::Float(FloatOp::Add, 3, value));
+    step.exit = Exit::Jump(new Edge(1, [left, 2, sum, subtotal]));
+
+    let done = Block::new([d]);
+    done.exit = Exit::Return(0);
+    let graph = new Graph([entry, header, step, done], d);
+
+    // IDs are block-local. The backedge's outgoing values become the
+    // next iteration's header parameters after simultaneous assignment.
+    let i = Scalar::I64;
+    let fp = Scalar::F64;
+    let points: Vec<BlockPoint> = [
+        mark(0, first, 2, [new Watch(0, "count", i), new Watch(1, "bias", fp)]),
+        mark(
+            1,
+            zero,
+            3,
+            [
+                new Watch(0, "remaining", i),
+                new Watch(1, "current", i),
+                new Watch(2, "following", i),
+                new Watch(3, "total", fp),
+            ],
+        ),
+        mark(
+            2,
+            step.params.len() + step.nodes.len(),
+            4,
+            [
+                new Watch(left, "left", i),
+                new Watch(2, "next_value", i),
+                new Watch(sum, "pair_sum", i),
+                new Watch(subtotal, "subtotal", fp),
+            ],
+        ),
+        mark(3, 1, 5, [new Watch(0, "answer", fp)]),
+    ];
+    let inspected = compile_graph(spec, graph, points)?;
+    if spec.format() == ObjectFormat::Coff {
+        // Win64 inspection uses Armature's standard frame pointer prologue.
+        let m = Coff::x86_64();
+        let id = match m.define_frame_artifact("inspect_graph", inspected.artifact) {
+            Ok(index) => index,
+            Err(_) => {
+                raise "cannot define framed inspection object";
+            },
+        };
+        return m.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+    }
+    let writer = spec.open_locals(false)?;
+    let id = match writer.object.define_artifact("inspect_graph", inspected.artifact) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define inspection graph";
+        },
+    };
+    return writer.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(TargetSpec::parse(argv[1])?)?).is_err() {
+        raise "cannot write inspection graph";
+    }
+}

@@ -187,3 +187,24 @@ test("Win64 returns compact records in RAX after a hidden result call") {
         assert!(body.relocations.len() == 2);
     }
 }
+
+test("Win64 explicit frame artifacts retain calls and reject invalid frames atomically") {
+    let m = Module::x86_64();
+    let raw = new Artifact([0xc3], Vec::new());
+    assert!(matches!(Err(Error::BadBody), m.define_frame_artifact("run", raw)));
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("callee", [0], w));
+    let artifact = function_body(f)?;
+    let bad = new Artifact(artifact.bytes, [new Relocation(0, RelocKind::ArmCall26, "bad", 0)]);
+    assert!(matches!(Err(Error::BadRelocation), m.define_frame_artifact("run", bad)));
+    let id = m.define_frame_artifact("run", artifact)?;
+    assert!(id == 0);
+    let sites = m.call_sites(id)?;
+    assert!(sites.len() == 1);
+    let (_, name) = sites[0];
+    assert!(name == "callee");
+    let typed = Module::x86_64();
+    let _ = typed.function("run", f)?;
+    assert!(typed.finish()? == m.finish()?);
+}
