@@ -20,7 +20,16 @@ fn state(int dest, int factor, int exponent, int product, int carry) -> Edge {
 
 // Before localization, the regular guard pass will check these products.
 // Already localized graphs use the supplied failure block directly.
-fn product_exit(Block b, int x, int y, int low, Edge next, int fail, int site) -> Exit {
+fn product_exit(
+    Block b,
+    int x,
+    int y,
+    int low,
+    Edge next,
+    int fail,
+    int site,
+    Vec<int> owners,
+) -> Exit {
     if fail < 0 {
         return Exit::Jump(next);
     }
@@ -28,7 +37,11 @@ fn product_exit(Block b, int x, int y, int low, Edge next, int fail, int site) -
     let bad = overflow_bit(b, w, Extension::Signed, Arithmetic::Mul, x, y, low);
     let reason = b.push(Node::Const(Width::I64, 1));
     let location = b.push(Node::Const(Width::I64, site));
-    return Exit::Branch(bad, new Edge(fail, [reason, location]), next);
+    let args: Vec<int> = [reason, location];
+    for owner in owners {
+        args.push(owner);
+    }
+    return Exit::Branch(bad, new Edge(fail, args), next);
 }
 
 fn power_loop(
@@ -39,6 +52,19 @@ fn power_loop(
     int fail,
     int site,
     Width w,
+) -> Vec<Block> {
+    return power_with_cleanup(start, done, carry, keep, fail, site, w, []);
+}
+
+fn power_with_cleanup(
+    int start,
+    int done,
+    Vec<Width> carry,
+    bool keep,
+    int fail,
+    int site,
+    Width w,
+    Vec<int> owners,
 ) -> Vec<Block> {
     let params: Vec<Width> = [w, w, w];
     let results: Vec<int> = [];
@@ -66,6 +92,7 @@ fn power_loop(
         state(start + 2, 0, 1, product, n),
         fail,
         site,
+        owners,
     );
 
     // Skip the final square: it could overflow even for a valid result.
@@ -77,6 +104,15 @@ fn power_loop(
 
     let square = Block::new(params);
     let factor = square.push(Node::Apply(Binary::Mul, 0, 0));
-    square.exit = product_exit(square, 0, 0, factor, state(start, factor, 1, 2, n), fail, site);
+    square.exit = product_exit(
+        square,
+        0,
+        0,
+        factor,
+        state(start, factor, 1, 2, n),
+        fail,
+        site,
+        owners,
+    );
     return [test, multiply, advance, square];
 }

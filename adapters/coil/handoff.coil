@@ -14,7 +14,7 @@ use coil::handles::PAIR_BASE;
 use coil::handle_cleanup::CleanupCalls;
 use armature::ir::call_inputs;
 use armature::elf::ReleaseValue;
-use coil::guards::{GuardKind, GuardSite, explicit_checks};
+use coil::guards::{GuardKind, GuardSite, guarded_checks};
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
@@ -176,6 +176,8 @@ fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
 const MANAGED_PAIRS = 4194304;
 
 const PAIR_TRANSFERS = 8388608;
+
+const GUARD_CLEANUP = 16777216;
 
 const MOVE_SYMBOL = ",move";
 
@@ -427,8 +429,12 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~16777215) != 0 {
+        if (features & ~33554431) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & GUARD_CLEANUP) != 0 &&
+           (minor < 25 || (features & 2097152) == 0 || (features & 1024) == 0) {
+            raise "guard cleanup requires typed version 1.25 and cleanup and checked feature bits";
         }
         if (features & PAIR_TRANSFERS) != 0 && (minor < 24 || (features & MANAGED_PAIRS) == 0) {
             raise "pair transfers require typed version 1.24 and ARM_FEATURE_MANAGED_PAIRS";
@@ -757,7 +763,11 @@ impl Input {
             if self.cleanups.is_some() && index >= 0 && !h.permits_unwind() {
                 raise "trap reporter after consuming ARM_ON_SUCCESS input";
             }
-            if !h.permits_guard(index) {
+            if (self.features & GUARD_CLEANUP) != 0 {
+                if !h.permits_guard_cleanup(index) {
+                    raise "guard cleanup requires unpacked owners and a scalar reporter";
+                }
+            } else if !h.permits_guard(index) {
                 raise "checked arithmetic requires no live owners and a scalar reporter";
             }
         }
@@ -1126,6 +1136,7 @@ impl Input {
         if n == 0 {
             raise "expected an entry block";
         }
+        let snapshots: Vec<Vec<int>> = Vec::new();
         let switches: Vec<Dispatch> = Vec::new();
         let blocks: Vec<Block> = Vec::new();
         let widths: Vec<Width> = Vec::new();
@@ -1157,6 +1168,15 @@ impl Input {
                 let node = self.instruction(widths, b.nodes.len())?;
                 if let Some(h) = self.handles {
                     h.instruction(node)?;
+                    if (self.features & GUARD_CLEANUP) != 0 && snapshots.len() < self.guards.len() {
+                        let owners = h.guard_owners();
+                        if expanded {
+                            for k in 0..owners.len() {
+                                owners[k] = ids[owners[k]];
+                            }
+                        }
+                        snapshots.push(owners);
+                    }
                 }
                 let compact = if (self.features & 16) != 0 {
                     compact_operand(node, widths)
@@ -1321,7 +1341,11 @@ impl Input {
             h.verify()?;
         }
         if self.guards.len() != 0 {
-            graph = explicit_checks(graph, rows, self.guards);
+            let release = match self.cleanups {
+                Some(c) => self.names[c.release],
+                None => "",
+            };
+            graph = guarded_checks(graph, rows, self.guards, snapshots, release);
             self.guards.clear();
         }
         if self.plans.len() != 0 {

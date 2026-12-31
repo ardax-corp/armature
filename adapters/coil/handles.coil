@@ -147,7 +147,11 @@ impl Handles {
     // A hard trap cannot run implicit destructors. An optional reporter
     // receives two raw scalar words and may not transfer any handles.
     pub fn permits_guard(int handler) -> bool {
-        if self.live != 0 || self.packed != 0 || self.pair >= 0 {
+        return self.live == 0 && self.permits_guard_cleanup(handler);
+    }
+
+    pub fn permits_guard_cleanup(int handler) -> bool {
+        if self.packed != 0 || self.pair >= 0 {
             return false;
         }
         return handler < 0 ||
@@ -365,6 +369,24 @@ impl Handles {
             let (id, role) = item;
             self.roles[id] = role;
         }
+        let snapshot = self.owner_snapshot(result);
+        for item in self.restore {
+            let (id, _) = item;
+            self.roles[id] = MOVED;
+        }
+        return Ok(snapshot);
+    }
+
+    // A checked operation has scalar operands and no conditional transfers.
+    // Incoming ON_SUCCESS owners still belong to the caller on unwind.
+    pub fn guard_owners() -> Vec<int> {
+        if self.live == self.intact {
+            return Vec::new();
+        }
+        return self.owner_snapshot(self.roles.len());
+    }
+
+    fn owner_snapshot(int result) -> Vec<int> {
         // Compact previously live owners, then scan only new definitions.
         // A long sequence of scalar calls with one owner stays linear.
         let ids = mut self.unwind_ids;
@@ -385,15 +407,11 @@ impl Handles {
             }
         }
         self.scanned = result;
-        for item in self.restore {
-            let (id, _) = item;
-            self.roles[id] = MOVED;
-        }
         let out: Vec<int> = Vec::with_capacity(ids.len());
         for i in 0..ids.len() {
             out.push(ids[ids.len() - 1 - i]);
         }
-        return Ok(out);
+        return out;
     }
 
     pub fn edge(int block, Edge edge) -> Result<unit, string> {

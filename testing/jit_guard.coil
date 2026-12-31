@@ -1,0 +1,56 @@
+// Exercise conditional ownership across two JIT frames and a throwing trap reporter.
+use armature::builtins::Native;
+use armature::jit::host;
+use armature::jit::load;
+use armature::jit::page_size;
+use coil::handoff::compile_typed_image;
+use collections::map::HashMap;
+use io::sync::println;
+use text::Searchable;
+
+extern "jit_guard_host" {
+    fn guard_words() -> ptr;
+    fn guard_count() -> int;
+    fn guard_import(int index) -> int;
+    fn guard_run(int address) -> int;
+}
+
+fn main() {
+    let target = match host()? {
+        Native::SystemV64 => "x86_64",
+        Native::Aapcs64 => "aarch64",
+        Native::Lp64d => "riscv64",
+    };
+    let names = "outer,inner,acquire,attempt,drop,report";
+    let symbols = names.split(",");
+    let imports: HashMap<string, int> = HashMap::new();
+    for i in 2..symbols.len() {
+        let _ = imports.insert(symbols[i], guard_import(i));
+    }
+    let _ = imports.insert("__gcc_personality_v0", guard_import(6));
+    let _ = imports.insert("_Unwind_Resume", guard_import(7));
+    let page = page_size()?;
+    for flags in [2, 3] {
+        let image = match compile_typed_image(
+            target,
+            names,
+            guard_words(),
+            guard_count(),
+            flags,
+            None,
+            page,
+        ) {
+            Ok(compiled) => compiled,
+            Err(message) => {
+                panic message;
+            },
+        };
+        let code = load(image.plan, imports, ["outer"])?;
+        let result = code.with_entry("outer", fn (int address) => guard_run(address))?;
+        code.close()?;
+        if result != 1 {
+            panic "unexpected host exception";
+        }
+    }
+    let _ = println("Typed JIT guard cleanup and conditional ownership passed");
+}

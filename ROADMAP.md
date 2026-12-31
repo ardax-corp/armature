@@ -146,7 +146,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
    [Exceptional cleanup](docs/handoff.md#handle-cleanup-on-unwind-122)
    is opt-in for scalar and pair calls, including definitions with conditional
-   transfers. [Managed pairs](docs/handoff.md#managed-pair-transfers-124)
+   transfers. [Guard cleanup](docs/handoff.md#cleanup-on-failed-checks-125)
+   releases owners before reporting a failed arithmetic or bounds check.
+   [Native panic wrappers](docs/handoff.md#catch-a-coil-panic-in-a-native-host)
+   propagate contained Coil panics through typed objects and JIT code.
+   [Managed pairs](docs/handoff.md#managed-pair-transfers-124)
    can carry one or two owners through by-value parameters and results
    of imports and generated definitions. Extend this to larger records.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)

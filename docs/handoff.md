@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.24 profile to compile a group of
+Use this experimental version 1.25 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
@@ -9,6 +9,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [managed pair transfers](#managed-pair-transfers-124),
+[cleanup on failed checks](#cleanup-on-failed-checks-125),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
@@ -819,8 +820,8 @@ supply its function index. In the example change the import count to
 one, insert a second identical signature before the body, use names
 `"checked_sum,report"` and replace `-1` with `1`. The generated code
 calls the reporter on failure and traps if it returns. Use explicit
-branches for recovery or cleanup. No owners may be live at a checked
-operation and the reporter must use plain scalar roles.
+branches for recovery or cleanup. The reporter must use plain scalar roles.
+Live owners require [cleanup on failed checks](#cleanup-on-failed-checks-125).
 
 Without source locations, consecutive checks using the same reporter
 can share a failure block. The reporter still receives each check's own
@@ -1393,7 +1394,7 @@ a pair or void. Add `ARM_FEATURE_PAIRS` for pair results and also
 return fields across an explicit release and checks the unwind path.
 
 A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
-to the system unwinder. The feature does not add cleanup to hard traps,
+to the system unwinder. This feature alone does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).
 
@@ -1545,3 +1546,49 @@ set word 2 to 24 and add `ARM_FEATURE_PAIRS`, `ARM_FEATURE_PAIR_ARGS`,
 Pass compile flag 2 for unwind tables. See the
 [host fixture](../tests/typed_host.c) and
 [exception tests](../tests/typed_managed_pairs.cpp) for a nested call.
+
+## Cleanup on failed checks (1.25)
+
+Use `ARM_GUARD_CLEANUP_HEADER(defs, imports, release)` with flags 2 or 3
+on the [Linux unwind targets](#handle-cleanup-on-unwind-122). For a custom
+header use minor 25 or later, add `ARM_FEATURE_GUARD_CLEANUP` (16777216)
+and `ARM_FEATURE_CHECKED` to the unwind cleanup features and keep the same
+release index. Add the usual power, bounds or width features as needed.
+
+This function owns its first argument. If the sum fits, it releases the
+handle explicitly and returns the sum. On overflow the generated failure
+block releases the handle before calling `report(1, 42)`.
+
+```c
+const char *names = "owned_sum,release,report";
+int64_t words[] = {
+    ARM_GUARD_CLEANUP_HEADER(1, 2, 1),
+    ARM_I64, 3, ARM_OWNER, ARM_I64, ARM_I64,
+    ARM_VOID, 1, ARM_OWNER,
+    ARM_I64, 2, ARM_I64, ARM_I64,
+    1, 2,
+    ARM_CHECKED, ARM_ADD, 1, 2, 42, 2,
+    ARM_CALL, 1, 1, 0,
+    ARM_RETURN, 3
+};
+```
+
+The nonthrowing release hook runs once per live `ARM_OWNER` in descending
+local value ID order. Unpack managed pairs first. Borrows and intact
+`ARM_ON_SUCCESS` inputs are excluded. If the reporter throws, the caller
+still owns those conditional inputs. A reporter is forbidden after their
+consumption. A returning reporter leads to a hard trap. Use reporter
+index `-1` to trap directly after cleanup.
+
+This applies only to `ARM_CHECKED`. Release owners explicitly before an
+ordinary `ARM_TRAP` or on a successful path unless you transfer them.
+See the [C producer](../tests/typed_guard_cleanup.c) and
+[throwing host](../tests/guard_cleanup.cpp). After building the shared
+library, run `scripts/check-guard-cleanup.sh --cross` to exercise x86-64
+and both emulated targets with and without optimization and source rows.
+
+The [pair example](../tests/pair_guard.cpp) combines this header with
+managed pair transfers. Run `scripts/check-pair-guard.sh --cross` for the
+same target matrix. The [JIT host](../tests/jit_guard.cpp) shows how to
+preserve conditional ownership across generated frames. Run
+`scripts/check-jit-guard.sh` on the Linux host.

@@ -8,6 +8,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
 scripts/check-typed-unwind.sh "$@"
+scripts/check-guard-cleanup.sh "$@"
+scripts/check-pair-guard.sh "$@"
 
 run_memory() {
     local arch=$1 name=$2 flags=$3

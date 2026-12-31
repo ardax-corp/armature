@@ -2,7 +2,7 @@ use armature::checked::Arithmetic;
 use armature::checked::overflow_bit;
 use armature::ir::Extension;
 use coil::sites::Trace;
-use coil::power_loop::power_loop;
+use coil::power_loop::power_with_cleanup;
 use collections::set::HashSet;
 
 // A private synthetic output marks an ownership snapshot. During SSA
@@ -173,15 +173,29 @@ fn uses(Block b) -> Vec<int> {
 // Materialize a common reason only on the failure path. This shortens
 // live ranges in loops and still gives mixed checks one shared handler.
 fn failure(string handler, int common) -> Block {
+    return failure_with_cleanup(handler, common, "", 0);
+}
+
+fn failure_with_cleanup(string handler, int common, string release, int count) -> Block {
     let w = Width::I64;
-    let fail = Block::new([w, w]);
-    let reason = 0;
-    let site = 1;
-    if common > 0 {
-        fail = Block::new([w]);
-        reason = fail.push(Node::Const(w, common));
-        site = 0;
+    let site = if common > 0 {
+        0
+    } else {
+        1
+    };
+    let params: Vec<Width> = Vec::with_capacity(site + 1 + count);
+    for i in 0..(site + 1 + count) {
+        params.push(w);
     }
+    let fail = Block::new(params);
+    for i in 0..count {
+        let _ = fail.push(Node::Direct(release, [site + 1 + i], Width::Void));
+    }
+    let reason = if common > 0 {
+        fail.push(Node::Const(w, common))
+    } else {
+        0
+    };
     if handler != "" {
         let _ = fail.push(Node::Direct(handler, [reason, site], w));
     }
@@ -265,7 +279,7 @@ fn checked(
     HashSet<int> wrapping,
     Trace trace,
 ) -> Graph {
-    return split_checks(g, widths, sites, handler, wrapping, trace, []);
+    return split_checks(g, widths, sites, handler, wrapping, trace, [], [], "");
 }
 
 // Explicit checks have their own handler and source key. The public
@@ -287,6 +301,16 @@ class GuardSite {
 }
 
 fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
+    return guarded_checks(g, widths, guards, [], "");
+}
+
+fn guarded_checks(
+    Graph g,
+    Vec<Vec<Width>> widths,
+    Vec<GuardSite> guards,
+    Vec<Vec<int>> snapshots,
+    string release,
+) -> Graph {
     let sites: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
     let next = 0;
     for block in g.blocks {
@@ -305,7 +329,17 @@ fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Gr
     }
     let wrapping: HashSet<int> = HashSet::new();
     let _ = wrapping.insert(-1);
-    return split_checks(g, widths, sites, "", wrapping, Trace::new(false), guards);
+    return split_checks(
+        g,
+        widths,
+        sites,
+        "",
+        wrapping,
+        Trace::new(false),
+        guards,
+        snapshots,
+        release,
+    );
 }
 
 fn split_checks(
@@ -316,6 +350,8 @@ fn split_checks(
     HashSet<int> wrapping,
     Trace trace,
     Vec<GuardSite> guards,
+    Vec<Vec<int>> snapshots,
+    string release,
 ) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
@@ -335,6 +371,7 @@ fn split_checks(
     // function without a table. Debug traps need distinct instruction PCs.
     let shared_exit = -1;
     let shared_handler = "";
+    let shared_count = 0;
     let fail = -1;
     let index = 0;
     for src in g.blocks {
@@ -394,17 +431,29 @@ fn split_checks(
                 if guards.len() != 0 {
                     let info = guards[location];
                     number = info.site;
-                    if info.log.is_none() && shared_exit >= 0 && shared_handler == info.handler {
+                    if snapshots.len() != 0 {
+                        owners = remap_args(snapshots[location], ids);
+                    }
+                    if info.log.is_none() &&
+                       shared_exit >= 0 &&
+                       shared_handler == info.handler &&
+                       shared_count == owners.len() {
                         fail = shared_exit;
                     } else {
                         fail = out.len();
-                        let exit = failure(info.handler, common);
+                        let exit = failure_with_cleanup(
+                            info.handler,
+                            common,
+                            release,
+                            owners.len(),
+                        );
                         if let Some(log) = info.log {
                             if let Exit::Trap(r, s) = exit.exit {
                                 exit.exit = Exit::TrapAt(r, s, info.key, log);
                             }
                         } else {
                             shared_handler = info.handler;
+                            shared_count = owners.len();
                             shared_exit = fail;
                         }
                         out.push(exit);
@@ -442,13 +491,34 @@ fn split_checks(
                     for arg in args {
                         initial.push(arg);
                     }
+                    let metadata: Vec<int> = [reason, site];
+                    for word in owners {
+                        metadata.push(word);
+                    }
                     b.exit = Exit::Branch(
                         negative,
-                        new Edge(fail, [reason, site]),
+                        new Edge(fail, metadata),
                         new Edge(start, initial),
                     );
+                    // Every owner has a normal-path use. Inside the power
+                    // loop it follows factor, exponent and product.
+                    let carried: Vec<int> = Vec::new();
+                    if snapshots.len() != 0 {
+                        for owner in snapshots[location] {
+                            carried.push(3 + ids[owner]);
+                        }
+                    }
                     let keep = last[at] >= 0;
-                    for part in power_loop(start, start + 4, params, keep, fail, number, w) {
+                    for part in power_with_cleanup(
+                        start,
+                        start + 4,
+                        params,
+                        keep,
+                        fail,
+                        number,
+                        w,
+                        carried,
+                    ) {
                         out.push(part);
                     }
                     if keep {

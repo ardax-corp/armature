@@ -1,0 +1,82 @@
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::GuardKind;
+use coil::guards::GuardSite;
+use coil::guards::guarded_checks;
+use coil::handles::Handles;
+use coil::handles::BORROW;
+use coil::handles::ON_SUCCESS;
+use coil::handles::OWNER;
+use coil::handles::TRY_OWNER;
+use tests::assert;
+
+test("guards snapshot unconditional ownership without consuming the success path") {
+    let h = Handles::new();
+    h.pending = [OWNER, BORROW, ON_SUCCESS, OWNER];
+    h.signature(TRY_OWNER, true, false)?;
+    h.pending = [OWNER];
+    h.signature(0, false, true)?;
+    h.pending = [BORROW];
+    h.signature(OWNER, false, true)?;
+    h.pending = [0, 0];
+    h.signature(0, false, true)?;
+    h.pending = [BORROW, 0];
+    h.signature(0, false, true)?;
+    h.begin(0, 0);
+    assert!(!h.permits_guard(3) && h.permits_guard_cleanup(3));
+    assert!(!h.permits_guard_cleanup(4));
+    let initial = h.guard_owners();
+    assert!(initial.len() == 2 && initial[0] == 3 && initial[1] == 0);
+    h.callee = 1;
+    h.instruction(Node::Direct("release", [3], Width::Void))?;
+    h.callee = 2;
+    let retain = Node::Direct("retain", [1], Width::I64);
+    h.instruction(retain)?;
+    let at_call = h.unwind_owners(retain)?;
+    assert!(at_call.len() == 1 && at_call[0] == 0);
+    let next = h.guard_owners();
+    assert!(next.len() == 2 && next[0] == 5 && next[1] == 0);
+    assert!(initial[0] == 3 && h.guard_owners() == next);
+}
+
+test("power failure forwards owner IDs through entry, multiply and square edges") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w]);
+    let power = b.push(Node::Apply(Binary::Mul, 1, 2));
+    let _ = b.push(Node::Direct("release", [3], Width::Void));
+    let _ = b.push(Node::Direct("release", [0], Width::Void));
+    b.exit = Exit::Return(power);
+    let guards: Vec<GuardSite> = [new GuardSite(0, 0, 19, "", 0, None, GuardKind::Power)];
+    let widths: Vec<Width> = [w, w, w, w, w, w, w];
+    let owners: Vec<int> = [3, 0];
+    let g = guarded_checks(new Graph([b], w), [widths], guards, [owners], "release");
+    assert!(verify_graph(g).is_ok());
+    let edges = 0;
+    for block in g.blocks {
+        if let Exit::Branch(_, yes, _) = block.exit {
+            let fail = g.blocks[yes.target];
+            if let Exit::Trap(_, _) = fail.exit {
+                assert!(fail.nodes.len() == 2 && yes.args.len() == 4);
+                for i in 0..2 {
+                    if let Node::Direct(name, args, Width::Void) = fail.nodes[i] {
+                        assert!(name == "release" && args.len() == 1 && args[0] == 2 + i);
+                    } else {
+                        panic "missing release before the hard trap";
+                    }
+                }
+                if edges == 0 {
+                    assert!(yes.args[2] == 3 && yes.args[3] == 0);
+                } else {
+                    assert!(yes.args[2] == 4 && yes.args[3] == 3);
+                }
+                edges += 1;
+            }
+        }
+    }
+    assert!(edges == 3);
+}

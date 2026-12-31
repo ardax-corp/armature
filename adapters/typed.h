@@ -157,6 +157,14 @@ enum arm_shape {
                        ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_MANAGED_PAIRS | \
                        ARM_FEATURE_PAIR_TRANSFERS), 0, (defs), (imports)
 
+/* v1.25: release live owners on a failed ARM_CHECKED before the
+ * reporter or hard trap. Add the power/bounds/width bits as needed. */
+#define ARM_FEATURE_GUARD_CLEANUP 16777216
+#define ARM_GUARD_CLEANUP_HEADER(defs, imports, release) \
+    0x41524d54, 1, 25, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_CLEANUP | ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_CLEANUP), \
+    0, (defs), (imports), (release)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

@@ -82,6 +82,9 @@ jobs:
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coil-panic.sh --cross
+      - run: scripts/check-jit-guard.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-panic.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
