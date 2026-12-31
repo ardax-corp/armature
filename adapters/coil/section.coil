@@ -2977,9 +2977,11 @@ impl Reader {
         string handler,
         Trace trace,
     ) -> Result<(int, int, string), string> {
-        let forward_handle = result_kind >= 0;
         let dst = self.word()?;
-        let first = if forward_handle {
+        // A borrowed niche selector may call a scalar helper before
+        // choosing an owner. A pair could carry a second owner.
+        let helper = result_kind >= 4 && dst < self.count && self.data[self.types + dst] as int < 3;
+        let first = if result_kind >= 0 && !helper {
             if dst >= self.count || self.data[self.types + dst] as int != result_kind {
                 raise "expected managed MIR call result";
             }
@@ -2989,7 +2991,7 @@ impl Reader {
         };
         let result = first;
         let extra = self.octet()?;
-        if forward_handle && extra != 0 {
+        if result_kind >= 0 && extra != 0 {
             raise "expected single managed MIR call result";
         }
         let high = -1;
@@ -6003,19 +6005,8 @@ impl Reader {
                     retained = self.niche_parameter(entry, kind, source)?;
                     continue;
                 }
-                // A direct managed result already carries the callee's
-                // retain. Transfer it only at the return of this block.
-                // A niche wrapper has no live cleanup words on failure.
-                let forward_handle = (niche_result ||
-                                      (kind == 3 && retention == Retention::Cleanup)) &&
-                                     n == 1 &&
-                                     i + 1 == count &&
-                                     pending < 0 &&
-                                     retained < 0;
-                if niche_result &&
-                   tag > 5 &&
-                   !(owned && tag == 53) &&
-                   !(forward_handle && tag == 8 && !owned) {
+                let borrowed_call = tag == 8 && !owned;
+                if niche_result && tag > 5 && !(owned && tag == 53) && !borrowed_call {
                     raise "unsupported MIR niche producer";
                 }
                 if niche &&
@@ -6057,9 +6048,15 @@ impl Reader {
                     count_result = true;
                     continue;
                 }
-                if tag == 8 && (scalar_return || forward_handle) && !owned {
+                let heap_return = kind == 3 &&
+                                  retention == Retention::Cleanup &&
+                                  n == 1 &&
+                                  i + 1 == count &&
+                                  pending < 0 &&
+                                  retained < 0;
+                if borrowed_call && (scalar_return || niche_result || heap_return) {
                     let (lo, hi, key) = self.read_managed_call(
-                        if forward_handle {
+                        if !scalar_return {
                             kind
                         } else {
                             -1
@@ -6072,7 +6069,13 @@ impl Reader {
                         handler,
                         trace,
                     )?;
-                    if forward_handle {
+                    if heap_return || (niche_result && self.data[self.types + lo] as int == kind) {
+                        // Only the return of this block can consume the
+                        // callee's owner. No owner crosses a branch or
+                        // remains live while another helper can unwind.
+                        if i + 1 != count {
+                            raise "expected final managed MIR call";
+                        }
                         retained = lo;
                         constructed = true;
                     } else if compare_call &&

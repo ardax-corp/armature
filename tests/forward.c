@@ -3,13 +3,14 @@
 typedef unsigned long word;
 typedef word picker(word *, word, word, _Bool);
 extern picker relay_option, relay_result;
+extern picker choose_option, choose_result;
 extern _Bool relay_empty(word *, word);
 extern picker own_option __asm__("pick_option$own");
 extern picker own_result __asm__("pick_result$own");
 
 static word context[1], samples[2], calls, observed, action;
 
-static word fail, failures, site;
+static word fail, failures, site, prior;
 
 word coil_native_rc(word *ctx, word object, word operation) {
     if (ctx != context || *ctx || ++calls != 1) __builtin_trap();
@@ -23,6 +24,7 @@ word coil_native_rc(word *ctx, word object, word operation) {
 word relay_bail(word *ctx, word reason, word location) {
     if (ctx != context || *ctx != 2 || !fail || reason) __builtin_trap();
     failures++;
+    prior = site;
     site = location;
     return 0;
 }
@@ -51,6 +53,11 @@ int main(void) {
     if (check(relay_result, own_result, b | 1, b | 1)) return 6;
     calls = 0;
     if (!relay_empty(context, 0) || relay_empty(context, a) || calls) return 9;
+    if (check(choose_option, own_option, a, 0)) return 10;
+    if (check(choose_result, own_result, a | 1, b | 1)) return 11;
+    calls = 0;
+    if (choose_option(context, 0, b, 1) != b || calls != 1 ||
+        action || observed != b) return 12;
     fail = 1;
     calls = 0;
     if (relay_option(context, a, 0, 1) || calls != 1 || failures != 1 ||
@@ -58,5 +65,17 @@ int main(void) {
     *context = calls = 0;
     if (relay_result(context, a, b | 1, 0) || calls != 1 || failures != 2 ||
         site != 1 || observed != (b | 1) || action) return 8;
+    // A pending panic must stop the caller immediately after token_empty,
+    // before taking either branch or retaining either argument.
+    calls = 0;
+    if (relay_empty(context, 0) || calls || failures != 3 || site != 2) return 13;
+    if (choose_option(context, 0, b, 1) || calls || failures != 4 || site != 3) return 14;
+    // A failure in pick_* propagates through the relay and then the chooser.
+    *context = calls = 0;
+    if (choose_option(context, a, b, 0) || calls != 1 || failures != 6 ||
+        prior != 0 || site != 4 || observed != b || action) return 15;
+    *context = calls = 0;
+    if (choose_result(context, a, b | 1, 0) || calls != 1 || failures != 8 ||
+        prior != 1 || site != 5 || observed != (b | 1) || action) return 16;
     return *context != 2;
 }

@@ -2780,7 +2780,7 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2759 retains and 1659 release calls to the
+checks, 214 appends, 34 reference stores, 2776 retains and 1659 release calls to the
 real runtime. Of these calls, 324 retains and 210 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -3774,7 +3774,7 @@ the [C test](../tests/forward.c) with its test runtime on x86-64 Linux.
 
 ```bash
 scripts/archive-object.sh target/forward.ccoil --closure \
-    'relay_option,relay_result,relay_empty,pick_option$own,pick_result$own' \
+    'relay_option,relay_result,relay_empty,choose_option,choose_result,pick_option$own,pick_result$own' \
     x86_64 target/relay.o --coil-unwind relay_bail --optimize --debug-lines --unwind-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/forward.c target/relay.o -o target/check-relay
 target/check-relay
@@ -3792,12 +3792,26 @@ owner to its caller, with no second retain. If the context indicates a
 panic, the relay reports reason zero at its call site and returns a zero
 placeholder. Check the context to distinguish a panic from `None`.
 
-For a managed return the adapter accepts a final call in a single-block
-borrowed function. It must return the exact call result. The callee must
-also borrow its arguments and its MIR result encoding must match the
-wrapper's. A scalar result works too. For example, `relay_empty(context,
-item)` passes an option to `token_empty` and returns a Boolean without
-any reference-count operations.
+A borrowed function returning a one-word option or result can choose a
+different source on each branch. The helper and caller must agree on
+the MIR encoding. A call that produces an owner must be the last
+instruction of its block and the block must return that exact result.
+A call returning a single scalar can run earlier, including as the
+condition of a branch.
+
+For example, call `choose_option(context, a, b, first)` with the same
+encoded words as `pick_option`.
+
+* If `token_empty(a)` is true, the function retains and returns `b`
+  regardless of `first`.
+* Otherwise it returns the owner from `relay_option(a, b, first)`.
+  The relay and the caller both check the context before returning.
+
+Similarly, `choose_result` returns the retained first input when `first`
+is true and calls `relay_result` otherwise. Both preserve the error bit.
+If a helper panics, every calling frame reports its own call site, from
+the innermost caller out. The [runtime test](../tests/forward.c) checks
+that a pending panic after the predicate skips both arms.
 
 #### Consume an option or result
 

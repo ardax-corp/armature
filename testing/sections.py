@@ -1375,9 +1375,11 @@ def niche_owned_body(archive, name):
 
 
 def relay_checks(header, bodies, options):
-    def call(target, first=0, extra=0):
-        label, = struct.unpack_from("<I", bodies[target], len(target) + 8)
-        return struct.pack("<BIB6I", 8, 3, extra, 0, label, 3, first, 1, 2)
+    def label(target):
+        return struct.unpack_from("<I", bodies[target], len(target) + 8)[0]
+
+    def call(target, first=0, extra=0, dst=3):
+        return struct.pack("<BIB6I", 8, dst, extra, 0, label(target), 3, first, 1, 2)
 
     for suffix, kind, other in [("option", 4, "result"), ("result", 5, "option")]:
         relay = "relay_" + suffix
@@ -1408,6 +1410,39 @@ def relay_checks(header, bodies, options):
         reject(data.replace(types, wrong), "expected managed MIR call result", names, *options)
         wrong = direct + struct.pack("<BBIBI", 2, 1, 0, 0, 0)
         reject(data.replace(direct + ret, wrong), "wrong retained MIR return", names, *options)
+
+    # One arm returns an owner from a call, the other retains an input.
+    # The call result cannot escape to a successor or survive another effect.
+    data = header + struct.pack("<I", len(bodies)) + b"".join(bodies.values())
+    names = ",".join(bodies)
+    for suffix, dst, arg in [("option", 8, 1), ("result", 7, 0)]:
+        direct = call("relay_" + suffix, dst=dst)
+        ret = struct.pack("<BBIBI", 2, 1, dst, 0, 0)
+        retain = struct.pack("<BIIB", 52, dst + 1, arg, 0)
+        arm = struct.pack("<II", 1, 1) + direct + ret
+        assert data.count(arm) == data.count(retain) == 1
+        reject(data.replace(direct + ret, direct + struct.pack("<BI", 0, 2)),
+               "expected exactly one retain", names, *options)
+        reject(data.replace(direct + ret, direct + struct.pack("<BBIBI", 2, 1, arg, 0, 0)),
+               "wrong retained MIR return", names, *options)
+        reject(data.replace(arm, struct.pack("<II", 1, 2) + direct + retain + ret),
+               "expected final managed MIR call", names, *options)
+        reject(data.replace(retain, struct.pack("<BIIB", 52, dst + 1, dst, 0)),
+               "expected MIR niche parameter", names, *options)
+
+    predicate = struct.pack("<BIB4I", 8, 3, 0, 0, label("token_empty"), 1, 0)
+    branch = struct.pack("<B3I", 1, 3, 2, 1)
+    assert data.count(predicate + branch) == 1
+    # A predicate helper cannot introduce a second word with an unknown
+    # ownership protocol before the selector branches.
+    pair = struct.pack("<BIB5I", 8, 3, 1, 4, 0, label("token_empty"), 1, 0)
+    reject(data.replace(predicate + branch, pair + branch),
+           "expected single managed MIR call result", names, *options)
+    wrong = predicate[:-4] + struct.pack("<I", 2)
+    reject(data.replace(predicate + branch, wrong + branch),
+           "managed MIR call signature mismatch", names, *options)
+    reject(data.replace(predicate + branch, predicate + struct.pack("<B3I", 1, 0, 2, 1)),
+           "unsupported MIR type 4", names, *options)
 
 
 def forward_checks():
@@ -1464,8 +1499,9 @@ def forward_checks():
         for suffix, flags in (("", []), ("-opt", ["--optimize"])):
             run = subprocess.run(command + options + flags, capture_output=True, check=True)
             rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
-            assert [source[r[4]:r[5]] for r in rows] == [
-                b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"token_empty(item)"]
+            assert [source[r[4]:r[5]].rstrip() for r in rows] == [
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"token_empty(item)",
+                b"token_empty(a)", b"relay_option(a, b, first)", b"relay_result(a, b, first)"]
             Path(f"target/{arch}-forward{suffix}.o").write_bytes(run.stdout)
 
 
