@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2887 retains and 1719 release calls to the
-real runtime. Of these calls, 342 retains and 228 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 2938 retains and 1770 release calls to the
+real runtime. Of these calls, 351 retains and 237 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3866,6 +3866,40 @@ and two immediate return blocks. The adapter verifies the branch that
 guards each payload conversion. No cleanup hook is needed because
 neither arm makes another fallible call. If the helper panics, the
 caller propagates the panic before touching the payload or fallback.
+
+#### Read a field from a temporary payload
+
+Use the same archive with `--coil-unwind` and `--defer`. The field guard
+can fail while the function still owns the selected value. Link the
+[test runtime](../tests/tag_fields.c) to exercise both failure paths.
+
+```bash
+scripts/archive-object.sh target/forward.ccoil --closure picked_x,failure_x,success_x \
+    x86_64 target/tag_fields.o --coil-unwind panic --defer queue_cleanup \
+    --debug-lines --unwind-tables --optimize
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/tag_fields.c target/tag_fields.o -o target/check-fields
+target/check-fields
+```
+
+All three readers take `(context, a, b, first)` and borrow their inputs.
+The helper selects the first word when `first` is true. The reader
+returns the selected token's integer field `x` on a match and `-1` on
+a miss. Use `picked_x` for `Some`, `failure_x` for `Err` and `success_x`
+for `Ok`. The reader releases the original encoded word on either
+normal path. A miss skips the field load.
+
+The call and the field read have separate panic sites. The cleanup
+hook receives one word in both cases.
+
+| Failure | Word to copy into the cleanup queue |
+| --- | --- |
+| The helper panics before returning an owner | Zero |
+| The field guard rejects the object layout or slot | The original selected word, including its tag |
+
+After reporting the panic, release each queued nonzero word once with
+Coil's reference counter. Follow the [cleanup rules](#propagate-a-panic-to-coil)
+and check the context before using the scalar result. The untagged
+address used for the load never replaces the cleanup word.
 
 #### Consume an option or result
 

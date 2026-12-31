@@ -117,6 +117,30 @@ fn picked_success(
     return fallback;
 }
 
+#[inline(never)]
+fn picked_x(Option<Token> a, Option<Token> b, bool first) -> int {
+    if let Some(t) = pick_option(a, b, first) {
+        return t.x;
+    }
+    return -1;
+}
+
+#[inline(never)]
+fn failure_x(Result<Token, Token> a, Result<Token, Token> b, bool first) -> int {
+    if let Err(t) = pick_result(a, b, first) {
+        return t.x;
+    }
+    return -1;
+}
+
+#[inline(never)]
+fn success_x(Result<Token, Token> a, Result<Token, Token> b, bool first) -> int {
+    if let Ok(t) = pick_result(a, b, first) {
+        return t.x;
+    }
+    return -1;
+}
+
 fn main() {
     let a = new Token(7);
     let b = new Token(9);
@@ -135,6 +159,9 @@ fn main() {
     println(picked_value(some, none, true, b).x.show())?;
     println(picked_failure(good, bad, false, a).x.show())?;
     println(picked_success(good, bad, true, b).x.show())?;
+    println(picked_x(some, none, true).show())?;
+    println(failure_x(good, bad, false).show())?;
+    println(success_x(good, bad, true).show())?;
     println(relay_empty(none).show())?;
     if let Some(point) = relay_option(some, none, true) {
         println(point.x.show())?;

@@ -3577,14 +3577,7 @@ impl Reader {
         Vec<Unwrap> unwraps,
     ) -> Result<(int, bool), string> {
         if count == 2 {
-            self.expect(53)?;
-            let token = self.value(Width::Bool)?;
-            if self.word()? != owner {
-                raise "wrong MIR niche release";
-            }
-            self.expect(0)?;
-            let _ = self.home_words.insert(token);
-            self.runtime_count(block, handler, context, owner, 1);
+            self.niche_drop(block, owner, context, handler)?;
             self.expect(52)?;
             let _ = self.value(Width::Bool)?;
             let fallback = self.word()?;
@@ -3592,6 +3585,69 @@ impl Reader {
             self.expect(0)?;
             return Ok((fallback, false));
         }
+        let payload = self.niche_cast(block, owner, count, unwraps)?;
+        return Ok((payload, true));
+    }
+
+    fn niche_drop(Source block, int owner, int context, string handler) -> Result<unit, string> {
+        self.expect(53)?;
+        let token = self.value(Width::Bool)?;
+        if self.word()? != owner {
+            raise "wrong MIR niche release";
+        }
+        self.expect(0)?;
+        let _ = self.home_words.insert(token);
+        self.runtime_count(block, handler, context, owner, 1);
+        return Ok(());
+    }
+
+    // The address is untagged, but both normal release and unwind
+    // cleanup must consume the original encoded owner.
+    fn niche_field(
+        Source block,
+        int owner,
+        int count,
+        int context,
+        string handler,
+        Vec<Unwrap> unwraps,
+        Width width,
+        Trace trace,
+    ) -> Result<int, string> {
+        if count == 2 {
+            self.niche_drop(block, owner, context, handler)?;
+            if scalar(self.octet()?)? != width {
+                raise "wrong MIR niche fallback type";
+            }
+            let lo = self.word()?;
+            let hi = self.word()?;
+            let bits = lo | (hi << 32);
+            if width == Width::Bool && bits != 0 && bits != 1 {
+                raise "invalid MIR Boolean";
+            }
+            let dst = self.value(width)?;
+            block.nodes.push(Node::Const(width, bits));
+            block.outputs.push(dst);
+            return Ok(dst);
+        }
+        let payload = self.niche_cast(block, owner, count - 2, unwraps)?;
+        self.expect(11)?;
+        let dst = self.value(width)?;
+        if self.word()? != payload {
+            raise "wrong MIR niche field source";
+        }
+        let slot = self.temporary(block, Node::Const(Width::I64, self.word()?));
+        let site = self.temporary(block, Node::Const(Width::I64, trace.record(dst)));
+        let address = self.temporary(
+            block,
+            Node::Direct(handler + "!field", [payload, slot, site, owner], Width::I64),
+        );
+        self.load_word(block, width, address, 0);
+        block.outputs.push(dst);
+        self.niche_drop(block, owner, context, handler)?;
+        return Ok(dst);
+    }
+
+    fn niche_cast(Source block, int owner, int count, Vec<Unwrap> unwraps) -> Result<int, string> {
         let kind = self.data[self.types + owner] as int;
         let src = owner;
         if count == 3 && kind == 5 {
@@ -3627,7 +3683,7 @@ impl Reader {
         unwraps.push(new Unwrap(block.label, dst, owner, kind, src != owner));
         block.nodes.push(Node::Apply(Binary::Or, src, src));
         block.outputs.push(dst);
-        return Ok((dst, true));
+        return Ok(dst);
     }
 
     // A forwarded word must already carry the declared tag encoding.
@@ -4920,7 +4976,22 @@ impl Reader {
             let payload_start = -1;
             let payload_count = 0;
             let consumed = 0;
-            if split_owner >= 0 {
+            let field_result = -1;
+            let first_owner = -1;
+            if split_owner >= 0 && scalar_return {
+                field_result = self.niche_field(
+                    block,
+                    split_owner,
+                    count,
+                    context,
+                    handler,
+                    unwraps,
+                    result,
+                    trace,
+                )?;
+                products = true;
+                consumed = count;
+            } else if split_owner >= 0 {
                 let (value, moved) = self.niche_exit(
                     entry,
                     block,
@@ -6216,6 +6287,9 @@ impl Reader {
                         niche_owner = lo;
                     } else if scalar_return && (call_kind == 4 || call_kind == 5) {
                         niche_owner = lo;
+                        if index == 0 && i == 0 && n == 3 && high == 255 {
+                            first_owner = lo;
+                        }
                         tested_owner = false;
                     } else if heap_return || (niche_result && call_kind == kind) {
                         // Only the return of this block can consume the
@@ -6665,6 +6739,21 @@ impl Reader {
                     block.inputs.push(choice.dst);
                 }
             }
+            if first_owner >= 0 &&
+               niche_owner == first_owner &&
+               tested_owner &&
+               retention == Retention::Cleanup {
+                // The producer can fail before its result becomes live.
+                // Keep one cleanup slot on every trap edge, zero at the call
+                // and the selected word at the checked field address.
+                let empty = self.next;
+                self.next += 1;
+                block.nodes = prepend(Node::Const(Width::I64, 0), block.nodes);
+                block.outputs = prepend(empty, block.outputs);
+                block = child_guards(block, handler, Vec::new(), 1, 0, empty, 1, empty)?;
+                child_homes = 1;
+                split_owner = first_owner;
+            }
             if split_owner >= 0 && index == 0 {
                 if niche_owner != split_owner || !tested_owner {
                     raise "expected live MIR niche owner";
@@ -6834,6 +6923,9 @@ impl Reader {
                     returned = true;
                 } else if scalar_return {
                     block.operand = self.value(result)?;
+                    if field_result >= 0 && block.operand != field_result {
+                        raise "wrong MIR niche field return";
+                    }
                     if retained >= 0 {
                         if block.operand != retained {
                             raise "wrong MIR reduction return";

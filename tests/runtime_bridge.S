@@ -172,6 +172,9 @@ array_body OWN_STATUS, status$own, construct
 four_args PICKED_VALUE, picked_value, forward
 four_args PICKED_FAILURE, picked_failure, forward
 four_args PICKED_SUCCESS, picked_success, forward
+three_args PICKED_X, picked_x, forward
+three_args FAILURE_X, failure_x, forward
+three_args SUCCESS_X, success_x, forward
 three_args PICKED_EMPTY, picked_empty, forward
 three_args PICKED_ERROR, picked_error, forward
 three_args CHOOSE_OPTION, choose_option, forward

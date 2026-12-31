@@ -43,7 +43,7 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
-for mode in niche niche-opt forward forward-opt; do
+for mode in niche niche-opt forward forward-opt tag_fields tag_fields-opt; do
     cc -std=c11 -O2 -Wall -Wextra -Werror "tests/${mode%-opt}.c" "target/$host-$mode.o" -o "target/check-$mode"
     "target/check-$mode"
 done

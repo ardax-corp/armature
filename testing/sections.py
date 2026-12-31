@@ -1539,8 +1539,58 @@ def payload_checks(header, bodies, options):
                    struct.pack("<BBBIII", 3, 7, 5, 10, 0, 9), "wrong MIR niche transfer")
 
 
+def tag_field_checks(header, bodies):
+    # The field load needs the original owner on its failure edge. A
+    # failed producer instead queues an empty slot.
+    options = ["--coil-unwind", "panic", "--defer", "queue_cleanup"]
+    readers = ["picked_x", "failure_x", "success_x"]
+    for name, producer, flag, cast, drop, miss in [
+        ("picked_x", "pick_option", 4, 5, 9, 8),
+        ("failure_x", "pick_result", 7, 10, 14, 13),
+        ("success_x", "pick_result", 7, 8, 12, 11),
+    ]:
+        body = bodies[name]
+        prefix = header + struct.pack("<I", 2) + bodies[producer]
+        names = producer + "," + name
+        for mode in (["--coil-rc"], options[:2]):
+            reject(prefix + body, "missing MIR niche release", names, *mode)
+
+        def change(old, new, diagnostic):
+            assert body.count(old) == 1
+            reject(prefix + body.replace(old, new), diagnostic, names, *options)
+
+        branch = struct.pack("<B3I", 1, flag, 1, 2)
+        change(branch, struct.pack("<B3I", 1, flag, 2, 1), "unguarded MIR niche payload")
+        load = struct.pack("<B3I", 11, cast + 1, cast, 0)
+        change(load, struct.pack("<B3I", 11, cast + 1, 3, 0), "wrong MIR niche field source")
+        release = struct.pack("<BIIB", 53, drop, 3, 0)
+        change(release, struct.pack("<BIIB", 53, drop, cast, 0), "wrong MIR niche release")
+        change(struct.pack("<BIIB", 53, miss, 3, 0), struct.pack("<BIIB", 53, miss, 1, 0),
+               "wrong MIR niche release")
+        change(load + release, release + load, "unexpected MIR tag")
+        change(release + struct.pack("<BBI", 2, 1, cast + 1),
+               release + struct.pack("<BBI", 2, 1, miss - 1), "wrong MIR niche field return")
+
+    group = readers + ["pick_option", "pick_result"]
+    path = Path("target/tag_fields.cnmir")
+    path.write_bytes(header + struct.pack("<I", len(group)) + b"".join(bodies[n] for n in group))
+    source = Path("adapters/fixtures/forward.coil").read_bytes()
+    for arch in ("x86_64", "aarch64", "riscv64"):
+        for suffix, flags in (("", []), ("-opt", ["--optimize"])):
+            run = subprocess.run(["target/test-section", arch, ",".join(group), path, *options,
+                                  *flags], capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]].strip() for r in rows] == [
+                b"pick_option(a, b, first)", b"return t.x", b"pick_result(a, b, first)", b"return t.x",
+                b"pick_result(a, b, first)", b"return t.x"]
+            Path(f"target/{arch}-tag_fields{suffix}.o").write_bytes(run.stdout)
+    for name in readers:
+        del bodies[name]
+
+
 def forward_checks():
     header, bodies = fixture_bodies("forward")
+    tag_field_checks(header, bodies)
     archive = Path("target/forward.ccoil").read_bytes()
     prefix = header + struct.pack("<I", 1)
     for name, kind, opposite in [("pick_option", 4, 5), ("pick_result", 5, 4)]:
