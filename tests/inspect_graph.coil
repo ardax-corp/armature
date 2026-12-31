@@ -9,6 +9,8 @@ use armature::inspect::BlockPoint;
 use armature::inspect::Point;
 use armature::inspect::Watch;
 use armature::inspect::compile_graph;
+use armature::inspect::Statement;
+use armature::inspect::compile_call_statements;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -271,6 +273,20 @@ test("RV64 long conditional replay publishes only final inspection offsets") {
         assert!(rows[i].line == i + 1 && pc + 4 <= bytes.len());
         assert!(bytes[pc] == 0x13 && bytes[pc + 1] == 0 && bytes[pc + 2] == 0 && bytes[pc + 3] == 0);
     }
+
+    // A call in the last block shifts when the earlier branch widens.
+    // Recording both attempts would duplicate or overlap its save scopes.
+    let call = done.push(Node::Direct("observe", [0], w));
+    let sum = done.push(Node::Apply(Binary::Add, 0, call));
+    done.exit = Exit::Return(sum);
+    g.blocks[2] = done;
+    let range = new Statement(2, new Point(call, "long.coil", 1, 0, [x]), sum);
+    let traced = compile_call_statements(TargetSpec::parse("riscv64")?, g, [range])?;
+    let spans = traced.scopes(0);
+    let site = traced.artifact.relocations[0].offset;
+    assert!(spans.len() == 2 && spans[0].start == traced.rows(0)[0].offset);
+    assert!(spans[0].end == spans[1].start && spans[1].start <= site && site < spans[1].end);
+    assert!(matches!(Location::Relative(2, 0), spans[1].variables[0].location));
 }
 
 test("a watched comparison is materialized before a branch that normally fuses it") {

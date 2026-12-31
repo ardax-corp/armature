@@ -428,6 +428,7 @@ impl GraphBody for ScalarBody {
             if let Some(points) = markers {
                 // A long-branch retry rewrites the whole body.
                 points.ranges.clear();
+                points.frames.clear();
             }
         }
         return marked_nodes(

@@ -23,7 +23,8 @@ Object and Linux JIT clients can [describe local variables](docs/modules.md#insp
 in registers, stack slots or constants. For scalar functions and [control-flow graphs](docs/modules.md#inspect-branches-and-loops),
 [watch values by ID at selected lines](docs/modules.md#inspect-allocated-values)
 and let Armature find their locations. To keep locals visible while stepping
-through instructions, request [statement ranges](docs/modules.md#step-through-a-statement).
+through instructions, request [statement ranges](docs/modules.md#step-through-a-statement)
+or [track saved values across calls](docs/modules.md#step-over-a-call).
 For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking),
 [macOS compact unwind](docs/modules.md#macos-compact-unwind) and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).
 

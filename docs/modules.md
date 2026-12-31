@@ -624,17 +624,55 @@ LLVM, QEMU and the AArch64 and RV64 cross compilers.
   If an operation is the last use, end the range **before** that operation.
   The allocator may reuse its operand's register for the result as early
   as the first instruction. Use a marker there to inspect the operand.
-- Split ranges around calls, shifts, rotations, integer division and
-  remainder, high-half multiplication, byte swaps and population counts.
+- With `compile_statements`, split ranges around calls or use
+  [call statements](#step-over-a-call). Both APIs require splits around
+  shifts, rotations, integer division and remainder, high-half
+  multiplication, byte swaps and population counts.
   The built-in policy conservatively excludes these operations across all
   targets. Ordinary scalar arithmetic, floating-point division, comparisons,
   conversions, loads and stores can be covered.
 - For a custom backend use
   `compile_statements_with(profile, graph, statements, coff, safe)`.
-  Supply a predicate of type `fn(Node) -> bool` that accepts an operation
-  only when every instruction preserves the stack pointer and the homes
-  of values live through the operation. Restoring them at the end alone
-  is insufficient. The predicate runs only inside an extended range.
+  Supply a predicate of type `fn(Node) -> bool`. For non-call operations,
+  accept only those where every instruction preserves the stack pointer
+  and the homes of values live through the operation. Restoring them at
+  the end alone is insufficient. The predicate runs only inside an
+  extended range. See below for the scalar call contract.
+
+### Step over a call
+
+Use `armature::inspect::compile_call_statements(spec, graph, statements)?`
+with the same [statement ranges](#step-through-a-statement) when a watch
+must stay visible across a named call or a function pointer call. The
+[example](../examples/inspect_calls.coil) passes arguments on the stack,
+swaps the order of two input pairs and calls a callback with the first
+result. Use GDB's `nexti` and `info locals` to follow the caller through
+argument preparation and result capture.
+
+1. Start the statement at or before the call's value ID. Set `until` to
+   the next ID to cover just the call when starting at the call itself.
+   A statement can include several calls in one block.
+2. Watch inputs that have another use at or after `until`. For an input
+   consumed by the call, use a marker before it. For the result, start a
+   new statement after the call.
+3. Pass **all** of `inspected.rows(id)` and `inspected.scopes(id)` to the
+   writer. There is one line row per statement. A statement can have
+   several adjacent scopes. Do not pair the two lists by index.
+
+Armature records where the stack pointer changes and when register saves
+finish. It adjusts existing spill offsets and describes saved registers
+in their temporary slots until the outgoing frame is released. Constants
+and registers retained across the call keep their original locations.
+These records describe caller instructions. Inspecting a suspended caller
+from inside a callee also requires working [unwind information](#linux-stack-walking).
+
+Run `scripts/check-inspect-calls.sh --cross` with the same tools as the
+statement example. To opt in on a custom target, the `safe` predicate
+for `compile_statements_with` may accept scalar calls when the target
+uses the shared scalar save layout. Its frame adjustment must update SP
+once, in the last instruction of each adjustment. Save stores must leave
+live registers intact until the last store, and the slots must stay valid
+through restoration.
 
 ## Inspect local variables
 

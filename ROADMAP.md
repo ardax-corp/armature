@@ -381,8 +381,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Inspection points](docs/modules.md#inspect-allocated-values) derive
    locations from scalar allocation across [branches and loops](docs/modules.md#inspect-branches-and-loops).
    [Statement ranges](docs/modules.md#step-through-a-statement) keep live
-   scalar watches visible through operations with stable locations. Extend
-   coverage to changing locations across calls and inline scopes. Check
+   scalar watches visible through operations with stable locations.
+   [Call statements](docs/modules.md#step-over-a-call) follow values between
+   registers and temporary save slots. Extend tracking to inline scopes
+   and other temporary register changes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.

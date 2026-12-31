@@ -74,6 +74,7 @@ jobs:
           scripts/check-inspect-values.sh --cross
           scripts/check-inspect-graph.sh --cross
           scripts/check-inspect-statements.sh --cross
+          scripts/check-inspect-calls.sh --cross
           scripts/check-windows-locals.sh
       - run: scripts/check-jit-debug.sh
         env:

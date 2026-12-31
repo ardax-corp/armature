@@ -45,6 +45,8 @@ use armature::branches::parallel;
 use armature::branches::prepare_moves;
 use armature::branches::register_moves;
 use armature::calls::begin_call;
+use armature::calls::reserve_call;
+use armature::calls::transfer_live;
 use armature::calls::end_call;
 use armature::calls::count_live;
 use armature::calls::source;
@@ -494,7 +496,7 @@ fn stack_relay(
     if f.result == Width::Bool {
         gp[n] = m.abi.result;
     }
-    mixed_call(code, m, t, widths, gp, regs, pointer, inputs, name, node, n, 0, 0)?;
+    mixed_call(code, m, t, widths, gp, regs, pointer, inputs, name, node, n, 0, 0, None)?;
     m.ret(code);
     return Ok(Some(code.artifact()));
 }
@@ -711,12 +713,27 @@ fn scalar_nodes(
     return marked_nodes(code, m, t, nodes, widths, plan, local_base, aligned_base, None);
 }
 
+// Instruction boundaries in one outgoing frame. Bases and depth are
+// byte offsets. Save masks use physical register numbers, not DWARF IDs.
+class CallFrame {
+    pub statement: int,
+    pub allocated: int,
+    pub saved: int,
+    pub released: int,
+    pub depth: int,
+    pub gp_base: int,
+    pub fp_base: int,
+    pub gp_mask: int,
+    pub fp_mask: int,
+}
+
 // A marker never runs inside an argument shuffle or a temporary call
 // frame. Flush pending integer instructions before recording its range.
 shared class Markers {
     pub bounds: Vec<(int, int)>,
     pub emit: fn(Code) -> unit,
     pub ranges: Vec<(int, int)>,
+    pub frames: Vec<CallFrame>,
 }
 
 impl Markers {
@@ -852,6 +869,7 @@ fn marked_nodes(
                 id,
                 live,
                 fp_live[call_index],
+                markers,
             )?;
             call_index = call_index + 1;
             id = id + 1;
@@ -1358,6 +1376,7 @@ fn mixed_call(
     int id,
     int live,
     int fp_live,
+    Option<Markers> markers,
 ) -> Result<unit, Error> {
     if is_packed_call(node) {
         return packed_call(code, m, t, widths, gp, regs, pointer, inputs, name, id, live, fp_live);
@@ -1385,8 +1404,11 @@ fn mixed_call(
         saved_buffer = low;
         low = low + 1;
     }
-    let words = begin_call(code, m, low, live);
+    let words = reserve_call(code, m, low, live);
+    let allocated = code.offset();
+    transfer_live(code, m, low, live, true);
     float_saves(code, t, fp_base, fp_live, true);
+    let saved = code.offset();
     if extra > 0 {
         if let Some(hooks) = t.hooks {
             if let Some(uses) = hooks.uses {
@@ -1500,6 +1522,29 @@ fn mixed_call(
     }
     float_saves(code, t, fp_base, fp_live, false);
     end_call(code, m, low, live, words);
+    if let Some(points) = markers {
+        let i = points.ranges.len() - 1;
+        if i >= 0 && words > 0 {
+            let (_, end) = points.ranges[i];
+            if end < 0 {
+                points
+                    .frames
+                    .push(
+                        new CallFrame(
+                            i,
+                            allocated,
+                            saved,
+                            code.offset(),
+                            words * 8,
+                            low * 8,
+                            fp_base,
+                            live,
+                            fp_live,
+                        ),
+                    );
+            }
+        }
+    }
     return Ok(());
 }
 

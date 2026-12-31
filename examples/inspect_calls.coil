@@ -1,0 +1,96 @@
+// Keep input variables visible throughout two different ABI shuffles.
+//   call direct_mix with swapped operands and stack arguments
+//   call the callback with the first result and both input pairs
+//   combine the two results with all four original operands
+//   return the final value
+use armature::coff::Module as Coff;
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_call_statements;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::ObjectFormat;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn span(int before, int until, int line, Vec<Watch> values) -> Statement {
+    let point = new Point(before, "examples/inspect_calls.coil", line, 6, values);
+    return new Statement(0, point, until);
+}
+
+fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
+    let w = Width::I64;
+    let d = Width::F64;
+    let b = Block::new([w, d, w, d, w]);
+    // Nine integer arguments exceed the register budget on every target.
+    let direct = b.push(Node::Direct("direct_mix", [2, 3, 0, 1, 2, 0, 2, 0, 2, 0, 2], d));
+    let indirect = b.push(Node::Call(4, [2, direct, 0, 3, 1], w));
+    let pair = b.push(Node::Apply(Binary::Add, 0, 2));
+    let total = b.push(Node::Apply(Binary::Add, pair, indirect));
+    let amount = b.push(Node::Convert(Conversion::ToF64(Extension::Signed), total));
+    let rates = b.push(Node::Float(FloatOp::Add, 1, 3));
+    let subtotal = b.push(Node::Float(FloatOp::Add, direct, rates));
+    let result = b.push(Node::Float(FloatOp::Add, subtotal, amount));
+    b.exit = Exit::Return(result);
+
+    let i = Scalar::I64;
+    let fp = Scalar::F64;
+    let inputs: Vec<Watch> = [
+        new Watch(0, "first", i),
+        new Watch(1, "rate", fp),
+        new Watch(2, "second", i),
+        new Watch(3, "scale", fp),
+    ];
+    let callback: Vec<Watch> = Vec::new();
+    for input in inputs {
+        callback.push(input);
+    }
+    callback.push(new Watch(direct, "mix", fp));
+    let end = b.params.len() + b.nodes.len();
+    let statements: Vec<Statement> = [
+        span(direct, indirect, 2, inputs),
+        span(indirect, pair, 3, callback),
+        span(pair, pair, 4, [new Watch(indirect, "delta", i), new Watch(direct, "mix", fp)]),
+        span(end, end, 5, [new Watch(result, "answer", fp)]),
+    ];
+    let inspected = compile_call_statements(spec, new Graph([b], d), statements)?;
+    if spec.format() == ObjectFormat::Coff {
+        let m = Coff::x86_64();
+        let id = match m.define_frame_artifact("inspect_calls", inspected.artifact) {
+            Ok(index) => index,
+            Err(_) => {
+                raise "cannot define framed calls example";
+            },
+        };
+        return m.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+    }
+    let writer = spec.open_locals(false)?;
+    let id = match writer.object.define_artifact("inspect_calls", inspected.artifact) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define calls example";
+        },
+    };
+    return writer.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(TargetSpec::parse(argv[1])?)?).is_err() {
+        raise "cannot write calls example";
+    }
+}

@@ -165,6 +165,8 @@ objects. The loader rebases the ranges separately for each mapping.
 For [inspection points](modules.md#inspect-allocated-values), add
 `inspected.artifact` with `define_artifact` on an unframed image module.
 Pass `inspected.rows(id)` and `inspected.scopes(id)` using the ID it returns.
+A [statement spanning a call](modules.md#step-over-a-call) can produce
+several scopes for one source row. Preserve both lists independently.
 Close the handle to unregister the debug image. Invalid scopes return
 `LoadError::SourceMap` before publication.
 

@@ -29,6 +29,8 @@ use armature::graph::exit_inputs;
 use armature::scalar_graph::GraphMarkers;
 use armature::scalar_graph::emit_marked_graph;
 use armature::fp::Markers;
+use armature::fp::CallFrame;
+use armature::calls::count_live;
 use armature::fp::ScalarPlan;
 use armature::stack::FIRST_SLOT;
 use armature::simplify::signed_value;
@@ -64,32 +66,24 @@ class Statement {
     pub until: int,
 }
 
-class Site {
-    pub start: int,
-    pub end: int,
-    pub path: string,
-    pub line: int,
-    pub column: int,
-    pub variables: Vec<Variable>,
-}
-
 class Inspection {
     pub artifact: Artifact,
-    sites: Vec<Site>,
+    lines: Vec<Line>,
+    locals: Vec<Scope>,
 }
 
 impl Inspection {
     pub fn rows(int id) -> Vec<Line> {
-        let rows: Vec<Line> = Vec::with_capacity(self.sites.len());
-        for s in self.sites {
-            rows.push(new Line(id, s.start, s.path, s.line, s.column));
+        let rows: Vec<Line> = Vec::with_capacity(self.lines.len());
+        for s in self.lines {
+            rows.push(new Line(id, s.offset, s.path, s.line, s.column));
         }
         return rows;
     }
 
     pub fn scopes(int id) -> Vec<Scope> {
-        let scopes: Vec<Scope> = Vec::with_capacity(self.sites.len());
-        for s in self.sites {
+        let scopes: Vec<Scope> = Vec::with_capacity(self.locals.len());
+        for s in self.locals {
             scopes.push(new Scope(id, s.start, s.end, s.variables));
         }
         return scopes;
@@ -252,6 +246,104 @@ fn locate(Profile target, Block f, ScalarPlan plan, Watch v) -> Result<Location,
     return Ok(Location::Register(reg));
 }
 
+// While saving registers, the old registers still hold their values.
+// Once all stores finish, the saved copies remain valid through argument
+// shuffling, the call, result capture and the final stack adjustment.
+fn in_frame(
+    int stack,
+    ScalarPlan plan,
+    Watch watch,
+    Location home,
+    CallFrame frame,
+    bool saved,
+) -> Location {
+    if let Location::Relative(_, offset) = home {
+        return Location::Relative(stack, offset + frame.depth);
+    }
+    if saved {
+        if let Location::Register(_) = home {
+            let fp = floating(storage(watch.kind));
+            let reg = if fp {
+                plan.regs[watch.id]
+            } else {
+                plan.gp[watch.id]
+            };
+            let mask = if fp {
+                frame.fp_mask
+            } else {
+                frame.gp_mask
+            };
+            let bit = 1 << reg;
+            if (mask & bit) != 0 {
+                let base = if fp {
+                    frame.fp_base
+                } else {
+                    frame.gp_base
+                };
+                return Location::Relative(stack, base + 8 * count_live(mask & (bit - 1)));
+            }
+        }
+    }
+    return home;
+}
+
+fn frame_variables(
+    int stack,
+    ScalarPlan plan,
+    Point p,
+    Vec<Variable> homes,
+    CallFrame frame,
+    bool saved,
+) -> Vec<Variable> {
+    // Most register-only statements keep their homes throughout the save
+    // sequence. Allocate a replacement list only at the first change.
+    let values: Vec<Variable> = Vec::new();
+    for i in 0..homes.len() {
+        let v = homes[i];
+        let loc = in_frame(stack, plan, p.values[i], v.location, frame, saved);
+        if loc == v.location {
+            if values.len() > 0 {
+                values.push(v);
+            }
+            continue;
+        }
+        if values.len() == 0 {
+            values = Vec::with_capacity(homes.len());
+            for j in 0..i {
+                values.push(homes[j]);
+            }
+        }
+        values.push(new Variable(v.name, v.kind, loc));
+    }
+    return if values.len() == 0 {
+        homes
+    } else {
+        values
+    };
+}
+
+// Emit a new lexical block only when at least one location changes.
+fn add_scope(Vec<Scope> scopes, int first, int start, int end, Vec<Variable> values) {
+    if start >= end {
+        return;
+    }
+    if scopes.len() > first {
+        let previous = scopes[scopes.len() - 1];
+        let same = true;
+        for i in 0..values.len() {
+            if previous.variables[i].location != values[i].location {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            scopes[scopes.len() - 1] = new Scope(0, previous.start, end, previous.variables);
+            return;
+        }
+    }
+    scopes.push(new Scope(0, start, end, values));
+}
+
 fn compile_statements_with(
     Profile target,
     Graph g,
@@ -282,7 +374,17 @@ fn compile_statements_with(
             cursor = cursor + 1;
         }
         let bounds = validate(b, types[index], points, first, cursor, coff, safe)?;
-        blocks.push(Some(new Markers(bounds, target.marker, Vec::with_capacity(cursor - first))));
+        blocks
+            .push(
+                Some(
+                    new Markers(
+                        bounds,
+                        target.marker,
+                        Vec::with_capacity(cursor - first),
+                        Vec::new(),
+                    ),
+                ),
+            );
     }
     if cursor != points.len() {
         raise "inspection block IDs must exist and be in increasing order";
@@ -302,7 +404,8 @@ fn compile_statements_with(
             raise "could not lower inspection graph";
         },
     };
-    let sites: Vec<Site> = Vec::with_capacity(points.len());
+    let lines: Vec<Line> = Vec::with_capacity(points.len());
+    let scopes: Vec<Scope> = Vec::with_capacity(points.len());
     for index in 0..blocks.len() {
         if let Some(marks) = blocks[index] {
             if marks.ranges.len() != marks.bounds.len() {
@@ -310,9 +413,10 @@ fn compile_statements_with(
             }
             let b = g.blocks[index];
             let plan = trace.plans[index];
-            for range in marks.ranges {
-                let p = points[sites.len()].point;
-                let (start, end) = range;
+            let cursor = 0;
+            for i in 0..marks.ranges.len() {
+                let p = points[lines.len()].point;
+                let (start, end) = marks.ranges[i];
                 if end <= start {
                     raise "empty inspection instruction";
                 }
@@ -320,11 +424,33 @@ fn compile_statements_with(
                 for v in p.values {
                     variables.push(new Variable(v.name, v.kind, locate(target, b, plan, v)?));
                 }
-                sites.push(new Site(start, end, p.path, p.line, p.column, variables));
+                lines.push(new Line(0, start, p.path, p.line, p.column));
+                let first = scopes.len();
+                let pc = start;
+                while cursor < marks.frames.len() && marks.frames[cursor].statement == i {
+                    let frame = marks.frames[cursor];
+                    add_scope(scopes, first, pc, frame.allocated, variables);
+                    if frame.allocated < frame.saved {
+                        let shifted = frame_variables(
+                            target.stack,
+                            plan,
+                            p,
+                            variables,
+                            frame,
+                            false,
+                        );
+                        add_scope(scopes, first, frame.allocated, frame.saved, shifted);
+                    }
+                    let saved = frame_variables(target.stack, plan, p, variables, frame, true);
+                    add_scope(scopes, first, frame.saved, frame.released, saved);
+                    pc = frame.released;
+                    cursor += 1;
+                }
+                add_scope(scopes, first, pc, end, variables);
             }
         }
     }
-    return Ok(new Inspection(artifact, sites));
+    return Ok(new Inspection(artifact, lines, scopes));
 }
 
 fn calls(Vec<Node> nodes) -> bool {
@@ -356,6 +482,25 @@ fn compile_statements(
         points,
         spec.format() == ObjectFormat::Coff,
         stable,
+    );
+}
+
+fn stable_or_call(Node node) -> bool {
+    return stable(node) || call_inputs(node).is_some();
+}
+
+/// Like compile_statements, with location changes through scalar calls.
+fn compile_call_statements(
+    TargetSpec spec,
+    Graph g,
+    Vec<Statement> points,
+) -> Result<Inspection, string> {
+    return compile_statements_with(
+        graph_profile(spec, g)?,
+        g,
+        points,
+        spec.format() == ObjectFormat::Coff,
+        stable_or_call,
     );
 }
 

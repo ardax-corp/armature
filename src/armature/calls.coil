@@ -138,7 +138,7 @@ fn transfer_live(Code code, Machine target, int low, int live, bool store) {
     }
 }
 
-fn begin_call(Code code, Machine target, int low, int live) -> int {
+fn reserve_call(Code code, Machine target, int low, int live) -> int {
     let abi = target.abi;
     let words = low + count_live(live);
     if abi.link >= 0 {
@@ -146,6 +146,11 @@ fn begin_call(Code code, Machine target, int low, int live) -> int {
     }
     words = (abi.aligned(words * 8 + abi.entry_bytes) - abi.entry_bytes) / 8;
     adjust(code, target, words * 8, true);
+    return words;
+}
+
+fn begin_call(Code code, Machine target, int low, int live) -> int {
+    let words = reserve_call(code, target, low, live);
     transfer_live(code, target, low, live, true);
     return words;
 }

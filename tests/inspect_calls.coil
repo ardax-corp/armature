@@ -1,0 +1,328 @@
+use armature::CallLog;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::encode_jit_locals;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_call_statements;
+use armature::inspect::compile_statements;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn profiles() -> Vec<string> {
+    return [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ];
+}
+
+fn statement(int before, int until, Vec<Watch> values) -> Statement {
+    return new Statement(0, new Point(before, "caller.coil", before + 1, 4, values), until);
+}
+
+fn stack(Isa isa) -> int {
+    return match isa {
+        Isa::X86_64 => 7,
+        Isa::Aarch64 => 31,
+        Isa::Riscv64 => 2,
+    };
+}
+
+fn containing(Vec<Scope> scopes, int pc) -> Result<Scope, string> {
+    for s in scopes {
+        if s.start <= pc && pc < s.end {
+            return Ok(s);
+        }
+    }
+    raise "missing scope at call";
+}
+
+// Registers are saved in physical order. DWARF register numbers are
+// monotone within each bank except for the low x86-64 GPRs.
+fn physical(Isa isa, Location loc) -> int {
+    if let Location::Register(reg) = loc {
+        if isa == Isa::X86_64 && reg >= 0 && reg < 8 {
+            let ids = [0, 2, 1, 3, 6, 7, 5, 4];
+            return ids[reg];
+        }
+        return reg;
+    }
+    return -1;
+}
+
+fn check_saves(Isa isa, Scope original, Scope saved, int stack_bytes) {
+    for i in 0..4 {
+        let reg = physical(isa, original.variables[i].location);
+        let peer = physical(isa, original.variables[i ^ 2].location);
+        assert!(reg >= 0 && peer >= 0 && reg != peer);
+        let offset = stack_bytes;
+        if i == 0 || i == 2 {
+            offset += 16; // both floating-point saves precede the integer saves
+        }
+        if reg > peer {
+            offset += 8;
+        }
+        assert!(saved.variables[i].location == Location::Relative(stack(isa), offset));
+    }
+}
+
+test("a single statement tracks mixed saves across direct and indirect calls without extra code") {
+    let w = Width::I64;
+    let fp = Width::F64;
+    let values: Vec<Watch> = [
+        new Watch(0, "callee", Scalar::U64),
+        new Watch(1, "x", Scalar::F64),
+        new Watch(2, "tag", Scalar::I64),
+        new Watch(3, "y", Scalar::F64),
+    ];
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let b = Block::new([w, fp, w, fp]);
+        let log = new CallLog(Vec::new());
+        let first = b.push(Node::Direct("many", [2, 2, 2, 2, 2, 2, 2, 2, 2, 2], w));
+        let _ = b.push(Node::IndirectAt(0, [1, 2], new Prototype([fp, w], w), 39, log));
+        let sum = b.push(Node::Apply(Binary::Add, 0, 2));
+        let end = b.push(Node::Direct("consume", [0, 1, 2, 3, sum], w));
+        b.exit = Exit::Return(end);
+        let g = new Graph([b], w);
+        let span = statement(first, end, values);
+        assert!(compile_statements(spec, g, [span]).is_err());
+        let plan = compile_call_statements(spec, g, [span])?;
+        assert!(log.sites.len() == 1);
+        let (key, indirect_pc) = log.sites[0];
+        let direct_pc = -1;
+        for relocation in plan.artifact.relocations {
+            if relocation.symbol == "many" {
+                direct_pc = relocation.offset;
+            }
+        }
+        assert!(key == 39 && direct_pc >= 0 && direct_pc < indirect_pc);
+        let rows = plan.rows(0);
+        let scopes = plan.scopes(0);
+        assert!(rows.len() == 1 && rows[0].line == first + 1);
+        assert!(scopes.len() >= 5 && rows[0].offset == scopes[0].start);
+        let limit = rows[0].offset;
+        for scope in scopes {
+            assert!(scope.start == limit && scope.end > scope.start && scope.variables.len() == 4);
+            limit = scope.end;
+            for i in 0..4 {
+                assert!(
+                    scope.variables[i].name == values[i].name &&
+                    scope.variables[i].kind == values[i].kind,
+                );
+            }
+        }
+        let home = scopes[0];
+        let last = scopes[scopes.len() - 1];
+        for i in 0..4 {
+            assert!(home.variables[i].location == last.variables[i].location);
+        }
+        // Ten integer arguments exceed every supported register budget.
+        // Windows includes four home slots even at the smaller second call.
+        let windows = spec.abi == PlatformAbi::WindowsX64;
+        let outgoing = if windows {
+            80
+        } else if spec.isa() == Isa::X86_64 {
+            32
+        } else {
+            16
+        };
+        check_saves(spec.isa(), home, containing(scopes, direct_pc)?, outgoing)?;
+        check_saves(
+            spec.isa(),
+            home,
+            containing(scopes, indirect_pc)?,
+            if windows {
+                32
+            } else {
+                0
+            },
+        )?;
+        let code = plan.artifact.bytes;
+        let stride = if spec.isa() == Isa::X86_64 {
+            1
+        } else {
+            4
+        };
+        let _ = encode_jit_locals(4096, stride, ["caller"], [0], [code.len()], rows, scopes)?;
+        let marker = compile_statements(spec, g, [statement(first, first, values)])?;
+        assert!(marker.artifact.bytes == code);
+        let original = marker.artifact.relocations;
+        let actual = plan.artifact.relocations;
+        assert!(original.len() == actual.len());
+        for i in 0..actual.len() {
+            assert!(original[i].offset == actual[i].offset && original[i].kind == actual[i].kind);
+            assert!(
+                original[i].symbol == actual[i].symbol && original[i].addend == actual[i].addend,
+            );
+        }
+    }
+}
+
+// No outgoing arguments here. Only the Windows home area, live GPRs,
+// optional return-address save and ABI alignment affect the call frame.
+fn frame_size(TargetSpec spec, int registers) -> int {
+    let bytes = registers * 8;
+    if spec.abi == PlatformAbi::WindowsX64 {
+        bytes += 32;
+    }
+    if spec.isa() == Isa::Riscv64 || spec.abi == PlatformAbi::LinuxAapcs64 {
+        bytes += 8;
+    }
+    if spec.isa() == Isa::X86_64 && spec.abi != PlatformAbi::WindowsX64 {
+        return ((bytes + 8 + 15) & -16) - 8;
+    }
+    return (bytes + 15) & -16;
+}
+
+test("call-time stack locations rebase existing spills above the temporary save area") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let watches: Vec<Watch> = [];
+    for i in 0..40 {
+        let k = b.push(Node::Const(w, i + 1));
+        let v = b.push(Node::Apply(Binary::Add, 0, k));
+        watches.push(new Watch(v, "live" + i.show(), Scalar::I64));
+    }
+    let call = b.push(Node::Direct("pause", [], w));
+    let sum = call;
+    for v in watches {
+        sum = b.push(Node::Apply(Binary::Add, sum, v.id));
+    }
+    b.exit = Exit::Return(sum);
+    let g = new Graph([b], w);
+    let span = statement(call, call + 1, watches);
+    let resumed = statement(call + 1, call + 1, watches);
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let plan = compile_call_statements(spec, g, [span, resumed])?;
+        let rows = plan.rows(3);
+        let scopes = plan.scopes(3);
+        assert!(rows.len() == 2 && scopes.len() > 2);
+        let pc = plan.artifact.relocations[0].offset;
+        assert!(rows[0].offset < pc && pc < rows[1].offset);
+        let home = scopes[0];
+        let during = containing(scopes, pc)?;
+        let after = containing(scopes, rows[1].offset)?;
+        assert!(during.id == 3 && after.start == rows[1].offset);
+        let regs = 0;
+        for v in home.variables {
+            if let Location::Register(_) = v.location {
+                regs += 1;
+            }
+        }
+        assert!(regs > 0 && regs < watches.len());
+        let delta = frame_size(spec, regs);
+        let sp = stack(spec.isa());
+        let base = if spec.abi == PlatformAbi::WindowsX64 {
+            32
+        } else {
+            0
+        };
+        for i in 0..watches.len() {
+            let start = home.variables[i].location;
+            assert!(after.variables[i].location == start);
+            let offset = -1;
+            if let Location::Relative(reg, bytes) = start {
+                assert!(reg == sp && bytes >= 0);
+                offset = bytes + delta;
+            } else {
+                let id = physical(spec.isa(), start);
+                assert!(id >= 0);
+                offset = base;
+                for v in home.variables {
+                    let other = physical(spec.isa(), v.location);
+                    if other >= 0 && other < id {
+                        offset += 8;
+                    }
+                }
+            }
+            assert!(during.variables[i].location == Location::Relative(sp, offset));
+        }
+    }
+}
+
+test("call statements require complete liveness and still reject non-call clobbers") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let call = b.push(Node::Call(1, [0], w));
+    let shift = b.push(Node::Apply(Binary::Shl, call, 0));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, shift, 0)));
+    let g = new Graph([b], w);
+    let live = new Watch(0, "live", Scalar::I64);
+    let target = new Watch(1, "target", Scalar::U64);
+    let future = new Watch(call, "future", Scalar::I64);
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        assert!(compile_call_statements(spec, g, [statement(call, call, [target])]).is_ok());
+        assert!(compile_call_statements(spec, g, [statement(call, shift, [live])]).is_ok());
+        for bad in [
+            statement(call, shift, [live, target]),
+            statement(call, shift, [future]),
+            statement(call, shift + 1, [live]),
+        ] {
+            assert!(compile_call_statements(spec, g, [bad]).is_err());
+        }
+    }
+}
+
+test("loop-preserved register and constant stay in a single scope across a call") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let one = b.push(Node::Const(w, 1));
+    let flag = b.push(Node::Direct("again", [0], Width::Bool));
+    let next = b.push(Node::Apply(Binary::Add, 0, one));
+    b.exit = Exit::Branch(flag, new Edge(0, [next]), new Edge(1, [next]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let graph = new Graph([b, done], w);
+    let values: Vec<Watch> = [
+        new Watch(0, "index", Scalar::I64),
+        new Watch(one, "step", Scalar::I64),
+    ];
+    let spec = TargetSpec::parse("x86_64")?;
+    let plan = compile_call_statements(spec, graph, [statement(flag, next, values)])?;
+    let scopes = plan.scopes(0);
+    assert!(scopes.len() == 1);
+    let during = containing(scopes, plan.artifact.relocations[0].offset)?;
+    let vars = during.variables;
+    assert!(vars[0].location == Location::Register(3)); // RBX
+    assert!(vars[1].location == Location::Constant(1));
+}
+
+test("a full Win64 argument area places the first save beyond the stack probe") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let args: Vec<int> = Vec::with_capacity(256);
+    for i in 0..256 {
+        args.push(0);
+    }
+    let call = b.push(Node::Direct("wide", args, w));
+    let sum = b.push(Node::Apply(Binary::Add, call, 0));
+    b.exit = Exit::Return(sum);
+    let span = statement(call, sum, [new Watch(0, "x", Scalar::I64)]);
+    let spec = TargetSpec::parse("x86_64-windows")?;
+    let plan = compile_call_statements(spec, new Graph([b], w), [span])?;
+    let ranges = plan.scopes(0);
+    let pc = plan.artifact.relocations[0].offset;
+    assert!(ranges.len() == 2 && ranges[0].variables[0].location == Location::Register(2));
+    let during = containing(ranges, pc)?;
+    assert!(during.variables[0].location == Location::Relative(7, 2048));
+}
