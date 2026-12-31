@@ -8,7 +8,7 @@ use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
 use armature::jit::LoadError;
-use armature::jit_symbols::build_image;
+use armature::jit_symbols::build_plan;
 use armature::jit_symbols::stride;
 use collections::map::HashMap;
 use mem::raw::store8;
@@ -26,6 +26,16 @@ fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Resu
 fn register_with_sites(
     Plan plan,
     int base,
+    Option<(Vec<Line>, Vec<Scope>)> source,
+    Vec<InlineSite> sites,
+) -> Result<int, LoadError> {
+    return register_exports(plan, base, [], source, sites);
+}
+
+fn register_exports(
+    Plan plan,
+    int base,
+    Vec<string> data,
     Option<(Vec<Line>, Vec<Scope>)> source,
     Vec<InlineSite> sites,
 ) -> Result<int, LoadError> {
@@ -64,16 +74,7 @@ fn register_with_sites(
         },
         None => None,
     };
-    let encoded = build_image(
-        machine,
-        base,
-        plan.readonly,
-        names,
-        starts,
-        sizes,
-        debug,
-        plan.debug_frames(),
-    );
+    let encoded = build_plan(plan, base, data, debug);
     let bytes = match encoded {
         Ok(data) => data,
         Err(error) => {
@@ -102,13 +103,7 @@ fn load_debug(
     HashMap<string, int> imports,
     Vec<string> exports,
 ) -> Result<Loaded, LoadError> {
-    return Loaded::load_observed(
-        plan,
-        imports,
-        exports,
-        fn (int base) use (plan) => register(plan, base, None),
-        fn (int handle) => armature_jit_debug_remove(handle),
-    );
+    return load_debug_with_data(plan, imports, exports, [], None);
 }
 
 /// Bind ordered, function-relative DWARF source rows to this load.
@@ -146,14 +141,35 @@ fn load_debug_inline(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Loaded, LoadError> {
-    return Loaded::load_observed(
+    return load_debug_with_data(plan, imports, exports, [], Some((rows, scopes, sites)));
+}
+
+/// Publish selected data as ELF object symbols alongside all local functions.
+/// The same names are available through Loaded.with_data until retirement.
+fn load_debug_with_data(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    Vec<string> data,
+    Option<(Vec<Line>, Vec<Scope>, Vec<InlineSite>)> source,
+) -> Result<Loaded, LoadError> {
+    let (locations, sites) = match source {
+        Some(details) => {
+            let (rows, scopes, inline_sites) = details;
+            (Some((rows, scopes)), inline_sites)
+        },
+        None => (None, Vec::new()),
+    };
+    return Loaded::observe_with_data(
         plan,
         imports,
         exports,
-        fn (int base) use (plan, rows, scopes, sites) => register_with_sites(
+        data,
+        fn (int base) use (plan, data, locations, sites) => register_exports(
             plan,
             base,
-            Some((rows, scopes)),
+            data,
+            locations,
             sites,
         ),
         fn (int handle) => armature_jit_debug_remove(handle),

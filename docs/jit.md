@@ -93,7 +93,8 @@ keep all addresses inside the callback. The loader cannot enforce bounds
 on accesses through a raw address. A close during a borrow returns
 `Busy`, including through an alias. After retirement, access returns
 `Closed`. The same single-thread and normal-return rules as `with_entry`
-apply.
+apply. Use [debug loading](#inspect-named-data-in-gdb) to make these
+objects visible by name in GDB.
 
 Each load has independent storage. Run `scripts/check-jit.sh` to see
 the host set one counter to 100. The next generated call increments it
@@ -221,11 +222,41 @@ exception tables and user data.
 Use ordinary `plan` and `load` to skip debugger metadata and omit the
 debug runtime entirely.
 
+### Inspect named data in GDB
+
+Use `armature::jit_debug::load_debug_with_data(plan, imports, exports, data, None)?`
+with a debug plan. List the names of local constants, initialized data or
+zero-filled buffers in `data`. Each name must occur once. The selection
+also controls which objects the host can borrow through
+[`with_data`](#access-named-data). The debugger receives all local
+function symbols as usual. Existing debug loaders publish no data names.
+
+For source-level debugging, replace `None` with
+`Some((rows, scopes, sites))`. Use empty lists for any absent local
+scopes or inline sites. Give an empty list a concrete type before
+wrapping it in `Some`, for example `let sites: Vec<InlineSite> = Vec::new();`.
+The [example](../examples/jit_debug.coil) loads
+two copies of the same plan. Both publish `armature_test_one`, a read-only
+word, and `armature_test_last`, which stores the most recent argument.
+Only the first copy has source rows and local variables.
+
+At a stop, use `info address armature_test_last` and
+`x/gd &armature_test_last` to examine the eight-byte value. For multiple
+loads with the same names, use the address for the specific mapping
+with `info symbol ADDRESS` and `x/gd ADDRESS`. The ELF object symbol
+records an address and byte size. Choose the display format to match
+the application's type. GDB reads live memory, including changes made
+by generated code. Registration never copies the data into the symbol
+file. Closing one mapping removes just its symbols.
+
+Run `scripts/check-jit-debug.sh` on a Linux host where GDB can trace
+a child process to check values and symbol lifetimes across both loads.
+
 ### Map instructions to source lines
 
 Use `armature::jit_debug::load_debug_lines(plan, imports, exports, rows)?`
 to add DWARF 4 line information. The [example](../examples/jit_debug.coil)
-registers lines and variables for one load and function names for the other.
+registers lines and variables for one load and symbols for both.
 GDB's `info line *ADDRESS` looks up a loaded instruction. Keep source files
 available to GDB at the recorded paths or configure `set substitute-path`.
 
@@ -297,7 +328,11 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
 ### Integrate another observer
 
 `Loaded::load_observed(plan, imports, exports, install, remove)` lets an
-embedder register a profiler or another debugger. The loader calls
+embedder register a profiler or another debugger. Use
+`Loaded::observe_with_data(plan, imports, exports, data, install, remove)`
+to expose named objects through `with_data` on the same mapping. An ELF
+observer can call `armature::jit_symbols::build_plan(plan, base, data, None)`
+on a debug plan to obtain the symbol bytes. The loader calls
 `install(base)` after publishing code and registering frames. Return a
 `Result<int, LoadError>` containing an opaque token on success. On failure,
 undo any partial registration before returning the error. The loader
@@ -305,7 +340,8 @@ closes the image without calling `remove` in that case.
 
 On close, `remove(token)` must return zero after releasing the registration
 or a negative errno if removal can be retried. A failed removal leaves
-the mapping intact and disables new entry calls. Retry `close` to finish.
+the mapping intact and disables both entry calls and data borrows.
+Retry `close` to finish.
 Avoid capturing the loaded handle in the removal callback.
 
 ## Permissions and errors

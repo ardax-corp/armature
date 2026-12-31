@@ -1,4 +1,5 @@
 use armature::jit_symbols::build_image;
+use armature::jit_symbols::build_plan;
 use armature::dwarf::Line;
 use armature::dwarf::encode_jit;
 use armature::builtins::Native;
@@ -222,4 +223,115 @@ test("JIT symbol images retain exact mapped frame PCs with and without source ro
             }
         }
     }
+}
+
+fn section_id(Vec<byte> bytes, string name) -> int {
+    let headers = field(bytes, 40, 8);
+    let strings = headers + field(bytes, 62, 2) * 64;
+    let table = field(bytes, strings + 24, 8);
+    for id in 1..field(bytes, 60, 2) {
+        if matches(bytes, table + field(bytes, headers + id * 64, 4), name) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+test("selected objects follow functions in request order without copying mapped data") {
+    let base = 0x123400000000;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let f = Function::new([Width::I64], Width::I64);
+        f.output = 0;
+        let _ = m.function("run", f)?;
+        let _ = m.function("second", f)?;
+        let _ = m.data("key", [11 as byte], 32, false)?;
+        let _ = m.data("private", [42 as byte], 32, false)?;
+        let initial: Vec<byte> = [1, 2, 3];
+        let _ = m.data("count", initial, 16, true)?;
+        let _ = m.zeroed("pool", 1 << 30, 4096)?;
+        let plan = m.debug_plan(4096)?;
+        let (names, starts, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing function ranges";
+            },
+        };
+        let lines: Vec<Line> = [new Line(0, 0, "jit.coil", 7, 2)];
+        let d = encode_jit(base, stride(plan.machine())?, names, starts, sizes, lines)?;
+        let selected: Vec<string> = ["pool", "key", "count"];
+        let modes: Vec<Option<Sections>> = [None, Some(d)];
+        for debug in modes {
+            let bytes = build_plan(plan, base, selected, debug)?;
+            assert!(bytes.len() < 4096);
+            let text = section_id(bytes, ".text");
+            let ro = section_id(bytes, ".rodata");
+            let rw = section_id(bytes, ".data");
+            let sym = section_id(bytes, ".symtab");
+            assert!(text > 0 && ro > 0 && rw > 0 && sym > 0);
+            let headers = field(bytes, 40, 8);
+            for (id, flags) in [(ro, 2), (rw, 3)] {
+                let h = headers + id * 64;
+                assert!(field(bytes, h + 4, 4) == 8 && field(bytes, h + 8, 8) == flags);
+            }
+            let key = base + plan.offset("key")?;
+            let count = base + plan.offset("count")?;
+            let pool_end = base + plan.offset("pool")? + (1 << 30);
+            assert!(field(bytes, headers + ro * 64 + 16, 8) == key);
+            assert!(field(bytes, headers + ro * 64 + 32, 8) == 1);
+            assert!(field(bytes, headers + rw * 64 + 16, 8) == count);
+            assert!(field(bytes, headers + rw * 64 + 32, 8) == pool_end - count);
+            let frame = section_id(bytes, ".eh_frame");
+            assert!(
+                frame > 0 &&
+                field(bytes, headers + frame * 64 + 16, 8) == base + plan.frame_offset(),
+            );
+            assert!((section_id(bytes, ".debug_info") != 0) == debug.is_some());
+            let symbols = headers + sym * 64;
+            assert!(field(bytes, symbols + 32, 8) == 6 * 24);
+            let strings = headers + field(bytes, symbols + 40, 4) * 64;
+            let table = field(bytes, strings + 24, 8);
+            let first = field(bytes, symbols + 24, 8) + 24;
+            for i in 0..2 {
+                let at = first + i * 24;
+                assert!(matches(bytes, table + field(bytes, at, 4), names[i]));
+                assert!(bytes[at + 4] == 0x12 && field(bytes, at + 6, 2) == text);
+                assert!(field(bytes, at + 8, 8) == base + starts[i]);
+                assert!(field(bytes, at + 16, 8) == sizes[i]);
+            }
+            for (i, id, length) in [(0, rw, 1 << 30), (1, ro, 1), (2, rw, 3)] {
+                let at = first + (i + 2) * 24;
+                let name = selected[i];
+                let address = base + plan.offset(name)?;
+                assert!(matches(bytes, table + field(bytes, at, 4), name));
+                assert!(bytes[at + 4] == 0x11 && bytes[at + 5] == 0);
+                assert!(field(bytes, at + 6, 2) == id);
+                assert!(field(bytes, at + 8, 8) == address && field(bytes, at + 16, 8) == length);
+                let h = headers + id * 64;
+                let start = field(bytes, h + 16, 8);
+                assert!(start <= address && address + length <= start + field(bytes, h + 32, 8));
+            }
+        }
+    }
+}
+
+test("publishing data needs a debug plan, distinct local objects and representable addresses") {
+    let m = Module::new(Native::SystemV64);
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let _ = m.function("entry", f)?;
+    let _ = m.data("key", [7 as byte], 8, false)?;
+    let _ = m.zeroed("area", 8192, 64)?;
+    let plain = m.plan(4096)?;
+    let p = m.debug_plan(4096)?;
+    assert!(build_plan(plain, 4096, ["key"], None).is_err());
+    for name in ["", "absent", "entry", "key"] {
+        assert!(build_plan(p, 4096, ["key", "area", name], None).is_err());
+    }
+    // The code and constant addresses fit, but the zero-filled object ends beyond MAX.
+    assert!(build_plan(p, 0x7fffffffffffd000, ["area"], None).is_err());
+    let ro = build_plan(p, 4096, ["key"], None)?;
+    let rw = build_plan(p, 4096, ["area"], None)?;
+    assert!(section_id(ro, ".rodata") > 0 && section_id(ro, ".data") == 0);
+    assert!(section_id(rw, ".data") > 0 && section_id(rw, ".rodata") == 0);
 }

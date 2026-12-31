@@ -1,6 +1,7 @@
 // Run under GDB with scripts/check-jit-debug.sh. Only the outer function
 // is callable through Loaded, but both functions should have symbols.
 use armature::builtins::Native;
+use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
@@ -17,13 +18,12 @@ use armature::jit::LoadError;
 use armature::jit::Loaded;
 use armature::jit::host;
 use armature::jit::page_size;
-use armature::jit_debug::load_debug;
-use armature::jit_debug::load_debug_locals;
+use armature::jit_debug::load_debug_with_data;
 use collections::map::HashMap;
 use io::sync::println;
 
 extern "jit_debug_host" {
-    fn call_debug_entry(int address, int distance, int value) -> int;
+    fn call_debug_entry(int address, int distance, int one, int last, int value) -> int;
     fn jit_test_checkpoint() -> int;
 }
 
@@ -31,18 +31,33 @@ fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>, Vec<Scope>), Err
     let m = Module::unwind(cpu);
     let w = Width::I64;
     let outer = Function::new([w], w);
+    let last = outer.push(Node::Address("armature_test_last"));
+    let _ = outer.push(Node::Store(last, 0));
     let value = outer.push(Node::Direct("armature_test_local", [0], w));
     outer.output = outer.push(Node::Apply(Binary::Add, value, 0));
     let entry_id = m.function("armature_test_entry", outer)?;
     let inner = Function::new([w], w);
-    let one = inner.push(Node::Const(w, 1));
+    let constant = inner.push(Node::Address("armature_test_one"));
+    let one = inner.push(Node::Load(w, constant));
     inner.output = inner.push(Node::Apply(Binary::Add, 0, one));
     let local_id = m.function("armature_test_local", inner)?;
+    let bytes: Vec<byte> = [
+        1 as byte,
+        0 as byte,
+        0 as byte,
+        0 as byte,
+        0 as byte,
+        0 as byte,
+        0 as byte,
+        0 as byte,
+    ];
+    let _ = m.data("armature_test_one", bytes, 8, false)?;
+    let _ = m.zeroed("armature_test_last", 8, 8)?;
     let plan = m.debug_plan(page)?;
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
     // Point each entry at the statement that builds that function.
     let path = "examples/jit_debug.coil";
-    let rows: Vec<Line> = [new Line(entry_id, 0, path, 33, 5), new Line(local_id, 0, path, 37, 5)];
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 33, 5), new Line(local_id, 0, path, 39, 5)];
     // At entry the argument and return address still occupy the ABI
     // locations. Restrict the description to the entry PC, before any
     // generated prologue can change them. These are DWARF register IDs.
@@ -60,12 +75,40 @@ fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>, Vec<Scope>), Err
     return Ok((plan, distance, rows, scopes));
 }
 
-fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
-    let result = code.with_entry(
-        "armature_test_entry",
-        fn (int address) use (distance, x) => call_debug_entry(address, distance, x),
+// Keep both data addresses borrowed until the native checkpoint returns.
+fn call(Loaded code, int distance, int x, int one) -> Result<int, LoadError> {
+    let result = code.with_data(
+        "armature_test_last",
+        fn (int last, int size, bool writable) use (code, distance, x, one) {
+            if !writable || size != 8 {
+                panic "invalid writable data";
+            }
+            return code.with_entry(
+                "armature_test_entry",
+                fn (int address) use (distance, x, one, last) => call_debug_entry(
+                    address,
+                    distance,
+                    one,
+                    last,
+                    x,
+                ),
+            );
+        },
     )?;
-    if result != x * 2 + 1 {
+    return result;
+}
+
+fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
+    let result = code.with_data(
+        "armature_test_one",
+        fn (int one, int size, bool writable) use (code, distance, x) {
+            if writable || size != 8 {
+                panic "invalid read-only data";
+            }
+            return call(code, distance, x, one);
+        },
+    )?;
+    if result? != x * 2 + 1 {
         panic "unexpected debug image result";
     }
     return Ok(());
@@ -80,8 +123,10 @@ fn main() {
     };
     let imports: HashMap<string, int> = HashMap::new();
     let names: Vec<string> = ["armature_test_entry"];
-    let a = load_debug_locals(plan, imports, names, rows, scopes)?;
-    let b = load_debug(plan, imports, names)?;
+    let data: Vec<string> = ["armature_test_one", "armature_test_last"];
+    let sites: Vec<InlineSite> = Vec::new();
+    let a = load_debug_with_data(plan, imports, names, data, Some((rows, scopes, sites)))?;
+    let b = load_debug_with_data(plan, imports, names, data, None)?;
     check(a, distance, 6)?;
     check(a, distance, 42)?;
     check(b, distance, 12)?;

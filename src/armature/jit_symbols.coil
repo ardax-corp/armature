@@ -1,6 +1,9 @@
 // GDB JIT readers take an in-memory ELF file. The executable bytes are
 // already mapped at base. A NOBITS section records their extent only.
 use armature::Code;
+use armature::image::Plan;
+use armature::image::data_symbol;
+use armature::image::unpack_data;
 use armature::dwarf::Sections;
 use armature::dwarf::quad;
 use armature::dwarf::text;
@@ -95,6 +98,58 @@ fn build_image(
     Option<Sections> debug,
     Option<(int, Vec<byte>)> frames,
 ) -> Result<Vec<byte>, Error> {
+    return encode_image(machine, base, text_size, names, starts, sizes, debug, frames, [], []);
+}
+
+/// Keep data in the live mapping. The debugger receives only the selected
+/// symbol names and their precise ranges, even for sparse zero storage.
+fn build_plan(
+    Plan plan,
+    int base,
+    Vec<string> data,
+    Option<Sections> debug,
+) -> Result<Vec<byte>, Error> {
+    plan.validate()?;
+    if base < 0 || base > 0x7fffffffffffffff - plan.size {
+        raise Error::InvalidAddress(base);
+    }
+    let (names, starts, sizes) = match plan.function_ranges() {
+        Some(info) => info,
+        None => {
+            raise Error::Unsupported("use debug_plan for JIT symbols");
+        },
+    };
+    let records: Vec<int> = Vec::with_capacity(data.len());
+    for name in data {
+        let (at, size, writable) = plan.data_range(name)?;
+        records.push(data_symbol(at, size, writable));
+    }
+    return encode_image(
+        plan.machine(),
+        base,
+        plan.readonly,
+        names,
+        starts,
+        sizes,
+        debug,
+        plan.debug_frames(),
+        data,
+        records,
+    );
+}
+
+fn encode_image(
+    int machine,
+    int base,
+    int text_size,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Option<Sections> debug,
+    Option<(int, Vec<byte>)> frames,
+    Vec<string> data,
+    Vec<int> records,
+) -> Result<Vec<byte>, Error> {
     if let Some(sections) = debug {
         if sections.line_rela.len() != 0 || sections.info_rela.len() != 0 {
             raise Error::UnresolvedRelocations;
@@ -104,8 +159,13 @@ fn build_image(
         }
     }
     let alignment = stride(machine)?;
-    let count = names.len();
-    if count == 0 || count != starts.len() || count != sizes.len() || count > 0x7fffffff {
+    let functions = names.len();
+    let count = functions + data.len();
+    if functions == 0 ||
+       functions != starts.len() ||
+       functions != sizes.len() ||
+       count > 0x7fffffff ||
+       records.len() != data.len() {
         raise Error::BadBody;
     }
     if base < 0 ||
@@ -133,6 +193,48 @@ fn build_image(
         frame_size = bytes.len();
         headers += 1;
     }
+    // Use a single NOBITS extent for each permission class, independent
+    // of export order. Only the symbol itself describes the object size.
+    let ro = 0x7fffffff;
+    let rw = 0x7fffffff;
+    let ro_end = 0;
+    let rw_end = 0;
+    for record in records {
+        let (at, size, writable) = unpack_data(record);
+        if size <= 0 ||
+           at < text_size ||
+           at > 0x7fffffff - size ||
+           base > 0x7fffffffffffffff - at - size ||
+           (frame_size > 0 && base + at < frame_address + frame_size) {
+            raise Error::BadBody;
+        }
+        if writable {
+            if at < rw {
+                rw = at;
+            }
+            if at + size > rw_end {
+                rw_end = at + size;
+            }
+        } else {
+            if at < ro {
+                ro = at;
+            }
+            if at + size > ro_end {
+                ro_end = at + size;
+            }
+        }
+    }
+    if ro_end > rw {
+        raise Error::BadBody;
+    }
+    let ro_index = headers;
+    if ro_end > 0 {
+        headers += 1;
+    }
+    let rw_index = headers;
+    if rw_end > 0 {
+        headers += 1;
+    }
     let symtab = 64 + headers * 64;
     let payload = symtab + 24 * (count + 1);
     let contents = payload + frame_size;
@@ -145,6 +247,14 @@ fn build_image(
     let frame_name = string_size;
     if frames.is_some() {
         string_size += 10;
+    }
+    let ro_name = string_size;
+    if ro_end > 0 {
+        string_size += 8;
+    }
+    let rw_name = string_size;
+    if rw_end > 0 {
+        string_size += 6;
     }
     let out = Code::reserve(strings + string_size + 16 * count);
     out.word(0x464c457f);
@@ -181,13 +291,20 @@ fn build_image(
         section(out, frame_name, 1, 2, frame_address, payload, frame_size, 0, 0, 8, 0);
     }
 
+    if ro_end > 0 {
+        section(out, ro_name, 8, 2, base + ro, payload, ro_end - ro, 0, 0, 1, 0);
+    }
+    if rw_end > 0 {
+        section(out, rw_name, 8, 3, base + rw, payload, rw_end - rw, 0, 0, 1, 0);
+    }
+
     // Symbol zero is the only local entry. Reserve each name field so
     // names can be encoded once, straight into the shared string table.
     quad(out, 0);
     quad(out, 0);
     quad(out, 0);
     let end = 0;
-    for i in 0..count {
+    for i in 0..functions {
         let start = starts[i];
         let size = sizes[i];
         if start < end ||
@@ -200,6 +317,19 @@ fn build_image(
         out.word(0);
         out.word(0x00010012); // STB_GLOBAL | STT_FUNC, default visibility, section 1
         quad(out, base + start);
+        quad(out, size);
+    }
+
+    for record in records {
+        let (at, size, writable) = unpack_data(record);
+        let index = if writable {
+            rw_index
+        } else {
+            ro_index
+        };
+        out.word(0);
+        out.word((index << 16) | 0x11); // STB_GLOBAL | STT_OBJECT
+        quad(out, base + at);
         quad(out, size);
     }
 
@@ -223,9 +353,19 @@ fn build_image(
     if frames.is_some() {
         text(out, ".eh_frame");
     }
+    if ro_end > 0 {
+        text(out, ".rodata");
+    }
+    if rw_end > 0 {
+        text(out, ".data");
+    }
     let seen: HashSet<string> = HashSet::new();
     for i in 0..count {
-        let name = names[i];
+        let name = if i < functions {
+            names[i]
+        } else {
+            data[i - functions]
+        };
         if name == "" {
             raise Error::BadSymbol;
         }

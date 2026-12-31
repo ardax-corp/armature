@@ -177,7 +177,18 @@ impl Loaded {
         fn(int) -> Result<int, LoadError> install,
         fn(int) -> int remove,
     ) -> Result<Loaded, LoadError> {
-        let loaded = Loaded::load(plan, imports, exports)?;
+        return Loaded::observe_with_data(plan, imports, exports, [], install, remove);
+    }
+
+    pub static fn observe_with_data(
+        Plan plan,
+        HashMap<string, int> imports,
+        Vec<string> exports,
+        Vec<string> data,
+        fn(int) -> Result<int, LoadError> install,
+        fn(int) -> int remove,
+    ) -> Result<Loaded, LoadError> {
+        let loaded = Loaded::load_with_data(plan, imports, exports, data)?;
         let token = match install(loaded.base) {
             Ok(value) => value,
             Err(error) => {

@@ -26,6 +26,11 @@ break jit_test_checkpoint
 run
 set $a = ((unsigned long *)&jit_test_addresses)[0]
 set $local_a = ((unsigned long *)&jit_test_addresses)[1]
+set $one_a = ((unsigned long *)&jit_test_addresses)[2]
+set $last_a = ((unsigned long *)&jit_test_addresses)[3]
+if *(long *)$one_a != 1 || *(long *)$last_a != 6
+    quit 1
+end
 tbreak *$local_a
 continue
 echo BEGIN locals\n
@@ -42,15 +47,24 @@ continue
 continue
 set $b = ((unsigned long *)&jit_test_addresses)[0]
 set $local_b = ((unsigned long *)&jit_test_addresses)[1]
-if $a == $b
+set $one_b = ((unsigned long *)&jit_test_addresses)[2]
+set $last_b = ((unsigned long *)&jit_test_addresses)[3]
+if $a == $b || $one_a == $one_b || $last_a == $last_b
+    quit 1
+end
+if *(long *)$one_a != 1 || *(long *)$last_a != 42 || *(long *)$one_b != 1 || *(long *)$last_b != 12
     quit 1
 end
 define inspect_images
     echo BEGIN symbols\n
     info symbol $a
     info symbol $local_a
+    info symbol $one_a
+    info symbol $last_a
     info symbol $b
     info symbol $local_b
+    info symbol $one_b
+    info symbol $last_b
     echo END symbols\n
     echo BEGIN lines\n
     info line *$a
@@ -61,6 +75,9 @@ define inspect_images
 end
 inspect_images
 continue
+if *(long *)$one_b != 1 || *(long *)$last_b != 24
+    quit 1
+end
 inspect_images
 continue
 inspect_images
@@ -80,11 +97,11 @@ for name in ("incoming", "saved_pc", "offset_value"):
     assert name + " = " in entry[0] and name + " = " not in past[0], log
 groups = re.findall(r"BEGIN symbols\n(.*?)END symbols\n", log, re.S)
 assert len(groups) == 3 and "exited normally" in log, log
-live = ["armature_test_entry ", "armature_test_local "]
-gone = ["No symbol matches "] * 2
+live = ["armature_test_entry ", "armature_test_local ", "armature_test_one ", "armature_test_last "]
+gone = ["No symbol matches "] * len(live)
 for group, expected in zip(groups, [live + live, gone + live, gone + gone]):
     lines = group.splitlines()
-    assert len(lines) == 4 and all(line.startswith(prefix) for line, prefix in zip(lines, expected)), lines
+    assert len(lines) == len(expected) and all(line.startswith(prefix) for line, prefix in zip(lines, expected)), lines
 lookups = re.findall(r"BEGIN lines\n(.*?)END lines\n", log, re.S)
 assert len(lookups) == 3, log
 source = Path("examples/jit_debug.coil").read_text().splitlines()
@@ -99,4 +116,4 @@ for stage, group in enumerate(lookups):
         else:
             assert line.startswith("No line number information"), line
 PYTHON
-echo "GDB JIT symbols, source lines, scoped locals and removal passed"
+echo "GDB JIT code and data symbols, source lines, scoped locals and removal passed"
