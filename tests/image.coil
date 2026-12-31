@@ -1,3 +1,5 @@
+use armature::Code;
+use armature::x64::rip_address;
 use armature::Artifact;
 use armature::RelocKind;
 use armature::Relocation;
@@ -46,6 +48,7 @@ test("plan snapshots preserve local symbols, data pointers and independent bindi
     let _ = m.storage("k", Storage::Constant, 32, 1, [99 as byte])?;
     let plan = m.plan(4096)?;
     assert!(old.size == 4096 && old.offset("k").is_err());
+    assert!(old.data_range("k").is_err() && old.data_range("values").is_err());
     assert!((old.link(0, empty)?).len() == old.size);
     assert!(plan.readonly == 4096 && plan.writable == 8192 && plan.size == 12288);
     assert!(plan.imports().len() == 1 && plan.imports()[0] == "host");
@@ -72,10 +75,81 @@ test("sparse zero storage needs no initialized image pages") {
     let _ = m.function("f", identity())?;
     let _ = m.storage("heap", Storage::Zero, 4096, 1 << 30, Vec::new())?;
     let plan = m.plan(65536)?;
+    let (at, length, writable) = plan.data_range("heap")?;
+    assert!(at == 65536 && length == (1 << 30) && writable);
     assert!(plan.offset("heap")? == 65536);
     assert!(plan.size == (1 << 30) + 65536);
     assert!((plan.link_prefix(65536, HashMap::new())?).len() < 64);
     assert!(plan.link_prefix(4096, HashMap::new()).is_err());
+}
+
+test("data ranges exclude padding and identify local pointer targets before binding") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let _ = m.function("f", identity())?;
+        // Interleave sections and leave alignment gaps on either side of data.
+        let _ = m.zeroed("workspace", 79, 64)?;
+        let initial: Vec<byte> = [7, 8, 9];
+        let _ = m.data("counter", initial, 16, true)?;
+        let _ = m.data("key", initial, 32, false)?;
+        let _ = m.data("other", [1 as byte], 64, false)?;
+        let slots: Vec<byte> = Vec::new();
+        for _ in 0..24 {
+            slots.push(0);
+        }
+        let _ = m.data_with_pointers(
+            "table",
+            slots,
+            32,
+            [
+                new Pointer(0, "key", 2),
+                new Pointer(8, "counter", 1),
+                new Pointer(16, "workspace", 78),
+            ],
+        )?;
+        for plan in [m.plan(4096)?, m.debug_plan(16384)?] {
+            for (name, size, mutable) in [
+                ("key", 3, false),
+                ("other", 1, false),
+                ("counter", 3, true),
+                ("table", 24, true),
+                ("workspace", 79, true),
+            ] {
+                let (at, length, writable) = plan.data_range(name)?;
+                assert!(at == plan.offset(name)? && length == size && writable == mutable);
+                if writable {
+                    assert!(at >= plan.writable && at + length <= plan.size);
+                } else {
+                    assert!(at > plan.frame_offset() && at + length <= plan.writable);
+                }
+            }
+            for bad in ["", "key\0", "Key", "absent", "f"] {
+                assert!(plan.data_range(bad).is_err());
+            }
+            let (table, _, _) = plan.data_range("table")?;
+            let base = 65536;
+            let bytes = plan.link_prefix(base, HashMap::new())?;
+            for (slot, target, delta) in [(0, "key", 2), (8, "counter", 1), (16, "workspace", 78)] {
+                let (at, _, _) = plan.data_range(target)?;
+                assert!(word(bytes, table + slot) == base + at + delta);
+            }
+        }
+    }
+}
+
+test("direct x86 addresses use data offsets without length or permission bits") {
+    let m = Module::new(Native::SystemV64);
+    let out = Code::reserve(16);
+    rip_address(out, 0, "constant", false);
+    rip_address(out, 1, "state", false);
+    out.emit(0xc3);
+    let _ = m.define_artifact("lookup", out.artifact())?;
+    let _ = m.data("constant", [42 as byte], 1, false)?;
+    let _ = m.zeroed("state", 64, 64)?;
+    let plan = m.plan(4096)?;
+    let image = plan.link(0, HashMap::new())?;
+    assert!((word(image, 3) & 0xffffffff) + 7 == plan.offset("constant")?);
+    assert!((word(image, 10) & 0xffffffff) + 14 == plan.offset("state")?);
 }
 
 test("calls and addresses share an import slot regardless of reference order") {
@@ -179,6 +253,7 @@ test("only defined functions are entry points and machine metadata follows the t
             assert!(plan.entry(name).is_err());
         }
         assert!(plan.entry("host").is_err());
+        assert!(plan.data_range("host").is_err());
         assert!(plan.entry("absent").is_err());
     }
 }
@@ -200,6 +275,8 @@ test("edited protection boundaries fail validation even when ordered and page al
         }
         assert!(modified.validate().is_err());
         assert!(modified.entry("f").is_err());
+        assert!(modified.data_range("constant").is_err());
+        assert!(modified.data_range("data").is_err());
         assert!(modified.link(0, HashMap::new()).is_err());
         assert!(modified.link_prefix(0, HashMap::new()).is_err());
     }

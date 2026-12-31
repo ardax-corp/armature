@@ -173,7 +173,7 @@ to run Armature’s optional optimization passes after MIR import.
   [static data](docs/modules.md#export-static-data) in one object.
 - [Link a flat image](docs/images.md) at an explicit base with separate code, constants and writable data.
 - [Compile a typed Linux image](docs/handoff.md#compile-a-typed-linux-image) with managed handles and optional source maps.
-- [Run a Linux JIT function](docs/jit.md) with host imports and independent data per load.
+- [Run a Linux JIT function](docs/jit.md) with host imports and [access named data](docs/jit.md#access-named-data) in each mapping.
   [Select RISC-V vectors](docs/jit.md#select-risc-v-vectors-on-linux) when the host and calling thread support them.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
 - Use [named symbols or C function pointers](docs/calls.md) for outgoing calls.

@@ -12,6 +12,7 @@ use armature::ir::Width;
 use armature::jit::host;
 use armature::jit::page_size;
 use armature::jit::load;
+use armature::jit::load_with_data;
 use armature::jit::Loaded;
 use collections::map::HashMap;
 use io::sync::println;
@@ -19,6 +20,35 @@ use io::sync::println;
 extern "jit_host" {
     fn scale_address(int factor) -> int;
     fn invoke_word(int address, int x) -> int;
+    fn read_word(int address) -> int;
+    fn write_word(int address, int value) -> unit;
+    fn read_byte(int address) -> int;
+}
+
+fn read_count(int address, int size, bool writable) -> int {
+    if !writable || size != 8 || address % 8 != 0 {
+        panic "incorrect counter layout";
+    }
+    return read_word(address);
+}
+
+fn read_tag(int address, int size, bool writable) -> int {
+    if writable || size != 1 {
+        panic "incorrect constant layout";
+    }
+    return read_byte(address);
+}
+
+fn seed_count(Loaded alias, int address, int size, bool writable) -> int {
+    match alias.close() {
+        Err(LoadError::Busy) => {},
+        default => {
+            panic "close did not reject an active data borrow";
+        },
+    }
+    let previous = read_count(address, size, writable);
+    write_word(address, 100);
+    return previous;
 }
 
 fn run(Loaded code, int x) -> Result<int, LoadError> {
@@ -44,6 +74,7 @@ fn build(Module m, int page) -> Result<Plan, Error> {
     f.output = f.push(Node::Apply(Binary::Add, scaled, next));
     let _ = m.function("step", f)?;
     let _ = m.zeroed("count", 8, 8)?;
+    let _ = m.data("tag", [23 as byte], 1, false)?;
     return m.plan(page);
 }
 
@@ -110,20 +141,46 @@ fn main() {
         panic "accepted unresolved import";
     }
     let _ = imports.insert("scale", scale_address(2));
-    let data: Vec<string> = ["count"];
+    let data: Vec<string> = ["count", "tag"];
     if !load(plan, imports, data).is_err() {
         panic "accepted a data symbol as an entry";
+    }
+    if !load_with_data(plan, imports, names, names).is_err() ||
+       !load_with_data(plan, imports, names, ["missing"]).is_err() {
+        panic "accepted an invalid data export";
     }
     check_observers(plan, imports, names)?;
     for i in 0..16 {
         let _ = imports.insert("scale", scale_address(2));
-        let a = load(plan, imports, names)?;
+        let a = load_with_data(plan, imports, names, data)?;
         let _ = imports.insert("scale", scale_address(3));
-        let b = load(plan, imports, names)?;
+        let b = load_with_data(plan, imports, names, ["count"])?;
+        if !a.with_entry("count", fn (int address) => address == 0).is_err() ||
+           a.with_data("tag", read_tag)? != 23 ||
+           !b.with_data("tag", read_tag).is_err() ||
+           !a.with_data("step", read_count).is_err() ||
+           !a.with_data("missing", read_tag).is_err() {
+            panic "incorrect data export visibility";
+        }
         if run(a, 20)? != 41 || run(b, 20)? != 61 || run(a, 20)? != 42 {
             panic "unexpected result or shared data between JIT loads";
         }
         let alias = a;
+        let previous = a.with_data(
+            "count",
+            fn (int address, int size, bool writable) use (alias) => seed_count(
+                alias,
+                address,
+                size,
+                writable,
+            ),
+        )?;
+        if previous != 2 ||
+           run(a, 20)? != 141 ||
+           alias.with_data("count", read_count)? != 101 ||
+           b.with_data("count", read_count)? != 1 {
+            panic "host and generated code disagreed on per-load state";
+        }
         let blocked = a.with_entry("step", fn (int address) use (alias) => alias.close().is_err())?;
         if !blocked {
             panic "unloaded a borrowed entry";
@@ -132,6 +189,12 @@ fn main() {
         alias.close()?;
         if !run(alias, 20).is_err() {
             panic "entry survived unload";
+        }
+        match alias.with_data("count", read_count) {
+            Err(LoadError::Closed) => {},
+            default => {
+                panic "data survived unload";
+            },
         }
         if run(b, 20)? != 62 {
             panic "unloading one image changed another";

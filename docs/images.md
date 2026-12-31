@@ -95,7 +95,15 @@ permissions and instruction cache synchronization.
 ## Bind into existing storage
 
 Use `plan.entry(name)` for a local function offset and `plan.offset(name)`
-for a general symbol offset. `plan.machine()` returns the ELF machine
+for a general symbol offset. For a local data definition,
+`let (offset, length, writable) = plan.data_range("count")?;` gives its
+image-relative offset, exact size in bytes and final write permission.
+The range excludes alignment padding. It covers the entire declared
+size of zero-filled storage even when `link_prefix` omits those bytes.
+The lookup rejects functions, imports and missing names. To access the
+contents of a live mapping, use [a scoped data borrow](jit.md#access-named-data).
+
+`plan.machine()` returns the ELF machine
 number and `plan.page_size()` returns the alignment used for layout.
 Leave the published boundaries unchanged. `plan.validate()` rejects edits.
 

@@ -2,6 +2,8 @@
 // independent of this module, its memory grant and the native library.
 use armature::builtins::Native;
 use armature::image::Plan;
+use armature::image::data_symbol;
+use armature::image::unpack_data;
 use armature::image_memory::link_into;
 use armature::ir::Error;
 use collections::map::HashMap;
@@ -24,6 +26,7 @@ enum LoadError {
     WrongPage(int, int),
     Link(Error),
     UnknownEntry(string),
+    UnknownData(string),
     Reserve(int),
     Publish(int),
     Register(int),
@@ -59,8 +62,8 @@ fn page_size() -> Result<int, LoadError> {
     return Ok(page);
 }
 
-/// All aliases share the same mapping. Keep only the requested entry
-/// offsets, so the compiler can discard the plan immediately after load.
+/// All aliases share the same mapping. Keep only the requested
+/// symbol records, so the compiler can discard the plan immediately after load.
 shared class Loaded {
     base: int,
     size: int,
@@ -98,12 +101,32 @@ impl Loaded {
                 raise LoadError::UnknownEntry(name);
             },
         };
+        if offset >> 32 != 0 {
+            raise LoadError::UnknownEntry(name);
+        }
         // Linux exposes vector state per thread. Check it again before lending the address.
         if self.requires_rvv && !has_rvv() {
             raise LoadError::RequiresRvv;
         }
         self.active += 1;
         let result = call_host(self.base + offset);
+        self.active -= 1;
+        return Ok(result);
+    }
+
+    /// Borrow a data address, byte length and write permission. The
+    /// callback must respect the extent, return normally and never retain
+    /// the address. No generated instructions run just to access data.
+    pub fn with_data<T>(string name, fn(int, int, bool) -> T access) -> Result<T, LoadError> {
+        if self.retired {
+            raise LoadError::Closed;
+        }
+        let (offset, size, writable) = unpack_data(self.entries.get_or(name, 0));
+        if size == 0 {
+            raise LoadError::UnknownData(name);
+        }
+        self.active += 1;
+        let result = access(self.base + offset, size, writable);
         self.active -= 1;
         return Ok(result);
     }
@@ -172,6 +195,15 @@ impl Loaded {
         HashMap<string, int> imports,
         Vec<string> exports,
     ) -> Result<Loaded, LoadError> {
+        return Loaded::load_with_data(plan, imports, exports, Vec::new());
+    }
+
+    pub static fn load_with_data(
+        Plan plan,
+        HashMap<string, int> imports,
+        Vec<string> exports,
+        Vec<string> data,
+    ) -> Result<Loaded, LoadError> {
         if let Err(error) = plan.validate() {
             raise LoadError::Link(error);
         }
@@ -200,6 +232,15 @@ impl Loaded {
             };
             let _ = entries.insert(name, offset);
         }
+        for name in data {
+            let (at, size, writable) = match plan.data_range(name) {
+                Ok(range) => range,
+                Err(_) => {
+                    raise LoadError::UnknownData(name);
+                },
+            };
+            let _ = entries.insert(name, data_symbol(at, size, writable));
+        }
         let base = armature_jit_reserve(plan.size);
         if base <= 0 {
             raise LoadError::Reserve(-base);
@@ -226,4 +267,14 @@ impl Loaded {
 /// addresses and must keep them valid for the lifetime of every load.
 fn load(Plan plan, HashMap<string, int> imports, Vec<string> exports) -> Result<Loaded, LoadError> {
     return Loaded::load(plan, imports, exports);
+}
+
+/// Select function and data exports separately before allocating pages.
+fn load_with_data(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    Vec<string> data,
+) -> Result<Loaded, LoadError> {
+    return Loaded::load_with_data(plan, imports, exports, data);
 }

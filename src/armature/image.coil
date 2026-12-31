@@ -45,6 +45,30 @@ const LIMIT = 0x7fffffff;
 
 const MAX_ADDRESS = 0x7fffffffffffffff;
 
+// Offsets and nonempty data extents each fit in 31 bits. Keep one word
+// per name in both a reusable plan and a loaded image. Functions use
+// their plain offset, so a zero extent always denotes executable code.
+fn data_symbol(int offset, int size, bool writable) -> int {
+    let flags = if writable {
+        1 << 31
+    } else {
+        0
+    };
+    return (size << 32) | flags | offset;
+}
+
+fn unpack_data(int symbol) -> (int, int, bool) {
+    return (symbol & LIMIT, symbol >> 32, (symbol & (1 << 31)) != 0);
+}
+
+fn symbol_offset(int symbol) -> int {
+    return if symbol < 0 {
+        -1
+    } else {
+        symbol & LIMIT
+    };
+}
+
 fn advance(int start, int size, int alignment) -> Result<int, Error> {
     if size > LIMIT - start || size < 0 {
         raise Error::BadBody;
@@ -165,7 +189,28 @@ impl Plan {
 
     pub fn offset(string name) -> Result<int, Error> {
         if let Some(offset) = self.symbols.get(name) {
-            return Ok(offset);
+            return Ok(symbol_offset(offset));
+        }
+        raise Error::BadSymbol;
+    }
+
+    /// Local data only. Return the offset, declared size without padding
+    /// and whether the final mapping permits writes.
+    pub fn data_range(string name) -> Result<(int, int, bool), Error> {
+        self.validate()?;
+        if let Some(symbol) = self.symbols.get(name) {
+            let (at, size, writable) = unpack_data(symbol);
+            let end = if writable {
+                self.size
+            } else {
+                self.writable
+            };
+            if size > 0 &&
+               at >= self.readonly &&
+               writable == (at >= self.writable) &&
+               size <= end - at {
+                return Ok((at, size, writable));
+            }
         }
         raise Error::BadSymbol;
     }
@@ -220,7 +265,8 @@ impl Plan {
             raise Error::BadRelocation;
         }
         let address = 0;
-        if let Some(local) = self.symbols.get(fix.symbol) {
+        if let Some(symbol) = self.symbols.get(fix.symbol) {
+            let local = symbol_offset(symbol);
             if local < 0 || local >= self.size {
                 raise Error::BadRelocation;
             }
@@ -620,7 +666,12 @@ impl Module {
                     cursor = advance(start, segment.size, 1)?;
                     starts.push(start);
                     for item in segment.items {
-                        let _ = symbols.insert(item.symbol, start + item.offset);
+                        let record = data_symbol(
+                            start + item.offset,
+                            item.size,
+                            kind != Storage::Constant,
+                        );
+                        let _ = symbols.insert(item.symbol, record);
                     }
                     if kind != Storage::Zero {
                         initialized = cursor;
@@ -652,7 +703,7 @@ impl Module {
                 let target = if call_relocation(r.kind) {
                     calls.get_or(r.symbol, symbols.get_or(r.symbol, -1))
                 } else if r.kind == RelocKind::X86Address32 {
-                    symbols.get_or(r.symbol, -1)
+                    symbol_offset(symbols.get_or(r.symbol, -1))
                 } else {
                     ro_base + slots.get_or(r.symbol, -1) * 8
                 };

@@ -68,6 +68,38 @@ callbacks. A native exception must be caught inside the native bridge,
 before control returns to Coil. Only throw across generated functions
 built with unwind support.
 
+## Access named data
+
+To share state with generated code, select functions and data separately
+when loading the image. In [the example](../examples/jit.coil),
+`load_with_data(plan, imports, ["step"], ["count", "tag"])?`
+exports a callable function, an eight-byte counter and a one-byte constant.
+Import `load_with_data` from `armature::jit`. The ordinary `load` function
+keeps all data private to generated code.
+
+Call `code.with_data("count", read_count)?` to borrow the counter.
+The callback receives three arguments in order.
+
+| Argument | Coil type | Meaning |
+| --- | --- | --- |
+| `address` | `int` | Absolute address in this mapping |
+| `size` | `int` | Number of bytes in the definition, excluding padding |
+| `writable` | `bool` | True for initialized mutable data and zero-filled storage |
+
+Check the size and write permission before passing the address to native
+code. The [C bridge](../examples/jit_host.c) copies a word with `memcpy`.
+Only access bytes in the reported range. Return a value or a copy and
+keep all addresses inside the callback. The loader cannot enforce bounds
+on accesses through a raw address. A close during a borrow returns
+`Busy`, including through an alias. After retirement, access returns
+`Closed`. The same single-thread and normal-return rules as `with_entry`
+apply.
+
+Each load has independent storage. Run `scripts/check-jit.sh` to see
+the host set one counter to 100. The next generated call increments it
+to 101 while a second mapping still holds 1. The example also reads
+`tag` through a mapping that explicitly exports it.
+
 ## Select RISC-V vectors on Linux
 
 `host()?` always selects the baseline ABI. To use V where available,
@@ -288,7 +320,8 @@ executable prevents loading.
 in that order. Machines use ELF numbers. `UnsupportedHost` indicates an
 unsupported platform or page size. `Link` wraps the backend error, including
 missing imports. `UnknownEntry` names a missing, non-function or unexported
-entry. `Reserve`, `Publish`, `Register`, `Deregister`, `Observe`,
+entry. `UnknownData` names a missing, non-data or unexported data symbol.
+`Reserve`, `Publish`, `Register`, `Deregister`, `Observe`,
 `Unobserve` and `Release` carry positive
 errno values. The registration wrappers check addresses. Libgcc itself
 does not report registration failure.
