@@ -1704,3 +1704,29 @@ against the independent [integer reference](../testing/floating_check.py).
 | x86-64 | 172 | 165 | 172 | 165 |
 | AArch64 | 104 | 124 | 104 | 124 |
 | RV64 | 124 | 144 | 120 | 140 |
+
+## Saturating floating point to I128
+
+The [wide expansion](../src/armature/wide_bits.coil) reinterprets F32 or
+F64 as integer bits. For signed results it clears the sign for the range
+check. For unsigned results it retains the sign so negatives sort above
+positive infinity. Subtracting the encoding of one and comparing unsigned
+against the span from one to infinity rejects NaNs and magnitudes below
+one in the same check. Rejected inputs produce zero.
+
+For finite magnitudes in range, place the implicit leading bit at bit
+127 and shift right by 127 minus the unbiased exponent. Discarding the
+fractional bits truncates toward zero. Signed negative results use a
+two-word negation. A separate exponent check selects the appropriate
+endpoint for overflow, including infinity and the exact signed minimum.
+Masked shift counts outside the valid range cannot affect the result.
+
+The [encoding fixture](../testing/encode.coil) for operation 50 takes a
+destination pointer and raw bits in integer registers, stores 16 bytes
+and returns the pointer. These sizes in bytes include the wrapper.
+
+| Target | F32 to unsigned | F32 to signed | F64 to unsigned | F64 to signed |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 254 | 428 | 266 | 447 |
+| AArch64 | 176 | 256 | 172 | 252 |
+| RV64 | 188 | 280 | 184 | 280 |

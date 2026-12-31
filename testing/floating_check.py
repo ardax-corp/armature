@@ -133,24 +133,52 @@ def wide_values(width):
         yield rng.getrandbits(128)
 
 
+def saturation_values(width):
+    # Every exponent, including all-ones, with zero and maximal fraction.
+    fraction = 23 if width == 32 else 52
+    inf = bits(math.inf, width)
+    for sign in (0, 1 << (width - 1)):
+        for exponent in range((inf >> fraction) + 1):
+            base = sign | (exponent << fraction)
+            yield base
+            yield base | ((1 << fraction) - 1)
+        for power in (0, 31, 32, 63, 64, 126, 127, 128):
+            raw = bits(float(1 << power), width)
+            for delta in (-1, 0, 1):
+                yield sign | (raw + delta)
+    rng = random.Random(901)
+    for _ in range(1024):
+        yield rng.getrandbits(width)
+
+
 def check_wide(arch, cpu, args, result, link, pc, sp):
     cpu.mem_map(BASE + 0x8000, 4096)
-    cases = list(product((32, 64), (0, 1)))
+    cases = list(product((49, 50), (32, 64), (0, 1)))
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "wide-float"
-        path.write_bytes(b"".join(struct.pack("<5Bq", 49, width, signed, 0, 0, 0)
-                                  for width, signed in cases))
+        path.write_bytes(b"".join(struct.pack("<5Bq", op, width, signed, 0, 0, 0)
+                                  for op, width, signed in cases))
         data = subprocess.check_output(["target/test-encode", arch, path])
-    pos = runs = 0
-    for i, (width, signed) in enumerate(cases):
+    pos = 0
+    runs = {49: 0, 50: 0}
+    dest = STACK + 16
+    for i, (op, width, signed) in enumerate(cases):
         length = int.from_bytes(data[pos:pos + 2], "little")
         assert 0 < length <= 512, (arch, width, signed, length)
         start = BASE + 0x8000 + 512 * i
         cpu.mem_write(start, data[pos + 2:pos + 2 + length])
         pos += 2 + length
-        for value in wide_values(width):
-            cpu.reg_write(args[0], value & ((1 << 64) - 1))
-            cpu.reg_write(args[1], value >> 64)
+        values = wide_values if op == 49 else saturation_values
+        for value in values(width):
+            if op == 49:
+                cpu.reg_write(args[0], value & ((1 << 64) - 1))
+                cpu.reg_write(args[1], value >> 64)
+                expected = integer_bits(value, 128, width, signed)
+            else:
+                cpu.reg_write(args[0], dest)
+                cpu.reg_write(args[1], value)
+                expected = saturated(number(value, width), 128, signed)
+                cpu.mem_write(dest, ((1 << 128) - 1 - expected).to_bytes(16, "little"))
             if link is None:
                 cpu.reg_write(sp, STACK - 8)
                 cpu.mem_write(STACK - 8, struct.pack("<Q", STOP))
@@ -159,12 +187,15 @@ def check_wide(arch, cpu, args, result, link, pc, sp):
                 cpu.reg_write(link, STOP)
             cpu.emu_start(start, STOP, count=1024)
             assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
-            expected = integer_bits(value, 128, width, signed)
-            actual = cpu.reg_read(result) & ((1 << width) - 1)
-            assert actual == expected, (arch, width, signed, hex(value), hex(actual), hex(expected))
-            runs += 1
+            if op == 49:
+                actual = cpu.reg_read(result) & ((1 << width) - 1)
+            else:
+                actual = int.from_bytes(cpu.mem_read(dest, 16), "little")
+            assert actual == expected, (arch, op, width, signed, hex(value), hex(actual), hex(expected))
+            runs[op] += 1
     assert pos == len(data)
-    print(arch, runs, "I128 to float conversions passed")
+    print(arch, runs[49], "I128 to float conversions passed")
+    print(arch, runs[50], "float to I128 conversions passed")
 
 
 def check(arch):

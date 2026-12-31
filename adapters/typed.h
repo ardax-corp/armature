@@ -105,6 +105,12 @@ enum arm_shape {
     0, (defs), (imports)
 #define ARM_I128 12
 
+/* v1.17: truncate toward zero, clamp overflow, map NaNs to zero. */
+#define ARM_FEATURE_SAT128 65536
+#define ARM_SAT128_HEADER(defs, imports) \
+    0x41524d54, 1, 17, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_I128 | \
+                        ARM_FEATURE_SAT128), 0, (defs), (imports)
+
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
@@ -182,6 +188,7 @@ enum arm_instruction {
     ARM_JOIN128 = 105, /* low I64 ID, high I64 ID */
     ARM_WORD128 = 106, /* I128 ID, literal word index (0 low or 1 high) */
     ARM_SEXT128 = 107, ARM_ZEXT128 = 108, /* I32 or I64 ID */
+    ARM_SAT_I128 = 109, ARM_SAT_U128 = 110, /* F32 or F64 ID */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };

@@ -127,10 +127,10 @@ rounds to positive infinity in F32 and to 2¹²⁸ in F64.
 
 ## Converting floats to integers
 
-Use `Conversion::SaturateI32` or `Conversion::SaturateI64` with either
+Use `Conversion::SaturateI32`, `SaturateI64` or `SaturateI128` with either
 F32 or F64 input. Choose `Extension::Signed` for the two’s complement
 range or `Extension::Unsigned` for the nonnegative range. The result is
-an I32 or I64 bit pattern. Select signed or unsigned operations separately
+an I32, I64 or I128 bit pattern. Select signed or unsigned operations separately
 when comparing or dividing the result.
 
 The conversion truncates toward zero regardless of the rounding mode.
@@ -145,6 +145,23 @@ masked. Exception flags may vary across targets.
 | +∞ | 2147483647 | 4294967295 |
 | −∞ | −2147483648 | 0 |
 | NaN | 0 | 0 |
+
+For a 128-bit result, use a single value ID. For example, this function
+returns the upper 64 bits of a saturated unsigned integer. It returns
+zero for negative inputs, one for 2⁶⁴ and all ones for 2¹²⁸.
+The [wide expansion](design.md#saturating-floating-point-to-i128) works
+on every target, including those without a native I128 calling convention.
+
+```coil
+use armature::ir::{Conversion, Extension, Function, Node, Width, verify};
+
+fn main() {
+    let f = Function::new([Width::F64], Width::I64);
+    let x = f.push(Node::Convert(Conversion::SaturateI128(Extension::Unsigned), 0));
+    f.output = f.push(Node::Word(x, 1));
+    let _ = verify(f)?;
+}
+```
 
 This function implements the numeric behavior of Coil’s `float as int`.
 
@@ -272,7 +289,9 @@ executes 63,088 scalar cases per target, including 19,200 comparisons, 4,800 bit
 9,720 integer-to-float conversions, 10,144 float-to-integer conversions
 and 7,224 unary operations. A further 11,564 cases per target check
 signed and unsigned I128 conversions at both precisions, including
-the neighbors of ties and overflow. It tests both operand orders using signed
+the neighbors of ties and overflow. Another 22,720 check saturation to
+I128 across every exponent, both signs and the adjacent bit patterns
+at the integer boundaries. The runner tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
 for NaNs produced by arithmetic or precision conversion, where any NaN is accepted.

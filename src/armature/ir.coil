@@ -173,6 +173,7 @@ enum Conversion {
     MixedBits(Width),
     SaturateI32(Extension),
     SaturateI64(Extension),
+    SaturateI128(Extension),
     ToF32(Extension),
     ToF64(Extension),
 }
@@ -1029,6 +1030,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         raise Error::InvalidConversion(id);
                     }
                     return Ok(Width::I32);
+                },
+                Conversion::SaturateI128(_) => {
+                    if !floating(source) {
+                        raise Error::InvalidConversion(id);
+                    }
+                    return Ok(Width::I128);
                 },
                 Conversion::SaturateI64(_) => {
                     if !floating(widths[value]) {

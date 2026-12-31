@@ -266,6 +266,7 @@ following operations in functions and graphs.
 | `Node::Convert(Conversion::Extend128(sign), x)` | Extend I32 or I64 using `Extension::Signed` or `Extension::Unsigned` |
 | `Node::Convert(Conversion::Truncate, x)` | Low I32 of I128. Use `Node::Word(x, 0)` for the low I64 |
 | `Node::Convert(Conversion::ToBool, x)` | True if either half is nonzero |
+| `Node::Convert(Conversion::SaturateI128(sign), x)` | [Truncate and clamp F32 or F64](floating.md#converting-floats-to-integers) to signed or unsigned I128 |
 | `Node::Convert(Conversion::ToF32(sign), x)`, `ToF64(sign)` | [Convert a signed or unsigned integer](floating.md#converting-integers-to-floats) directly to the chosen precision |
 | `Load`, `LoadAt`, `Store`, `StoreAt` | Access 16 [little-endian bytes](memory.md#access-rules) |
 
@@ -293,7 +294,7 @@ fn main() {
 
 Use I128 for internal block parameters and [C arguments and results](calls.md#128-bit-integer-arguments).
 Two I64 parameters can have different register placement from one
-C `__int128`. Conversion from a float to I128 is still pending.
+C `__int128`.
 
 ## Limb arithmetic
 

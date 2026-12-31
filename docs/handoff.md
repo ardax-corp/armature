@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.16 profile to compile a group of
+Use this experimental version 1.17 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -11,7 +11,8 @@ loops, [two-field results](#two-field-results-13),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
-[vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116) and hard traps.
+[vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116),
+[wide saturation](#wide-saturation-117) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -970,12 +971,36 @@ on the same operands to share the [partial products](design.md#full-width-i128-m
 With `ARM_FEATURE_SCALARS`, `ARM_SI_F32`, `ARM_UI_F32`, `ARM_SI_F64`
 and `ARM_UI_F64` also accept I128. Select the destination precision
 directly to [avoid double rounding](floating.md#converting-integers-to-floats).
-Float-to-I128 conversion and `ARM_CHECKED` on I128 remain unsupported.
+`ARM_CHECKED` on I128 remains unsupported.
 
 For 16-byte little-endian loads and stores, also set `ARM_FEATURE_MEMORY`
 in header word 3 and pass `ARM_ALLOW_MEMORY` in the host flags. Addresses
 remain I64. See the [scalar wrapper tests](../tests/typed_wide_run.c)
 and [C callback tests](../tests/typed_wideabi_run.c).
+
+## Wide saturation (1.17)
+
+Use `ARM_SAT128_HEADER(defs, imports)` to add `ARM_FEATURE_SAT128`
+(mask 65536) to the I128 header. A custom header must include
+`ARM_FEATURE_I128` and use minor version 17 or later.
+`ARM_SAT_I128` and `ARM_SAT_U128` take one F32 or F64 ID and return
+a single I128 ID. They truncate toward zero and clamp to the signed
+or unsigned range respectively. Infinities clamp to the corresponding
+endpoint, NaNs become zero and unsigned conversions map negatives to zero.
+
+For example, the following function takes a double and returns the
+high word of the unsigned result. It needs no memory access permission.
+
+```c
+int64_t high_word[] = {
+    ARM_SAT128_HEADER(1, 0),
+    ARM_I64, 1, ARM_F64,
+    1, 2,
+    ARM_SAT_U128, 0,
+    ARM_WORD128, 1, 1,
+    ARM_RETURN, 2
+};
+```
 
 ## Source locations
 

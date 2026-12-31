@@ -79,6 +79,83 @@ fn select_word(Block out, int mask, int a, int b) -> int {
     return out.push(Node::Apply(Binary::Xor, a, change));
 }
 
+fn bit_mask(Block out, int bit, int zero) -> int {
+    let n = out.push(Node::Convert(Conversion::ZeroExtend, bit));
+    return out.push(Node::Apply(Binary::Sub, zero, n));
+}
+
+// Decode the magnitude in integers, so even signaling NaNs never reach a
+// floating comparison. Shift a normalized significand down from bit 127.
+fn from_float(Block out, int input, Extension sign, bool single) -> (int, int) {
+    let bits = out.push(Node::Convert(Conversion::Bitcast, input));
+    if single {
+        bits = out.push(Node::Convert(Conversion::ZeroExtend, bits));
+    }
+    let fraction = if single {
+        23
+    } else {
+        52
+    };
+    let bias = if single {
+        127
+    } else {
+        1023
+    };
+    let top = if single {
+        31
+    } else {
+        63
+    };
+    let zero = out.push(Node::Const(Width::I64, 0));
+    let signed = sign == Extension::Signed;
+    let magnitude = bits;
+    if signed {
+        magnitude = imm(out, Binary::And, bits, ~(-1 << top));
+    }
+    // Unsigned subtraction folds |x| < 1 and NaNs into one range check.
+    // For unsigned results the sign bit also rejects all negative inputs.
+    let one = bias << fraction;
+    let delta = imm(out, Binary::Sub, magnitude, one);
+    let valid = imm(out, Binary::LeU, delta, (bias + 1) << fraction);
+    let keep = bit_mask(out, valid, zero);
+    let exponent = imm(out, Binary::ShrU, magnitude, fraction);
+    let ceiling = out.push(Node::Const(Width::I64, bias + 127));
+    let distance = out.push(Node::Apply(Binary::Sub, ceiling, exponent));
+    let aligned = imm(out, Binary::Shl, bits, 63 - fraction);
+    let significand = imm(out, Binary::Or, aligned, 1 << 63);
+    let (lo, hi) = shift(out, Binary::ShrU, zero, significand, distance);
+    let limit = if signed {
+        126
+    } else {
+        127
+    };
+    let large = imm(out, Binary::GtU, exponent, bias + limit);
+    let clamp = bit_mask(out, large, zero);
+    if signed {
+        // Negate the two words together, propagating the carry iff low is zero.
+        let negative = imm(out, Binary::ShrU, bits, top);
+        let mask = out.push(Node::Apply(Binary::Sub, zero, negative));
+        let flipped = out.push(Node::Apply(Binary::Xor, lo, mask));
+        lo = out.push(Node::Apply(Binary::Add, flipped, negative));
+        let empty = out.push(Node::Apply(Binary::Eq, lo, zero));
+        let carry = out.push(Node::Convert(Conversion::ZeroExtend, empty));
+        carry = out.push(Node::Apply(Binary::And, carry, negative));
+        hi = out.push(Node::Apply(Binary::Xor, hi, mask));
+        hi = out.push(Node::Apply(Binary::Add, hi, carry));
+        let low_limit = imm(out, Binary::Xor, mask, -1);
+        let high_limit = imm(out, Binary::Xor, mask, 9223372036854775807);
+        lo = select_word(out, clamp, lo, low_limit);
+        hi = select_word(out, clamp, hi, high_limit);
+    } else {
+        lo = out.push(Node::Apply(Binary::Or, lo, clamp));
+        hi = out.push(Node::Apply(Binary::Or, hi, clamp));
+    }
+    return (
+        out.push(Node::Apply(Binary::And, lo, keep)),
+        out.push(Node::Apply(Binary::And, hi, keep)),
+    );
+}
+
 // Keep at least 63 significant bits, jamming discarded bits into bit
 // zero. Both float formats round exactly once in the I64 conversion.
 // The final power-of-two scale is exact except for F32 overflow.

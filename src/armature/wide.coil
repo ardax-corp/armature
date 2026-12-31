@@ -23,6 +23,7 @@ use armature::ir::is_comparison;
 use armature::ir::is_shift;
 use armature::ir::is_high_product;
 use armature::wide_bits::extend;
+use armature::wide_bits::from_float;
 use armature::wide_bits::to_float;
 use armature::wide_bits::shift;
 use armature::wide_bits::unary;
@@ -201,6 +202,9 @@ fn unpack(Block out, Node call) -> (int, int) {
 // an unsupported expansion to the caller, which owns the Result.
 fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi) -> (int, int) {
     let w = widths[lo.len()];
+    if let Node::Convert(Conversion::SaturateI128(sign), v) = node {
+        return from_float(out, lo[v], sign, widths[v] == Width::F32);
+    }
     if let Node::Convert(Conversion::Extend128(sign), v) = node {
         return extend(out, sign, lo[v], widths[v]);
     }

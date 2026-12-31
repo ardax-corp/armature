@@ -280,3 +280,18 @@ test("literal wide division skips loops only for zero and powers of two") {
         assert!(verify_graph(lowered).is_ok());
     }
 }
+
+test("saturating I128 consumes only floating values and expands into scalar instructions") {
+    for w in [Width::I32, Width::I64, Width::I128, Width::Bool, Width::F32, Width::F64] {
+        for sign in [Extension::Unsigned, Extension::Signed] {
+            let f = Function::new([w], Width::I128);
+            f.output = f.push(Node::Convert(Conversion::SaturateI128(sign), 0));
+            if w == Width::F32 || w == Width::F64 {
+                let expanded = expand_function(f, verify(f)?)?;
+                assert!(!has_wide(verify(expanded)?));
+            } else {
+                assert!(matches!(Err(Error::InvalidConversion(1)), verify(f)));
+            }
+        }
+    }
+}

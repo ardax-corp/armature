@@ -775,6 +775,7 @@ fn emit_body(
                 match kind {
                     Conversion::Extend128(_) => {},
                     Conversion::SaturateI32(_) => {},
+                    Conversion::SaturateI128(_) => {},
                     Conversion::SaturateI64(_) => {},
                     Conversion::ToF32(_) => {},
                     Conversion::ToF64(_) => {},

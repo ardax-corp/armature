@@ -11,6 +11,11 @@ extern float u128_f32(Word, Word);
 extern double s128_f64(Word, Word);
 extern double u128_f64(Word, Word);
 
+extern void f32_s128(Word *, float);
+extern void f32_u128(Word *, float);
+extern void f64_s128(Word *, double);
+extern void f64_u128(Word *, double);
+
 int main(void) {
     // High word of (hi:lo) * n + (1:~0).
     if (wide_madd(0, 0, 1) != 1 || wide_madd(1, 0, 1) != 2) return 1;
@@ -58,5 +63,17 @@ int main(void) {
     if (u128_f64(0, tie) != 0x1p127 || u128_f64(1, tie) != 0x1.0000000000001p127)
         return 14;
     if (!(u128_f32(~0ULL, ~0ULL) > 0x1.fffffep127f)) return 15;
+    f32_s128(out, -1.75f);
+    if (out[0] != ~0ULL || out[1] != ~0ULL) return 16;
+    f32_u128(out, 0x1.fffffep127f);
+    if (out[0] || out[1] != 0xffffff0000000000ULL) return 17;
+    f64_s128(out, -0x1.0000000000001p64);
+    if (out[0] != 0xfffffffffffff000ULL || out[1] != ~1ULL) return 18;
+    f64_s128(out, 0x1p127);
+    if (out[0] != ~0ULL || out[1] != (~0ULL >> 1)) return 19;
+    f64_u128(out, 0x1p128);
+    if (out[0] != ~0ULL || out[1] != ~0ULL) return 20;
+    f64_u128(out, -0x1p128);
+    if (out[0] || out[1]) return 21;
     return 0;
 }

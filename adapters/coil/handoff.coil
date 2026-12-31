@@ -293,8 +293,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~65535) != 0 {
+        if (features & ~131071) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 65536) != 0 && (minor < 17 || (features & 32768) == 0) {
+            raise "wide saturation requires typed version 1.17 and ARM_FEATURE_I128";
         }
         if (features & 32768) != 0 && minor < 16 {
             raise "I128 requires typed version 1.16";
@@ -620,6 +623,17 @@ impl Input {
 
     fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
         let op = self.word()?;
+        if op == 109 || op == 110 {
+            if (self.features & 65536) == 0 {
+                raise "wide saturation requires ARM_FEATURE_SAT128";
+            }
+            let sign = if op == 109 {
+                Extension::Signed
+            } else {
+                Extension::Unsigned
+            };
+            return Ok(Node::Convert(Conversion::SaturateI128(sign), self.word()?));
+        }
         if op >= 104 && op <= 108 {
             if (self.features & 32768) == 0 {
                 raise "wide instruction requires ARM_FEATURE_I128";

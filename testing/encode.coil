@@ -114,6 +114,28 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
                 raise "long branch out of range";
             }
         }
+    } else if op == 50 {
+        let w = Width::I64;
+        let f = Function::new([w, w], w);
+        let raw = if bits == 32 {
+            f.push(Node::Convert(Conversion::Truncate, 1))
+        } else {
+            1
+        };
+        let x = f.push(Node::Convert(Conversion::Bitcast, raw));
+        let sign = if a == 0 {
+            Extension::Unsigned
+        } else {
+            Extension::Signed
+        };
+        let y = f.push(Node::Convert(Conversion::SaturateI128(sign), x));
+        let _ = f.push(Node::Store(0, y));
+        f.output = 0;
+        return match t {
+            Native::SystemV64 => Ok(generate(new SystemV(), f).unwrap_or(Vec::new())),
+            Native::Aapcs64 => Ok(generate(new Aapcs(), f).unwrap_or(Vec::new())),
+            Native::Lp64d => Ok(generate(new Lp64d(), f).unwrap_or(Vec::new())),
+        };
     } else if op == 49 {
         let w = Width::I64;
         let f = Function::new([w, w], Width::F64);

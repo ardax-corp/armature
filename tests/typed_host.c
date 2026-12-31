@@ -231,7 +231,7 @@ static int64_t slots[] = {
 
 // These scalar boundaries also work on Win64.
 static int64_t wide[] = {
-    ARM_I128_HEADER(9, 0),
+    ARM_SAT128_HEADER(13, 0),
     ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_I64, 2, ARM_I32, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
@@ -241,6 +241,10 @@ static int64_t wide[] = {
     ARM_F32, 2, ARM_I64, ARM_I64,
     ARM_F64, 2, ARM_I64, ARM_I64,
     ARM_F64, 2, ARM_I64, ARM_I64,
+    ARM_VOID, 2, ARM_I64, ARM_F32,
+    ARM_VOID, 2, ARM_I64, ARM_F32,
+    ARM_VOID, 2, ARM_I64, ARM_F64,
+    ARM_VOID, 2, ARM_I64, ARM_F64,
     2, 5, ARM_JOIN128, 0, 1, ARM_ZEXT128, 2, ARM_MUL, 3, 4,
           ARM_WIDE_CONST, -1, 1, ARM_ADD, 5, 6, ARM_JUMP, 1, 1, 7,
        1, ARM_I128, 1, ARM_WORD128, 0, 1, ARM_RETURN, 1,
@@ -258,6 +262,10 @@ static int64_t wide[] = {
     1, 2, ARM_JOIN128, 0, 1, ARM_UI_F32, 2, ARM_RETURN, 3,
     1, 2, ARM_JOIN128, 0, 1, ARM_SI_F64, 2, ARM_RETURN, 3,
     1, 2, ARM_JOIN128, 0, 1, ARM_UI_F64, 2, ARM_RETURN, 3,
+    1, 2, ARM_SAT_I128, 1, ARM_STORE, 0, 0, 2, ARM_RETURN_VOID,
+    1, 2, ARM_SAT_U128, 1, ARM_STORE, 0, 0, 2, ARM_RETURN_VOID,
+    1, 2, ARM_SAT_I128, 1, ARM_STORE, 0, 0, 2, ARM_RETURN_VOID,
+    1, 2, ARM_SAT_U128, 1, ARM_STORE, 0, 0, 2, ARM_RETURN_VOID,
 };
 
 // A scalar before the wide argument distinguishes AAPCS64 from Apple arm64.
@@ -780,6 +788,22 @@ static void invalid_memory(void) {
 }
 
 static void invalid_wide(void) {
+    int64_t sat[] = {ARM_SAT128_HEADER(1, 0), ARM_I64, 1, ARM_F64, 1, 2,
+                     ARM_SAT_I128, 0, ARM_WORD128, 1, 0, ARM_RETURN, 2};
+    coil_handle high = armature_compile_typed_v1("x86_64", "high", sat, COUNT(sat), 0);
+    assert(high && armature_size_v1(high) > 0 && coil_handle_release(high));
+    sat[2] = 16;
+    reject("x", sat, COUNT(sat), "version 1.17");
+    sat[2] = 17;
+    sat[3] &= ~ARM_FEATURE_I128;
+    reject("x", sat, COUNT(sat), "ARM_FEATURE_I128");
+    sat[3] |= ARM_FEATURE_I128;
+    sat[3] &= ~ARM_FEATURE_SAT128;
+    reject("x", sat, COUNT(sat), "ARM_FEATURE_SAT128");
+    sat[3] |= ARM_FEATURE_SAT128;
+    sat[9] = ARM_I64;
+    reject("x", sat, COUNT(sat), "invalid operand");
+
     int64_t w[] = {ARM_I128_HEADER(1, 0), ARM_I64, 2, ARM_I64, ARM_I64, 1, 2,
                    ARM_JOIN128, 0, 1, ARM_WORD128, 2, 1, ARM_RETURN, 3};
     for (int64_t i = 0; i < COUNT(w); ++i) reject("x", w, i, "");
@@ -859,7 +883,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 65536;
+    tiny[3] = 131072;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1134,7 +1158,8 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[3], "wide")) {
         wide[3] |= ARM_FEATURE_MEMORY;
         h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod,wide_high,"
-                                      "s128_f32,u128_f32,s128_f64,u128_f64",
+                                      "s128_f32,u128_f32,s128_f64,u128_f64,"
+                                      "f32_s128,f32_u128,f64_s128,f64_u128",
                                       wide, COUNT(wide), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "wideabi")) {
         h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",
