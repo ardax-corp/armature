@@ -675,15 +675,25 @@ Use `Module.graph_cleanup` to release an owner if a particular call throws.
 Import `Module` and `OnUnwind` from `armature::elf`. Build the final graph
 first, including any optimizations that renumber blocks or values. Use the
 zero-based block index and the local ID returned by `Block.push` (which
-counts block parameters). For example, given an unwind module `m` and
-an entry block `b` with two I64 parameters, owner and index, write
+counts block parameters). The entry block below takes
+two I64 parameters, the owner and the index.
 
 ```coil
-let value = b.push(Node::Direct("read_row", [0, 1], Width::I64));
-b.exit = Exit::Return(value);
-let id = m.graph_cleanup("read", new Graph([b], Width::I64), [
-    new OnUnwind(0, value, "release_row"),
-])?;
+use armature::builtins::Native;
+use armature::elf::{Module, OnUnwind};
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Width};
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let b = Block::new([Width::I64, Width::I64]);
+    let value = b.push(Node::Direct("read_row", [0, 1], Width::I64));
+    b.exit = Exit::Return(value);
+    let id = m.graph_cleanup("read", new Graph([b], Width::I64), [
+        new OnUnwind(0, value, "release_row"),
+    ])?;
+    let object = m.finish();
+}
 ```
 
 The generated function reserves two words in the outgoing call frame
@@ -703,14 +713,23 @@ to protect any subset of the call's I64 arguments. For example, suppose
 definition releases the destination before the source if the call throws.
 
 ```coil
-let w = Width::I64;
-let b = Block::new([w, w, w]);
-let call = b.push(Node::Direct("copy_rows", [0, 1, 2], w));
-b.exit = Exit::Return(call);
-let id = m.graph_cleanup_args("copy", new Graph([b], w), [
-    new ReleaseArg(0, call, 1, "drop_destination"),
-    new ReleaseArg(0, call, 0, "drop_source"),
-])?;
+use armature::builtins::Native;
+use armature::elf::{Module, ReleaseArg};
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Width};
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let call = b.push(Node::Direct("copy_rows", [0, 1, 2], w));
+    b.exit = Exit::Return(call);
+    let id = m.graph_cleanup_args("copy", new Graph([b], w), [
+        new ReleaseArg(0, call, 1, "drop_destination"),
+        new ReleaseArg(0, call, 0, "drop_source"),
+    ])?;
+    let object = m.finish();
+}
 ```
 
 The third field indexes the call's argument list starting at zero.
@@ -731,19 +750,28 @@ a callback with signature `double callback(double x, int64_t owner)`,
 use the following graph.
 
 ```coil
-let w = Width::I64;
-let d = Width::F64;
-let b = Block::new([w, d, w]);
-let sig = new Prototype([d, w], d);
-let call = b.push(Node::Indirect(0, [1, 2], sig));
-b.exit = Exit::Return(call);
-let id = m.graph_cleanup_args("apply", new Graph([b], d), [
-    new ReleaseArg(0, call, 1, "release_row"),
-])?;
+use armature::builtins::Native;
+use armature::elf::{Module, ReleaseArg};
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Prototype, Width};
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let w = Width::I64;
+    let d = Width::F64;
+    let b = Block::new([w, d, w]);
+    let sig = new Prototype([d, w], d);
+    let call = b.push(Node::Indirect(0, [1, 2], sig));
+    b.exit = Exit::Return(call);
+    let id = m.graph_cleanup_args("apply", new Graph([b], d), [
+        new ReleaseArg(0, call, 1, "release_row"),
+    ])?;
+    let object = m.finish();
+}
 ```
 
-Import `Prototype` from `armature::ir`. The caller must supply a valid
-function pointer matching that prototype. Protected calls accept I32,
+The caller must supply a valid function pointer matching the prototype.
+Protected calls accept I32,
 I64, F32, F64 and Bool arguments and results, plus Void results.
 Only I64 arguments can own resources. The frontend supplies the owners
 explicitly. An empty action list works like `Module.graph`.
@@ -771,13 +799,22 @@ Use `Module.graph_cleanup_values` with `ReleaseValue` from
 This function releases the row only if `probe` throws.
 
 ```coil
-let w = Width::I64;
-let b = Block::new([w, w]);
-let call = b.push(Node::Direct("probe", [1], w));
-b.exit = Exit::Return(call);
-let id = m.graph_cleanup_values("probe_row", new Graph([b], w), [
-    new ReleaseValue(0, call, 0, "release_row"),
-])?;
+use armature::builtins::Native;
+use armature::elf::{Module, ReleaseValue};
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Width};
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let call = b.push(Node::Direct("probe", [1], w));
+    b.exit = Exit::Return(call);
+    let id = m.graph_cleanup_values("probe_row", new Graph([b], w), [
+        new ReleaseValue(0, call, 0, "release_row"),
+    ])?;
+    let object = m.finish();
+}
 ```
 
 The third field is the owner's **local value ID** in the call's block.
