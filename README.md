@@ -45,6 +45,7 @@ Both input modes support optional source breakpoints and unwind tables.
 A separate [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
 [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
+[aligned local storage](docs/handoff.md#local-stack-storage-17),
 [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
 [two-field results](docs/handoff.md#two-field-results-13) and [arguments](docs/handoff.md#by-value-pair-arguments-14),
 [C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12) and

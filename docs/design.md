@@ -33,8 +33,9 @@ particular frontend. The following rules guide new APIs.
 in-process interface. The [typed profile](handoff.md) implements
 the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
 calls (1.2, bit 1), two-field results (1.3, bit 2), by-value
-pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4)
-and [scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5)
+pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
+[scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5) and
+[local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -54,6 +55,32 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Private local storage
+
+With the slots feature and optimization enabled, the typed reader runs
+[field promotion](typed.md#promoting-stack-fields-to-ssa) after merging
+blocks. The producer can describe an addressable local before deciding
+whether its address will escape. The pass keeps the slot if replacing
+its pointer with fields could exceed the block argument limit.
+
+The [typed fixtures](../tests/typed_host.c) carry an I32 counter and
+an F32 sum through a loop. The optimized loop matches the machine code
+for explicit scalar parameters byte for byte. The control case passes two
+local addresses to a C helper that reads and updates them. Here are the
+ELF function sizes in bytes without unwind tables, before and after
+optimization.
+
+| Linux target | Private loop | Explicit scalar loop | C helper caller |
+| --- | ---: | ---: | ---: |
+| x86-64 | 77 → 27 | 27 → 27 | 114 → 114 |
+| AArch64 | 72 → 20 | 20 → 20 | 124 → 124 |
+| RV64 with or without V | 68 → 36 | 36 → 36 | 152 → 152 |
+
+The private loop goes from three instructions naming the stack pointer
+to zero on each target. This static count includes frame adjustments.
+Reproduce with Python Capstone and
+`ARMATURE_INSPECT_RECORDS=1 scripts/check-typed.sh --cross`.
 
 ### Scalar memory and F32 calls
 

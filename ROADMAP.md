@@ -94,6 +94,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)
    with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12),
    [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
+   [aligned local storage](docs/handoff.md#local-stack-storage-17),
    [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).

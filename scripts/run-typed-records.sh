@@ -4,7 +4,7 @@ set -euo pipefail
 arch=$1
 fixtures=$2
 for flags in 0 3; do
-    for group in args pairs compact memory; do
+    for group in args pairs compact memory slots; do
         output="$fixtures/$arch-$group-$flags.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror "tests/typed_${group%s}_run.c" \
             "$fixtures/$arch-$group-$flags.o" -o "$output"

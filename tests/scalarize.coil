@@ -218,3 +218,30 @@ test("unreachable incoming edges keep carried slots materialized") {
     let g = transform_graph(new Graph([entry, end, other], w), promote_graph_slots)?;
     assert!(g.blocks[0].nodes.len() == 2 && g.blocks[1].nodes.len() == 1);
 }
+
+test("slot promotion respects the remaining block parameter budget") {
+    let w = Width::I64;
+    let s = Width::F32;
+    for n in [255, 256] {
+        let start = Block::new([w, s]);
+        let p = start.push(Node::AlignedSlot(16, 16));
+        let _ = start.push(Node::Store(p, 0));
+        let _ = start.push(Node::StoreAt(p, 8, 1));
+        let args: Vec<int> = [p];
+        let params: Vec<Width> = [w];
+        for i in 1..n {
+            args.push(0);
+            params.push(w);
+        }
+        start.exit = Exit::Jump(new Edge(1, args));
+        let end = Block::new(params);
+        end.exit = Exit::Return(end.push(Node::LoadAt(s, 0, 8)));
+        let g = transform_graph(new Graph([start, end], s), promote_graph_slots)?;
+        assert!(g.blocks[1].params.len() == 256);
+        if n == 255 {
+            assert!(g.blocks[0].nodes.len() == 0 && g.blocks[1].params[1] == s);
+        } else {
+            assert!(g.blocks[0].nodes.len() == 3 && g.blocks[1].nodes.len() == 1);
+        }
+    }
+}

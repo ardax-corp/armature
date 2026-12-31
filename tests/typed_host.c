@@ -64,6 +64,47 @@ static int64_t group[] = {
 #define FLOATS ARM_PAIR(ARM_F32, ARM_F32)
 #define EIGHT(t) t,t,t,t,t,t,t,t
 #define PRESSURE(t) TAGGED, 11, EIGHT(t), TAGGED, FLOATS, FLIPPED
+static const char slot_names[] =
+    "typed_slot_loop,typed_value_loop,typed_slot_touch,typed_slot_pair,host_edit";
+static int64_t slots[] = {
+    ARM_SLOT_HEADER(4, 1),
+    ARM_F32, 3, ARM_I32, ARM_F32, ARM_F32,
+    ARM_F32, 3, ARM_I32, ARM_F32, ARM_F32,
+    TAGGED, 3, ARM_I32, ARM_F32, ARM_I64,
+    TAGGED, 2, ARM_I32, ARM_F32,
+    ARM_VOID, 2, ARM_I64, ARM_I64,
+
+    // The address crosses a join and a backedge. Both fields change.
+    4, 3, ARM_SLOT, 8, 8, ARM_STORE, 3, 0, 0, ARM_STORE, 3, 4, 1,
+          ARM_JUMP, 1, 2, 3, 2,
+       2, ARM_I64, ARM_F32, 1, ARM_LOAD, ARM_I32, 0, 0,
+          ARM_BRANCH, 2, 2, 2, 0, 1, 3, 1, 0,
+       2, ARM_I64, ARM_F32, 7,
+          ARM_LOAD, ARM_I32, 0, 0, ARM_CONST, ARM_I32, 1, ARM_SUB, 2, 3,
+          ARM_STORE, 0, 0, 4, ARM_LOAD, ARM_F32, 0, 4, ARM_FADD, 6, 1,
+          ARM_STORE, 0, 4, 7, ARM_JUMP, 1, 2, 0, 1,
+       1, ARM_I64, 1, ARM_LOAD, ARM_F32, 0, 4, ARM_RETURN, 1,
+    // Same computation supplied as scalar block arguments.
+    4, 0, ARM_JUMP, 1, 3, 0, 1, 2,
+       3, ARM_I32, ARM_F32, ARM_F32, 0,
+          ARM_BRANCH, 0, 2, 3, 0, 1, 2, 3, 2, 0, 1,
+       3, ARM_I32, ARM_F32, ARM_F32, 3,
+          ARM_CONST, ARM_I32, 1, ARM_SUB, 0, 3, ARM_FADD, 1, 2,
+          ARM_JUMP, 1, 3, 4, 5, 2,
+       2, ARM_I32, ARM_F32, 0, ARM_RETURN, 1,
+    // Both addresses escape to the same call and must stay distinct.
+    1, 12, ARM_SLOT, 16, 16, ARM_SLOT, 8, 8,
+           ARM_STORE, 3, 0, 0, ARM_STORE, 3, 4, 1, ARM_STORE, 3, 8, 2,
+           ARM_STORE, 4, 0, 2, ARM_CALL, 4, 2, 3, 4,
+           ARM_LOAD, ARM_I32, 3, 0, ARM_LOAD, ARM_F32, 3, 4,
+           ARM_LOAD, ARM_I32, 4, 0, ARM_XOR, 10, 12,
+           ARM_MAKE_PAIR, 13, 11, ARM_RETURN, 14,
+    // A private record can stay entirely in registers.
+    1, 6, ARM_SLOT, 8, 8, ARM_STORE, 2, 0, 0, ARM_STORE, 2, 4, 1,
+          ARM_LOAD, ARM_I32, 2, 0, ARM_LOAD, ARM_F32, 2, 4,
+          ARM_MAKE_PAIR, 5, 6, ARM_RETURN, 7,
+};
+
 static const char memory_names[] =
     "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,typed_counted,host_step";
 static int64_t memory[] = {
@@ -280,6 +321,38 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_slots(void) {
+    reject(slot_names, slots, COUNT(slots), "ARM_ALLOW_MEMORY");
+    int64_t local[] = {ARM_TYPED_HEADER(1), ARM_I64, 0,
+                       1, 3, ARM_SLOT, 8, 8, ARM_CONST, ARM_I64, 55,
+                       ARM_STORE, 0, 0, 1, ARM_RETURN, 2};
+    local[2] = 7;
+    local[3] = ARM_FEATURE_MEMORY;
+    reject_flags("x", local, COUNT(local), "ARM_FEATURE_SLOTS", ARM_ALLOW_MEMORY);
+    local[3] = ARM_FEATURE_SLOTS;
+    reject_flags("x", local, COUNT(local), "ARM_FEATURE_MEMORY", ARM_ALLOW_MEMORY);
+    local[3] |= ARM_FEATURE_MEMORY;
+    local[2] = 6;
+    reject_flags("x", local, COUNT(local), "version 1.7", ARM_ALLOW_MEMORY);
+    local[2] = 7;
+    local[9] = 1;
+    reject_flags("x", local, 12, "truncated", ARM_ALLOW_MEMORY);
+    local[9] = 3;
+    local[12] = 4;
+    reject_flags("x", local, COUNT(local), "alignment", ARM_ALLOW_MEMORY);
+    local[12] = 8;
+    local[11] = 0;
+    reject_flags("x", local, COUNT(local), "positive slot size", ARM_ALLOW_MEMORY);
+    local[11] = -1;
+    reject_flags("x", local, COUNT(local), "positive slot size", ARM_ALLOW_MEMORY);
+    local[11] = 4081;
+    reject_flags("x", local, COUNT(local), "target cannot emit", ARM_ALLOW_MEMORY);
+    // When promoted, no actual frame storage is needed.
+    coil_handle ok = armature_compile_typed_v1("x86_64", "x", local, COUNT(local),
+                                              ARM_ALLOW_MEMORY | 1);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+}
+
 static void invalid_memory(void) {
     reject(memory_names, memory, COUNT(memory), "ARM_ALLOW_MEMORY");
     int64_t load[] = {ARM_TYPED_HEADER(1), ARM_I32, 1, ARM_I64,
@@ -318,6 +391,7 @@ static void invalid_memory(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_slots();
     invalid_memory();
     reject("x", NULL, 1, "nonempty");
     reject("x", group, COUNT(group), "function count");
@@ -544,6 +618,14 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "slots")) {
+        assert(slots[186] == ARM_CALL);
+        h = armature_compile_typed_debug_v1(argv[1], slot_names, slots, COUNT(slots),
+                                           flags | ARM_ALLOW_MEMORY,
+                                           "2\t186\t30\t1\tslots.coil\n");
+    } else if (!strcmp(argv[3], "slots-plain")) {
+        h = armature_compile_typed_v1(argv[1], slot_names, slots, COUNT(slots),
+                                     flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "memory")) {
         assert(memory[93] == ARM_CALL && memory[236] == ARM_INDIRECT);
         h = armature_compile_typed_debug_v1(argv[1], memory_names, memory, COUNT(memory),

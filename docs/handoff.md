@@ -1,11 +1,12 @@
 # Typed input from C
 
-Use this experimental version 1.6 profile to compile a group of
+Use this experimental version 1.7 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
-[compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16) and hard traps.
+[compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
+[local stack storage](#local-stack-storage-17) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -437,6 +438,59 @@ bounds checks. These accesses have no ownership, atomic or volatile
 semantics. See the [memory contract](memory.md#access-rules) for
 aliasing and unused loads.
 
+## Local stack storage (1.7)
+
+Use `ARM_SLOT_HEADER(defs, imports)` and pass `ARM_ALLOW_MEMORY` in
+the host flags. The header includes all extensions through 1.7.
+A minimal producer can set minor 7 and combine `ARM_FEATURE_SLOTS`
+(value 64) with `ARM_FEATURE_MEMORY` (value 32). Add the FFI feature
+and import count if using callbacks.
+
+`ARM_SLOT, bytes, alignment` produces an I64 address. Both operands are
+literals. Supply a positive byte count and an alignment of 8 or 16 bytes.
+Use [scalar loads and stores](#scalar-memory-16) with byte offsets to
+access fields. Initialize each field before reading it and stay within
+the requested size. The reader checks the declaration. It cannot verify
+the lifetime or bounds of arbitrary pointer uses.
+
+For example, the following group defines
+`float update(float x, void (*edit)(float *))`. The callback can update
+the local float in place. Replace the array and compile call in
+[Build a host](#build-a-host) with this code. The name `edit_type`
+supplies a prototype and introduces no link dependency.
+
+```c
+    int64_t words[] = {
+        ARM_SLOT_HEADER(1, 1),
+        ARM_F32, 2, ARM_F32, ARM_I64,
+        ARM_VOID, 1, ARM_I64,
+        1, 4,
+        ARM_SLOT, 4, 8,           // ID 2 points to local storage
+        ARM_STORE, 2, 0, 0,       // initialize *p with x
+        ARM_INDIRECT, 1, 1, 1, 2, // edit(p)
+        ARM_LOAD, ARM_F32, 2, 0,  // ID 5 reads the updated float
+        ARM_RETURN, 5
+    };
+    coil_runtime *rt = coil_runtime_new();
+    if (!rt) return 1;
+    coil_handle h = armature_compile_typed_v1(
+        "aarch64", "update,edit_type", words, sizeof words / sizeof words[0],
+        ARM_ALLOW_MEMORY | 3);
+```
+
+Each live slot has distinct storage for one invocation. Executing the
+same instruction in a loop reuses its storage. Calls can borrow the
+pointer synchronously. Never return it or let a callee retain it beyond
+the invocation. The built-in targets allow up to 4,080 bytes for the
+shared frame, including spills, alignment padding and other locals.
+Use caller-owned buffers for larger objects. See the [stack layout](memory.md#local-stack-storage).
+
+With optimization enabled, Armature can replace private fields with
+scalar values, including across branches and loop backedges. This
+requires consistent field types and offsets. Passing the address to a
+callback, as above, keeps the object in memory. See [field promotion](typed.md#promoting-stack-fields-to-ssa)
+for eligibility. Plan for the unoptimized frame when supporting both modes.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -475,7 +529,7 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
-To run the memory and record tests on another host, set
+To run the slot, memory and record tests on another host, set
 `ARMATURE_TYPED_FIXTURES=target/typed-fixtures` when running
 `scripts/check-typed.sh` on Linux. Copy that directory to the same
 location in a checkout on the destination machine. Run
@@ -484,6 +538,10 @@ with Clang and Bash, substituting `x86_64-macos` or `x86_64-windows`
 as appropriate. The script links and runs both unoptimized and
 optimized objects with the host C compiler.
 
+The [slot tests](../tests/typed_slot_run.c) compare a counter and F32 sum
+stored in a local record with equivalent scalar block parameters.
+A C helper checks both alignment choices, updates two live objects and
+returns control to generated code.
 The [memory tests](../tests/typed_memory_run.c) exercise an in-place
 F32 loop with an imported call, a negative F64 offset, byte and halfword
 extensions, boolean normalization, overlapping addresses and individual

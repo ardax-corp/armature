@@ -8,6 +8,7 @@ use armature::graph::Graph;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
 use armature::ir::Function;
+use armature::ir::MAX_ARGUMENTS;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::infer;
@@ -331,12 +332,24 @@ impl Origins {
     }
 
     pub fn prepare(int block, Block b, Plan plan) {
+        // Reserve every existing parameter, even if a later escape
+        // cancels another promotion. A rewrite must never overflow the
+        // target's block argument limit.
+        let remaining = MAX_ARGUMENTS - b.params.len();
         for id in 0..b.params.len() {
             let source = self.rows[block][id];
             if source < 0 || self.entry.index[source] < 0 {
                 continue;
             }
             let initial = self.entry.slots[self.entry.index[source]];
+            let extra = initial.fields.len() - 1;
+            if extra > 0 {
+                if extra > remaining {
+                    self.entry.escape(source);
+                    continue;
+                }
+                remaining -= extra;
+            }
             plan.replacement[id] = plan.widths.len();
             let fields: Vec<(int, int)> = Vec::new();
             for pair in initial.fields {

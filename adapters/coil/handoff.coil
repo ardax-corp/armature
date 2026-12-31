@@ -43,7 +43,7 @@ use armature::records::pair_result;
 use armature::records::result_fields;
 use armature::targets::TargetSpec;
 use coil::objects::finish_object;
-use coil::optimize::prepare;
+use coil::optimize::prepare_with_slots;
 use collections::set::HashSet;
 use text::Searchable;
 
@@ -243,8 +243,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~63) != 0 {
+        if (features & ~127) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 64) != 0 && (minor < 7 || (features & 32) == 0) {
+            raise "local slots require typed version 1.7 and ARM_FEATURE_MEMORY";
         }
         if (features & 32) != 0 {
             if minor < 6 {
@@ -393,6 +396,17 @@ impl Input {
             let w = self.value_type(false, false)?;
             let bits = self.word()?;
             return Ok(Node::Const(w, bits));
+        }
+        if op == 98 {
+            if (self.features & 64) == 0 {
+                raise "local slot requires ARM_FEATURE_SLOTS";
+            }
+            let bytes = self.word()?;
+            let alignment = self.word()?;
+            if bytes <= 0 || (alignment != 8 && alignment != 16) {
+                raise "expected a positive slot size and alignment 8 or 16";
+            }
+            return Ok(Node::AlignedSlot(bytes, alignment));
         }
         if op >= 90 && op <= 97 {
             return self.access(op, widths);
@@ -695,7 +709,7 @@ impl Input {
                 self.callbacks = Some(new CallLog(Vec::new()));
             }
             let graph = self.body(i)?;
-            let ready = prepare(graph, optimize)?;
+            let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
             if let Some(trace) = self.trace {
                 if let Some(origins) = trace.calls {
                     orders.push(resolve_symbols(ready, origins));

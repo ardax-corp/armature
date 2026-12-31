@@ -23,7 +23,8 @@ def counts(arch, code):
     return len(instructions), references
 
 
-target, plain, optimized, *memory = sys.argv[1:]
+target, plain, optimized, *extra = sys.argv[1:]
+memory, slots = extra[:2], extra[2:]
 arch = target.split("+")[0]
 machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
 before, after = (functions(Path(path), machine) for path in (plain, optimized))
@@ -54,3 +55,16 @@ if memory and os.environ.get("ARMATURE_INSPECT_RECORDS") == "1":
         bi, br = counts(arch, b)
         print(f"{target} {name} bytes {len(a)} -> {len(b)}, instructions {ai} -> {bi}, "
               f"explicit SP references {ar} -> {br}")
+
+if slots:
+    before, after = (functions(Path(path), machine) for path in slots)
+    for name in ("typed_slot_loop", "typed_value_loop", "typed_slot_touch", "typed_slot_pair"):
+        a, b = before[name], after[name]
+        line = f"{target} {name} bytes {len(a)} -> {len(b)}"
+        if os.environ.get("ARMATURE_INSPECT_RECORDS") == "1":
+            ai, ar = counts(arch, a)
+            bi, br = counts(arch, b)
+            line += f", instructions {ai} -> {bi}, explicit SP references {ar} -> {br}"
+        print(line)
+    assert after["typed_slot_loop"] == after["typed_value_loop"]
+    assert len(after["typed_slot_pair"]) < len(before["typed_slot_pair"])

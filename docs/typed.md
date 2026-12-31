@@ -690,6 +690,9 @@ the same slot, including loop backedges. The pass replaces the pointer
 parameter with one parameter per field in first-store order. Each edge
 supplies the values current at its source, so different branches can
 update different fields. The public function signature stays unchanged.
+If the extra fields would take a block past 256 parameters, the pass
+keeps that slot in memory throughout the graph. It reserves room for
+every original parameter in case a later escape cancels a promotion.
 
 ```coil
 use armature::graph::{Block, Edge, Exit, Graph, transform_graph};

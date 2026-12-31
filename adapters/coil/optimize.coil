@@ -10,8 +10,13 @@ use armature::division::reduce_graph_divisions;
 use armature::cse::reuse_graph_values;
 use armature::dead::remove_dead_values;
 use armature::loops::reorder;
+use armature::scalarize::promote_graph_slots;
 
 fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
+    return prepare_with_slots(graph, optimize, false);
+}
+
+fn prepare_with_slots(Graph graph, bool optimize, bool slots) -> Result<Graph, string> {
     if !optimize {
         return Ok(reorder(graph));
     }
@@ -20,10 +25,13 @@ fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
         propagate_branches,
         bypass_jumps,
         merge_blocks,
-        reduce_graph_divisions,
-        reuse_graph_values,
-        remove_dead_values,
     ];
+    if slots {
+        passes.push(promote_graph_slots);
+    }
+    passes.push(reduce_graph_divisions);
+    passes.push(reuse_graph_values);
+    passes.push(remove_dead_values);
     return match transform_graph_many(graph, passes) {
         Ok(out) => Ok(reorder(out)),
         Err(_) => Err("invalid graph during optimization"),

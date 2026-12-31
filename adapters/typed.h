@@ -43,6 +43,13 @@
                       ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_F32_PAIRS | ARM_FEATURE_MEMORY), \
     0, (defs), (imports)
 
+/* v1.7 adds fixed local storage to the memory extension. */
+#define ARM_FEATURE_SLOTS 64
+#define ARM_SLOT_HEADER(defs, imports) \
+    0x41524d54, 1, 7, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
+                      ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_F32_PAIRS | ARM_FEATURE_MEMORY | \
+                      ARM_FEATURE_SLOTS), 0, (defs), (imports)
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };
@@ -109,6 +116,7 @@ enum arm_instruction {
     ARM_LOAD_S8 = 92, ARM_LOAD_U8 = 93,
     ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
     ARM_STORE8 = 96, ARM_STORE16 = 97,
+    ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };
 enum arm_terminator {
     ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID
