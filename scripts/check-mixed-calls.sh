@@ -20,13 +20,14 @@ case ${1:-} in
     *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
 esac
 
-continuations=(add_then_scale chain_calls literal_chain literal_branch mixed_branch pair_tail 'wide_tail$words')
+continuations=(add_then_scale chain_calls literal_chain literal_branch mixed_branch pair_tail 'wide_tail$words'
+               late_call arithmetic_calls selected_call)
 helpers=(prefix_add prefix_multiply prefix_less prefix_diff prefix_flag prefix_pair 'prefix_wide$words')
 for mode in mixed automatic baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == mixed ]]; then
         # Keep the callees on Coil's ordinary path in the explicit build.
-        COIL_ARMATURE_LEAVES=$(IFS=,; echo "${continuations[*]},late_call")
+        COIL_ARMATURE_LEAVES=$(IFS=,; echo "${continuations[*]},conditional_call")
         export COIL_ARMATURE_LEAVES
     elif [[ $mode == automatic ]]; then
         export COIL_ARMATURE_LEAVES='*'
@@ -46,9 +47,12 @@ for mode in mixed automatic baseline; do
     grep -Fq "armature: continuation chain_calls (calls 2, inputs 2)" "$log"
     grep -Fq "armature: continuation literal_chain (calls 2, inputs 2)" "$log"
     grep -Fq "armature: continuation literal_branch (calls 3, inputs 2)" "$log"
-    if grep -Eq '^armature: (defined|continuation) late_call ' "$log"; then exit 1; fi
+    # The computed value before the first call and the last call result survive.
+    grep -Fq "armature: continuation arithmetic_calls (calls 2, inputs 2)" "$log"
+    grep -Fq "armature: continuation selected_call (calls 2, inputs 2)" "$log"
+    if grep -Eq '^armature: (defined|continuation) conditional_call ' "$log"; then exit 1; fi
 done
-grep -Fq 'armature: fallback late_call (' "$work/mixed.log"
+grep -Fq 'armature: fallback conditional_call (' "$work/mixed.log"
 for name in "${helpers[@]}"; do
     if grep -Fq "armature: defined $name (" "$work/mixed.log"; then exit 1; fi
     grep -Fq "armature: defined $name (" "$work/automatic.log"
@@ -73,7 +77,7 @@ check_case() {
             printf '%s\n' "$expected" | cmp - "$work/baseline.out"
         else
             grep -q '^panic: .*mixed_calls[.]coil:' "$work/baseline.err"
-            grep -Fq "  in $expected at " "$work/baseline.err"
+            sed -n '2p' "$work/baseline.err" | grep -Fq "  in $expected at "
         fi
     done
 }
@@ -108,4 +112,18 @@ check_case 1 prefix_wide wide "$max" 1 2 0
 check_case 1 wide_tail wide "$max" 0 2 0
 check_case 0 16 late 3 4 7 0
 check_case 1 late_call late "$max" 2 0 0
+check_case 0 30 arithmetic 4 3 2 5
+check_case 0 32 arithmetic -5 2 -3 1
+# Overflow before, inside, between, inside and after the two direct calls.
+check_case 1 arithmetic_calls arithmetic "$max" 2 1 -1
+check_case 1 prefix_add arithmetic "$max" 1 1 -1
+check_case 1 arithmetic_calls arithmetic "$max" 1 0 -1
+check_case 1 prefix_multiply arithmetic 4611686018427387904 1 2 0
+check_case 1 arithmetic_calls arithmetic 4611686018427387904 1 1 1
+check_case 0 -10 selected 2 7 4 0
+check_case 0 7 selected 5 -3 1 0
+check_case 1 selected_call selected -9223372036854775808 0 0 0
+# Calls in separate conditional blocks stay on Coil. The untaken arm overflows.
+check_case 0 "$max" conditional 2 9223372036854775805 0 0
+check_case 0 "$max" conditional "$max" 1 0 0
 echo "mixed Coil direct-call continuations passed"

@@ -100,6 +100,38 @@ fn late_call(int x, int y, int z) -> int {
     return sum ^ x;
 }
 
+// Keep the first intermediate live across both calls. Each line can fail
+// independently, including the subtraction between the two calls.
+#[inline(never)]
+fn arithmetic_calls(int x, int y, int factor, int adjustment) -> int {
+    let before = x * y;
+    let sum = prefix_add(before, factor);
+    let between = sum - adjustment;
+    let product = prefix_multiply(between, factor);
+    return product + before;
+}
+
+#[inline(never)]
+fn selected_call(int x, int y, int z) -> int {
+    let small = if x < y {
+        x
+    } else {
+        y
+    };
+    let sum = prefix_add(small, z);
+    let opposite = -sum;
+    let value = prefix_multiply(opposite, small);
+    return value ^ small;
+}
+
+#[inline(never)]
+fn conditional_call(int x, int y) -> int {
+    if x < y {
+        return prefix_add(x, y);
+    }
+    return prefix_multiply(x, y);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() == 6 {
@@ -125,6 +157,12 @@ fn main() {
             println(value.show() + "," + amount.show() + "," + flag.show())?;
         } else if argv[1] == "late" {
             println(late_call(x, y, factor).show())?;
+        } else if argv[1] == "arithmetic" {
+            println(arithmetic_calls(x, y, factor, divisor).show())?;
+        } else if argv[1] == "selected" {
+            println(selected_call(x, y, factor).show())?;
+        } else if argv[1] == "conditional" {
+            println(conditional_call(x, y).show())?;
         }
     }
 }

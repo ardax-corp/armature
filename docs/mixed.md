@@ -297,13 +297,20 @@ takes the caller's normal error path before any later call or entry
 into the continuation. Each callee can independently use a full Coil
 body or an Armature implementation behind its own wrapper.
 
-The entry block may start with direct calls and scalar literals. For
-example, `prefix_add(x, 1)` can feed `prefix_multiply(sum, 3)`. The
-wrapper evaluates the arguments in order. Armature can reuse the same
-literals in the remaining computation without extra parameters.
-Arithmetic before or between calls, a call in another block, an entry
-tail call or a simple return after the calls keeps the body on Coil's
-usual path.
+The entry block may include scalar literals, arithmetic, comparisons,
+negation and selection before or between direct calls. Coil executes
+these instructions through the last call, preserving the original
+checks. Armature compiles the remaining work. For example, try
+`COIL_ARMATURE_LEAVES=arithmetic_calls` with the same package command,
+then run `target/mixed-calls-demo arithmetic 4 3 2 5`. The wrapper
+multiplies 4 by 3, calls the addition helper, subtracts 5 and calls the
+multiplication helper. It passes the initial 12 and final 18 to Armature
+for a checked addition that returns 30. With inputs
+`9223372036854775807 1 0 -1`, subtraction fails between the calls.
+The second helper and the final addition never execute.
+
+A cast before a call, a call in another block, an entry tail call or
+a simple return after the calls keeps the body on Coil's usual path.
 Inlining and constant folding can change which instructions qualify.
 The wrapper requires exact scalar signatures and excludes calls needing
 collection, finalizers, special pair operations, generators or runtime
@@ -341,14 +348,16 @@ Use its `leaf` for the code, stack bound and failure sites. Inspect
 | `Some([])` | Also execute the entire leading sequence | None |
 
 For example, `chain_calls` passes just `divisor, product`. The compiler
-keeps the original parameter order followed by call results in instruction
-and field order, skipping values with no use in the remaining MIR.
+keeps the original parameter order followed by computed values and call
+results in instruction and field order, skipping literals and values
+with no use in the remaining MIR.
 The 256-argument limit applies after this filtering and includes any
 output pointer. A call can fail even if none of its results are needed.
 
 If the host prefers a fixed argument layout, use
 `armature_select::compile_package_continuations(bodies, indices, arch, optimize)`.
-This accepts only continuations and returns a `PackageLeaf` per success.
+This accepts only continuations starting with direct calls and optional
+literals and returns a `PackageLeaf` per success.
 Both APIs use the same error handling as `compile_package_results`.
 To inspect the fixed-layout transformed MIR
 alone, use `armature_select::package_continuation(&bodies[i])`. The new
@@ -358,11 +367,12 @@ original. The input body is unchanged.
 1. Verify call targets, signatures, calling conventions, runtime checks
    and polling requirements in the host. Keep the original implementation
    available until compilation and installation succeed.
-2. Execute the instructions in `armature_select::continuation_prefix(&body.mir)`
-   once in order in the wrapper. This slice ends at the last leading
-   call and includes any scalar literals before or between calls. On
-   failure follow the original call's error path immediately. Literal
-   definitions stay in the private body, so never pass them as arguments.
+2. For compact continuations use `armature_select::selected_prefix(&body.mir)`.
+   For the fixed layout use `armature_select::continuation_prefix(&body.mir)`.
+   Execute that slice once in order in the wrapper. Preserve each
+   instruction's location and take its error path immediately on failure.
+   The slice ends at the last leading call. Literal definitions stay in
+   the private body, so never pass them as arguments.
 3. Pass the values in `inputs` for a compact continuation. For the fixed
    layout pass the original arguments followed by **all** results of each
    call, including unused fields. For `chain_calls` the fixed layout is

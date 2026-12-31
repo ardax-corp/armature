@@ -4,7 +4,7 @@
 
 mod cleanup;
 mod continuation;
-pub use continuation::{continuation_prefix, package_continuation};
+pub use continuation::{continuation_prefix, package_continuation, selected_prefix};
 mod leaf_batch;
 mod package_group;
 pub use package_group::{
@@ -59,6 +59,20 @@ enum Mode {
 
 pub use typed::package_output_words;
 
+// The wrapper and the generated body must agree on which integer
+// operations can report a source-located arithmetic failure.
+fn checked_site(f: &compiler::native_mir::MirFunc, inst: &MirInst) -> Option<ValueId> {
+    let dest = match inst {
+        MirInst::Bin {
+            dest, ty: MirTy::I64, lhs, rhs,
+            op: Bin::Add | Bin::Sub | Bin::Mul | Bin::Div | Bin::Rem | Bin::Shl | Bin::Shr | Bin::Pow,
+        } if f.ty(*lhs) == MirTy::I64 && f.ty(*rhs) == MirTy::I64 => *dest,
+        MirInst::Unary { dest, op: MirUnaryOp::Neg, src } if f.ty(*src) == MirTy::I64 => *dest,
+        _ => return None,
+    };
+    (f.ty(dest) == MirTy::I64).then_some(dest)
+}
+
 fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
     if f.debug_keep || f.keep_lines {
@@ -89,15 +103,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
                     if wide || (dest_hi.is_none() && dest_more.is_empty()));
             }
             if group && !checked_group { return false; }
-            let dest = match inst {
-                MirInst::Bin {
-                    dest, ty: MirTy::I64, lhs, rhs,
-                    op: Bin::Add | Bin::Sub | Bin::Mul | Bin::Div | Bin::Rem | Bin::Shl | Bin::Shr | Bin::Pow,
-                } if f.ty(*lhs) == MirTy::I64 && f.ty(*rhs) == MirTy::I64 => *dest,
-                MirInst::Unary { dest, op: MirUnaryOp::Neg, src } if f.ty(*src) == MirTy::I64 => *dest,
-                _ => return false,
-            };
-            if f.ty(dest) != MirTy::I64 { return false; }
+            let Some(dest) = checked_site(f, inst) else { return false };
             // Checked groups encode the definition and destination in the
             // site word. Only individual leaves need a separate site list.
             if !group { sites.push(dest); }
@@ -210,16 +216,18 @@ pub fn compile_package_continuations(
 pub struct SelectedBody {
     pub leaf: PackageLeaf,
     /// None uses the original parameters. Some (including an empty list)
-    /// requires executing [continuation_prefix] and passing exactly these
+    /// requires executing [selected_prefix] and passing exactly these
     /// original MIR values in order, before any trailing output pointer.
     pub inputs: Option<Vec<ValueId>>,
 }
 
 /// Compile ordinary scalar bodies and compact continuations in one worker.
 /// Check the host obligations of [compile_package_results] and, for nonempty
-/// [continuation_prefix] slices, [package_continuation] before installation.
-/// The wrapper must execute every prefix call, including those with no live
-/// results. Only values used by the remaining MIR cross the private ABI.
+/// [selected_prefix] slices, verify every direct call target and signature.
+/// The wrapper executes every prefix operation in order with the original
+/// error paths and source locations, including calls with no live results.
+/// Only values used by the remaining MIR cross the private ABI. The fixed
+/// [package_continuation] API supports a narrower prefix of literals and calls.
 pub fn compile_selected_bodies(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<SelectedBody, String>>, String> {
@@ -275,7 +283,7 @@ fn compile<T>(
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
                 .and_then(|body| {
-                    let compact = mode == Mode::Selected && !continuation_prefix(&body.mir).is_empty();
+                    let compact = mode == Mode::Selected && !selected_prefix(&body.mir).is_empty();
                     if mode == Mode::Continuations || compact {
                         let prepare = if compact { continuation::prepare_compact } else { continuation::prepare };
                         let (suffix, sites) = prepare(body)?;

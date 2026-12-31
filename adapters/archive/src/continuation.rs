@@ -6,6 +6,18 @@ use compiler::native_mir::{MirFunc, MirInst, NativeBody, Terminator, ValueId};
 /// The wrapper emits these in order. The slice ends at the last call, so
 /// trailing literals stay entirely in the continuation.
 pub fn continuation_prefix(f: &MirFunc) -> &[MirInst] {
+    prefix_through_call(f, false)
+}
+
+/// Candidate instructions retained in the wrapper for a compact continuation.
+/// Includes scalar computations up through the final leading direct call.
+/// This is a syntactic scan. The producer verifies the MIR and checks each
+/// operation before admitting the split.
+pub fn selected_prefix(f: &MirFunc) -> &[MirInst] {
+    prefix_through_call(f, true)
+}
+
+fn prefix_through_call(f: &MirFunc, compact: bool) -> &[MirInst] {
     let Some(entry) = f.blocks.first() else { return &[] };
     if f.entry.index() != 0 { return &[]; }
     let mut end = 0;
@@ -13,6 +25,8 @@ pub fn continuation_prefix(f: &MirFunc) -> &[MirInst] {
         match op {
             MirInst::Call { .. } => end = i + 1,
             MirInst::Const { dest, c } if f.types.get(dest.index()) == Some(&c.ty()) => {}
+            MirInst::Bin { .. } | MirInst::Cmp { .. } | MirInst::Unary { .. }
+                | MirInst::Select { .. } if compact => {}
             _ => break,
         }
     }
@@ -37,16 +51,18 @@ pub(super) fn prepare_compact(body: &NativeBody) -> Result<(NativeBody, Vec<Valu
     split(body, true)
 }
 
-// Only the wrapper reads prefix call arguments. Mark uses in the remaining
+// Only the wrapper reads prefix operands. Mark uses in the remaining
 // instructions and terminators, including phi inputs from every predecessor.
 // This pass runs on verified MIR, with one bit of scratch per value ID.
-fn compact_params(f: &MirFunc, inputs: impl Iterator<Item = ValueId>) -> Result<Vec<ValueId>, String> {
+fn compact_params(
+    f: &MirFunc, prefix_len: usize, inputs: impl Iterator<Item = ValueId>,
+) -> Result<Vec<ValueId>, String> {
     let mut used = vec![0u64; f.types.len().div_ceil(64)];
     let mut mark = |v: ValueId| used[v.index() / 64] |= 1 << (v.index() % 64);
     for block in &f.blocks {
-        for op in &block.insts {
+        let start = if block.id == f.entry { prefix_len } else { 0 };
+        for op in &block.insts[start..] {
             match op {
-                MirInst::Call { .. } => {}
                 // Avoid materializing a large operand list at a join.
                 MirInst::Phi { args, .. } => {
                     for &(_, v) in args { mark(v); }
@@ -70,7 +86,7 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
     let f = &body.mir;
     let entry = f.blocks.first().ok_or("missing continuation entry")?;
     let direct = |op: &MirInst| matches!(op, MirInst::Call { .. });
-    let prefix = continuation_prefix(f);
+    let prefix = if compact { selected_prefix(f) } else { continuation_prefix(f) };
     if prefix.is_empty() {
         return Err("expected leading direct calls in block zero".into());
     }
@@ -88,7 +104,8 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
     {
         return Err("additional call after entry prefix".into());
     }
-    let results = || prefix.iter().filter(|op| direct(op)).flat_map(MirInst::dests);
+    let literal = |op: &MirInst| matches!(op, MirInst::Const { .. });
+    let results = || prefix.iter().filter(|op| !literal(op)).flat_map(MirInst::dests);
     if !compact && f.params.len() + results().count() > 256 {
         return Err("continuation exceeds 256 arguments".into());
     }
@@ -106,7 +123,16 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
     // Check the original uses before turning any definition into a parameter.
     f.verify_dominance()?;
     let params = if compact {
-        Some(compact_params(f, f.params.iter().copied().chain(results()))?)
+        // These computations will no longer be visible to the ordinary
+        // leaf verifier. Apply the same scalar and checked operation rules.
+        for op in prefix {
+            if !direct(op) && !crate::typed::live_calls::safe_inst(f, op)
+                && crate::checked_site(f, op).is_none()
+            {
+                return Err(format!("unsupported scalar prefix operation at {}", op.dest()));
+            }
+        }
+        Some(compact_params(f, prefix.len(), f.params.iter().copied().chain(results()))?)
     } else {
         None
     };
@@ -120,7 +146,12 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
     }
     // Constants can also feed the suffix. Rematerialize them under their
     // original IDs instead of adding redundant ABI arguments.
-    g.blocks[0].insts.retain(|op| !direct(op));
+    let mut remaining = prefix.len();
+    g.blocks[0].insts.retain(|op| {
+        if remaining == 0 { return true; }
+        remaining -= 1;
+        literal(op)
+    });
     g.pure_calls.clear();
     g.steady_calls.clear();
     g.tail_targets.clear();
@@ -204,6 +235,78 @@ mod tests {
         body.mir.types[9] = MirTy::Bool;
         assert_eq!(continuation_prefix(&body.mir).len(), 3);
         assert!(package_continuation(&body).is_err());
+    }
+
+    #[test]
+    fn compact_moves_scalar_work_through_last_call_but_keeps_literals_and_suffix() {
+        use compiler::native_mir::{MirCmpOp, MirUnaryOp};
+        let mut body = caller();
+        let f = &mut body.mir;
+        f.types.extend([MirTy::I64, MirTy::I64, MirTy::Bool, MirTy::I64, MirTy::I64, MirTy::I64]);
+        let (first, second) = (f.blocks[0].insts[0].clone(), f.blocks[0].insts[1].clone());
+        f.blocks[0].insts = vec![
+            MirInst::Unary { dest: ValueId(7), op: MirUnaryOp::Neg, src: ValueId(0) },
+            first,
+            MirInst::Const { dest: ValueId(8), c: MirConst::I64(3) },
+            MirInst::Cmp {
+                dest: ValueId(9), ty: MirTy::I64, op: MirCmpOp::Eq, lhs: ValueId(7), rhs: ValueId(5),
+            },
+            MirInst::Select {
+                dest: ValueId(10), ty: MirTy::I64, cond: ValueId(9), then: ValueId(7), els: ValueId(8),
+            },
+            MirInst::Bin {
+                dest: ValueId(11), ty: MirTy::I64, op: MirBinOp::Mul, lhs: ValueId(5), rhs: ValueId(10),
+            },
+            second,
+            MirInst::Bin {
+                dest: ValueId(12), ty: MirTy::I64, op: MirBinOp::Xor, lhs: ValueId(11), rhs: ValueId(8),
+            },
+            MirInst::Bin {
+                dest: ValueId(4), ty: MirTy::I64, op: MirBinOp::Add, lhs: ValueId(12), rhs: ValueId(2),
+            },
+        ];
+        assert!(continuation_prefix(f).is_empty());
+        assert_eq!(selected_prefix(f), &f.blocks[0].insts[..7]);
+        assert!(prepare(&body).is_err());
+        let (tail, sites) = prepare_compact(&body).unwrap();
+        assert_eq!(tail.mir.params, [ValueId(11), ValueId(2)]);
+        assert_eq!(sites, [ValueId(4)]);
+        let original = &body.mir.blocks[0].insts;
+        assert_eq!(tail.mir.blocks[0].insts, [original[2].clone(), original[7].clone(), original[8].clone()]);
+        assert_eq!(tail.mir.op_loc(ValueId(4)), body.mir.op_loc(ValueId(4)));
+        let selected = crate::compile_selected_bodies(&[body, tail], &[0, 1], "x86_64", true).unwrap();
+        let actual = selected[0].as_ref().unwrap();
+        assert_eq!(actual.inputs, Some(vec![ValueId(11), ValueId(2)]));
+        assert_eq!(actual.leaf.sites, sites);
+        assert_eq!(actual.leaf.code.bytes, selected[1].as_ref().unwrap().leaf.code.bytes);
+    }
+
+    #[test]
+    fn compact_stops_before_other_instruction_kinds_and_rejects_invalid_prefixes() {
+        use compiler::native_mir::{MirCastKind, MirUnaryOp};
+        for barrier in [
+            MirInst::Cast { dest: ValueId(7), kind: MirCastKind::Word, src: ValueId(1), to: MirTy::I64 },
+            MirInst::Phi { dest: ValueId(7), ty: MirTy::I64, args: vec![] },
+            MirInst::HostInvoke {
+                native_id: 0, dest: ValueId(7), args: vec![], dest_hi: None, layout: 0,
+            },
+        ] {
+            let mut body = caller();
+            body.mir.types.push(MirTy::I64);
+            body.mir.blocks[0].insts.insert(1, barrier);
+            assert_eq!(selected_prefix(&body.mir).len(), 1);
+            assert!(prepare_compact(&body).is_err());
+        }
+        let mut bad = caller();
+        bad.mir.types.push(MirTy::F64);
+        bad.mir.blocks[0].insts.insert(1, MirInst::Bin {
+            dest: ValueId(7), ty: MirTy::F64, op: MirBinOp::Rem, lhs: ValueId(3), rhs: ValueId(3),
+        });
+        assert!(prepare_compact(&bad).is_err());
+        bad.mir.blocks[0].insts[1] = MirInst::Unary {
+            dest: ValueId(7), op: MirUnaryOp::Neg, src: ValueId(u32::MAX),
+        };
+        assert!(prepare_compact(&bad).is_err());
     }
 
     #[test]

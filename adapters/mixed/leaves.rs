@@ -1,6 +1,6 @@
 //! Experimental package-only integration, built in an isolated compiler tree.
 use super::*;
-use armature_select::continuation_prefix as prefix;
+use armature_select::selected_prefix as prefix;
 
 // The Coil wrapper checks SP after reserving its frame and outgoing args.
 // Keep at least half the 64 KiB between its stack limit and the guard free.
