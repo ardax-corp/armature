@@ -14,6 +14,8 @@ for source in runtime/linux_jit examples/jit_host; do
     cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c "$source.c" -o "$work/$name.o"
     ar rcs "$work/lib$name.a" "$work/$name.o"
 done
+cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c runtime/linux_frames.c -o "$work/linux_frames.o"
+ar rcs "$work/liblinux_jit.a" "$work/linux_frames.o"
 "$coil" package --root src --root "$stdlib" --fold-calls off --allow-memory \
     --allow-dload armature_jit --allow-dload jit_host \
     --link-static "armature_jit=$work/liblinux_jit.a" --link-static "jit_host=$work/libjit_host.a" \

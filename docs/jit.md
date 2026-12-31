@@ -9,7 +9,8 @@ implementations of `scale` and checks that each mapping has its own counter.
 
 ## Embed the loader
 
-1. Compile [linux_jit.c](../runtime/linux_jit.c) into a static library for
+1. Compile [linux_jit.c](../runtime/linux_jit.c) and
+   [linux_frames.c](../runtime/linux_frames.c) into one static library for
    the process running Coil. Build a second library for your own host calls.
    The [build script](../scripts/check-jit.sh) shows the full commands.
    Grant `--allow-memory` for in-place linking and `--allow-dload` for
@@ -36,8 +37,27 @@ implementations of `scale` and checks that each mapping has its own counter.
 
 Use trusted code on one thread. Never retain or return a borrowed address
 or a pointer into the image beyond its lifetime. Return normally from
-callbacks. The loader does not register debugger symbols or unwind tables.
-Do not unwind through generated frames.
+callbacks. Do not throw exceptions through generated frames.
+
+## Walk the stack
+
+Choose `Module::unwind(host()?)` in place of `Module::new(host()?)` when
+native code needs a backtrace. Add functions with `function` or `graph`.
+Raw artifacts lack frame rules and are rejected in this mode. The plain
+constructor skips frame collection and registration.
+
+Each plan contains a read-only, position-independent DWARF frame table.
+The loader registers it with libgcc after publishing code and removes it
+before unmapping, even when multiple loads share one plan. The final
+executable needs libgcc's frame registration functions. The usual Linux
+GCC toolchain supplies them. Stop all stack walks before closing the image.
+Registration enables stack walking. Debugger symbols, exception handlers
+and cleanup actions are still unavailable for these images.
+
+Run `scripts/check-jit-unwind.sh` to exercise a native
+[backtrace](../examples/jit_unwind_host.c) through two generated functions
+and their C caller. The [Coil example](../examples/jit_unwind.coil)
+shows how to obtain the function offsets used to verify the walk.
 
 ## Permissions and errors
 
@@ -51,7 +71,9 @@ executable prevents loading.
 in that order. Machines use ELF numbers. `UnsupportedHost` indicates an
 unsupported platform or page size. `Link` wraps the backend error, including
 missing imports. `UnknownEntry` names a missing, non-function or unexported
-entry. `Reserve`, `Publish` and `Release` carry positive Linux errno values.
+entry. `Reserve`, `Publish`, `Register`, `Deregister` and `Release` carry positive
+errno values. The registration wrappers check addresses. Libgcc itself
+does not report registration failure.
 If release fails, a live handle can retry `close`.
 
 For native memory checks and execution of cross-compiled fixtures on an

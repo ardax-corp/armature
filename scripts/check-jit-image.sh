@@ -21,6 +21,9 @@ for arch in "${targets[@]}"; do
     flags=(-std=c11 -O2 -Wall -Wextra -Werror -Iruntime -I"$work" runtime/linux_jit.c)
     "${compiler[@]}" "${flags[@]}" tests/jit_memory.c -o "$work/memory"
     "${run[@]}" "$work/memory"
+    "${compiler[@]}" -std=c11 -O2 -Wall -Wextra -Werror -Iruntime \
+        runtime/linux_frames.c tests/jit_frames.c -o "$work/frames"
+    "${run[@]}" "$work/frames"
 
     for placement in low high; do
         "$work/emit" "$arch" "$placement" >"$work/$placement.bin"

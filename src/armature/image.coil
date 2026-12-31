@@ -7,6 +7,10 @@ use armature::RelocKind;
 use armature::Target;
 use armature::call_relocation;
 use armature::builtins::Native;
+use armature::builtins::ElfTarget;
+use armature::cfi::Frames;
+use armature::elf_unwind::target as unwind_target;
+use armature::jit_frames::encode as encode_frames;
 use armature::builtins::elf_target;
 use armature::builtins::riscv64_elf;
 use armature::rv64::Rv64;
@@ -62,6 +66,7 @@ class Plan {
     pub size: int,
     layout: (int, int, int),
     page: int,
+    unwind_at: int,
     cpu: Native,
     symbols: HashMap<string, int>,
     template: Vec<byte>,
@@ -90,6 +95,11 @@ impl Plan {
             raise Error::BadBody;
         }
         return Ok(());
+    }
+
+    /// Start of the read-only .eh_frame table, or zero for plain images.
+    pub fn frame_offset() -> int {
+        return self.unwind_at;
     }
 
     /// ELF e_machine number for the Linux target used to build the image.
@@ -228,6 +238,7 @@ impl Plan {
 class Module {
     cpu: Native,
     unit: Unit,
+    frames: Option<Frames>,
 }
 
 impl Module {
@@ -237,6 +248,16 @@ impl Module {
             Native::Aapcs64 => elf_target(Target::Aapcs64),
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
+        return Module::create(cpu, target, None);
+    }
+
+    /// Record the frame rules emitted by the target for every function.
+    pub static fn unwind(Native cpu) -> Module {
+        let (format, frames) = unwind_target(cpu);
+        return Module::create(cpu, format, Some(frames));
+    }
+
+    static fn create(Native cpu, ElfTarget target, Option<Frames> frames) -> Module {
         let unit = Unit::new(
             target.instruction_bytes,
             target.machine,
@@ -244,15 +265,26 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(cpu, unit);
+        return new Module(cpu, unit, frames);
+    }
+
+    fn record(int id) -> int {
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            frames.commit(id, self.unit.functions[id].body.len());
+            self.frames = Some(frames);
+        }
+        return id;
     }
 
     pub fn function(string name, Function f) -> Result<int, Error> {
-        return self.unit.function(name, f);
+        let id = self.unit.function(name, f)?;
+        return Ok(self.record(id));
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        return self.unit.graph(name, g);
+        let id = self.unit.graph(name, g)?;
+        return Ok(self.record(id));
     }
 
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
@@ -260,6 +292,9 @@ impl Module {
     }
 
     pub fn define_artifact(string name, Artifact artifact) -> Result<int, Error> {
+        if let Some(_) = self.frames {
+            raise Error::Unsupported("raw artifacts lack unwind rules");
+        }
         return self.unit.define_artifact(name, artifact);
     }
 
@@ -345,6 +380,22 @@ impl Module {
         if names.len() != 0 {
             initialized = cursor;
         }
+        // The table follows the GOT. PC-relative entries are unchanged
+        // across load addresses and need no dynamic relocations.
+        let unwind_at = 0;
+        let table: Vec<byte> = Vec::new();
+        if let Some(frames) = self.frames {
+            let positions: Vec<int> = Vec::new();
+            let sizes: Vec<int> = Vec::new();
+            for f in self.unit.functions {
+                positions.push(symbols.get_or(f.symbol, -1));
+                sizes.push(f.body.len());
+            }
+            unwind_at = cursor;
+            table = encode_frames(frames, positions, sizes, cursor)?;
+            cursor = advance(cursor, table.len(), 1)?;
+            initialized = cursor;
+        }
         let writable = 0;
         let starts: Vec<int> = Vec::new();
         for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
@@ -405,6 +456,10 @@ impl Module {
         for index in stubs {
             stub(out, self.cpu, ro_base + index * 8)?;
         }
+        if unwind_at != 0 {
+            pad(out, unwind_at);
+            append(out, table);
+        }
         let bindings: Vec<Pointer> = Vec::new();
         for i in 0..names.len() {
             bindings.push(new Pointer(ro_base + i * 8, names[i], 0));
@@ -433,6 +488,7 @@ impl Module {
                 size,
                 (ro_base, writable, size),
                 page,
+                unwind_at,
                 self.cpu,
                 symbols,
                 out.finish(),

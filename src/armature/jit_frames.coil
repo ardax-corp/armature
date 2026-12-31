@@ -1,0 +1,87 @@
+// Linux __register_frame walks a sequence of CIE/FDE records until it
+// reads a zero length. Preserve all target-specific rules emitted by cfi.
+use armature::cfi::Frames;
+use armature::ir::Error;
+
+/// Bind a plain frame table to an image with text before .eh_frame.
+/// Starts and sizes follow definition ID order. No absolute address or
+/// per-load fixup is needed because all initial PCs use pcrel sdata4.
+fn encode(
+    Frames frames,
+    Vec<int> starts,
+    Vec<int> sizes,
+    int section_offset,
+) -> Result<Vec<byte>, Error> {
+    let count = starts.len();
+    let out = frames.data;
+    let n = out.offset();
+    if count == 0 ||
+       count != sizes.len() ||
+       count != frames.sites.len() ||
+       section_offset <= 0 ||
+       (section_offset & 7) != 0 ||
+       n < 24 ||
+       (n & 7) != 0 ||
+       section_offset > 0x7fffffffffffffff - n - 8 {
+        raise Error::BadBody;
+    }
+    // A zPLR table also needs personality and LSDA fixups. Never register
+    // those records with the plain zR encoding's relocation rules.
+    if frames.personality != 0 || frames.handlers.len() != 0 || frames.tables.offset() != 0 {
+        raise Error::Unsupported("JIT cleanup frames require personality and LSDA bindings");
+    }
+    let ra = match frames.relocation {
+        2 => 16, // R_X86_64_PC32
+        261 => 30, // R_AARCH64_PREL32
+        57 => 1, // R_RISCV_32_PCREL
+        default => {
+            raise Error::BadRelocation;
+        },
+    };
+    let record = out.read_word(0) + 4;
+    if record < 24 ||
+       (record & 7) != 0 ||
+       record > n ||
+       out.read_word(4) != 0 ||
+       out.read_word(8) != 0x00527a01 ||
+       out.read_word(12) != (0x01007801 | (ra << 16)) ||
+       (out.read_word(16) & 255) != 0x1b {
+        raise Error::BadBody;
+    }
+    let end = 0;
+    for i in 0..count {
+        let (id, site) = frames.sites[i];
+        let start = starts[i];
+        let size = sizes[i];
+        if id != i || start < end || size <= 0 || size > 0x7fffffff || size > section_offset - start {
+            raise Error::BadBody;
+        }
+        end = start + size;
+        // Walk the records independently of sites. Every fix must refer
+        // to exactly one FDE, with the range committed for that function.
+        if record > n - 24 ||
+           site != record + 8 ||
+           out.read_word(record + 4) != record + 4 ||
+           out.read_word(site) != 0 ||
+           out.read_word(site + 4) != size ||
+           (out.read_word(site + 8) & 255) != 0 {
+            raise Error::BadRelocation;
+        }
+        let span = out.read_word(record) + 4;
+        if span < 24 || (span & 7) != 0 || span > n - record {
+            raise Error::BadBody;
+        }
+        record += span;
+        let delta = start - (section_offset + site);
+        if delta < -2147483648 {
+            raise Error::BadRelocation;
+        }
+        out.replace_word(site, delta);
+    }
+    if record != n {
+        raise Error::BadBody;
+    }
+    out.word(0); // end of table
+    out.word(0); // keep the enclosing image aligned to a machine word
+    return Ok(out.finish());
+}

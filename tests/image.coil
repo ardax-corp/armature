@@ -191,3 +191,28 @@ test("edited protection boundaries fail validation even when ordered and page al
     }
     plan.validate()?;
 }
+
+test("unwind tables follow code, survive rebinding and preserve earlier snapshots") {
+    let empty: HashMap<string, int> = HashMap::new();
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let _ = m.function("one", identity())?;
+        let first = m.plan(4096)?;
+        assert!(first.frame_offset() == first.readonly);
+        let snapshot = first.link(0, empty)?;
+        assert!(word(snapshot, first.frame_offset()) > 0);
+        assert!(m.function("one", identity()).is_err());
+        assert!(m.define_artifact("raw", new Artifact([0, 0, 0, 0], Vec::new())).is_err());
+        let _ = m.function("two", identity())?;
+        let _ = m.data("marker", [237 as byte], 8, false)?;
+        let second = m.plan(4096)?;
+        let marker = second.offset("marker")?;
+        let bytes = second.link(4096, empty)?;
+        assert!(marker > second.frame_offset() && marker < second.writable);
+        assert!(word(bytes, marker - 8) == 0 && bytes[marker] == 237);
+        assert!(second.link(8192, empty)? == bytes);
+        assert!(first.link(8192, empty)? == snapshot);
+        let again = m.plan(4096)?;
+        assert!(again.link(0, empty)? == bytes);
+    }
+}

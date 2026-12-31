@@ -1,0 +1,105 @@
+use armature::builtins::Native;
+use armature::cfi::Cleanup;
+use armature::elf_unwind::target;
+use armature::jit_frames::encode;
+use armature::x64_unwind::table;
+use tests::assert;
+
+fn word(Vec<byte> bytes, int offset) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("JIT frame PCs are relative to their fields and retain target unwind rules") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let (_, frames) = target(cpu);
+        frames.commit(0, 8);
+        frames.trace.begin();
+        for i in 1..10 {
+            frames.trace.advance(4 * i);
+        }
+        frames.commit(1, 40);
+        frames.trace.begin();
+        frames.commit(2, 12);
+        let starts: Vec<int> = [0, 16, 64];
+        let sizes: Vec<int> = [8, 40, 12];
+        let original = frames.data.finish();
+        for base in [4096, 65536] {
+            let bytes = encode(frames, starts, sizes, base)?;
+            let n = original.len();
+            assert!(bytes.len() == n + 8 && (bytes.len() & 7) == 0);
+            let previous = 0;
+            for item in frames.sites {
+                let (id, site) = item;
+                for i in previous..site {
+                    assert!(bytes[i] == original[i]);
+                }
+                let delta = word(bytes, site) - 0x100000000;
+                assert!(base + site + delta == starts[id]);
+                assert!(word(bytes, site + 4) == sizes[id]);
+                previous = site + 4;
+            }
+            for i in previous..n {
+                assert!(bytes[i] == original[i]);
+            }
+            assert!(word(bytes, n) == 0 && word(bytes, n + 4) == 0);
+            assert!(frames.data.finish() == original);
+        }
+    }
+}
+
+test("JIT frame displacement includes the PC field offset at signed limits") {
+    let f = table();
+    f.commit(0, 16);
+    let bytes = encode(f, [0], [16], 0x7fffffe0)?;
+    assert!(word(bytes, 32) == 0x80000000);
+    assert!(encode(f, [0], [16], 0x7fffffe8).is_err());
+    assert!(encode(f, [0], [16], 0x7ffffffffffffff8).is_err());
+}
+
+test("reject missing frames, incorrect ranges, overlapping text and misplaced sections") {
+    let f = table();
+    assert!(encode(f, Vec::new(), Vec::new(), 4096).is_err());
+    assert!(encode(f, [0], [16], 4096).is_err());
+    f.commit(0, 16);
+    assert!(encode(f, [0], [8], 4096).is_err());
+    assert!(encode(f, [0], [16, 8], 4096).is_err());
+    assert!(encode(f, [-8], [16], 4096).is_err());
+    assert!(encode(f, [0x7fffffffffffffff], [16], 4096).is_err());
+    for offset in [-8, 0, 8, 17] {
+        assert!(encode(f, [0], [16], offset).is_err());
+    }
+    f.commit(1, 8);
+    assert!(encode(f, [0, 8], [16, 8], 4096).is_err());
+    assert!(encode(f, [0, 4096], [16, 8], 4096).is_err());
+    let bad = table();
+    bad.commit(0, 0);
+    assert!(encode(bad, [0], [0], 4096).is_err());
+}
+
+test("reject cleanup tables and stale or corrupted FDE metadata") {
+    let cleanup = table();
+    cleanup.commit_cleanup(0, 16, [new Cleanup(0, 4, 8)]);
+    assert!(encode(cleanup, [0], [16], 4096).is_err());
+    let f = table();
+    f.commit(0, 16);
+    for field in [0, 8, 12, 16, 24, 28, 32, 36, 40] {
+        let broken = f;
+        broken.data.replace_word(field, 0xffffffff);
+        assert!(encode(broken, [0], [16], 4096).is_err());
+    }
+    let extra = f;
+    extra.data.word(0);
+    extra.data.word(0);
+    assert!(encode(extra, [0], [16], 4096).is_err());
+    for site in [(1, 32), (0, -1), (0, 36), (0, 0x7fffffffffffffff)] {
+        let broken = f;
+        broken.sites = [site];
+        assert!(encode(broken, [0], [16], 4096).is_err());
+    }
+    f.relocation = 57;
+    assert!(encode(f, [0], [16], 4096).is_err());
+}

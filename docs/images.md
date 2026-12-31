@@ -97,7 +97,9 @@ storage of at least `plan.size` bytes disjoint from the inputs. Addresses
 are bound for the final `base`, which may differ from the staging address
 `destination`. All bindings are checked before the first write. Trailing
 zero pages remain untouched. Custom loaders must enforce page permissions,
-synchronize caches and keep imports alive. Do not unwind through these frames.
+synchronize caches and keep imports alive. For `Module::unwind` the offset of a terminated DWARF
+frame table is available from `plan.frame_offset()`. A zero offset means
+there is no table. Custom loaders own registration and deregistration.
 
 ## Relocations and limits
 
