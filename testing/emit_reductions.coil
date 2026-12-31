@@ -18,6 +18,8 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
     for (name, w, op) in [
         ("sum32", Width::I32, Binary::Add),
         ("sum64", Width::I64, Binary::Add),
+        ("product32", Width::I32, Binary::Mul),
+        ("product64", Width::I64, Binary::Mul),
         ("xor32", Width::I32, Binary::Xor),
         ("xor64", Width::I64, Binary::Xor),
         ("and32", Width::I32, Binary::And),

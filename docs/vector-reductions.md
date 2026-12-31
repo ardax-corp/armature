@@ -2,9 +2,9 @@
 
 Use `armature::vector_reductions::vectorize_reductions` to replace a
 counted loop with a SIMD reduction and a scalar tail. The pass supports
-wrapping sums and bitwise AND, OR and XOR over I32 and I64 arrays.
-Enable it before block layout. The graph's entry signature and result
-stay the same.
+wrapping sums and products, plus bitwise AND, OR and XOR over I32 and
+I64 arrays. Enable it before block layout. The graph's entry signature
+and result stay the same.
 
 This example constructs a sum with C signature
 `uint32_t sum(const uint32_t *p, uint64_t n, uint32_t seed)`.
@@ -60,11 +60,21 @@ elements in ordinary readable memory. The pointer need not be aligned
 to a vector boundary. The seed participates exactly once, including
 when the last batch ends at the last element.
 
-To intersect permission masks, change the accumulator operation in
-`total` to `Binary::And` and pass `UINT32_MAX` as the seed. For a union,
-use `Binary::Or` and pass zero. The first lane starts with your seed.
-All other lanes start with all bits set for AND and zero for the other
-operations.
+To compute a product, change only the accumulator operation in
+`total` to `Binary::Mul`. Keep the pointer increment as `Binary::Add`.
+A seed of one computes the product of the elements. A different seed
+scales the product once. Each multiplication keeps the low 32 or 64 bits.
+
+To intersect permission masks, use `Binary::And` with `UINT32_MAX` as
+the seed. For a union, use `Binary::Or` and pass zero. The first lane
+starts with your seed. The other lanes start with the identity for the
+operation.
+
+| Operation | Identity in each remaining lane |
+| --- | --- |
+| `Binary::Mul` | One |
+| `Binary::And` | All bits set |
+| `Binary::Add`, `Binary::Or`, `Binary::Xor` | Zero |
 
 ## Loop shape
 
@@ -75,15 +85,16 @@ operations.
   `Eq` or `Ne`. Branch to the body when the count is nonzero and pass
   the parameters unchanged. The other edge may use any header values.
 - Use one `Load` or zero-offset `LoadAt` from the pointer. Combine it
-  with the accumulator using `Binary::Add`, `Binary::And`, `Binary::Or`
-  or `Binary::Xor` in either operand order. Add 4 or 8 to the pointer,
-  subtract one from the count and jump back with the updated values.
+  with the accumulator using one of the operations in the table, in
+  either operand order. Add 4 or 8 to the pointer, subtract one from
+  the count and jump back with the updated values.
   Put the two I64 constants on the right of their respective operations.
 
 The pass leaves other loops alone. In particular it preserves checks,
 side effects, floating-point order and non-associative operations by
-skipping those loops. Use raw `Binary::Add` only when wraparound is the
-intended behavior. Keep the overflow guards on checked additions.
+skipping those loops. Use raw `Binary::Add` and `Binary::Mul` only when
+wraparound is the intended behavior. Keep overflow guards on checked
+arithmetic.
 
 ## Cost and testing
 

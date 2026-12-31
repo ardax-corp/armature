@@ -17,7 +17,7 @@ use tests::assert;
 
 test("vector reductions preserve seed, induction variables, exit operands and branch polarity") {
     for (lane, shape) in [(Width::I32, Shape::I32x4), (Width::I64, Shape::I64x2)] {
-        for op in [Binary::Add, Binary::Xor, Binary::And, Binary::Or] {
+        for op in [Binary::Add, Binary::Mul, Binary::Xor, Binary::And, Binary::Or] {
             for inverted in [true, false] {
                 let input = reduction_graph(lane, op, inverted);
                 let g = transform_graph(input, vectorize_reductions)?;
@@ -26,9 +26,20 @@ test("vector reductions preserve seed, induction variables, exit operands and br
                 assert!(g.blocks[3].nodes[0] == Node::AlignedSlot(16, 16));
                 let identity = if op == Binary::And {
                     -1
+                } else if op == Binary::Mul {
+                    if lane == Width::I32 {
+                        0x100000001
+                    } else {
+                        1
+                    }
                 } else {
                     0
                 };
+                if lane == Width::I32 && op == Binary::Mul {
+                    assert!(g.blocks[3].nodes[2] == Node::Const(Width::I32, 1));
+                    assert!(g.blocks[3].nodes[3] == Node::StoreAt(3, 4, 5));
+                    assert!(g.blocks[3].nodes[4] == Node::Store(3, 0));
+                }
                 assert!(g.blocks[3].nodes[1] == Node::Const(Width::I64, identity));
                 if let Node::Vector(k, args) = g.blocks[4].nodes[2] {
                     assert!(k.shape == shape && k.inputs == 3 && k.output == 4);
@@ -67,7 +78,8 @@ fn sums_only(Graph g) -> Graph {
 test("a policy can skip reductions before allocating any scratch space") {
     let a = transform_graph(reduction_graph(Width::I32, Binary::Add, false), sums_only)?;
     let x = transform_graph(reduction_graph(Width::I32, Binary::Xor, false), sums_only)?;
-    assert!(a.blocks.len() == 7 && x.blocks.len() == 3);
+    let m = transform_graph(reduction_graph(Width::I64, Binary::Mul, false), sums_only)?;
+    assert!(a.blocks.len() == 7 && x.blocks.len() == 3 && m.blocks.len() == 3);
 }
 
 test("reject non-associative operations, extra effects and changed induction variables") {
@@ -99,7 +111,9 @@ test("reject non-associative operations, extra effects and changed induction var
     let out_roles = transform_graph(roles, vectorize_reductions)?;
     assert!(out_roles.blocks.len() == 3);
     let fp = reduction_graph(Width::F64, Binary::Add, false);
-    fp.blocks[1].nodes[3] = Node::Float(FloatOp::Add, 0, 5);
-    let out_fp = transform_graph(fp, vectorize_reductions)?;
-    assert!(out_fp.blocks.len() == 3);
+    for op in [FloatOp::Add, FloatOp::Mul] {
+        fp.blocks[1].nodes[3] = Node::Float(op, 0, 5);
+        let out_fp = transform_graph(fp, vectorize_reductions)?;
+        assert!(out_fp.blocks.len() == 3);
+    }
 }

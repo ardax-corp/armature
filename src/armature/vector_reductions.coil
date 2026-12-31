@@ -1,4 +1,4 @@
-// Counted integer reductions over one contiguous input. Raw add wraps at
+// Counted integer reductions over one contiguous input. Sums and products wrap at
 // lane width. Checked operations and floating point cannot be reassociated.
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -56,7 +56,11 @@ fn recognize(Block body, Edge back, int count) -> Option<Reduction> {
             continue;
         }
         if let Node::Apply(op, a, b) = body.nodes[back.args[acc] - 3] {
-            if (op != Binary::Add && op != Binary::Xor && op != Binary::And && op != Binary::Or) ||
+            if (op != Binary::Add &&
+                op != Binary::Mul &&
+                op != Binary::Xor &&
+                op != Binary::And &&
+                op != Binary::Or) ||
                (a != acc && b != acc) {
                 continue;
             }
@@ -88,22 +92,24 @@ fn recognize(Block body, Edge back, int count) -> Option<Reduction> {
 fn initialize(Reduction r, Block head, int packed) -> Block {
     let b = Block::new(head.params);
     let slot = b.push(Node::AlignedSlot(16, 16));
-    let identity = b.push(
-        Node::Const(
-            Width::I64,
-            if r.op == Binary::And {
-                -1
-            } else {
-                0
-            },
-        ),
-    );
+    let narrow = head.params[r.acc] == Width::I32;
+    let unit = match r.op {
+        Binary::Mul => 1,
+        Binary::And => -1,
+        default => 0,
+    };
+    // The upper eight bytes hold either one I64 or two independent I32s.
+    let upper = if narrow {
+        unit | (unit << 32)
+    } else {
+        unit
+    };
+    let identity = b.push(Node::Const(Width::I64, upper));
     let seed = r.acc;
-    if head.params[r.acc] == Width::I32 {
-        if r.op == Binary::And {
-            // The neighboring I32 lane must start with all bits set.
-            let ones = b.push(Node::Const(Width::I32, -1));
-            let _ = b.push(Node::StoreAt(slot, 4, ones));
+    if narrow {
+        if unit != 0 {
+            let neighbor = b.push(Node::Const(Width::I32, unit));
+            let _ = b.push(Node::StoreAt(slot, 4, neighbor));
         } else {
             seed = b.push(Node::Convert(Conversion::ZeroExtend, r.acc));
         }

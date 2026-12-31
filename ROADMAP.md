@@ -325,7 +325,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    packs independent scalar lanes within a block. [Loop vectorization](docs/vectors.md#automatic-loop-vectorization)
    handles forward loops with multiple inputs, in-place updates, shared
    intermediate results, runtime overlap checks and scalar tails.
-   [Integer reductions](docs/vector-reductions.md) handle wrapping sums
+   [Integer reductions](docs/vector-reductions.md) handle wrapping sums, products
    and bitwise AND, OR and XOR over I32 and I64 arrays.
    [Vector values](docs/vectors.md#vector-values) support all six shapes,
    pure kernel applications, explicit bit reinterpretation, block

@@ -10,6 +10,8 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 extern u32 sum32(u32, u64, const u32 *);
 extern u64 sum64(u64, u64, const u64 *);
+extern u32 product32(u32, u64, const u32 *);
+extern u64 product64(u64, u64, const u64 *);
 extern u32 xor32(u32, u64, const u32 *);
 extern u64 xor64(u64, u64, const u64 *);
 extern u32 and32(u32, u64, const u32 *);
@@ -45,6 +47,19 @@ static int exercise(u32 *end32, u64 *end64) {
         if (state64(seed, n, q) != (d ^ (u64)end64 ^ 1)) return 3;
         if (and32((u32)seed, n, p) != intersection32 || or32((u32)seed, n, p) != union32) return 6;
         if (and64(seed, n, q) != intersection64 || or64(seed, n, q) != union64) return 7;
+
+        // Even factors quickly reduce long products to zero modulo 2^N.
+        // Keep all factors odd so every lane and tail affects the result.
+        u32 mul32 = (u32)seed | 1;
+        u64 mul64 = seed | 1;
+        for (unsigned i = 0; i < n; ++i) {
+            p[i] |= 1;
+            q[i] |= 1;
+            mul32 *= p[i];
+            mul64 *= q[i];
+        }
+        if (product32((u32)seed | 1, n, p) != mul32) return 11;
+        if (product64(seed | 1, n, q) != mul64) return 12;
     }
     return 0;
 }
@@ -87,6 +102,14 @@ static int masks(void) {
 int main(void) {
     int result = masks();
     if (result) return result;
+    u32 factors32[9] = {1, 1, 1, 1, 1, 1, 1, 2, 3};
+    u64 factors64[5] = {1, 1, 1, 2, 3};
+    if (product32(~0u, 9, factors32) != 0u - 6 ||
+        product64(~0ULL, 5, factors64) != 0ULL - 6) return 14;
+    factors32[2] = 0;
+    factors64[1] = 0;
+    if (product32(1, 9, factors32) || product64(1, 5, factors64)) return 15;
+    if (product32(37, 0, 0) != 37 || product64(42, 0, 0) != 42) return 13;
     if (and32(~0u, 0, 0) != ~0u || or64(42, 0, 0) != 42) return 10;
     if (sum32(~0u, 0, 0) != ~0u || xor64(~0ULL, 0, 0) != ~0ULL) return 4;
 #ifdef GUARD_PAGE
