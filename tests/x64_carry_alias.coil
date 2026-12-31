@@ -42,8 +42,13 @@ fn chain(bool add) -> Function {
 }
 
 test("x64 fused ADC and SBB preserve a live R10 when reusing the high right operand") {
-    for add in [false, true] {
+    for mode in 0..3 {
+        let add = mode == 0;
         let f = chain(add);
+        if mode == 2 {
+            // Keep the high left operand live past the entire chain.
+            f.output = f.push(Node::Apply(Binary::Xor, f.output, 2));
+        }
         let (regs, frame, _) = function_layout(f)?;
         assert!(frame == 0 && regs[7] == 10);
         let bytes = generate(new SystemV(), f)?;
@@ -51,10 +56,14 @@ test("x64 fused ADC and SBB preserve a live R10 when reusing the high right oper
             assert!(regs[15] == regs[4] && regs[4] == 8);
             // ADD RAX,RSI / ADC R8,R9 / SETB DIL
             [0x48, 0x03, 0xc6, 0x4d, 0x13, 0xc1, 0x40, 0x0f, 0x92, 0xc7]
+        } else if mode == 1 {
+            assert!(regs[15] == regs[6] && regs[6] == 0);
+            // SUB R8,RSI / SBB RDX,RAX / MOV RAX,RDX / SETB DL
+            [0x4c, 0x2b, 0xc6, 0x48, 0x1b, 0xd0, 0x48, 0x8b, 0xc2, 0x40, 0x0f, 0x92, 0xc2]
         } else {
             assert!(regs[15] == regs[6] && regs[6] == 0);
-            // SUB R8,RSI / CMC / NOT RAX / ADC RAX,RDX / CMC / SETB DL
-            [0x4c, 0x2b, 0xc6, 0xf5, 0x48, 0xf7, 0xd0, 0x48, 0x13, 0xc2, 0xf5, 0x40, 0x0f, 0x92, 0xc2]
+            // SUB R8,RSI / CMC / NOT RAX / ADC RAX,RDX / CMC
+            [0x4c, 0x2b, 0xc6, 0xf5, 0x48, 0xf7, 0xd0, 0x48, 0x13, 0xc2, 0xf5]
         };
         let found = false;
         for start in 0..(bytes.len() - sequence.len() + 1) {

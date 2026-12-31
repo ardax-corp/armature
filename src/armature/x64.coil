@@ -795,16 +795,20 @@ fn emit_body(
                 })];
                 let zero = zero_word(nodes, params, b);
                 if !zero && result == regs[b] && result != regs[a] {
-                    // Fusion spans several IDs, so even a register-only
-                    // layout can reuse the right operand and keep R10/R11
-                    // live. ADC commutes. For SBB, a - b - CF equals
-                    // a + ~b + (1 - CF), with borrow = !carry out.
-                    if !carry_set {
+                    // The right operand owns the result register. ADC
+                    // commutes. SBB can overwrite a left operand whose
+                    // last use is inside the fused step. MOV preserves CF.
+                    if carry_set {
+                        code.x86_rr(0x13, result, regs[a], true);
+                    } else if last[a] <= chain + 1 {
+                        code.x86_rr(0x1b, regs[a], result, true);
+                        copy_reg(code, result, regs[a]);
+                    } else {
+                        // Even R10/R11 can be live here. Compute
+                        // a + ~b + (1 - CF), with borrow = !carry out.
                         code.emit(0xf5); // CMC
                         code.x86_rr(0xf7, 2, result, true); // NOT
-                    }
-                    code.x86_rr(0x13, result, regs[a], true);
-                    if !carry_set {
+                        code.x86_rr(0x13, result, regs[a], true);
                         code.emit(0xf5);
                     }
                 } else {
