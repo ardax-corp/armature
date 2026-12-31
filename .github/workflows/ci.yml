@@ -76,7 +76,10 @@ jobs:
           scripts/check-inspect-statements.sh --cross
           scripts/check-inspect-calls.sh --cross
           scripts/check-windows-locals.sh
-      - run: scripts/check-jit-debug.sh
+      - name: Verify JIT symbols, suspended locals and stack walks
+        run: |
+          scripts/check-jit-debug.sh
+          scripts/check-jit-inspect.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-cleanup.sh --cross

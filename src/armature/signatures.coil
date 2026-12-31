@@ -48,7 +48,16 @@ impl Signatures {
 
     /// Infer local widths only for blocks containing named calls.
     pub fn calls(Signatures pending, Vec<Width> params, Vec<Node> nodes) -> Result<bool, Error> {
-        let widths: Vec<Width> = Vec::new();
+        return self.calls_with_widths(pending, params, nodes, Vec::new());
+    }
+
+    /// Reuse a verified block's widths when available.
+    pub fn calls_with_widths(
+        Signatures pending,
+        Vec<Width> params,
+        Vec<Node> nodes,
+        Vec<Width> widths,
+    ) -> Result<bool, Error> {
         for node in nodes {
             if let Node::PackedDirect(name, _, proto) = node {
                 self.stage(pending, name, proto.params, proto.result)?;
@@ -82,6 +91,14 @@ impl Signatures {
             }
         }
         return Ok(true);
+    }
+
+    /// Recheck a precompiled body's named calls against this module.
+    pub fn stage_all(Signatures pending, Signatures incoming) -> Result<unit, Error> {
+        for entry in incoming.known {
+            self.stage(pending, entry.key, entry.value.params, entry.value.result)?;
+        }
+        return Ok(());
     }
 
     pub fn commit(Signatures pending) {

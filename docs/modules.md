@@ -664,7 +664,7 @@ finish. It adjusts existing spill offsets and describes saved registers
 in their temporary slots until the outgoing frame is released. Constants
 and registers retained across the call keep their original locations.
 These records describe caller instructions. Inspecting a suspended caller
-from inside a callee also requires working [unwind information](#linux-stack-walking).
+from inside a callee also requires [unwind information](#inspect-a-suspended-caller).
 
 Run `scripts/check-inspect-calls.sh --cross` with the same tools as the
 statement example. To opt in on a custom target, the `safe` predicate
@@ -673,6 +673,35 @@ uses the shared scalar save layout. Its frame adjustment must update SP
 once, in the last instruction of each adjustment. Save stores must leave
 live registers intact until the last store, and the slots must stay valid
 through restoration.
+
+### Inspect a suspended caller
+
+To stop inside a C function and inspect its generated caller, compile
+the scalar graph with frame information and debugger locations together.
+The [Linux example](../examples/inspect_calls.coil) follows these steps.
+
+1. Choose a Linux `Native` CPU from `armature::builtins`. Use
+   `SystemV64`, `Aapcs64` or `Lp64d`. A parsed target also exposes
+   `spec.linux_abi()` as an option.
+2. Call `armature::inspect::compile_unwind(cpu, graph, statements)?`.
+   Use the same watches and statement boundaries as for
+   [stepping over calls](#step-over-a-call). A statement must cover the
+   call instruction to make its watches visible while the caller waits.
+3. Create `armature::elf::Module::unwind(cpu)` and add the body with
+   `let id = m.define_framed(name, inspected.body)?;`.
+   Finish with `m.finish_debug_locals(inspected.rows(id), inspected.scopes(id))?`.
+   Collect rows and scopes in definition order when adding multiple bodies.
+4. Link with the native toolchain and keep `.eh_frame` and the DWARF
+   sections. In GDB, break inside the callee, run `bt`, select the caller
+   with `up` and run `info locals`. The callee must also be unwindable.
+
+The body owns its relocations, frame rules and checked function and call
+signatures. You can reuse it in another matching ELF or [JIT module](jit.md#inspect-suspended-jit-callers).
+Always use the ID returned by that module. A target mismatch, plain module,
+duplicate definition or incompatible declaration fails before a frame is
+added. The frame rules support [stack walking](#linux-stack-walking).
+For cleanup actions during exceptions, use the dedicated
+[cleanup APIs](#release-a-resource-during-linux-unwinding).
 
 ## Inspect local variables
 

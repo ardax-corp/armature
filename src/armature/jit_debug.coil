@@ -7,8 +7,7 @@ use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
 use armature::jit::LoadError;
-use armature::jit_symbols::encode;
-use armature::jit_symbols::encode_debug;
+use armature::jit_symbols::build_image;
 use armature::jit_symbols::stride;
 use collections::map::HashMap;
 use mem::raw::store8;
@@ -27,7 +26,7 @@ fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Resu
         },
     };
     let machine = plan.machine();
-    let encoded = match source {
+    let debug = match source {
         Some(info) => {
             let (rows, scopes) = info;
             let alignment = match stride(machine) {
@@ -50,10 +49,20 @@ fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Resu
                     raise LoadError::SourceMap(message);
                 },
             };
-            encode_debug(machine, base, plan.readonly, names, starts, sizes, sections)
+            Some(sections)
         },
-        None => encode(machine, base, plan.readonly, names, starts, sizes),
+        None => None,
     };
+    let encoded = build_image(
+        machine,
+        base,
+        plan.readonly,
+        names,
+        starts,
+        sizes,
+        debug,
+        plan.debug_frames(),
+    );
     let bytes = match encoded {
         Ok(data) => data,
         Err(error) => {

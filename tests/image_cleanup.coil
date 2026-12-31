@@ -49,6 +49,23 @@ test("plain and cleanup frames mix without invalidating prior plans") {
         }
         let _ = imports.insert(personality, 0x300000000);
         let a = p.link(4096, imports)?;
+        // The debugger receives only CIE/FDE records. The eight zero
+        // bytes and exception tables stay in the runtime image.
+        let (offset, rules) = match p.debug_frames() {
+            Some(pair) => pair,
+            None => {
+                panic "missing debug frames";
+            },
+        };
+        assert!(offset == p.frame_offset());
+        for i in 0..rules.len() {
+            assert!(rules[i] == a[offset + i]);
+        }
+        let end = offset + rules.len();
+        for i in 0..8 {
+            assert!(a[end + i] == 0);
+        }
+        assert!(a[end + 8] == 255 && a[end + 9] == 255);
         let again = m.plan(4096)?;
         assert!(again.link(8192, imports)? == a);
         let _ = imports.insert(personality, 0x400000000);

@@ -1,0 +1,237 @@
+use armature::CallLog;
+use armature::ir::Prototype;
+use armature::builtins::Native;
+use armature::builtins::linux_elf;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_locals;
+use armature::elf::Module as Elf;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_unwind;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use string::to_bytes;
+use tests::assert;
+
+fn caller() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let value = b.push(Node::Direct("probe", [0], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, value)));
+    return new Graph([b], w);
+}
+
+fn identity() -> Function {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    return f;
+}
+
+fn requests() -> Vec<Statement> {
+    let x = new Watch(0, "x", Scalar::I64);
+    let sum = new Watch(2, "sum", Scalar::I64);
+    return [
+        new Statement(0, new Point(1, "f.coil", 3, 4, [x]), 2),
+        new Statement(0, new Point(3, "f.coil", 4, 5, [sum]), 3),
+    ];
+}
+
+fn read(Vec<byte> data, int offset, int size) -> int {
+    let n = 0;
+    for i in 0..size {
+        n |= (data[offset + i] as int) << (i * 8);
+    }
+    return n;
+}
+
+fn section(Vec<byte> elf, string name) -> Result<(int, int), string> {
+    let headers = read(elf, 40, 8);
+    let names = read(elf, headers + read(elf, 62, 2) * 64 + 24, 8);
+    let key = to_bytes(name);
+    for i in 1..read(elf, 60, 2) {
+        let header = headers + 64 * i;
+        let at = names + read(elf, header, 4);
+        let j = 0;
+        while j < key.len() && elf[at + j] == key[j] {
+            j += 1;
+        }
+        if j == key.len() && elf[at + j] == 0 {
+            return Ok((read(elf, header + 24, 8), read(elf, header + 32, 8)));
+        }
+    }
+    raise "missing ELF section " + name;
+}
+
+// The image resolves the initial PC in each FDE. The object retains a
+// section-relative relocation instead. All the CFI instructions must agree.
+fn frames(Vec<byte> elf, Vec<byte> image, int base, Vec<int> starts, Vec<int> sizes) {
+    let (table, length) = section(elf, ".eh_frame")?;
+    let (rela, bytes) = section(elf, ".rela.eh_frame")?;
+    assert!(bytes == 24 * starts.len());
+    let offset = 4 + read(image, base, 4);
+    assert!(offset >= 16 && read(image, base + 4, 4) == 0);
+    for i in 0..offset {
+        assert!(elf[table + i] == image[base + i]);
+    }
+    for i in 0..starts.len() {
+        let fde = base + offset;
+        let n = 4 + read(image, fde, 4);
+        assert!(n >= 24 && offset + n <= length);
+        assert!(read(image, fde + 4, 4) == offset + 4);
+        let delta = read(image, fde + 8, 4) - 0x100000000;
+        assert!(fde + 8 + delta == starts[i] && read(image, fde + 12, 4) == sizes[i]);
+        assert!(read(elf, rela + i * 24, 8) == offset + 8);
+        assert!(read(elf, rela + i * 24 + 16, 8) == starts[i]);
+        assert!(read(elf, table + offset + 8, 4) == 0);
+        assert!(image[fde + 17] != 0); // first prologue rule after the augmentation length
+        for j in 0..n {
+            if j < 8 || j >= 12 {
+                assert!(image[fde + j] == elf[table + offset + j]);
+            }
+        }
+        offset += n;
+    }
+    assert!(offset == length && read(image, base + length, 4) == 0);
+}
+
+test("framed inspections require a matching unwind target and preserve rejected names") {
+    for (cpu, arch) in [
+        (Native::SystemV64, "x86_64"),
+        (Native::Aapcs64, "aarch64"),
+        (Native::Lp64d, "riscv64"),
+    ] {
+        let inspected = compile_unwind(cpu, caller(), requests())?;
+        let plain = Elf::with_target(linux_elf(arch)?)?;
+        let flat = Image::new(cpu);
+        assert!(plain.define_framed("f", inspected.body).is_err());
+        assert!(flat.define_framed("f", inspected.body).is_err());
+        assert!(plain.function("f", identity())? == 0);
+        assert!(flat.function("f", identity())? == 0);
+        for other in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            if other != cpu {
+                let elf = Elf::unwind(other);
+                let image = Image::unwind(other);
+                assert!(elf.define_framed("f", inspected.body).is_err());
+                assert!(image.define_framed("f", inspected.body).is_err());
+                assert!(elf.function("f", identity())? == 0);
+                assert!(image.function("f", identity())? == 0);
+            }
+        }
+    }
+}
+
+test("framed bodies survive reuse, intervening compiles and rejected duplicate definitions") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let inspected = compile_unwind(cpu, caller(), requests())?;
+        let elf = Elf::unwind(cpu);
+        let image = Image::unwind(cpu);
+        assert!(elf.function("first", identity())? == 0);
+        assert!(image.function("first", identity())? == 0);
+        assert!(elf.define_framed("f", inspected.body)? == 1);
+        assert!(image.define_framed("f", inspected.body)? == 1);
+        let early_elf = elf.finish();
+        let early = image.debug_plan(4096)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        assert!(early.link(4096, imports).is_err());
+        let _ = imports.insert("probe", 0x200000000);
+        let early_bytes = early.link(4096, imports)?;
+
+        // Lower a different body and fail to add it. Neither its frame
+        // rules nor any of its symbols can leak into the next definition.
+        let leaf = Block::new([Width::I64]);
+        leaf.exit = Exit::Return(0);
+        let marker = new Point(1, "leaf.coil", 1, 0, [new Watch(0, "x", Scalar::I64)]);
+        let second = compile_unwind(
+            cpu,
+            new Graph([leaf], Width::I64),
+            [new Statement(0, marker, 1)],
+        )?;
+        assert!(elf.define_framed("f", second.body).is_err());
+        assert!(image.define_framed("f", second.body).is_err());
+        assert!(elf.finish() == early_elf);
+        assert!((image.plan(4096)?).link(4096, imports)? == early_bytes);
+
+        assert!(elf.graph("middle", caller())? == 2);
+        assert!(image.graph("middle", caller())? == 2);
+        assert!(elf.define_framed("copy", inspected.body)? == 3);
+        assert!(image.define_framed("copy", inspected.body)? == 3);
+        assert!(elf.define_framed("leaf", second.body)? == 4);
+        assert!(image.define_framed("leaf", second.body)? == 4);
+        let rows = inspected.rows(3);
+        let scopes = inspected.scopes(3);
+        assert!(rows.len() == 2 && rows[0].id == 3 && rows[0].offset > 0);
+        assert!(scopes.len() > 2 && scopes[0].start == rows[0].offset);
+        let sites = elf.call_sites(1)?;
+        assert!(sites.len() == 1 && sites == elf.call_sites(3)?);
+        assert!(sites == image.call_sites(1)? && sites == image.call_sites(3)?);
+        let (pc, name) = sites[0];
+        assert!(name == "probe" && pc > rows[0].offset && pc < rows[1].offset);
+        let saved = false;
+        for scope in scopes {
+            if scope.start <= pc && pc < scope.end {
+                if let Location::Relative(_, _) = scope.variables[0].location {
+                    saved = true;
+                }
+            }
+        }
+        assert!(saved);
+        let debug = elf.finish_debug_locals(rows, scopes)?;
+        assert!(debug.len() > elf.finish().len());
+        let plan = image.debug_plan(4096)?;
+        assert!(plan.imports().len() == 1 && plan.imports()[0] == "probe");
+        let bytes = plan.link(4096, imports)?;
+        if let Some(ranges) = plan.function_ranges() {
+            let (names, starts, sizes) = ranges;
+            assert!(names.len() == 5 && names[1] == "f" && names[3] == "copy");
+            assert!(sizes[1] == sizes[3] && sizes[1] > scopes[scopes.len() - 1].end);
+            let stride = if cpu == Native::SystemV64 {
+                1
+            } else {
+                4
+            };
+            let _ = encode_jit_locals(4096, stride, names, starts, sizes, rows, scopes)?;
+            frames(debug, bytes, plan.frame_offset(), starts, sizes)?;
+        } else {
+            panic "debug plan lost its function ranges";
+        }
+        assert!(early.link(4096, imports)? == early_bytes);
+    }
+}
+
+test("framed imports and definitions retain checked signatures across module boundaries") {
+    let w = Width::I64;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let g = caller();
+        let one = compile_unwind(cpu, g, requests())?;
+        g.blocks[0].nodes[0] = Node::Direct("probe", [0, 0], w);
+        let two = compile_unwind(cpu, g, requests())?;
+        let log = new CallLog(Vec::new());
+        let _ = g.blocks[0].push(Node::IndirectAt(0, [0], new Prototype([w], w), 9, log));
+        let _ = g.blocks[0].push(Node::Direct("probe", [0], w));
+        assert!(compile_unwind(cpu, g, requests()).is_err());
+        assert!(log.sites.len() == 0);
+
+        let elf = Elf::unwind(cpu);
+        let image = Image::unwind(cpu);
+        let _ = elf.declare("probe", [w, w], w)?;
+        let _ = image.declare("probe", [w, w], w)?;
+        assert!(elf.define_framed("checked", one.body).is_err());
+        assert!(image.define_framed("checked", one.body).is_err());
+        assert!(elf.define_framed("checked", two.body)? == 0);
+        assert!(image.define_framed("checked", two.body)? == 0);
+        assert!(elf.declare("checked", [w, w], w).is_err());
+        assert!(image.declare("checked", [w, w], w).is_err());
+        let (_, length) = section(elf.finish(), ".rela.eh_frame")?;
+        assert!(length == 24);
+        assert!((image.plan(4096)?).imports().len() == 1);
+    }
+}

@@ -15,6 +15,7 @@ use armature::cfi::Trace;
 use armature::cfi::Cleanup;
 use armature::cfi::valid_cleanups;
 use armature::object::Unit;
+use armature::signatures::Signatures;
 use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_sites::Sites;
 use armature::cleanup_plan::ReleaseArg;
@@ -173,13 +174,7 @@ fn scalar(Profile p, Machine m) -> FloatTarget {
     return t;
 }
 
-fn emit(
-    Profile p,
-    Graph g,
-    Vec<Vec<Width>> types,
-    Machine m,
-    FloatTarget t,
-) -> Result<Artifact, Error> {
+fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
     // The prologue saves the incoming return address once for the body.
     m.abi.entry_bytes = 16;
     m.abi.link = -1;
@@ -196,6 +191,18 @@ fn emit(
             distance,
         ),
     );
+    return (m, saves);
+}
+
+fn emit(
+    Profile p,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Machine m,
+    FloatTarget t,
+) -> Result<Artifact, Error> {
+    let (framed, saves) = prepare_frame(p, m);
+    m = framed;
     // Protected calls have already been mapped to the final graph.
     if t.hooks.is_some() {
         return emit_scalar_graph(m, t, g, types, Some(saves), Some(p.unshared));
@@ -293,6 +300,50 @@ fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
         owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
     }
     return owners;
+}
+
+/// A self-contained body and the exact frame rules from its final layout.
+/// Keep only ABI signatures, never the graph or the emitter's mutable trace.
+class Framed {
+    relocation: int,
+    artifact: Artifact,
+    rules: Vec<byte>,
+    params: Vec<Width>,
+    result: Width,
+    calls: Signatures,
+}
+
+impl Framed {
+    pub static fn capture(Frames frames, Artifact artifact, Graph g, Signatures calls) -> Framed {
+        let params: Vec<Width> = Vec::with_capacity(g.blocks[0].params.len());
+        for w in g.blocks[0].params {
+            params.push(w);
+        }
+        return new Framed(
+            frames.relocation,
+            artifact,
+            frames.trace.rules.finish(),
+            params,
+            g.result,
+            calls,
+        );
+    }
+
+    pub fn define(Unit unit, Frames frames, string name) -> Result<int, Error> {
+        // Each supported Linux ABI uses a distinct PC-relative relocation.
+        if self.relocation != frames.relocation {
+            raise Error::Unsupported("unwind target mismatch");
+        }
+        let id = unit.define_typed_artifact(
+            name,
+            self.artifact,
+            self.params,
+            self.result,
+            self.calls,
+        )?;
+        frames.commit_rules(id, self.artifact.bytes.len(), self.rules);
+        return Ok(id);
+    }
 }
 
 // Both ELF and flat images use the same built-in CFI encodings. Only the

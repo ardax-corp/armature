@@ -306,6 +306,20 @@ impl Unit {
         return Ok(id);
     }
 
+    pub fn define_typed_artifact(
+        string name,
+        Artifact body,
+        Vec<Width> params,
+        Width result,
+        Signatures calls,
+    ) -> Result<int, Error> {
+        let pending = self.signatures.begin(name, params, result)?;
+        self.signatures.stage_all(pending, calls)?;
+        let id = self.define_artifact(name, body)?;
+        self.signatures.commit(pending);
+        return Ok(id);
+    }
+
     pub fn graph_signatures(string name, Graph g) -> Result<Signatures, Error> {
         if g.blocks.len() == 0 {
             raise Error::EmptyGraph;

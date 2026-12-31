@@ -49,7 +49,8 @@ built with unwind support.
 ## Walk the stack
 
 Choose `Module::unwind(host()?)` in place of `Module::new(host()?)` when
-native code needs a backtrace. Add functions with `function` or `graph`.
+native code needs a backtrace. Add functions with `function`, `graph` or
+[`define_framed`](#inspect-suspended-jit-callers).
 Raw artifacts lack frame rules and are rejected in this mode. The plain
 constructor skips frame collection and registration.
 
@@ -127,6 +128,10 @@ both the public entry and its internal callee at each load address.
 
 The debugger reads a compact in-memory ELF file per load. Its text
 section references the live mapping without copying the machine code.
+For an unwind plan the debugger also receives a copy of the bound
+`.eh_frame` records at their mapped address. The relative instruction
+addresses remain valid across independent loads. This copy excludes
+exception tables and user data.
 Use ordinary `plan` and `load` to skip debugger metadata and omit the
 debug runtime entirely.
 
@@ -176,6 +181,24 @@ and the saved return address. Their scope ends after the first instruction
 because the allocator may then reuse the argument register. Use
 `info locals` in GDB and `stepi` to check the change. Run
 `scripts/check-jit-debug.sh` to exercise both mappings and their lifetimes.
+
+### Inspect suspended JIT callers
+
+The [nested JIT example](../examples/jit_inspect.coil) calls a native
+probe through two generated functions. To reproduce it on Linux x86-64,
+run `scripts/check-jit-inspect.sh` with GDB installed.
+
+1. Select `armature::jit::host()?` and create an
+   `armature::image::Module::unwind(cpu)`.
+2. For each graph, use [`compile_unwind`](modules.md#inspect-a-suspended-caller)
+   and call `m.define_framed(name, inspected.body)?`. Append its rows
+   and scopes using the returned ID. Include a watch range covering
+   each call whose suspended locals you want to see.
+3. Create a `debug_plan` with the host page size and pass the plan, imports,
+   exports, rows and scopes to `load_debug_locals`. Link the Linux JIT,
+   frame registration and debugger runtimes as shown in the script.
+4. Break inside the probe. Use `bt`, then `frame 1` or `frame 2` and
+   `info locals`. Finish the stack walk before closing the loaded image.
 
 ### Integrate another observer
 

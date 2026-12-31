@@ -14,6 +14,7 @@ use armature::dwarf::relocation as debug_types;
 use armature::dwarf::build_locals;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
+use armature::elf_unwind::Framed;
 use armature::elf_unwind::define_protected;
 use armature::elf_unwind::emit_cleanup;
 use armature::elf_unwind::first_arguments;
@@ -955,6 +956,19 @@ impl Module {
             return result;
         }
         raise Error::BadBody;
+    }
+
+    /// Install a precompiled body and its matching Linux unwind rules.
+    pub fn define_framed(string name, Framed body) -> Result<int, Error> {
+        if self.profile.is_some() {
+            if let Some(frames) = self.frames {
+                self.frames = None;
+                let result = body.define(self.unit, frames, name);
+                self.frames = Some(frames);
+                return result;
+            }
+        }
+        raise Error::Unsupported("framed bodies require Module::unwind");
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {

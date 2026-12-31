@@ -187,7 +187,12 @@ fn cleanup_table(Code out, Vec<Cleanup> regions) {
 impl Frames {
     /// Commit only after the definition passed object validation.
     pub fn commit(int id, int size) {
-        self.record(id, size, 0);
+        self.record(id, size, 0, self.trace.rules.finish());
+    }
+
+    /// Attach an earlier emission without replacing the active trace.
+    pub fn commit_rules(int id, int size, Vec<byte> rules) {
+        self.record(id, size, 0, rules);
     }
 
     /// The caller validates regions before committing.
@@ -196,11 +201,11 @@ impl Frames {
             self.personality = self.data.offset() + PERSONALITY_OFFSET;
             write_cie(self.data, self.ra, self.initial, true);
         }
-        self.record(id, size, self.personality - PERSONALITY_OFFSET);
+        self.record(id, size, self.personality - PERSONALITY_OFFSET, self.trace.rules.finish());
         cleanup_table(self.tables, regions);
     }
 
-    fn record(int id, int size, int cie) {
+    fn record(int id, int size, int cie, Vec<byte> rules) {
         let out = mut self.data;
         let start = out.offset();
         out.word(0);
@@ -215,7 +220,7 @@ impl Frames {
             self.handlers.push((out.offset(), self.tables.offset()));
             out.word(0);
         }
-        for b in self.trace.rules.finish() {
+        for b in rules {
             out.emit(b as int);
         }
         pad(out, start);

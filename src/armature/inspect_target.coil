@@ -1,6 +1,7 @@
 // Scalar ABI and physical-to-DWARF register mapping for inspection points.
 // Markers are single, flag-preserving instructions with no memory accesses.
 use armature::Code;
+use armature::builtins::Native;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
 use armature::targets::PlatformAbi;
@@ -68,18 +69,26 @@ fn rv_marker(Code code) {
     code.word(0x00000013); // ADDI x0, x0, 0
 }
 
+fn linux_profile(Native cpu, Machine m, FloatTarget t) -> Profile {
+    return match cpu {
+        Native::SystemV64 => new Profile(m, t, x86_integer, xmm, 7, x86_marker),
+        Native::Aapcs64 => new Profile(m, t, identity, neon, 31, arm_marker),
+        Native::Lp64d => new Profile(m, t, identity, rv_float, 2, rv_marker),
+    };
+}
+
 fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     if spec.riscv_v && spec.abi != PlatformAbi::LinuxLp64d {
         raise "V requires a RISC-V target";
     }
     if spec.abi == PlatformAbi::LinuxLp64d {
         let m = rv_machine();
-        return Ok(new Profile(m, rv_scalar(m), identity, rv_float, 2, rv_marker));
+        return Ok(linux_profile(Native::Lp64d, m, rv_scalar(m)));
     }
     if spec.abi == PlatformAbi::AppleArm64 || spec.abi == PlatformAbi::LinuxAapcs64 {
         let m = arm_machine();
         if spec.abi == PlatformAbi::LinuxAapcs64 {
-            return Ok(new Profile(m, arm_scalar(m), identity, neon, 31, arm_marker));
+            return Ok(linux_profile(Native::Aapcs64, m, arm_scalar(m)));
         }
         // Apple non-leaves save LR once in the frame record. Disable
         // per-call link saves and count that record below incoming args.
@@ -100,5 +109,5 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     }
     // Both System V and Darwin x86-64 use the same scalar ABI.
     let m = x86_machine();
-    return Ok(new Profile(m, x86_scalar(m), x86_integer, xmm, 7, x86_marker));
+    return Ok(linux_profile(Native::SystemV64, m, x86_scalar(m)));
 }

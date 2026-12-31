@@ -1,3 +1,10 @@
+use armature::jit_symbols::build_image;
+use armature::dwarf::Line;
+use armature::dwarf::encode_jit;
+use armature::builtins::Native;
+use armature::image::Module;
+use armature::ir::Function;
+use armature::ir::Width;
 use armature::dwarf::Sections;
 use armature::jit_symbols::encode_debug;
 use armature::jit_symbols::stride;
@@ -152,5 +159,67 @@ test("reject unbound relocations and incomplete debug section sets") {
         new Sections([1], [2], [], [], []),
     ] {
         assert!(encode_debug(62, 4096, 64, ["run"], [0], [16], sections).is_err());
+    }
+}
+
+test("JIT symbol images retain exact mapped frame PCs with and without source rows") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let f = Function::new([Width::I64], Width::I64);
+        f.output = 0;
+        let _ = m.function("entry", f)?;
+        let data: Vec<byte> = [1, 2, 3, 4];
+        let _ = m.data("other", data, 8, false)?;
+        let plan = m.debug_plan(4096)?;
+        let (names, starts, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing function ranges";
+            },
+        };
+        let (offset, rules) = match plan.debug_frames() {
+            Some(frames) => frames,
+            None => {
+                panic "missing unwind rules";
+            },
+        };
+        let base = 0x123400000000;
+        let machine = plan.machine();
+        let lines: Vec<Line> = [new Line(0, 0, "jit.coil", 1, 0)];
+        let d = encode_jit(base, stride(machine)?, names, starts, sizes, lines)?;
+        let modes: Vec<Option<Sections>> = [None, Some(d)];
+        for debug in modes {
+            let bytes = build_image(
+                machine,
+                base,
+                plan.readonly,
+                names,
+                starts,
+                sizes,
+                debug,
+                plan.debug_frames(),
+            )?;
+            let headers = field(bytes, 40, 8);
+            let total = field(bytes, 60, 2);
+            let table = field(bytes, headers + 3 * 64 + 24, 8);
+            let frame = headers + (total - 1) * 64;
+            assert!(matches(bytes, table + field(bytes, frame, 4), ".eh_frame"));
+            assert!(field(bytes, frame + 16, 8) == base + offset);
+            let data = field(bytes, frame + 24, 8);
+            assert!(data % 8 == 0 && field(bytes, frame + 32, 8) == rules.len());
+            for i in 0..rules.len() {
+                assert!(bytes[data + i] == rules[i]);
+            }
+            let fde = field(rules, 0, 4) + 4;
+            assert!(fde + field(rules, fde, 4) + 4 == rules.len());
+            let disp = field(bytes, data + fde + 8, 4) - 0x100000000;
+            assert!(offset + fde + 8 + disp == starts[0]);
+            assert!(field(rules, fde + 12, 4) == sizes[0]);
+            if debug.is_some() {
+                let info = headers + 6 * 64;
+                assert!(field(bytes, info + 24, 8) + d.info.len() == table);
+                assert!(data + rules.len() == field(bytes, headers + 4 * 64 + 24, 8));
+            }
+        }
     }
 }

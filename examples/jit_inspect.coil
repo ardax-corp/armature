@@ -1,0 +1,122 @@
+// scripts/check-jit-inspect.sh stops in a native probe called by two
+// nested JIT functions. Inspect their caller-owned locals in GDB, then
+// continue so the probe can walk the registered frames using libgcc.
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_unwind;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::jit::LoadError;
+use armature::jit::host;
+use armature::jit::page_size;
+use armature::jit_debug::load_debug_locals;
+use collections::map::HashMap;
+use io::sync::println;
+
+extern "jit_unwind_host" {
+    fn probe_address() -> int;
+    fn invoke_walk(int entry, int distance, int x) -> int;
+}
+
+fn outer() -> (Graph, Statement) {
+    let w = Width::I64;
+    let block = Block::new([w, w]);
+    let values: Vec<Watch> = [new Watch(1, "seed", Scalar::I64)];
+    let terms: Vec<int> = Vec::new();
+    let costs: Vec<int> = Vec::new();
+    // Keep more live values than either register bank can hold.
+    for i in 1..33 {
+        let index = block.push(Node::Const(w, i));
+        let term = block.push(Node::Apply(Binary::Add, 1, index));
+        let cost = block.push(Node::Convert(Conversion::ToF64(Extension::Signed), term));
+        terms.push(term);
+        costs.push(cost);
+        values.push(new Watch(term, "term_" + i.show(), Scalar::I64));
+        values.push(new Watch(cost, "cost_" + i.show(), Scalar::F64));
+    }
+    let nested = block.push(Node::Direct("inspect_inner", [0, 1], w));
+    let point = new Point(nested, "examples/jit_inspect.coil", 48, 5, values);
+    let total = block.push(Node::Apply(Binary::Add, nested, 1));
+    let sum = costs[0];
+    for i in 0..terms.len() {
+        total = block.push(Node::Apply(Binary::Add, total, terms[i]));
+        if i > 0 {
+            sum = block.push(Node::Float(FloatOp::Add, sum, costs[i]));
+        }
+    }
+    let cost = block.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), sum));
+    block.exit = Exit::Return(block.push(Node::Apply(Binary::Add, total, cost)));
+    return (new Graph([block], w), new Statement(0, point, nested + 1));
+}
+
+fn inner() -> (Graph, Statement) {
+    let w = Width::I64;
+    let block = Block::new([w, w]);
+    // The last two or more arguments travel on the outgoing stack.
+    let call = block.push(Node::Direct("probe", [0, 1, 1, 1, 1, 1, 1, 1, 1, 1], w));
+    let values: Vec<Watch> = [new Watch(1, "input_value", Scalar::I64)];
+    let point = new Point(call, "examples/jit_inspect.coil", 67, 5, values);
+    block.exit = Exit::Return(block.push(Node::Apply(Binary::Add, call, 1)));
+    return (new Graph([block], w), new Statement(0, point, call + 1));
+}
+
+fn linked<T>(Result<T, Error> result) -> Result<T, LoadError> {
+    return match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(LoadError::Link(error)),
+    };
+}
+
+fn checked<T>(Result<T, string> result) -> Result<T, LoadError> {
+    return match result {
+        Ok(value) => Ok(value),
+        Err(message) => Err(LoadError::SourceMap(message)),
+    };
+}
+
+fn main() {
+    let cpu = host()?;
+    let m = Module::unwind(cpu);
+    let (caller, nested) = outer();
+    let (callee, call) = inner();
+    let a = checked(compile_unwind(cpu, caller, [nested]))?;
+    let b = checked(compile_unwind(cpu, callee, [call]))?;
+    let first = linked(m.define_framed("inspect_outer", a.body))?;
+    let second = linked(m.define_framed("inspect_inner", b.body))?;
+    let rows = a.rows(first);
+    let scopes = a.scopes(first);
+    for row in b.rows(second) {
+        rows.push(row);
+    }
+    for scope in b.scopes(second) {
+        scopes.push(scope);
+    }
+    let plan = linked(m.debug_plan(page_size()?))?;
+    let distance = linked(plan.entry("inspect_inner"))? - linked(plan.entry("inspect_outer"))?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("probe", probe_address());
+    let image = load_debug_locals(plan, imports, ["inspect_outer"], rows, scopes)?;
+    let result = image
+        .with_entry(
+            "inspect_outer",
+            fn (int entry) use (distance) => invoke_walk(entry, distance, 42),
+        )?;
+    image.close()?;
+    // probe returns 43. Both frames add 42, then outer adds the
+    // integer and floating sums of 43 through 74.
+    if result != 43 + 2 * 42 + 2 * 1872 {
+        panic "incorrect result or missing JIT unwind frames";
+    }
+    let _ = println("JIT inspection and native stack walk passed");
+}

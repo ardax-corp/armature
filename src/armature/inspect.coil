@@ -1,5 +1,13 @@
 // Opt-in debug points for scalar functions and control-flow graphs.
 use armature::Artifact;
+use armature::builtins::Native;
+use armature::elf_unwind::Framed;
+use armature::elf_unwind::with_profile;
+use armature::elf_unwind::prepare_frame;
+use armature::elf_unwind::scalar;
+use armature::fp::SaveMap;
+use armature::signatures::Signatures;
+use armature::inspect_target::linux_profile;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::Variable;
@@ -351,12 +359,27 @@ fn compile_statements_with(
     bool coff,
     fn(Node) -> bool safe,
 ) -> Result<Inspection, string> {
-    let types = match verify_graph(g) {
-        Ok(ws) => ws,
+    return compile_body(target, g, points, coff, safe, None, checked_types(g)?);
+}
+
+fn checked_types(Graph g) -> Result<Vec<Vec<Width>>, string> {
+    return match verify_graph(g) {
+        Ok(ws) => Ok(ws),
         Err(_) => {
             raise "invalid inspection graph";
         },
     };
+}
+
+fn compile_body(
+    Profile target,
+    Graph g,
+    Vec<Statement> points,
+    bool coff,
+    fn(Node) -> bool safe,
+    Option<SaveMap> saves,
+    Vec<Vec<Width>> types,
+) -> Result<Inspection, string> {
     if points.len() == 0 || buffer_result(g.result) {
         raise "inspection needs a scalar graph and at least one point";
     }
@@ -395,7 +418,7 @@ fn compile_statements_with(
         target.scalar,
         g,
         types,
-        None,
+        saves,
         None,
         Some(trace),
     ) {
@@ -502,6 +525,43 @@ fn compile_call_statements(
         spec.format() == ObjectFormat::Coff,
         stable_or_call,
     );
+}
+
+class FramedInspection {
+    pub body: Framed,
+    inspection: Inspection,
+}
+
+impl FramedInspection {
+    pub fn rows(int id) -> Vec<Line> {
+        return self.inspection.rows(id);
+    }
+
+    pub fn scopes(int id) -> Vec<Scope> {
+        return self.inspection.scopes(id);
+    }
+}
+
+/// Compile one Linux scalar graph with both local locations and CFI.
+/// The target's prologue restarts its trace on every branch-layout retry.
+fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedInspection, string> {
+    let (_, frames, p) = with_profile(cpu);
+    let (m, saves) = prepare_frame(p, p.machine());
+    let target = linux_profile(cpu, m, scalar(p, m));
+    // Keep staging local until capture. An Option payload is a value
+    // copy and mutations to its signature map would be lost.
+    let types = checked_types(g)?;
+    let pending = Signatures::new();
+    let empty = Signatures::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if empty.calls_with_widths(pending, b.params, b.nodes, types[i]).is_err() {
+            raise "inconsistent inspected call signatures";
+        }
+    }
+    let inspected = compile_body(target, g, points, false, stable_or_call, Some(saves), types)?;
+    let body = Framed::capture(frames, inspected.artifact, g, pending);
+    return Ok(new FramedInspection(body, inspected));
 }
 
 fn compile_graph_with(

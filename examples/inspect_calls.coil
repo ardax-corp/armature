@@ -5,6 +5,7 @@
 //   return the final value
 use armature::coff::Module as Coff;
 use armature::dwarf::Scalar;
+use armature::elf::Module as Elf;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -12,6 +13,7 @@ use armature::inspect::Point;
 use armature::inspect::Statement;
 use armature::inspect::Watch;
 use armature::inspect::compile_call_statements;
+use armature::inspect::compile_unwind;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Extension;
@@ -64,7 +66,20 @@ fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
         span(pair, pair, 4, [new Watch(indirect, "delta", i), new Watch(direct, "mix", fp)]),
         span(end, end, 5, [new Watch(result, "answer", fp)]),
     ];
-    let inspected = compile_call_statements(spec, new Graph([b], d), statements)?;
+    let graph = new Graph([b], d);
+    if let Some(cpu) = spec.linux_abi() {
+        // Use the same compiled frame for both source locations and CFI.
+        let inspected = compile_unwind(cpu, graph, statements)?;
+        let m = Elf::unwind(cpu);
+        let id = match m.define_framed("inspect_calls", inspected.body) {
+            Ok(index) => index,
+            Err(_) => {
+                raise "cannot define ELF inspection frame";
+            },
+        };
+        return m.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+    }
+    let inspected = compile_call_statements(spec, graph, statements)?;
     if spec.format() == ObjectFormat::Coff {
         let m = Coff::x86_64();
         let id = match m.define_frame_artifact("inspect_calls", inspected.artifact) {

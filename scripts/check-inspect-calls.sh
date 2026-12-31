@@ -12,19 +12,43 @@ trap 'rm -rf -- "$work"' EXIT
 cat > "$work/host.c" <<'C'
 #include <assert.h>
 #include <stdint.h>
+#include <unwind.h>
 typedef int64_t H;
 typedef H (*Callback)(H, double, H, double, double);
 extern double inspect_calls(H, double, H, double, Callback);
 static int calls;
+int main(void);
+
+// Recover both the generated caller and the C caller above it, including
+// while the outgoing stack arguments of the first call are still present.
+static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *state) {
+    int *depth = state;
+    uintptr_t start = _Unwind_GetRegionStart(ctx);
+    if (*depth == 0) {
+        if (start == (uintptr_t)inspect_calls) ++*depth;
+        return _URC_NO_REASON;
+    }
+    assert(start == (uintptr_t)main);
+    ++*depth;
+    return _URC_END_OF_STACK;
+}
+
+static void walk(void) {
+    int depth = 0;
+    _Unwind_Backtrace(visit, &depth);
+    assert(depth == 2);
+}
 
 double direct_mix(H b, double y, H a, double x, H c, H d, H e, H f, H g, H h, H i) {
     assert(calls++ == 0 && a == 11 && b == -4 && x == 1.25 && y == 2.5);
     assert(c == b && d == a && e == b && f == a && g == b && h == a && i == b);
+    walk();
     return a * x + b * y;
 }
 
 static H indirect_mix(H b, double mix, H a, double y, double x) {
     assert(calls++ == 1 && a == 11 && b == -4 && x == 1.25 && y == 2.5 && mix == 3.75);
+    walk();
     return 4 * b - a;
 }
 
@@ -39,6 +63,7 @@ if [[ ${1:-} == --cross ]]; then
     targets+=(aarch64 riscv64 x86_64-macos aarch64-macos x86_64-windows)
 fi
 dwarf=${LLVM_DWARFDUMP:-llvm-dwarfdump}
+host_flags=(-O2 -g -fomit-frame-pointer -fasynchronous-unwind-tables)
 for arch in "${targets[@]}"; do
     obj="$work/$arch.o"
     "$work/emit" "$arch" > "$obj"
@@ -49,12 +74,17 @@ for arch in "${targets[@]}"; do
         "$dwarf" --verify "$obj" > /dev/null
         "$dwarf" --debug-info --debug-line "$obj" > "$work/$arch.meta"
     fi
+    if [[ $arch != *-* ]]; then
+        readelf --debug-dump=frames "$obj" > "$work/frames"
+        [[ $(grep -c ' FDE ' "$work/frames") == 1 ]]
+        grep -q 'DW_CFA_def_cfa' "$work/frames"
+    fi
     case "$arch" in
         x86_64)
-            cc -O2 "$work/host.c" "$obj" -o "$work/native"
+            cc "${host_flags[@]}" "$work/host.c" "$obj" -o "$work/native"
             "$work/native" ;;
         aarch64|riscv64)
-            "$arch-linux-gnu-gcc" -O2 -static "$work/host.c" "$obj" -o "$work/$arch"
+            "$arch-linux-gnu-gcc" "${host_flags[@]}" -static "$work/host.c" "$obj" -o "$work/$arch"
             "qemu-$arch" "$work/$arch" ;;
     esac
 done
@@ -118,6 +148,22 @@ while (unsigned long)$pc - $base <= $last
     nexti
 end
 continue
+# Run the same program again and inspect the suspended caller.
+break direct_mix
+break indirect_mix
+run
+echo BEGIN direct_mix\n
+bt 3
+up
+info locals
+echo END caller\n
+continue
+echo BEGIN indirect_mix\n
+bt 3
+up
+info locals
+echo END caller\n
+continue
 GDB
 "${GDB:-gdb}" -nx -batch -ex "set \$last = $(awk '{print $4}' "$work/offsets")" \
     -x "$work/check.gdb" "$work/native" > "$work/log" 2>&1 || {
@@ -131,11 +177,22 @@ import sys
 
 work = Path(sys.argv[1])
 log = (work / "log").read_text()
-assert "exited normally" in log, log
+assert log.count("exited normally") == 2, log
 start, second, marker, last = map(int, (work / "offsets").read_text().split())
 pcs = []
 calls = []
 inputs = dict(first=11, rate=1.25, second=-4, scale=2.5)
+def variables(body):
+    return {k: float(v) for k, v in re.findall(r"^(\w+) = (\S+)$", body, re.M)}
+
+for callee, line, expected in (("direct_mix", 2, inputs), ("indirect_mix", 3, dict(inputs, mix=3.75))):
+    stop = re.search(rf"BEGIN {callee}\n(.*?)END caller\n", log, re.S)
+    assert stop, log
+    body = stop[1]
+    for level, name in enumerate((callee, "inspect_calls", "main")):
+        assert re.search(rf"^#{level}\s+.*\b{name}\b", body, re.M), body
+    assert f"inspect_calls.coil:{line}" in body and variables(body) == expected, body
+
 for pc, body in re.findall(r"BEGIN pc=(\d+)\n(.*?)END locals\n", log, re.S):
     pc = int(pc)
     pcs.append(pc)
@@ -151,9 +208,9 @@ for pc, body in re.findall(r"BEGIN pc=(\d+)\n(.*?)END locals\n", log, re.S):
         expected = dict(answer=-12.5)
     else:
         expected = {}
-    actual = {k: float(v) for k, v in re.findall(r"^(\w+) = (\S+)$", body, re.M)}
+    actual = variables(body)
     assert actual == expected, (pc, actual, expected, body)
 assert {start, second, marker, marker+1, last} <= set(pcs), log
 assert len(calls) == 2 and start < calls[0] < second < calls[1] < marker, log
-print("GDB verified caller locals before and after both calls at", len(pcs), "instructions")
+print("GDB verified both suspended callers, backtraces to main and", len(pcs), "instructions")
 PYTHON

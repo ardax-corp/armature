@@ -68,12 +68,6 @@ fn encode_debug(
     Vec<int> sizes,
     Sections sections,
 ) -> Result<Vec<byte>, Error> {
-    if sections.line_rela.len() != 0 || sections.info_rela.len() != 0 {
-        raise Error::UnresolvedRelocations;
-    }
-    if sections.abbrev.len() == 0 || sections.lines.len() == 0 || sections.info.len() == 0 {
-        raise Error::BadBody;
-    }
     return build(machine, base, text_size, names, starts, sizes, Some(sections));
 }
 
@@ -86,6 +80,29 @@ fn build(
     Vec<int> sizes,
     Option<Sections> debug,
 ) -> Result<Vec<byte>, Error> {
+    return build_image(machine, base, text_size, names, starts, sizes, debug, None);
+}
+
+/// Keep the frame section at its runtime address so the copied relative
+/// PC fields still point at the original instructions in this mapping.
+fn build_image(
+    int machine,
+    int base,
+    int text_size,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Option<Sections> debug,
+    Option<(int, Vec<byte>)> frames,
+) -> Result<Vec<byte>, Error> {
+    if let Some(sections) = debug {
+        if sections.line_rela.len() != 0 || sections.info_rela.len() != 0 {
+            raise Error::UnresolvedRelocations;
+        }
+        if sections.abbrev.len() == 0 || sections.lines.len() == 0 || sections.info.len() == 0 {
+            raise Error::BadBody;
+        }
+    }
     let alignment = stride(machine)?;
     let count = names.len();
     if count == 0 || count != starts.len() || count != sizes.len() || count > 0x7fffffff {
@@ -102,13 +119,32 @@ fn build(
     } else {
         4
     };
+    let frame_address = 0;
+    let frame_size = 0;
+    if let Some(pair) = frames {
+        let (offset, bytes) = pair;
+        if offset < text_size ||
+           (offset & 7) != 0 ||
+           bytes.len() == 0 ||
+           base > 0x7fffffffffffffff - offset - bytes.len() {
+            raise Error::BadBody;
+        }
+        frame_address = base + offset;
+        frame_size = bytes.len();
+        headers += 1;
+    }
     let symtab = 64 + headers * 64;
     let payload = symtab + 24 * (count + 1);
-    let strings = payload;
+    let contents = payload + frame_size;
+    let strings = contents;
     let string_size = 23;
     if let Some(d) = debug {
         strings += d.abbrev.len() + d.lines.len() + d.info.len();
         string_size += 38;
+    }
+    let frame_name = string_size;
+    if frames.is_some() {
+        string_size += 10;
     }
     let out = Code::reserve(strings + string_size + 16 * count);
     out.word(0x464c457f);
@@ -134,11 +170,15 @@ fn build(
     section(out, 15, 3, 0, 0, strings, 0, 0, 0, 1, 0);
 
     if let Some(d) = debug {
-        let line = payload + d.abbrev.len();
+        let line = contents + d.abbrev.len();
         let info = line + d.lines.len();
-        section(out, 23, 1, 0, 0, payload, d.abbrev.len(), 0, 0, 1, 0);
+        section(out, 23, 1, 0, 0, contents, d.abbrev.len(), 0, 0, 1, 0);
         section(out, 37, 1, 0, 0, line, d.lines.len(), 0, 0, 1, 0);
         section(out, 49, 1, 0, 0, info, d.info.len(), 0, 0, 1, 0);
+    }
+
+    if frames.is_some() {
+        section(out, frame_name, 1, 2, frame_address, payload, frame_size, 0, 0, 8, 0);
     }
 
     // Symbol zero is the only local entry. Reserve each name field so
@@ -163,6 +203,12 @@ fn build(
         quad(out, size);
     }
 
+    if let Some(pair) = frames {
+        let (_, rules) = pair;
+        for byte_value in rules {
+            out.emit(byte_value as int);
+        }
+    }
     if let Some(d) = debug {
         for bytes in [d.abbrev, d.lines, d.info] {
             for b in bytes {
@@ -173,6 +219,9 @@ fn build(
     text(out, "\0.text\0.symtab\0.strtab");
     if debug.is_some() {
         text(out, ".debug_abbrev\0.debug_line\0.debug_info");
+    }
+    if frames.is_some() {
+        text(out, ".eh_frame");
     }
     let seen: HashSet<string> = HashSet::new();
     for i in 0..count {

@@ -383,9 +383,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Statement ranges](docs/modules.md#step-through-a-statement) keep live
    scalar watches visible through operations with stable locations.
    [Call statements](docs/modules.md#step-over-a-call) follow values between
-   registers and temporary save slots. Extend tracking to inline scopes
-   and other temporary register changes. Check
-   source stepping and backtraces across generated and C frames.
+   registers and temporary save slots. GDB can inspect suspended
+   [ELF callers](docs/modules.md#inspect-a-suspended-caller) and
+   [nested JIT callers](docs/jit.md#inspect-suspended-jit-callers) from
+   inside a C callee. Extend tracking to inline scopes and other temporary
+   register changes.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)

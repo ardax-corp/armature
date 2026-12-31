@@ -11,6 +11,7 @@ use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
+use armature::elf_unwind::Framed;
 use armature::elf_unwind::emit_cleanup;
 use armature::elf_unwind::first_arguments;
 pub use armature::cleanup_plan::OnUnwind;
@@ -74,6 +75,7 @@ class Plan {
     layout: (int, int, int),
     page: int,
     unwind_at: int,
+    unwind_size: int,
     cpu: Native,
     symbols: HashMap<string, int>,
     template: Vec<byte>,
@@ -113,6 +115,19 @@ impl Plan {
     /// Start of the read-only .eh_frame table, or zero for plain images.
     pub fn frame_offset() -> int {
         return self.unwind_at;
+    }
+
+    /// Only the bound CIE and FDE records, without the GOT, LSDA, or
+    /// user data. The debugger uses the mapped address for PC-relative PCs.
+    pub fn debug_frames() -> Option<(int, Vec<byte>)> {
+        if self.unwind_size == 0 {
+            return None;
+        }
+        let bytes: Vec<byte> = Vec::with_capacity(self.unwind_size);
+        for i in 0..self.unwind_size {
+            bytes.push(self.template[self.unwind_at + i]);
+        }
+        return Some((self.unwind_at, bytes));
     }
 
     /// ELF e_machine number for the Linux target used to build the image.
@@ -353,6 +368,19 @@ impl Module {
         return self.unit.declare(name, params, result);
     }
 
+    /// Install a precompiled body and its matching Linux unwind rules.
+    pub fn define_framed(string name, Framed body) -> Result<int, Error> {
+        if self.profile.is_some() {
+            if let Some(frames) = self.frames {
+                self.frames = None;
+                let result = body.define(self.unit, frames, name);
+                self.frames = Some(frames);
+                return result;
+            }
+        }
+        raise Error::Unsupported("framed bodies require Module::unwind");
+    }
+
     pub fn define_artifact(string name, Artifact artifact) -> Result<int, Error> {
         if let Some(_) = self.frames {
             raise Error::Unsupported("raw artifacts lack unwind rules");
@@ -476,6 +504,7 @@ impl Module {
         // The table follows the GOT. PC-relative entries are unchanged
         // across load addresses and need no dynamic relocations.
         let unwind_at = 0;
+        let unwind_size = 0;
         let table: Vec<byte> = Vec::new();
         let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
         if debug || self.frames.is_some() {
@@ -491,6 +520,7 @@ impl Module {
             }
             if let Some(frames) = self.frames {
                 unwind_at = cursor;
+                unwind_size = frames.data.offset();
                 table = if personality_index >= 0 {
                     let slot = ro_base + personality_index * 8;
                     encode_cleanup(frames, positions, sizes, cursor, slot)?
@@ -602,6 +632,7 @@ impl Module {
                 (ro_base, writable, size),
                 page,
                 unwind_at,
+                unwind_size,
                 self.cpu,
                 symbols,
                 out.finish(),
