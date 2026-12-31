@@ -1,0 +1,93 @@
+// This suite alone needs --allow-memory. Ordinary image tests stay unprivileged.
+use armature::builtins::Native;
+use armature::data::Pointer;
+use armature::image::Module;
+use armature::image::Plan;
+use armature::image_memory::link_into;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use mem::os::map;
+use mem::os::unmap;
+use mem::os::page_size;
+use mem::raw::load8;
+use mem::raw::store8;
+use tests::assert;
+
+fn fixture(Native cpu) -> Result<Plan, Error> {
+    let m = Module::new(cpu);
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(Node::Direct("get", [], Width::I64));
+    let _ = m.function("run", f)?;
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..24 {
+        bytes.push(0);
+    }
+    let _ = m.data_with_pointers(
+        "refs",
+        bytes,
+        8,
+        [new Pointer(0, "run", 0), new Pointer(8, "data", 16), new Pointer(16, "host", -4)],
+    )?;
+    let _ = m.zeroed("data", 2 * page_size(), 64)?;
+    return m.plan(page_size());
+}
+
+test("in-place binding matches the flat image even with a separate unaligned staging buffer") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let plan = fixture(cpu)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        let _ = imports.insert("get", 0x1234567812345678);
+        let _ = imports.insert("host", 0x100000004);
+        let n = plan.size + page_size();
+        let memory = map(n);
+        assert!(memory != 0);
+        let dest = memory + 1;
+        let base = 0x200000000;
+        let expected = plan.link(base, imports)?;
+        link_into(plan, base, imports, dest, plan.size)?;
+        for i in 0..plan.size {
+            assert!(load8(dest + i) == (expected[i] as int));
+        }
+        assert!(load8(memory) == 0 && load8(dest + plan.size) == 0);
+        unmap(memory, n);
+    }
+}
+
+test("failed preflight never modifies caller memory even for the final pointer") {
+    let p = fixture(Native::Aapcs64)?;
+    let dst = map(p.size);
+    assert!(dst != 0);
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("get", 8192);
+    assert!(link_into(p, dst, imports, dst, p.size).is_err());
+    let _ = imports.insert("host", 3);
+    assert!(link_into(p, dst, imports, dst, p.size).is_err());
+    let _ = imports.insert("host", 8);
+    let _ = imports.insert("get", 8193);
+    assert!(link_into(p, dst, imports, dst, p.size).is_err());
+    let _ = imports.insert("get", 8192);
+    assert!(link_into(p, dst + 1, imports, dst, p.size).is_err());
+    assert!(link_into(p, dst, imports, dst, p.size - 1).is_err());
+    assert!(link_into(p, dst, imports, 0, p.size).is_err());
+    assert!(link_into(p, dst, imports, 0x7fffffffffffffff, p.size).is_err());
+    let bad = p;
+    bad.size += page_size();
+    assert!(link_into(bad, dst, imports, dst, bad.size).is_err());
+    for i in 0..p.size {
+        assert!(load8(dst + i) == 0);
+    }
+
+    // A sentinel after the initialized prefix reveals any eager zero-fill.
+    let bss = p.offset("data")?;
+    store8(dst + bss, 73);
+    link_into(p, dst, imports, dst, p.size)?;
+    assert!(load8(dst + bss) == 73);
+    let expected = p.link_prefix(dst, imports)?;
+    for i in 0..expected.len() {
+        assert!(load8(dst + i) == (expected[i] as int));
+    }
+    unmap(dst, p.size);
+}

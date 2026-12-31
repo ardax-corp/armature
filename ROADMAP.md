@@ -389,9 +389,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    from system stack walking.
 6. **JIT.** The [flat image linker](docs/images.md) resolves local and imported
    symbols on Linux and can rebind a layout without recompiling functions.
-   Add a host loader to enforce write-then-execute permissions, synchronize instruction caches
-   and register debug and unwind data for the lifetime of each code range.
-   Test repeated load, call and unload against the same AOT fixtures.
+   The [Linux loader](docs/jit.md) enforces write-then-execute permissions
+   and synchronizes instruction caches. Repeated loads exercise separate
+   imports and data. Register debug and unwind data for each live code
+   range and extend the loader to other operating systems.
 7. **Managed objects and runtime.** Extend the Coil adapter to the remaining
    allocation, ownership, collector and error paths. Test live references
    across calls, callbacks and unwinding with the real Coil runtime. Compare

@@ -143,3 +143,51 @@ test("object writer shares declarations, functions and storage with image layout
     assert!(writer.code.lines.is_none());
     assert!(writer.code.finish()? == p.link(4096, imports)?);
 }
+
+test("only defined functions are entry points and machine metadata follows the target") {
+    for item in [(Native::SystemV64, 62), (Native::Aapcs64, 183), (Native::Lp64d, 243)] {
+        let (target, machine) = item;
+        let m = Module::new(target);
+        let _ = m.function("identity", identity())?;
+        let f = Function::new(Vec::new(), Width::I64);
+        f.output = f.push(Node::Direct("host", [], Width::I64));
+        let _ = m.function("invoke_host", f)?;
+        let _ = m.data("constant", [1 as byte], 16, false)?;
+        let _ = m.data("mutable", [2 as byte], 16, true)?;
+        let _ = m.zeroed("workspace", 64, 16)?;
+        let plan = m.plan(16384)?;
+        plan.validate()?;
+        assert!(plan.machine() == machine && plan.page_size() == 16384);
+        assert!(plan.entry("identity")? == 0);
+        assert!(plan.entry("invoke_host")? == plan.offset("invoke_host")?);
+        for name in ["constant", "mutable", "workspace"] {
+            assert!(plan.offset(name)? >= plan.readonly);
+            assert!(plan.entry(name).is_err());
+        }
+        assert!(plan.entry("host").is_err());
+        assert!(plan.entry("absent").is_err());
+    }
+}
+
+test("edited protection boundaries fail validation even when ordered and page aligned") {
+    let m = Module::new(Native::SystemV64);
+    let _ = m.function("f", identity())?;
+    let _ = m.data("constant", [1 as byte], 8, false)?;
+    let _ = m.zeroed("data", 8192, 8)?;
+    let plan = m.plan(4096)?;
+    for i in 0..3 {
+        let modified = plan;
+        if i == 0 {
+            modified.readonly = modified.writable;
+        } else if i == 1 {
+            modified.writable += 4096;
+        } else {
+            modified.size -= 4096;
+        }
+        assert!(modified.validate().is_err());
+        assert!(modified.entry("f").is_err());
+        assert!(modified.link(0, HashMap::new()).is_err());
+        assert!(modified.link_prefix(0, HashMap::new()).is_err());
+    }
+    plan.validate()?;
+}

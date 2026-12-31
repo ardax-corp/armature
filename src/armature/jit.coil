@@ -1,0 +1,136 @@
+// Linux host integration. Cross compilation and image planning remain
+// independent of this module, its memory grant and the native library.
+use armature::builtins::Native;
+use armature::image::Plan;
+use armature::image_memory::link_into;
+use armature::ir::Error;
+use collections::map::HashMap;
+
+extern "armature_jit" {
+    fn armature_jit_machine() -> int;
+    fn armature_jit_page() -> int;
+    fn armature_jit_reserve(int size) -> int;
+    fn armature_jit_publish(int base, int ro, int rw, int size) -> int;
+    fn armature_jit_release(int base, int size) -> int;
+}
+
+enum LoadError {
+    UnsupportedHost,
+    WrongMachine(int, int),
+    WrongPage(int, int),
+    Link(Error),
+    UnknownEntry(string),
+    Reserve(int),
+    Publish(int),
+    Release(int),
+    Busy,
+    Closed,
+}
+
+fn host() -> Result<Native, LoadError> {
+    return match armature_jit_machine() {
+        62 => Ok(Native::SystemV64),
+        183 => Ok(Native::Aapcs64),
+        243 => Ok(Native::Lp64d),
+        default => Err(LoadError::UnsupportedHost),
+    };
+}
+
+fn page_size() -> Result<int, LoadError> {
+    let page = armature_jit_page();
+    if page < 4096 || (page & (page - 1)) != 0 {
+        raise LoadError::UnsupportedHost;
+    }
+    return Ok(page);
+}
+
+/// All aliases share the same mapping. Keep only the requested entry
+/// offsets, so the compiler can discard the plan immediately after load.
+shared class Loaded {
+    base: int,
+    size: int,
+    entries: HashMap<string, int>,
+    active: int,
+}
+
+impl Loaded {
+    /// The callback supplies the C signature. Its address is borrowed
+    /// only for this invocation. Do not let it escape the callback.
+    pub fn with_entry<T>(string name, fn(int) -> T call_host) -> Result<T, LoadError> {
+        if self.base == 0 {
+            raise LoadError::Closed;
+        }
+        let offset = match self.entries.get(name) {
+            Some(value) => value,
+            None => {
+                raise LoadError::UnknownEntry(name);
+            },
+        };
+        self.active += 1;
+        let result = call_host(self.base + offset);
+        self.active -= 1;
+        return Ok(result);
+    }
+
+    pub fn close() -> Result<unit, LoadError> {
+        if self.active != 0 {
+            raise LoadError::Busy;
+        }
+        if self.base != 0 {
+            let status = armature_jit_release(self.base, self.size);
+            if status != 0 {
+                raise LoadError::Release(-status);
+            }
+            self.base = 0;
+        }
+        return Ok(());
+    }
+
+    fn drop() {
+        let _ = self.close();
+    }
+}
+
+/// The plan and import map remain reusable. Callers own the imported
+/// addresses and must keep them valid for the lifetime of every load.
+fn load(Plan plan, HashMap<string, int> imports, Vec<string> exports) -> Result<Loaded, LoadError> {
+    if let Err(error) = plan.validate() {
+        raise LoadError::Link(error);
+    }
+    let machine = armature_jit_machine();
+    if machine == 0 {
+        raise LoadError::UnsupportedHost;
+    }
+    if plan.machine() != machine {
+        raise LoadError::WrongMachine(plan.machine(), machine);
+    }
+    let page = page_size()?;
+    if plan.page_size() != page {
+        raise LoadError::WrongPage(plan.page_size(), page);
+    }
+    let entries: HashMap<string, int> = HashMap::new();
+    for name in exports {
+        let offset = match plan.entry(name) {
+            Ok(value) => value,
+            Err(_) => {
+                raise LoadError::UnknownEntry(name);
+            },
+        };
+        let _ = entries.insert(name, offset);
+    }
+    let base = armature_jit_reserve(plan.size);
+    if base <= 0 {
+        raise LoadError::Reserve(-base);
+    }
+    let loaded = new Loaded(base, plan.size, entries, 0);
+    if let Err(error) = link_into(plan, base, imports, base, plan.size) {
+        loaded.close()?;
+        raise LoadError::Link(error);
+    }
+    let status = armature_jit_publish(base, plan.readonly, plan.writable, plan.size);
+    if status != 0 {
+        loaded.close()?;
+        raise LoadError::Publish(-status);
+    }
+    return Ok(loaded);
+}

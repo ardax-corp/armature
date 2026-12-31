@@ -1,0 +1,41 @@
+// Opt-in raw memory access. Importing image.coil alone needs no memory grant.
+use armature::image::Plan;
+use armature::ir::Error;
+use collections::map::HashMap;
+use mem::raw::store8;
+
+fn copy_prefix(int destination, Vec<byte> bytes) {
+    for i in 0..bytes.len() {
+        store8(destination + i, bytes[i] as int);
+    }
+}
+
+fn put_address(int destination, int value) {
+    // The staging buffer need not be aligned or have host byte order.
+    for i in 0..8 {
+        store8(destination + i, (value >> (8 * i)) & 255);
+    }
+}
+
+/// Bind a plan into caller-owned, zero-filled writable memory. The caller
+/// guarantees exclusive access to capacity bytes, disjoint from plan and
+/// imports. The final image address base may differ from the write address.
+/// All checks precede the first write. Trailing zero pages stay untouched.
+fn link_into(
+    Plan plan,
+    int base,
+    HashMap<string, int> imports,
+    int destination,
+    int capacity,
+) -> Result<unit, Error> {
+    plan.validate()?;
+    if destination <= 0 || capacity < plan.size || destination > 0x7fffffffffffffff - plan.size {
+        raise Error::InvalidAddress(destination);
+    }
+    return plan.emit_prefix(
+        base,
+        imports,
+        fn (Vec<byte> bytes) use (destination) => copy_prefix(destination, bytes),
+        fn (int at, int value) use (destination) => put_address(destination + at, value),
+    );
+}

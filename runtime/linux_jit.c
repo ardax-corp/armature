@@ -1,0 +1,87 @@
+#define _GNU_SOURCE
+#include "linux_jit.h"
+
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/personality.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int64_t armature_jit_machine(void) {
+#if defined(__linux__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
+# if defined(__x86_64__)
+    return 62;
+# elif defined(__aarch64__)
+    return 183;
+# elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+    return 243;
+# endif
+#endif
+    return 0;
+}
+
+int64_t armature_jit_page(void) {
+    if (!armature_jit_machine()) return -ENOTSUP;
+    long page = sysconf(_SC_PAGESIZE);
+    if (page < 4096 || (page & (page - 1))) return -ENOTSUP;
+    return page;
+}
+
+/* On legacy Linux personalities an explicit read permission can implicitly
+ * grant execute permission, even when a mapping is also writable. */
+static int check_permissions(void) {
+    int flags = personality(0xffffffffUL);
+    if (flags < 0) return -errno;
+    return (flags & READ_IMPLIES_EXEC) ? -EPERM : 0;
+}
+
+int64_t armature_jit_reserve(int64_t size) {
+    int64_t page = armature_jit_page();
+    if (page < 0) return page;
+    if (size <= 0 || size % page) return -EINVAL;
+    int status = check_permissions();
+    if (status < 0) return status;
+    void *mem = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) return -errno;
+    if (!mem || (uintptr_t)mem > (uint64_t)(INT64_MAX - size)) {
+        munmap(mem, (size_t)size);
+        return -EOVERFLOW;
+    }
+    return (int64_t)(uintptr_t)mem;
+}
+
+static int64_t check_range(int64_t base, int64_t size) {
+    int64_t page = armature_jit_page();
+    if (page < 0) return page;
+    if (base <= 0 || size <= 0 || base % page || size % page) return -EINVAL;
+    if (base > INT64_MAX - size) return -EOVERFLOW;
+    return page;
+}
+
+int64_t armature_jit_publish(int64_t base, int64_t ro, int64_t rw, int64_t size) {
+    int64_t page = check_range(base, size);
+    if (page < 0) return page;
+    if (ro <= 0 || ro > rw || rw > size || ro % page || rw % page) return -EINVAL;
+    int status = check_permissions();
+    if (status < 0) return status;
+    char *mem = (char *)(uintptr_t)base;
+    /* Remove write access first. A failed cache sync leaves text non-executable. */
+    if (mprotect(mem, (size_t)rw, PROT_READ) != 0) return -errno;
+#if defined(__riscv)
+    /* fence.i alone cannot synchronize other harts after thread migration.
+     * Linux flags=0 requests synchronization for the entire address space. */
+    if (syscall(SYS_riscv_flush_icache, mem, mem + ro, 0UL) != 0) return -errno;
+#elif defined(__aarch64__)
+    __builtin___clear_cache(mem, mem + ro);
+#endif
+    if (mprotect(mem, (size_t)ro, PROT_READ | PROT_EXEC) != 0) return -errno;
+    return 0;
+}
+
+int64_t armature_jit_release(int64_t base, int64_t size) {
+    int64_t page = check_range(base, size);
+    if (page < 0) return page;
+    if (munmap((void *)(uintptr_t)base, (size_t)size) != 0) return -errno;
+    return 0;
+}

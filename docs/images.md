@@ -80,10 +80,24 @@ For static placement, split the bytes at the two boundaries. The
 [test assembly](../tests/image.S) uses three `.incbin` directives.
 The image contains no file headers, symbol table, entry trampoline or
 unwind registration. Keep the plan or export a list of offsets alongside
-the bytes. A host that installs code at runtime is responsible for mapping
-the memory, changing permissions from writable to executable without
-overlap, synchronizing instruction caches and keeping the image and all
-imports alive while referenced. Do not unwind through these functions.
+the bytes. For native execution, the [Linux JIT loader](jit.md) handles
+permissions and instruction cache synchronization.
+
+## Bind into existing storage
+
+Use `plan.entry(name)` for a local function offset and `plan.offset(name)`
+for a general symbol offset. `plan.machine()` returns the ELF machine
+number and `plan.page_size()` returns the alignment used for layout.
+Leave the published boundaries unchanged. `plan.validate()` rejects edits.
+
+With `--allow-memory`, call
+`armature::image_memory::link_into(plan, base, imports, destination, capacity)`
+to avoid allocating a second image. Supply exclusive, zero-filled writable
+storage of at least `plan.size` bytes disjoint from the inputs. Addresses
+are bound for the final `base`, which may differ from the staging address
+`destination`. All bindings are checked before the first write. Trailing
+zero pages remain untouched. Custom loaders must enforce page permissions,
+synchronize caches and keep imports alive. Do not unwind through these frames.
 
 ## Relocations and limits
 

@@ -1,0 +1,85 @@
+// Build with scripts/check-jit.sh. Generated code calls a host function
+// and adds a per-load counter. The plan is compiled only once.
+use armature::image::Module;
+use armature::image::Plan;
+use armature::builtins::Native;
+use armature::ir::Error;
+use armature::jit::LoadError;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::jit::host;
+use armature::jit::page_size;
+use armature::jit::load;
+use armature::jit::Loaded;
+use collections::map::HashMap;
+use io::sync::println;
+
+extern "jit_host" {
+    fn scale_address(int factor) -> int;
+    fn invoke_word(int address, int x) -> int;
+}
+
+fn run(Loaded code, int x) -> Result<int, LoadError> {
+    return code.with_entry("step", fn (int address) use (x) => invoke_word(address, x));
+}
+
+fn build(Native target, int page) -> Result<Plan, Error> {
+    let m = Module::new(target);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let scaled = f.push(Node::Direct("scale", [0], w));
+    let addr = f.push(Node::Address("count"));
+    let count = f.push(Node::Load(w, addr));
+    let one = f.push(Node::Const(w, 1));
+    let next = f.push(Node::Apply(Binary::Add, count, one));
+    let _ = f.push(Node::Store(addr, next));
+    f.output = f.push(Node::Apply(Binary::Add, scaled, next));
+    let _ = m.function("step", f)?;
+    let _ = m.zeroed("count", 8, 8)?;
+    return m.plan(page);
+}
+
+fn main() {
+    let plan = match build(host()?, page_size()?) {
+        Ok(p) => p,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    let imports: HashMap<string, int> = HashMap::new();
+    let names: Vec<string> = ["step"];
+    if !load(plan, imports, names).is_err() {
+        panic "accepted unresolved import";
+    }
+    let _ = imports.insert("scale", scale_address(2));
+    let data: Vec<string> = ["count"];
+    if !load(plan, imports, data).is_err() {
+        panic "accepted a data symbol as an entry";
+    }
+    for i in 0..16 {
+        let _ = imports.insert("scale", scale_address(2));
+        let a = load(plan, imports, names)?;
+        let _ = imports.insert("scale", scale_address(3));
+        let b = load(plan, imports, names)?;
+        if run(a, 20)? != 41 || run(b, 20)? != 61 || run(a, 20)? != 42 {
+            panic "unexpected result or shared data between JIT loads";
+        }
+        let alias = a;
+        let blocked = a.with_entry("step", fn (int address) use (alias) => alias.close().is_err())?;
+        if !blocked {
+            panic "unloaded a borrowed entry";
+        }
+        a.close()?;
+        alias.close()?;
+        if !run(alias, 20).is_err() {
+            panic "entry survived unload";
+        }
+        if run(b, 20)? != 62 {
+            panic "unloading one image changed another";
+        }
+        b.close()?;
+    }
+    let _ = println("JIT calls passed");
+}
