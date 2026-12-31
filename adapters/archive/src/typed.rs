@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.26
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.28
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -38,6 +38,7 @@ mod carried_cleanup;
 mod switches;
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
+const FEATURE_GUARD_STATUS: i64 = 134217728;
 const FEATURE_PAIRS: i64 = 4;
 const PAIR: i64 = 7;
 const MAKE_PAIR: i64 = 6;
@@ -351,6 +352,9 @@ const FEATURE_HANDLES: i64 = 128;
 
 #[derive(Default)]
 pub struct Imports {
+    // Set only by the mixed AOT provider. Checked leaves return the failure
+    // to the enclosing Coil implementation instead of calling a hook.
+    pub(crate) guard_status: Vec<bool>,
     pub bindings: Bindings,
     pub callbacks: callbacks::Bindings,
     functions: named::Functions,
@@ -684,7 +688,13 @@ impl Group {
                     scalar(ty).map_err(|e| format!("{}: {e}", body.name))
                 }
             };
-            if let Some(high) = f.ret_hi_ty {
+            if imports.guard_status.get(i) == Some(&true) {
+                if report || f.ret_hi_ty.is_some() || result != Ty::I64 {
+                    return Err("guard status requires one I64 result and no reporter".into());
+                }
+                group.words[3] |= FEATURE_GUARD_STATUS | FEATURE_PAIRS;
+                group.words.extend([PAIR, 3, 3]);
+            } else if let Some(high) = f.ret_hi_ty {
                 group.words[3] |= FEATURE_PAIRS;
                 let field = |ty| pair_tag(ty).map_err(|e| format!("{}: {e}", body.name));
                 group.words.extend([PAIR, field(result)?, field(high)?]);
@@ -774,6 +784,7 @@ impl Group {
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
+            calls.reporter = if imports.guard_status.get(i) == Some(&true) { -2 } else { reporter };
             let features = group.body(&body.mir, i, lines, owning(&body.name), &mut calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             group.words[3] |= features;
@@ -784,7 +795,9 @@ impl Group {
             group.words[7] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
         }
         // Keep groups readable by the earliest compatible reader.
-        if group.words[3] & FEATURE_SELECT != 0 {
+        if group.words[3] & FEATURE_GUARD_STATUS != 0 {
+            group.words[2] = 28;
+        } else if group.words[3] & FEATURE_SELECT != 0 {
             group.words[2] = 26;
         } else if imports.cleanup_on_unwind {
             group.words[2] = 22;
@@ -1542,7 +1555,15 @@ impl Group {
                     out.extend([MAKE_PAIR, fields[0], fields[1], RETURN, next]);
                 }
                 Terminator::Return { lo: Some(v), hi: None, more } if more.is_empty() && f.ret_hi_ty.is_none() => {
-                    out.extend([RETURN, retained.unwrap_or(id(v)?)]);
+                    let value = retained.unwrap_or(id(v)?);
+                    if reporter == -2 {
+                        // Only the private wire ABI has a status word. Preserve the
+                        // verified MIR signature and original destination IDs.
+                        out[count] = next - base + 2;
+                        out.extend([CONST, 3, 0, MAKE_PAIR, value, next, RETURN, next + 1]);
+                    } else {
+                        out.extend([RETURN, value]);
+                    }
                 }
                 Terminator::Jump { dest } => {
                     out.push(JUMP);

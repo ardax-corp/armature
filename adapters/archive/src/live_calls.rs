@@ -42,7 +42,7 @@ pub(super) fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
 }
 
 pub(crate) fn safe(f: &MirFunc) -> bool {
-    safe_body(f, false)
+    safe_body(f, |_| false)
 }
 
 // Only discharge direct calls after validating every signature and ruling
@@ -53,14 +53,14 @@ pub(super) fn checked_order(
     let order = super::live_graph::order(root, bodies, labels)?;
     // The caller already tried the leaf case.
     if order.len() > 1 && order.iter().all(|label| {
-        safe_body(&bodies[labels[label].index as usize].mir, true)
+        safe_body(&bodies[labels[label].index as usize].mir, |op| matches!(op, Inst::Call { .. }))
     }) {
         return Ok(None);
     }
     Ok(Some(order))
 }
 
-fn safe_body(f: &MirFunc, calls_verified: bool) -> bool {
+pub(crate) fn safe_body(f: &MirFunc, mut extra: impl FnMut(&Inst) -> bool) -> bool {
     if f.entry.index() != 0 || f.blocks.is_empty()
         || !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.params.iter().any(|&v| !scalar(f.ty(v)))
@@ -73,7 +73,7 @@ fn safe_body(f: &MirFunc, calls_verified: bool) -> bool {
     // a second CFG. Check both arms even for a constant condition.
     for (i, b) in f.blocks.iter().enumerate() {
         if b.id.index() != i || !b.insts.iter().all(|op| {
-            (calls_verified && matches!(op, Inst::Call { .. })) || safe_inst(f, op)
+            safe_inst(f, op) || extra(op)
         }) {
             return false;
         }

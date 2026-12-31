@@ -17,7 +17,9 @@ mod locations;
 #[allow(dead_code)]
 mod typed;
 
-use compiler::native_mir::{MirTy, NativeBody};
+use compiler::native_mir::{
+    MirBinOp as Bin, MirInst, MirTy, MirUnaryOp, NativeBody, ValueId,
+};
 
 /// A complete function body with no relocations, data or unwind dependencies.
 #[derive(Debug)]
@@ -27,7 +29,16 @@ pub struct Leaf {
     pub align: u64,
 }
 
-fn eligible(body: &NativeBody) -> Result<(), String> {
+/// Package-only implementation. Empty sites mean the ordinary scalar ABI.
+/// Checked implementations return (value, 0) or (MIR destination, reason).
+#[derive(Debug)]
+pub struct PackageLeaf {
+    pub code: Leaf,
+    /// Original MIR destination IDs in block/instruction order.
+    pub sites: Vec<ValueId>,
+}
+
+fn eligible(body: &NativeBody, package: bool) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
     if f.debug_keep || f.keep_lines {
         return Err("requires debug or coverage instrumentation".into());
@@ -40,10 +51,28 @@ fn eligible(body: &NativeBody) -> Result<(), String> {
         return Err("expected I64/F64/Bool parameters and one I64/F64/Bool result".into());
     }
     f.verify()?;
-    if !typed::live_calls::safe(f) {
+    let mut sites = Vec::new();
+    if package && f.ret_ty == Some(MirTy::I64) {
+        let accepted = typed::live_calls::safe_body(f, |inst| {
+            let dest = match inst {
+                MirInst::Bin {
+                    dest, ty: MirTy::I64, lhs, rhs,
+                    op: Bin::Add | Bin::Sub | Bin::Mul | Bin::Div | Bin::Rem | Bin::Shl | Bin::Shr | Bin::Pow,
+                } if f.ty(*lhs) == MirTy::I64 && f.ty(*rhs) == MirTy::I64 => *dest,
+                MirInst::Unary { dest, op: MirUnaryOp::Neg, src } if f.ty(*src) == MirTy::I64 => *dest,
+                _ => return false,
+            };
+            if f.ty(dest) != MirTy::I64 { return false; }
+            sites.push(dest);
+            true
+        });
+        if !accepted {
+            return Err("requires scalar package leaf MIR with forward branches only".into());
+        }
+    } else if !typed::live_calls::safe(f) {
         return Err("requires nontrapping scalar leaf MIR with forward branches only".into());
     }
-    Ok(())
+    Ok(sites)
 }
 
 /// Compile candidates in request order, using "x86_64" or "aarch64" for
@@ -62,6 +91,21 @@ fn eligible(body: &NativeBody) -> Result<(), String> {
 pub fn compile_leaves(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<Leaf, String>>, String> {
+    Ok(run(bodies, indices, arch, optimize, false)?.into_iter()
+        .map(|item| item.map(|leaf| leaf.code)).collect())
+}
+
+/// As `compile_leaves`, but the host must also handle checked package
+/// implementations with an I64 pair result, using `PackageLeaf::sites`.
+pub fn compile_package_leaves(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    run(bodies, indices, arch, optimize, true)
+}
+
+fn run(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, package: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     if !matches!(arch, "x86_64" | "aarch64") {
         return Err(format!("unsupported Linux leaf target {arch:?}"));
     }
@@ -70,15 +114,15 @@ pub fn compile_leaves(
     // replace an embedding runtime, even if entered from a Coil callback.
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            compile(bodies, indices, arch, optimize)
+            compile(bodies, indices, arch, optimize, package)
         }).map_err(|e| e.to_string())?;
         worker.join().map_err(|_| "Armature leaf worker panicked")?
     })
 }
 
 fn compile(
-    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
-) -> Result<Vec<Result<Leaf, String>>, String> {
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, package: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
     // Bound the lifetime of temporary MIR copies and object data. Use local
@@ -88,11 +132,11 @@ fn compile(
         let mut slots = Vec::new();
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
-                .and_then(|body| eligible(body).map(|()| body));
+                .and_then(|body| eligible(body, package).map(|sites| (body, sites)));
             match candidate {
                 Err(reason) => results.push(Err(reason)),
-                Ok(body) => {
-                    slots.push(results.len());
+                Ok((body, sites)) => {
+                    slots.push((results.len(), sites));
                     results.push(Err(String::new()));
                     selected.push(NativeBody {
                         name: format!("leaf_{}", selected.len()), entry: None, mir: body.mir.clone(),
@@ -105,12 +149,16 @@ fn compile(
             Some(host) => host,
             None => backend.insert(bridge::Backend::new()?),
         };
-        let object = host.compile_typed(&selected, None, arch, "", optimize, false, 0, &Default::default())?;
+        let mut imports = typed::Imports::default();
+        if slots.iter().any(|(_, sites)| !sites.is_empty()) {
+            imports.guard_status = slots.iter().map(|(_, sites)| !sites.is_empty()).collect();
+        }
+        let object = host.compile_typed(&selected, None, arch, "", optimize, false, 0, &imports)?;
         let names: Vec<_> = selected.into_iter().map(|b| b.name).collect();
         let leaves = leaf_object::extract(&object, arch, &names)?;
         if leaves.len() != slots.len() { return Err("incomplete leaf object".into()); }
-        for (slot, leaf) in slots.into_iter().zip(leaves) {
-            results[slot] = leaf;
+        for ((slot, sites), leaf) in slots.into_iter().zip(leaves) {
+            results[slot] = leaf.map(|code| PackageLeaf { code, sites });
         }
     }
     Ok(results)
@@ -119,7 +167,7 @@ fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler::native_mir::{MirBinOp as Bin, MirFunc, MirInst, Terminator, ValueId};
+    use compiler::native_mir::{BlockId, MirBlock, MirConst, MirFunc, Terminator};
 
     fn binary(ty: MirTy, op: Bin) -> NativeBody {
         let mut f = MirFunc::new("sample");
@@ -133,6 +181,115 @@ mod tests {
             lo: Some(ValueId(2)), hi: None, more: vec![],
         });
         NativeBody { name: "arbitrary,name<int>".into(), entry: None, mir: f }
+    }
+
+    fn split_checked() -> NativeBody {
+        let mut body = binary(MirTy::I64, Bin::Add);
+        let f = &mut body.mir;
+        f.types.extend([MirTy::Bool, MirTy::I64, MirTy::I64]);
+        f.params.push(ValueId(3));
+        f.blocks[0].term = Some(Terminator::Br {
+            cond: ValueId(3), taken: BlockId(1), not_taken: BlockId(2),
+        });
+        // Destinations deliberately out of numeric order.
+        for (block, id) in [(1, 5), (2, 4)] {
+            let mut b = MirBlock::new(BlockId(block));
+            let dest = ValueId(id);
+            b.insts.push(if block == 1 {
+                MirInst::Unary { dest, op: MirUnaryOp::Neg, src: ValueId(2) }
+            } else {
+                MirInst::Bin {
+                    dest, op: Bin::Div, ty: MirTy::I64, lhs: ValueId(2), rhs: ValueId(0),
+                }
+            });
+            b.term = Some(Terminator::Return { lo: Some(dest), hi: None, more: vec![] });
+            f.blocks.push(b);
+        }
+        body
+    }
+
+    #[test]
+    fn guard_status_wire_sites_and_success_pairs_are_local_to_package_leaves() {
+        let mut body = split_checked();
+        body.name = "checked".into();
+        let ordinary = typed::Imports::default();
+        let old = typed::Group::encode(std::slice::from_ref(&body), false, false, &ordinary, "x86_64", false).unwrap();
+        assert_eq!(old.words[2], 11);
+        assert_eq!(old.words[3] & 134217728, 0);
+        assert!(old.words.windows(6).any(|w| w == [99, 20, 0, 1, 2, -1]));
+        let mut options = ordinary;
+        options.guard_status = vec![true];
+        let encoded = typed::Group::encode(&[body], false, false, &options, "x86_64", true).unwrap();
+        assert_eq!(encoded.words[2], 28);
+        assert_eq!(encoded.words[3], 1 | 2 | 4 | 1024 | 134217728);
+        assert_eq!(&encoded.words[5..10], &[1, 0, 7, 3, 3]);
+        let pairs = encoded.words.windows(8).filter(|w| {
+            w[..4] == [1, 3, 0, 6] && w[6] == 1 && w[7] == w[5] + 1
+        });
+        assert_eq!(pairs.count(), 2);
+        let sites = encoded.words.windows(6)
+            .filter(|w| w[0] == 99 && w[5] == -2)
+            .map(|w| (w[1], w[4])).collect::<Vec<_>>();
+        assert_eq!(sites, [(20, 2), (21, 5), (41, 4)]);
+
+        let power = binary(MirTy::I64, Bin::Pow);
+        let group = typed::Group::encode(&[power], false, false, &options, "aarch64", false).unwrap();
+        assert_eq!(group.words[2], 28);
+        assert_eq!(group.words[3], encoded.words[3] | 2048);
+        assert!(group.words.windows(6).any(|w| w == [99, 100, 0, 1, 2, -2]));
+    }
+
+    #[test]
+    fn package_checked_rejects_malformed_arithmetic_and_noninteger_returns() {
+        let mut malformed = binary(MirTy::I64, Bin::Add);
+        malformed.mir.types[0] = MirTy::F64;
+        let mut floating = binary(MirTy::I64, Bin::Sub);
+        floating.mir.types.push(MirTy::F64);
+        floating.mir.ret_ty = Some(MirTy::F64);
+        floating.mir.blocks[0].insts.push(MirInst::Const { dest: ValueId(3), c: MirConst::F64(0) });
+        floating.mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(3)), hi: None, more: vec![],
+        });
+        let mut cycle = split_checked();
+        cycle.mir.blocks[2].term = Some(Terminator::Jump { dest: BlockId(2) });
+        let mut call = binary(MirTy::I64, Bin::Add);
+        call.mir.types.push(MirTy::I64);
+        call.mir.blocks[0].insts.push(MirInst::Call {
+            dest: ValueId(3), target: compiler::native_mir::Label(99),
+            args: vec![ValueId(2)], dest_hi: None, dest_more: vec![],
+        });
+        let rejected = [malformed, floating, cycle, call, binary(MirTy::F64, Bin::Pow)];
+        let result = compile_package_leaves(&rejected, &[0, 1, 2, 3, 4], "aarch64", true).unwrap();
+        assert!(result.iter().all(Result::is_err));
+    }
+
+    #[test]
+    fn package_checked_and_ordinary_leaves_share_a_batch_without_changing_native_mir() {
+        let mut bodies = vec![split_checked(), binary(MirTy::F64, Bin::Div), binary(MirTy::I64, Bin::Xor)];
+        for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div, Bin::Rem, Bin::Shl, Bin::Shr, Bin::Pow] {
+            bodies.push(binary(MirTy::I64, op));
+        }
+        let requests: Vec<_> = (0..bodies.len()).collect();
+        let raw = compile_leaves(&bodies, &requests, "x86_64", false).unwrap();
+        for (i, item) in raw.iter().enumerate() {
+            assert_eq!(item.is_ok(), i == 1 || i == 2);
+        }
+        for arch in ["x86_64", "aarch64"] {
+            for optimize in [false, true] {
+                let results = compile_package_leaves(&bodies, &requests, arch, optimize).unwrap();
+                for (i, result) in results.into_iter().enumerate() {
+                    let leaf = result.unwrap();
+                    assert!(!leaf.code.bytes.is_empty());
+                    match i {
+                        0 => assert_eq!(leaf.sites, [ValueId(2), ValueId(5), ValueId(4)]),
+                        1 | 2 => assert!(leaf.sites.is_empty()),
+                        _ => assert_eq!(leaf.sites, [ValueId(2)]),
+                    }
+                }
+            }
+        }
+        assert!(bodies.iter().all(|b| b.mir.ret_hi_ty.is_none()));
+        assert_eq!(bodies[0].mir.types.len(), 6);
     }
 
     #[test]
