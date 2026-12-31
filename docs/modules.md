@@ -602,6 +602,71 @@ the branch and loop paths. On x86-64, add
 `--cross` with QEMU user mode and AArch64 and RISC-V Linux GCC cross
 toolchains (including static libc) to run both guest stack walks.
 
+## Release a resource during Linux x86-64 unwinding
+
+Use `armature::x64_cleanup::borrowed_call` when a System V callback
+borrows an owner and may throw. It defines a wrapper in an
+`armature::elf::Module` created with `Module::unwind(Native::SystemV64)`.
+
+```coil
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::x64_cleanup::borrowed_call;
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let _ = borrowed_call(m, "guarded_read", "read_row", "release_row")?;
+    let object = m.finish();
+}
+```
+
+Link the object using the C++ driver. Supply these functions with C linkage
+and call the generated `guarded_read` from inside a C++ `try` block.
+
+```cpp
+#include <cstdint>
+extern "C" std::int64_t read_row(std::int64_t owner, std::int64_t index);
+extern "C" void release_row(std::int64_t owner) noexcept;
+extern "C" std::int64_t guarded_read(std::int64_t owner, std::int64_t index);
+```
+
+On normal return the wrapper forwards the result unchanged. The caller
+still owns the resource. If an exception unwinds through this call,
+the wrapper releases the first argument once and resumes propagation
+of the same exception. The caller must avoid releasing that owner again
+in a catch block or destructor. The release function must never throw.
+When nesting wrappers, give each cleanup its own ownership obligation,
+even when the handles have identical bits.
+
+Run `scripts/check-cleanup-unwind.sh` on Linux x86-64 to build the
+[example module](../examples/cleanup_unwind.coil) and its
+[C++ caller](../tests/cleanup_unwind.cpp). The tests exercise nested
+cleanup, catch and reuse with PIE, non-PIE and shared-library links.
+Keep `.eh_frame` and `.gcc_except_table` when linking. Inspect the
+linked program with `readelf -wf`. Some versions of `readelf` cannot
+resolve the indirect personality reference in a relocatable object.
+
+### Supply a landing pad in machine code
+
+For a custom emitter, begin a fresh trace with `m.frame_trace()` and
+`trace.begin()`, then record the stack rules through the landing pad.
+Use `m.define_cleanup(name, artifact, regions)?` to commit the artifact
+and trace together. Each `new Cleanup(start, end, landing)` from
+`armature::cfi` describes the half-open protected byte interval
+`[start, end)` and a landing pad offset, all relative to the function.
+Supply a nonempty list of ordered, disjoint intervals inside the body.
+Landing offsets must be nonzero, inside the body and outside all
+protected intervals. Several calls may share one pad.
+
+The emitter is responsible for instruction boundaries, matching the
+stack state at each pad and preserving the exception pointer in RAX
+across cleanup before calling `_Unwind_Resume`. See the
+[wrapper implementation](../src/armature/x64_cleanup.coil). The ELF
+writer uses `__gcc_personality_v0` with cleanup-only call sites.
+This API adds no catch clauses and does not infer live resources from
+ordinary graph calls. The typed Coil adapter still requires its
+[explicit failure hooks](coil.md#handle-a-failed-row-share).
+
 ## Custom targets
 
 Call `Module::with_target(format)` with an

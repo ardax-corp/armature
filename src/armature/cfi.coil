@@ -2,12 +2,60 @@
 // numbers and instruction boundaries. Each record uses a PC-relative
 // signed four-byte initial location and an unsigned byte range.
 use armature::Code;
+use armature::dwarf::uleb;
+
+class Cleanup {
+    pub start: int,
+    pub end: int,
+    pub landing: int,
+}
+
+/// Half-open PC intervals and landing pads are relative to the definition.
+/// A zero landing offset denotes no handler in the Itanium ABI.
+fn valid_cleanups(Vec<Cleanup> regions, int size) -> bool {
+    if regions.len() == 0 || size > 0xffffffff {
+        return false;
+    }
+    let last = 0;
+    for region in regions {
+        if region.start < last ||
+           region.end <= region.start ||
+           region.end > size ||
+           region.landing <= 0 ||
+           region.landing >= size {
+            return false;
+        }
+        last = region.end;
+    }
+    for region in regions {
+        // Out-of-line pads normally follow every protected call.
+        if region.landing >= last {
+            continue;
+        }
+        let low = 0;
+        let high = regions.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if region.landing < regions[mid].start {
+                high = mid;
+            } else if region.landing >= regions[mid].end {
+                low = mid + 1;
+            } else {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 class Frames {
     pub data: Code,
     pub sites: Vec<(int, int)>,
     pub relocation: int,
     pub trace: Trace,
+    pub personality: int,
+    pub handlers: Vec<(int, int)>,
+    pub tables: Code,
 }
 
 shared class Trace {
@@ -23,7 +71,7 @@ fn pad(Code out, int start) {
 }
 
 impl Frames {
-    /// One CIE per module. The data alignment factor is -8.
+    /// The plain CIE starts at offset zero. The data alignment factor is -8.
     pub static fn new(int relocation, int ra, Vec<byte> initial) -> Frames {
         let out = Code::reserve(64);
         out.word(0);
@@ -41,7 +89,15 @@ impl Frames {
             out.emit(b as int);
         }
         pad(out, 0);
-        return new Frames(out, Vec::new(), relocation, new Trace(Code::reserve(16), 0));
+        return new Frames(
+            out,
+            Vec::new(),
+            relocation,
+            new Trace(Code::reserve(16), 0),
+            0,
+            Vec::new(),
+            Code::reserve(0),
+        );
     }
 }
 
@@ -75,17 +131,94 @@ impl Trace {
     }
 }
 
+// Offset of the personality field in a zPLR CIE. Reuse that relocation
+// site to find the CIE for subsequent FDEs, even after plain definitions.
+const PERSONALITY_OFFSET = 19;
+
+fn cleanup_cie(Code out) {
+    let start = out.offset();
+    out.word(0);
+    out.word(0);
+    out.emit(1);
+    out.emit(0x7a); // zPLR
+    out.emit(0x50);
+    out.emit(0x4c);
+    out.emit(0x52);
+    out.emit(0);
+    out.emit(1);
+    out.emit(0x78); // data alignment -8
+    out.emit(16); // RIP
+    out.emit(7);
+    out.emit(0x9b); // indirect PC-relative sdata4
+    out.word(0); // __gcc_personality_v0@GOTPCREL
+    out.emit(0x1b); // direct PC-relative LSDA
+    out.emit(0x1b); // direct PC-relative initial PC
+    // Same entry rules as x64_unwind::table.
+    let initial: Vec<byte> = [0x0c, 7, 8, 0x90, 1, 0x08, 6];
+    for b in initial {
+        out.emit(b as int);
+    }
+    pad(out, start);
+}
+
+fn leb_size(int value) -> int {
+    let count = 1;
+    while value >= 128 {
+        value = value >> 7;
+        count += 1;
+    }
+    return count;
+}
+
+fn cleanup_table(Code out, Vec<Cleanup> regions) {
+    out.emit(0xff); // LPStart defaults to the function start
+    out.emit(0xff); // no type table
+    out.emit(1); // ULEB128 call-site offsets
+    // Size the payload before writing to avoid staging a second table.
+    let bytes = regions.len(); // one action byte per entry
+    for r in regions {
+        bytes += leb_size(r.start) + leb_size(r.end - r.start) + leb_size(r.landing);
+    }
+    uleb(out, bytes);
+    for r in regions {
+        uleb(out, r.start);
+        uleb(out, r.end - r.start);
+        uleb(out, r.landing);
+        out.emit(0); // cleanup only
+    }
+}
+
 impl Frames {
     /// Commit only after the definition passed object validation.
     pub fn commit(int id, int size) {
+        self.record(id, size, 0);
+    }
+
+    /// x86-64 System V only. The caller validates regions before committing.
+    pub fn commit_cleanup(int id, int size, Vec<Cleanup> regions) {
+        if self.personality == 0 {
+            self.personality = self.data.offset() + PERSONALITY_OFFSET;
+            cleanup_cie(self.data);
+        }
+        self.record(id, size, self.personality - PERSONALITY_OFFSET);
+        cleanup_table(self.tables, regions);
+    }
+
+    fn record(int id, int size, int cie) {
         let out = mut self.data;
         let start = out.offset();
         out.word(0);
-        out.word(start + 4); // distance back to CIE
+        out.word(start + 4 - cie);
         self.sites.push((id, out.offset()));
         out.word(0);
         out.word(size);
-        out.emit(0); // no FDE augmentation
+        if cie == 0 {
+            out.emit(0); // no FDE augmentation
+        } else {
+            out.emit(4);
+            self.handlers.push((out.offset(), self.tables.offset()));
+            out.word(0);
+        }
         for b in self.trace.rules.finish() {
             out.emit(b as int);
         }

@@ -214,6 +214,26 @@ impl Unit {
         return Ok(id);
     }
 
+    /// Reserve a function referenced by metadata, even without a text relocation.
+    /// Do not reserve the name if validation of the definition fails.
+    pub fn define_with_dependency(
+        string name,
+        Artifact output,
+        string dependency,
+    ) -> Result<int, Error> {
+        if symbol_bytes(dependency).is_err() {
+            raise Error::BadSymbol;
+        }
+        if self.names.get_or(dependency, SymbolKind::External) == SymbolKind::Data {
+            raise Error::BadRelocation;
+        }
+        let id = self.define_artifact(name, output)?;
+        if !self.names.contains(dependency) {
+            let _ = self.names.insert(dependency, SymbolKind::External);
+        }
+        return Ok(id);
+    }
+
     /// Record a scalar prototype without emitting a symbol.
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
         if symbol_bytes(name).is_err() {

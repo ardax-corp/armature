@@ -1,0 +1,53 @@
+use armature::Artifact;
+use armature::Target;
+use armature::builtins::Native;
+use armature::cfi::Cleanup;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::x64_cleanup::borrowed_call;
+use tests::{assert, matches};
+
+test("cleanup definitions validate before committing symbols or frame data") {
+    let m = Module::unwind(Native::SystemV64);
+    let code: Vec<byte> = [0x90, 0xc3];
+    let raw = new Artifact(code, Vec::new());
+    let entry = new Cleanup(0, 1, 1);
+    assert!(m.define_cleanup("first", raw, [new Cleanup(0, 2, 1)]).is_err());
+    assert!(matches!(Ok(0), m.define_cleanup("first", raw, [entry])));
+    let snapshot = m.finish();
+    // No .rela.text is needed for this metadata-only reference.
+    assert!(snapshot[60] == 8 as byte);
+    assert!(m.zeroed("__gcc_personality_v0", 8, 8).is_err());
+    assert!(m.define_cleanup("first", raw, [entry]).is_err());
+    assert!(m.finish() == snapshot);
+
+    let conflict = Module::unwind(Native::SystemV64);
+    let _ = conflict.zeroed("__gcc_personality_v0", 8, 8)?;
+    assert!(conflict.define_cleanup("bad", raw, [entry]).is_err());
+    assert!(matches!(Ok(0), conflict.define("bad", code)));
+    let plain = Module::new(Target::Aapcs64);
+    assert!(plain.define_cleanup("plain", raw, [entry]).is_err());
+    let arm = Module::unwind(Native::Aapcs64);
+    let arm_code: Vec<byte> = [0, 0, 0, 0, 0, 0, 0, 0];
+    assert!(
+        arm
+            .define_cleanup("arm", new Artifact(arm_code, Vec::new()), [new Cleanup(0, 4, 4)])
+            .is_err(),
+    );
+}
+
+test("ELF cleanup tables coexist with normal frames, debug rows and storage") {
+    let m = Module::unwind(Native::SystemV64);
+    let ret: Vec<byte> = [0xc3];
+    let _ = m.define_frame("leaf", ret)?;
+    let id = borrowed_call(m, "invoke", "read_item", "release")?;
+    assert!(id == 1);
+    let _ = m.zeroed("counter", 8, 8)?;
+    let plain = m.finish();
+    assert!(plain[60] == 10 as byte);
+    let rows: Vec<Line> = [new Line(id, 0, "test.coil", 9, 1)];
+    let debug = m.finish_debug(rows)?;
+    assert!(debug[60] == 15 as byte);
+    assert!(debug == m.finish_debug(rows)?);
+    assert!(plain == m.finish());
+}

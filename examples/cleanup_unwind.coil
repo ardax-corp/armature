@@ -1,0 +1,27 @@
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::x64_cleanup::borrowed_call;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let m = Module::unwind(Native::SystemV64);
+    let _ = borrowed_call(m, "guarded_read", "read_row", "release_row")?;
+    let _ = borrowed_call(m, "guarded_next", "guarded_read", "release_outer")?;
+
+    // A regular function still gets an ordinary frame entry after both
+    // cleanup definitions. Its ABI is I64 plain_next(I64 owner, I64 value).
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let one = f.push(Node::Const(w, 1));
+    f.output = f.push(Node::Apply(Binary::Add, 1, one));
+    let _ = m.function("plain_next", f)?;
+    if write_all(stdout(), m.finish()).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

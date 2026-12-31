@@ -6,6 +6,8 @@ use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
 use armature::cfi::Frames;
+use armature::cfi::Cleanup;
+use armature::cfi::valid_cleanups;
 use armature::dwarf::Line;
 use armature::dwarf::Sections;
 use armature::dwarf::relocation as debug_types;
@@ -208,11 +210,33 @@ impl Writer {
                 names.push(b);
             }
         }
-        if count > 0 || pointers.len() > 0 {
+        let personality = 0;
+        let handlers: Vec<(int, int)> = Vec::new();
+        let tables: Vec<byte> = Vec::new();
+        if let Some(table) = frames {
+            if table.personality != 0 {
+                personality = table.personality;
+                handlers = table.handlers;
+                tables = table.tables.finish();
+            }
+        }
+        if count > 0 || pointers.len() > 0 || personality != 0 {
             let layout = module_layout(functions, segments);
             indices = layout.indices;
             imports = layout.imports;
             called = layout.called;
+            if personality != 0 {
+                let symbol = "__gcc_personality_v0";
+                let existing = indices.get_or(symbol, -1);
+                let defined = indices.len() - imports.len();
+                if existing < 0 {
+                    let _ = indices.insert(symbol, indices.len());
+                    imports.push(to_bytes(symbol));
+                    called.push(true);
+                } else if existing >= defined {
+                    called[existing - defined] = true;
+                }
+            }
             // Each pair becomes two ELF records. RISC-V low relocations
             // refer to the AUIPC instruction, not the destination symbol.
             if machine == 183 || machine == 243 {
@@ -265,6 +289,16 @@ impl Writer {
                 names.push(b);
             }
         }
+        let table_name = names.len();
+        let table_symbol = local;
+        let frame_count = sites.len();
+        if personality != 0 {
+            for b in to_bytes(".gcc_except_table\0") {
+                names.push(b);
+            }
+            local += 1;
+            frame_count += 1 + handlers.len();
+        }
         let first_anchor = local;
         local += anchors.len();
         let segment_names: Vec<int> = Vec::new();
@@ -303,7 +337,7 @@ impl Writer {
         let attr_start = rela + count * 24;
         let frame_start = (attr_start + payload.len() + 7) & -8;
         let frame_rela = frame_start + data.len();
-        let sections = frame_rela + sites.len() * 24;
+        let sections = frame_rela + frame_count * 24;
         let num_sections = if count > 0 {
             6
         } else {
@@ -339,6 +373,12 @@ impl Writer {
         let data_rela = sections;
         if pointers.len() > 0 {
             sections += pointers.len() * 24;
+            num_sections += 1;
+        }
+        let table_start = sections;
+        let table_index = num_sections;
+        if personality != 0 {
+            sections = (sections + tables.len() + 7) & -8;
             num_sections += 1;
         }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
@@ -386,7 +426,9 @@ impl Writer {
             out.put(0, 4);
             out.put(3, 2); // STB_LOCAL | STT_SECTION
             out.put(
-                if index == 1 {
+                if index == table_symbol {
+                    table_index
+                } else if index == 1 {
                     1
                 } else {
                     debug_index + index - 2
@@ -477,8 +519,18 @@ impl Writer {
         out.append(data);
         let index = 0;
         offset = 0;
+        // Emit frame relocations in field order. A cleanup CIE may follow
+        // ordinary FDEs, and only cleanup FDEs have a table reference.
+        let handler = 0;
         for pair in sites {
             let (id, site) = pair;
+            if personality != 0 && personality < site {
+                out.put(personality, 8);
+                out.put(9, 4); // R_X86_64_GOTPCREL, indirect personality pointer
+                out.put(indices.get_or("__gcc_personality_v0", 0) + local, 4);
+                out.put(0, 8);
+                personality = 0;
+            }
             while index < id {
                 offset = (offset + functions[index].body.len() + 15) & -16;
                 index = index + 1;
@@ -487,6 +539,18 @@ impl Writer {
             out.put(relocation, 4);
             out.put(1, 4);
             out.put(offset, 8);
+            if handler < handlers.len() {
+                let (field, addend) = handlers[handler];
+                // The augmentation follows initial_location, address_range
+                // and a one-byte augmentation size.
+                if field == site + 9 {
+                    out.put(field, 8);
+                    out.put(relocation, 4);
+                    out.put(table_symbol, 4);
+                    out.put(addend, 8);
+                    handler += 1;
+                }
+            }
         }
         if let Some(d) = debug {
             out.append(d.abbrev);
@@ -517,6 +581,12 @@ impl Writer {
             out.put(indices.get_or(fix.symbol, 0) + local, 4);
             out.put(fix.addend, 8);
         }
+        if tables.len() > 0 {
+            out.append(tables);
+            while out.data.len() < sections {
+                out.data.push(0);
+            }
+        }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
         out.section(7, 2, 0, symbols, sym_size, 3, local, 8, 24);
@@ -536,7 +606,7 @@ impl Writer {
                 4,
                 64,
                 frame_rela,
-                sites.len() * 24,
+                frame_count * 24,
                 2,
                 debug_index - 2,
                 8,
@@ -608,6 +678,9 @@ impl Writer {
                 8,
                 24,
             );
+        }
+        if tables.len() > 0 {
+            out.section(table_name, 1, 2, table_start, tables.len(), 0, 0, 1, 0);
         }
         return out.data;
     }
@@ -806,6 +879,30 @@ impl Module {
     pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
         let id = self.unit.define(name, body)?;
         return Ok(self.record(id));
+    }
+
+    /// Commit a traced x86-64 function with cleanup-only landing pads.
+    /// Regions use function-relative byte offsets and exclusive ends.
+    pub fn define_cleanup(
+        string name,
+        Artifact output,
+        Vec<Cleanup> regions,
+    ) -> Result<int, Error> {
+        let size = output.bytes.len();
+        if self.target.machine != 62 || !valid_cleanups(regions, size) {
+            raise Error::BadBody;
+        }
+        if let Some(frames) = self.frames {
+            if frames.relocation != 2 {
+                raise Error::BadRelocation;
+            }
+            let id = self.unit.define_with_dependency(name, output, "__gcc_personality_v0")?;
+            self.frames = None;
+            frames.commit_cleanup(id, size, regions);
+            self.frames = Some(frames);
+            return Ok(id);
+        }
+        raise Error::BadBody;
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
