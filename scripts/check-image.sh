@@ -13,8 +13,10 @@ targets=(x86_64)
 if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64); fi
 for arch in "${targets[@]}"; do
     run=()
+    # Distribution Clang defaults can place a build-id note on top of the
+    # fixed data address in this freestanding linker script.
     flags=(--target="$arch-linux-gnu" -fuse-ld=lld -O2 -Wall -Wextra -Werror
-           -ffreestanding -fno-stack-protector -fno-pic -nostdlib -static -Wl,-z,max-page-size=4096)
+           -ffreestanding -fno-stack-protector -fno-pic -nostdlib -static -Wl,--build-id=none -Wl,-z,max-page-size=4096)
     if [[ $arch != x86_64 ]]; then run=("qemu-$arch"); fi
     if [[ $arch == riscv64 ]]; then flags+=(-march=rv64imfd -mabi=lp64d -mcmodel=medany); fi
     for placement in low high; do
