@@ -126,15 +126,19 @@ check_operators() {
             for obj in "$work/$arch.o" "$work/checked.o"; do
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
             done
-            if [[ $fixture == direct_owned || $fixture == direct_replace || $fixture == direct_keep ]]; then
-                python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" - "$fixture"
-            elif [[ $fixture != direct_arrays ]]; then
-                scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
-                scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$work/ref.o" -DARCHIVE
-                python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o" "$fixture"
-            else
-                python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
-            fi
+            case $fixture in
+                direct_arrays)
+                    python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
+                    ;;
+                direct_reads|direct_writes|direct_elements)
+                    scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
+                    scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$work/ref.o" -DARCHIVE
+                    python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o" "$fixture"
+                    ;;
+                *)
+                    python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" - "$fixture"
+                    ;;
+            esac
         elif [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             cp "$work/checked.o" "$ARMATURE_TYPED_FIXTURES/$arch-$fixture.o"
         fi
@@ -225,3 +229,18 @@ names=(write_text)
 macros=(PUT_TEXT)
 counts='stores 1 retains 1 releases 1 lengths 1'
 mixed_link -DKEEP_TEXT
+
+src=adapters/fixtures/direct_returned.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(returned_size returned_at returned_first)
+roots=$(IFS=,; echo "${names[*]}")
+base=(--array-len test_length --array-borrow test_borrow --retain-return test_retain)
+hooks=(--typed "${base[@]}" --array-read test_read --share-row test_share --release test_release)
+reject 'requires --share-row' "$work/input.ccoil" returned_size x86_64 "${base[@]}" --release drop
+reject 'requires --release' "$work/input.ccoil" returned_size x86_64 "${base[@]}" --share-row share
+reject 'requires --array-read' "$work/input.ccoil" returned_at x86_64 "${base[@]}" --share-row share --release drop
+check_operators direct_returned "${1:-}"
+macros=(RETURNED_SIZE RETURNED_AT RETURNED_FIRST)
+counts='borrows 4 reads 3 retains 8 releases 8 lengths 8'
+mixed_link -DRETURNED -DELEMENTS

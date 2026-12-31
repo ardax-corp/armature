@@ -1414,11 +1414,51 @@ read and releases the row **before** calling the optional reporter
 with reason 5 and the indexing instruction's MIR destination. If the
 reporter returns, execution traps.
 
-This covers a single retained row at a terminal merge followed by one
-length query or scalar read. The compiler checks that the normal release
-and cleanup handler refer to the same saved owner. Other cleanup shapes
-are rejected. Hooks must return normally. Unwind tables support stack
-inspection but do not run destructors for exceptions thrown by hooks.
+The compiler checks that the normal release and cleanup handler refer
+to the same saved owner. It accepts a single retained row at a terminal
+merge or [a share of a returned row](#read-a-row-returned-by-a-function).
+Hooks must return normally. Unwind tables support stack inspection but
+do not run destructors for exceptions thrown by hooks.
+
+### Read a row returned by a function
+
+Use `--share-row` and `--release` when a helper returns an owned vector
+and its caller needs a length or a scalar element. The helper may also
+need `--array-borrow` and `--retain-return` to acquire its result.
+
+In the [example](../adapters/fixtures/direct_returned.coil),
+`returned_at(rows, i, j)` calls `fetch_row(rows, i)` and reads element
+`j`. The two indices have separate failure sites.
+
+1. The helper checks `i` before borrowing and retaining the row. If
+   that check fails, the caller never receives an owner.
+2. The caller passes the returned row to `--share-row`. Acquire one
+   owner of a copy-on-write share, copying if the row is pinned. The
+   caller then releases the original. Even if both handles have the
+   same bits, these are independent owners.
+3. The caller checks `j` against the share's length. On success it reads
+   the scalar and releases the share. On failure it releases the share
+   before reporting reason 5 and trapping.
+
+Run this example on x86-64 Linux after [building the host](#build-and-try-the-rust-host).
+The direct producer includes `fetch_row` automatically. The
+[test runtime](../tests/direct_returned.c) exercises both equal and
+distinct handles.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_returned.coil returned_size,returned_at,returned_first \
+    x86_64 report --typed --array-len test_length --array-borrow test_borrow \
+    --array-read test_read --retain-return test_retain --share-row test_share \
+    --release test_release --debug-lines --optimize --unwind-tables >target/direct-returned.o
+cc -std=c11 -O2 tests/direct_returned.c target/direct-returned.o -o target/direct-returned
+target/direct-returned
+```
+
+This supports a direct call followed by Coil's copy-on-write sequence
+and one final length query or scalar read. The index may be a literal
+or a previously computed integer. Keeping the share across another
+potentially trapping call requires additional cleanup support.
 
 ### Write scalar vectors directly
 

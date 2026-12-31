@@ -1,0 +1,29 @@
+use io::sync::println;
+
+#[inline(never)]
+fn fetch_row(Vec<Vec<int>> rows, int i) -> Vec<int> {
+    return rows[i];
+}
+
+#[inline(never)]
+fn returned_size(Vec<Vec<int>> rows, int i) -> int {
+    return fetch_row(rows, i).len();
+}
+
+#[inline(never)]
+fn returned_at(Vec<Vec<int>> rows, int i, int j) -> int {
+    return fetch_row(rows, i)[j];
+}
+
+#[inline(never)]
+fn returned_first(Vec<Vec<int>> rows, int i) -> int {
+    return fetch_row(rows, i)[0];
+}
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[-7, 42], [5]];
+    println(returned_first(rows, 0).show())?;
+    println(returned_size(rows, 0).show())?;
+    println(returned_at(rows, 0, 1).show())?;
+    println(returned_at(rows, 1, 0).show())?;
+}

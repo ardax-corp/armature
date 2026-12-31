@@ -28,55 +28,98 @@ pub fn verify_cleanup(f: &MirFunc, mut homes: HashSet<u16>) -> Result<(), String
     Ok(())
 }
 
-// A terminal join gives one retained reference a home while a scalar
-// operation borrows it. Validate the entire lifetime before replacing the
-// unwind home with explicit normal and exceptional release paths.
+// A terminal scalar read borrows a single owner saved for cleanup.
+// Its source is either a branch merge or a share of a direct call result.
 #[derive(Clone, Copy)]
-pub struct OwnerJoin {
+pub struct OwnedRead {
     pub block: BlockId,
     pub owner: ValueId,
+    pub returned: Option<Returned>,
     pub result: ValueId,
-    pub at: Option<ValueId>,
+    pub at: Option<ReadIndex>,
     pub release: ValueId,
 }
 
-impl OwnerJoin {
+#[derive(Clone, Copy)]
+pub enum ReadIndex {
+    Value(ValueId),
+    Literal(i64),
+}
+
+#[derive(Clone, Copy)]
+pub struct Returned {
+    pub original: ValueId,
+    pub retain: ValueId,
+    pub release: ValueId,
+}
+
+impl OwnedRead {
     pub fn find(f: &MirFunc) -> Result<Option<Self>, String> {
         if f.homes.len() != 1 { return Ok(None); }
-        let bad = "unsupported managed join or cleanup";
+        let bad = "unsupported owned read or cleanup";
         let mut found = None;
         for b in &f.blocks {
-            let [Inst::Phi { dest: owner, ty: Ty::HeapRef, args },
-                Inst::Cast { dest: bits, kind: Cast::Word, src, to: Ty::I64 },
-                Inst::HomeStore { home: 0, value, .. }, op,
-                Inst::Const { dest: zero, c: MirConst::I64(0) },
+            let [prefix @ .., op, Inst::Const { dest: zero, c: MirConst::I64(0) },
                 Inst::HomeStore { home: 0, value: clear, .. },
                 Inst::RcDec { dest: release, src: drop, guard: None }] = b.insts.as_slice()
             else { continue };
+
+            // The frontend sometimes introduces a fresh index literal
+            // after saving the owner instead of reusing an earlier value.
+            let (prefix, literal) = match (prefix, op) {
+                ([rest @ .., Inst::Const { dest, c: MirConst::I64(n) }],
+                 Inst::Index { index, .. }) if dest == index => (rest, Some(*n)),
+                _ => (prefix, None),
+            };
+            let (owner, view, returned) = match prefix {
+                [Inst::Phi { dest, ty: Ty::HeapRef, args },
+                 Inst::Cast { dest: bits, kind: Cast::Word, src, to: Ty::I64 },
+                 Inst::HomeStore { home: 0, value, .. }] if dest == src && bits == value => {
+                    if args.is_empty() { return Err(bad.into()); }
+                    for &(pred, input) in args {
+                        let from = f.block(pred);
+                        if !matches!(from.insts.last(), Some(Inst::RcInc { src, guard: None, .. }) if *src == input)
+                            || !matches!(from.term, Some(Terminator::Jump { dest }) if dest == b.id)
+                        {
+                            return Err(bad.into());
+                        }
+                    }
+                    (dest, dest, None)
+                }
+                [.., Inst::Call { dest: original, dest_hi: None, dest_more, .. },
+                 Inst::Cow { dest, src, unique: false, field: None },
+                 Inst::GcBarrier { dest: alias, kind: MirGcKind::Safepoint, object },
+                 Inst::RcInc { dest: retain, src: target, guard: None },
+                 Inst::Cast { dest: bits, kind: Cast::Word, src: saved, to: Ty::I64 },
+                 Inst::HomeStore { home: 0, value, .. },
+                 Inst::RcDec { dest: consumed, src: old, guard: None }] => {
+                    if !dest_more.is_empty() || original != src || original != old
+                        || dest != object || dest != target || dest != saved || bits != value
+                    {
+                        return Err(bad.into());
+                    }
+                    (dest, alias, Some(Returned {
+                        original: *original, retain: *retain, release: *consumed,
+                    }))
+                }
+                _ => continue,
+            };
             let at = match op {
-                Inst::ArrayLen { array, .. } if array == owner => None,
-                Inst::Index { array, index, .. } if array == owner && f.ty(*index) == Ty::I64 => Some(*index),
+                Inst::ArrayLen { array, .. } if array == view => None,
+                Inst::Index { array, index, .. } if array == view && f.ty(*index) == Ty::I64 => {
+                    Some(literal.map_or(ReadIndex::Value(*index), ReadIndex::Literal))
+                }
                 _ => return Err(bad.into()),
             };
             let result = op.dest();
-            if !matches!(f.ty(result), Ty::I64 | Ty::F64 | Ty::Bool) {
-                return Err(bad.into());
-            }
-            if found.is_some() || owner != src || owner != drop || value != bits || clear != zero
-                || args.is_empty() || !matches!(&b.term, Some(Terminator::Return {
+            if !matches!(f.ty(result), Ty::I64 | Ty::F64 | Ty::Bool)
+                || found.is_some() || owner != drop || clear != zero
+                || !matches!(&b.term, Some(Terminator::Return {
                     lo: Some(v), hi: None, more }) if *v == result && more.is_empty())
             {
                 return Err(bad.into());
             }
-            for &(pred, input) in args {
-                let from = f.block(pred);
-                if !matches!(from.insts.last(), Some(Inst::RcInc { src, guard: None, .. }) if *src == input)
-                    || !matches!(from.term, Some(Terminator::Jump { dest }) if dest == b.id)
-                {
-                    return Err(bad.into());
-                }
-            }
-            found = Some(Self { block: b.id, owner: *owner, result, at, release: *release });
+            found = Some(Self { block: b.id, owner: *owner, returned, result, at, release: *release });
         }
         if found.is_some() {
             verify_cleanup(f, [0].into())?;
@@ -184,6 +227,47 @@ mod tests {
     }
 
     #[test]
+    fn returned_row_requires_distinct_original_and_share_lifetimes() {
+        let mut f = MirFunc::new("returned");
+        f.types = vec![Ty::HeapRef, Ty::HeapRef, Ty::HeapRef, Ty::Bool, Ty::I64,
+                       Ty::Bool, Ty::Bool, Ty::I64, Ty::I64, Ty::I64, Ty::Bool, Ty::Bool];
+        f.ret_ty = Some(Ty::I64);
+        f.homes.push(Ty::I64);
+        f.cleanup = Some(single_drop());
+        f.blocks[0].insts = vec![
+            Inst::Call { dest: ValueId(0), target: compiler::native_mir::Label(9),
+                         dest_hi: None, dest_more: vec![], args: vec![] },
+            Inst::Cow { dest: ValueId(1), src: ValueId(0), unique: false, field: None },
+            Inst::GcBarrier { dest: ValueId(2), kind: MirGcKind::Safepoint, object: ValueId(1) },
+            Inst::RcInc { dest: ValueId(3), src: ValueId(1), guard: None },
+            Inst::Cast { dest: ValueId(4), kind: Cast::Word, src: ValueId(1), to: Ty::I64 },
+            Inst::HomeStore { dest: ValueId(5), home: 0, value: ValueId(4) },
+            Inst::RcDec { dest: ValueId(6), src: ValueId(0), guard: None },
+            Inst::Const { dest: ValueId(7), c: MirConst::I64(-1) },
+            Inst::Index { dest: ValueId(8), array: ValueId(2), index: ValueId(7), unchecked: true },
+            Inst::Const { dest: ValueId(9), c: MirConst::I64(0) },
+            Inst::HomeStore { dest: ValueId(10), home: 0, value: ValueId(9) },
+            Inst::RcDec { dest: ValueId(11), src: ValueId(1), guard: None },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(8)), hi: None, more: vec![] });
+        let plan = OwnedRead::find(&f).unwrap().unwrap();
+        assert!(matches!(plan.at, Some(ReadIndex::Literal(-1))));
+        assert_eq!(plan.returned.unwrap().original, ValueId(0));
+        for (i, replacement) in [
+            (2, Inst::GcBarrier { dest: ValueId(2), kind: MirGcKind::Safepoint, object: ValueId(0) }),
+            (3, Inst::RcInc { dest: ValueId(3), src: ValueId(0), guard: None }),
+            (4, Inst::Cast { dest: ValueId(4), kind: Cast::Word, src: ValueId(0), to: Ty::I64 }),
+            (6, Inst::RcDec { dest: ValueId(6), src: ValueId(1), guard: None }),
+            (8, Inst::Index { dest: ValueId(8), array: ValueId(0), index: ValueId(7), unchecked: false }),
+            (11, Inst::RcDec { dest: ValueId(11), src: ValueId(0), guard: None }),
+        ] {
+            let old = std::mem::replace(&mut f.blocks[0].insts[i], replacement);
+            assert!(OwnedRead::find(&f).is_err());
+            f.blocks[0].insts[i] = old;
+        }
+    }
+
+    #[test]
     fn replacement_checks_the_actual_owner_not_just_the_slot() {
         let mut f = MirFunc::new("write");
         f.types = vec![Ty::HeapRef, Ty::I64, Ty::HeapRef, Ty::HeapRef, Ty::HeapRef,
@@ -248,20 +332,20 @@ mod tests {
         tail.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
         f.blocks.push(tail);
         f.cleanup = Some(single_drop());
-        assert!(OwnerJoin::find(&f).unwrap().is_some());
+        assert!(OwnedRead::find(&f).unwrap().is_some());
         for (i, replacement) in [
             (3, Inst::ArrayLen { dest: ValueId(5), array: ValueId(0) }),
             (5, Inst::HomeStore { dest: ValueId(7), home: 0, value: ValueId(3) }),
             (6, Inst::RcDec { dest: ValueId(8), src: ValueId(0), guard: None }),
         ] {
             let original = std::mem::replace(&mut f.blocks[1].insts[i], replacement);
-            assert!(OwnerJoin::find(&f).is_err());
+            assert!(OwnedRead::find(&f).is_err());
             f.blocks[1].insts[i] = original;
         }
         let keep = f.blocks[0].insts.pop().unwrap();
-        assert!(OwnerJoin::find(&f).is_err());
+        assert!(OwnedRead::find(&f).is_err());
         f.blocks[0].insts.push(keep);
         f.cleanup.as_mut().unwrap().blocks[0].insts.remove(1);
-        assert!(OwnerJoin::find(&f).is_err());
+        assert!(OwnedRead::find(&f).is_err());
     }
 }

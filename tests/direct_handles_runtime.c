@@ -69,17 +69,18 @@ void test_replace(long outer, long index, long child) {
     coil_native_store_index(direct_context, outer, index, child);
     test_release(child);
 }
-#ifdef REPLACE_ROW
+#endif
+
+#if defined(REPLACE_ROW) || defined(RETURNED)
 extern long coil_native_cow(long, long, long);
 long test_share(long child) {
     return test_retain(coil_native_cow(direct_context, child, 0));
 }
-#else
+#elif defined(KEEP_TEXT)
 extern long coil_native_host(long, long, long, const long *, long);
 long test_keep(long child) {
     return coil_native_host(direct_context, 245, 0, &child, 1);
 }
-#endif
 #endif
 
 __attribute__((destructor)) static void report(void) {

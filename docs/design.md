@@ -269,6 +269,28 @@ length queries in a mixed link against Coil. With the same ELF settings
 as above, `choose_row` and `measure` occupied 257 and 430 bytes on
 x86-64, 236 and 392 on AArch64, and 320 and 492 on RV64.
 
+[Reading a returned row](coil.md#read-a-row-returned-by-a-function)
+uses the same final read and cleanup blocks as a branch merge. The
+caller acquires a share and releases the callee's result in the current
+block. The validator ties the saved owner to the share and the read to
+its safepoint alias. A freshly introduced index literal stays after the
+release. No new target operation, protocol feature or intermediate jump
+is needed.
+
+The [fixture](../adapters/fixtures/direct_returned.coil) ran four calls
+with four child borrows, eight retains, eight releases, eight length
+queries and three scalar reads against Coil's runtime. On x86-64 Linux
+the test also unwinds from hooks inside `fetch_row` through the generated
+caller to `main`. ELF sizes in bytes with optimization and unwind tables,
+excluding hooks, unwind data, source lines and the optional reporter,
+are shown below.
+
+| Target | `fetch_row` | `returned_size` | `returned_at` | `returned_first` |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 98 | 110 | 239 | 214 |
+| AArch64 | 96 | 112 | 220 | 200 |
+| RV64 | 148 | 156 | 292 | 268 |
+
 [Scalar stores](coil.md#write-scalar-vectors-directly) share this check.
 The write hook takes a borrowed handle, the checked index and a raw
 element word. The producer maps the store result to the original typed

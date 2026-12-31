@@ -7,7 +7,11 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef REPLACE_ROW
+#ifdef RETURNED
+wrap RETURNED_SIZE, returned_size
+wrap RETURNED_AT, returned_at
+wrap RETURNED_FIRST, returned_first
+#elif defined(REPLACE_ROW)
 wrap TAKE_ROW, replace$own
 #elif defined(KEEP_TEXT)
 wrap PUT_TEXT, write_text

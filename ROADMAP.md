@@ -104,8 +104,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    one temporary owner with explicit cleanup on success and bounds failure.
    [Managed element replacement](docs/coil.md#replace-managed-vector-elements-directly)
    handles borrowed strings and rows, including a consuming row entry with
-   two live owners. Extend cleanup to longer sequences and nested calls
-   while preserving source locations.
+   two live owners. A [returned row](docs/coil.md#read-a-row-returned-by-a-function)
+   can be shared and read with explicit cleanup. Extend this to owners
+   live across further calls while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)

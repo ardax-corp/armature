@@ -1,6 +1,6 @@
 //! Translate a scalar subset of Coil MIR to the public typed 1.14
 //! protocol. No archive encoding, target registers or stack offsets here.
-use crate::cleanup::{OwnerJoin, Replacement};
+use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
     BlockId, MirAllocKind, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
@@ -78,7 +78,7 @@ struct Flow {
     local_borrows: BTreeSet<ValueId>,
 }
 
-fn analyze(f: &MirFunc, join: Option<OwnerJoin>) -> Result<Flow, String> {
+fn analyze(f: &MirFunc, access: Option<&OwnedRead>) -> Result<Flow, String> {
     let mut local_borrows = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
@@ -99,13 +99,13 @@ fn analyze(f: &MirFunc, join: Option<OwnerJoin>) -> Result<Flow, String> {
             // edge, including backedges, so an owner cannot silently lose its role.
             if matches!(inst, Inst::Index { .. } | Inst::Phi { .. })
                 && f.ty(inst.dest()) == Ty::HeapRef
-                && !join.is_some_and(|j| j.owner == inst.dest())
+                && !access.is_some_and(|j| j.owner == inst.dest())
             {
                 local_borrows.insert(inst.dest());
             }
             defs[inst.dest().index()] = Some(block.id);
             next += match inst {
-                Inst::Index { dest, .. } if join.is_some_and(|j| j.result == *dest) => 2,
+                Inst::Index { dest, .. } if access.is_some_and(|j| j.result == *dest) => 2,
                 Inst::Select { .. } => 1,
                 // A terminal constructor checks the returned owner, then
                 // either transfers it or reports failure and traps.
@@ -329,28 +329,25 @@ fn array_call(
     Ok((next + 2, site))
 }
 
-struct JoinSites {
+struct ReadSites {
     length: i64,
     release: i64,
     cleanup: Option<i64>,
     extra: [i64; 3],
 }
 
-impl OwnerJoin {
-    fn emit(self, f: &MirFunc, calls: &Calls, out: &mut Vec<i64>, block: i64,
-            ids: &HashMap<ValueId, i64>) -> Result<JoinSites, String> {
+impl OwnedRead {
+    fn emit(&self, f: &MirFunc, calls: &Calls, out: &mut Vec<i64>, block: i64,
+            owner: i64, n: i64, at: Option<i64>) -> Result<ReadSites, String> {
         let length = calls.length.ok_or("owned vector requires --array-len")?;
         let release = calls.release.ok_or("owner release requires --release")?;
-        let mut sites = JoinSites {
-            length: out.len() as i64 + 1, release: 0, cleanup: None, extra: [0; 3],
+        let mut sites = ReadSites {
+            length: out.len() as i64, release: 0, cleanup: None, extra: [0; 3],
         };
-        // Parameter 0 is the sole owner. Remaining inputs are scalar live-ins.
-        let n = ids.len() as i64;
-        if let Some(at) = self.at {
-            let i = *ids.get(&at).ok_or("missing owned index")?;
+        if let Some(i) = at {
             let read = calls.read.ok_or("indexed read requires --array-read")?;
-            out.extend([2, CALL, length, 1, 0, compare(Ty::I64, Cmp::ULt)?, i, n]);
-            out.extend([BRANCH, n + 1, block + 1, 2, 0, i, block + 2, 1, 0]);
+            out.extend([CALL, length, 1, owner, compare(Ty::I64, Cmp::ULt)?, i, n]);
+            out.extend([BRANCH, n + 1, block + 1, 2, owner, i, block + 2, 1, owner]);
 
             let ty = f.ty(self.result);
             let convert = i64::from(ty != Ty::I64);
@@ -374,9 +371,9 @@ impl OwnerJoin {
             sites.extra[2] = out.len() as i64;
             out.extend([TRAP, 2, 3]);
         } else {
-            out.extend([2, CALL, length, 1, 0]);
+            out.extend([CALL, length, 1, owner]);
             sites.release = out.len() as i64;
-            out.extend([CALL, release, 1, 0, RETURN, n]);
+            out.extend([CALL, release, 1, owner, RETURN, n]);
         }
         Ok(sites)
     }
@@ -589,9 +586,9 @@ impl Group {
         if let Some(plan) = Replacement::find(f, owned)? {
             return self.replacement(plan, index, lines, calls);
         }
-        let join = OwnerJoin::find(f)?;
-        let skipped = if join.is_some() { Vec::new() } else { loader_values(f)? };
-        let Flow { live, starts, local_borrows } = analyze(f, join)?;
+        let access = OwnedRead::find(f)?;
+        let skipped = if access.is_some() { Vec::new() } else { loader_values(f)? };
+        let Flow { live, starts, local_borrows } = analyze(f, access.as_ref())?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
                 let borrowed = local_borrows.contains(&v) || (!owned && f.params.contains(&v));
@@ -624,18 +621,6 @@ impl Group {
                 out[start] = ids.len() as i64;
             }
             let mut block = starts[b.id.index()];
-            if let Some(j) = join.filter(|j| j.block == b.id) {
-                let sites = j.emit(f, calls, out, block, &ids)?;
-                if lines {
-                    self.sites.insert((index, j.result), sites.length);
-                    self.sites.insert((index, j.release), sites.release);
-                    if let Some(cleanup) = sites.cleanup {
-                        self.extra_sites.insert((index, j.release), [cleanup, 0, 0]);
-                        self.extra_sites.insert((index, j.result), sites.extra);
-                    }
-                }
-                continue;
-            }
             let mut splits = if starts[b.id.index() + 1] > block + 1
                 && b.insts.iter().any(|i| matches!(i, Inst::Select { .. })) {
                 select_inputs(f, b.id, &live)?
@@ -646,12 +631,51 @@ impl Group {
             let mut next = base;
             let mut count = out.len();
             out.push(0);
+            let terminal_read = access.as_ref().filter(|r| r.block == b.id);
             let mut retained = None;
             for inst in &b.insts {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
+                if let Some(read) = terminal_read.filter(|r| r.owner == dest) {
+                    let owner = if let Some(row) = read.returned {
+                        // Acquire a share before dropping the call result. The
+                        // two owners may have the same bits but distinct lives.
+                        let share = calls.share.ok_or("returned row requires --share-row")?;
+                        let release = calls.release.ok_or("returned row requires --release")?;
+                        let original = id(&row.original)?;
+                        if lines { self.sites.insert((index, row.retain), out.len() as i64); }
+                        out.extend([CALL, share, 1, original]);
+                        if lines { self.sites.insert((index, row.release), out.len() as i64); }
+                        out.extend([CALL, release, 1, original]);
+                        let acquired = next;
+                        next += 2;
+                        acquired
+                    } else {
+                        id(&read.owner)?
+                    };
+                    let at = match read.at {
+                        None => None,
+                        Some(ReadIndex::Value(v)) => Some(id(&v)?),
+                        Some(ReadIndex::Literal(n)) => {
+                            out.extend([CONST, 3, n]);
+                            next += 1;
+                            Some(next - 1)
+                        }
+                    };
+                    out[count] = next - base + 2;
+                    let sites = read.emit(f, calls, out, block, owner, next, at)?;
+                    if lines {
+                        self.sites.insert((index, read.result), sites.length);
+                        self.sites.insert((index, read.release), sites.release);
+                        if let Some(cleanup) = sites.cleanup {
+                            self.extra_sites.insert((index, read.release), [cleanup, 0, 0]);
+                            self.extra_sites.insert((index, read.result), sites.extra);
+                        }
+                    }
+                    continue 'blocks;
+                }
                 if let Inst::Alloc { kind: MirAllocKind::Array, elems, kinds, .. } = inst {
                     let callee = calls.array.ok_or("array allocation requires --array-new")?;
                     if !matches!(b.insts.as_slice(), [.., Inst::Alloc { dest: v, .. },
@@ -879,7 +903,8 @@ impl Group {
                         let callee = if matches!(inst, Inst::RcInc { .. }) {
                             let transfer = match &b.term {
                                 Some(Terminator::Return { lo: Some(v), .. }) => v == src,
-                                Some(Terminator::Jump { dest }) => join.is_some_and(|j| *dest == j.block),
+                                Some(Terminator::Jump { dest }) => access.as_ref()
+                                    .is_some_and(|j| j.returned.is_none() && *dest == j.block),
                                 _ => false,
                             };
                             if !transfer || b.insts.last().map(Inst::dest) != Some(dest) {

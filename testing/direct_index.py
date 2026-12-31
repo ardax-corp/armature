@@ -38,6 +38,21 @@ if fixture in ("direct_replace", "direct_keep"):
     define = "BAD_REPLACE"
     # Both original and copied children, with borrowed and consuming calls.
     cases = [(2346, 5, 3)] * 4 if text else [(146, 5, 5)] * 4 + [(18476, 5, 5)] * 4
+elif fixture == "direct_returned":
+    assert reference == "-"
+    source = "direct_returned"
+    borrows = retains = Counter([5])
+    reads = Counter([15, 20])
+    writes = Counter()
+    extra_lengths = Counter([10])
+    calls = Counter([10, 15, 20])
+    extra_calls = [("fetch_row", calls), ("test_share", calls)]
+    releases = calls + calls + reads
+    failures = reads + borrows
+    define = "BAD_RETURNED"
+    # No owner before a failed fetch. Failed scalar reads release both
+    # the original row and the share, even when their handle bits alias.
+    cases = [(1, 5, 2), (1234568, 5, 6), (1234568, 5, 6)]
 elif fixture == "direct_owned":
     # The format 35 importer does not handle these owning joins.
     assert reference == "-"
