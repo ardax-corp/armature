@@ -15,6 +15,8 @@ extern H guard_sum_mul(H, H, H);
 extern H guard_div_rem(H, H, H);
 extern H guard_rem_add(H, H, H);
 extern H guard_shifts(H, H, H);
+extern H guard_early(H, H, H);
+extern H guard_nested(H, H, H);
 extern void write_report(const H *);
 
 // A synthetic row can accept any nonnegative index below INT64_MAX.
@@ -123,6 +125,21 @@ int main(int argc, char **argv) {
         case 'K': guard_shifts(ROWS, 1, 64); break;
         case 'L': guard_shifts(ROWS, -1, 1); break;
         case 'M': guard_shifts(ROWS, 64, -1); break;
+        // Early returns select addition for b == 0 and division otherwise.
+        case 'N': guard_early(ROWS, INT64_MAX, 0); break;
+        case 'O': guard_early(ROWS, INT64_MIN, -1); break;
+        case 'P': guard_early(ROWS, -2, 0); break;
+        // Trap in each of the three arms of the nested expression.
+        case 'Q': guard_nested(ROWS, -1, 0); break;
+        case 'R': guard_nested(ROWS, INT64_MIN, -1); break;
+        case 'S': guard_nested(ROWS, INT64_MIN, 1); break;
+        case 'T': guard_nested(ROWS, INT64_MAX, 1); break;
+        // Each phi input can also overflow when doubled after the join.
+        case 'U': guard_nested(ROWS, INT64_MIN, -2); break;
+        case 'V': guard_nested(ROWS, -(INT64_C(1) << 62), 1); break;
+        case 'W': guard_nested(ROWS, INT64_C(1) << 62, 0); break;
+        case 'X': guard_nested(ROWS, -2, 1); break;
+        case 'Y': guard_nested(ROWS, 0, -1); break;
         }
         return 1;
     }
@@ -151,6 +168,13 @@ int main(int argc, char **argv) {
         if (!success(guard_rem_add(ROWS, -11, 4), 2)) return 20;
         if (!success(guard_shifts(ROWS, 63, 63), 3)) return 21;
         if (!success(guard_shifts(ROWS, 2, 1), 1)) return 22;
+        // The unselected branch would divide by zero or overflow.
+        if (!success(guard_early(ROWS, 6, 0), 7)) return 23;
+        if (!success(guard_early(ROWS, INT64_MAX, INT64_MAX), 1)) return 24;
+        if (!success(guard_nested(ROWS, 1, 0), 2)) return 25;
+        if (!success(guard_nested(ROWS, INT64_MAX, -INT64_MAX), 0)) return 26;
+        if (!success(guard_nested(ROWS, INT64_MIN, -3), 6148914691236517204LL)) return 27;
+        if (!success(guard_nested(ROWS, -13, -2), 12)) return 28;
     }
     return 0;
 }

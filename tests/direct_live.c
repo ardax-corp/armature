@@ -23,9 +23,8 @@ static int generated_frame(uintptr_t pc) {
 // row is retained directly, with no share or intermediate release.
 static H events, owners, row, shared, current;
 static H outer_length = 2;
-#ifdef MULTI_LIVE
-// (j + 1) * 3 reaches 0 and 3. Give the row four elements so that
-// flip(flip(-1)) reaches a valid index too.
+#if defined(MULTI_LIVE) || defined(BRANCH_LIVE)
+// Both variants use indices zero and three.
 static const H last = 3;
 #else
 static const H last = 1;
@@ -118,7 +117,14 @@ int main(void) {
 #ifdef CHECKED_LIVE
     if (BAD_LIVE == 9) live_at(ROWS, 1, INT64_MAX);
     if (BAD_LIVE == 10) live_twice(ROWS, 0, INT64_MAX);
-#ifdef MULTI_LIVE
+#ifdef BRANCH_LIVE
+    // Negation produces INT64_MAX, so the next call fails on addition.
+    if (BAD_LIVE == 11) live_twice(ROWS, 1, -INT64_MAX);
+    if (BAD_LIVE == 14) live_at(ROWS, 0, INT64_MIN);
+    if (BAD_LIVE == 15) live_twice(ROWS, 1, INT64_MIN);
+    if (BAD_LIVE == 16) live_join(1, ROWS, INT64_MIN);
+    if (BAD_LIVE == 17) live_join(0, ROWS, INT64_MIN);
+#elif defined(MULTI_LIVE)
     // First flip returns INT64_MAX - 1. Only the second multiply fails.
     if (BAD_LIVE == 11) live_twice(ROWS, 1, INT64_MAX / 3 - 1);
     if (BAD_LIVE == 14) live_at(ROWS, 0, INT64_MIN);
@@ -147,20 +153,25 @@ static int done(H expected) {
 }
 
 int main(void) {
-#if defined(MULTI_LIVE)
-    const H once = -1, twice = -1, second = -1, expected = 42;
+#if defined(BRANCH_LIVE)
+    // -3 maps to 3. The unselected (-3 + 1) - INT64_MAX would overflow.
+    // Each double call takes both branches in the opposite order.
+    const H start = -3, once = INT64_MAX - 1, twice = -INT64_MAX + 1;
+    const H second = INT64_MAX - 4, expected = -7;
+#elif defined(MULTI_LIVE)
+    const H start = 0, once = -1, twice = -1, second = -1, expected = 42;
 #elif defined(CHECKED_LIVE)
-    const H once = -1, twice = -2, second = -1, expected = -7;
+    const H start = 0, once = -1, twice = -2, second = -1, expected = -7;
 #else
-    const H once = 1, twice = 0, second = 1, expected = -7;
+    const H start = 0, once = 1, twice = 0, second = 1, expected = -7;
 #endif
     for (int copy = 0; copy != 2; ++copy) {
         shared = copy ? COPY : ROW;
-        H a = live_at(ROWS, 0, 0);
+        H a = live_at(ROWS, 0, start);
         if (a != 42 || !done(12345678)) return 1;
         H b = live_twice(ROWS, 0, twice);
         if (b != expected || !done(12345678)) return 2;
-        H c = live_join(0, ROWS, 0);
+        H c = live_join(0, ROWS, start);
         if (c != 9 || !done(123678)) return 3;
 #ifdef PRINT_LIVE
         if (!copy) printf("%" PRId64 "\n%" PRId64 "\n%" PRId64 "\n", a, b, c);

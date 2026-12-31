@@ -22,7 +22,11 @@ fn live_twice(Vec<Vec<int>> rows, int i, int j) -> int {
 
 #[inline(never)]
 fn live_join(bool first, Vec<Vec<int>> rows, int j) -> int {
-    let row = if first { rows[0] } else { rows[1] };
+    let row = if first {
+        rows[0]
+    } else {
+        rows[1]
+    };
     return row[flip(j)];
 }
 

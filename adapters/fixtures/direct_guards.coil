@@ -115,6 +115,38 @@ fn guard_shifts(Vec<Vec<int>> rows, int a, int b) -> int {
     return fetch_row(rows, 0)[checked_shifts(a, b)];
 }
 
+#[inline(never)]
+fn checked_early(int a, int b) -> int {
+    if b == 0 {
+        return a + 1;
+    }
+    return a / b;
+}
+
+#[inline(never)]
+fn guard_early(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_early(a, b)];
+}
+
+#[inline(never)]
+fn checked_nested(int a, int b) -> int {
+    let value = if a < 0 {
+        if b <= 0 {
+            a / b
+        } else {
+            a - b
+        }
+    } else {
+        a + b
+    };
+    return value * 2;
+}
+
+#[inline(never)]
+fn guard_nested(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_nested(a, b)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_add(rows, 1, 1).show())?;
@@ -128,4 +160,6 @@ fn main() {
     println(guard_div_rem(rows, 1, 1).show())?;
     println(guard_rem_add(rows, 1, 1).show())?;
     println(guard_shifts(rows, 1, 1).show())?;
+    println(guard_early(rows, 1, 1).show())?;
+    println(guard_nested(rows, 1, 0).show())?;
 }

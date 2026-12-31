@@ -1867,9 +1867,9 @@ loops and memory accesses inside the helper are unsupported.
 
 ### Check arithmetic while a row is live
 
-A scalar helper can combine multiple checked I64 operations in one
-straight-line expression. Operands may be parameters, integer literals
-or results of earlier operations. For example, `guard_add` in
+A scalar helper can combine checked I64 operations with conditional
+branches, early returns and nested joins. Operands may be parameters,
+integer literals or results of earlier operations. For example, `guard_add` in
 [direct_guards.coil](../adapters/fixtures/direct_guards.coil) calls
 `fetch_row(rows, 0)[checked_add(a, b)]`. Use the same ownership hooks
 as for a direct row read. No additional runtime entry is required.
@@ -1883,7 +1883,7 @@ as for a direct row read. No additional runtime entry is required.
 
 Integer `&`, `|` and `^` can be mixed with these operations. The caller
 checks the expression using nontrapping arithmetic and releases the row
-before the call if any operation will fail. The original helper runs
+before the call if an operation on the selected path will fail. The original helper runs
 once and reports the first failing operation at its own source location
 and MIR site. Otherwise the row stays live through the call. A valid
 arithmetic result outside the row still reports bounds failure (5) at
@@ -1895,12 +1895,19 @@ With `a = 4611686018427387904` and `b = 2`, addition succeeds and
 multiplication fails. Both cases release the row exactly once before
 the reporter runs.
 
+For a branching example, `checked_early` returns `a + 1` when `b == 0`
+and `a / b` otherwise. With `a = 0` and `b = 0`, the caller reads
+index 1. The unselected division by zero cannot trigger a release or
+a trap. In `checked_nested`, the selected branch supplies a value to
+a final multiplication. Overflow in that multiplication is reported
+at its own site.
+
 Run the [test caller](../tests/direct_guards.c) on Linux x86-64 after
 [building the host](#build-and-try-the-rust-host).
 
 ```sh
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
-roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts"
+roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested"
 target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
     adapters/fixtures/direct_guards.coil "$roots" x86_64 report --typed \
     --array-len test_length --array-borrow test_borrow --array-read test_read \
@@ -1912,9 +1919,11 @@ target/run-guards
 
 A successful run exits silently. To test trap reasons and release order,
 run `scripts/check-direct-guards.sh`. Several consecutive calls can each
-contain multiple checks. A checked helper must have one basic block and
-return an I64. Exponentiation, branches inside checked helpers and
-unwinding through runtime hooks remain unsupported.
+contain multiple checks. A checked helper must return an I64 on every
+path. Branches can test Boolean parameters or integer comparisons.
+The direct path supports acyclic control flow and joins of I64 and
+Boolean values. Loops, exponentiation, nested calls and unwinding
+through runtime hooks remain unsupported.
 
 ### Write scalar vectors directly
 

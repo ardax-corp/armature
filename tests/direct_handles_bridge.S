@@ -19,6 +19,8 @@ wrap GUARD_SUM_MUL, guard_sum_mul
 wrap GUARD_DIV_REM, guard_div_rem
 wrap GUARD_REM_ADD, guard_rem_add
 wrap GUARD_SHIFTS, guard_shifts
+wrap GUARD_EARLY, guard_early
+wrap GUARD_NESTED, guard_nested
 #elif defined(LIVE)
 wrap LIVE_AT, live_at
 wrap LIVE_TWICE, live_twice

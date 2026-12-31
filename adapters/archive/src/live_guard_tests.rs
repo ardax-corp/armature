@@ -1,30 +1,52 @@
 //! Compare the emitted failure predicate against short-circuiting scalar
 //! arithmetic. The wire evaluation itself always runs every instruction.
 use super::*;
-use compiler::native_mir::ValueId;
+use compiler::native_mir::{BlockId, MirBlock, MirCmpOp as Cmp, ValueId};
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Width { Bool, I32, I64 }
+use Width::{Bool, I32, I64};
 
 pub(super) fn fails(g: &Guard, x: i64, y: i64) -> bool {
-    // A nonzero caller base and a hole between arguments make accidental
-    // use of callee IDs visible. The second field distinguishes I32 flags
-    // from I64 words, even when both happen to hold zero or one.
-    let mut values = vec![(y, false), (42, false), (x, false)];
+    evaluate(g, (x, I64), (y, I64))
+}
+
+fn evaluate(g: &Guard, x: (i64, Width), y: (i64, Width)) -> bool {
+    // Reverse the caller IDs and leave a gap to detect uses of callee IDs.
+    let mut values = vec![y, (42, I64), x];
     let mut words = Vec::new();
     let mut next = 3;
     let mut slots = vec![2, 0];
     let condition = g.emit(&mut words, &mut next, &mut slots);
     assert_eq!(slots, [2, 0]);
-    assert_eq!(words.len() as i64, 3 * (next - 3));
-    for record in words.chunks_exact(3) {
-        let tag = record[0];
+    let mut stream = words.into_iter();
+    while let Some(tag) = stream.next() {
+        let operand = stream.next().unwrap();
         if tag == 1 {
-            assert_eq!(record[1], 3);
-            values.push((record[2], false));
+            let width = match operand {
+                1 => Bool,
+                2 => I32,
+                3 => I64,
+                _ => panic!("unexpected constant type {operand}"),
+            };
+            values.push((stream.next().unwrap(), width));
             continue;
         }
-        let (a, flag) = values[record[1] as usize];
-        let (b, other) = values[record[2] as usize];
-        assert_eq!(flag, other, "mixed widths at opcode {tag}");
-        assert!(!flag || matches!(tag, 25..=27), "expected I64 operands at opcode {tag}");
+        let (a, width) = values[operand as usize];
+        if tag == 70 {
+            assert_eq!(width, I32);
+            values.push((i64::from(a as u32), I64));
+            continue;
+        }
+        if tag == 72 {
+            assert_eq!(width, Bool);
+            assert!(matches!(a, 0 | 1));
+            values.push((a, I32));
+            continue;
+        }
+        let (b, other) = values[stream.next().unwrap() as usize];
+        assert_eq!(width, other, "mixed widths at opcode {tag}");
+        assert!(width == I64 || matches!(tag, 23 | 25..=28), "expected I64 at {tag}");
         let value = match tag {
             20 => a.wrapping_add(b),
             21 => a.wrapping_sub(b),
@@ -35,6 +57,12 @@ pub(super) fn fails(g: &Guard, x: i64, y: i64) -> bool {
             26 => a | b,
             27 => a ^ b,
             28 => i64::from(a != b),
+            29 => i64::from((a as u64) < b as u64),
+            30 => i64::from(a <= b),
+            31 => i64::from((a as u64) <= b as u64),
+            32 => i64::from(a > b),
+            33 => i64::from((a as u64) > b as u64),
+            34 => i64::from(a >= b),
             35 => i64::from((a as u64) >= b as u64),
             36 => a.wrapping_shl(b as u32),
             37 => a.wrapping_shr(b as u32),
@@ -44,11 +72,13 @@ pub(super) fn fails(g: &Guard, x: i64, y: i64) -> bool {
             45 => ((i128::from(a) * i128::from(b)) >> 64) as i64,
             _ => panic!("unexpected guard opcode {tag}"),
         };
-        values.push((value, flag || matches!(tag, 23 | 24 | 28 | 35)));
+        let result = if matches!(tag, 23 | 24 | 28..=35) { I32 } else { width };
+        values.push((value, result));
     }
+    assert_eq!(values.len() as i64, next);
     assert!((3..next).contains(&condition));
-    let (result, flag) = values[condition as usize];
-    assert!(flag && matches!(result, 0 | 1));
+    let (result, width) = values[condition as usize];
+    assert!(width == I32 && matches!(result, 0 | 1));
     result == 1
 }
 
@@ -164,4 +194,135 @@ fn trailing_bitwise_results_leave_the_failure_flag_intact() {
         bin(5, Bin::Xor, 4, 1),
     ], 5);
     compare(&g, |x, y| Some((x.checked_sub(i64::MIN)? & y) ^ x));
+}
+
+fn graph(blocks: u32, types: usize) -> MirFunc {
+    let mut f = MirFunc::new("branches");
+    f.params = vec![ValueId(1), ValueId(0)];
+    f.types = vec![Ty::I64; types];
+    f.ret_ty = Some(Ty::I64);
+    f.blocks.extend((1..blocks).map(|n| MirBlock::new(BlockId(n))));
+    f
+}
+
+fn comparison(dest: u32, op: Cmp, lhs: u32, rhs: u32) -> Inst {
+    Inst::Cmp { dest: ValueId(dest), op, ty: Ty::I64, lhs: ValueId(lhs), rhs: ValueId(rhs) }
+}
+
+fn branch(cond: u32, yes: u32, no: u32) -> Terminator {
+    Terminator::Br { cond: ValueId(cond), taken: BlockId(yes), not_taken: BlockId(no) }
+}
+
+fn ret(id: u32) -> Terminator {
+    Terminator::Return { lo: Some(ValueId(id)), hi: None, more: vec![] }
+}
+
+#[test]
+fn only_the_taken_return_path_can_fail() {
+    for op in [Cmp::Eq, Cmp::Ne, Cmp::Lt, Cmp::Le, Cmp::Gt, Cmp::Ge,
+               Cmp::ULt, Cmp::ULe, Cmp::UGt, Cmp::UGe] {
+        let mut f = graph(3, 6);
+        f.types[2] = Ty::Bool;
+        f.blocks[0].insts.push(comparison(2, op, 1, 0));
+        f.blocks[0].term = Some(branch(2, 2, 1));
+        f.blocks[1].term = Some(ret(1));
+        // A constant overflow exposes both false positives and false negatives.
+        f.blocks[2].insts = vec![literal(3, i64::MAX), literal(4, 1), bin(5, Bin::Add, 3, 4)];
+        f.blocks[2].term = Some(ret(5));
+        f.verify().unwrap();
+        compare(&guard(&f).unwrap(), |x, y| {
+            let (a, b) = (x as u64, y as u64);
+            let taken = match op {
+                Cmp::Eq => x == y, Cmp::Ne => x != y,
+                Cmp::Lt => x < y, Cmp::Le => x <= y,
+                Cmp::Gt => x > y, Cmp::Ge => x >= y,
+                Cmp::ULt => a < b, Cmp::ULe => a <= b,
+                Cmp::UGt => a > b, Cmp::UGe => a >= b,
+            };
+            (!taken).then_some(x)
+        });
+    }
+}
+
+fn phi(dest: u32, edges: [(u32, u32); 2]) -> Inst {
+    Inst::Phi {
+        dest: ValueId(dest), ty: Ty::I64,
+        args: edges.map(|(b, v)| (BlockId(b), ValueId(v))).to_vec(),
+    }
+}
+
+#[test]
+fn nested_joins_before_their_predecessors_feed_checked_multiply() {
+    // bb1 is the outer join, bb2 the inner join. Phi inputs deliberately
+    // list their predecessors in opposite orders.
+    let mut f = graph(7, 12);
+    f.types[3] = Ty::Bool;
+    f.types[4] = Ty::Bool;
+    f.blocks[0].insts = vec![literal(2, 0), comparison(3, Cmp::Lt, 1, 2)];
+    f.blocks[0].term = Some(branch(3, 3, 4));
+    f.blocks[3].insts.push(comparison(4, Cmp::Le, 0, 2));
+    f.blocks[3].term = Some(branch(4, 5, 6));
+    for (block, inst, dest) in [
+        (4, bin(5, Bin::Add, 1, 0), 1),
+        (5, bin(6, Bin::Div, 1, 0), 2),
+        (6, bin(7, Bin::Sub, 1, 0), 2),
+        (2, phi(8, [(6, 7), (5, 6)]), 1),
+    ] {
+        f.blocks[block].insts.push(inst);
+        f.blocks[block].term = Some(Terminator::Jump { dest: BlockId(dest) });
+    }
+    f.blocks[1].insts = vec![phi(9, [(2, 8), (4, 5)]), literal(10, 2), bin(11, Bin::Mul, 9, 10)];
+    f.blocks[1].term = Some(ret(11));
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    compare(&g, |x, y| {
+        let value = if x >= 0 { x.checked_add(y)? }
+            else if y <= 0 { x.checked_div(y)? }
+            else { x.checked_sub(y)? };
+        value.checked_mul(2)
+    });
+    assert!(!fails(&g, 1, 0)); // inactive division by zero
+    assert!(!fails(&g, i64::MIN, -4)); // inactive addition overflow
+    assert!(fails(&g, i64::MAX, 0)); // only the final multiply fails
+}
+
+#[test]
+fn cycles_in_a_helper_with_a_checked_exit_are_rejected() {
+    let mut f = graph(3, 4);
+    f.types[2] = Ty::Bool;
+    f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+    f.blocks[1].insts.push(comparison(2, Cmp::Eq, 1, 0));
+    f.blocks[1].term = Some(branch(2, 1, 2));
+    f.blocks[2].insts.push(bin(3, Bin::Add, 1, 0));
+    f.blocks[2].term = Some(ret(3));
+    f.verify().unwrap();
+    assert!(guard(&f).is_none());
+}
+
+#[test]
+fn boolean_parameter_and_join_preserve_the_selected_path() {
+    // if (if x < 0 { enabled } else { false }) { x / 0 } else { x }
+    let mut f = graph(6, 7);
+    for id in [0, 3, 4, 5] { f.types[id] = Ty::Bool; }
+    f.blocks[0].insts = vec![literal(2, 0), comparison(3, Cmp::Lt, 1, 2)];
+    f.blocks[0].term = Some(branch(3, 1, 2));
+    f.blocks[1].term = Some(Terminator::Jump { dest: BlockId(3) });
+    f.blocks[2].insts.push(Inst::Const { dest: ValueId(4), c: MirConst::Bool(false) });
+    f.blocks[2].term = Some(Terminator::Jump { dest: BlockId(3) });
+    f.blocks[3].insts.push(Inst::Phi {
+        dest: ValueId(5), ty: Ty::Bool,
+        args: vec![(BlockId(1), ValueId(0)), (BlockId(2), ValueId(4))],
+    });
+    f.blocks[3].term = Some(branch(5, 4, 5));
+    f.blocks[4].insts.push(bin(6, Bin::Div, 1, 2));
+    f.blocks[4].term = Some(ret(6));
+    f.blocks[5].term = Some(ret(1));
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    for enabled in [false, true] {
+        for x in [i64::MIN, -1, 0, i64::MAX] {
+            assert_eq!(evaluate(&g, (x, I64), (i64::from(enabled), Bool)),
+                       enabled && x < 0);
+        }
+    }
 }

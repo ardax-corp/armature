@@ -37,7 +37,7 @@ check_variant() {
         for obj in "$work/plain.o" "$work/checked.o"; do
             scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
         done
-        LC_ALL=C python3 -B - "${arch%+v}" "$work/run" "$work/checked.o" "$fixture" <<'PYTHON'
+        LC_ALL=C python3 -B - "${arch%+v}" "$work/run" "$work/checked.o" "$fixture" "$source" <<'PYTHON'
 from collections import Counter
 from pathlib import Path
 import re
@@ -50,9 +50,10 @@ import sys
 sys.path.insert(0, "testing")
 from elf_functions import functions
 
-arch, binary, obj, fixture = sys.argv[1:]
+arch, binary, obj, fixture, source = sys.argv[1:]
 multi = fixture == "direct_live_multi"
-checked = multi or fixture == "direct_live_checked"
+branch = fixture == "direct_live_branch"
+checked = branch or multi or fixture == "direct_live_checked"
 machine, opcode = {"x86_64": (62, "0f0b"), "aarch64": (183, "000020d4"),
                    "riscv64": (243, "73001000")}[arch]
 
@@ -66,19 +67,30 @@ assert sorted((int(lo, 16), int(hi, 16)) for lo, hi in frames) == sorted(
     (pc, pc + n) for pc, n in symbols.values()), (arch, frames, symbols)
 lines = {int(r[2], 0): int(r[1]) for r in map(str.split, readelf("-wL").splitlines())
          if len(r) >= 3 and r[0].endswith(fixture + ".coil") and r[1].isdigit()}
-reads = [15, 20, 26]
-borrows = [5, 25, 25]
-expected = {"fetch_row": [15, 20], "flip": [15, 20, 20, 26], "test_share": [15, 20],
-            "test_borrow": borrows, "test_retain": borrows, "test_read": reads,
+# An arm borrows on its indexing line. Its transfer retain is attributed
+# to the enclosing if, so those positions can differ after formatting.
+src = Path(source).read_text().splitlines()
+def line(fragment):
+    [number] = [i for i, text in enumerate(src, 1) if fragment in text]
+    return number
+
+reads = [line("rows, i)[flip(j)"), line("rows, i)[flip(flip"), line("row[flip(j)")]
+borrows = [line("return rows[i]"), line("rows[0]"), line("rows[1]")]
+retains = [borrows[0], line("let row = if first"), line("let row = if first")]
+expected = {"fetch_row": reads[:2], "flip": reads + [reads[1]], "test_share": reads[:2],
+            "test_borrow": borrows, "test_retain": retains, "test_read": reads,
             "test_length": reads + borrows, "report": reads + borrows,
-            "test_release": reads * 2 + [15, 20]}
+            "test_release": reads * 2 + reads[:2]}
 guards = expected["flip"] if checked else []
 if checked:
     # The failure path releases the owner, then invokes flip at its original
     # call site to report the failing operation in the helper itself.
     expected["test_release"] += guards
     expected["flip"] = guards * 2
-    expected["report"] += [10, 11] if multi else [10]
+    if branch:
+        expected["report"] += [11, 13, 13]
+    else:
+        expected["report"] += [10, 11] if multi else [10]
 calls = Counter((r[4], lines[int(r[0], 16) - (arch == "x86_64")])
                 for r in map(str.split, readelf("-Wr").splitlines())
                 if len(r) >= 5 and r[2] in {"R_X86_64_PLT32", "R_AARCH64_CALL26", "R_RISCV_CALL", "R_RISCV_CALL_PLT"})
@@ -93,7 +105,12 @@ assert traps == Counter(expected["report"] + guards), (arch, traps)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 cases = [(1, 5, 2)] + [(1234568, 5, 7)] * 2 + [(1234568, 5, 8)] * 2
 cases += [(12368, 5, 12)] * 2 + [(1, 5, 5), (1, 5, 8)]
-if checked:
+if branch:
+    # MAX fails on addition in the nonnegative arm, MIN on subtraction in
+    # the negative arm. In case 11 the second call switches arms and fails.
+    cases += [(123458, 1, 8)] * 3 + [(1238, 1, 8)] * 2
+    cases += [(123458, 1, 5)] * 2 + [(1238, 1, 5)] * 2
+elif checked:
     # No length/read of the inner row before overflow, even on the second flip.
     # INT64_MAX fails at the first operation even if its wrapped result
     # would overflow the multiply as well. Case 11 fails in flip number two.
@@ -119,6 +136,14 @@ check_variant direct_live_checked "$work/direct_live_checked.coil"
 # Keep caller line numbers unchanged while giving each operation a distinct line.
 sed -e 's/return j \^ 1;/let inc = j + 1;\n    return inc * 3;/' -e '12d' "$src" >"$work/direct_live_multi.coil"
 check_variant direct_live_multi "$work/direct_live_multi.coil"
+
+sed '/return j \^ 1;/c\
+    return if j < 0 {\
+        0 - j\
+    } else {\
+        (j + 1) - 9223372036854775807\
+    };' "$src" >"$work/direct_live_branch.coil"
+check_variant direct_live_branch "$work/direct_live_branch.coil"
 
 # Exponentiation is outside the supported checks.
 sed 's/j \^ 1/j ** 3/' "$src" >"$work/trapping.coil"

@@ -1,20 +1,26 @@
-//! Check straight-line integer helpers before entering them with a live
-//! owner. The predicate only decides whether to release first. The real
+//! Predict checked integer failures using nontrapping wire operations.
+//! Only checks in blocks reached by the actual arguments count. The real
 //! helper is responsible for reporting the first failing operation.
 use compiler::native_mir::{
-    MirBinOp as Bin, MirConst, MirFunc, MirInst as Inst, MirTy as Ty, MirUnaryOp, Terminator,
+    BlockId, MirBinOp as Bin, MirConst, MirFunc, MirInst as Inst, MirTy as Ty, MirUnaryOp,
+    Terminator, ValueId,
 };
+use std::collections::HashMap;
+use super::{BOOL_I32, ZEXT};
 
 #[derive(Clone, Copy)]
 enum Input {
     Slot(usize),
     Literal(i64),
+    Flag(bool),
 }
 
 struct Step {
     tag: i64,
     left: Input,
     right: Input,
+    // None for raw operations, including synthetic path and phi masks.
+    when: Option<Input>,
     used: bool,
 }
 
@@ -23,58 +29,183 @@ pub(super) struct Guard {
     steps: Vec<Step>,
 }
 
-// Assign consecutive slots to the arguments followed by nonliteral results.
-// The mapping is built once per helper, then reused at every call site.
+struct Builder<'a> {
+    f: &'a MirFunc,
+    values: Vec<Option<Input>>,
+    steps: Vec<Step>,
+    site: Option<i64>,
+}
+
+impl Builder<'_> {
+    fn push(&mut self, tag: i64, left: Input, right: Input, when: Option<Input>) -> Input {
+        let result = Input::Slot(self.f.params.len() + self.steps.len());
+        self.steps.push(Step { tag, left, right, when, used: false });
+        result
+    }
+
+    fn and(&mut self, a: Input, b: Input) -> Input {
+        match (a, b) {
+            (Input::Flag(true), v) | (v, Input::Flag(true)) => v,
+            (Input::Flag(false), _) | (_, Input::Flag(false)) => Input::Flag(false),
+            _ => self.push(AND, a, b, None),
+        }
+    }
+
+    fn get(&self, id: ValueId, ty: Ty) -> Option<Input> {
+        if self.f.ty(id) != ty { return None; }
+        self.values[id.index()]
+    }
+
+    // Every taken incoming edge has a one-bit flag. Exactly one is true
+    // at a reached join, so OR the masked incoming values without branches.
+    fn join(&mut self, block: BlockId, ty: Ty, args: &[(BlockId, ValueId)],
+            edges: &HashMap<(BlockId, BlockId), Input>) -> Option<Input> {
+        let mut result = None;
+        for &(pred, v) in args {
+            let flag = *edges.get(&(pred, block))?;
+            let mask = match ty {
+                Ty::Bool => flag,
+                Ty::I64 => {
+                    let bit = self.push(ZEXT, flag, flag, None);
+                    self.push(SUB, Input::Literal(0), bit, None)
+                }
+                _ => return None,
+            };
+            let part = self.and(mask, self.get(v, ty)?);
+            result = Some(match result {
+                None => part,
+                Some(prev) => self.push(OR, prev, part, None),
+            });
+        }
+        result
+    }
+
+    fn block(&mut self, id: BlockId, active: Input,
+             edges: &HashMap<(BlockId, BlockId), Input>) -> Option<()> {
+        for op in &self.f.block(id).insts {
+            let dest = op.dest();
+            let ty = self.f.ty(dest);
+            if self.values[dest.index()].is_some() { return None; }
+            let value = match op {
+                Inst::Const { c: MirConst::I64(n), .. } if ty == Ty::I64 => Input::Literal(*n),
+                Inst::Const { c: MirConst::Bool(v), .. } if ty == Ty::Bool => Input::Flag(*v),
+                Inst::Phi { ty: t, args, .. } if ty == *t => self.join(id, ty, args, edges)?,
+                Inst::Cmp { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::Bool =>
+                    self.push(super::compare(Ty::I64, *op).ok()?, self.get(*lhs, Ty::I64)?,
+                              self.get(*rhs, Ty::I64)?, None),
+                Inst::Bin { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::I64 => {
+                    let tag = match op {
+                        Bin::Add => ADD, Bin::Sub => SUB, Bin::Mul => MUL,
+                        Bin::Shl => SHL, Bin::Shr => ASHR, Bin::Div => DIV, Bin::Rem => REM,
+                        Bin::BitAnd => AND, Bin::BitOr => OR, Bin::Xor => XOR,
+                        _ => return None,
+                    };
+                    let when = if matches!(tag, AND | OR | XOR) { None } else {
+                        self.site.get_or_insert(i64::from(dest.0));
+                        Some(active)
+                    };
+                    self.push(tag, self.get(*lhs, ty)?, self.get(*rhs, ty)?, when)
+                }
+                Inst::Unary { op: MirUnaryOp::Neg, src, .. } if ty == Ty::I64 => {
+                    self.site.get_or_insert(i64::from(dest.0));
+                    self.push(SUB, Input::Literal(0), self.get(*src, ty)?, Some(active))
+                }
+                _ => return None,
+            };
+            self.values[dest.index()] = Some(value);
+        }
+        Some(())
+    }
+
+    // Visit each reachable block once after all of its predecessors. This
+    // handles nested joins without enumerating paths or trusting block IDs
+    // to be topologically sorted. Unreachable blocks and cycles fail closed.
+    fn walk(&mut self) -> Option<()> {
+        let f = self.f;
+        let mut edges = HashMap::new();
+        if f.blocks.len() == 1 {
+            self.block(f.entry, Input::Flag(true), &edges)?;
+            return self.check_return(f.entry);
+        }
+        let preds = f.preds();
+        if !preds[0].is_empty() { return None; }
+        let mut remaining: Vec<_> = preds.iter().map(Vec::len).collect();
+        let mut ready = vec![f.entry];
+        let mut visited = 0;
+        while let Some(id) = ready.pop() {
+            visited += 1;
+            let mut incoming = preds[id.index()].iter();
+            let mut active = match incoming.next() {
+                None => Input::Flag(true),
+                Some(&pred) => *edges.get(&(pred, id))?,
+            };
+            for &pred in incoming {
+                active = self.push(OR, active, *edges.get(&(pred, id))?, None);
+            }
+            self.block(id, active, &edges)?;
+            let mut send = |to: BlockId, flag| {
+                if edges.insert((id, to), flag).is_some() { return None; }
+                let left = remaining.get_mut(to.index())?;
+                *left = left.checked_sub(1)?;
+                if *left == 0 { ready.push(to); }
+                Some(())
+            };
+            match f.block(id).term.as_ref()? {
+                Terminator::Jump { dest } => send(*dest, active)?,
+                Terminator::Br { cond, taken, not_taken } => {
+                    let yes = self.and(active, self.get(*cond, Ty::Bool)?);
+                    let no = self.push(XOR, active, yes, None);
+                    send(*taken, yes)?;
+                    send(*not_taken, no)?;
+                }
+                _ => self.check_return(id)?,
+            }
+        }
+        (visited == f.blocks.len()).then_some(())
+    }
+
+    fn check_return(&self, id: BlockId) -> Option<()> {
+        let Terminator::Return { lo: Some(result), hi: None, more } = self.f.block(id).term.as_ref()?
+            else { return None };
+        self.get(*result, Ty::I64)?;
+        more.is_empty().then_some(())
+    }
+}
+
 pub(super) fn guard(f: &MirFunc) -> Option<Guard> {
-    let [b] = f.blocks.as_slice() else { return None };
-    if f.entry.index() != 0 || b.id != f.entry || f.ret_ty != Some(Ty::I64)
+    if f.entry.index() != 0 || f.blocks.is_empty() || f.ret_ty != Some(Ty::I64)
         || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
-        || f.params.iter().any(|&v| !matches!(f.ty(v), Ty::I64 | Ty::Bool | Ty::F64))
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
         || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()
     {
         return None;
     }
-    let Some(Terminator::Return { lo: Some(result), hi: None, more }) = &b.term else { return None };
-    if !more.is_empty() || f.ty(*result) != Ty::I64 { return None; }
-    let mut values = vec![None; f.types.len()];
-    for (i, v) in f.params.iter().enumerate() {
-        if f.ty(*v) == Ty::I64 { values[v.index()] = Some(Input::Slot(i)); }
-    }
-    let mut steps: Vec<Step> = Vec::with_capacity(b.insts.len());
-    let mut site = None;
-    for op in &b.insts {
-        let dest = op.dest();
-        if f.ty(dest) != Ty::I64 || values[dest.index()].is_some() { return None; }
-        let (tag, left, right) = match op {
-            Inst::Const { c: MirConst::I64(n), .. } => {
-                values[dest.index()] = Some(Input::Literal(*n));
-                continue;
-            }
-            Inst::Bin { op, ty: Ty::I64, lhs, rhs, .. } => {
-                let tag = match op {
-                    Bin::Add => ADD, Bin::Sub => SUB, Bin::Mul => MUL,
-                    Bin::Shl => SHL, Bin::Shr => ASHR, Bin::Div => DIV, Bin::Rem => REM,
-                    Bin::BitAnd => AND, Bin::BitOr => OR, Bin::Xor => XOR,
-                    _ => return None,
-                };
-                (tag, values[lhs.index()]?, values[rhs.index()]?)
-            }
-            Inst::Unary { op: MirUnaryOp::Neg, src, .. } =>
-                (SUB, Input::Literal(0), values[src.index()]?),
+    let mut plan = Builder { f, values: vec![None; f.types.len()], steps: Vec::new(), site: None };
+    for (i, &v) in f.params.iter().enumerate() {
+        let arg = Input::Slot(i);
+        plan.values[v.index()] = match f.ty(v) {
+            Ty::I64 => Some(arg),
+            Ty::Bool => Some(plan.push(BOOL_I32, arg, arg, None)),
+            Ty::F64 => None,
             _ => return None,
         };
-        if !matches!(tag, AND | OR | XOR) { site.get_or_insert(i64::from(dest.0)); }
-        for operand in [left, right] {
-            if let Input::Slot(i) = operand && i >= f.params.len() {
-                steps[i - f.params.len()].used = true;
+    }
+    plan.walk()?;
+    let site = plan.site?;
+    // Keep every checked operation, but only the data and conditions its
+    // predicate needs. The real helper computes the final return value.
+    let mut steps = plan.steps;
+    for i in (0..steps.len()).rev() {
+        let s = &steps[i];
+        if s.used || s.when.is_some() {
+            for input in [Some(s.left), Some(s.right), s.when] {
+                if let Some(Input::Slot(j)) = input && j >= f.params.len() {
+                    steps[j - f.params.len()].used = true;
+                }
             }
         }
-        values[dest.index()] = Some(Input::Slot(f.params.len() + steps.len()));
-        steps.push(Step { tag, left, right, used: false });
     }
-    values[result.index()]?;
-    Some(Guard { site: site?, steps })
+    Some(Guard { site, steps })
 }
 
 // Wire tags from adapters/typed.h. A comparison yields an I32 suitable
@@ -105,21 +236,30 @@ impl Guard {
     pub fn emit(&self, out: &mut Vec<i64>, next: &mut i64, slots: &mut Vec<i64>) -> i64 {
         let mut emit = |tag, a, b| {
             let id = *next;
-            out.extend([tag, a, b]);
+            out.extend([tag, a]);
+            if !matches!(tag, ZEXT | BOOL_I32) { out.push(b); }
             *next += 1;
             id
         };
         let arguments = slots.len();
         let mut failed = None;
         for (pos, step) in self.steps.iter().enumerate() {
-            if !step.used && matches!(step.tag, AND | OR | XOR) {
+            if !step.used && step.when.is_none() {
                 if pos < self.scratch() { slots.push(0); }
                 continue;
             }
             let mut read = |v| match v {
                 Input::Slot(i) => slots[i],
                 Input::Literal(n) => emit(CONST, I64, n),
+                Input::Flag(v) => emit(CONST, 2, i64::from(v)),
             };
+            let Some(active) = step.when else {
+                let x = read(step.left);
+                let y = if matches!(step.tag, ZEXT | BOOL_I32) { x } else { read(step.right) };
+                slots.push(emit(step.tag, x, y));
+                continue;
+            };
+            let mask = if matches!(active, Input::Flag(true)) { None } else { Some(read(active)) };
             // A constant offset needs one comparison. A wider delta
             // allows subtraction of MIN during compilation.
             let offset = match (step.tag, step.left, step.right) {
@@ -152,7 +292,6 @@ impl Guard {
                 }
             } else {
                 match step.tag {
-                    AND | OR | XOR => continue,
                     SHL | ASHR => {
                         let width = emit(CONST, I64, 64);
                         emit(UGE, y, width)
@@ -191,6 +330,7 @@ impl Guard {
                     _ => unreachable!(),
                 }
             };
+            let bit = match mask { Some(m) => emit(AND, m, bit), None => bit };
             failed = Some(match failed {
                 None => bit,
                 Some(previous) => emit(OR, previous, bit),
