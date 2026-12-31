@@ -1,0 +1,140 @@
+// Algebraic identities with an existing result operand. No width table,
+// new literals or backwards searches are needed on the CSE path.
+use armature::ir::{Binary, Node, Width, is_comparison, is_shift};
+
+const OTHER = 0;
+
+const ZERO = 1;
+
+const ONE = 2;
+
+const ONES = 3;
+
+const MASKED_ZERO = 4;
+
+fn literal(Node node) -> int {
+    if let Node::WideConst(lo, hi) = node {
+        if hi == 0 && lo == 0 {
+            return ZERO;
+        }
+        if hi == 0 && lo == 1 {
+            return ONE;
+        }
+        if hi == -1 && lo == -1 {
+            return ONES;
+        }
+        // Only the low seven bits contribute to a wide shift count.
+        return if (lo & 127) == 0 {
+            MASKED_ZERO
+        } else {
+            OTHER
+        };
+    }
+    if let Node::Const(w, n) = node {
+        if w == Width::Bool {
+            return if n == 0 {
+                ZERO
+            } else {
+                ONES
+            };
+        }
+        let mask = 63;
+        if w == Width::I32 {
+            n = (n << 32) >> 32;
+            mask = 31;
+        } else if w == Width::I128 {
+            // A single-limb I128 constant is sign extended.
+            mask = 127;
+        } else if w != Width::I64 {
+            return OTHER;
+        }
+        if n == 0 {
+            return ZERO;
+        }
+        if n == 1 {
+            return ONE;
+        }
+        if n == -1 {
+            return ONES;
+        }
+        if (n & mask) == 0 {
+            return MASKED_ZERO;
+        }
+    }
+    return OTHER;
+}
+
+/// For a verified Apply, return an equivalent operand or -1. Inspect
+/// literals only in the current call region. Parameters and older IDs
+/// can still be returned because they are already used by this Apply.
+fn identity(Vec<Node> nodes, int params, int start, Binary op, int a, int b) -> int {
+    if (a < start && b < start) || is_comparison(op) {
+        return -1;
+    }
+    let right = if b >= start {
+        literal(nodes[b - params])
+    } else {
+        OTHER
+    };
+    // The total remainder of x by zero is x. Division by zero yields
+    // all ones, so even a zero dividend cannot be discarded in general.
+    if op == Binary::Sub {
+        return if right == ZERO {
+            a
+        } else {
+            -1
+        };
+    }
+    if op == Binary::DivS || op == Binary::DivU {
+        return if right == ONE {
+            a
+        } else {
+            -1
+        };
+    }
+    let left = if a >= start {
+        literal(nodes[a - params])
+    } else {
+        OTHER
+    };
+    if left == OTHER && right == OTHER {
+        return -1;
+    }
+    if is_shift(op) {
+        if right == ZERO || right == MASKED_ZERO || left == ZERO {
+            return a;
+        }
+        if left == ONES && (op == Binary::ShrS || op == Binary::RotL || op == Binary::RotR) {
+            return a;
+        }
+    } else if op == Binary::RemS || op == Binary::RemU {
+        if right == ZERO || left == ZERO {
+            return a;
+        }
+    } else if op == Binary::Add || op == Binary::Xor || op == Binary::Or {
+        if right == ZERO || (op == Binary::Or && left == ONES) {
+            return a;
+        }
+        if left == ZERO || (op == Binary::Or && right == ONES) {
+            return b;
+        }
+    } else if op == Binary::And ||
+              op == Binary::Mul ||
+              op == Binary::MulHighS ||
+              op == Binary::MulHighU {
+        let neutral = if op == Binary::And {
+            ONES
+        } else if op == Binary::Mul {
+            ONE
+        } else {
+            -1
+        };
+        if left == ZERO || right == neutral {
+            return a;
+        }
+        if right == ZERO || left == neutral {
+            return b;
+        }
+    }
+    return -1;
+}

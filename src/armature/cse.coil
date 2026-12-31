@@ -6,6 +6,8 @@ use armature::ir::Width;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Unary;
+use armature::ir::is_flag_word;
+use armature::identities::identity;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -40,8 +42,16 @@ fn same(Node a, Node b) -> bool {
 // chosen by the frontend for instruction selection.
 fn key(Node node) -> int {
     return match node {
-        Node::Const(_, n) => n & 63,
-        Node::WideConst(lo, hi) => (lo ^ hi) & 63,
+        // Bit 6 marks possible identity operands. Every supported
+        // integer width has at least five shift-count bits. A literal
+        // with any other low pattern cannot be zero, one, all ones
+        // or a multiple of its width.
+        Node::Const(_, n) => if (n & 31) <= 1 || (n & 31) == 31 {
+            (n & 63) | 64
+        } else {
+            n & 63
+        },
+        Node::WideConst(lo, hi) => ((lo ^ hi) & 63) | 64,
         Node::Apply(_, x, y) => ((x ^ y) * 7 + (x & y)) & 63,
         Node::Unary(op, x) => if op == Unary::Sqrt {
             -1
@@ -54,6 +64,9 @@ fn key(Node node) -> int {
             Conversion::MixedBits(_) => (x + 29) & 63,
             Conversion::Truncate => (x + 37) & 63,
             Conversion::ZeroExtend => (x + 41) & 63,
+            Conversion::SignExtend => (x + 43) & 63,
+            Conversion::BoolToI32 => (x + 47) & 63,
+            Conversion::ToBool => (x + 53) & 63,
             default => -1,
         },
         Node::Word(x, index) => (x + index + 31) & 63,
@@ -133,6 +146,18 @@ fn original_bits(Vec<Node> nodes, int params, int start, Conversion kind, int x)
     if x < start {
         return -1;
     }
+    if kind == Conversion::ToBool {
+        return source(nodes, params, start, x, Conversion::BoolToI32);
+    }
+    if kind == Conversion::BoolToI32 {
+        let value = source(nodes, params, start, x, Conversion::ToBool);
+        // Converting an arbitrary word to Bool loses all but its truth
+        // value. Only forward an I32 already known to be zero or one.
+        if value >= start && is_flag_word(nodes, params, value) {
+            return value;
+        }
+        return -1;
+    }
     if kind != Conversion::Truncate {
         // Only these bit-preserving conversions are their own inverses.
         return match kind {
@@ -165,6 +190,23 @@ fn original_bits(Vec<Node> nodes, int params, int start, Conversion kind, int x)
     return -1;
 }
 
+fn repeated_unary(Vec<Node> nodes, int params, int start, Unary op, int x) -> int {
+    if x >= start {
+        if let Node::Unary(inner, value) = nodes[x - params] {
+            if op == inner {
+                return match op {
+                    Unary::ByteSwap => value,
+                    Unary::Not => value,
+                    Unary::FloatNeg => value,
+                    Unary::FloatAbs => x,
+                    default => -1,
+                };
+            }
+        }
+    }
+    return -1;
+}
+
 shared class Candidates {
     pub slots: Vec<int>,
 }
@@ -178,11 +220,14 @@ fn scratch() -> Candidates {
 }
 
 fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
-    if b.nodes.len() < 2 {
+    if b.nodes.len() == 0 {
         return None;
     }
     let params = b.params.len();
     let start = params;
+    // A single bit per ID modulo 64 avoids inspecting operand nodes in
+    // arithmetic chains. Collisions only trigger an exact literal check.
+    let literals = 0;
     let ids: Vec<int> = Vec::new();
     let out = new Block(b.params, Vec::new(), Exit::Unset);
     for i in 0..b.nodes.len() {
@@ -196,7 +241,12 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
         if slot == -2 {
             // Don't introduce a new live range across a call.
             start = id + 1;
+            literals = 0;
         } else if slot >= 0 {
+            if slot >= 64 {
+                literals = literals | (1 << (id & 63));
+                slot = slot & 63;
+            }
             let previous = table.slots[slot] - base;
             let nodes = if ids.len() == 0 {
                 b.nodes
@@ -209,8 +259,17 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
             let replacement = -1;
             if let Node::Convert(kind, x) = node {
                 replacement = original_bits(nodes, params, start, kind, x);
-            } else if let Node::Apply(Binary::Or, a, b) = node {
-                replacement = reassembled(nodes, params, start, a, b);
+            } else if let Node::Apply(op, a, b) = node {
+                if a == b && (op == Binary::And || op == Binary::Or) {
+                    replacement = a;
+                } else if literals != 0 && (literals & ((1 << (a & 63)) | (1 << (b & 63)))) != 0 {
+                    replacement = identity(nodes, params, start, op, a, b);
+                }
+                if replacement < 0 && op == Binary::Or {
+                    replacement = reassembled(nodes, params, start, a, b);
+                }
+            } else if let Node::Unary(op, x) = node {
+                replacement = repeated_unary(nodes, params, start, op, x);
             } else if let Node::Word(pair, index) = node {
                 if pair >= start {
                     replacement = match nodes[pair - params] {

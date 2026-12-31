@@ -855,6 +855,34 @@ root, and word packing and extraction. It recognizes swapped operands
 for commutative operations. A match also lets later expressions reuse
 the shared result. Value IDs can change.
 
+The pass also removes operations that always return an existing operand,
+even when the other input is unknown at compile time. For instance,
+`x * 1` followed by `x | x` can return the original parameter directly.
+Use `transform_many(f, [reuse_values, remove_unused])?` to discard the
+unused literal as well. The [scalar pipelines](pipeline.md) already run
+these passes in order.
+
+| Operation | When the pass reuses a value |
+| --- | --- |
+| Integer addition and subtraction | Add zero on either side or subtract zero |
+| Integer products | Multiply by one, or reuse zero for a zero input to a low or high product |
+| Integer division and remainder | Divide by one, take a remainder by zero, or take the remainder of zero |
+| Integer or Boolean logic | AND with all ones, OR or XOR with zero, AND with zero, OR with all ones, or both operands identical for AND and OR |
+| Shifts and rotations | A masked distance of zero, a zero input, or all ones rotated or shifted right arithmetically |
+| Repeated unary operations | Two byte swaps, Boolean negations or floating sign flips cancel. A second floating absolute value reuses the first |
+
+For I32 only the low 32 bits of a literal count. For I128 both words
+matter except for the shift or rotation distance, which uses the low
+seven bits. Remainder follows Armature's [total arithmetic](#division-and-remainder).
+In particular, `x % 0` returns `x`. A frontend's explicit checks remain
+in the graph. Calls and stores still execute when their results become
+unused, for example when multiplying the result of a call by zero.
+
+`ToBool(BoolToI32(flag))` returns the original Boolean. In the other
+direction, an integer comparison produces a normalized I32, so converting
+it to Bool and back can reuse the comparison. An arbitrary integer still
+requires normalization.
+
 A field read from a pair constructed in the same block can use the
 original field ID directly. For example, `Node::Word(pair, 1)` reuses
 `y` when `pair` was produced by `Node::Words(x, y)` or by the I128
@@ -871,8 +899,8 @@ lets subsequent reads reuse the original I32 IDs. The match checks
 the shift width, field order and source IDs. A sign-extended low field
 can overlap the upper bits, so it cannot use this rule.
 
-Repeated bitcasts, record bit transfers, truncations and zero extensions
-can share an ID. Two inverse bit transfers cancel only when their types
+Repeated bitcasts, record bit transfers, truncations, Boolean conversions
+and integer sign and zero extensions can share an ID. Two inverse bit transfers cancel only when their types
 agree. Truncating a sign- or zero-extended I32 recovers that I32.
 These rules leave numeric precision changes intact, including a demotion
 followed by promotion.
@@ -883,7 +911,22 @@ addresses, floating-point arithmetic and numeric float conversions
 stay separate.
 A 64-entry table bounds lookup storage for the whole graph. Collisions
 can evict a candidate, so the pass may leave some duplicates. It builds
-an ID map only for blocks where it finds a match.
+an ID map only for blocks where it finds a match. A 64-bit mask tracks
+possible literal operands. A mask hit still requires a check of the
+actual value and width.
+
+Run `scripts/check-identities.sh --cross` on Linux with Clang, LLD,
+binutils and QEMU to compare the [four example functions](../testing/identities.coil)
+before and after `reuse_values` and `remove_unused`. The test checks
+outputs, call counts and stores for 4,217 pairs of inputs per target.
+The table sums the ELF function sizes in bytes, excluding alignment and
+metadata. These examples deliberately contain long chains of identities.
+
+| Target | Original | After both passes |
+| --- | ---: | ---: |
+| x86-64 | 843 | 254 |
+| AArch64 | 856 | 316 |
+| RV64 | 1,696 | 348 |
 
 ## Validate and optimize
 

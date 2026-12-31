@@ -1,3 +1,5 @@
+use armature::ir::Unary;
+use armature::passes::remove_unused;
 use tests::assert;
 use armature::cse::reuse_values;
 use armature::cse::reuse_graph_values;
@@ -216,4 +218,80 @@ test("only inverse conversions in the same call region cancel") {
         f.output = f.push(Node::Convert(Conversion::Bitcast, x));
         assert!((transform(f, reuse_values)?).output != 0);
     }
+}
+
+test("repeated exact unary operations cancel or reuse the original result") {
+    for (w, op) in [
+        (Width::I32, Unary::ByteSwap),
+        (Width::I64, Unary::ByteSwap),
+        (Width::I128, Unary::ByteSwap),
+        (Width::Bool, Unary::Not),
+        (Width::F32, Unary::FloatNeg),
+        (Width::F64, Unary::FloatNeg),
+        (Width::F32, Unary::FloatAbs),
+        (Width::F64, Unary::FloatAbs),
+    ] {
+        let f = Function::new([w], w);
+        let first = f.push(Node::Unary(op, 0));
+        f.output = f.push(Node::Unary(op, first));
+        let reused = transform(f, reuse_values)?;
+        let compact = transform(reused, remove_unused)?;
+        if op == Unary::FloatAbs {
+            assert!(
+                compact.nodes.len() == 1 &&
+                compact.nodes[0] == Node::Unary(op, 0) &&
+                compact.output == 1,
+            );
+        } else {
+            assert!(compact.nodes.len() == 0 && compact.output == 0);
+        }
+        let g = Function::new([w], w);
+        let prior = g.push(Node::Unary(op, 0));
+        let _ = g.push(Node::Direct("tick", [], Width::I64));
+        g.output = g.push(Node::Unary(op, prior));
+        assert!((transform(g, reuse_values)?).nodes == g.nodes);
+    }
+}
+
+test("counting the bits of a count and taking two roots remain distinct operations") {
+    for (w, op) in [
+        (Width::I32, Unary::Ctz),
+        (Width::I64, Unary::Clz),
+        (Width::I128, Unary::PopCount),
+        (Width::F32, Unary::Sqrt),
+    ] {
+        let f = Function::new([w], w);
+        let first = f.push(Node::Unary(op, 0));
+        f.output = f.push(Node::Unary(op, first));
+        assert!((transform(f, reuse_values)?).nodes == f.nodes);
+    }
+}
+
+test("a Boolean round trip cancels only when the original word was normalized") {
+    let flag = Width::Bool;
+    let word = Width::I32;
+    let f = Function::new([flag], flag);
+    let x = f.push(Node::Convert(Conversion::BoolToI32, 0));
+    f.output = f.push(Node::Convert(Conversion::ToBool, x));
+    assert!((transform(f, reuse_values)?).output == 0);
+    for w in [word, Width::I64, Width::I128] {
+        let g = Function::new([w], word);
+        let y = g.push(Node::Convert(Conversion::ToBool, 0));
+        g.output = g.push(Node::Convert(Conversion::BoolToI32, y));
+        assert!((transform(g, reuse_values)?).nodes == g.nodes);
+        let cmp = g.push(Node::Apply(Binary::Ne, 0, 0));
+        let z = g.push(Node::Convert(Conversion::ToBool, cmp));
+        g.output = g.push(Node::Convert(Conversion::BoolToI32, z));
+        assert!((transform(g, reuse_values)?).output == cmp);
+    }
+}
+
+test("a normalized word on the far side of a call is not kept live to cancel a round trip") {
+    let w = Width::I32;
+    let f = Function::new([w, w], w);
+    let cmp = f.push(Node::Apply(Binary::LtS, 0, 1));
+    let _ = f.push(Node::Direct("tick", [], w));
+    let flag = f.push(Node::Convert(Conversion::ToBool, cmp));
+    f.output = f.push(Node::Convert(Conversion::BoolToI32, flag));
+    assert!((transform(f, reuse_values)?).nodes == f.nodes);
 }

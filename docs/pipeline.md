@@ -41,7 +41,8 @@ fn main() {
 ## Choosing the order
 
 - `scalar_functions(slots)` folds constants, optionally promotes private
-  slots, reduces divisions by constants, reuses common expressions and
+  slots, reduces divisions by constants, [reuses common expressions and
+  simplifies identities](typed.md#reusing-common-subexpressions) and
   removes unused values.
 - `scalar_graphs(slots)` also propagates branch conditions, bypasses jumps
   and merges blocks immediately after constant folding. This is the scalar

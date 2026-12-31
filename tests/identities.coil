@@ -1,0 +1,231 @@
+use tests::assert;
+use armature::cse::reuse_values;
+use armature::cse::reuse_graph_values;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+
+// Value 0 is dynamic, 1 is the literal and 2 is the original operation.
+fn check(Width w, Binary op, Node literal, bool reversed, int expected) {
+    let f = Function::new([w], w);
+    let _ = f.push(literal);
+    f.output = f.push(
+        if reversed {
+            Node::Apply(op, 1, 0)
+        } else {
+            Node::Apply(op, 0, 1)
+        },
+    );
+    let out = match transform(f, reuse_values) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "invalid identity transformation";
+        },
+    };
+    assert!(out.output == expected);
+    if expected == 2 {
+        assert!(out.nodes == f.nodes);
+    } else {
+        assert!(out.nodes.len() == 1 && out.nodes[0] == literal);
+    }
+}
+
+test("neutral and absorbing operands work in either order at the declared width") {
+    for w in [Width::I32, Width::I64, Width::I128, Width::Bool] {
+        let zero = Node::Const(w, 0);
+        let one = Node::Const(w, 1);
+        let ones = Node::Const(w, -1);
+        if w == Width::Bool {
+            ones = one;
+        } else if w == Width::I32 {
+            zero = Node::Const(w, 0x100000000);
+            one = Node::Const(w, 0x100000001);
+            ones = Node::Const(w, 0xffffffff);
+        } else if w == Width::I128 {
+            zero = Node::WideConst(0, 0);
+            one = Node::WideConst(1, 0);
+            ones = Node::WideConst(-1, -1);
+        }
+        for reverse in [false, true] {
+            check(w, Binary::And, ones, reverse, 0)?;
+            check(w, Binary::And, zero, reverse, 1)?;
+            check(w, Binary::Or, zero, reverse, 0)?;
+            check(w, Binary::Or, ones, reverse, 1)?;
+            check(w, Binary::Xor, zero, reverse, 0)?;
+            check(w, Binary::Xor, ones, reverse, 2)?;
+            if w != Width::Bool {
+                check(w, Binary::Add, zero, reverse, 0)?;
+                check(w, Binary::Mul, zero, reverse, 1)?;
+                check(w, Binary::Mul, one, reverse, 0)?;
+            }
+        }
+        if w != Width::Bool {
+            check(w, Binary::Sub, zero, false, 0)?;
+            check(w, Binary::Sub, zero, true, 2)?;
+            for op in [Binary::DivS, Binary::DivU] {
+                check(w, op, one, false, 0)?;
+                check(w, op, one, true, 2)?;
+                check(w, op, zero, false, 2)?;
+            }
+        }
+    }
+}
+
+test("a single idempotent operation can return a parameter directly") {
+    for w in [Width::I32, Width::I64, Width::I128, Width::Bool] {
+        for op in [Binary::And, Binary::Or] {
+            let f = Function::new([w], w);
+            f.output = f.push(Node::Apply(op, 0, 0));
+            let out = transform(f, reuse_values)?;
+            assert!(out.output == 0 && out.nodes.len() == 0);
+        }
+    }
+}
+
+test("shift and rotation identities use the masked distance on the right only") {
+    for w in [Width::I32, Width::I64, Width::I128] {
+        let bits = match w {
+            Width::I32 => 32,
+            Width::I64 => 64,
+            default => 128,
+        };
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS, Binary::RotL, Binary::RotR] {
+            for n in [0, bits, -bits, bits / 2, bits + 1, -1] {
+                let count = if w == Width::I128 {
+                    Node::WideConst(n, 123)
+                } else {
+                    Node::Const(w, n)
+                };
+                let expected = if n % bits == 0 {
+                    0
+                } else {
+                    2
+                };
+                check(w, op, count, false, expected)?;
+                if n == bits {
+                    check(w, op, count, true, 2)?;
+                }
+            }
+        }
+    }
+}
+
+test("the high half of a literal can rule out a narrow identity") {
+    let w = Width::I128;
+    check(w, Binary::Add, Node::WideConst(0, 1), false, 2)?;
+    check(w, Binary::Mul, Node::WideConst(1, -1), true, 2)?;
+    check(w, Binary::Mul, Node::WideConst(0, 1), false, 2)?;
+    check(w, Binary::And, Node::WideConst(-1, 0), false, 2)?;
+    check(w, Binary::Or, Node::WideConst(-1, 0), true, 2)?;
+    check(Width::I64, Binary::And, Node::Const(Width::I64, 0xffffffff), false, 2)?;
+    check(Width::I64, Binary::Add, Node::Const(Width::I64, 0x100000000), true, 2)?;
+}
+
+test("graph identities remap dependent calls and edges without dropping effects") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let x = entry.push(Node::Apply(Binary::Add, 1, zero));
+    let y = entry.push(Node::Apply(Binary::Or, x, 1));
+    let a = entry.push(Node::Direct("read", [y], w));
+    let mask = entry.push(Node::Const(w, 0));
+    let ignored = entry.push(Node::Apply(Binary::And, a, mask));
+    let _ = entry.push(Node::Store(0, ignored));
+    let b = entry.push(Node::Direct("read", [x], w));
+    let test = entry.push(Node::Direct("ready", [b, ignored], Width::Bool));
+    let cond = entry.push(Node::Apply(Binary::And, test, test));
+    entry.exit = Exit::Branch(cond, new Edge(1, [b]), new Edge(2, [ignored]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(yes.push(Node::Apply(Binary::Or, 0, 0)));
+    let no = Block::new([w]);
+    no.exit = Exit::Return(0);
+    let g = new Graph([entry, yes, no], w);
+    let out = transform_graph(g, reuse_graph_values)?;
+    let nodes = out.blocks[0].nodes;
+    assert!(nodes.len() == 6);
+    assert!(nodes[0] == Node::Const(w, 0));
+    assert!(nodes[1] == Node::Direct("read", [1], w));
+    assert!(nodes[2] == Node::Const(w, 0));
+    assert!(nodes[3] == Node::Store(0, 4));
+    assert!(nodes[4] == Node::Direct("read", [1], w));
+    assert!(nodes[5] == Node::Direct("ready", [6, 4], Width::Bool));
+    if let Exit::Branch(cond, yes, no) = out.blocks[0].exit {
+        assert!(cond == 7);
+        assert!(yes.target == 1 && yes.args.len() == 1 && yes.args[0] == 6);
+        assert!(no.target == 2 && no.args.len() == 1 && no.args[0] == 4);
+    } else {
+        assert!(false);
+    }
+    assert!(out.blocks[1].nodes.len() == 0 && out.blocks[1].exit == Exit::Return(0));
+    assert!(g.blocks[0].nodes.len() == 10 && g.blocks[1].nodes.len() == 1);
+}
+
+test("total remainder and high products preserve the special zero cases") {
+    for w in [Width::I32, Width::I64, Width::I128] {
+        let zero = Node::Const(w, 0);
+        for op in [Binary::RemS, Binary::RemU] {
+            check(w, op, zero, false, 0)?;
+            check(w, op, zero, true, 1)?;
+        }
+        for op in [Binary::MulHighS, Binary::MulHighU] {
+            check(w, op, zero, false, 1)?;
+            check(w, op, zero, true, 1)?;
+            check(w, op, Node::Const(w, 1), false, 2)?;
+        }
+        for op in [Binary::DivS, Binary::DivU] {
+            check(w, op, zero, true, 2)?;
+        }
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS, Binary::RotL, Binary::RotR] {
+            check(w, op, zero, true, 1)?;
+            let expected = if op == Binary::Shl || op == Binary::ShrU {
+                2
+            } else {
+                1
+            };
+            check(w, op, Node::Const(w, -1), true, expected)?;
+        }
+    }
+}
+
+test("candidate bits wrap at 64 and collisions still require exact values") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    for i in 0..62 {
+        let _ = f.push(Node::Const(w, 1000 + i));
+    }
+    let zero = f.push(Node::Const(w, 0));
+    let one = f.push(Node::Const(w, 1));
+    for i in 0..62 {
+        let _ = f.push(Node::Const(w, 2000 + i));
+    }
+    let two = f.push(Node::Const(w, 2));
+    let three = f.push(Node::Const(w, 3));
+    let x = f.push(Node::Apply(Binary::Add, 0, zero));
+    let y = f.push(Node::Apply(Binary::Mul, one, x));
+    let z = f.push(Node::Apply(Binary::Add, two, y));
+    f.output = f.push(Node::Apply(Binary::Mul, z, three));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 130);
+    assert!(out.nodes[128] == Node::Apply(Binary::Add, two, 0));
+    assert!(out.nodes[129] == Node::Apply(Binary::Mul, 129, three));
+}
+
+test("literal matching starts fresh after a call even with an earlier matching candidate") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let prior = f.push(Node::Const(w, 0));
+    let value = f.push(Node::Direct("read", [0], w));
+    let after = f.push(Node::Const(w, 0));
+    let x = f.push(Node::Apply(Binary::Add, value, prior));
+    f.output = f.push(Node::Apply(Binary::Add, x, after));
+    let out = transform(f, reuse_values)?;
+    assert!(out.output == x && out.nodes.len() == 4);
+    assert!(out.nodes[3] == Node::Apply(Binary::Add, value, prior));
+}
