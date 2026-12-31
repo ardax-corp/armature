@@ -68,6 +68,19 @@ jobs:
           for arch in aarch64 riscv64; do
             scripts/run-linux-fixture.sh "$arch" "target/$arch-precision" tests/precision.c "target/$arch-precision.o"
           done
+      - name: Check switch and vector reduction graphs
+        env:
+          COIL_STDLIB: .tools/stdlib/src
+          ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
+        run: |
+          scripts/check-switches.sh --cross
+          scripts/check-vector-reductions.sh --cross
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graph-fixtures
+          path: target/graph-fixtures/*.o
+          if-no-files-found: error
+          retention-days: 1
       - run: scripts/check-section-calls.sh
       - run: scripts/check-atomics.sh
         env:
@@ -144,10 +157,15 @@ jobs:
         with:
           name: typed-fixtures
           path: target/typed-fixtures
-      - name: Check typed record arguments, results and callbacks
+      - uses: actions/download-artifact@v4
+        with:
+          name: graph-fixtures
+          path: target/graph-fixtures
+      - name: Check graph and typed call fixtures
         shell: bash
         run: |
           arch=x86_64-windows
+          scripts/run-graph-fixtures.sh "$arch" target/graph-fixtures
           scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
@@ -180,11 +198,16 @@ jobs:
         with:
           name: typed-fixtures
           path: target/typed-fixtures
-      - name: Check typed record arguments, results and callbacks
+      - uses: actions/download-artifact@v4
+        with:
+          name: graph-fixtures
+          path: target/graph-fixtures
+      - name: Check graph and typed call fixtures
         shell: bash
         run: |
           arch=x86_64-macos
           if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
+          scripts/run-graph-fixtures.sh "$arch" target/graph-fixtures
           scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos

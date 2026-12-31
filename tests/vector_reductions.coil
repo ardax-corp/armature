@@ -1,0 +1,99 @@
+use reduction_graph::reduction_graph;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::vector_reductions::vectorize_reductions;
+use armature::vector_reductions::vectorize_reductions_if;
+use tests::assert;
+
+test("vector reductions preserve seed, induction variables, exit operands and branch polarity") {
+    for (lane, shape) in [(Width::I32, Shape::I32x4), (Width::I64, Shape::I64x2)] {
+        for op in [Binary::Add, Binary::Xor] {
+            for inverted in [true, false] {
+                let input = reduction_graph(lane, op, inverted);
+                let g = transform_graph(input, vectorize_reductions)?;
+                assert!(g.blocks.len() == 7);
+                assert!(g.blocks[0].nodes[0] == Node::Const(Width::I64, 2 * lanes(shape)));
+                assert!(g.blocks[3].nodes[0] == Node::AlignedSlot(16, 16));
+                if let Node::Vector(k, args) = g.blocks[4].nodes[2] {
+                    assert!(k.shape == shape && k.inputs == 3 && k.output == 4);
+                    assert!(k.steps[0] == Step::Apply(op, 0, 1));
+                    assert!(k.steps[1] == Step::Apply(op, 3, 2));
+                    assert!(args[0] == 2 && args[1] == 0 && args[2] == 4 && args[3] == 2);
+                } else {
+                    raise "missing reduction kernel";
+                }
+                if let Exit::Branch(cond, yes, no) = g.blocks[1].exit {
+                    let done = if inverted {
+                        yes
+                    } else {
+                        no
+                    };
+                    assert!(done.target == 2 && done.args[0] == 6 && done.args[1] == 8);
+                    assert!(done.args[2] == 7 && done.args[3] == 9 && done.args[4] == cond);
+                } else {
+                    raise "missing scalar latch";
+                }
+                let again = transform_graph(g, vectorize_reductions)?;
+                assert!(again.blocks.len() == 7);
+            }
+        }
+    }
+}
+
+fn sums(Kernel k) -> bool {
+    return k.steps[0] == Step::Apply(Binary::Add, 0, 1);
+}
+
+fn sums_only(Graph g) -> Graph {
+    return vectorize_reductions_if(g, sums);
+}
+
+test("a policy can skip reductions before allocating any scratch space") {
+    let a = transform_graph(reduction_graph(Width::I32, Binary::Add, false), sums_only)?;
+    let x = transform_graph(reduction_graph(Width::I32, Binary::Xor, false), sums_only)?;
+    assert!(a.blocks.len() == 7 && x.blocks.len() == 3);
+}
+
+test("reject non-associative operations, extra effects and changed induction variables") {
+    let w = Width::I64;
+    let input = reduction_graph(w, Binary::Add, false);
+    for (index, node) in [
+        (0, Node::Const(w, 4)),
+        (1, Node::Const(w, 2)),
+        (2, Node::LoadAt(w, 2, 8)),
+        (2, Node::Load(w, 1)),
+        (2, Node::Store(2, 0)),
+        (3, Node::Apply(Binary::Sub, 0, 5)),
+        (3, Node::Apply(Binary::Xor, 1, 5)),
+        (3, Node::Apply(Binary::Add, 0, 0)),
+        (4, Node::Apply(Binary::Add, 0, 3)),
+        (5, Node::Apply(Binary::Sub, 1, 3)),
+    ] {
+        let g = input;
+        g.blocks[1].nodes[index] = node;
+        let result = transform_graph(g, vectorize_reductions)?;
+        assert!(result.blocks.len() == 3);
+    }
+    let effects = input;
+    effects.blocks[1].nodes.push(Node::Direct("tick", [], Width::Void));
+    let out_effects = transform_graph(effects, vectorize_reductions)?;
+    assert!(out_effects.blocks.len() == 3);
+    let roles = input;
+    roles.blocks[0].exit = Exit::Branch(4, new Edge(1, [2, 1, 0]), new Edge(2, [0, 1, 2, 3, 4]));
+    let out_roles = transform_graph(roles, vectorize_reductions)?;
+    assert!(out_roles.blocks.len() == 3);
+    let fp = reduction_graph(Width::F64, Binary::Add, false);
+    fp.blocks[1].nodes[3] = Node::Float(FloatOp::Add, 0, 5);
+    let out_fp = transform_graph(fp, vectorize_reductions)?;
+    assert!(out_fp.blocks.len() == 3);
+}

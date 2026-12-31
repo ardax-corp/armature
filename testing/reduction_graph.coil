@@ -1,0 +1,47 @@
+// Inputs are the seed, remaining element count, and source pointer.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+
+fn reduction_graph(Width lane, Binary op, bool inverted) -> Graph {
+    let w = Width::I64;
+    let h = Block::new([lane, w, w]);
+    let zero = h.push(Node::Const(w, 0));
+    let full = new Edge(1, [0, 1, 2]);
+    // Pass both header instructions out along with the updated parameters.
+    let done = new Edge(2, [0, 1, 2, 3, 4]);
+    if inverted {
+        let empty = h.push(Node::Apply(Binary::Eq, zero, 1));
+        h.exit = Exit::Branch(empty, done, full);
+    } else {
+        let more = h.push(Node::Apply(Binary::Ne, 1, zero));
+        h.exit = Exit::Branch(more, full, done);
+    }
+    let b = Block::new(h.params);
+    let stride = b.push(Node::Const(w, width_bytes(lane)));
+    let one = b.push(Node::Const(w, 1));
+    let v = b.push(
+        if inverted {
+            Node::LoadAt(lane, 2, 0)
+        } else {
+            Node::Load(lane, 2)
+        },
+    );
+    let acc = b.push(
+        if inverted {
+            Node::Apply(op, v, 0)
+        } else {
+            Node::Apply(op, 0, v)
+        },
+    );
+    let next = b.push(Node::Apply(Binary::Add, 2, stride));
+    let left = b.push(Node::Apply(Binary::Sub, 1, one));
+    b.exit = Exit::Jump(new Edge(0, [acc, left, next]));
+    let exit = new Block([lane, w, w, w, Width::I32], Vec::new(), Exit::Return(0));
+    return new Graph([h, b, exit], lane);
+}

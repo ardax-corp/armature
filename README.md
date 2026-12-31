@@ -100,7 +100,7 @@ to run Armature’s optional optimization passes after MIR import.
   [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   [constant folding](docs/typed.md#integer-constant-folding) and third-party backends. The built-in
   targets accept up to 256 scalar parameters per function.
-- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [typed vector values](docs/vectors.md#vector-values) and [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). Optional passes vectorize [adjacent scalar operations](docs/vectors.md#automatic-straight-line-vectorization) and [counted loops](docs/vectors.md#automatic-loop-vectorization). All six built-in ABIs can [pass and return fixed-size C vectors by value](docs/vectors.md#passing-vectors-by-value), [broadcast scalar arguments](docs/vectors.md#mixing-vectors-and-floating-point-scalars) and [call C vector functions](docs/vectors.md#calling-a-c-function-pointer-with-vectors).
+- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [typed vector values](docs/vectors.md#vector-values) and [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). Optional passes vectorize [adjacent scalar operations](docs/vectors.md#automatic-straight-line-vectorization), [counted loops](docs/vectors.md#automatic-loop-vectorization) and [integer reductions](docs/vector-reductions.md). All six built-in ABIs can [pass and return fixed-size C vectors by value](docs/vectors.md#passing-vectors-by-value), [broadcast scalar arguments](docs/vectors.md#mixing-vectors-and-floating-point-scalars) and [call C vector functions](docs/vectors.md#calling-a-c-function-pointer-with-vectors).
 - Use [I128](docs/typed.md#128-bit-integers) for wrapping arithmetic,
   [division and remainder](docs/typed.md#i128-division), comparisons, memory operations, block parameters and [C arguments and results](docs/calls.md#128-bit-integer-arguments).
 - Use [limb arithmetic](docs/typed.md#limb-arithmetic) for carry, borrow
@@ -110,7 +110,8 @@ to run Armature’s optional optimization passes after MIR import.
   [integer inputs](docs/floating.md#converting-integers-to-floats),
   [saturating casts](docs/floating.md#converting-floats-to-integers), [mixed C calls](docs/calls.md#mixed-scalar-calls) and memory access.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
-  values passed between blocks. Use a [trap exit](docs/blocks.md#runtime-traps)
+  values passed between blocks. Use [integer switches](docs/switches.md)
+  to dispatch on sparse keys or ranges. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.
   An [optional optimization](docs/blocks.md#validation-passes-and-emission)
   removes unused block arguments and computations across loops.
@@ -123,6 +124,7 @@ to run Armature’s optional optimization passes after MIR import.
   [Overlap-safe copies](docs/memory.md#overlap-safe-copies) can be shared or [inlined](docs/blocks.md#inlining-direct-calls).
   Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
+  An optional pass [removes overwritten private stores](docs/dead-stores.md).
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.

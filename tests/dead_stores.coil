@@ -1,0 +1,178 @@
+use tests::assert;
+use armature::dead_stores::remove_dead_stores;
+use armature::dead_stores::remove_dead_graph_stores;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+
+test("a narrow write returns its full source, even through a chain of dead writes") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let p = f.push(Node::StackSlot(8));
+    let a = f.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+    let b = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 0, a));
+    let _ = f.push(Node::StoreNarrow(Narrow::Byte, p, 1));
+    f.output = f.push(Node::Apply(Binary::Xor, a, b));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(f.nodes.len() == 5 && out.nodes.len() == 3);
+    assert!(out.nodes[1] == Node::StoreNarrow(Narrow::Byte, p, 1));
+    assert!(out.nodes[2] == Node::Apply(Binary::Xor, 0, 0));
+    assert!(out.output == 4);
+}
+
+test("disjoint offsets and independent slots can share a window") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::F64, Width::Bool], w);
+    let p = f.push(Node::StackSlot(16));
+    let q = f.push(Node::AlignedSlot(16, 16));
+    f.output = f.push(Node::Store(p, 0));
+    let _ = f.push(Node::StoreAt(p, 8, 1));
+    let _ = f.push(Node::Store(q, 2));
+    let _ = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, w, p, 14));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, q, 0, 0));
+    let _ = f.push(Node::StoreAt(p, 0, 1));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() == 6 && out.output == 0);
+    assert!(out.nodes[2] == Node::StoreAt(p, 8, 1));
+    assert!(out.nodes[5] == Node::StoreAt(p, 0, 1));
+}
+
+test("intersecting reads, partial writes and memory barriers retain a store") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let p = f.push(Node::StackSlot(16));
+    let _ = f.push(Node::Store(p, 0));
+    f.output = 0;
+    for barrier in [
+        Node::LoadAt(Width::I32, p, 4),
+        Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, p, 7),
+        Node::StoreAt(p, 4, 1),
+        Node::Load(w, 0),
+        Node::Store(0, 0),
+        Node::Call(0, [], w),
+        Node::Direct("atomic_add", [0, 0], w),
+    ] {
+        let copy = f;
+        let _ = copy.push(barrier);
+        let _ = copy.push(Node::StoreAt(p, 0, 0));
+        assert!((transform(copy, remove_dead_stores)?).nodes == copy.nodes);
+    }
+}
+
+test("a late escape or invalid access cancels earlier matches") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(16));
+    let _ = f.push(Node::Store(p, 0));
+    let _ = f.push(Node::Store(p, 0));
+    f.output = 0;
+    for escape in [
+        Node::Store(0, p),
+        Node::Store(p, p),
+        Node::Apply(Binary::Add, 0, p),
+        Node::Direct("inspect", [p], w),
+        Node::Call(p, [], w),
+        Node::LoadAt(w, p, -8),
+        Node::StoreAt(p, 16, 0),
+        Node::StoreAt(p, 1, 0),
+        Node::LoadAt(w, p, 2147483647),
+    ] {
+        let copy = f;
+        let _ = copy.push(escape);
+        assert!((transform(copy, remove_dead_stores)?).nodes == copy.nodes);
+    }
+    f.output = p;
+    assert!((transform(f, remove_dead_stores)?).nodes == f.nodes);
+}
+
+test("graph remapping keeps edge escapes and trap metadata intact") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let x = b.push(Node::StackSlot(8));
+    let y = b.push(Node::StackSlot(8));
+    let a = b.push(Node::Store(x, 0));
+    let _ = b.push(Node::Store(y, 0));
+    let _ = b.push(Node::Store(x, 1));
+    let k = b.push(Node::Store(y, 1));
+    b.exit = Exit::Jump(new Edge(1, [a, y, k]));
+    let t = Block::new([w, w, w]);
+    let ptr = t.push(Node::StackSlot(8));
+    let reason = t.push(Node::Store(ptr, 0));
+    let site = t.push(Node::Store(ptr, 2));
+    let log = new TrapLog([]);
+    t.exit = Exit::TrapAt(reason, site, 99, log);
+    let out = transform_graph(new Graph([b, t], w), remove_dead_graph_stores)?;
+    assert!(out.blocks[0].nodes.len() == 5 && out.blocks[1].nodes.len() == 2);
+    if let Exit::Jump(e) = out.blocks[0].exit {
+        let expected: Vec<int> = [0, y, 6];
+        assert!(e.target == 1 && e.args == expected);
+    } else {
+        assert!(false);
+    }
+    if let Exit::TrapAt(r, s, key, trace) = out.blocks[1].exit {
+        assert!(r == 0 && s == 4 && key == 99);
+        trace.sites.push((key, 42));
+        assert!(log.sites.len() == 1);
+    } else {
+        assert!(false);
+    }
+}
+
+test("one read can observe several fields, and eviction retains older stores") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let p = f.push(Node::StackSlot(80));
+    let _ = f.push(Node::StoreAt(p, 0, 1));
+    let _ = f.push(Node::StoreAt(p, 4, 1));
+    f.output = f.push(Node::Load(w, p));
+    let _ = f.push(Node::StoreAt(p, 0, 1));
+    let _ = f.push(Node::StoreAt(p, 4, 1));
+    assert!((transform(f, remove_dead_stores)?).nodes == f.nodes);
+    for i in 1..10 {
+        let _ = f.push(Node::StoreAt(p, i * 8, 0));
+    }
+    let _ = f.push(Node::StoreAt(p, 0, 1));
+    let _ = f.push(Node::StoreAt(p, 72, 0));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() + 1 == f.nodes.len());
+    assert!(out.nodes[1] == Node::StoreAt(p, 0, 1));
+    assert!(out.nodes[2] == Node::StoreAt(p, 4, 1));
+}
+
+test("aligned wide stores cover both halves and preserve the original input") {
+    let w = Width::I128;
+    let f = Function::new([w, w], w);
+    let slot = f.push(Node::AlignedSlot(16, 16));
+    f.output = f.push(Node::Store(slot, 0));
+    let observed = f;
+    let _ = observed.push(Node::LoadAt(Width::I64, slot, 8));
+    let _ = observed.push(Node::Store(slot, 1));
+    assert!((transform(observed, remove_dead_stores)?).nodes == observed.nodes);
+    let _ = f.push(Node::Store(slot, 1));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() == 2 && out.output == 0);
+}
+
+test("long overwrite chains need no storage proportional to slot size") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(1048576));
+    let prev = 0;
+    for i in 0..512 {
+        prev = f.push(Node::StoreAt(p, 1048568, prev));
+    }
+    f.output = prev;
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() == 2 && out.output == 2);
+    assert!(out.nodes[1] == Node::StoreAt(p, 1048568, 0));
+}

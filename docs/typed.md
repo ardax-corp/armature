@@ -690,6 +690,9 @@ passes need a compact list. These cleanup passes can change IDs.
 
 ## Promoting stack fields to SSA
 
+For fields that remain in memory, [remove overwritten stores](dead-stores.md)
+within each block after promotion.
+
 Use `armature::scalarize::promote_slots` on a typed function or
 `transform_graph(g, promote_graph_slots)?` on a graph. Both are opt-in.
 A good point to run the graph pass is after inlining and merging blocks,

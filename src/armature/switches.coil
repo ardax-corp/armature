@@ -1,0 +1,249 @@
+// Build a multiway exit out of ordinary typed branches. No new IR node,
+// relocation or target hook is required.
+use collections::sort_by;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::edge_valid;
+use armature::graph::remap_edge;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+
+class Case {
+    pub key: int,
+    pub edge: Edge,
+}
+
+enum SwitchError {
+    InvalidBlock(int),
+    AlreadyTerminated(int),
+    InvalidSelector(int),
+    KeyRange(int),
+    DuplicateKey(int),
+    InvalidGraph(Error),
+}
+
+class Run {
+    pub low: int,
+    pub high: int,
+    pub edge: Edge,
+}
+
+fn same(Edge a, Edge b) -> bool {
+    return a.target == b.target && a.args == b.args;
+}
+
+fn runs(Vec<Case> cases, Edge fallback) -> Result<Vec<Run>, SwitchError> {
+    for i in 1..cases.len() {
+        if cases[i].key < cases[i - 1].key {
+            cases = sort_by(cases, fn (Case item) => item.key);
+            break;
+        }
+    }
+    let out: Vec<Run> = Vec::new();
+    for i in 0..cases.len() {
+        let item = cases[i];
+        if i > 0 && item.key == cases[i - 1].key {
+            raise SwitchError::DuplicateKey(item.key);
+        }
+        if same(item.edge, fallback) {
+            continue;
+        }
+        let last = out.len() - 1;
+        // The previous run ends strictly below this key, even at INT_MAX.
+        if last >= 0 && out[last].high + 1 == item.key && same(out[last].edge, item.edge) {
+            out[last].high = item.key;
+        } else {
+            out.push(new Run(item.key, item.key, item.edge));
+        }
+    }
+    return Ok(out);
+}
+
+shared class Tree {
+    pub blocks: Vec<Block>,
+    source: int,
+    selector: int,
+    widths: Vec<Width>,
+    arms: Vec<Run>,
+    fallback: Edge,
+    slots: Vec<int>,
+}
+
+impl Tree {
+    // Children return edges expressed in source IDs. Only forward values
+    // actually needed by these two subtrees. Reset just the touched slots.
+    fn branch(
+        bool root,
+        Binary op,
+        int bias,
+        int value,
+        Edge yes,
+        Edge no,
+    ) -> Result<Edge, SwitchError> {
+        let block = Block::new(Vec::new());
+        let incoming: Vec<int> = Vec::new();
+        let key = self.selector;
+        if root {
+            block = self.blocks[self.source];
+        } else {
+            incoming.push(key);
+            self.slots[key] = 0;
+            for edge in [yes, no] {
+                for arg in edge.args {
+                    if self.slots[arg] < 0 {
+                        self.slots[arg] = incoming.len();
+                        incoming.push(arg);
+                    }
+                }
+            }
+            if incoming.len() > MAX_ARGUMENTS {
+                raise SwitchError::InvalidGraph(Error::TooManyParameters(incoming.len()));
+            }
+            yes = remap_edge(yes, self.slots);
+            no = remap_edge(no, self.slots);
+            for arg in incoming {
+                block.params.push(self.widths[arg]);
+                self.slots[arg] = -1;
+            }
+            key = 0;
+        }
+        let w = self.widths[self.selector];
+        if bias != 0 {
+            let start = block.push(Node::Const(w, bias));
+            key = block.push(Node::Apply(Binary::Sub, key, start));
+        }
+        let limit = block.push(Node::Const(w, value));
+        let test = block.push(Node::Apply(op, key, limit));
+        block.exit = Exit::Branch(test, yes, no);
+        let index = self.source;
+        if root {
+            self.blocks[index] = block;
+        } else {
+            index = self.blocks.len();
+            self.blocks.push(block);
+        }
+        return Ok(new Edge(index, incoming));
+    }
+
+    // Half-open run indices. Tight bounds mean every key reaching this
+    // subtree is on the correct side of the first or last endpoint.
+    pub fn build(
+        int first,
+        int end,
+        bool lower,
+        bool upper,
+        bool root,
+    ) -> Result<Edge, SwitchError> {
+        if end - first == 1 {
+            let run = self.arms[first];
+            if lower && upper {
+                return Ok(run.edge);
+            }
+            if run.low == run.high {
+                return self.branch(root, Binary::Eq, 0, run.low, run.edge, self.fallback);
+            }
+            if lower {
+                return self.branch(root, Binary::LeS, 0, run.high, run.edge, self.fallback);
+            }
+            if upper {
+                return self.branch(root, Binary::GeS, 0, run.low, run.edge, self.fallback);
+            }
+            // Wrapping subtraction followed by one unsigned comparison
+            // covers both endpoints, including a run crossing zero.
+            return self.branch(
+                root,
+                Binary::LeU,
+                run.low,
+                run.high - run.low,
+                run.edge,
+                self.fallback,
+            );
+        }
+        let mid = first + (end - first) / 2;
+        let pivot = self.arms[mid].low;
+        let adjacent = self.arms[mid - 1].high + 1 == pivot;
+        let left = self.build(first, mid, lower, adjacent, false)?;
+        let right = self.build(mid, end, true, upper, false)?;
+        return self.branch(root, Binary::LtS, 0, pivot, left, right);
+    }
+}
+
+fn check_edge(Graph g, int source, Vec<Width> widths, Edge edge) -> Result<unit, SwitchError> {
+    if let Err(e) = edge_valid(g, source, widths, edge) {
+        raise SwitchError::InvalidGraph(e);
+    }
+    return Ok(());
+}
+
+/// Fill one unset exit. Destinations must already exist, but may still
+/// be under construction. All selector and argument IDs are source-local.
+fn lower(
+    Graph g,
+    int source,
+    int selector,
+    Vec<Case> cases,
+    Edge fallback,
+) -> Result<Graph, SwitchError> {
+    if source < 0 || source >= g.blocks.len() {
+        raise SwitchError::InvalidBlock(source);
+    }
+    let b = g.blocks[source];
+    match b.exit {
+        Exit::Unset => {},
+        default => {
+            raise SwitchError::AlreadyTerminated(source);
+        },
+    }
+    let widths = match infer(b.params, b.nodes) {
+        Ok(types) => types,
+        Err(e) => {
+            raise SwitchError::InvalidGraph(e);
+        },
+    };
+    if selector < 0 ||
+       selector >= widths.len() ||
+       (widths[selector] != Width::I32 && widths[selector] != Width::I64) {
+        raise SwitchError::InvalidSelector(selector);
+    }
+    check_edge(g, source, widths, fallback)?;
+    let narrow = widths[selector] == Width::I32;
+    for item in cases {
+        if narrow && (item.key < -2147483648 || item.key > 2147483647) {
+            raise SwitchError::KeyRange(item.key);
+        }
+        check_edge(g, source, widths, item.edge)?;
+    }
+    let arms = runs(cases, fallback)?;
+    let max_key = if narrow {
+        2147483647
+    } else {
+        9223372036854775807
+    };
+    let lower_bound = arms.len() > 0 && arms[0].low == -max_key - 1;
+    let upper_bound = arms.len() > 0 && arms[arms.len() - 1].high == max_key;
+    if arms.len() == 0 || (arms.len() == 1 && lower_bound && upper_bound) {
+        let target = if arms.len() == 0 {
+            fallback
+        } else {
+            arms[0].edge
+        };
+        let blocks = g.blocks;
+        blocks[source] = new Block(b.params, b.nodes, Exit::Jump(target));
+        return Ok(new Graph(blocks, g.result));
+    }
+    let slots = if arms.len() > 1 {
+        filled(widths.len(), -1)
+    } else {
+        Vec::new()
+    };
+    let tree = new Tree(g.blocks, source, selector, widths, arms, fallback, slots);
+    let _ = tree.build(0, arms.len(), lower_bound, upper_bound, true)?;
+    return Ok(new Graph(tree.blocks, g.result));
+}

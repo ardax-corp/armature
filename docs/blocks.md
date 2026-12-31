@@ -6,6 +6,10 @@ block receives the C arguments. Other blocks receive values from jumps.
 There is no implicit fallthrough. For direct references across blocks,
 see [function-wide value IDs](#function-wide-value-ids).
 
+For a multiway exit, [build an integer switch](switches.md) from
+case keys and existing destination edges. The builder emits ordinary
+branches, so it works with the same graph passes and backends.
+
 ## Example
 
 This complete program builds `uint64_t distance(uint64_t a, uint64_t b)`.

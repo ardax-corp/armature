@@ -1,0 +1,227 @@
+// Local dead stores in private stack slots. Keep tentative deletions until
+// the last use of every address, including uses by the block terminator.
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::ir::local_slot;
+use armature::ir::narrow_bytes;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::passes::is_store;
+use armature::passes::remap_node;
+
+const WINDOW = 8;
+
+// Each entry describes one half-open range [start, end). No two
+// active entries for the same base overlap. Eviction only loses a match.
+shared class Scan {
+    pub sizes: Vec<int>,
+    pub dead: Vec<int>,
+    base: Vec<int>,
+    start: Vec<int>,
+    end: Vec<int>,
+    store: Vec<int>,
+    count: int,
+    victim: int,
+}
+
+impl Scan {
+    fn escape(int v) {
+        if v >= 0 {
+            self.sizes[v] = 0;
+        }
+    }
+
+    fn access(int id, int p, int off, int size, bool write) {
+        if off < 0 || off > self.sizes[p] - size || off % size != 0 {
+            // Unknown address or unsupported access. Do not optimize
+            // this base or pair writes across a possible fault.
+            self.escape(p);
+            self.count = 0;
+            return;
+        }
+        let limit = off + size;
+        let i = 0;
+        while i < self.count {
+            if self.base[i] != p || self.start[i] >= limit || off >= self.end[i] {
+                i += 1;
+                continue;
+            }
+            if write && self.start[i] == off && self.end[i] == limit {
+                self.dead.push(self.store[i]);
+                self.store[i] = id;
+                return;
+            }
+            // An overlapping read may observe the old bytes. Conservatively
+            // forget partial overwrites as well. Recheck the moved entry.
+            self.count -= 1;
+            self.base[i] = self.base[self.count];
+            self.start[i] = self.start[self.count];
+            self.end[i] = self.end[self.count];
+            self.store[i] = self.store[self.count];
+        }
+        if write {
+            if i == WINDOW {
+                i = self.victim;
+                self.victim = (i + 1) % WINDOW;
+            } else {
+                self.count += 1;
+            }
+            self.base[i] = p;
+            self.start[i] = off;
+            self.end[i] = limit;
+            self.store[i] = id;
+        }
+    }
+
+    pub fn visit(int id, Node node, Width w) {
+        if let Some(slot) = local_slot(node) {
+            let (bytes, _) = slot;
+            self.sizes[id] = bytes;
+            return;
+        }
+        if let Some(inputs) = variable_inputs(node) {
+            // All calls (including atomics) and buffer kernels are barriers.
+            // Treat a pure map conservatively too.
+            self.count = 0;
+            let (pointer, args) = inputs;
+            self.escape(pointer);
+            for v in args {
+                self.escape(v);
+            }
+            return;
+        }
+        let write = is_store(node);
+        let (a, b) = operands(node);
+        if write {
+            // Storing a slot's address exposes it, even in another slot.
+            self.escape(a);
+        }
+        match node {
+            Node::Load(_, p) => self.access(id, p, 0, width_bytes(w), false),
+            Node::Store(p, _) => self.access(id, p, 0, width_bytes(w), true),
+            Node::LoadAt(_, p, off) => self.access(id, p, off, width_bytes(w), false),
+            Node::StoreAt(p, off, _) => self.access(id, p, off, width_bytes(w), true),
+            Node::LoadNarrow(n, _, _, p) => self.access(id, p, 0, narrow_bytes(n), false),
+            Node::StoreNarrow(n, p, _) => self.access(id, p, 0, narrow_bytes(n), true),
+            Node::LoadNarrowAt(
+                n,
+                _,
+                _,
+                p,
+                off,
+            ) => self.access(id, p, off, narrow_bytes(n), false),
+            Node::StoreNarrowAt(n, p, off, _) => self.access(id, p, off, narrow_bytes(n), true),
+            default => {
+                self.escape(a);
+                self.escape(b);
+            },
+        }
+    }
+}
+
+fn candidates(Block b) -> bool {
+    let local = false;
+    let first = false;
+    for node in b.nodes {
+        if !local {
+            local = local_slot(node).is_some();
+        } else if is_store(node) {
+            if first {
+                return true;
+            }
+            first = true;
+        }
+    }
+    return false;
+}
+
+fn rewrite(Block b) -> Option<Block> {
+    if !candidates(b) {
+        return None;
+    }
+    let widths = match infer(b.params, b.nodes) {
+        Ok(types) => types,
+        Err(_) => {
+            return None;
+        },
+    };
+    let scan = new Scan(
+        filled(widths.len(), 0),
+        Vec::new(),
+        filled(WINDOW, 0),
+        filled(WINDOW, 0),
+        filled(WINDOW, 0),
+        filled(WINDOW, 0),
+        0,
+        0,
+    );
+    let params = b.params.len();
+    for i in 0..b.nodes.len() {
+        scan.visit(params + i, b.nodes[i], widths[params + i]);
+    }
+    if scan.dead.len() == 0 {
+        return None;
+    }
+    for v in exit_inputs(b.exit) {
+        scan.sizes[v] = 0;
+    }
+    let removed = 0;
+    for id in scan.dead {
+        let (_, base) = operands(b.nodes[id - params]);
+        if scan.sizes[base] > 0 {
+            scan.sizes[id] = -1;
+            removed += 1;
+        }
+    }
+    if removed == 0 {
+        return None;
+    }
+    // Reuse the slot size table as the ID map. Even narrow stores
+    // return their untruncated source, so no conversion is needed.
+    let ids = scan.sizes;
+    let out = new Block(b.params, Vec::with_capacity(b.nodes.len() - removed), Exit::Unset);
+    for v in 0..params {
+        ids[v] = v;
+    }
+    let id = params;
+    for node in b.nodes {
+        if ids[id] < 0 {
+            let (source, _) = operands(node);
+            ids[id] = ids[source];
+        } else {
+            ids[id] = out.push(remap_node(node, ids));
+        }
+        id += 1;
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return Some(out);
+}
+
+/// Use with ir::transform on a verified function.
+fn remove_dead_stores(Function f) -> Function {
+    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output))) {
+        if let Exit::Return(id) = b.exit {
+            return new Function(f.params, f.result, b.nodes, id);
+        }
+    }
+    return f;
+}
+
+/// Use with graph::transform_graph. Keep the CFG and all block parameters.
+fn remove_dead_graph_stores(Graph g) -> Graph {
+    for i in 0..g.blocks.len() {
+        if let Some(b) = rewrite(g.blocks[i]) {
+            g.blocks[i] = b;
+        }
+    }
+    return g;
+}

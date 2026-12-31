@@ -253,7 +253,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    managed temporaries, closures
    that outlive caller storage and dictionary calls. Keep unsupported
    operations explicit and preserve independent use of the core library.
-2. **Register allocation and memory.** Reuse per-function scratch buffers.
+2. **Register allocation and memory.** An optional [dead-store pass](docs/dead-stores.md)
+   removes overwritten writes to private slots within a block.
+   Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use
@@ -316,6 +318,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    packs independent scalar lanes within a block. [Loop vectorization](docs/vectors.md#automatic-loop-vectorization)
    handles forward loops with multiple inputs, in-place updates, shared
    intermediate results, runtime overlap checks and scalar tails.
+   [Integer reductions](docs/vector-reductions.md) handle wrapping sums
+   and XOR over I32 and I64 arrays.
    [Vector values](docs/vectors.md#vector-values) support all six shapes,
    pure kernel applications, explicit bit reinterpretation, block
    arguments and snapshots across calls. [Vector callbacks](docs/vectors.md#calling-a-c-function-pointer-with-vectors)

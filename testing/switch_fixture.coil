@@ -1,0 +1,84 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::switches::Case;
+use armature::switches::SwitchError;
+use armature::switches::lower;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Different edges to one target, local values, signed extremes and holes.
+fn extremes() -> Result<Graph, SwitchError> {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    let value = entry.push(Node::Apply(Binary::Xor, 0, 1));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Sub, 0, 1)));
+    let forward = new Edge(1, [1, 2]);
+    let swapped = new Edge(1, [2, 1]);
+    let repeated = new Edge(1, [value, value]);
+    let last = 9223372036854775807;
+    let first = -last - 1;
+    let cases: Vec<Case> = [
+        new Case(last, swapped),
+        new Case(first, forward),
+        new Case(first + 1, forward),
+        new Case(2, repeated),
+        new Case(-1, forward),
+        new Case(1, forward),
+        new Case(0, forward),
+        new Case(last - 1, swapped),
+    ];
+    return lower(new Graph([entry, end], w), 0, 0, cases, new Edge(1, [value, 2]));
+}
+
+// The selector is a local value in a non-entry block. Carry an F64 payload.
+fn sparse() -> Result<Graph, SwitchError> {
+    let w = Width::I32;
+    let d = Width::F64;
+    let entry = Block::new([w, d, d, d]);
+    entry.exit = Exit::Jump(new Edge(1, [1, 2, 3, 0]));
+    let select = Block::new([d, d, d, w]);
+    let one = select.push(Node::Const(w, 1));
+    let key = select.push(Node::Apply(Binary::Add, 3, one));
+    let end = Block::new([d]);
+    end.exit = Exit::Return(0);
+    let cases: Vec<Case> = Vec::new();
+    for i in 0..127 {
+        cases.push(new Case((63 - i) * 31, new Edge(2, [i & 1])));
+    }
+    // The leftmost range has no tight bound. Exercise the wrapping test.
+    for i in 0..5 {
+        cases.push(new Case(-2048 + i, new Edge(2, [0])));
+    }
+    let g = new Graph([entry, select, end], d);
+    return lower(g, 1, key, cases, new Edge(2, [2]));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let writer = open_target(argv[1], true)?;
+    for item in [("switch_extremes", extremes()), ("switch_sparse", sparse())] {
+        let (name, built) = item;
+        match built {
+            Ok(g) => {
+                if writer.graph(name, g).is_err() {
+                    raise "switch emission failed";
+                }
+            },
+            Err(_) => {
+                raise "invalid switch";
+            },
+        }
+    }
+    let bytes = writer.finish().unwrap_or(Vec::new());
+    if bytes.len() == 0 || write_all(stdout(), bytes).is_err() {
+        raise "switch object failed";
+    }
+}
