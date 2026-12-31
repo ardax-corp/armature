@@ -1,3 +1,4 @@
+use armature::ir::Width;
 use armature::passes::Inputs;
 use armature::ir::Node;
 use armature::ir::operands;
@@ -62,6 +63,9 @@ class Machine {
     // Canonicalize an incoming C _Bool in place, including call results.
     pub import_bool: fn(Code, int) -> unit,
     pub address: fn(Code, int, string) -> unit,
+    // Optional scalar access (width, bytes, signed, dst, value or -1,
+    // base, index, shift, byte offset). See docs/targets.md for spill rules.
+    pub indexed: Option<fn(Code, Machine, Width, int, bool, int, int, int, int, int, int) -> unit>,
 }
 
 impl Inputs for Machine {

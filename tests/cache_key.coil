@@ -42,14 +42,14 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    // Format 1, codegen 4. Update this fixture on deliberate version bumps.
-    // SHA-256 of 0e "armature.graph" 0104 000000 00 01 01 0101 00 0100.
-    assert!(id(g) == "1d8313287134b88b44b54a49be115a4d6426f0b5d092d74196a99c3c61e69d15");
+    // Format 1, codegen 5. Update this fixture on deliberate version bumps.
+    // SHA-256 of 0e "armature.graph" 0105 000000 00 01 01 0101 00 0100.
+    assert!(id(g) == "8812d5e407f6ae3e4e885deed7504613102d1aaca02d8c9417e2c3b694f5f0a6");
     // Scalar revision 1, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 010001 followed by the bytes starting at 0104.
+    // 0f "armature.scalar" 010001 followed by the bytes starting at 0105.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "4d263f097d7c1ca7bed95aeb242f7960fd7f6de0cfa3febd0577a355a2a5cb30");
+    assert!(scalar == "91b4f38318e7cd45e16c741cb42f4b37c799516d82f8d34e866cb143ddc18de1");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",

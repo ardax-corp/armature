@@ -1,0 +1,94 @@
+use armature::Code;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::registers::EFFECT_ONLY;
+use armature::rv64::Lp64d;
+use armature::rv64::Rv64;
+use armature::rv64::Zba;
+use armature::rv64::indexed_memory;
+use armature::rv64::machine;
+use armature::rv64::zba_machine;
+use armature::stack::FIRST_SLOT;
+use armature::wide_div::as_graph;
+use tests::assert;
+
+fn words(Vec<int> ops) -> Vec<byte> {
+    let c = Code::reserve(4 * ops.len());
+    for op in ops {
+        c.word(op);
+    }
+    return c.finish();
+}
+
+test("Zba selection is opt-in for both functions and graphs") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let shift = f.push(Node::Const(w, 3));
+    let index = f.push(Node::Apply(Binary::Shl, 1, shift));
+    let address = f.push(Node::Apply(Binary::Add, 0, index));
+    f.output = f.push(Node::LoadAt(w, address, 24));
+    // SH3ADD t6,a1,a0 then LD a0,24(t6) and RET.
+    let expected = words([0x20a5efb3, 0x018fb503, 0x00008067]);
+    assert!(generate(new Zba(), f)? == expected);
+    assert!(generate_graph(new Zba(), as_graph(f))? == expected);
+    let plain = generate(new Lp64d(), f)?;
+    assert!(plain.len() == 16 && generate(Rv64::with_v(), f)? == plain);
+    assert!(machine().indexed.is_none() && zba_machine().indexed.is_some());
+    assert!(new Zba().attributes() != Rv64::baseline().attributes());
+}
+
+test("Zba uses full-width shifted addresses with signed low offsets and separate FP registers") {
+    let c = Code::reserve(48);
+    let m = zba_machine();
+    indexed_memory(c, m, Width::I64, 2, false, 10, -1, 10, 11, 1, -2048);
+    indexed_memory(c, m, Width::F32, 4, false, 10, 10, 10, 11, 2, 2047);
+    indexed_memory(c, m, Width::F64, 8, false, 11, -1, 10, 11, 3, 0);
+    indexed_memory(c, m, Width::I64, 1, false, 10, 12, 10, 11, 0, -1);
+    let expected = words(
+        [
+            0x20a5afb3,
+            0x800fd503, // SH1ADD, LHU
+            0x20a5cfb3,
+            0x7eafafa7, // SH2ADD, FSW
+            0x20a5efb3,
+            0x000fb587, // SH3ADD, FLD
+            0x00a58fb3,
+            0xfecf8fa3,
+            0x00060513, // ADD, SB, MV
+        ],
+    );
+    assert!(c.finish() == expected);
+}
+
+test("Zba retains the address while reloading a distant store value") {
+    let c = Code::reserve(48);
+    let m = zba_machine();
+    let slot = FIRST_SLOT;
+    indexed_memory(c, m, Width::I64, 2, false, 10, slot + 512, slot, slot + 1, 2, 4096);
+    let expected = words(
+        [
+            0x00013283,
+            0x00813303, // LD t0,0(sp) and LD t1,8(sp)
+            0x00001fb7,
+            0x01f28fb3, // ADD t6,t0,4096 via LUI
+            0x21f34333, // SH2ADD t1,t1,t6
+            0x00001fb7,
+            0x01f10fb3,
+            0x000fb283, // LD t0,4096(sp) via t6
+            0x00531023,
+            0x00028513, // SH t0,0(t1) and MV a0,t0
+        ],
+    );
+    assert!(c.finish() == expected);
+}
+
+test("register-only Zba stores preserve allocatable t0 and t1") {
+    let c = Code::reserve(8);
+    indexed_memory(c, zba_machine(), Width::I64, 8, false, EFFECT_ONLY, 5, 6, 5, 3, 0);
+    // SH3ADD t6,t0,t1 then SD t0,0(t6).
+    assert!(c.finish() == words([0x2062efb3, 0x005fb023]));
+}

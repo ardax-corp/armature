@@ -331,6 +331,48 @@ fn main() {
 For other valid offsets AArch64 and RV64 compute an adjusted base using
 reserved scratch registers. These choices do not depend on host features.
 
+## Indexed array access
+
+For an eight-byte element behind a 16-byte header, shift the I64 index
+left by three, add the array address, and use a byte displacement of 16.
+This example generates the System V x86-64 instructions
+`mov rax, [rdi + rsi*8 + 16]` and `ret` (six bytes total).
+
+```coil
+use armature::graph::{Block, Exit, Graph, generate_graph, transform_graph_many};
+use armature::ir::{Binary, Node, Width};
+use armature::loops::reorder;
+use armature::pipeline::scalar_graphs;
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = b.push(Node::Const(w, 3));
+    let bytes = b.push(Node::Apply(Binary::Shl, 1, k));
+    let address = b.push(Node::Apply(Binary::Add, 0, bytes));
+    b.exit = Exit::Return(b.push(Node::LoadAt(w, address, 16)));
+    let g = transform_graph_many(new Graph([b], w), scalar_graphs(false))?;
+    let code = generate_graph(new SystemV(), reorder(g))?;
+    let _ = code.len();
+}
+```
+
+Selection runs during allocation, including when you omit the optional
+scalar passes. It handles scalar loads and stores, including narrow
+accesses, with byte scales 1, 2, 4 and 8. Use the index directly for
+scale 1. Keep the shift, addition and access adjacent. A constant add
+or subtract immediately before the access can also contribute to the
+signed 32-bit displacement. The combined address wraps at 64 bits.
+Check array bounds before the access if your language requires it.
+
+Shared pointers, watched intermediates and unsupported patterns can
+keep separate arithmetic instructions. AArch64 can use register-offset
+addressing when the scale and displacement allow it, or a shifted add
+followed by a memory operation. On RV64, opt into [Zba](riscv64.md)
+only when the destination supports it. Baseline RV64 keeps ordinary
+arithmetic. Memory passes still see the original pointer IDs and offsets.
+
 ## Bytes and halfwords
 
 Use `Node::LoadNarrow(size, extension, width, address)` to read a

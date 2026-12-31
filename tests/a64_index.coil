@@ -1,0 +1,94 @@
+use armature::Code;
+use armature::a64::Aapcs;
+use armature::a64::machine;
+use armature::a64::indexed_memory;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use tests::assert;
+
+fn words(Vec<int> instructions) -> Vec<byte> {
+    let code = Code::reserve(4 * instructions.len());
+    for op in instructions {
+        code.word(op);
+    }
+    return code.finish();
+}
+
+test("AArch64 folds an adjacent array lookup to LDR with scaled register offset") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let shift = f.push(Node::Const(w, 3));
+    let index = f.push(Node::Apply(Binary::Shl, 1, shift));
+    let address = f.push(Node::Apply(Binary::Add, 0, index));
+    f.output = f.push(Node::Load(w, address));
+    assert!(generate(new Aapcs(), f)? == words([0xf8617800, 0xd65f03c0]));
+}
+
+test("AArch64 indexed loads and stores select width, extension and register bank") {
+    let m = machine();
+    let c = Code::reserve(48);
+    indexed_memory(c, m, Width::I64, 8, false, 2, -1, 1, 2, 3, 0);
+    indexed_memory(c, m, Width::I32, 4, false, 2, -1, 1, 3, 0, 0);
+    indexed_memory(c, m, Width::I32, 2, true, 2, -1, 1, 3, 1, 0);
+    indexed_memory(c, m, Width::I64, 1, true, 2, -1, 1, 3, 0, 0);
+    indexed_memory(c, m, Width::Bool, 1, false, 2, -1, 1, 3, 0, 0);
+    // Store only the low halfword, but return the entire input in X1.
+    indexed_memory(c, m, Width::I64, 2, false, 1, 3, 1, 2, 1, 0);
+    indexed_memory(c, m, Width::F32, 4, false, 31, -1, 1, 2, 2, 0);
+    indexed_memory(c, m, Width::F64, 8, false, 30, 30, 1, 2, 3, 0);
+    assert!(
+        c.finish() == words(
+            [
+                0xf8627822, 0xb8636822, 0x78e37822, 0x38a36822, 0x38636822, 0x7100005f, 0x1a9f07e2,
+                0x78227823, 0xaa0303e1, 0xbc62783f, 0xfc22783e,
+            ],
+        ),
+    );
+}
+
+test("AArch64 consumes both address spills before reloading a third spilled operand") {
+    let m = machine();
+    let w = Width::I64;
+    let c = Code::reserve(64);
+    let b = FIRST_SLOT;
+    let i = FIRST_SLOT + 1;
+    let v = FIRST_SLOT + 2;
+    indexed_memory(c, m, w, 8, false, 3, v, b, i, 3, 0);
+    indexed_memory(c, m, w, 8, false, EFFECT_ONLY, v, 0, i, 3, 0);
+    indexed_memory(c, m, w, 8, false, EFFECT_ONLY, v, b, 0, 3, 0);
+    indexed_memory(c, m, Width::F64, 8, false, 31, 31, b, i, 3, 0);
+    assert!(
+        c.finish() == words(
+            [
+                0xf94003f1, 0xf94007f0, 0x8b100e31, 0xf9400bf0, 0xf9000230, 0xaa1003e3, 0xf94007f0,
+                0xf9400bf1, 0xf8307811, 0xf94003f1, 0xf9400bf0, 0xf8207a30, 0xf94003f1, 0xf94007f0,
+                0xfc307a3f,
+            ],
+        ),
+    );
+}
+
+test("AArch64 shifted ADD addresses handle mismatched scales and signed displacement limits") {
+    let m = machine();
+    let w = Width::I64;
+    let c = Code::reserve(64);
+    indexed_memory(c, m, w, 8, false, 3, -1, 1, 2, 2, -5);
+    indexed_memory(c, m, w, 8, false, 3, -1, 1, 2, 1, 24);
+    let b = FIRST_SLOT;
+    indexed_memory(c, m, w, 2, false, 16, b + 2, b, b + 1, 1, -2147483648);
+    indexed_memory(c, m, Width::F64, 8, false, 30, -1, 1, 2, 3, 2147483647);
+    assert!(
+        c.finish() == words(
+            [
+                0x8b020831, 0xf85fb223, 0x8b020431, 0xf9400e23, 0xf94003f1, 0xf94007f0, 0x8b100631,
+                0x929ffff0, 0xf2b00010, 0x8b100231, 0xf9400bf0, 0x79000230, 0x8b020c31, 0x12b00010,
+                0x8b100231, 0xfd40023e,
+            ],
+        ),
+    );
+}

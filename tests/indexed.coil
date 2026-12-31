@@ -1,0 +1,109 @@
+use armature::forward::forward_loads;
+use armature::dead_stores::remove_dead_stores;
+use armature::addressing::FOLDED;
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::pipeline::scalar_graphs;
+use armature::registers::layout_for;
+use armature::x64::machine;
+use armature::x64::SystemV;
+use armature::x64::function_layout;
+use symbolic::check_case;
+use tests::assert;
+
+test("scalar pipeline selects one indexed load for an array with a header") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = b.push(Node::Const(w, 3));
+    let s = b.push(Node::Apply(Binary::Shl, 1, k));
+    let a = b.push(Node::Apply(Binary::Add, 0, s));
+    let h = b.push(Node::Const(w, 16));
+    let q = b.push(Node::Apply(Binary::Add, a, h));
+    b.exit = Exit::Return(b.push(Node::Load(w, q)));
+    let g = new Graph([b], w);
+    for t in [Native::SystemV64, Native::Aapcs64] {
+        assert!(check_case(t, g)?);
+    }
+    let optimized = reorder(transform_graph_many(g, scalar_graphs(false))?);
+    let expected: Vec<byte> = [0x48, 0x8b, 0x44, 0xf7, 0x10, 0xc3];
+    assert!(generate_graph(new SystemV(), optimized)? == expected);
+}
+
+test("indexed stores preserve aliased inputs and the returned value") {
+    let w = Width::I64;
+    for i in [0, 1, 2] {
+        let b = Block::new([w, w, w]);
+        let p = b.push(Node::Apply(Binary::Add, 0, i));
+        let result = b.push(Node::StoreAt(p, 8, 1));
+        let sum = b.push(Node::Apply(Binary::Add, 0, 2));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, sum, result)));
+        for t in [Native::SystemV64, Native::Aapcs64] {
+            assert!(check_case(t, new Graph([b], w))?);
+        }
+    }
+}
+
+test("shared pointers and machines without indexed memory keep an address home") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let p = f.push(Node::Apply(Binary::Add, 0, 1));
+    f.output = f.push(Node::Load(w, p));
+    let (selected, _, _) = function_layout(f)?;
+    assert!(selected[p] == FOLDED);
+    let m = machine();
+    m.indexed = None;
+    let (plain, _, _) = layout_for(m, f)?;
+    assert!(plain[p] >= 0);
+    f.output = f.push(Node::Apply(Binary::Add, p, f.output));
+    let (shared, _, _) = function_layout(f)?;
+    assert!(shared[p] >= 0);
+    let g = Function::new([w, w], w);
+    let q = g.push(Node::Apply(Binary::Add, 0, 1));
+    g.output = g.push(Node::Store(q, q));
+    let (store, _, _) = function_layout(g)?;
+    assert!(store[q] >= 0);
+}
+
+test("address selection respects signed displacement bounds and store data dependencies") {
+    let w = Width::I64;
+    for extra in [0, 1] {
+        let f = Function::new([w, w], w);
+        let p = f.push(Node::Apply(Binary::Add, 0, 1));
+        let n = f.push(Node::Const(w, 2147483647));
+        let q = f.push(Node::Apply(Binary::Add, p, n));
+        f.output = f.push(Node::LoadAt(w, q, extra));
+        let (regs, _, _) = function_layout(f)?;
+        assert!((regs[q] == FOLDED) == (extra == 0));
+    }
+    let g = Function::new([w, w], w);
+    let sum = g.push(Node::Apply(Binary::Add, 0, 1));
+    let n = g.push(Node::Const(w, 8));
+    let p = g.push(Node::Apply(Binary::Add, sum, n));
+    g.output = g.push(Node::Store(p, sum));
+    let (regs, _, _) = function_layout(g)?;
+    assert!(regs[sum] >= 0 && regs[p] >= 0);
+}
+
+test("memory passes distinguish different indices and byte offsets before selection") {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let a = f.push(Node::Apply(Binary::Add, 0, 1));
+    let _ = f.push(Node::Store(a, 1));
+    let b = f.push(Node::Apply(Binary::Add, 0, 2));
+    f.output = f.push(Node::Load(w, b));
+    assert!(forward_loads(f).nodes.len() == f.nodes.len());
+    let _ = f.push(Node::Store(b, 2));
+    f.output = f.push(Node::LoadAt(w, b, 8));
+    assert!(forward_loads(f).nodes.len() == f.nodes.len());
+    f.output = f.push(Node::StoreAt(b, 8, 1));
+    assert!(remove_dead_stores(f).nodes.len() == f.nodes.len());
+}

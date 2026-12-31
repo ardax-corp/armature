@@ -111,6 +111,7 @@ jobs:
           scripts/check-vector-reductions.sh --cross
           scripts/check-variadic.sh --cross
           scripts/check-graph-runtime.sh large_frames --cross
+          scripts/check-graph-runtime.sh indexed_access --cross
       - uses: actions/upload-artifact@v4
         with:
           name: graph-fixtures

@@ -307,3 +307,28 @@ test("a watched comparison is materialized before a branch that normally fuses i
         assert!(matches!(Location::Register(_), scope.variables[0].location));
     }
 }
+
+test("a watched indexed pointer has a register at the load that normally folds it") {
+    let w = Width::I64;
+    for result in [w, Width::F64] {
+        let entry = Block::new([w, w]);
+        let shift = entry.push(Node::Const(w, 3));
+        let offset = entry.push(Node::Apply(Binary::Shl, 1, shift));
+        let pointer = entry.push(Node::Apply(Binary::Add, 0, offset));
+        let load = entry.push(Node::Load(result, pointer));
+        entry.exit = Exit::Return(load);
+        let g = new Graph([entry], result);
+        let p = at(0, load, 8, [new Watch(pointer, "element", Scalar::U64)]);
+        for arch in profiles() {
+            let plan = compile_graph(TargetSpec::parse(arch)?, g, [p])?;
+            let scopes = plan.scopes(0);
+            let rows = plan.rows(0);
+            assert!(scopes.len() == 1 && rows.len() == 1);
+            let scope = scopes[0];
+            assert!(scope.start > 0 && scope.end < plan.artifact.bytes.len());
+            assert!(rows[0].line == 8 && rows[0].offset == scope.start);
+            assert!(scope.variables.len() == 1 && scope.variables[0].name == "element");
+            assert!(matches!(Location::Register(_), scope.variables[0].location));
+        }
+    }
+}

@@ -79,6 +79,56 @@ postfix interface remains specific to x86-64 and AArch64.
   [Floating-point calls](calls.md#mixed-scalar-calls) use fa0–fa7, then
   available integer registers, then stack slots.
 
+## Opting into Zba for scalar indexing
+
+Use `generate(new Zba(), f)` or `generate_graph(new Zba(), g)` for
+LP64D code targeting RV64IMFD plus Zba 1.0. For a custom graph compiler,
+`zba_machine()` enables the same selection. The ordinary `riscv64` and
+`riscv64+v` targets keep their original ISA requirements.
+
+For example, this ELF object exports `int64_t lookup(const int64_t *, int64_t)`.
+The object records the ISA requirement even when a particular function
+contains no scaled accesses.
+
+```coil
+use armature::Artifact;
+use armature::builtins::ElfTarget;
+use armature::elf::typed_for;
+use armature::graph::{Graph, generate_graph_artifact};
+use armature::ir::{Binary, Error, Function, Node, Width, generate_artifact};
+use armature::rv64::Zba;
+
+fn function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Zba(), f);
+}
+
+fn graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Zba(), g);
+}
+
+fn main() {
+    let target = ElfTarget::new(243, 4, 4, function, graph);
+    target.attributes = Some((".riscv.attributes", 0x70000003, new Zba().attributes()));
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let shift = f.push(Node::Const(w, 3));
+    let index = f.push(Node::Apply(Binary::Shl, 1, shift));
+    let address = f.push(Node::Apply(Binary::Add, 0, index));
+    f.output = f.push(Node::Load(w, address));
+    let object = typed_for(target, "lookup", f)?;
+}
+```
+
+A single-use `base + (index << n)` next to a scalar load or store can use
+`sh1add`, `sh2add` or `sh3add` for scales 2, 4 or 8. The operation uses
+the full 64-bit index. Scale 1 uses ordinary addition. The signed low
+12 bits of the displacement fit in the memory instruction. Larger offsets
+need extra instructions. This selection adds no bounds or alignment checks.
+
+The Zba backend uses scalar vector lowering. It is a separate library
+backend without a target string or compiled-body cache profile. Check Zba
+support on the execution CPU before running the resulting code.
+
 ## Opting into the vector extension
 
 Use `Rv64::with_v()` only when the deployment environment supports

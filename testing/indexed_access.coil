@@ -1,0 +1,132 @@
+// Ordinary graph arithmetic, so the same functions exercise fused addressing
+// on supported targets and the unfused sequence everywhere else.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn access(
+    Width w,
+    int shift,
+    int off,
+    Option<Narrow> narrow,
+    Extension ext,
+    bool write,
+    bool live,
+) -> Graph {
+    let word = Width::I64;
+    let params: Vec<Width> = [word, word];
+    if write {
+        params.push(w);
+    }
+    let b = Block::new(params);
+    let index = 1;
+    if shift != 0 {
+        let k = b.push(Node::Const(word, shift));
+        index = b.push(Node::Apply(Binary::Shl, 1, k));
+    }
+    // Commute the scaled term on writes and split nonzero displacements
+    // between address arithmetic and the memory operation.
+    let p = if write {
+        b.push(Node::Apply(Binary::Add, index, 0))
+    } else {
+        b.push(Node::Apply(Binary::Add, 0, index))
+    };
+    if write && off != 0 {
+        let bias = b.push(Node::Const(word, 32));
+        if off > 0 {
+            p = b.push(Node::Apply(Binary::Add, bias, p));
+            off -= 32;
+        } else {
+            p = b.push(Node::Apply(Binary::Sub, p, bias));
+            off += 32;
+        }
+    }
+    let result = if let Some(size) = narrow {
+        if write {
+            b.push(Node::StoreNarrowAt(size, p, off, 2))
+        } else {
+            b.push(Node::LoadNarrowAt(size, ext, w, p, off))
+        }
+    } else if write {
+        if off == 0 {
+            b.push(Node::Store(p, 2))
+        } else {
+            b.push(Node::StoreAt(p, off, 2))
+        }
+    } else if off == 0 {
+        b.push(Node::Load(w, p))
+    } else {
+        b.push(Node::LoadAt(w, p, off))
+    };
+    if live {
+        result = b.push(Node::Apply(Binary::Xor, result, 0));
+        result = b.push(Node::Apply(Binary::Xor, result, 1));
+    }
+    b.exit = Exit::Return(result);
+    return new Graph([b], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let i = Width::I32;
+    let w = Width::I64;
+    let s = Extension::Signed;
+    let u = Extension::Unsigned;
+    for (name, width, shift, off, narrow, ext, live) in [
+        ("flag", Width::Bool, 0, 0, None, s, false),
+        ("byte", w, 0, 0, Some(Narrow::Byte), s, false),
+        ("half", i, 1, 0, Some(Narrow::Half), s, false),
+        ("tag", i, 3, 127, Some(Narrow::Byte), u, false),
+        ("count", w, 2, -128, Some(Narrow::Half), u, false),
+        ("int", i, 2, 0, None, s, false),
+        ("word", w, 3, 0, None, s, true),
+        ("float", Width::F32, 2, 0, None, s, false),
+        ("double", Width::F64, 3, 0, None, s, false),
+        ("record", w, 3, 128, None, s, true),
+        ("field", Width::F64, 3, -136, None, s, false),
+        ("far", Width::F32, 2, 4096, None, s, false),
+        ("wide", w, 4, -4096, None, s, true),
+    ] {
+        let _ = m.graph("read_" + name, access(width, shift, off, narrow, ext, false, live))?;
+        let _ = m.graph("write_" + name, access(width, shift, off, narrow, ext, true, live))?;
+    }
+    // Keep the address operands and stored value under simultaneous spill
+    // pressure. The final sum also checks that no scratch aliases a live home.
+    let b = Block::new([w]);
+    let live: Vec<int> = Vec::new();
+    for n in 0..40 {
+        live.push(b.push(Node::LoadAt(w, 0, n * 8)));
+    }
+    let base = b.push(Node::LoadAt(w, 0, 320));
+    let index = b.push(Node::LoadAt(w, 0, 328));
+    let value = b.push(Node::LoadAt(w, 0, 336));
+    let shift = b.push(Node::Const(w, 3));
+    let scaled = b.push(Node::Apply(Binary::Shl, index, shift));
+    let ptr = b.push(Node::Apply(Binary::Add, base, scaled));
+    let sum = b.push(Node::StoreAt(ptr, 8, value));
+    sum = b.push(Node::Apply(Binary::Xor, sum, 0));
+    for id in live {
+        sum = b.push(Node::Apply(Binary::Add, sum, id));
+    }
+    b.exit = Exit::Return(sum);
+    let _ = m.graph("write_pressure", new Graph([b], w))?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

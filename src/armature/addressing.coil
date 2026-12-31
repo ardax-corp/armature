@@ -1,0 +1,136 @@
+// Internal instruction selection. Keep the source graph, value IDs and
+// memory-effect ordering intact. Only the final address gets this marker.
+use armature::ir::{Node, Binary};
+
+const FOLDED = -4;
+
+class Address {
+    pub base: int,
+    pub index: int,
+    pub shift: int,
+    pub offset: int,
+    pub value: int,
+    pub sum: int,
+    pub scaled: int,
+}
+
+fn constant(Vec<Node> nodes, int params, int id) -> bool {
+    if id >= params {
+        if let Node::Const(_, _) = nodes[id - params] {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Require an adjacent producer chain. Apart from the displacement
+// literal there are no intervening uses, so reverse liveness suffices
+// to prove single use. The access itself may also read a stored value.
+fn match_address(Vec<Node> nodes, int params, int id) -> Option<Address> {
+    let (ptr, offset, value) = match nodes[id - params] {
+        Node::Load(_, p) => (p, 0, -1),
+        Node::LoadAt(_, p, off) => (p, off, -1),
+        Node::LoadNarrow(_, _, _, p) => (p, 0, -1),
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            off,
+        ) => (p, off, -1),
+        Node::Store(p, v) => (p, 0, v),
+        Node::StoreAt(p, off, v) => (p, off, v),
+        Node::StoreNarrow(_, p, v) => (p, 0, v),
+        Node::StoreNarrowAt(_, p, off, v) => (p, off, v),
+        default => {
+            return None;
+        },
+    };
+    if ptr != id - 1 || ptr < params || value == ptr {
+        return None;
+    }
+    let sum = ptr;
+    if let Node::Apply(op, a, b) = nodes[ptr - params] {
+        if op != Binary::Add && op != Binary::Sub {
+            return None;
+        }
+        if op == Binary::Add && constant(nodes, params, a) {
+            let swap = a;
+            a = b;
+            b = swap;
+        }
+        if b >= params {
+            if let Node::Const(_, n) = nodes[b - params] {
+                if n < -4294967295 || n > 4294967295 {
+                    return None;
+                }
+                offset = if op == Binary::Add {
+                    offset + n
+                } else {
+                    offset - n
+                };
+                if offset < -2147483648 || offset > 2147483647 {
+                    return None;
+                }
+                sum = a;
+                let previous = if b == ptr - 1 {
+                    ptr - 2
+                } else {
+                    ptr - 1
+                };
+                if sum != previous || sum < params || sum == value {
+                    return None;
+                }
+            }
+        }
+    }
+    if let Node::Apply(Binary::Add, base, index) = nodes[sum - params] {
+        if constant(nodes, params, base) || constant(nodes, params, index) {
+            return None;
+        }
+        if base == sum - 1 && base >= params {
+            if let Node::Apply(Binary::Shl, _, _) = nodes[base - params] {
+                let swap = base;
+                base = index;
+                index = swap;
+            }
+        }
+        let shift = 0;
+        let scaled = -1;
+        if index == sum - 1 && index >= params && base != index && index != value {
+            if let Node::Apply(Binary::Shl, x, k) = nodes[index - params] {
+                if k >= params {
+                    if let Node::Const(_, bits) = nodes[k - params] {
+                        if bits >= 0 && bits <= 3 {
+                            shift = bits;
+                            scaled = index;
+                            index = x;
+                        }
+                    }
+                }
+            }
+        }
+        return Some(new Address(base, index, shift, offset, value, sum, scaled));
+    }
+    return None;
+}
+
+fn select_address(Vec<Node> nodes, int params, int id, Vec<int> last) -> bool {
+    if let Some(addr) = match_address(nodes, params, id) {
+        if last[addr.sum] != -1 || (addr.scaled >= 0 && last[addr.scaled] != -1) {
+            return false;
+        }
+        last[id - 1] = FOLDED;
+        if last[addr.base] < 0 {
+            last[addr.base] = id;
+        }
+        if last[addr.index] < 0 {
+            last[addr.index] = id;
+        }
+        if addr.value >= 0 && last[addr.value] < 0 {
+            last[addr.value] = id;
+        }
+        return true;
+    }
+    return false;
+}

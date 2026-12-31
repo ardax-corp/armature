@@ -1,4 +1,8 @@
-use armature::ir::{variable_inputs, Function, Node, operands};
+use armature::addressing::select_address;
+use armature::ir::variable_inputs;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::operands;
 
 /// For a verified function, -1 means dead. An unused store result ends at its own ID.
 fn last_uses(Function f) -> Vec<int> {
@@ -35,6 +39,16 @@ fn is_store(Node node) -> bool {
 }
 
 fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
+    return live_selected(policy, params, nodes, roots, false);
+}
+
+fn live_selected<T: Inputs>(
+    T policy,
+    int params,
+    Vec<Node> nodes,
+    Vec<int> roots,
+    bool indexed,
+) -> Vec<int> {
     let count = params + nodes.len();
     let last: Vec<int> = Vec::with_capacity(count);
     for _ in 0..count {
@@ -49,10 +63,14 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
         let node = nodes[id - params];
         // The common arithmetic path has no call arguments or effects.
         // Still ask the target which operands need a physical home.
+        let may_access = false;
         let variable = match node {
             Node::Apply(_, _, _) => None,
             Node::Const(_, _) => None,
-            default => variable_inputs(node),
+            default => {
+                may_access = indexed;
+                variable_inputs(node)
+            },
         };
         if let Some(pair) = variable {
             let (pointer, args) = pair;
@@ -77,6 +95,13 @@ fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -
                 continue;
             }
             last[id] = id;
+        }
+        if may_access && id > params && last[id - 1] == -1 {
+            if let Node::Apply(_, _, _) = nodes[id - 1 - params] {
+                if select_address(nodes, params, id, last) {
+                    continue;
+                }
+            }
         }
         let (a, b) = policy.uses(nodes, params, node);
         if a >= 0 && last[a] < 0 {

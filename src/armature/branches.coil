@@ -406,6 +406,7 @@ impl LocalAllocator {
             abi.alignment,
             abi.frame_limit,
             abi.args,
+            self.target.indexed.is_some(),
         );
     }
 }

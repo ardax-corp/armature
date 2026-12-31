@@ -116,9 +116,8 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Code generation revision 4 covers variadic calls, large stack frames and
-guard-page probes. The revision is shared across targets, so the first
-build after upgrading from revision 3
+Code generation revision 5 adds scaled memory operands. The revision is
+shared across targets, so the first build after upgrading from revision 4
 repopulates both raw and scalar entries on every target. The record
 format and scalar pass revisions remain at 1.
 

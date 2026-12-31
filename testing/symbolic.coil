@@ -24,6 +24,8 @@ use armature::branches::plan_for;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::stack::REMATERIALIZE;
+use armature::addressing::FOLDED;
+use armature::addressing::match_address;
 
 class Symbols {
     pub cells: Vec<int>,
@@ -229,7 +231,7 @@ fn check_with(
         cells.push(-1);
     }
     for loc in regs {
-        if loc < REMATERIALIZE ||
+        if loc < FOLDED ||
            loc >= cells.len() ||
            (loc >= 0 && loc < FIRST_SLOT && ((allowed | kept_mask) & (1 << loc)) == 0) {
             raise "invalid location " + loc.show();
@@ -257,6 +259,13 @@ fn check_with(
     let call = 0;
     for node in b.nodes {
         let dst = regs[id];
+        if dst == FOLDED {
+            if id + 1 >= regs.len() || match_address(b.nodes, b.params.len(), id + 1).is_none() {
+                raise "invalid folded address";
+            }
+            id = id + 1;
+            continue;
+        }
         if dst == REMATERIALIZE {
             if let Node::Const(_, _) = node {
                 id = id + 1;
@@ -295,6 +304,21 @@ fn check_with(
         if dst == -1 {
             id = id + 1;
             continue;
+        }
+        if id > b.params.len() && regs[id - 1] == FOLDED {
+            if let Some(addr) = match_address(b.nodes, b.params.len(), id) {
+                read(cells, regs, addr.base)?;
+                read(cells, regs, addr.index)?;
+                if addr.value >= 0 {
+                    read(cells, regs, addr.value)?;
+                }
+                if dst >= 0 {
+                    cells[dst] = id;
+                }
+                id = id + 1;
+                continue;
+            }
+            raise "missing indexed access";
         }
         // Do not share operand enumeration with allocator liveness.
         match node {

@@ -1,3 +1,5 @@
+use armature::addressing::FOLDED;
+use armature::addressing::match_address;
 use armature::flow::filled;
 use armature::ir::call_inputs;
 use armature::ir::variable_inputs;
@@ -12,7 +14,7 @@ use armature::ir::Function;
 use armature::ir::Node;
 use armature::passes::Inputs;
 use armature::passes::PlainInputs;
-use armature::passes::live_with;
+use armature::passes::live_selected;
 
 pub use armature::ir::MAX_ARGUMENTS;
 
@@ -115,6 +117,7 @@ fn layout_with<T: Inputs>(
         alignment,
         BUILTIN_FRAME_LIMIT,
         args,
+        false,
     );
 }
 
@@ -132,11 +135,12 @@ fn layout_native<T: Inputs>(
     int alignment,
     int frame_limit,
     Vec<int> outgoing,
+    bool indexed,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     if params > MAX_ARGUMENTS {
         raise Error::TooManyParameters(params);
     }
-    let last = live_with(policy, params, nodes, roots);
+    let last = live_selected(policy, params, nodes, roots, indexed);
     let direct = place(
         params,
         nodes,
@@ -219,6 +223,19 @@ fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots
         if regs[id] == -1 {
             continue;
         }
+        // Count both hidden address reads at the actual memory operation.
+        // The store value is still a logical operand of the next node.
+        if regs[id] == FOLDED {
+            if let Some(addr) = match_address(nodes, params, id + 1) {
+                if addr.base < params && first[addr.base] > id + 1 {
+                    first[addr.base] = id + 1;
+                }
+                if addr.index < params && first[addr.index] > id + 1 {
+                    first[addr.index] = id + 1;
+                }
+            }
+            continue;
+        }
         // Vector address reads are variadic and can alias a recycled slot.
         if let Node::Vector(_, _) = node {
             return;
@@ -299,6 +316,17 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
                     Node::Convert(_, _) => true,
                     default => false,
                 };
+            }
+        } else if last[id] == FOLDED {
+            // Address inputs need physical homes even if a later arithmetic
+            // use would otherwise allow constant rematerialization.
+            if let Some(addr) = match_address(nodes, params, id + 1) {
+                if addr.base >= params {
+                    allowed[addr.base - params] = false;
+                }
+                if addr.index >= params {
+                    allowed[addr.index - params] = false;
+                }
             }
         } else if last[id] >= 0 {
             let (a, b) = operands(node);
@@ -412,7 +440,13 @@ fn place(
         let id = regs.len();
         let end = last[id];
         if end < 0 {
-            regs.push(-1);
+            regs.push(
+                if end == FOLDED {
+                    FOLDED
+                } else {
+                    -1
+                },
+            );
             continue;
         }
         if free == 0 {
@@ -481,6 +515,26 @@ fn place(
         // Liveness already excludes folded uses. An immediate cannot
         // expire here, so only consider operands with a last use here.
         let (a, b) = operands(node);
+        if id > params && regs[id - 1] == FOLDED {
+            if let Some(addr) = match_address(nodes, params, id) {
+                // Loads reuse the base. Stores keep their untruncated value
+                // as the preferred destination and read both address inputs.
+                a = addr.base;
+                b = addr.index;
+                if addr.value >= 0 && regs[addr.value] >= 0 {
+                    a = addr.value;
+                    b = addr.base;
+                    let c = addr.index;
+                    if c != a && c != b && last[c] == id {
+                        if regs[c] >= FIRST_SLOT {
+                            recycled.push(regs[c]);
+                        } else {
+                            release = release | (1 << regs[c]);
+                        }
+                    }
+                }
+            }
+        }
         if a >= 0 && (regs[a] == -1 || regs[a] == EFFECT_ONLY) {
             // A folded literal or a value in the other register bank has
             // no home here. Reuse the sole resident operand on its last use.
@@ -492,7 +546,7 @@ fn place(
             if regs[a] >= FIRST_SLOT && (free != 0 || discard) {
                 recycled.push(regs[a]);
             } else if discard {
-                release = 1 << regs[a];
+                release = release | (1 << regs[a]);
             } else {
                 dst = regs[a];
             }
@@ -586,6 +640,7 @@ fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), E
         abi.alignment,
         abi.frame_limit,
         abi.args,
+        target.indexed.is_some(),
     );
 }
 

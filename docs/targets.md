@@ -237,8 +237,27 @@ bytes. Register and offset arguments are Coil integers.
 | `trap(code)` | Emit a synchronous trap instruction. Preserve the first two integer argument registers |
 | `import_bool(code, reg)` | Normalize an incoming C Boolean to I32 zero or one in place without disturbing other registers |
 | `address(code, dst, name)` | Emit a named address into the destination register and record the fixup |
+| `indexed` | Optional scalar load and store callback for scaled addresses |
 
-When migrating an existing machine, append `address` after `import_bool`.
+Append `indexed` after `address` when constructing a machine. Pass `None`
+to keep ordinary address arithmetic. With `Some(callback)`, allocation
+may mark an adjacent pointer as `armature::indexed::FOLDED` (−4).
+Skip that pointer during emission. For the following integer operation
+use `armature::indexed::emit_integer(code, m, nodes, widths, regs, id, dst)`
+before ordinary lowering. It returns true when handled. Complete the
+usual spill writeback. The shared floating-point emitter dispatches its
+own accesses.
+
+The callback receives `(code, m, width, bytes, signed, dst, value, base,
+index, shift, offset)`. Compute `base + (index << shift) + offset` using
+64-bit wrapping arithmetic. The shift is 0 through 3 and the byte offset
+is signed 32-bit. Both address operands and an integer store source may
+be registers or spill slots. A value of −1 requests a load. Use `bytes`
+for the access size and `signed` for narrow load extension. Normalize
+Boolean loads. Return the full store source in the destination register
+unless it is `EFFECT_ONLY`. Floating-point operands arrive in FP registers.
+Read inputs before overwriting an aliased destination.
+
 The address callback must preserve all other live registers. Record a
 [relocation](modules.md#code-and-relocation-records) for the displacement
 or instruction pair. A custom backend without symbol support should

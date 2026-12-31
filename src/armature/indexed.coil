@@ -1,0 +1,59 @@
+pub use armature::addressing::FOLDED;
+use armature::addressing::match_address;
+use armature::Code;
+use armature::machine::Machine;
+use armature::ir::Node;
+use armature::ir::Extension;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::ir::narrow_bytes;
+
+fn emit_integer(
+    Code code,
+    Machine m,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    int id,
+    int dst,
+) -> bool {
+    let params = widths.len() - nodes.len();
+    if let Some(addr) = match_address(nodes, params, id) {
+        let w = widths[id];
+        let (bytes, signed) = match nodes[id - params] {
+            Node::LoadNarrow(n, ext, _, _) => (narrow_bytes(n), ext == Extension::Signed),
+            Node::LoadNarrowAt(
+                n,
+                ext,
+                _,
+                _,
+                _,
+            ) => (narrow_bytes(n), ext == Extension::Signed),
+            Node::StoreNarrow(n, _, _) => (narrow_bytes(n), false),
+            Node::StoreNarrowAt(n, _, _, _) => (narrow_bytes(n), false),
+            default => (width_bytes(w), false),
+        };
+        let value = if addr.value < 0 {
+            -1
+        } else {
+            regs[addr.value]
+        };
+        if let Some(emit) = m.indexed {
+            emit(
+                code,
+                m,
+                w,
+                bytes,
+                signed,
+                dst,
+                value,
+                regs[addr.base],
+                regs[addr.index],
+                addr.shift,
+                addr.offset,
+            );
+            return true;
+        }
+    }
+    return false;
+}

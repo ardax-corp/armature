@@ -28,6 +28,8 @@ use armature::convention::Convention;
 use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
+use armature::indexed::emit_integer;
+use armature::indexed::FOLDED;
 use armature::stack::input as read_input;
 use armature::calls::integer_call;
 use armature::RelocKind;
@@ -157,7 +159,23 @@ fn machine() -> Machine {
         trap,
         import_bool,
         symbol_address,
+        None,
     );
+}
+
+// Explicit LP64D scalar backend. Baseline and V targets do not imply Zba.
+class Zba {}
+
+impl Zba {
+    pub fn attributes() -> Vec<byte> {
+        return Rv64::isa_attributes("rv64i2p1_m2p0_f2p2_d2p2_zicsr2p0_zmmul1p0_zba1p0");
+    }
+}
+
+fn zba_machine() -> Machine {
+    let m = machine();
+    m.indexed = Some(indexed_memory);
+    return m;
 }
 
 fn symbol_address(Code code, int dst, string name) {
@@ -486,6 +504,46 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     }
 }
 
+fn indexed_memory(
+    Code code,
+    Machine m,
+    Width w,
+    int bytes,
+    bool signed,
+    int dst,
+    int value,
+    int base,
+    int index,
+    int shift,
+    int off,
+) {
+    let ptr = reload(code, m, base, 5);
+    let idx = reload(code, m, index, 6);
+    // Materialize any high displacement in t6 before the scaled add.
+    // A spilled store value can itself need t6 for its stack address;
+    // only in that case use the reserved spill scratch t1 for the sum.
+    let (adjusted, low) = address_parts(code, ptr, off);
+    let sum = if value >= FIRST_SLOT {
+        6
+    } else {
+        31
+    };
+    // SHnADD shifts rs1 by n and adds rs2 at full XLEN. Scale 1 uses ADD.
+    let op = if shift == 0 {
+        0x33
+    } else {
+        0x20000033 | (shift << 13)
+    };
+    code.word(op | (sum << 7) | (idx << 15) | (adjusted << 20));
+    if w == Width::F32 || w == Width::F64 {
+        fp_memory(code, w == Width::F64, dst, sum, low, value >= 0);
+    } else if value < 0 {
+        read_value(code, m, dst, sum, low, w, bytes, signed);
+    } else {
+        write_value(code, m, dst, sum, low, value, w, bytes);
+    }
+}
+
 fn direct_call(Code code, Machine target, string symbol) {
     code.relocate(RelocKind::RvCallPair, symbol, 0);
     code.word(0x97); // auipc ra, 0
@@ -536,7 +594,7 @@ fn emit_range(
         let node = nodes[id - params];
         let loc = regs[id];
         id = id + 1;
-        if loc == -1 || loc == REMATERIALIZE {
+        if loc == -1 || loc == REMATERIALIZE || loc == FOLDED {
             continue;
         }
         let dst = if loc >= FIRST_SLOT {
@@ -544,6 +602,14 @@ fn emit_range(
         } else {
             loc
         };
+        if id >= params + 2 &&
+           regs[id - 2] == FOLDED &&
+           emit_integer(code, target, nodes, widths, regs, id - 1, dst) {
+            if loc >= FIRST_SLOT {
+                access(code, target, dst, loc, true);
+            }
+            continue;
+        }
         let is_call = false;
         match node {
             Node::Const(_, _) => emit_constant(code, dst, node),
@@ -783,60 +849,89 @@ impl VectorBackend for Rv64 {
 
 impl Backend for Rv64 {
     pub fn emit_function(Rv64 backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-        let target = machine();
-        if has_wide(widths) {
-            if needs_loop(f.nodes, widths) {
-                return lower_packed_for(
-                    target,
-                    as_graph(f),
-                    [widths],
-                    float_target,
-                    emit_nodes,
-                    Some(PairRule::Split),
-                    backend.packing(),
-                );
-            }
-            f = expand_function_for(
-                f,
-                widths,
-                Some(new Policy(float_target(target).abi, PairRule::Split)),
-            )?;
-            widths = verify(f)?;
-        }
-        let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
-        if let Some(lowered) = lower_function(f, backend.packing(), mixed)? {
-            f = lowered;
-            widths = verify(f)?;
-            mixed = mixed || has_float(widths);
-        }
-        if mixed {
-            return emit_float(target, float_target(target), f, widths);
-        }
-        let (regs, frame, saved, kept) = function_plan(target, f)?;
-        let code = Code::reserve(4 * f.nodes.len() + 8);
-        enter(code, target, f.params, regs, frame, kept);
-        emit_nodes(code, target, f.nodes, widths, regs, saved);
-        if f.result != Width::Void {
-            copy_reg(code, 10, reload(code, target, regs[f.output], 10));
-        }
-        leave(code, target, frame, kept);
-        ret(code);
-        return Ok(code.artifact());
+        return emit_function_for(machine(), backend.packing(), f, widths);
     }
 }
 
 impl GraphBackend for Rv64 {
     pub fn emit_graph(Rv64 backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
-        return lower_packed_for(
-            machine(),
-            g,
-            widths,
-            float_target,
-            emit_nodes,
-            Some(PairRule::Split),
-            backend.packing(),
-        );
+        return emit_graph_for(machine(), backend.packing(), g, widths);
     }
+}
+
+impl Backend for Zba {
+    pub fn emit_function(Zba backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+        return emit_function_for(zba_machine(), Packing::Scalar, f, widths);
+    }
+}
+
+impl GraphBackend for Zba {
+    pub fn emit_graph(Zba backend, Graph g, Vec<Vec<Width>> widths) -> Result<Artifact, Error> {
+        return emit_graph_for(zba_machine(), Packing::Scalar, g, widths);
+    }
+}
+
+fn emit_function_for(
+    Machine target,
+    Packing packing,
+    Function f,
+    Vec<Width> widths,
+) -> Result<Artifact, Error> {
+    if has_wide(widths) {
+        if needs_loop(f.nodes, widths) {
+            return lower_packed_for(
+                target,
+                as_graph(f),
+                [widths],
+                float_target,
+                emit_nodes,
+                Some(PairRule::Split),
+                packing,
+            );
+        }
+        f = expand_function_for(
+            f,
+            widths,
+            Some(new Policy(float_target(target).abi, PairRule::Split)),
+        )?;
+        widths = verify(f)?;
+    }
+    let mixed = buffer_result(f.result) || has_float(widths) || needs_scalar_nodes(f.nodes);
+    if let Some(lowered) = lower_function(f, packing, mixed)? {
+        f = lowered;
+        widths = verify(f)?;
+        mixed = mixed || has_float(widths);
+    }
+    if mixed {
+        return emit_float(target, float_target(target), f, widths);
+    }
+    let (regs, frame, saved, kept) = function_plan(target, f)?;
+    let code = Code::reserve(4 * f.nodes.len() + 8);
+    enter(code, target, f.params, regs, frame, kept);
+    emit_nodes(code, target, f.nodes, widths, regs, saved);
+    if f.result != Width::Void {
+        copy_reg(code, 10, reload(code, target, regs[f.output], 10));
+    }
+    leave(code, target, frame, kept);
+    ret(code);
+    return Ok(code.artifact());
+}
+
+fn emit_graph_for(
+    Machine target,
+    Packing packing,
+    Graph g,
+    Vec<Vec<Width>> widths,
+) -> Result<Artifact, Error> {
+    return lower_packed_for(
+        target,
+        g,
+        widths,
+        float_target,
+        emit_nodes,
+        Some(PairRule::Split),
+        packing,
+    );
 }
 
 // B-type instructions accept registers only. x0 supplies a free zero.

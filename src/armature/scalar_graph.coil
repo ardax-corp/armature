@@ -675,6 +675,10 @@ fn emit_graph_impl(
     }
     // A watched branch predicate needs a real home before the terminator.
     let fuse = markers.is_none() || !watches;
+    // Watched intermediate addresses also need a physical location.
+    if !fuse {
+        m.indexed = None;
+    }
     let first = plan_blocks(m, t, allocation, types, sig, fuse);
     let (plans, cursor, aligned, frame, has_locals) = match first {
         Err(Error::FrameLimit(id)) => {

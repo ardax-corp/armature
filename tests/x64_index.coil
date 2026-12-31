@@ -1,0 +1,138 @@
+use armature::Code;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::generate;
+use armature::x64::SystemV;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use armature::x64::indexed_memory;
+use armature::x64::machine;
+use tests::assert;
+
+test("SysV folds a scaled index and constant displacement into one load") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let shift = f.push(Node::Const(w, 3));
+    let index = f.push(Node::Apply(Binary::Shl, 1, shift));
+    let address = f.push(Node::Apply(Binary::Add, 0, index));
+    let offset = f.push(Node::Const(w, 32));
+    let pointer = f.push(Node::Apply(Binary::Sub, address, offset));
+    f.output = f.push(Node::LoadAt(w, pointer, 8));
+    // MOV RAX, [RDI + RSI*8 - 24] then RET
+    let expected: Vec<byte> = [0x48, 0x8b, 0x44, 0xf7, 0xe8, 0xc3];
+    assert!(generate(new SystemV(), f)? == expected);
+}
+
+test("SIB addresses preserve R12 as index, force RBP/R13 displacements and encode all scales") {
+    let c = Code::reserve(32);
+    let m = machine();
+    indexed_memory(c, m, Width::I64, 8, false, 9, -1, 13, 12, 3, 0);
+    indexed_memory(c, m, Width::I32, 2, true, 0, -1, 5, 7, 2, -128);
+    indexed_memory(c, m, Width::I64, 1, false, 14, -1, 12, 1, 1, 127);
+    indexed_memory(c, m, Width::I32, 4, false, EFFECT_ONLY, 6, 4, 8, 0, 128);
+    let expected: Vec<byte> = [
+        0x4f,
+        0x8b,
+        0x4c,
+        0xe5,
+        0, // MOV R9, [R13 + R12*8]
+        0x40,
+        0x0f,
+        0xbf,
+        0x44,
+        0xbd,
+        0x80, // MOVSX EAX, word [RBP + RDI*4 - 128]
+        0x4d,
+        0x0f,
+        0xb6,
+        0x74,
+        0x4c,
+        0x7f, // MOVZX R14, byte [R12 + RCX*2 + 127]
+        0x42,
+        0x89,
+        0xb4,
+        0x04,
+        0x80,
+        0,
+        0,
+        0, // MOV [RSP + R8 + 128], ESI
+    ];
+    assert!(c.finish() == expected);
+}
+
+test("byte stores select DIL and preserve the full result even when overwriting the base") {
+    let c = Code::reserve(8);
+    indexed_memory(c, machine(), Width::I64, 1, false, 3, 7, 3, 1, 1, 0);
+    let expected: Vec<byte> = [0x40, 0x88, 0x3c, 0x4b, 0x48, 0x8b, 0xdf];
+    assert!(c.finish() == expected);
+}
+
+test("indexed scalar SSE addresses place the mandatory prefix before REX") {
+    let c = Code::reserve(24);
+    let m = machine();
+    indexed_memory(c, m, Width::F64, 8, false, 14, -1, 13, 12, 3, -129);
+    indexed_memory(c, m, Width::F32, 4, false, 9, 9, 5, 8, 2, 0);
+    let expected: Vec<byte> = [
+        0xf2, 0x47, 0x0f, 0x10, 0xb4, 0xe5, 0x7f, 0xff, 0xff, 0xff, 0xf3, 0x46, 0x0f, 0x11, 0x4c, 0x85, 0,
+    ];
+    assert!(c.finish() == expected);
+}
+
+test("three spilled operands use two scratches and apply displacement only once") {
+    let c = Code::reserve(32);
+    let slot = FIRST_SLOT;
+    indexed_memory(c, machine(), Width::I64, 2, false, 6, slot + 2, slot, slot + 1, 2, -123);
+    let expected: Vec<byte> = [
+        0x4c,
+        0x8b,
+        0x1c,
+        0x24, // MOV R11, [RSP]
+        0x4c,
+        0x8b,
+        0x54,
+        0x24,
+        8, // MOV R10, [RSP + 8]
+        0x4f,
+        0x8d,
+        0x5c,
+        0x93,
+        0x85, // LEA R11, [R11 + R10*4 - 123]
+        0x4c,
+        0x8b,
+        0x54,
+        0x24,
+        16, // MOV R10, [RSP + 16]
+        0x66,
+        0x45,
+        0x89,
+        0x13, // MOV [R11], R10W
+        0x49,
+        0x8b,
+        0xf2, // MOV RSI, R10
+    ];
+    assert!(c.finish() == expected);
+}
+
+test("two spilled inputs keep the scaled operand on the actual load or store") {
+    let c = Code::reserve(32);
+    let m = machine();
+    let slot = FIRST_SLOT;
+    indexed_memory(c, m, Width::I64, 8, false, EFFECT_ONLY, slot + 2, 13, slot + 1, 1, -4);
+    indexed_memory(c, m, Width::I64, 8, false, 10, -1, slot, slot + 1, 2, 0);
+    let expected: Vec<byte> = [
+        0x4c, 0x8b, 0x54, 0x24, 8, 0x4c, 0x8b, 0x5c, 0x24, 16, 0x4f, 0x89, 0x5c, 0x55, 0xfc, 0x4c, 0x8b, 0x1c, 0x24, 0x4c, 0x8b, 0x54,
+        0x24, 8, 0x4f, 0x8b, 0x14, 0x93,
+    ];
+    assert!(c.finish() == expected);
+}
+
+test("SIB keeps RSP and R12 bases distinct with a scaled register index") {
+    let c = Code::reserve(8);
+    let m = machine();
+    indexed_memory(c, m, Width::I64, 8, false, 0, -1, 4, 12, 2, 0);
+    indexed_memory(c, m, Width::I64, 8, false, 0, -1, 12, 5, 1, 0);
+    let expected: Vec<byte> = [0x4a, 0x8b, 0x04, 0xa4, 0x49, 0x8b, 0x04, 0x6c];
+    assert!(c.finish() == expected);
+}

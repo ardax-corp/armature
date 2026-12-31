@@ -25,6 +25,8 @@ use armature::convention::Variadic;
 use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
+use armature::indexed::emit_integer;
+use armature::indexed::FOLDED;
 use armature::stack::input as read_input;
 use armature::calls::integer_call;
 use armature::RelocKind;
@@ -149,6 +151,21 @@ impl Backend for SystemV {
 
 // Shared addressing for loads, stores and LEA. An index of -1 means no index.
 fn address(Code code, int opcode, bool wide, int base, int reg, int index, int displacement) {
+    scaled_address(code, opcode, wide, base, reg, index, 0, displacement);
+}
+
+// RSP is never allocated as an index. R12 has the same low bits, but
+// REX.X distinguishes it from the no-index sentinel.
+fn scaled_address(
+    Code code,
+    int opcode,
+    bool wide,
+    int base,
+    int reg,
+    int index,
+    int shift,
+    int displacement,
+) {
     let rex = 0x40 | ((reg >> 3) << 2) | (base >> 3);
     if index >= 8 {
         rex = rex | 2;
@@ -175,7 +192,7 @@ fn address(Code code, int opcode, bool wide, int base, int reg, int index, int d
         let scale_index = if index < 0 {
             0x20
         } else {
-            (index & 7) << 3
+            (shift << 6) | ((index & 7) << 3)
         };
         code.emit(scale_index | rm);
     } else {
@@ -241,7 +258,20 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
 }
 
 fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
-    let base = reload(code, t, loc, 10);
+    read_at(code, dst, reload(code, t, loc, 10), -1, 0, off, w, bytes, signed);
+}
+
+fn read_at(
+    Code code,
+    int dst,
+    int base,
+    int index,
+    int shift,
+    int off,
+    Width w,
+    int bytes,
+    bool signed,
+) {
     let opcode = 0x8b;
     if bytes < 4 {
         opcode = if signed {
@@ -253,7 +283,7 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
             opcode = opcode | 1;
         }
     }
-    address(code, opcode, w == Width::I64, base, dst, -1, off);
+    scaled_address(code, opcode, w == Width::I64, base, dst, index, shift, off);
     if w == Width::Bool {
         normalize_bool(code, dst, dst, false);
     }
@@ -261,7 +291,20 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
 
 fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
     let src = reload(code, t, value, 10);
-    let base = reload(code, t, loc, 11);
+    write_at(code, dst, reload(code, t, loc, 11), -1, 0, off, src, w, bytes);
+}
+
+fn write_at(
+    Code code,
+    int dst,
+    int base,
+    int index,
+    int shift,
+    int off,
+    int src,
+    Width w,
+    int bytes,
+) {
     if bytes == 2 {
         code.emit(0x66);
     }
@@ -270,9 +313,53 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
     } else {
         0x89
     };
-    address(code, opcode, bytes == 8, base, src, -1, off);
+    scaled_address(code, opcode, bytes == 8, base, src, index, shift, off);
     if dst != EFFECT_ONLY && dst != src {
         code.x86_rr(0x8b, dst, src, w == Width::I64);
+    }
+}
+
+fn indexed_memory(
+    Code code,
+    Machine m,
+    Width w,
+    int bytes,
+    bool signed,
+    int dst,
+    int value,
+    int base,
+    int index,
+    int shift,
+    int off,
+) {
+    let ptr = reload(code, m, base, 11);
+    let idx = reload(code, m, index, 10);
+    if w == Width::F32 || w == Width::F64 {
+        fp_at(code, w == Width::F64, dst, ptr, idx, shift, off, value >= 0);
+    } else if value < 0 {
+        read_at(code, dst, ptr, idx, shift, off, w, bytes, signed);
+    } else {
+        let src = value;
+        if value >= FIRST_SLOT {
+            // Only two scratch registers are reserved. Collapse the address
+            // first when all three inputs are spilled, freeing R10.
+            if base >= FIRST_SLOT && index >= FIRST_SLOT {
+                scaled_address(code, 0x8d, true, ptr, ptr, idx, shift, off);
+                idx = -1;
+                off = 0;
+            }
+            src = reload(
+                code,
+                m,
+                value,
+                if base >= FIRST_SLOT {
+                    10
+                } else {
+                    11
+                },
+            );
+        }
+        write_at(code, dst, ptr, idx, shift, off, src, w, bytes);
     }
 }
 
@@ -639,7 +726,7 @@ fn emit_body(
             paired = false;
             continue;
         }
-        if dst == -1 || dst == REMATERIALIZE {
+        if dst == -1 || dst == REMATERIALIZE || dst == FOLDED {
             continue;
         }
         if id - 1 == chain {
@@ -702,6 +789,14 @@ fn emit_body(
             }
             code.x86_rr(0x0f92, 0, dst, false);
             code.x86_rr(0x0fb6, dst, dst, false);
+            if location >= FIRST_SLOT {
+                access(code, target, dst, location, true);
+            }
+            continue;
+        }
+        if id >= params + 2 &&
+           regs[id - 2] == FOLDED &&
+           emit_integer(code, target, nodes, widths, regs, id - 1, dst) {
             if location >= FIRST_SLOT {
                 access(code, target, dst, location, true);
             }
@@ -1084,6 +1179,7 @@ fn machine() -> Machine {
         trap,
         import_bool,
         symbol_address,
+        Some(indexed_memory),
     );
 }
 
@@ -1742,12 +1838,16 @@ fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {
 }
 
 fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
+    fp_at(code, wide, reg, base, -1, 0, off, store);
+}
+
+fn fp_at(Code code, bool wide, int reg, int base, int index, int shift, int off, bool store) {
     code.emit(if wide {
         0xf2
     } else {
         0xf3
     });
-    address(
+    scaled_address(
         code,
         if store {
             0x0f11
@@ -1757,7 +1857,8 @@ fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
         false,
         base,
         reg,
-        -1,
+        index,
+        shift,
         off,
     );
 }

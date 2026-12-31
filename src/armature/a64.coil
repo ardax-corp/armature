@@ -23,6 +23,8 @@ use armature::convention::Convention;
 use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
+use armature::indexed::FOLDED;
+use armature::indexed::emit_integer;
 use armature::stack::input as read_input;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
@@ -192,8 +194,7 @@ fn memory_word(Code code, int op, int base, int off, int bytes) -> int {
     return op | (17 << 5);
 }
 
-fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
-    let base = reload(code, t, loc, 16);
+fn load_op(int bytes, Width w, bool signed) -> int {
     let op = match bytes {
         8 => 0xf9400000,
         4 => 0xb9400000,
@@ -207,6 +208,21 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
             0x400000
         });
     }
+    return op;
+}
+
+fn store_op(int bytes) -> int {
+    return match bytes {
+        8 => 0xf9000000,
+        4 => 0xb9000000,
+        2 => 0x79000000,
+        default => 0x39000000,
+    };
+}
+
+fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
+    let base = reload(code, t, loc, 16);
+    let op = load_op(bytes, w, signed);
     code.word(memory_word(code, op, base, off, bytes) | dst);
     if w == Width::Bool {
         normalize_bool(code, dst, dst, false);
@@ -215,17 +231,78 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
 
 fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
     let base = reload(code, t, loc, 17);
-    let op = match bytes {
-        8 => 0xf9000000,
-        4 => 0xb9000000,
-        2 => 0x79000000,
-        default => 0x39000000,
-    };
+    let op = store_op(bytes);
     let word = memory_word(code, op, base, off, bytes);
     let src = reload(code, t, value, 16);
     code.word(word | src);
     if dst != EFFECT_ONLY && dst != src {
         code.word(0xaa0003e0 | (src << 16) | dst);
+    }
+}
+
+// Register-offset loads and stores allow an unscaled index or a shift
+// by log2(access size). Other shifts share ADD's shifted-register form
+// with displacements, which cannot accompany a register offset.
+fn indexed_memory(
+    Code code,
+    Machine m,
+    Width w,
+    int bytes,
+    bool signed,
+    int dst,
+    int value,
+    int base,
+    int index,
+    int shift,
+    int off,
+) {
+    let store = value >= 0;
+    let fp = w == Width::F32 || w == Width::F64;
+    let op = if store {
+        store_op(bytes)
+    } else {
+        load_op(bytes, w, signed)
+    };
+    if fp {
+        op = op | 0x04000000;
+    }
+    let lhs = reload(code, m, base, 17);
+    let rhs = reload(code, m, index, 16);
+    let word = 0;
+    let scratch = 16;
+    let need_address = store &&
+                       !fp &&
+                       value >= FIRST_SLOT &&
+                       base >= FIRST_SLOT &&
+                       index >= FIRST_SLOT;
+    if off == 0 && (shift == 0 || (1 << shift) == bytes) && !need_address {
+        word = (op & ~0x01000000) | 0x00206800 | (rhs << 16) | (lhs << 5);
+        if shift != 0 {
+            word |= 0x1000;
+        }
+        if index >= FIRST_SLOT {
+            scratch = 17;
+        }
+    } else {
+        // Consume both reloads first. memory_word can use X16 for a
+        // displacement literal but always leaves the address in X17,
+        // freeing X16 to reload even a third spilled input.
+        code.word(0x8b000011 | (rhs << 16) | (shift << 10) | (lhs << 5));
+        word = memory_word(code, op, 17, off, bytes);
+    }
+    if !store {
+        code.word(word | dst);
+        if w == Width::Bool {
+            normalize_bool(code, dst, dst, false);
+        }
+    } else if fp {
+        code.word(word | value);
+    } else {
+        let src = reload(code, m, value, scratch);
+        code.word(word | src);
+        if dst != EFFECT_ONLY && dst != src {
+            copy_reg(code, dst, src);
+        }
     }
 }
 
@@ -399,7 +476,7 @@ fn emit_body(
             dst = 16;
         }
         id = id + 1;
-        if dst == -1 || dst == REMATERIALIZE {
+        if dst == -1 || dst == REMATERIALIZE || dst == FOLDED {
             continue;
         }
         if id - 1 == chain {
@@ -450,6 +527,14 @@ fn emit_body(
                 2
             };
             code.word(0x1a9f07e0 | (inverse << 12) | dst);
+            if location >= FIRST_SLOT {
+                access(code, target, dst, location, true);
+            }
+            continue;
+        }
+        if id >= params + 2 &&
+           regs[id - 2] == FOLDED &&
+           emit_integer(code, target, nodes, widths, regs, id - 1, dst) {
             if location >= FIRST_SLOT {
                 access(code, target, dst, location, true);
             }
@@ -794,6 +879,7 @@ fn machine() -> Machine {
         trap,
         import_bool,
         symbol_address,
+        Some(indexed_memory),
     );
 }
 
