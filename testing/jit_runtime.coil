@@ -1,9 +1,10 @@
 // Compile a handle-only program against a separate embedded Coil runtime.
 use armature::builtins::Native;
+use armature::cache_memory::Memory;
 use armature::jit::host;
 use armature::jit::load;
 use armature::jit::page_size;
-use coil::handoff::{compile_typed_image, TypedImage};
+use coil::handoff::{compile_typed_cached, compile_typed, compile_typed_image, compile_typed_image_cached, TypedCache, TypedImage};
 use collections::map::HashMap;
 use io::sync::println;
 use text::Searchable;
@@ -47,6 +48,86 @@ fn linked(TypedImage image, int page, HashMap<string, int> imports) -> Vec<byte>
     };
 }
 
+fn cached_history(
+    TypedCache cache,
+    string target,
+    string names,
+    int page,
+    int flags,
+    Option<string> source,
+) -> TypedImage {
+    return match compile_typed_image_cached(
+        cache,
+        target,
+        names,
+        history_program(),
+        history_words(),
+        flags,
+        source,
+        page,
+    ) {
+        Ok(value) => value,
+        Err(message) => {
+            panic message;
+        },
+    };
+}
+
+fn compare(
+    TypedImage serial,
+    TypedImage image,
+    int page,
+    HashMap<string, int> imports,
+    int flags,
+    bool debug,
+) {
+    let frames = image.plan.frame_offset();
+    if image.plan.page_size() != page ||
+       image.plan.size != serial.plan.size ||
+       frames != serial.plan.frame_offset() ||
+       (frames != 0) != ((flags & 2) != 0) ||
+       image.plan.function_ranges().is_some() != debug ||
+       serial.plan.function_ranges().is_some() != debug {
+        panic "unexpected optional metadata";
+    }
+    // A common synthetic base fixes all import addresses for byte comparison,
+    // including the generated call to apply_update and any unwind tables.
+    let expected = linked(serial, page, imports);
+    let actual = linked(image, page, imports);
+    if expected.len() != actual.len() {
+        panic "typed image size mismatch";
+    }
+    for i in 0..actual.len() {
+        if actual[i] != expected[i] {
+            panic "typed image bytes mismatch";
+        }
+    }
+    let lines: Vec<int> = if debug {
+        [10, 11, 20, 21]
+    } else {
+        Vec::new()
+    };
+    if serial.rows.len() != lines.len() || image.rows.len() != lines.len() {
+        panic "unexpected debug row count";
+    }
+    for i in 0..lines.len() {
+        let row = image.rows[i];
+        let reference = serial.rows[i];
+        if row.id != i / 2 ||
+           row.line != lines[i] ||
+           row.column != 1 + 2 * (i % 2) ||
+           row.path != "history.coil" ||
+           (row.offset == 0) != (i % 2 == 0) ||
+           row.id != reference.id ||
+           row.line != reference.line ||
+           row.column != reference.column ||
+           row.path != reference.path ||
+           row.offset != reference.offset {
+            panic "unexpected typed debug row";
+        }
+    }
+}
+
 fn main() {
     let target = match host()? {
         Native::SystemV64 => "x86_64",
@@ -86,54 +167,73 @@ fn main() {
             };
             let serial = compile_history(target, names, page, flags, locations);
             let image = compile_history(target, names, page, (2 << 16) | flags, locations);
-            let frames = image.plan.frame_offset();
-            if frames != serial.plan.frame_offset() ||
-               (frames != 0) != ((flags & 2) != 0) ||
-               image.plan.function_ranges().is_some() != debug ||
-               serial.plan.function_ranges().is_some() != debug {
-                panic "unexpected optional metadata";
+            compare(serial, image, page, imports, flags, debug);
+
+            let cache = TypedCache::new(Memory::new(1048576).store());
+            let cold = cached_history(cache, target, names, page, flags | (2 << 16), locations);
+            compare(serial, cold, page, imports, flags, debug);
+            if cache.hits != 0 || cache.misses != 2 {
+                panic "expected two cold definitions";
             }
-            // A common synthetic base fixes all import addresses for byte comparison,
-            // including the generated call to apply_update and any unwind tables.
-            let expected = linked(serial, page, imports);
-            let actual = linked(image, page, imports);
-            if expected.len() != actual.len() {
-                panic "parallel image size mismatch";
+            let warm = cached_history(cache, target, names, page, flags, locations);
+            compare(serial, warm, page, imports, flags, debug);
+            if cache.hits != 2 || cache.misses != 2 {
+                panic "expected two cached definitions";
             }
-            for i in 0..actual.len() {
-                if actual[i] != expected[i] {
-                    panic "parallel image bytes mismatch";
-                }
-            }
-            let lines: Vec<int> = if debug {
-                [10, 11, 20, 21]
+            // Page layout belongs to the image, outside the function cache.
+            let other = if page == 4096 {
+                16384
             } else {
-                Vec::new()
+                4096
             };
-            if serial.rows.len() != lines.len() || image.rows.len() != lines.len() {
-                panic "unexpected debug row count";
+            let reference = compile_history(target, names, other, flags, locations);
+            let reused = cached_history(cache, target, names, other, flags | (2 << 16), locations);
+            compare(reference, reused, other, imports, flags, debug);
+            if cache.hits != 4 || cache.misses != 2 {
+                panic "unexpected misses after changing page size";
             }
-            for i in 0..lines.len() {
-                let row = image.rows[i];
-                let reference = serial.rows[i];
-                if row.id != i / 2 ||
-                   row.line != lines[i] ||
-                   row.column != 1 + 2 * (i % 2) ||
-                   row.path != "history.coil" ||
-                   (row.offset == 0) != (i % 2 == 0) ||
-                   row.id != reference.id ||
-                   row.line != reference.line ||
-                   row.column != reference.column ||
-                   row.path != reference.path ||
-                   row.offset != reference.offset {
-                    panic "unexpected parallel debug row";
+            // Debug aliases and unannotated code use separate entries.
+            let alternate: Option<string> = if debug {
+                None
+            } else {
+                Some(source)
+            };
+            let plain = compile_history(target, names, other, flags, alternate);
+            let changed = cached_history(cache, target, names, other, flags, alternate);
+            compare(plain, changed, other, imports, flags, !debug);
+            if cache.hits != 4 || cache.misses != 4 {
+                panic "unexpected hits after switching debug mode";
+            }
+            // Install the same bodies into an ELF writer instead of a JIT plan.
+            let object = compile_typed_cached(
+                cache,
+                target,
+                names,
+                history_program(),
+                history_words(),
+                flags,
+                locations,
+            )
+                .unwrap_or(Vec::new());
+            let direct = compile_typed(
+                target,
+                names,
+                history_program(),
+                history_words(),
+                flags,
+                locations,
+            )
+                .unwrap_or(Vec::new());
+            if object.len() == 0 || object != direct || cache.hits != 6 || cache.misses != 4 {
+                panic "cached JIT bodies did not reproduce the direct object";
+            }
+            for plan in [image.plan, warm.plan] {
+                let code = load(plan, imports, exports)?;
+                if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
+                    panic "managed runtime check failed";
                 }
+                code.close()?;
             }
-            let code = load(image.plan, imports, exports)?;
-            if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
-                panic "managed runtime check failed";
-            }
-            code.close()?;
         }
     }
     let _ = println("Typed JIT and Coil runtime handles passed");

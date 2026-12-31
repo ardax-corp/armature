@@ -1,0 +1,60 @@
+// Caller-owned storage for repeated builds on the assembling thread.
+use armature::cache_store::Store;
+use collections::map::HashMap;
+use string::to_bytes;
+
+const KEY_BYTES = 64;
+
+shared class Memory {
+    entries: HashMap<string, Vec<byte>>,
+    limit: int,
+    used: int,
+}
+
+impl Memory {
+    pub static fn new(int max_bytes) -> Memory {
+        return new Memory(HashMap::new(), max_bytes, 0);
+    }
+
+    /// Charge the serialized bytes and ASCII keys, excluding allocator overhead.
+    pub fn size() -> int {
+        return self.used;
+    }
+
+    pub fn clear() {
+        self.entries = HashMap::new();
+        self.used = 0;
+    }
+
+    fn save(string key, Vec<byte> bytes) -> bool {
+        // Reject oversize records before touching live entries. Subtract
+        // first so neither the charge nor the combined size can overflow.
+        if self.limit < KEY_BYTES || bytes.len() > self.limit - KEY_BYTES || key.len() != KEY_BYTES {
+            return false;
+        }
+        for c in to_bytes(key) {
+            if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) {
+                return false;
+            }
+        }
+        let charge = KEY_BYTES + bytes.len();
+        if let Some(old) = self.entries.get(key) {
+            self.used -= KEY_BYTES + old.len();
+        }
+        if self.used > self.limit - charge {
+            self.clear();
+        }
+        let _ = self.entries.insert(key, bytes);
+        self.used += charge;
+        return true;
+    }
+
+    /// Handles created from one Memory share entries. Keep them on one thread.
+    pub fn store() -> Store {
+        let memory = self;
+        return new Store(
+            fn (string key) use (memory) => memory.entries.get(key),
+            fn (string key, Vec<byte> bytes) use (memory) => memory.save(key, bytes),
+        );
+    }
+}

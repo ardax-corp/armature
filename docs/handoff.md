@@ -42,7 +42,7 @@ host](coil.md#send-coil-scalars-directly-to-the-typed-interface) accepts
 
 Coil callers of `compile_typed` and `compile_typed_image` use
 `(n << 16) | flags`. Bits 16 through 23 encode a total budget of 1 to
-255 threads, including the caller. Zero and one keep the original streaming
+255 threads, including the caller. Zero and one keep uncached compilation on the streaming
 path. All other reserved bits must stay zero. This option does not change
 the input word format or grant access to memory operations.
 
@@ -85,6 +85,85 @@ and Coil 0.1.0 release mode gave these medians in milliseconds.
 Default and one thread run the same code. The difference between those
 columns illustrates timing variation under load. Measure your own function
 sizes and host contention before choosing a budget.
+
+## Reuse typed functions
+
+The optional cache stores relocatable compiled functions. It works for
+single functions, batches and [parallel compilation](#compile-several-functions-in-parallel).
+Inputs are still decoded and checked, including ownership and memory
+permissions. A hit avoids target lowering and, with optimization enabled,
+the standard scalar passes. Groups that request cleanup on unwind use the
+ordinary cleanup writer without consulting or populating the cache.
+
+### C hosts
+
+Create a cache once in an active runtime and keep it across calls.
+Use one calling thread per cache. Pass the cache as the first argument
+to either cached entry point, followed by the same arguments as in the
+uncached API. The debug variant is `armature_compile_typed_debug_cached_v1`.
+For a complete program see [the C test](../tests/typed_cache.c).
+
+```c
+coil_handle cache = armature_cache_new_v1(8 * 1024 * 1024);
+if (!cache) abort();
+for (int i = 0; i < 2; ++i) {
+    coil_handle result = armature_compile_typed_cached_v1(
+        cache, "x86_64", names, words, count, ARM_TYPED_JOBS(2) | 3);
+    if (!result) abort();
+    if (!armature_size_v1(result))
+        fprintf(stderr, "%s\n", armature_error_v1(result));
+    /* Copy a successful object with armature_copy_v1 before releasing it. */
+    coil_handle_release(result);
+}
+coil_handle_release(cache);
+```
+
+`armature_cache_size_v1(cache)` counts serialized bytes and keys against
+the [memory budget](cache.md#keep-a-bounded-cache-in-memory). It excludes
+map and allocator overhead. A full cache clears its entries to admit a
+new record. Oversized records are skipped. Nonpositive budgets disable
+retention. Read cumulative counts with `armature_cache_hits_v1`,
+`armature_cache_misses_v1` and `armature_cache_write_failures_v1`.
+A failed write still returns the compiled function. Call
+`armature_cache_clear_v1(cache)` to release entries and reset counts.
+The cache and compilation results have independent handle lifetimes.
+
+Run `target/typed-jobs --cache` after building the [benchmark](#measure-typed-compilation-time)
+to compare uncached, cold and warm calls. This variant uses two threads
+and a distinct live literal per function. It clears the cache before
+each trial and checks all 128 misses and subsequent hits against an
+uncached object. A shared Linux x86-64 host with an AMD EPYC 9V74,
+a four-CPU quota and Coil 0.1.0 release mode gave these seven-trial medians.
+
+| Nodes per function | Uncached ms | Cold ms | Warm ms | Stored bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 10.44 | 17.79 | 4.01 | 25,798 |
+| 128 | 119.86 | 121.50 | 43.11 | 74,438 |
+
+The fixed order can favor the last call through CPU cache effects.
+A one-off compile pays for publication without benefiting from the stored
+entries. Measure with your own edits and graph sizes.
+
+### Coil hosts
+
+Use `coil::handoff::TypedCache::new(store)` with a
+[caller-owned store](cache.md). For example, supply
+`armature::cache_memory::Memory::new(8388608).store()` for in-process
+reuse or `armature::cache_files::files(directory)` for a **trusted**
+private directory with read and write permissions.
+
+Pass the resulting cache first to `coil::handoff::compile_typed_cached`
+or `coil::handoff::compile_typed_image_cached`, then use the ordinary
+arguments in their original order. Observe `cache.hits`, `cache.misses`
+and `cache.write_failures`. An object writer and a Linux image builder
+can share entries for the same ABI. The [JIT fixture](../testing/jit_runtime.coil)
+checks reuse across page sizes and output formats.
+
+Changing targets, unwind settings, debug mode or the optimization
+pipeline selects separate entries. Thread budgets, page layout, absolute
+import addresses and source file coordinates are outside the key.
+Debug builds rebind surviving call and trap IDs to the current source map.
+A later input or finalization error may leave valid earlier entries cached.
 
 ## Compile a typed Linux image
 

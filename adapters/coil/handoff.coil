@@ -32,6 +32,8 @@ use coil::objects::resolve_body;
 use armature::parallel::define_all;
 use armature::parallel::define_scalar;
 use armature::compiled::Body;
+use armature::cache::Cache;
+use armature::cache_store::Store;
 use coil::objects::debug_with_sites;
 use collections::map::HashMap;
 use armature::graph::Block;
@@ -238,6 +240,50 @@ class TypedImage {
 enum Output {
     Object(Vec<byte>),
     Flat(TypedImage),
+}
+
+/// Storage and counters belong to the host. Bodies are independent of
+/// the destination writer, image base, page size and current source rows.
+shared class TypedCache {
+    store: Store,
+    pub hits: int,
+    pub misses: int,
+    pub write_failures: int,
+}
+
+impl TypedCache {
+    pub static fn new(Store store) -> TypedCache {
+        return new TypedCache(store, 0, 0, 0);
+    }
+
+    pub fn submit(
+        TargetSpec spec,
+        bool tables,
+        int workers,
+        Vec<(string, Graph)> pending,
+        bool optimize,
+        bool slots,
+        bool debug,
+        fn(string, Body) -> Result<int, Error> install,
+    ) -> Result<int, Error> {
+        // Debug graphs carry aliases and source keys. Rebind them against
+        // this input on installation, even when every lookup succeeds.
+        let pipeline = if debug {
+            "typed-alias-v1"
+        } else {
+            "typed-v1"
+        };
+        let cache = Cache::new(self.store, pipeline);
+        let result = if optimize {
+            cache.define_scalar(spec, tables, workers, pending, slots, true, install)
+        } else {
+            cache.define_all(spec, tables, workers, pending, install)
+        };
+        self.hits += cache.hits;
+        self.misses += cache.misses;
+        self.write_failures += cache.write_failures;
+        return result;
+    }
 }
 
 // Only the assembler holds the writer and source maps. The worker
@@ -1420,6 +1466,7 @@ impl Input {
         bool tables,
         bool debug,
         bool image,
+        Option<TypedCache> cache,
     ) -> Result<unit, string> {
         let i = 0;
         let slots = (self.features & 64) != 0;
@@ -1450,7 +1497,9 @@ impl Input {
                 i += 1;
             }
             let install = fn (string name, Body body) use (out) => out.install(name, body);
-            let result = if optimize {
+            let result = if let Some(handle) = cache {
+                handle.submit(out.spec, tables, workers, pending, optimize, slots, debug, install)
+            } else if optimize {
                 define_scalar(out.spec, tables, workers, pending, slots, true, install)
             } else {
                 define_all(out.spec, tables, workers, pending, install)
@@ -1487,6 +1536,7 @@ impl Input {
         Option<Session<Image>> image,
         int page,
         int workers,
+        Option<TypedCache> cache,
     ) -> Result<Output, string> {
         let definitions = self.header(spec, memory, tables, image)?;
         self.definitions = definitions;
@@ -1495,7 +1545,10 @@ impl Input {
         let extra: Vec<Vec<(int, int)>> = Vec::new();
         // Exceptional cleanup requires per-call landing pads on the
         // original emitter. Keep that path and default streaming unchanged.
-        if workers > 1 && self.cleanups.is_none() && definitions > 1 {
+        if self.cleanups.is_none() && (cache.is_some() || (workers > 1 && definitions > 1)) {
+            if workers == 0 {
+                workers = 1;
+            }
             let define = if let Some(session) = image {
                 fn (string name, Body body) use (session) => session
                     .writer
@@ -1506,7 +1559,15 @@ impl Input {
                 writer.define_compiled
             };
             let out = new TypedJobs(spec, define, 0, Vec::new(), Vec::new(), Vec::new());
-            self.batches(out, workers, optimize, tables, locations.is_some(), image.is_some())?;
+            self.batches(
+                out,
+                workers,
+                optimize,
+                tables,
+                locations.is_some(),
+                image.is_some(),
+                cache,
+            )?;
             orders = out.orders;
             extra = out.extra;
         } else {
@@ -1598,7 +1659,7 @@ fn compile_typed(
     int flags,
     Option<string> locations,
 ) -> Result<Vec<byte>, string> {
-    return match compile_output(target, symbols, input, count, flags, locations, None)? {
+    return match compile_output(target, symbols, input, count, flags, locations, None, None)? {
         Output::Object(bytes) => Ok(bytes),
         default => Err("expected object output"),
     };
@@ -1614,7 +1675,47 @@ fn compile_typed_image(
     Option<string> locations,
     int page,
 ) -> Result<TypedImage, string> {
-    return match compile_output(target, symbols, input, count, flags, locations, Some(page))? {
+    return match compile_output(target, symbols, input, count, flags, locations, Some(page), None)? {
+        Output::Flat(layout) => Ok(layout),
+        default => Err("expected image output"),
+    };
+}
+
+fn compile_typed_cached(
+    TypedCache cache,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+) -> Result<Vec<byte>, string> {
+    return match compile_output(target, symbols, input, count, flags, locations, None, Some(cache))? {
+        Output::Object(bytes) => Ok(bytes),
+        default => Err("expected object output"),
+    };
+}
+
+fn compile_typed_image_cached(
+    TypedCache cache,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    int page,
+) -> Result<TypedImage, string> {
+    return match compile_output(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Some(page),
+        Some(cache),
+    )? {
         Output::Flat(layout) => Ok(layout),
         default => Err("expected image output"),
     };
@@ -1628,6 +1729,7 @@ fn compile_output(
     int flags,
     Option<string> locations,
     Option<int> image_page,
+    Option<TypedCache> cache,
 ) -> Result<Output, string> {
     let spec = TargetSpec::parse(target)?;
     if (flags & ~0xff0007) != 0 {
@@ -1691,6 +1793,7 @@ fn compile_output(
             image,
             page,
             flags >> 16,
+            cache,
         ) {
         Ok(bytes) => Ok(bytes),
         Err(message) => {

@@ -1,0 +1,74 @@
+use armature::cache_memory::Memory;
+use tests::assert;
+
+const A = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+test("memory handles share published entries and clearing leaves handles usable") {
+    let m = Memory::new(130);
+    let a = m.store();
+    let b = m.store();
+    let value: Vec<byte> = [1];
+    assert!(a.lookup(A).is_none());
+    assert!(a.publish(A, value));
+    assert!(b.publish(B, value));
+    assert!(m.size() == 130);
+    assert!(b.lookup(A) == Some(value) && a.lookup(B) == Some(value));
+    m.clear();
+    assert!(m.size() == 0 && a.lookup(A).is_none() && b.lookup(B).is_none());
+    assert!(b.publish(A, value) && a.lookup(A) == Some(value));
+}
+
+test("replace in place, reject oversize records and reset on overflow") {
+    let m = Memory::new(130);
+    let s = m.store();
+    let empty: Vec<byte> = Vec::new();
+    let pair: Vec<byte> = [7, 8];
+    let huge: Vec<byte> = Vec::with_capacity(67);
+    for _ in 0..67 {
+        huge.push(9 as byte);
+    }
+    assert!(s.publish(A, pair) && s.publish(B, empty));
+    assert!(s.publish(A, empty) && m.size() == 128);
+    assert!(s.publish(A, pair) && m.size() == 130);
+    assert!(!s.publish(A, huge));
+    assert!(s.lookup(A) == Some(pair) && s.lookup(B) == Some(empty));
+    assert!(m.size() == 130);
+    assert!(s.publish(B, pair));
+    assert!(m.size() == 66 && s.lookup(A).is_none() && s.lookup(B) == Some(pair));
+}
+
+test("tiny budgets and malformed keys never displace an entry") {
+    let bytes: Vec<byte> = Vec::new();
+    for limit in [-9223372036854775807 - 1, -1, 0, 63] {
+        let m = Memory::new(limit);
+        let s = m.store();
+        assert!(!s.publish(A, bytes) && m.size() == 0);
+    }
+    let m = Memory::new(64);
+    let s = m.store();
+    assert!(s.publish(A, bytes));
+    for key in [
+        "",
+        "short",
+        B + B,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(!s.publish(key, bytes));
+    }
+    assert!(s.lookup(A) == Some(bytes) && m.size() == 64);
+}
+
+test("mutating caller vectors leaves the stored bytes intact") {
+    let m = Memory::new(65);
+    let s = m.store();
+    let original: Vec<byte> = [42];
+    let value = original;
+    assert!(s.publish(A, value));
+    value[0] = 0 as byte;
+    let returned = s.lookup(A) ?? Vec::new();
+    returned.push(2 as byte);
+    assert!(value != original && returned != original);
+    assert!(s.lookup(A) == Some(original) && m.size() == 65);
+}

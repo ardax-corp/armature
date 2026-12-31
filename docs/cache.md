@@ -31,6 +31,24 @@ The cache stores executable code. **Only use stores whose writers you
 trust.** SHA-256 detects accidental changes and entries returned for the
 wrong key. Anyone who can replace the code can also replace its checksum.
 
+## Keep a bounded cache in memory
+
+For repeated builds in one process, create
+`let memory = armature::cache_memory::Memory::new(8388608);` for an
+8 MiB budget. Pass `memory.store()` to `Cache::new` in place of
+`files(directory)`. Keep the memory handle across builds. All stores
+from that handle share entries. Use them on one calling thread, including
+when compiling a batch with multiple workers. No filesystem access is
+needed.
+
+`memory.size()` counts each serialized record plus its 64-byte key.
+It excludes spare allocation capacity and map overhead. Replacing an
+entry credits its previous charge. If a new record fits by itself but
+would exceed the remaining budget, the store clears all entries before
+inserting it. An oversized record fails publication and leaves the cache
+intact. A budget below 64 bytes disables storage. Call `memory.clear()`
+to drop all entries while keeping existing store handles usable.
+
 ## Compile a batch
 
 Use `cache.define_all(spec, tables, workers, jobs, writer.define_compiled)?`

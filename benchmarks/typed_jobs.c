@@ -86,10 +86,69 @@ static void bench(int nodes) {
     }
 }
 
-int main(void) {
+// Use a distinct live literal in each graph to prevent duplicate hits
+// inside a cold batch. The number of input nodes stays the same.
+static void bench_cache(int nodes) {
+    int count = prepare(nodes);
+    for (int i = 0; i < FUNCTIONS; i++) {
+        int offset = 6 + 4 * FUNCTIONS + i * (4 + 3 * nodes) + 2;
+        group[offset] = ARM_CONST;
+        group[offset + 1] = ARM_I64;
+        group[offset + 2] = i + 2;
+    }
+    const int flags = ARM_TYPED_JOBS(2) | 3;
+    coil_handle cache = armature_cache_new_v1(8 * 1024 * 1024);
+    assert(cache);
+    double times[3][SAMPLES];
+    for (int round = 0; round <= SAMPLES; round++) {
+        armature_cache_clear_v1(cache);
+        unsigned char *reference = NULL;
+        int64_t size = 0;
+        for (int mode = 0; mode < 3; mode++) {
+            double start = now();
+            coil_handle h = mode
+                ? armature_compile_typed_cached_v1(cache, "x86_64", names, group, count, flags)
+                : armature_compile_typed_v1("x86_64", names, group, count, flags);
+            double elapsed = now() - start;
+            if (round) times[mode][round - 1] = elapsed;
+            assert(h && armature_size_v1(h) > 0);
+            if (!reference) size = armature_size_v1(h);
+            assert(armature_size_v1(h) == size);
+            unsigned char *bytes = malloc(size);
+            assert(bytes && armature_copy_v1(h, bytes, size) == size);
+            if (!reference) reference = bytes;
+            else {
+                assert(!memcmp(bytes, reference, size));
+                free(bytes);
+            }
+            assert(coil_handle_release(h));
+            assert(armature_cache_misses_v1(cache) == (mode ? FUNCTIONS : 0));
+            assert(armature_cache_hits_v1(cache) == (mode == 2 ? FUNCTIONS : 0));
+            assert(!armature_cache_write_failures_v1(cache));
+        }
+        free(reference);
+    }
+    printf("%d functions %d nodes each %lld cache bytes jobs=2", FUNCTIONS, nodes,
+           (long long)armature_cache_size_v1(cache));
+    const char *labels[] = {"uncached", "cold", "warm"};
+    for (int mode = 0; mode < 3; mode++) {
+        qsort(times[mode], SAMPLES, sizeof(double), compare);
+        printf(" %s %.2f ms", labels[mode], times[mode][SAMPLES / 2]);
+    }
+    puts("");
+    assert(coil_handle_release(cache));
+}
+
+int main(int argc, char **argv) {
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
-    bench(2);
-    bench(MAX_NODES);
+    if (argc == 2 && !strcmp(argv[1], "--cache")) {
+        bench_cache(2);
+        bench_cache(MAX_NODES);
+    } else {
+        assert(argc == 1);
+        bench(2);
+        bench(MAX_NODES);
+    }
     coil_runtime_free(runtime);
 }

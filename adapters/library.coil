@@ -1,5 +1,6 @@
 // Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::compile_typed;
+use coil::handoff::{compile_typed, compile_typed_cached, TypedCache};
+use armature::cache_memory::Memory;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
 use coil::objects::finish_object;
@@ -170,4 +171,63 @@ extern fn armature_compile_typed_debug_v1(
     string locations,
 ) -> Compilation {
     return compilation(compile_typed(target, symbols, input, count, flags, Some(locations)));
+}
+
+// Host-owned, runtime-local reuse. No filesystem permissions are needed.
+shared class HostCache {
+    pub memory: Memory,
+    pub cache: TypedCache,
+}
+
+extern fn armature_cache_new_v1(int bytes) -> HostCache {
+    let memory = Memory::new(bytes);
+    return new HostCache(memory, TypedCache::new(memory.store()));
+}
+
+extern fn armature_cache_clear_v1(HostCache host) {
+    host.memory.clear();
+    host.cache = TypedCache::new(host.memory.store());
+}
+
+extern fn armature_cache_size_v1(HostCache host) -> int {
+    return host.memory.size();
+}
+
+extern fn armature_cache_hits_v1(HostCache host) -> int {
+    return host.cache.hits;
+}
+
+extern fn armature_cache_misses_v1(HostCache host) -> int {
+    return host.cache.misses;
+}
+
+extern fn armature_cache_write_failures_v1(HostCache host) -> int {
+    return host.cache.write_failures;
+}
+
+extern fn armature_compile_typed_cached_v1(
+    HostCache host,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return compilation(
+        compile_typed_cached(host.cache, target, symbols, input, count, flags, None),
+    );
+}
+
+extern fn armature_compile_typed_debug_cached_v1(
+    HostCache host,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    string locations,
+) -> Compilation {
+    return compilation(
+        compile_typed_cached(host.cache, target, symbols, input, count, flags, Some(locations)),
+    );
 }

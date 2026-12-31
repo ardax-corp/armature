@@ -57,6 +57,8 @@ Both input modes support optional source breakpoints and unwind tables.
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
 when compiling typed words to an object or a Linux JIT image.
+Repeated compilations can [reuse typed functions](docs/handoff.md#reuse-typed-functions)
+through a bounded in-memory cache or a Coil host's own storage.
 Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
 to send selected scalar functions directly from Coil's frontend, including
 [checked integer arithmetic](docs/handoff.md#checked-arithmetic-111),
