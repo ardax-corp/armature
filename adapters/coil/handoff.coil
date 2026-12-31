@@ -51,6 +51,8 @@ use armature::records::mixed_fields;
 use armature::records::pair_result;
 use armature::records::result_fields;
 use armature::targets::TargetSpec;
+use armature::targets::PlatformAbi;
+use armature::wide::has_wide;
 use coil::objects::finish_object;
 use coil::optimize::prepare_with_slots;
 use collections::set::HashSet;
@@ -237,6 +239,12 @@ impl Input {
     }
 
     fn scalar(int tag) -> Result<Width, string> {
+        if tag == 12 {
+            if (self.features & 32768) == 0 {
+                raise "I128 requires ARM_FEATURE_I128";
+            }
+            return Ok(Width::I128);
+        }
         return match tag {
             1 => Ok(Width::Bool),
             2 => Ok(Width::I32),
@@ -285,8 +293,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~32767) != 0 {
+        if (features & ~65535) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 32768) != 0 && minor < 16 {
+            raise "I128 requires typed version 1.16";
         }
         if (features & 16384) != 0 && (minor < 15 || (features & 32) == 0) {
             raise "vectors require typed version 1.15 and ARM_FEATURE_MEMORY";
@@ -365,6 +376,9 @@ impl Input {
             let start = self.at;
             let result = self.value_type(true, true)?;
             let params = self.params((features & 8) != 0)?;
+            if spec.abi == PlatformAbi::WindowsX64 && (result == Width::I128 || has_wide(params)) {
+                raise "Win64 requires scalar wrappers for I128 arguments and results";
+            }
             if let Some(h) = self.handles {
                 h.signature(
                     self.data.at(start).read(),
@@ -606,6 +620,31 @@ impl Input {
 
     fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
         let op = self.word()?;
+        if op >= 104 && op <= 108 {
+            if (self.features & 32768) == 0 {
+                raise "wide instruction requires ARM_FEATURE_I128";
+            }
+            let x = self.word()?;
+            if op == 104 {
+                return Ok(Node::WideConst(x, self.word()?));
+            }
+            if op == 105 {
+                return Ok(Node::Join(x, self.word()?));
+            }
+            if op == 106 {
+                let index = self.word()?;
+                if x < 0 || x >= widths.len() || widths[x] != Width::I128 || index < 0 || index > 1 {
+                    raise "expected I128 value and word index 0 or 1";
+                }
+                return Ok(Node::Word(x, index));
+            }
+            let sign = if op == 107 {
+                Extension::Signed
+            } else {
+                Extension::Unsigned
+            };
+            return Ok(Node::Convert(Conversion::Extend128(sign), x));
+        }
         if op == 102 {
             return self.vector();
         }
@@ -645,6 +684,9 @@ impl Input {
             let y = self.word()?;
             if op == 6 {
                 return Ok(Node::Words(x, y));
+            }
+            if x >= 0 && x < widths.len() && widths[x] == Width::I128 {
+                raise "use ARM_WORD128 for I128 values";
             }
             if y != 0 && y != 1 {
                 raise "expected pair field index 0 or 1";

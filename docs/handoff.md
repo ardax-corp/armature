@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.15 profile to compile a group of
+Use this experimental version 1.16 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -11,7 +11,7 @@ loops, [two-field results](#two-field-results-13),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
-[vector kernels](#vector-kernels-115) and hard traps.
+[vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -469,7 +469,7 @@ in one word. Use I64 addition for dynamic offsets.
 
 | Tag | Access |
 | --- | --- |
-| `ARM_LOAD`, `ARM_STORE` | Bool (one byte), I32 or F32 (four bytes), I64 or F64 (eight bytes) |
+| `ARM_LOAD`, `ARM_STORE` | Bool (one byte), I32 or F32 (four bytes), I64 or F64 (eight bytes), I128 (16 bytes with `ARM_FEATURE_I128`) |
 | `ARM_LOAD_S8`, `ARM_LOAD_S16` | Sign-extend a byte or halfword to I32 or I64 |
 | `ARM_LOAD_U8`, `ARM_LOAD_U16` | Zero-extend a byte or halfword to I32 or I64 |
 | `ARM_STORE8`, `ARM_STORE16` | Write the low byte or halfword of an I32 or I64 |
@@ -913,6 +913,64 @@ Even unused steps must be valid.
 Integer arithmetic wraps at lane width. Shift counts are reduced modulo
 that width in each lane. See the [C execution tests](../tests/typed_vector_run.c)
 for in-place and overlapping examples.
+
+## 128-bit integers (1.16)
+
+Use `ARM_I128_HEADER(defs, imports)` for the scalar, FFI and I128 features.
+A custom header can request `ARM_FEATURE_I128` (mask 32768) independently.
+Keep `ARM_FEATURE_SCALARS` for operations introduced in 1.1.
+
+`ARM_I128` is one integer and occupies one value ID. Use it for block
+parameters and, on Linux and macOS, for C `__int128` and
+`unsigned __int128` arguments and results. Armature handles
+[register and stack placement](calls.md#128-bit-integer-arguments) for
+definitions, direct calls and callbacks. An `ARM_PAIR(ARM_I64, ARM_I64)`
+describes a struct with a different ABI. Use separate signatures for
+functions taking pair arguments and functions taking I128 arguments.
+On Win64, keep I128 internal and expose scalar parameters and results.
+
+For example, in the [host example](#build-a-host), replace the array
+with the following words and use the symbol `mul_high_plus_one`.
+The generated function takes two `uint64_t` arguments and returns the
+high 64 bits of `(unsigned __int128)a * b + 1`. It works on all target profiles.
+
+```c
+    int64_t words[] = {
+        ARM_I128_HEADER(1, 0),
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        1, 6,
+        ARM_ZEXT128, 0,          // 2
+        ARM_ZEXT128, 1,          // 3
+        ARM_MUL, 2, 3,           // 4
+        ARM_CONST, ARM_I128, 1,  // 5
+        ARM_ADD, 4, 5,           // 6
+        ARM_WORD128, 6, 1,       // 7
+        ARM_RETURN, 7
+    };
+```
+
+| Instruction | Operands | Result |
+| --- | --- | --- |
+| `ARM_CONST` | `ARM_I128`, signed 64-bit literal | Sign-extended I128 |
+| `ARM_WIDE_CONST` | Two 64-bit literal bit patterns, low word first | I128 |
+| `ARM_JOIN128` | Two I64 IDs, low word first | I128 |
+| `ARM_WORD128` | I128 ID, literal 0 or 1 | Low or high I64 |
+| `ARM_SEXT128`, `ARM_ZEXT128` | I32 or I64 ID | Sign- or zero-extended I128 |
+| `ARM_TRUNC`, `ARM_TO_BOOL` | I128 ID | Low I32 or nonzero test |
+
+Use matching I128 operands for add, subtract, multiply, bitwise operations,
+comparisons, shifts, rotations, division and remainder. Arithmetic wraps
+modulo 2¹²⁸. Comparisons produce I32. Shift and rotation counts use the
+low seven bits. The [division rules](typed.md#division-and-remainder)
+include defined results for zero divisors and signed overflow.
+Byte swap, leading and trailing zero counts and population count return
+I128. High products, floating-point conversions and `ARM_CHECKED` do
+not accept I128.
+
+For 16-byte little-endian loads and stores, also set `ARM_FEATURE_MEMORY`
+in header word 3 and pass `ARM_ALLOW_MEMORY` in the host flags. Addresses
+remain I64. See the [scalar wrapper tests](../tests/typed_wide_run.c)
+and [C callback tests](../tests/typed_wideabi_run.c).
 
 ## Source locations
 

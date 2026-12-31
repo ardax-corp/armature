@@ -98,6 +98,13 @@ enum arm_shape {
 };
 #define ARM_PERMUTE 103 /* kernel step only: source, one index per output lane */
 
+/* v1.16: a single integer, distinct from ARM_PAIR(ARM_I64, ARM_I64). */
+#define ARM_FEATURE_I128 32768
+#define ARM_I128_HEADER(defs, imports) \
+    0x41524d54, 1, 16, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_I128), \
+    0, (defs), (imports)
+#define ARM_I128 12
+
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
@@ -171,6 +178,10 @@ enum arm_instruction {
     ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
     ARM_STORE8 = 96, ARM_STORE16 = 97,
     ARM_CHECKED = 99, /* binary opcode, lhs, rhs, literal site, reporter index or -1 */
+    ARM_WIDE_CONST = 104, /* literal low word, literal high word */
+    ARM_JOIN128 = 105, /* low I64 ID, high I64 ID */
+    ARM_WORD128 = 106, /* I128 ID, literal word index (0 low or 1 high) */
+    ARM_SEXT128 = 107, ARM_ZEXT128 = 108, /* I32 or I64 ID */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };

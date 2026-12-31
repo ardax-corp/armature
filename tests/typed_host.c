@@ -229,6 +229,35 @@ static int64_t slots[] = {
           ARM_MAKE_PAIR, 5, 6, ARM_RETURN, 7,
 };
 
+// These scalar boundaries also work on Win64.
+static int64_t wide[] = {
+    ARM_I128_HEADER(4, 0),
+    ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_I64, 2, ARM_I32, ARM_I64,
+    ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
+    2, 5, ARM_JOIN128, 0, 1, ARM_ZEXT128, 2, ARM_MUL, 3, 4,
+          ARM_WIDE_CONST, -1, 1, ARM_ADD, 5, 6, ARM_JUMP, 1, 1, 7,
+       1, ARM_I128, 1, ARM_WORD128, 0, 1, ARM_RETURN, 1,
+    1, 6, ARM_SEXT128, 0, ARM_ZEXT128, 1, ARM_ADD, 2, 3,
+          ARM_CONST, ARM_I128, -1, ARM_SUB, 4, 5, ARM_WORD128, 6, 1, ARM_RETURN, 7,
+    1, 4, ARM_LOAD, ARM_I128, 1, 0, ARM_ZEXT128, 2, ARM_ROTL, 3, 4,
+          ARM_STORE, 0, 0, 5, ARM_RETURN_VOID,
+    1, 6, ARM_LOAD, ARM_I128, 1, 0, ARM_LOAD, ARM_I128, 2, 0,
+          ARM_UDIV, 3, 4, ARM_UREM, 3, 4,
+          ARM_STORE, 0, 0, 5, ARM_STORE, 0, 16, 6, ARM_RETURN_VOID,
+};
+
+// A scalar before the wide argument distinguishes AAPCS64 from Apple arm64.
+static int64_t wide_abi[] = {
+    ARM_I128_HEADER(2, 1),
+    ARM_I128, 3, ARM_I64, ARM_I128, ARM_I64,
+    ARM_I128, 4, ARM_I64, ARM_I128, ARM_I64, ARM_I64,
+    ARM_I128, 3, ARM_I64, ARM_I128, ARM_I64,
+    1, 1, ARM_CALL, 2, 3, 0, 1, 2, ARM_RETURN, 3,
+    1, 2, ARM_CALL, 0, 3, 0, 1, 2, ARM_INDIRECT, 3, 2, 3, 2, 4, 0, ARM_RETURN, 5,
+};
+
 #define BUFFER_SIG ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64
 #define KERNEL(shape) 1, 1, ARM_VECTOR, shape, 3, 0, 1, 2
 static int64_t vectors[] = {
@@ -738,6 +767,39 @@ static void invalid_memory(void) {
     reject_flags("x", store, COUNT(store), "invalid operand", ARM_ALLOW_MEMORY);
 }
 
+static void invalid_wide(void) {
+    int64_t w[] = {ARM_I128_HEADER(1, 0), ARM_I64, 2, ARM_I64, ARM_I64, 1, 2,
+                   ARM_JOIN128, 0, 1, ARM_WORD128, 2, 1, ARM_RETURN, 3};
+    for (int64_t i = 0; i < COUNT(w); ++i) reject("x", w, i, "");
+    w[2] = 15;
+    reject("x", w, COUNT(w), "version 1.16");
+    w[2] = 16;
+    w[3] &= ~ARM_FEATURE_I128;
+    reject("x", w, COUNT(w), "ARM_FEATURE_I128");
+    w[7] = ARM_I128;
+    reject("x", w, COUNT(w), "ARM_FEATURE_I128");
+    w[7] = ARM_I64;
+    w[3] |= ARM_FEATURE_I128 | ARM_FEATURE_PAIRS;
+    w[18] = 2;
+    reject("x", w, COUNT(w), "word index");
+    w[18] = 1;
+    w[16] = ARM_FIELD;
+    reject("x", w, COUNT(w), "ARM_WORD128");
+    w[16] = ARM_WORD128;
+    w[13] = ARM_MAKE_PAIR;
+    reject("x", w, COUNT(w), "expected I128");
+    w[13] = ARM_JOIN128;
+    w[9] = ARM_I32;
+    reject("x", w, COUNT(w), "invalid operand");
+    w[3] |= ARM_FEATURE_HANDLES;
+    w[9] = ARM_BORROW;
+    reject("x", w, COUNT(w), "received handle");
+    coil_handle h = armature_compile_typed_v1("x86_64-windows", "wrap,relay,host_wide",
+                                              wide_abi, COUNT(wide_abi), 0);
+    assert(h && !armature_size_v1(h) && strstr(armature_error_v1(h), "scalar wrappers"));
+    assert(coil_handle_release(h));
+}
+
 static void invalid(coil_runtime *runtime) {
     invalid_checked();
     invalid_failure();
@@ -746,6 +808,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_projections();
     invalid_slots();
     invalid_memory();
+    invalid_wide();
     reject("x", NULL, 1, "nonempty");
     reject("x", group, COUNT(group), "function count");
     reject("a,a,b,c,d,e,f,g,h,i,j", group, COUNT(group), "duplicate");
@@ -784,7 +847,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 32768;
+    tiny[3] = 65536;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1056,6 +1119,13 @@ int main(int argc, char **argv) {
                                                   "0\t62\t15\t3\tdivision.coil\n");
     } else if (!strcmp(argv[3], "division-plain")) {
         h = armature_compile_typed_v1(argv[1], division_symbols, division, COUNT(division), flags);
+    } else if (!strcmp(argv[3], "wide")) {
+        wide[3] |= ARM_FEATURE_MEMORY;
+        h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod",
+                                      wide, COUNT(wide), flags | ARM_ALLOW_MEMORY);
+    } else if (!strcmp(argv[3], "wideabi")) {
+        h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",
+                                      wide_abi, COUNT(wide_abi), flags);
     } else if (!strcmp(argv[3], "vectors")) {
         h = armature_compile_typed_v1(argv[1], "bytes16,shift8,reverse4,product2,mix4,divide2,copy4",
                                       vectors, COUNT(vectors), flags | ARM_ALLOW_MEMORY);

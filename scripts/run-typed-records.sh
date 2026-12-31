@@ -3,7 +3,8 @@
 set -euo pipefail
 arch=$1
 fixtures=$2
-groups=(args pairs compact memory slots vectors handles fallible acquire cleanup)
+groups=(args pairs compact memory slots vectors wide handles fallible acquire cleanup)
+if [[ $arch != x86_64-windows ]]; then groups+=(wideabi); fi
 if [[ ${3:-} == --direct ]]; then groups+=(direct); fi
 for flags in 0 3; do
     for group in "${groups[@]}"; do

@@ -42,12 +42,30 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10),
 [integer powers](handoff.md#integer-powers-112) (1.12, bit 11),
 [bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12),
-[borrowed projections](handoff.md#borrowed-projections-114) (1.14, bit 13) and
-[vector kernels](handoff.md#vector-kernels-115) (1.15, bit 14)
+[borrowed projections](handoff.md#borrowed-projections-114) (1.14, bit 13),
+[vector kernels](handoff.md#vector-kernels-115) (1.15, bit 14) and
+[128-bit integers](handoff.md#128-bit-integers-116) (1.16, bit 15)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
 result placement and temporary storage.
+I128 remains one typed value until target lowering. A producer can
+express full-width arithmetic before choosing which words to extract.
+This keeps carry propagation, division expansion and ABI padding in
+the existing Coil backend. Win64 rejects wide signatures before code
+generation and still accepts wide values within scalar wrappers.
+For the [wide fixture](../tests/typed_host.c), `host ARCH 1 wide` produced
+the following ELF function sizes in bytes, excluding padding. The division
+case stores both quotient and remainder and exercises the shared division
+loop. It needs no external arithmetic helper.
+
+| Kernel | x86-64 | AArch64 | RV64 |
+| --- | ---: | ---: | ---: |
+| `wide_madd`, high word after multiplication and addition | 56 | 60 | 56 |
+| `wide_extend`, mixed sign and zero extension | 57 | 52 | 52 |
+| `wide_rotate`, in-place variable rotation | 116 | 96 | 92 |
+| `wide_divmod`, unsigned division with remainder | 505 | 244 | 260 |
+
 The vector extension carries the whole expression as one `Node::Vector`.
 Only buffer operands need remapping when earlier instructions expand.
 Keeping lane operations together lets a target schedule them or choose

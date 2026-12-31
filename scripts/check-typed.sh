@@ -45,6 +45,10 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/memory.o"
         "$work/host" "$arch" "$flags" vectors >"$work/vectors.o"
         test -s "$work/vectors.o"
+        "$work/host" "$arch" "$flags" wide >"$work/wide.o"
+        if [[ $arch != x86_64-windows ]]; then
+            "$work/host" "$arch" "$flags" wideabi >"$work/wideabi.o"
+        fi
         if [[ $arch == riscv64+v && ${1:-} == --cross ]]; then
             QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
                 riscv64 "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
@@ -62,7 +66,10 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact memory slots vectors handles fallible acquire cleanup; do
+            if [[ $arch != x86_64-windows ]]; then
+                cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
+            fi
+            for group in args pairs compact memory slots vectors wide handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -100,6 +107,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             scripts/run-linux-fixture.sh "$arch" "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/wide" tests/typed_wide_run.c "$work/wide.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/wideabi" tests/typed_wideabi_run.c "$work/wideabi.o"
             run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"

@@ -264,6 +264,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    check arguments against explicit prototypes. [C layout](docs/memory.md#c-structs-and-arrays)
    supports nested records and arrays passed by pointer. [Small integer structs](docs/calls.md#small-structs-by-value)
    can be passed and returned by value in one integer slot.
+   [Typed I128](docs/handoff.md#128-bit-integers-116) supports internal
+   arithmetic on all profiles and native C signatures on Linux and macOS.
    [Two-word integer arguments](docs/calls.md#two-word-integer-arguments)
    and [results](docs/calls.md#two-word-integer-results) support 9–16 byte structs. [Floating-point structs](docs/calls.md#floating-point-structs)
    support single-member structs and F32 pairs as arguments and results.
