@@ -208,6 +208,20 @@ fn checked_loop_pair(int n, int delta, float step) -> (float, int) {
     return (value, total);
 }
 
+// Destructuring every field lets Coil generate a $words twin whose
+// scalar results cross the call directly, including words after the pair.
+#[inline(never)]
+fn wide_triple(int x, int y, float value) -> (bool, float, int) {
+    return (x < y, -value, x ^ y);
+}
+
+#[inline(never)]
+fn checked_wide(int x, int y, float value) -> (float, int, bool, int) {
+    let sum = x + y;
+    let product = x * y;
+    return (value, sum, x < y, product);
+}
+
 fn print_pairs(int x, int y) {
     let less = x < y;
     let zero = leaf_blend(1.0, 1.0);
@@ -237,6 +251,16 @@ fn main() {
     if argv.len() == 7 {
         let x = parse_int(argv[2]).unwrap_or(0);
         let y = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "triple" {
+            let (less, value, bits) = wide_triple(x, y, 3.25);
+            println(less.show() + "," + value.show() + "," + bits.show())?;
+            return;
+        }
+        if argv[1] == "wide" {
+            let (value, sum, less, product) = checked_wide(x, y, -4.5);
+            println(value.show() + "," + sum.show() + "," + less.show() + "," + product.show())?;
+            return;
+        }
         if argv[1] == "pairs" {
             print_pairs(x, y)?;
             return;

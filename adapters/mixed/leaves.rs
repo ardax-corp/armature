@@ -56,7 +56,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_package_functions(bodies, &candidates, arch, true) {
+    match armature_select::compile_package_results(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
@@ -101,11 +101,11 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Sig
         }
     }
     if f.ret_hi_ty.is_some() {
-        // The private ABI carries both fields as words, including F64 bits.
+        // Only two words travel in registers, including F64 bits.
+        sig.returns.truncate(2);
         sig.returns[0] = AbiParam::new(types::I64);
         sig.returns[1] = AbiParam::new(types::I64);
-        if checked {
-            // The second return register holds the status instead.
+        if armature_select::package_output_words(f, checked) != 0 {
             sig.params.push(AbiParam::new(types::I64));
         }
     } else if checked {
@@ -121,10 +121,10 @@ impl Lower<'_> {
     // The provider has verified that this body has no homes, managed
     // values, cleanup or required loop polls. Skip the normal per-block MIR analysis.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, sites: &[ValueId]) -> Result<(), String> {
-        // The wrapper has no array views. Reuse one aligned word of its
-        // otherwise unused slot only when a checked pair needs an output.
-        let checked_pair = f.ret_hi_ty.is_some() && !sites.is_empty();
-        self.b.func.sized_stack_slots[self.view_slot].size = if checked_pair { 8 } else { 0 };
+        // The wrapper has no array views. Reuse its aligned scratch slot
+        // for exactly the fields that do not fit in the private return ABI.
+        let slots = armature_select::package_output_words(f, !sites.is_empty());
+        self.b.func.sized_stack_slots[self.view_slot].size = 8 * slots as u32;
         let entry = self.b.current_block().expect("leaf entry");
         let mut args = self.b.block_params(entry).to_vec();
         self.pinned = true;
@@ -135,7 +135,7 @@ impl Lower<'_> {
                 *arg = self.b.ins().uextend(types::I32, truth);
             }
         }
-        if checked_pair {
+        if slots != 0 {
             args.push(self.b.ins().stack_addr(types::I64, self.view_slot, 0));
         }
         let call = self.b.ins().call(leaf, &args);
@@ -153,14 +153,21 @@ impl Lower<'_> {
             low = self.b.ins().uextend(types::I64, bit);
         }
         if let Some(ty) = f.ret_hi_ty {
-            let high = if checked_pair {
-                self.b.ins().stack_load(types::I64, cl_ty(ty), self.view_slot, 0)
-            } else {
+            // MIR verification bounds the width. Avoid a heap allocation
+            // for every two-field return while rebuilding the outer ABI.
+            let mut values = [low; 2 + compiler::native_mir::MAX_CALL_RET_MORE];
+            let width = 2 + f.ret_more_tys.len();
+            if sites.is_empty() {
                 let word = self.b.inst_results(call)[1];
-                self.coerce(word, cl_ty(ty))
-            };
+                values[1] = self.coerce(word, cl_ty(ty));
+            }
+            let stored = f.ret_hi_ty.into_iter().chain(f.ret_more_tys.iter().copied())
+                .skip(usize::from(sites.is_empty()));
+            for (i, field) in stored.enumerate() {
+                values[width - slots + i] = self.b.ins().stack_load(types::I64, cl_ty(field), self.view_slot, 8 * i as i32);
+            }
             self.leave();
-            self.b.ins().return_(&[low, high]);
+            self.b.ins().return_(&values[..width]);
         } else {
             self.leave();
             self.b.ins().return_(&[low]);

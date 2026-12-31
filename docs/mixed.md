@@ -26,7 +26,7 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
 using automatic selection, named selection and the default compiler. It checks that the compiler
-installed all 28 named fixture bodies, left a printing helper on Coil's usual path and produced
+installed all 30 named fixture bodies, left a printing helper on Coil's usual path and produced
 identical output. It also compares exit status, panic messages, source
 positions and caller traces for failing inputs. Try the package manually
 with these commands.
@@ -126,7 +126,8 @@ required GC safepoint before calling the private Armature body. Both
 driver entries and direct callers use this wrapper. This adds a call
 and a second stack frame. The wrapper skips the usual block and
 loop analyses. It needs no array-view scratch space. A checked pair uses
-one aligned eight-byte output slot. Removing unused scratch space on
+one aligned eight-byte output slot. Wider results use exactly the space
+needed for the fields returned in memory. Removing unused scratch space on
 x86-64 eliminated a 160-byte stack adjustment and reduced the wrappers for
 `leaf_bits` and `leaf_blend` from 79 and 80 bytes to 58 and 59 bytes.
 The experiment falls back above 1,024 MIR
@@ -199,45 +200,61 @@ exit code of 7. A third loop calls `wrapping_add`. Coil marks this host
 operation as potentially allocating, so the compiler preserves the loop
 header's GC safepoint even though the iteration count is known.
 
-### Return two scalar fields
+### Return multiple scalar fields
 
-The mixed compiler calls `armature_select::compile_package_functions`.
+The mixed compiler calls `armature_select::compile_package_results`.
 This API accepts the same arguments and requires the same loop poll checks
-as `compile_unpolled_package_leaves`. It also accepts two results in any
-combination of I64, F64 and Bool. Use the original function's
-`mir.ret_hi_ty` and the returned `PackageLeaf.sites` to select the private
-calling convention. The ordinary parameter rules above apply in all cases.
+as `compile_unpolled_package_leaves`. It accepts any combination of I64,
+F64 and Bool up to the compiler's MIR limit (currently 16 fields). Hosts
+that only handle one or two fields can keep using `compile_package_functions`.
+It declines wider results before generating code.
+
+Use the original MIR signature and the returned `PackageLeaf.sites` to
+select the private calling convention. The ordinary parameter rules above
+apply in all cases.
 
 | MIR results | Sites | Extra argument | Private return on success |
 | --- | --- | --- | --- |
 | One | Empty | None | Original scalar (I32 for Bool) |
 | One | Present | None | First word, zero |
 | Two | Empty | None | First word, second word |
-| Two | Present | Output address | First word, zero |
+| Two | Present | Output address for field 2 | First word, zero |
+| Three or more | Empty | Output address for fields 3 onward | First word, second word |
+| Three or more | Present | Output address for fields 2 onward | First word, zero |
 
 A result word contains the integer, a Boolean zero or one, or the exact
 bits of a double. With two results and no sites, the second word is
 always data, even when its value matches a failure reason.
 
-For a checked pair, append a final I64 argument holding the address of
-a writable, eight-byte aligned word that remains valid for the call.
-This leaves room for up to 255 explicit parameters. Internal blocks
-can likewise receive at most 255 other arguments alongside the pointer. The address follows
-the normal integer argument rules and can be passed on the stack.
-On success read the second field from that word. A failure leaves the
-output untouched and returns the same site and reason as checked scalar
-arithmetic. Check the reason before reading either result. The example
-wrapper restores Coil's declared result types and field order before
-returning to the caller.
+Call `armature_select::package_output_words(&body.mir, !leaf.sites.is_empty())`
+for the required number of eight-byte slots. When the count is nonzero,
+append a final I64 parameter pointing to that many writable, eight-byte
+aligned words. Keep the buffer valid until the call returns. The address
+follows the normal integer argument rules and may travel on the stack.
+This leaves room for 255 explicit parameters and at most 255 other
+arguments on each internal block edge.
+
+Read stored fields in declaration order. For example, a checked four-field
+function stores fields 2, 3 and 4 at byte offsets 0, 8 and 16. Check the
+status before reading any field. Failure leaves the whole buffer untouched
+and returns the same site and reason as checked scalar arithmetic.
+The wrapper restores Coil's declared result types and field order.
+
+Coil can generate a separate scalar implementation when callers
+destructure a tuple. For named selection use the generated MIR name,
+for example `COIL_ARMATURE_LEAVES='wide_triple$words,checked_wide$words'`.
+The original heap-allocating functions still use Coil's normal path.
 
 Run these examples with the executable built above. The first exercises
-all nine two-field combinations. The second prints `3,true`. The last
+all nine two-field combinations. The second prints `3,true`. The third
 reports an overflow in `checked_pair`.
 
 ```sh
 target/mixed-demo pairs 4294967297 -7 0 0 0
 target/mixed-demo checked-pair -4 7 0 0 0
 target/mixed-demo checked-pair 9223372036854775807 1 0 0 0
+target/mixed-demo triple -3 7 0 0 0  # true,-3.25,-6
+target/mixed-demo wide -3 7 0 0 0    # -4.5,4,true,-21
 ```
 
 ## Compile functions that call each other
@@ -293,10 +310,10 @@ scripts/check-leaf-abi.sh --cross
 
 The [Rust example](../adapters/archive/examples/leaf-abi.rs) loads
 [these functions](../adapters/fixtures/leaf_abi.coil) from a Coil archive,
-calls `compile_package_functions` and embeds each returned byte slice
+calls `compile_package_functions` and `compile_package_results` and embeds each byte slice
 at its required alignment. The [C caller](../tests/leaf_abi.c) tests
-stack arguments, both result words, exact NaN payloads, negative zero and
-the unchanged output slot after overflow. It runs without a Coil runtime
+stack arguments, two- and five-field results, exact NaN payloads, negative
+zero and unchanged output buffers after overflow. It runs without a Coil runtime
 on the destination. All four profiles also test a direct call group
 with a Boolean stack argument and integers and doubles live across calls.
 Both RISC-V profiles exercise the scalar calling

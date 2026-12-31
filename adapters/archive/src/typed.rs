@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.28
+//! Translate scalar Coil MIR and multiword results to the public typed 1.28
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -283,19 +283,26 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
     Ok(Flow { live, starts, local_borrows, switches, reordered })
 }
 
-// One extra I64 is carried on every edge of a checked package pair.
+/// Number of eight-byte slots required by a successful package compilation.
+/// Pass `!leaf.sites.is_empty()` as `checked`. Append an I64 address argument
+/// exactly when the count is nonzero. The first field is always in a register.
+/// A checked implementation reserves the second register for the status.
+pub fn package_output_words(f: &MirFunc, checked: bool) -> usize {
+    f.ret_more_tys.len() + usize::from(checked && f.ret_hi_ty.is_some())
+}
+
 // Only large candidates need a liveness preflight before batching.
 #[cfg(feature = "leaves")]
 pub(crate) fn check_pair_buffer(f: &MirFunc) -> Result<(), String> {
     if f.params.len() > 255 {
-        return Err("checked pair requires room for an extra output pointer (255 parameters max)".into());
+        return Err("package return requires room for an extra output pointer (255 parameters max)".into());
     }
     if f.types.len() > 255 && f.blocks.len() > 1 {
         let flow = analyze(f, None, false)?;
         for block in &f.blocks[1..] {
             let phis = block.insts.iter().take_while(|op| op.is_phi()).count();
             if phis + flow.live[block.id.index()].len() > 255 {
-                return Err(format!("{}: checked pair output pointer exceeds 256 block arguments", block.id));
+                return Err(format!("{}: package output pointer exceeds 256 block arguments", block.id));
             }
         }
     }
@@ -770,7 +777,13 @@ impl Group {
             };
             let status = imports.guard_status.get(i) == Some(&true);
             let private_pair = !verified.is_empty() && f.ret_hi_ty.is_some();
-            let buffer = factory || (status && private_pair);
+            if !f.ret_more_tys.is_empty() && (!private_pair || closed
+                || f.ret_more_tys.len() > compiler::native_mir::MAX_CALL_RET_MORE
+                || !f.ret_more_tys.iter().copied().all(live_calls::scalar))
+            {
+                return Err("expected scalar package result fields".into());
+            }
+            let buffer = factory || (private_pair && package_output_words(f, status) != 0);
             if status || private_pair {
                 if report || !live_calls::scalar(result)
                     || f.ret_hi_ty.is_some_and(|high| !private_pair || !live_calls::scalar(high))
@@ -1058,7 +1071,7 @@ impl Group {
         let capacity = |id: usize| environments::size(calls.dispatchers.tags[id],
             calls.named.captures[id].fields.len());
         let factory = calls.named.factories.contains_key(&index);
-        let buffer = factory || (package && reporter == -2 && f.ret_hi_ty.is_some());
+        let buffer = factory || (package && package_output_words(f, reporter == -2) != 0);
         // The previous address is also the next spare, even if its last
         // ordinary use was in the loop header.
         if let Some(pair) = swap { live[2].insert(pair.previous); }
@@ -1631,7 +1644,12 @@ impl Group {
                 continue;
             }
             match b.term.as_ref().ok_or("missing terminator")? {
-                Terminator::Return { lo: Some(lo), hi, more } if more.is_empty() => {
+                Terminator::Return { lo: Some(lo), hi, more } => {
+                    if more.len() != f.ret_more_tys.len() || (!more.is_empty() && (!package || !buffer))
+                        || more.iter().zip(&f.ret_more_tys).any(|(&v, &ty)| f.ty(v) != ty)
+                    {
+                        return Err("invalid wide return".into());
+                    }
                     let low = retained.unwrap_or(id(lo)?);
                     let status = reporter == -2;
                     if hi.is_none() && f.ret_hi_ty.is_none() && !status {
@@ -1643,27 +1661,34 @@ impl Group {
                     }
                     // Ordinary archive pairs retain native float fields. The
                     // private package ABI transports all fields as I64 bits.
-                    let mut field = |ty, value| match ty {
+                    let field = |out: &mut Vec<i64>, next: &mut i64, ty, value| match ty {
                         Ty::Bool => {
-                            out.extend([BOOL_I32, value, ZEXT, next]);
-                            next += 2;
-                            next - 1
+                            out.extend([BOOL_I32, value, ZEXT, *next]);
+                            *next += 2;
+                            *next - 1
                         }
                         Ty::F64 if package || status => {
                             out.extend([BITCAST, value]);
-                            next += 1;
-                            next - 1
+                            *next += 1;
+                            *next - 1
                         }
                         _ => value,
                     };
-                    let first = field(f.ty(*lo), low);
-                    let high = hi.map(|h| id(&h).map(|v| field(f.ty(h), v))).transpose()?;
+                    let first = field(out, &mut next, f.ty(*lo), low);
+                    let high = hi.map(|h| id(&h).map(|v| field(out, &mut next, f.ty(h), v))).transpose()?;
+                    // Guard failures return immediately, before any writes to
+                    // the caller's buffer. Only successful returns reach here.
+                    if status && let Some(word) = high {
+                        out.extend([STORE, extra.ok_or("missing high result slot")?, 0, word]);
+                        next += 1;
+                    }
+                    for (i, &v) in more.iter().enumerate() {
+                        let word = field(out, &mut next, f.ty(v), id(&v)?);
+                        let offset = 8 * (i as i64 + i64::from(status));
+                        out.extend([STORE, extra.ok_or("missing wide result slot")?, offset, word]);
+                        next += 1;
+                    }
                     let second = if status {
-                        if let Some(word) = high {
-                            // Guard failures exit before this success-only store.
-                            out.extend([STORE, extra.ok_or("missing high result slot")?, 0, word]);
-                            next += 1;
-                        }
                         out.extend([CONST, 3, 0]);
                         next += 1;
                         next - 1
@@ -1713,6 +1738,66 @@ mod tests {
         };
         group.body(f, 0, false, false, false, &mut calls)?;
         Ok(group.words)
+    }
+
+    #[cfg(feature = "leaves")]
+    #[test]
+    fn wide_package_returns_forward_a_private_buffer_to_the_success_block() {
+        use compiler::native_mir::MirBlock;
+        let mut f = MirFunc::new("wide");
+        f.params = (0..3).map(ValueId).collect();
+        f.types = vec![Ty::I64, Ty::F64, Ty::Bool];
+        f.ret_ty = Some(Ty::I64);
+        f.ret_hi_ty = Some(Ty::F64);
+        f.ret_more_tys = vec![Ty::Bool, Ty::F64, Ty::I64];
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let mut exit = MirBlock::new(BlockId(1));
+        exit.term = Some(Terminator::Return {
+            lo: Some(ValueId(0)), hi: Some(ValueId(1)), more: vec![ValueId(2), ValueId(1), ValueId(0)],
+        });
+        f.blocks.push(exit);
+        let mut body = NativeBody { name: "wide".into(), entry: None, mir: f };
+        let encode = |b: &NativeBody, status| {
+            Group::encode_verified_leaves(&[b], vec![status], "x86_64", false)
+        };
+        let plain = encode(&body, false).unwrap();
+        assert_eq!(plain.words[3] & (FEATURE_GUARD_STATUS | FEATURE_MEMORY), FEATURE_MEMORY);
+        assert_eq!(&plain.words[7..], &[
+            PAIR, 3, 3, 4, 3, 5, 1, 3,
+            2, 0, JUMP, 1, 4, 0, 1, 2, 3,
+            4, 3, 5, 1, 3, 8,
+            BITCAST, 1, BOOL_I32, 2, ZEXT, 5, STORE, 3, 0, 6,
+            BITCAST, 1, STORE, 3, 8, 8, STORE, 3, 16, 0,
+            MAKE_PAIR, 0, 4, RETURN, 11,
+        ]);
+        assert!(Group::encode(std::slice::from_ref(&body), false, false,
+            &Imports::default(), "x86_64", false).is_err());
+        assert!(Group::encode_closed(&[&body], "x86_64", false).is_err());
+
+        body.mir.types.push(Ty::I64);
+        body.mir.blocks[0].insts.push(Inst::Bin {
+            dest: ValueId(3), op: Bin::Add, ty: Ty::I64, lhs: ValueId(0), rhs: ValueId(0),
+        });
+        if let Some(Terminator::Return { more, .. }) = &mut body.mir.blocks[1].term {
+            more[2] = ValueId(3);
+        }
+        let checked = encode(&body, true).unwrap();
+        assert_eq!(checked.words[2], 28);
+        assert_eq!(checked.words[3] & (FEATURE_GUARD_STATUS | FEATURE_MEMORY),
+            FEATURE_GUARD_STATUS | FEATURE_MEMORY);
+        assert_eq!(&checked.words[7..], &[
+            PAIR, 3, 3, 4, 3, 5, 1, 3,
+            2, 1, CHECKED, 20, 0, 0, 3, -2, JUMP, 1, 5, 0, 1, 2, 4, 3,
+            5, 3, 5, 1, 3, 3, 10,
+            BITCAST, 1, STORE, 4, 0, 5,
+            BOOL_I32, 2, ZEXT, 7, STORE, 4, 8, 8,
+            BITCAST, 1, STORE, 4, 16, 10, STORE, 4, 24, 3,
+            CONST, 3, 0, MAKE_PAIR, 0, 13, RETURN, 14,
+        ]);
+        body.mir.ret_more_tys[0] = Ty::I64;
+        assert!(encode(&body, true).is_err());
+        body.mir.ret_more_tys.pop();
+        assert!(encode(&body, true).is_err());
     }
 
     fn atomic_body(native_id: u16, args: Vec<ValueId>) -> NativeBody {

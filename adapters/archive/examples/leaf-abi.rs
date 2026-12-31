@@ -19,10 +19,16 @@ fn main() -> Result<(), String> {
     let (bodies, _) = archive::decode_executable(&program.native_mir, program.memory)?;
     let names = ["abi_checked", "abi_plain", "abi_bool", "abi_float"];
     let ids = resolve(&bodies, &names)?;
-    let leaves = armature_select::compile_package_functions(&bodies, &ids, arch, optimize)?;
+    let mut leaves = armature_select::compile_package_functions(&bodies, &ids, arch, optimize)?;
     assert_eq!(leaves.len(), names.len());
+    // Select the real multi-word MIR twins, not the tuple-allocating originals.
+    let wide_ids = resolve(&bodies, &["abi_wide$words", "abi_wide_checked$words"])?;
+    let wide = armature_select::compile_package_results(&bodies, &wide_ids, arch, optimize)?;
+    assert_eq!(wide.len(), wide_ids.len());
+    leaves.extend(wide);
+    let names = names.into_iter().chain(["abi_wide", "abi_wide_checked"]);
     println!(".text");
-    for (name, result) in names.into_iter().zip(leaves) {
+    for (name, result) in names.zip(leaves) {
         let leaf = result.map_err(|e| format!("{name}: {e}"))?;
         match (name, leaf.sites.as_slice()) {
             ("abi_checked", [site]) => {
@@ -30,6 +36,15 @@ fn main() -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
             }
             ("abi_checked", _) => return Err("expected one checked addition".into()),
+            ("abi_wide_checked", [add, sub]) => {
+                assert_ne!(add, sub);
+                println!(".pushsection .rodata");
+                println!(".balign 8");
+                println!(".globl abi_wide_sites");
+                println!("abi_wide_sites: .quad {}, {}", add.0, sub.0);
+                println!(".popsection");
+            }
+            ("abi_wide_checked", _) => return Err("expected checked addition and subtraction".into()),
             (_, []) => {}
             _ => return Err(format!("unexpected status return from {name}")),
         }

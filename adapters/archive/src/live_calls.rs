@@ -100,11 +100,12 @@ pub(super) fn check_group(
 }
 
 pub(crate) fn safe_body(
-    f: &MirFunc, allow_loops: bool, allow_pair: bool, mut extra: impl FnMut(&Inst) -> bool,
+    f: &MirFunc, allow_loops: bool, allow_multiple: bool, mut extra: impl FnMut(&Inst) -> bool,
 ) -> bool {
     if f.entry.index() != 0 || f.blocks.is_empty()
-        || !f.ret_ty.is_some_and(scalar) || !f.ret_more_tys.is_empty()
-        || f.ret_hi_ty.is_some_and(|ty| !allow_pair || !scalar(ty))
+        || !f.ret_ty.is_some_and(scalar) || (!f.ret_more_tys.is_empty() && (!allow_multiple || f.ret_hi_ty.is_none()
+            || !f.ret_more_tys.iter().copied().all(scalar)))
+        || f.ret_hi_ty.is_some_and(|ty| !allow_multiple || !scalar(ty))
         || f.params.iter().any(|&v| !scalar(f.ty(v)))
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
         || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()
@@ -123,8 +124,9 @@ pub(crate) fn safe_body(
         let target = |j: usize| j != 0 && j < f.blocks.len() && (allow_loops || i < j);
         match &b.term {
             Some(Terminator::Return { lo: Some(v), hi, more })
-                if more.is_empty() && Some(f.ty(*v)) == f.ret_ty
-                    && hi.map(|h| f.ty(h)) == f.ret_hi_ty => {}
+                if Some(f.ty(*v)) == f.ret_ty && hi.map(|h| f.ty(h)) == f.ret_hi_ty
+                    && more.len() == f.ret_more_tys.len()
+                    && more.iter().zip(&f.ret_more_tys).all(|(&v, &ty)| f.ty(v) == ty) => {}
             Some(Terminator::Jump { dest }) if target(dest.index()) => {}
             Some(Terminator::Br { cond, taken, not_taken })
                 if f.ty(*cond) == Ty::Bool && target(taken.index()) && target(not_taken.index()) => {}

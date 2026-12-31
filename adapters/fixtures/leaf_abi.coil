@@ -10,6 +10,31 @@ fn abi_plain(bool flag, float high) -> (bool, float) {
     return (flag, high);
 }
 
+#[inline(never)]
+fn abi_wide(int key, float a, bool flag, float b) -> (float, bool, int, float, bool) {
+    return (b, !flag, key, a, flag);
+}
+
+// The hidden output pointer follows eight integer-class arguments. Both
+// checks must complete before any of the trailing fields are written.
+#[inline(never)]
+fn abi_wide_checked(
+    int x,
+    int y,
+    bool flag,
+    float a,
+    int c,
+    int d,
+    int e,
+    int f,
+    int g,
+    float b,
+) -> (float, int, bool, float, int) {
+    let sum = x + y;
+    let diff = x - y;
+    return (a, sum, flag, b, diff ^ c ^ d ^ e ^ f ^ g);
+}
+
 // The Boolean arrives on the stack on all three Linux targets.
 #[inline(never)]
 fn abi_bool(int a, int b, int c, int d, int e, int f, int g, int h, bool flag) -> bool {
@@ -59,6 +84,9 @@ fn main() {
     let (sum, high) = abi_checked(41, 1, 3.5);
     let (flag, value) = abi_plain(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, false), high);
     println(group_run(sum, 23, flag, value, 1.5).show())?;
+    let (first, second, key, fourth, last) = abi_wide(sum, value, flag, -1.25);
+    let (x, y, active, z, code) = abi_wide_checked(key, 1, last, first, 1, 2, 4, 8, 16, fourth);
+    println(second.show() + x.show() + y.show() + active.show() + z.show() + code.show())?;
     println(sum.show())?;
     println(flag.show())?;
     println(abi_float(value, 1.5).show())?;

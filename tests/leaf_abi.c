@@ -5,6 +5,9 @@ typedef int64_t I;
 typedef struct { I first, second; } Pair;
 extern Pair abi_checked(I, I, double, I *);
 extern Pair abi_plain(int32_t, double);
+extern Pair abi_wide(I, double, int32_t, double, I *);
+extern Pair abi_wide_checked(I, I, int32_t, double, I, I, I, I, I, double, I *);
+extern const I abi_wide_sites[2];
 extern int32_t abi_bool(I, I, I, I, I, I, I, I, int32_t);
 extern double abi_float(double, double);
 
@@ -12,6 +15,37 @@ extern I group_mix(I, I);
 extern int32_t group_test(I, I, I, I, I, I, I, I, int32_t);
 extern double group_delta(double, double);
 extern double group_run(I, I, int32_t, double, double);
+
+static int check_wide(void) {
+    const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
+    const I key = INT64_MIN + 17;
+    I plain[] = {11, 12, 13, 14, 15};
+    Pair pair = abi_wide(key, nan.value, 0, -0.0, plain + 1);
+    if (pair.first != INT64_MIN || pair.second != 1 || plain[1] != key ||
+        plain[2] != nan.bits || plain[3] || plain[0] != 11 || plain[4] != 15) return 14;
+    pair = abi_wide(-1, -0.0, 1, nan.value, plain + 1);
+    if (pair.first != nan.bits || pair.second || plain[1] != -1 ||
+        plain[2] != INT64_MIN || plain[3] != 1 || plain[0] != 11 || plain[4] != 15) return 15;
+
+    // Overflow of the second operation must not publish the already valid sum.
+    I checked[] = {21, 22, 23, 24, 25, 26};
+    for (int i = 0; i < 2; ++i) {
+        pair = abi_wide_checked(INT64_MAX, i ? -1 : 1, 1, nan.value,
+                                1, 2, 4, 8, 16, -0.0, checked + 1);
+        if (pair.first != abi_wide_sites[i] || pair.second != 1) return 16;
+        for (int j = 0; j < 6; ++j)
+            if (checked[j] != 21 + j) return 17;
+    }
+    pair = abi_wide_checked(50, -8, 1, nan.value, 1, 2, 4, 8, 16, -0.0, checked + 1);
+    if (pair.first != nan.bits || pair.second || checked[1] != 42 || checked[2] != 1 ||
+        checked[3] != INT64_MIN || checked[4] != (58 ^ 31) ||
+        checked[0] != 21 || checked[5] != 26) return 18;
+    pair = abi_wide_checked(key, 0, 0, -0.0, 1, 2, 4, 8, 16, nan.value, checked + 1);
+    if (pair.first != INT64_MIN || pair.second || checked[1] != key || checked[2] ||
+        checked[3] != nan.bits || checked[4] != (key ^ 31) ||
+        checked[0] != 21 || checked[5] != 26) return 19;
+    return 0;
+}
 
 static int check_group(void) {
     const I inputs[] = { INT64_MIN, -1, 0, 62, INT64_MAX };
@@ -54,5 +88,7 @@ int main(void) {
     if (!(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, 0) & 1)) return 7;
     if (abi_bool(1, 2, 3, 4, 5, 6, 7, 8, 1) & 1) return 8;
     if (abi_float(1.25, 7.75) != -6.5) return 9;
+    int wide = check_wide();
+    if (wide) return wide;
     return check_group();
 }

@@ -32,8 +32,8 @@ pub struct Leaf {
 }
 
 /// Package-only implementation. Empty sites mean a nontrapping result.
-/// Two-result implementations use an I64 pair, or (when checked) an
-/// extra trailing pointer to the caller's second result word.
+/// Multiple results use two I64 registers and, when needed, a trailing
+/// pointer to caller storage. See [package_output_words] for its size.
 /// Checked implementations return (value, 0) or (MIR destination, reason)
 /// in two I64 words. F64 values keep their original bits, Bool is 0 or 1.
 #[derive(Debug)]
@@ -44,7 +44,9 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled, Functions, Group }
+enum Mode { Plain, Package, Unpolled, Functions, Results, Group }
+
+pub use typed::package_output_words;
 
 fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
@@ -52,9 +54,10 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         return Err("requires debug or coverage instrumentation".into());
     }
     let scalar = typed::live_calls::scalar;
-    let pairs = mode == Mode::Functions;
+    let pairs = matches!(mode, Mode::Functions | Mode::Results);
     if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
-        || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty)) || !f.ret_more_tys.is_empty()
+        || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty))
+        || (!f.ret_more_tys.is_empty() && (mode != Mode::Results || !f.ret_more_tys.iter().copied().all(scalar)))
         || f.params.iter().any(|&p| !scalar(f.ty(p)))
     {
         return Err("unsupported scalar parameter or result signature".into());
@@ -62,7 +65,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     f.verify()?;
     let mut sites = Vec::new();
     if mode != Mode::Plain {
-        let loops = matches!(mode, Mode::Unpolled | Mode::Functions);
+        let loops = matches!(mode, Mode::Unpolled | Mode::Functions | Mode::Results);
         let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
             if mode == Mode::Group {
                 return matches!(inst, MirInst::Call { dest_hi: None, dest_more, .. } if dest_more.is_empty());
@@ -83,7 +86,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
             return Err(if loops { "requires scalar package leaf MIR without incoming entry edges" }
                 else { "requires scalar package leaf MIR with forward branches only" }.into());
         }
-        if f.ret_hi_ty.is_some() && !sites.is_empty() {
+        if package_output_words(f, !sites.is_empty()) != 0 {
             typed::check_pair_buffer(f)?;
         }
         if mode == Mode::Group || (loops && f.blocks.len() > 1) {
@@ -155,6 +158,19 @@ pub fn compile_package_functions(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     run(bodies, indices, arch, optimize, Mode::Functions)
+}
+
+/// Extends [compile_package_functions] to all scalar result widths accepted
+/// by the Coil MIR verifier. The same loop and entry checks are required.
+/// Append a writable, eight-byte aligned buffer of [package_output_words]
+/// words when nonempty. Ordinary results return fields 1 and 2 in registers
+/// and store fields 3 onward. Checked results return (field 1, 0) and store
+/// fields 2 onward. Stores follow declaration order. On failure no output
+/// word changes. Existing single and pair return conventions are unchanged.
+pub fn compile_package_results(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<PackageLeaf, String>>, String> {
+    run(bodies, indices, arch, optimize, Mode::Results)
 }
 
 fn run(
@@ -445,6 +461,37 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wide_results_require_opt_in_and_reserve_exactly_one_buffer_argument() {
+        let mut bodies = Vec::new();
+        for checked in [false, true] {
+            let mut wide = pair_body(MirTy::Bool, MirTy::F64, checked);
+            let f = &mut wide.mir;
+            let n = compiler::native_mir::MAX_CALL_RET_MORE;
+            f.ret_more_tys = vec![MirTy::I64; n];
+            f.blocks[0].term = Some(Terminator::Return {
+                lo: Some(ValueId(2)), hi: Some(ValueId(3)), more: vec![ValueId(0); n],
+            });
+            assert_eq!(package_output_words(f, checked), n + usize::from(checked));
+            assert!(eligible(&wide, Mode::Functions).is_err());
+            assert!(eligible(&wide, Mode::Group).is_err());
+            bodies.push(wide);
+        }
+        let mut large = bodies[0].clone();
+        large.mir.types.resize(256, MirTy::I64);
+        large.mir.params.extend((4..255).map(ValueId));
+        assert!(eligible(&large, Mode::Results).is_ok());
+        large.mir.params.push(ValueId(255));
+        assert!(eligible(&large, Mode::Results).unwrap_err().contains("255"));
+        bodies.push(large);
+        for target in leaf_object::TARGETS {
+            let results = compile_package_results(&bodies, &[0, 2, 1], target.arch, true).unwrap();
+            assert!(results[0].as_ref().unwrap().sites.is_empty());
+            assert!(results[1].is_err());
+            assert_eq!(results[2].as_ref().unwrap().sites, [ValueId(4)]);
         }
     }
 

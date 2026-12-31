@@ -23,7 +23,8 @@ defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
          needs_check needs_bool_check checked_chain checked_remainder checked_negate checked_power
          checked_bool checked_float checked_loop checked_float_loop
          pair_ii pair_if pair_ib pair_fi pair_ff pair_fb pair_bi pair_bf pair_bb
-         checked_pair checked_stack_pair checked_loop_pair)
+         checked_pair checked_stack_pair checked_loop_pair
+         'wide_triple$words' 'checked_wide$words')
 fallback=(fallback_print)
 for mode in automatic mixed baseline; do
     unset COIL_ARMATURE_LEAVES
@@ -44,8 +45,8 @@ if grep -q '^armature: defined ' "$work/baseline.log"; then exit 1; fi
 grep -q '^armature: no compiled body named absent_function$' "$work/mixed.log"
 grep -Eq '^armature: selected [1-9][0-9]* of [1-9][0-9]* package bodies$' "$work/automatic.log"
 for name in "${defined[@]}"; do
-    grep -q "^armature: defined $name " "$work/automatic.log"
-    grep -q "^armature: defined $name " "$work/mixed.log"
+    grep -Fq "armature: defined $name (" "$work/automatic.log"
+    grep -Fq "armature: defined $name (" "$work/mixed.log"
 done
 for name in "${fallback[@]}"; do
     if grep -q "^armature: defined $name " "$work/automatic.log"; then exit 1; fi
@@ -103,6 +104,14 @@ check_value -3.25,-42 loop-pair 7 -6 0 0 0
 check_value 0.25,0 loop-pair 0 "$min" 0 0 0
 # The fourth addition overflows after three successful backedges.
 check_case 1 loop-pair 4 2305843009213693952 0 0 0
+# Check each result slot independently, including a full-width trailing
+# word, then fail the first and second checked operations separately.
+check_value true,-3.25,-1 triple "$min" 9223372036854775807 0 0 0
+check_value false,-3.25,4294967298 triple 4294967297 3 0 0 0
+check_value -4.5,4,true,-21 wide -3 7 0 0 0
+check_value -4.5,4294967299,false,8589934594 wide 4294967297 2 0 0 0
+check_case 1 wide 9223372036854775807 1 0 0 0
+check_case 1 wide 4611686018427387904 2 0 0 0
 check_value true bool -9 4 0 0 0
 check_value false bool -9 9 0 0 0
 check_case 1 bool 9223372036854775807 1 0 0 0

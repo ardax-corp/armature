@@ -55,7 +55,8 @@ accepts native MIR from a C or Rust host process. The optional
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
-use Armature for selected scalar functions in a Linux executable.
+use Armature for selected scalar functions in a Linux executable, including
+[functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields).
 Hosts can also [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
 and [copy the linked code into a JIT mapping](docs/handoff.md#copy-position-independent-text-from-c).
 For groups of functions, use `--typed --jobs 2` or set a
