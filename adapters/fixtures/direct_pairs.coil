@@ -1,0 +1,25 @@
+#[inline(never)]
+fn typed_pair_source(int word, float value) -> (int, float) {
+    return (word, value);
+}
+
+#[inline(never)]
+fn typed_pair_select(int word, float value, bool choose, int x, int y) -> (int, float) {
+    let input = if choose {
+        word
+    } else {
+        x
+    };
+    let pair = typed_pair_source(input, value);
+    let mask = if choose {
+        x
+    } else {
+        y
+    };
+    let (low, high) = pair;
+    return (low ^ mask, high);
+}
+
+fn main() {
+    let _ = typed_pair_select(7, 0.125, true, 3, 5);
+}

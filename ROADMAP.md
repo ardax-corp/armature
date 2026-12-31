@@ -94,6 +94,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
    bypasses format 35 for checked scalar arithmetic, optional math calls,
+   [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern) and
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
    including borrowed and consuming selectors, joins of borrows, vector lengths,

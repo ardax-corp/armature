@@ -13,6 +13,15 @@ for flags in 0 3; do
             "$fixtures/$arch-$group-$flags.o" -o "$output"
         "$output"
     done
+    if [[ ${3:-} == --direct ]]; then
+        for group in direct_pairs direct_select; do
+            src=tests/pairs.c
+            if [[ $group == direct_select ]]; then src=tests/typed_direct_pairs.c; fi
+            output="$fixtures/$arch-$group-$flags.exe"
+            clang -std=c11 -O2 -Wall -Wextra -Werror "$src" "$fixtures/$arch-$group-$flags.o" -o "$output"
+            "$output"
+        done
+    fi
 done
 if [[ ${3:-} == --direct ]]; then
     for name in extern_bool extern_integers extern_void extern_ptr direct_handles direct_arrays direct_reads direct_writes direct_elements direct_owned direct_replace direct_keep direct_returned; do

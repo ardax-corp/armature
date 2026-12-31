@@ -1108,8 +1108,8 @@ and use the destination's linker and runner. A trusted archive is also
 accepted in place of `--source FILE.coil`. It is decoded once and the
 selected bodies then use the same typed path.
 
-The experimental producer accepts single-result functions with
-`int`, `float` and `bool` machine types, plus opt-in
+The experimental producer accepts scalar and [two-word results](#return-pairs-directly)
+with `int`, `float` and `bool` machine types, plus opt-in
 [opaque handles](#pass-managed-handles-directly). Supported operations include
 constants, scalar comparisons, logical negation, integer AND/OR/XOR,
 floating addition, subtraction, multiplication, division and negation,
@@ -1183,7 +1183,7 @@ The host accepts only the recognized loader setup and cleanup, and
 rejects variadic calls, by-value structs and unrelated cleanup.
 
 The exact compiled MIR determines eligibility. General heap allocation,
-indirect calls, multiword results, general cleanup bodies and panic
+indirect calls, results wider than two words, general cleanup bodies and panic
 propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit
 `--typed` to use the existing format 35 path when it supports that group.
@@ -1194,6 +1194,49 @@ in addition to the host. Run `scripts/check-direct.sh --cross` to compare
 both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
 for host execution and cross-emission only. Set `COIL` to the matching
 compiler binary if it is outside your path.
+
+### Return pairs directly
+
+Use `--typed` to compile a function that returns two scalar words or
+calls another Coil function returning them. For example, `values` in
+[pairs.coil](../adapters/fixtures/pairs.coil) returns an integer and a
+double. Its caller `reversed` exchanges the fields. To compile and test
+the group on Linux x86-64, run the following after building the
+[in-process host](#compile-in-process-on-linux).
+
+```sh
+roots=chosen,read_or,distance,difference,combine_pair,reversed
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/pairs.coil "$roots,check_flags,flag_or,mark_word,number_flag" \
+    x86_64 --typed --optimize --unwind-tables --debug-lines >target/direct-pairs.o
+cc -std=c11 -O2 tests/pairs.c target/direct-pairs.o -o target/direct-pairs
+target/direct-pairs
+```
+
+Declare the result as a [two-field C struct](#return-two-scalar-words)
+in source order. The target handles the return registers or hidden
+Windows destination. Use `double` for a floating field and `int64_t` for
+an integer or Boolean field. A Boolean field holds zero or one. A
+standalone Boolean argument or result still uses `_Bool`.
+
+The direct path uses the existing [typed interface](handoff.md) to
+pass fields without allocating a tuple. Each field must be a scalar.
+Pairs containing managed references and by-value pair arguments are
+outside this producer's subset. The exact MIR layout matters for
+options. In this example, `choice` returns the payload followed by a
+presence word. If MIR releases a numeric presence word, the producer
+accepts one such release in the same block as the call and requires
+every callee return block to supply a literal zero or one in that field.
+Other option layouts may require a different ABI.
+
+Run `scripts/check-direct-pairs.sh --cross` to compare source and archive
+inputs, link the C checks, and report Linux function sizes. The report
+sums ELF function symbol sizes, excluding padding between functions
+and debug and unwind tables. With Coil edge `bffb8ce` and the flags
+above, the 18 functions in `pairs.coil` used 738 bytes on x86-64, 932
+on Arm64 and 1,272 on RV64. The direct and format 35 paths emitted
+identical function bodies on each of those targets. These measurements
+apply to this fixture. They do not measure compilation time.
 
 ### Pass managed handles directly
 

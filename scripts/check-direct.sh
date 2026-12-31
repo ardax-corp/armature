@@ -97,5 +97,6 @@ fi
 test ! -s "$work/bad.o"
 grep -q 'conflicts with import' "$work/error"
 echo "direct typed math imports passed"
+scripts/check-direct-pairs.sh "$@"
 scripts/check-direct-ffi.sh "$@"
 scripts/check-direct-handles.sh "$@"

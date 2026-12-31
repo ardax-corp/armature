@@ -1,4 +1,4 @@
-//! Translate a scalar subset of Coil MIR to the public typed 1.14
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.14
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -9,6 +9,10 @@ use compiler::native_mir::{
 use std::collections::{BTreeSet, HashMap};
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
+const FEATURE_PAIRS: i64 = 4;
+const PAIR: i64 = 7;
+const MAKE_PAIR: i64 = 6;
+const FIELD: i64 = 7;
 const CHECKED: i64 = 99;
 const IPOW: i64 = 100;
 const FEATURE_POWER: i64 = 2048;
@@ -44,6 +48,42 @@ fn scalar(ty: Ty) -> Result<i64, String> {
         Ty::F64 => Ok(5),
         _ => Err(format!("unsupported scalar type {ty:?}")),
     }
+}
+
+// Boolean fields of a two-word Coil result occupy a whole word. Retain
+// the original types in the call table so I64 cannot stand in for Bool.
+fn pair_tag(ty: Ty) -> Result<i64, String> {
+    match ty {
+        Ty::Bool | Ty::I64 => Ok(3),
+        Ty::F64 => Ok(5),
+        _ => Err(format!("unsupported pair field {ty:?}")),
+    }
+}
+
+struct Callee {
+    index: i64,
+    result: Ty,
+    high: Option<Ty>,
+    option_tag: bool,
+}
+
+// A numeric option may release its second word. The only raw words
+// we can discard safely are proven literal tags, never arbitrary I64s.
+fn literal_tags(f: &MirFunc) -> bool {
+    if f.ret_hi_ty != Some(Ty::I64) { return false; }
+    let mut found = false;
+    for block in &f.blocks {
+        if let Some(Terminator::Return { hi, .. }) = &block.term {
+            let Some(tag) = hi else { return false };
+            if !block.insts.iter().any(|inst| matches!(inst,
+                Inst::Const { dest, c: MirConst::I64(0 | 1) } if dest == tag))
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
@@ -103,7 +143,9 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>) -> Result<Flow, String> {
             {
                 local_borrows.insert(inst.dest());
             }
-            defs[inst.dest().index()] = Some(block.id);
+            for dest in inst.dests() {
+                defs[dest.index()] = Some(block.id);
+            }
             next += match inst {
                 Inst::Index { dest, .. } if access.is_some_and(|j| j.result == *dest) => 2,
                 Inst::Select { .. } => 1,
@@ -170,7 +212,7 @@ fn select_inputs(
     }
     let mut inputs = Vec::new();
     for inst in b.insts.iter().rev() {
-        needed.remove(&inst.dest());
+        for dest in inst.dests() { needed.remove(&dest); }
         if matches!(inst, Inst::Select { .. }) {
             if needed.len() >= 256 {
                 return Err(format!("select in {block} exceeds 256 continuation parameters"));
@@ -263,7 +305,7 @@ impl Imports {
 }
 
 struct Calls<'a> {
-    labels: HashMap<u32, i64>,
+    labels: HashMap<u32, Callee>,
     reporter: i64,
     math: [Option<i64>; MATH.len()],
     bindings: &'a Bindings,
@@ -421,18 +463,15 @@ impl Group {
         }
         let mut labels = HashMap::new();
         for (i, body) in bodies.iter().enumerate() {
-            if let Some(label) = body.entry {
-                labels.insert(label.0, i as i64);
-            }
             let f = &body.mir;
-            if f.entry.index() != 0 || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+            if f.entry.index() != 0 || !f.ret_more_tys.is_empty()
                 || f.opaque_words
                 || f.wait_owners.is_some() || f.emit_refusal.is_some()
             {
-                return Err(format!("{}: expected a standalone scalar body", body.name));
+                return Err(format!("{}: expected a standalone body with at most two result words", body.name));
             }
             f.verify().map_err(|e| format!("{}: {e}", body.name))?;
-            let result = f.ret_ty.ok_or_else(|| format!("{}: missing scalar result", body.name))?;
+            let result = f.ret_ty.ok_or_else(|| format!("{}: missing primary result", body.name))?;
             let tag = |ty, owned| {
                 if ty == Ty::HeapRef {
                     if !managed {
@@ -443,7 +482,19 @@ impl Group {
                     scalar(ty).map_err(|e| format!("{}: {e}", body.name))
                 }
             };
-            group.words.extend([tag(result, true)?, f.params.len() as i64]);
+            if let Some(high) = f.ret_hi_ty {
+                group.words[3] |= FEATURE_PAIRS;
+                let field = |ty| pair_tag(ty).map_err(|e| format!("{}: {e}", body.name));
+                group.words.extend([PAIR, field(result)?, field(high)?]);
+            } else {
+                group.words.push(tag(result, true)?);
+            }
+            if let Some(label) = body.entry {
+                labels.insert(label.0, Callee {
+                    index: i as i64, result, high: f.ret_hi_ty, option_tag: literal_tags(f),
+                });
+            }
+            group.words.push(f.params.len() as i64);
             for &v in &f.params {
                 group.words.push(tag(f.ty(v), owning(&body.name))?);
             }
@@ -633,6 +684,7 @@ impl Group {
             out.push(0);
             let terminal_read = access.as_ref().filter(|r| r.block == b.id);
             let mut retained = None;
+            let mut option_tags = BTreeSet::new();
             for inst in &b.insts {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
@@ -776,8 +828,8 @@ impl Group {
                                 (Ty::F64, Bin::Sub) => 11,
                                 (Ty::F64, Bin::Mul) => 12,
                                 (Ty::F64, Bin::Div) => 13,
-                                (Ty::I64, Bin::BitAnd) => 25,
-                                (Ty::I64, Bin::BitOr) => 26,
+                                (Ty::I64 | Ty::Bool, Bin::BitAnd) => 25,
+                                (Ty::I64 | Ty::Bool, Bin::BitOr) => 26,
                                 (Ty::I64, Bin::Xor) => 27,
                                 _ => return Err(format!("unsupported {ty:?} {op:?} at {dest}")),
                             };
@@ -897,6 +949,14 @@ impl Group {
                         if lines { self.sites.insert((index, dest), out.len() as i64); }
                         out.extend([CALL, callee, 1, id(array)?]);
                     }
+                    Inst::RcDec { src, guard: None, .. } if f.ty(*src) == Ty::I64 => {
+                        // Require a direct projection in this block and consume the
+                        // proof once. The unit token has no usable wire value.
+                        if !option_tags.remove(src) {
+                            return Err("unproven option tag release".into());
+                        }
+                        continue;
+                    }
                     Inst::RcInc { src, guard: None, .. } | Inst::RcDec { src, guard: None, .. }
                         if f.ty(*src) == Ty::HeapRef =>
                     {
@@ -926,14 +986,32 @@ impl Group {
                         let site = calls.bindings.emit(f, inst, calls.first, id, out, &mut next)?;
                         if lines { self.sites.insert((index, dest), site); }
                     }
-                    Inst::Call { target, args, dest_hi: None, dest_more, .. } if dest_more.is_empty() => {
+                    Inst::Call { target, args, dest_hi, dest_more, .. } if dest_more.is_empty() => {
                         let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
+                        if callee.result != f.ty(dest) || callee.high != dest_hi.map(|v| f.ty(v)) {
+                            return Err(format!("call result mismatch at {dest}"));
+                        }
                         if lines {
                             self.sites.insert((index, dest), out.len() as i64);
                         }
-                        out.extend([CALL, *callee, args.len() as i64]);
+                        out.extend([CALL, callee.index, args.len() as i64]);
                         for v in args {
                             out.push(id(v)?);
+                        }
+                        if let Some(high) = dest_hi {
+                            let pair = next;
+                            next += 1;
+                            for (field, v) in [(0, dest), (1, *high)] {
+                                out.extend([FIELD, pair, field]);
+                                if f.ty(v) == Ty::Bool {
+                                    out.extend([TO_BOOL, next]);
+                                    next += 1;
+                                }
+                                ids.insert(v, next);
+                                next += 1;
+                            }
+                            if callee.option_tag { option_tags.insert(*high); }
+                            continue;
                         }
                     }
                     _ => return Err(format!("unsupported instruction in {}: {inst:?}", b.id)),
@@ -961,7 +1039,22 @@ impl Group {
                 Ok(())
             };
             match b.term.as_ref().ok_or("missing terminator")? {
-                Terminator::Return { lo: Some(v), hi: None, more } if more.is_empty() => {
+                Terminator::Return { lo: Some(lo), hi: Some(hi), more } if more.is_empty() => {
+                    if retained.is_some() || Some(f.ty(*lo)) != f.ret_ty || Some(f.ty(*hi)) != f.ret_hi_ty {
+                        return Err("invalid pair return".into());
+                    }
+                    let mut fields = [id(lo)?, id(hi)?];
+                    for (field, value) in fields.iter_mut().zip([lo, hi]) {
+                        if f.ty(*value) == Ty::Bool {
+                            out.extend([BOOL_I32, *field, ZEXT, next]);
+                            *field = next + 1;
+                            next += 2;
+                        }
+                    }
+                    out[count] = next - base + 1;
+                    out.extend([MAKE_PAIR, fields[0], fields[1], RETURN, next]);
+                }
+                Terminator::Return { lo: Some(v), hi: None, more } if more.is_empty() && f.ret_hi_ty.is_none() => {
                     out.extend([RETURN, retained.unwrap_or(id(v)?)]);
                 }
                 Terminator::Jump { dest } => {
@@ -985,16 +1078,86 @@ mod tests {
     use super::*;
 
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
+        encode_with(f, HashMap::new())
+    }
+
+    fn encode_with(f: &MirFunc, labels: HashMap<u32, Callee>) -> Result<Vec<i64>, String> {
         f.verify()?;
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
-            labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
+            labels, reporter: -1, math: [None; MATH.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
+    }
+
+    #[test]
+    fn pair_high_word_is_defined_after_select_and_live_on_next_edge() {
+        let mut f = MirFunc::new("pick_flag");
+        f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+        f.types = vec![Ty::Bool, Ty::I64, Ty::I64, Ty::I64, Ty::I64, Ty::Bool];
+        f.ret_ty = Some(Ty::Bool);
+        let mut exit = f.blocks[0].clone();
+        exit.id = BlockId(1);
+        exit.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
+        f.blocks.push(exit);
+        f.blocks[0].insts = vec![
+            Inst::Select { dest: ValueId(3), ty: Ty::I64, cond: ValueId(0), then: ValueId(1), els: ValueId(2) },
+            Inst::Call { dest: ValueId(4), target: compiler::native_mir::Label(9),
+                         dest_hi: Some(ValueId(5)), dest_more: vec![], args: vec![ValueId(3)] },
+        ];
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let labels = |high| HashMap::from([(9, Callee {
+            index: 1, result: Ty::I64, high: Some(high), option_tag: false,
+        })]);
+        assert_eq!(encode_with(&f, labels(Ty::Bool)).unwrap(), [
+            3, 0, BRANCH, 0, 1, 1, 1, 1, 1, 2,
+            1, 3, 4, CALL, 1, 1, 0, FIELD, 1, 0, FIELD, 1, 1, TO_BOOL, 3, JUMP, 2, 1, 4,
+            1, 1, 0, RETURN, 0,
+        ]);
+        assert!(encode_with(&f, labels(Ty::I64)).unwrap_err().contains("call result mismatch"));
+        assert!(pair_tag(Ty::HeapRef).is_err());
+    }
+
+    #[test]
+    fn release_requires_one_proven_high_word_in_the_same_block() {
+        let mut f = MirFunc::new("consume_tag");
+        f.ret_ty = Some(Ty::I64);
+        f.types = vec![Ty::I64, Ty::I64, Ty::Bool, Ty::Bool];
+        f.blocks[0].insts = vec![
+            Inst::Call { dest: ValueId(0), target: compiler::native_mir::Label(9),
+                         dest_hi: Some(ValueId(1)), dest_more: vec![], args: vec![] },
+            Inst::RcDec { dest: ValueId(2), src: ValueId(1), guard: None },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(0)), hi: None, more: vec![] });
+        let labels = |option_tag| HashMap::from([(9, Callee {
+            index: 1, result: Ty::I64, high: Some(Ty::I64), option_tag,
+        })]);
+        assert!(encode_with(&f, labels(false)).unwrap_err().contains("unproven option tag"));
+        assert_eq!(encode_with(&f, labels(true)).unwrap(),
+                   [1, 3, CALL, 1, 0, FIELD, 0, 0, FIELD, 0, 1, RETURN, 1]);
+        f.blocks[0].insts.push(Inst::RcDec { dest: ValueId(3), src: ValueId(1), guard: None });
+        assert!(encode_with(&f, labels(true)).unwrap_err().contains("unproven option tag"));
+    }
+
+    #[test]
+    fn every_option_exit_must_return_a_literal_tag() {
+        let mut f = MirFunc::new("option");
+        f.ret_hi_ty = Some(Ty::I64);
+        f.blocks[0].insts.push(Inst::Const { dest: ValueId(1), c: MirConst::I64(0) });
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(0)), hi: Some(ValueId(1)), more: vec![] });
+        let mut other = f.blocks[0].clone();
+        other.id = BlockId(1);
+        other.term = Some(Terminator::Return { lo: Some(ValueId(0)), hi: Some(ValueId(2)), more: vec![] });
+        f.blocks.push(other);
+        assert!(!literal_tags(&f));
+        for n in [1, 2, -1] {
+            f.blocks[1].insts[0] = Inst::Const { dest: ValueId(2), c: MirConst::I64(n) };
+            assert_eq!(literal_tags(&f), n == 1);
+        }
     }
 
     #[test]
