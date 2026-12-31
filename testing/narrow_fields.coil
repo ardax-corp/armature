@@ -1,7 +1,7 @@
-use armature::ir::Error;
-
 // A small tagged record, observed after a call and a conditional overwrite.
 // Its two integer fields have different memory and SSA widths.
+use armature::field_calls::FieldCall;
+use armature::ir::Error;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -46,6 +46,31 @@ fn sample() -> Graph {
     return new Graph([start, update, end], i);
 }
 
+// Use the same final block as a pointer-taking function. Both narrow
+// fields are read twice with different result widths and signedness.
+fn call_sample() -> Graph {
+    let b = Block::new([Width::I64, Width::I32, Width::F32, Width::I32]);
+    let slot = b.push(Node::StackSlot(8));
+    let tag = b.push(Node::StoreNarrow(Narrow::Byte, slot, 0));
+    let count = b.push(Node::StoreNarrowAt(Narrow::Half, slot, 2, 1));
+    let _ = b.push(Node::StoreAt(slot, 4, 2));
+    let check = b.push(Node::Direct("observe", [tag, count], Width::I32));
+    b.exit = Exit::Return(b.push(Node::Direct("read_record", [slot, check], Width::I32)));
+    return new Graph([b], Width::I32);
+}
+
+fn compact(Graph g) -> Result<Graph, Error> {
+    let promoted = transform_graph(g, promote_graph_slots)?;
+    for block in promoted.blocks {
+        for node in block.nodes {
+            if local_slot(node).is_some() {
+                raise Error::Unsupported("record remained in memory");
+            }
+        }
+    }
+    return Ok(promoted);
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let m = match open_target(argv[1], true) {
@@ -55,16 +80,19 @@ fn main() {
         },
     };
     let g = sample();
-    let promoted = transform_graph(g, promote_graph_slots)?;
-    for block in promoted.blocks {
-        for node in block.nodes {
-            if local_slot(node).is_some() {
-                raise Error::Unsupported("record remained in memory");
-            }
-        }
-    }
     let _ = m.graph("stack_fields", g)?;
-    let _ = m.graph("ssa_fields", promoted)?;
+    let _ = m.graph("ssa_fields", compact(g)?)?;
+    let reader = new Graph([g.blocks[2]], Width::I32);
+    let plan = FieldCall::new("read_record", reader, 0, "read_values")?;
+    let caller = call_sample();
+    let (expanded, changed) = plan.rewrite(caller)?;
+    if changed != 1 {
+        raise Error::BadBody;
+    }
+    let _ = m.graph("read_record", reader)?;
+    let _ = m.graph("read_values", plan.body())?;
+    let _ = m.graph("stack_call", caller)?;
+    let _ = m.graph("ssa_call", compact(expanded)?)?;
     if write_all(stdout(), m.finish()?).is_err() {
         raise Error::Unsupported("write failed");
     }

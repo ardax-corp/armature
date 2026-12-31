@@ -700,12 +700,18 @@ after the remaining parameters. The target classifies both signatures
 using its normal ABI. Keep the same plan for all callers and emit the
 variant once if any calls changed.
 
-The callee must begin with one to sixteen unconditional `Load` or
-`LoadAt` operations through the selected parameter at nonnegative
-offsets. Supported fields are Bool, I32, I64, F32 and F64. The pointer
-cannot be the hidden result buffer, have later uses or reach a terminator.
-No edge may branch back to the callee entry. Unsupported bodies return
-an error so a driver can keep the original calls.
+The callee must begin with one to sixteen unconditional reads through
+the selected parameter at nonnegative offsets. `Load` and `LoadAt` support
+Bool, I32, I64, F32 and F64. `LoadNarrow` and `LoadNarrowAt` read a byte
+or halfword. The caller sign-extends or zero-extends each narrow read to
+the requested I32 or I64 argument width. Repeated reads of the same byte
+with different extensions produce separate arguments in the original order.
+For example, an unsigned halfword at offset 4 passed as I64 requires six
+bytes of storage. A five-byte slot keeps the original call.
+
+The pointer cannot be the hidden result buffer, have later uses or reach
+a terminator. No edge may branch back to the callee entry. Unsupported
+bodies return an error so a driver can keep the original calls.
 
 `rewrite` checks matching signatures and rewrites direct calls only when
 the argument is a sufficiently large stack slot defined in the same

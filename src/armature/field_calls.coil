@@ -12,6 +12,9 @@ use armature::graph::check_entry;
 use armature::graph::verify_exit;
 use armature::ir::infer_into;
 use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::narrow_bytes;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::MAX_ARGUMENTS;
@@ -41,15 +44,29 @@ fn reads(Node node, int param) -> bool {
     return a == param || b == param;
 }
 
+// The ABI takes the result width. Storage bounds use the original access.
+enum Access {
+    Plain,
+    Extend(Narrow, Extension),
+}
+
 // Only move a contiguous prefix of unconditional reads. Later operations
 // may mutate memory, trap or take a path on which a read is unnecessary.
-fn prefix(Block entry, int param) -> Result<Vec<(Width, int)>, Error> {
-    let fields: Vec<(Width, int)> = Vec::new();
+fn prefix(Block entry, int param) -> Result<Vec<(Width, int, Access)>, Error> {
+    let fields: Vec<(Width, int, Access)> = Vec::new();
     for node in entry.nodes {
-        let (w, p, off) = match node {
-            Node::Load(w, p) => (w, p, 0),
-            Node::LoadAt(w, p, offset) => (w, p, offset),
-            default => (Width::Void, -1, 0),
+        let (w, p, off, access) = match node {
+            Node::Load(w, p) => (w, p, 0, Access::Plain),
+            Node::LoadAt(w, p, offset) => (w, p, offset, Access::Plain),
+            Node::LoadNarrow(n, ext, w, p) => (w, p, 0, Access::Extend(n, ext)),
+            Node::LoadNarrowAt(
+                n,
+                ext,
+                w,
+                p,
+                offset,
+            ) => (w, p, offset, Access::Extend(n, ext)),
+            default => (Width::Void, -1, 0, Access::Plain),
         };
         if p != param {
             break;
@@ -57,7 +74,7 @@ fn prefix(Block entry, int param) -> Result<Vec<(Width, int)>, Error> {
         if off < 0 || record_width(w) || w == Width::I128 || is_vector(w) || fields.len() >= 16 {
             raise Error::Unsupported("expected up to 16 ordinary scalar fields");
         }
-        fields.push((w, off));
+        fields.push((w, off, access));
     }
     if fields.len() == 0 || entry.params.len() - 1 + fields.len() > MAX_ARGUMENTS {
         raise Error::Unsupported("missing fields or too many arguments");
@@ -65,7 +82,7 @@ fn prefix(Block entry, int param) -> Result<Vec<(Width, int)>, Error> {
     return Ok(fields);
 }
 
-fn expand(Block entry, int param, Vec<(Width, int)> fields) -> Result<Block, Error> {
+fn expand(Block entry, int param, Vec<(Width, int, Access)> fields) -> Result<Block, Error> {
     let out = Block::new(Vec::new());
     let ids: Vec<int> = Vec::with_capacity(entry.params.len() + entry.nodes.len());
     for i in 0..entry.params.len() {
@@ -78,7 +95,7 @@ fn expand(Block entry, int param, Vec<(Width, int)> fields) -> Result<Block, Err
     }
     // Append fields so other arguments can keep their register assignments.
     for field in fields {
-        let (w, _) = field;
+        let (w, _, _) = field;
         ids.push(out.params.len());
         out.params.push(w);
     }
@@ -103,7 +120,7 @@ class FieldCall {
     variant: string,
     params: Vec<Width>,
     param: int,
-    fields: Vec<(Width, int)>,
+    fields: Vec<(Width, int, Access)>,
     bytes: int,
     specialized: Graph,
 }
@@ -138,9 +155,13 @@ impl FieldCall {
         let fields = prefix(entry, param)?;
         let bytes = 0;
         for field in fields {
-            let (w, offset) = field;
-            if offset + width_bytes(w) > bytes {
-                bytes = offset + width_bytes(w);
+            let (w, offset, access) = field;
+            let size = match access {
+                Access::Plain => width_bytes(w),
+                Access::Extend(n, _) => narrow_bytes(n),
+            };
+            if offset + size > bytes {
+                bytes = offset + size;
             }
         }
         let blocks: Vec<Block> = Vec::with_capacity(body.blocks.len());
@@ -216,8 +237,18 @@ impl FieldCall {
                         }
                         let pointer = ids[args[self.param]];
                         for field in self.fields {
-                            let (w, offset) = field;
-                            actual.push(out.push(Node::LoadAt(w, pointer, offset)));
+                            let (w, offset, access) = field;
+                            let load = match access {
+                                Access::Plain => Node::LoadAt(w, pointer, offset),
+                                Access::Extend(n, ext) => Node::LoadNarrowAt(
+                                    n,
+                                    ext,
+                                    w,
+                                    pointer,
+                                    offset,
+                                ),
+                            };
+                            actual.push(out.push(load));
                         }
                         ids.push(out.push(Node::Direct(self.variant, actual, result)));
                         changed += 1;

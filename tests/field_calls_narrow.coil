@@ -1,0 +1,114 @@
+use armature::field_calls::FieldCall;
+use armature::fold::fold_constants;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::scalarize::promote_graph_slots;
+use tests::assert;
+
+test("mixed prefix passes each loaded value in read order after the other parameters") {
+    let f = Width::F32;
+    let i = Width::I32;
+    let w = Width::I64;
+    let b = Block::new([f, w, i]);
+    let u = b.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, w, 1, 2));
+    let x = b.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, i, 1));
+    let y = b.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 1));
+    let z = b.push(Node::LoadAt(f, 1, 4));
+    b.exit = Exit::Return(b.push(Node::Direct("combine", [0, 2, u, x, y, z], w)));
+    let plan = FieldCall::new("read", new Graph([b], w), 1, "fields")?;
+    let entry = plan.body().blocks[0];
+    let expected: Vec<Width> = [f, i, w, i, w, f];
+    assert!(entry.params == expected && entry.nodes.len() == 1);
+    assert!(entry.nodes[0] == Node::Direct("combine", [0, 1, 2, 3, 4, 5], w));
+
+    let caller = Block::new([f, i, w]);
+    let p = caller.push(Node::StackSlot(8));
+    let _ = caller.push(Node::StoreNarrow(Narrow::Byte, p, 1));
+    let _ = caller.push(Node::StoreNarrowAt(Narrow::Half, p, 2, 2));
+    let _ = caller.push(Node::StoreAt(p, 4, 0));
+    caller.exit = Exit::Return(caller.push(Node::Direct("read", [0, p, 1], w)));
+    let (rewritten, count) = plan.rewrite(new Graph([caller], w))?;
+    let nodes = rewritten.blocks[0].nodes;
+    assert!(count == 1 && nodes.len() == 9);
+    assert!(nodes[4] == Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, w, p, 2));
+    assert!(nodes[5] == Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, i, p, 0));
+    assert!(nodes[6] == Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, p, 0));
+    assert!(nodes[7] == Node::LoadAt(f, p, 4));
+    assert!(nodes[8] == Node::Direct("fields", [0, 1, 7, 8, 9, 10], w));
+    assert!(rewritten.blocks[0].exit == Exit::Return(11));
+}
+
+test("narrow storage bounds use the bytes read and promotion preserves extension") {
+    let w = Width::I64;
+    for (size, bytes, signed, unsigned) in [
+        (Narrow::Byte, 1, -127, 129),
+        (Narrow::Half, 2, -32639, 32897),
+    ] {
+        for ext in [Extension::Signed, Extension::Unsigned] {
+            for dest in [Width::I32, Width::I64] {
+                let b = Block::new([w]);
+                b.exit = Exit::Return(b.push(Node::LoadNarrowAt(size, ext, dest, 0, 4)));
+                let plan = FieldCall::new("read", new Graph([b], dest), 0, "fields")?;
+                assert!(plan.body().blocks[0].exit == Exit::Return(0));
+                let caller = Block::new(Vec::new());
+                let p = caller.push(Node::AlignedSlot(4 + bytes, 8));
+                let value = caller.push(Node::Const(w, -32639)); // low half 0x8081
+                let _ = caller.push(Node::StoreNarrowAt(size, p, 4, value));
+                caller.exit = Exit::Return(caller.push(Node::Direct("read", [p], dest)));
+                let (rewritten, count) = plan.rewrite(new Graph([caller], dest))?;
+                assert!(count == 1);
+                let promoted = transform_graph(rewritten, promote_graph_slots)?;
+                let nodes = promoted.blocks[0].nodes;
+                if let Node::Direct(name, args, _) = nodes[nodes.len() - 1] {
+                    assert!(name == "fields" && args.len() == 1);
+                    let f = new Function(Vec::new(), dest, nodes, args[0]);
+                    let folded = transform(f, fold_constants)?;
+                    let expected = if ext == Extension::Signed {
+                        signed
+                    } else {
+                        unsigned
+                    };
+                    assert!(folded.nodes[folded.output] == Node::Const(dest, expected));
+                } else {
+                    assert!(false);
+                }
+                let short = Block::new(Vec::new());
+                let q = short.push(Node::StackSlot(3 + bytes));
+                short.exit = Exit::Return(short.push(Node::Direct("read", [q], dest)));
+                let (original, hits) = plan.rewrite(new Graph([short], dest))?;
+                assert!(hits == 0 && original.blocks[0].nodes == short.nodes);
+            }
+        }
+    }
+}
+
+test("narrow reads cannot bypass offset, prefix or maximum field checks") {
+    let w = Width::I64;
+    let load = Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 0);
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(load));
+    for node in [
+        Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, -1),
+        Node::StoreNarrow(Narrow::Byte, 0, 1),
+        Node::Direct("effect", [1], w),
+    ] {
+        let bad = b;
+        let _ = bad.push(node);
+        bad.exit = Exit::Return(bad.push(load));
+        assert!(FieldCall::new("read", new Graph([bad], w), 0, "fields").is_err());
+    }
+    for i in 1..16 {
+        let _ = b.push(load);
+    }
+    assert!(FieldCall::new("read", new Graph([b], w), 0, "fields").is_ok());
+    let _ = b.push(load);
+    assert!(FieldCall::new("read", new Graph([b], w), 0, "fields").is_err());
+}

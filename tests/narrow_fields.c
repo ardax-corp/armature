@@ -2,7 +2,7 @@
 typedef unsigned long long u64;
 typedef long long i64;
 typedef int check(u64, unsigned, float, int);
-extern check stack_fields, ssa_fields;
+extern check stack_fields, ssa_fields, stack_call, ssa_call;
 static u64 first;
 static unsigned second;
 static float value;
@@ -26,6 +26,9 @@ int main(void) {
         first = 0xfedcba9876540000ULL | i;
         second = 0xdead0000U | i;
         value = (float)i * 0.125f;
+        replace = calls = 0;
+        if (!stack_call(first, second, value, 0) || calls != 2) return 3;
+        if (!ssa_call(first, second, value, 0) || calls != 4) return 4;
         for (replace = 0; replace <= 1; ++replace) {
             calls = 0;
             if (!stack_fields(first, second, value, replace) || calls != 2) return 1;
