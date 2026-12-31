@@ -3535,6 +3535,45 @@ multi-result calls, so the test replaces that entry point. Run
 `scripts/check-binary-trees.sh --cross` to also test the failure paths
 on AArch64 and RV64 under QEMU.
 
+### Read an enum passed as separate words
+
+Coil can pass a tree’s children and tag directly to a specialized reader,
+skipping the allocation of the outer node. Select both the specialized
+reader and the boxed reader it calls. Quote the selection so the shell
+preserves `$words`. The following example also selects the boxed
+constructor to exercise the complete benchmark.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/binary_trees.coil -o target/tree_words.ccoil
+scripts/archive-object.sh target/tree_words.ccoil 'bottom_up,item_check,item_check$words' \
+    x86_64 target/tree_words.o --coil-unwind report_panic --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-tree-words -DREAD_WORDS \
+    tests/binary_trees.c target/tree_words.o
+scripts/check-expression-runtime.sh --tree-words target/tree_words.o
+```
+
+The [C harness](../tests/binary_trees.c) binds the symbol `item_check$words`
+as `check_words(context, left, right, tag)`. For a leaf pass three zero
+words after the context. For a node pass two live borrowed handles and
+tag 1. The handles may refer to the same tree. Keep both alive through
+the call and check the context before using the signed 64-bit result.
+The reader ignores inactive fields and never acquires or releases a child.
+
+This form accepts one to fifteen `maybe_obj` parameters followed by a
+64-bit tag. The entry must compare the tag with zero and branch to two
+returning arms. Only the nonzero arm can convert payload words to borrowed
+references and pass them to scalar-returning helpers. The caller must
+guarantee valid handles for that arm. The importer checks the guard,
+casts and call signatures before emitting code.
+
+On Linux x86-64 the last command runs Coil’s original driver with
+Armature’s boxed constructor and both readers. Coil still produces the
+specialized multi-result constructors. Run `scripts/check-binary-trees.sh --cross`
+for both optimization modes, inactive fields and failure propagation on
+x86-64, AArch64 and RV64.
+
 ### Match a borrowed enum
 
 Compile the match functions from the [same archive](#return-a-new-class-instance).

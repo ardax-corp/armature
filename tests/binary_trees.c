@@ -9,6 +9,10 @@ enum { width = 2, depth = 5 };
 #endif
 extern word *bottom_up(word *ctx, long depth);
 extern long item_check(word *ctx, word *tree);
+#ifdef READ_WORDS
+static word reader_site;
+extern long check_words(word *ctx, word left, word right, word tag) __asm__("item_check$words");
+#endif
 
 enum { capacity = 32 };
 static word context, leaf[] = {3, 0, 0};
@@ -96,6 +100,15 @@ word coil_native_rc(word *ctx, word *p, word action) {
 
 word report_panic(word *ctx, word reason, word site) {
     if (ctx != &context || calls != fail_at || reports > depth) __builtin_trap();
+#ifdef READ_WORDS
+    if (reader_site) {
+        if (reason || reports > 1 || context != 2 * reports ||
+            site != (reports ? reader_site : 5)) __builtin_trap();
+        context = 2;
+        sites[reports++] = site;
+        return 0;
+    }
+#endif
     if (calls) {
         if (context != 2 || reason) __builtin_trap();
     } else {
@@ -157,6 +170,18 @@ static int check(word height, word failure) {
             result != pending[0]) return 2;
 #ifndef WIDE_TREE
         if (item_check(&context, result) != (long)size || context || reports) return 3;
+#ifdef READ_WORDS
+        // Leaf never exposes its inactive payload. Check both the actual
+        // root and synthetic parents borrowing shared or unequal subtrees.
+        if (check_words(&context, 1, ~0UL, 0) != 1) return 8;
+        if (height && check_words(&context, result[3], result[4], 1) != (long)size) return 9;
+        if (check_words(&context, (word)result, (word)result, 1) != (long)(2 * size + 1))
+            return 10;
+        if (check_words(&context, (word)leaf, (word)result, 1) != (long)size + 2 ||
+            check_words(&context, (word)result, (word)leaf, 1) != (long)size + 2) return 11;
+        if (context || reports || calls != size || retains != used || releases != 2 * used)
+            return 12;
+#endif
 #endif
         for (word i = 0; i < used; ++i)
             if (refs[i] != 1) return 4;
@@ -169,6 +194,18 @@ static int check(word height, word failure) {
 }
 
 int main(void) {
+#ifdef READ_WORDS
+    // A null child fails the boxed tag check, then reports its caller.
+    // The first failure must skip the inaccessible right child.
+    for (reader_site = 11; reader_site <= 12; ++reader_site) {
+        reports = context = 0;
+        word left = reader_site == 11 ? 0 : (word)leaf;
+        word right = reader_site == 11 ? 1 : 0;
+        if (check_words(&context, left, right, 1) || reports != 2 ||
+            context != 2 || queues || calls || retains || releases) return 13;
+    }
+    reader_site = reports = context = 0;
+#endif
     // MIN - 1 must panic before any owner exists.
     if (bottom_up(&context, -0x7fffffffffffffffL - 1) || context != 2 ||
         queues != 1 || reports != 1 || sites[0] != width + 2 || calls || live) return 7;

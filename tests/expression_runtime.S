@@ -11,7 +11,7 @@ BUILD_BODY:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp build
+    jmp CONSTRUCTOR
 .size BUILD_BODY, .-BUILD_BODY
 
 .globl EVAL_BODY
@@ -22,7 +22,7 @@ EVAL_BODY:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp eval
+    jmp READER
 .size EVAL_BODY, .-EVAL_BODY
 
 // A matching checksum alone would also accept the unmodified benchmark.

@@ -3454,6 +3454,40 @@ impl Reader {
         return Ok(same);
     }
 
+    // In a split enum, an inactive word can be arbitrary bits. Only a
+    // checked nonzero tag makes the borrowed payload available. Both
+    // arms return directly, so no alternate edge can bypass the guard.
+    fn word_guard(Source block, int tag) -> Result<int, string> {
+        if block.successors.len() != 2 ||
+           block.successors[0] == block.successors[1] ||
+           block.successors[0] == 0 ||
+           block.successors[1] == 0 ||
+           block.nodes.len() != 2 ||
+           block.operand != block.outputs[1] ||
+           block.nodes[0] != Node::Const(Width::I64, 0) ||
+           block.nodes[1] != Node::Apply(Binary::Eq, tag, block.outputs[0]) {
+            raise "expected MIR split enum tag guard";
+        }
+        return Ok(block.successors[1]);
+    }
+
+    fn word_borrow(Source entry, Source block, HashSet<int> borrows) {
+        self.expect(2)?;
+        self.expect(3)?;
+        let dst = self.word()?;
+        let src = self.word()?;
+        if dst >= self.count ||
+           self.data[self.types + dst] as int != 3 ||
+           src >= self.count ||
+           self.data[self.types + src] as int != 8 ||
+           position(entry.inputs, src) < 0 ||
+           !borrows.insert(dst) {
+            raise "invalid MIR split enum borrow";
+        }
+        block.nodes.push(Node::Apply(Binary::Or, src, src));
+        block.outputs.push(dst);
+    }
+
     // Only borrowed callers may pass intact niche parameters. Constructor
     // and builder protocols keep their own restrictions on live inputs.
     fn read_managed_call(
@@ -5456,11 +5490,19 @@ impl Reader {
             self.active.clear();
         }
         let niche = false;
+        let split_words = 0;
         for i in 0..arity {
             let id = self.word()?;
-            if runtime &&
-               id < self.count &&
-               (self.data[self.types + id] as int == 4 || self.data[self.types + id] as int == 5) {
+            if runtime && !owned && id < self.count && self.data[self.types + id] as int == 8 {
+                if i != split_words {
+                    raise "expected leading MIR split enum payload";
+                }
+                split_words += 1;
+                entry.params.push(Width::I64);
+            } else if runtime &&
+                      id < self.count &&
+                      (self.data[self.types + id] as int == 4 ||
+                       self.data[self.types + id] as int == 5) {
                 niche = true;
                 if owned {
                     owners.push(id);
@@ -5578,6 +5620,16 @@ impl Reader {
         let n = self.word()?;
         if n == 0 {
             raise "missing MIR entry";
+        }
+        let active_arm = -1;
+        if split_words > 0 &&
+           (split_words >= 16 ||
+            arity != split_words + 1 ||
+            self.width(entry.inputs[arity])? != Width::I64 ||
+            !scalar_return ||
+            high != 255 ||
+            n != 3) {
+            raise "unsupported MIR split enum reader";
         }
         let labels: Vec<int> = Vec::new();
         let blocks: Vec<Source> = Vec::new();
@@ -5888,6 +5940,33 @@ impl Reader {
                     continue;
                 }
                 let tag = self.octet()?;
+                if split_words > 0 && tag > 5 {
+                    if label != active_arm {
+                        raise "inactive MIR split enum payload";
+                    }
+                    if tag == 6 {
+                        self.word_borrow(entry, block, payload_refs)?;
+                        continue;
+                    }
+                    if tag != 8 {
+                        raise "expected read-only MIR split enum arm";
+                    }
+                    let (_, high_word, _) = self.read_managed_call(
+                        -1,
+                        false,
+                        element_uses,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    if high_word >= 0 {
+                        raise "expected scalar MIR split enum call";
+                    }
+                    checked_helpers = true;
+                    continue;
+                }
                 // Keep a returned owner local to its successful call path.
                 // Only a tag test, literals and comparisons may precede
                 // its release. No payload, nested call or guard can escape.
@@ -7734,6 +7813,9 @@ impl Reader {
                 raise "missing MIR extern call";
             }
             let term = self.octet()?;
+            if split_words > 0 && ((index == 0 && term != 1) || (index != 0 && term != 2)) {
+                raise "invalid MIR split enum terminator";
+            }
             if split_owner >= 0 && ((index == 0 && term != 1) || (index > 0 && term != 2)) {
                 raise "invalid MIR niche exit";
             }
@@ -7990,6 +8072,9 @@ impl Reader {
                     }
                 }
             }
+            if split_words > 0 && index == 0 {
+                active_arm = self.word_guard(block, entry.inputs[arity])?;
+            }
             block.ended = true;
             blocks.push(block);
         }
@@ -8129,6 +8214,9 @@ impl Reader {
             }
         }
         for id in element_uses {
+            if split_words > 0 && payload_refs.contains(id) {
+                continue;
+            }
             if elements.get_or(id, -1) == -1 {
                 raise "expected borrowed MIR reference argument or live indexed element";
             }
