@@ -469,7 +469,7 @@ enum Node {
     // Pure vector expressions over values, with no destination pointer.
     Map(Kernel, Vec<int>),
     Reinterpret(Width, int),
-    // Register-only vector ABI. Each I64 pair forms one vector, low
+    // Shared SIMD register and stack ABI. Each I64 pair forms one vector, low
     // word first. F32 and F64 each occupy a single argument position.
     PackedCall(int, Vec<int>),
 }
@@ -959,7 +959,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::PackedCall(pointer, args) => {
             check_address(widths, id, pointer)?;
-            let positions = 0;
+            if args.len() > MAX_ARGUMENTS {
+                raise Error::TooManyArguments(args.len());
+            }
             let high = false;
             for v in args {
                 if v < 0 || v >= widths.len() {
@@ -976,14 +978,10 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         raise Error::MixedWidths(id);
                     }
                     high = w == Width::I64;
-                    positions += 1;
                 }
             }
             if high {
                 raise Error::MixedWidths(id);
-            }
-            if positions > 8 {
-                raise Error::TooManyArguments(positions);
             }
             return Ok(Width::I64Pair);
         },

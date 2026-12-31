@@ -12,15 +12,11 @@ printf '#define VECTOR_MAIN\n#include "platform_vectors.h"\n' >"$work/main.c"
 for target in x86_64 aarch64 riscv64 riscv64+v; do
     "$work/emit" "$target" >"$work/vectors.o"
     readelf -Ws "$work/vectors.o" >"$work/symbols"
-    if grep -Eq ' bridge_(pair|many)$' "$work/symbols"; then
-        echo "Unexpected adapter for a register-sized signature on $target" >&2
+    if grep -Eq ' bridge_(pair|many|offsets)$' "$work/symbols"; then
+        echo "Unexpected vector adapter on $target" >&2
         exit 1
     fi
     if [[ $target == riscv64* ]]; then
-        if grep -Eq ' bridge_offsets$' "$work/symbols"; then
-            echo "Unexpected vector adapter on LP64D" >&2
-            exit 1
-        fi
         readelf -rW "$work/vectors.o" >"$work/relocs"
         grep -Eq 'R_RISCV_CALL(_PLT)? .* value_offsets ' "$work/relocs"
     fi
@@ -34,6 +30,11 @@ for target in x86_64 aarch64 riscv64 riscv64+v; do
         "$work/walk"
     elif [[ ${1:-} == --cross ]]; then
         arch=${target%+v}
+        if [[ $arch == riscv64 ]]; then
+            # GCC 15 with V enabled can pass fixed stack vectors by
+            # reference. Both Armature profiles use baseline LP64D.
+            flags+=(-march=rv64gc -mabi=lp64d)
+        fi
         "$arch-linux-gnu-gcc" "${flags[@]}" -static tests/vector_unwind.c "$work/vectors.o" -o "$work/walk"
         "qemu-$arch" "$work/walk"
     fi

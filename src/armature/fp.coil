@@ -1360,6 +1360,15 @@ fn mixed_call(
     return Ok(());
 }
 
+// A vector consumes two word IDs, but occupies one aligned stack slot.
+// Other arguments use the platform scalar rules, including Darwin F32.
+fn packed_end(Convention abi, int offset, Width w) -> int {
+    if w == Width::I64 {
+        return ((offset + 15) & -16) + 16;
+    }
+    return abi.stack_end(offset, w);
+}
+
 // Capture scalar FP sources before replacing any argument register
 // with a vector. GP inputs stay in place until the indirect call.
 fn packed_call(
@@ -1384,14 +1393,56 @@ fn packed_call(
             raise Error::Unsupported("register vector call ABI");
         },
     };
-    let low = count_live(fp_live);
+    let prefix = 0;
+    let positions = 0;
+    while prefix < inputs.len() && positions < 8 {
+        if widths[inputs[prefix]] == Width::I64 {
+            prefix += 1;
+        }
+        prefix += 1;
+        positions += 1;
+    }
+    let stack = 0;
+    let next = prefix;
+    while next < inputs.len() {
+        let w = widths[inputs[next]];
+        stack = packed_end(t.abi, stack, w);
+        if w == Width::I64 {
+            next += 1;
+        }
+        next += 1;
+    }
+    stack = (stack + 7) & -8;
+    let low = stack / 8 + count_live(fp_live);
     let words = begin_call(code, m, low, live);
-    float_saves(code, t, 0, fp_live, true);
+    float_saves(code, t, stack, fp_live, true);
+    // Finish all stack stores before the register shuffle can overwrite
+    // scalar sources. Spill slots are relative to the original frame.
+    next = prefix;
+    let offset = 0;
+    while next < inputs.len() {
+        let v = inputs[next];
+        let w = widths[v];
+        offset = packed_end(t.abi, offset, w);
+        if w == Width::I64 {
+            for j in 0..2 {
+                let loc = source(gp[inputs[next + j]], words);
+                let r = reload(code, m, loc, m.abi.temporary);
+                m.stack(code, r, offset / 8 - 2 + j, true);
+            }
+            next += 2;
+        } else {
+            let wide = w == Width::F64;
+            let src = read(code, t, wide, source(regs[v], words), t.left);
+            t.memory(code, wide, src, t.sp, offset - t.abi.stack_size(w), true);
+            next += 1;
+        }
+    }
     let floats: Vec<int> = Vec::new();
     let doubles = 0;
     let pos = 0;
     let i = 0;
-    while i < inputs.len() {
+    while i < prefix {
         let v = inputs[i];
         if widths[v] == Width::I64 {
             i += 2;
@@ -1410,7 +1461,7 @@ fn packed_call(
     move_floats(code, m, t, floats, doubles);
     i = 0;
     pos = 0;
-    while i < inputs.len() {
+    while i < prefix {
         let v = inputs[i];
         if widths[v] == Width::I64 {
             let dst = t.abi.floats[pos];
@@ -1431,7 +1482,7 @@ fn packed_call(
         high(code, t.left, result, false);
         write(code, t, true, source(regs[id], words), t.left);
     }
-    float_saves(code, t, 0, fp_live, false);
+    float_saves(code, t, stack, fp_live, false);
     end_call(code, m, low, live, words);
     return Ok(());
 }

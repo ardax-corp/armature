@@ -1804,7 +1804,7 @@ This is a portable starting point. Keeping vectors directly in native
 registers across separate maps and classifying arbitrary mixed vector
 signatures remain open optimization and ABI work.
 
-### Register vector calls
+### Vector calls with a shared SIMD register bank
 
 Use a [call plan](vectors.md#calling-a-c-function-pointer-with-vectors)
 to check the logical prototype before lowering. `Node::PackedCall` is
@@ -1814,9 +1814,14 @@ first, denotes one vector. Each F32 or F64 consumes one position. The
 result uses `I64Pair` internally, but arrives in a single SIMD register.
 Returning it as an ordinary two-word record requires unpacking it first.
 
-The mixed allocator saves live values as for scalar calls. It schedules
-all scalar FP moves before filling the remaining positions from integer
-words, since a scalar source can occupy a vector destination. A target
+The mixed allocator reserves the outgoing area below the caller saves.
+After eight parameters, it aligns each vector to 16 bytes and uses
+`Convention.stack_end` for scalar arguments. It rounds the end up to a
+whole word before saving live FP registers. Stack stores run first, so
+repeated inputs can feed both register and stack arguments without a
+temporary copy. The allocator then schedules scalar FP moves before
+filling the remaining positions from integer words, since a scalar
+source can occupy a vector destination. A target
 opting in supplies eight `abi.floats` entries and a `FloatTarget.vector_high`
 hook. With `(code, dst, src, true)`, insert the low 64 bits of `src` into
 the high half of `dst`, preserving its low half. With `false`, copy the

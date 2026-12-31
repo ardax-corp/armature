@@ -191,6 +191,13 @@ The result arrives in a0 and a1, even for floating-point lanes. Each
 input uses two of the 256 scalar argument slots, allowing up to 128
 inputs subject to the frame limit. To enable RVV, use the typed form below.
 
+Compile the C side of this fixed-vector interface with
+`-march=rv64gc -mabi=lp64d` when using GCC, even for an Armature
+`riscv64+v` object. With `-march=rv64gcv`, GCC 15.2 can pass stack
+vectors by reference. Mixing the two conventions can cause invalid
+memory accesses. If the C side requires V, use the buffer interface
+or wrap the call in a separate baseline translation unit.
+
 ### Selecting the platform vector ABI
 
 Use `armature::vector_abi::PlatformValue` with the same target description
@@ -385,12 +392,15 @@ fn main() {
   uses two of the 256 scalar argument slots per vector, plus any required
   stack padding. It emits no adapter or input cells.
 - On x86-64 System V and Arm64 (Linux and macOS), `needs_adapter()`
-  returns false for up to eight parameters. Each vector, F32 or F64
-  occupies one SIMD register. The call needs no argument cells. Values
-  live across the call may still require saves or spills. Named calls
+  returns false for up to 256 operand slots. Count two per vector and
+  one per F32 or F64. The first eight parameters each occupy one SIMD
+  register. Later arguments go straight to the outgoing stack area,
+  with vectors aligned to 16 bytes. F32 occupies four bytes on Apple
+  Arm64 and eight elsewhere. No input cells are needed. Values live
+  across the call may still require saves or spills. Named calls
   take the [symbol address](modules.md#take-the-address-of-a-symbol)
   and call through it.
-- On those targets with nine or more parameters, and on Windows x64
+- On those targets above 256 operand slots, and on Windows x64
   for every signature, `needs_adapter()` returns true. A named call
   also takes the symbol address.
   Each invocation reserves one aligned 16-byte cell per argument, with

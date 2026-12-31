@@ -224,3 +224,32 @@ test("vector call plans select the platform route and keep logical types") {
         assert!(bytes.len() > 0);
     }
 }
+
+test("packed vector calls use the full operand budget before falling back") {
+    let v = Width::I32x4;
+    let w = Width::I64;
+    for arch in ["x86_64", "aarch64", "x86_64-macos", "aarch64-macos"] {
+        let target = TargetSpec::parse(arch)?;
+        let writer = target.open_framed(true)?;
+        let f = Function::new([w, w], w);
+        let x = f.push(Node::Load(v, 1));
+        let params: Vec<Width> = Vec::new();
+        let args: Vec<int> = Vec::new();
+        for i in 0..128 {
+            params.push(v);
+            args.push(x);
+        }
+        let calls = plan(writer, "unused", new Prototype(params, v))?;
+        assert!(!calls.needs_adapter());
+        let row = infer(f.params, f.nodes)?;
+        let y = calls.invoke(f, row, 0, args)?;
+        let _ = f.push(Node::Store(1, y));
+        f.output = 1;
+        let _ = writer.object.code.function("caller", f)?;
+        params.push(Width::F32);
+        let large = plan(writer, "bridge", new Prototype(params, v))?;
+        assert!(large.needs_adapter());
+        let bytes = writer.object.code.finish()?;
+        assert!(bytes.len() > 0);
+    }
+}

@@ -185,7 +185,7 @@ test("located indirect calls preserve prototypes, effects and instruction offset
     assert!(matches!(Err(Error::CallArity(4, 1, 0)), verify(f)));
 }
 
-test("register vector calls require pairs of words and preserve effects") {
+test("packed vector calls require pairs of words and preserve effects") {
     let w = Width::I64;
     let f = Function::new([w, w, Width::F32, Width::I32], w);
     f.output = 0;
@@ -199,7 +199,11 @@ test("register vector calls require pairs of words and preserve effects") {
     let _ = odd.push(Node::PackedCall(0, [1]));
     assert!(verify(odd).is_err());
     let full = f;
-    let _ = full.push(Node::PackedCall(0, [2, 2, 2, 2, 2, 2, 2, 2, 2]));
+    let values: Vec<int> = Vec::new();
+    for i in 0..257 {
+        values.push(2);
+    }
+    let _ = full.push(Node::PackedCall(0, values));
     assert!(verify(full).is_err());
     let _ = f.push(Node::Load(w, 1));
     let _ = f.push(Node::PackedCall(0, [1, 1, 2]));

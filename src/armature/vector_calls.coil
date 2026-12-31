@@ -254,7 +254,7 @@ fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
 enum Route {
     Adapter(string),
     Words(Prototype),
-    Registers,
+    Packed,
 }
 
 class CallPlan {
@@ -295,30 +295,30 @@ impl Callback {
 
 // Plan once per signature. Only allocate a symbol when a bridge is needed.
 fn plan(FramedWriter writer, string fallback, Prototype sig) -> Result<CallPlan, Error> {
-    if writer.abi != PlatformAbi::LinuxLp64d &&
-       writer.abi != PlatformAbi::WindowsX64 &&
-       sig.params.len() <= 8 {
-        checked(sig)?;
-        return Ok(new CallPlan(Route::Registers, snapshot(sig)));
-    }
-    if writer.abi != PlatformAbi::LinuxLp64d {
-        let _ = emit(writer, fallback, sig)?;
-        return Ok(new CallPlan(Route::Adapter(fallback), snapshot(sig)));
-    }
     checked(sig)?;
-    let params: Vec<Width> = Vec::with_capacity(sig.params.len());
-    let slots = 0;
+    let slots = sig.params.len();
     for w in sig.params {
         if is_vector(w) {
-            params.push(Width::I128);
-            slots += 2;
-        } else {
-            params.push(w);
             slots += 1;
         }
     }
+    if writer.abi != PlatformAbi::LinuxLp64d {
+        if writer.abi != PlatformAbi::WindowsX64 && slots <= MAX_ARGUMENTS {
+            return Ok(new CallPlan(Route::Packed, snapshot(sig)));
+        }
+        let _ = emit(writer, fallback, sig)?;
+        return Ok(new CallPlan(Route::Adapter(fallback), snapshot(sig)));
+    }
     if slots > MAX_ARGUMENTS {
         raise Error::TooManyParameters(slots);
+    }
+    let params: Vec<Width> = Vec::with_capacity(sig.params.len());
+    for w in sig.params {
+        if is_vector(w) {
+            params.push(Width::I128);
+        } else {
+            params.push(w);
+        }
     }
     let lowered = new Prototype(params, Width::I128);
     return Ok(new CallPlan(Route::Words(lowered), snapshot(sig)));
@@ -373,7 +373,7 @@ impl CallPlan {
             }
         }
         let adapter = match self.route {
-            Route::Registers => {
+            Route::Packed => {
                 let ptr = pointer;
                 if ptr < 0 {
                     ptr = sink.append_node(Node::Address(name));

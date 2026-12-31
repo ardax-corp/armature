@@ -320,8 +320,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    arguments and snapshots across calls. [Vector callbacks](docs/vectors.md#calling-a-c-function-pointer-with-vectors)
    accept mixed FP and vector arguments. Plans lower named and indirect
    calls to ordinary LP64D calls on RV64. On Linux and macOS, x86-64
-   and Arm64 pass up to eight arguments directly in SIMD registers.
-   Larger signatures on these targets and Windows x64 use adapters.
+   and Arm64 pass the first eight arguments in SIMD registers and
+   the rest on the stack. Signatures above 256 operand slots on these
+   targets and Windows x64 calls use adapters.
    Extend ordinary call signatures
    with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.
