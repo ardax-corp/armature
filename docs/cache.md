@@ -116,14 +116,16 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Code generation revision 15 uses x86-64 SBB when a fused subtraction
+Code generation revision 16 uses MOVAPS for x86-64 F32 and F64 copies
+between XMM registers. Scalar memory accesses keep their original width.
+Revision 15 uses x86-64 SBB when a fused subtraction
 can overwrite its left input and move the result to the right input’s
 register. Revision 14 allows a scalar selection to reuse a dying
 condition register. Revision 13 fixed register reuse in x86-64 carry chains
 and AArch64 remainder instructions. Revision 12 fixed reuse of the right
 input after x86-64 spill promotion, affecting I128 division. Rebuild
 previously linked objects containing affected arithmetic.
-The revision is shared across targets, so upgrading from revision 14
+The revision is shared across targets, so upgrading from revision 15
 repopulates both raw and scalar entries on every target. The record
 format remains at 1. Scalar revision 2 lets selects consume I32 flags
 directly when a boolean conversion would duplicate the test.

@@ -1746,13 +1746,17 @@ fn record_result(Code code, Width w, bool incoming) {
     }
 }
 
-fn fp_copy(Code code, bool wide, int dst, int src) {
-    code.emit(if wide {
-        0xf2
+// Each scalar owns its XMM register. MOVAPS copies both widths without
+// reading the previous destination's upper lanes. Only XMM8–15 need REX.
+// Memory moves must still access exactly the scalar width.
+fn fp_copy(Code code, bool _wide, int dst, int src) {
+    if (dst | src) < 8 {
+        code.emit(0x0f);
+        code.emit(0x28);
+        code.emit(0xc0 | (dst << 3) | src);
     } else {
-        0xf3
-    });
-    code.x86_rr(0x0f10, dst, src, false);
+        code.x86_rr(0x0f28, dst, src, false);
+    }
 }
 
 fn fp_bits(Code code, bool wide, int dst, int src) {

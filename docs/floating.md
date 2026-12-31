@@ -259,6 +259,14 @@ slots. The limit is 256 total parameters and 96 KiB of local spills.
 | AArch64 AAPCS64 | Scalar FP | V0–7 | V0 | Stack |
 | RV64 LP64D | F and D | fa0–7 | fa0 | Remaining a0–7, then stack |
 
+On x86-64, a scalar occupies its own XMM register. Armature uses
+`MOVAPS` for F32 and F64 register copies so the next operation can
+start without waiting for the destination's previous upper lanes.
+Only the low scalar bits carry the value. Loads and stores still use
+`MOVSS` or `MOVSD` and access exactly four or eight bytes. No additional
+alignment is required. See [issue #45](https://github.com/ardax-corp/armature/issues/45)
+for the division loop that motivated this change.
+
 On RV64, single-precision register inputs follow the LP64D NaN-boxing
 rule. Bits 63 through 32 of a floating register holding F32 must be ones.
 The backend also handles F32 bits arriving in integer registers or memory.
