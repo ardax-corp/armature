@@ -16,6 +16,7 @@ extern bits integer_mix(bits, bits);
 extern bits integer_logic(bits, bits);
 extern bits masked_bytes(bits, bits, bits);
 extern bytes value_bytes(bytes, bytes);
+extern halves value_self_shift(halves);
 extern halves value_product(halves, halves);
 extern words value_stack(words, words, words, words, words, words, words, words,
                          words, words, words, words, words, words, words, words, words);
@@ -88,6 +89,14 @@ unsigned long long run_vector_value(void) {
                           (bytes){0});
     for (unsigned i = 0; i < 16; ++i)
         if (b[i] != 255 - i) return __LINE__;
+    // One register supplies both the data and the shift counts.
+    halves pattern16 = {0, 1, 0x8001, 0xffff, 0x7fff, 0xabc4, 0x8000, 0x1233};
+    halves shifted = value_self_shift(pattern16);
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned n = pattern16[i] & 15;
+        if (shifted[i] != (unsigned short)(((pattern16[i] ^ 32768u) >> n) - (32768u >> n)))
+            return __LINE__;
+    }
     halves h = value_product((halves){1,2,3,4,5,6,7,8},
                              (halves){65535,65535,65535,65535,65535,65535,65535,65535});
     for (unsigned i = 0; i < 8; ++i)
@@ -114,6 +123,32 @@ extern byte *shru8(byte *, const byte *, const byte *);
 extern byte *shrs8(byte *, const byte *, const byte *);
 extern byte *shift_sum8(byte *, const byte *, const byte *);
 
+typedef unsigned short half;
+extern half *shl16(half *, const half *, const half *);
+extern half *shru16(half *, const half *, const half *);
+extern half *shrs16(half *, const half *, const half *);
+
+// Vary each count independently and include high bits that must be ignored.
+static int check_halves(void) {
+    half x[8], y[8], left[8], right[8], sign[8];
+    for (unsigned a = 0; a < 65536; ++a) {
+        for (unsigned i = 0; i < 8; ++i) x[i] = (half)(a + i * 8191);
+        for (unsigned base = 0; base < 16; ++base) {
+            for (unsigned i = 0; i < 8; ++i) y[i] = (half)((a << 4) + base + i);
+            shl16(left, x, y);
+            shru16(right, x, y);
+            shrs16(sign, x, y);
+            for (unsigned i = 0; i < 8; ++i) {
+                unsigned n = y[i] & 15, v = x[i];
+                if (left[i] != (half)(v << n)) return __LINE__;
+                if (right[i] != v >> n) return __LINE__;
+                if (sign[i] != (half)(((v ^ 32768u) >> n) - (32768u >> n))) return __LINE__;
+            }
+        }
+    }
+    return 0;
+}
+
 static byte signed_right(byte value, unsigned count) {
     // Bias the sign bit before shifting to avoid signed C shifts.
     return (byte)(((value ^ 128u) >> count) - (128u >> count));
@@ -121,6 +156,8 @@ static byte signed_right(byte value, unsigned count) {
 
 int main(void) {
     int status = (int)run_vector_value();
+    if (status) return status;
+    status = check_halves();
     if (status) return status;
     // Cover every byte value and count, including all overflow cases.
     byte x[16], y[16], left[16], right[16], sign[16], chain[16];

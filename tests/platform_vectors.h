@@ -10,6 +10,7 @@ typedef unsigned char bytes16 __attribute__((vector_size(16)));
 typedef unsigned short halves8 __attribute__((vector_size(16)));
 typedef unsigned long long longs2 __attribute__((vector_size(16)));
 extern bytes16 product8(bytes16, bytes16, bytes16, bytes16);
+extern halves8 shift_halves(halves8, halves8, halves8);
 extern halves8 product16(halves8, halves8, halves8, halves8);
 extern words4 product32(words4, words4, words4, words4);
 extern longs2 product64(longs2, longs2, longs2, longs2);
@@ -39,6 +40,12 @@ static int check_vectors(unsigned int a, unsigned int b) {
     CHECK_PRODUCT(product16, halves8, unsigned short, 8);
     CHECK_PRODUCT(product32, words4, unsigned int, 4);
     CHECK_PRODUCT(product64, longs2, unsigned long long, 2);
+    halves8 data = (halves8)x, counts = (halves8)y, bias = (halves8)w;
+    halves8 shifted = shift_halves(data, counts, bias);
+    for (int i = 0; i < 8; ++i) {
+        unsigned sum = (data[i] >> (counts[i] & 15)) + bias[i];
+        if (shifted[i] != (unsigned short)(sum ^ counts[i])) return 0;
+    }
     words4 out = w;
     // The destination may alias the stack-passed input.
     if (inline_words(&out, &x, &y, &z, &out) != &out) return 0;

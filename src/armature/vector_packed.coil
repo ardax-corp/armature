@@ -25,17 +25,17 @@ fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
     return available_for(x86, k, last, free, 14);
 }
 
-// The two consecutive scratch registers must be reserved by the same
-// convention used for emission. A shared bank may consist of only these two.
+// Reserve the same scratch registers used by emission. The shared
+// bank has only the last pair, so kernels needing scratch fall back.
 fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratch) -> int {
     if k.shape == Shape::F32x4 || k.shape == Shape::F64x2 || (!x86 && k.shape != Shape::I64x2) {
         return free;
     }
     for i in 0..k.steps.len() {
         if let Step::Apply(op, _, _) = k.steps[i] {
-            let missing_shift = x86 && is_shift(op);
+            let packed_shift = x86 && is_shift(op);
             let missing_product = op == Binary::Mul && k.shape != Shape::I16x8;
-            if !missing_shift && !missing_product {
+            if !packed_shift && !missing_product {
                 continue;
             }
             if let Some(uses) = last {
@@ -43,8 +43,12 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
                     continue;
                 }
             }
-            if missing_shift {
-                return 0;
+            if packed_shift {
+                if k.shape != Shape::I16x8 {
+                    return 0;
+                }
+                // Per-lane shifts use the pair plus its predecessor.
+                return free & ~(7 << (scratch - 1));
             }
             // NEON uses V30/31. V31 also handles shifts and permutations.
             free = free & if x86 {
@@ -404,9 +408,46 @@ fn sse_product(Code code, Shape shape, int dst, int b, int scratch) {
     }
 }
 
+// SSE2 shifts all words by the same immediate. Select shifted lanes
+// independently at each power of two using a sign-expanded count bit.
+fn sse_word_shift(Code code, Binary op, int dst, int b, int scratch) {
+    let counts = scratch - 1;
+    let mask = scratch;
+    let candidate = scratch + 1;
+    let direction = match op {
+        Binary::Shl => 6,
+        Binary::ShrU => 2,
+        default => 4,
+    };
+    // Snapshot the counts even for x << x. Drop all but the low nibble.
+    rr(code, 0x6f, counts, b);
+    rr(code, 0x71, 6, counts);
+    code.emit(12);
+    for bit in 0..4 {
+        let amount = 8 >> bit;
+        rr(code, 0x6f, mask, counts);
+        rr(code, 0x71, 4, mask); // PSRAW
+        code.emit(15);
+        rr(code, 0x6f, candidate, dst);
+        rr(code, 0x71, direction, candidate);
+        code.emit(amount);
+        // dst ^= (candidate ^ dst) & mask
+        rr(code, 0xef, candidate, dst);
+        rr(code, 0xdb, candidate, mask);
+        rr(code, 0xef, dst, candidate);
+        if amount != 1 {
+            rr(code, 0xfd, counts, counts); // PADDW
+        }
+    }
+}
+
 fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
     if dst != a {
         rr(code, 0x6f, dst, a);
+    }
+    if is_shift(op) {
+        sse_word_shift(code, op, dst, b, scratch);
+        return;
     }
     if op == Binary::Mul && shape != Shape::I16x8 {
         sse_product(code, shape, dst, b, scratch);

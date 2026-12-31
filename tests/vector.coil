@@ -446,18 +446,19 @@ test("word permutations preserve whole halves only and ignore dead arithmetic") 
     }
 }
 
-test("per-lane shifts use NEON and fall back on SSE2 for every integer width") {
+test("per-lane shifts use NEON at every width and SSE2 for halfwords") {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
             let k = Kernel::new(shape, 2);
             k.output = k.push(Step::Apply(op, 0, 1));
             let x = new Linux(Native::SystemV64, Mode::RequireSimd);
-            assert!(generate(x, k).is_err());
-            assert!(generate(new ByValue(Native::SystemV64), k).is_err());
+            let packed = shape == Shape::I16x8;
+            assert!(generate(x, k).is_ok() == packed);
+            assert!(generate(new ByValue(Native::SystemV64), k).is_ok() == packed);
             assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
             let region = Node::Vector(k, [0, 1, 2]);
             for shared in [false, true] {
-                assert!(needs_expansion([region], Packing::Sse2, shared));
+                assert!(needs_expansion([region], Packing::Sse2, shared) == (shared || !packed));
                 assert!(!needs_expansion([region], Packing::Neon, shared));
             }
             k.output = 0;
@@ -471,6 +472,20 @@ test("per-lane shifts use NEON and fall back on SSE2 for every integer width") {
 
 test("Win64 vector leaves never clobber nonvolatile SIMD registers") {
     let win = new PlatformValue(PlatformAbi::WindowsX64);
+    for n in [3, 4] {
+        let k = Kernel::new(Shape::I16x8, n);
+        k.output = k.push(Step::Apply(Binary::ShrS, 0, 1));
+        for i in 2..n {
+            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        }
+        assert!(generate(win, k).is_ok() == (n == 3));
+        // Dead shifts must leave the full bank available.
+        k.output = 0;
+        for i in 1..n {
+            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        }
+        assert!(generate(win, k).is_ok());
+    }
     for n in [6, 7] {
         let k = Kernel::new(Shape::I32x4, n);
         k.output = 0;
@@ -523,6 +538,9 @@ test("Win64 shared vector regions reserve both volatile scratch registers") {
         );
         k.output = k.push(Step::Apply(Binary::ShrU, 0, 1));
         assert!(needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
+        assert!(
+            needs_expansion([Node::Vector(k, [0, 1, 2])], win, false) == (shape != Shape::I16x8),
+        );
     }
 }
 

@@ -22,6 +22,13 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));
     floats.output = floats.push(Step::Permute(diff, [3, 2, 1, 0]));
     let _ = m.define("value_reverse", generate(backend, floats)?)?;
+    // Use all three available inputs on Windows and keep the count
+    // and third operand live across the shift.
+    let halves = Kernel::new(Shape::I16x8, 3);
+    let shifted = halves.push(Step::Apply(Binary::ShrU, 0, 1));
+    let biased = halves.push(Step::Apply(Binary::Add, shifted, 2));
+    halves.output = halves.push(Step::Apply(Binary::Xor, biased, 1));
+    let _ = m.define("shift_halves", generate(backend, halves)?)?;
     let words = Kernel::new(Shape::I32x4, 17);
     let left = words.push(Step::Apply(Binary::Sub, 16, 0));
     let right = words.push(Step::Apply(Binary::Add, 3, 4));

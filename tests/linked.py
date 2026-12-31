@@ -587,15 +587,20 @@ def check_vectors(arch):
             if op == "mul" and arch != "riscv64":
                 variants += ("_packed",)
                 packed_name += "_packed"
-            packed_shift = arch == "aarch64" and op in ("shl", "shru", "shrs")
+            packed_shift = op in ("shl", "shru", "shrs") and (
+                arch == "aarch64" or (arch == "x86_64" and bits == 16)
+            )
             if packed_shift or (arch != "riscv64" and op in ("mix", "mul")):
                 ops = []
-                for ins in decoder.disasm(cpu.mem_read(symbols[packed_name], 128), symbols[packed_name]):
+                for ins in decoder.disasm(cpu.mem_read(symbols[packed_name], 224), symbols[packed_name]):
                     ops.append(ins.mnemonic)
                     if ins.mnemonic == "ret":
                         break
                 assert ops[-1] == "ret", ops
-                if packed_shift:
+                if packed_shift and arch == "x86_64":
+                    shift = {"shl": "psllw", "shru": "psrlw", "shrs": "psraw"}[op]
+                    assert ops.count(shift) >= 4 and ops.count("pand") == 4, ops
+                elif packed_shift:
                     assert ("sshl" if op == "shrs" else "ushl") in ops, ops
                 elif op == "mul":
                     if arch == "x86_64":

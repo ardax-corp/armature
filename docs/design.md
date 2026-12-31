@@ -62,10 +62,10 @@ bytes with optimization and memory enabled, unwind tables disabled
 | Kernel | x86-64 | AArch64 | RV64 | RV64+V |
 | --- | ---: | ---: | ---: | ---: |
 | `reverse4`, reverse a four-lane sum | 25 | 28 | 68 | 40 |
-| `shift8`, shift eight halfwords by individual counts | 429 | 28 | 212 | 24 |
+| `shift8`, shift eight halfwords by individual counts | 190 | 28 | 212 | 24 |
 | `bytes16`, byte addition followed by XOR | 28 | 24 | 700 | 28 |
 
-The scalar fallback for per-lane shifts on SSE2 and byte arithmetic
+The scalar fallback for other shift widths on SSE2 and byte arithmetic
 on base RV64 can cost hundreds of bytes. Keep this distinction visible
 to future automatic vectorization cost models. These sizes describe
 explicit kernels and do not establish a speedup.
@@ -1349,6 +1349,36 @@ The scalar fallback expanded every lane. The new path uses the integer
 allocator directly. `tests/linked.py` checks both results and local stack
 traffic for these functions on the three baseline targets. These sizes
 do not establish execution speed for longer kernels.
+
+## Packed halfword shifts
+
+SSE2 immediate shifts use one amount across the register. For
+[`I16x8` per-lane shifts](vectors.md#per-lane-integer-shifts), first
+copy the count lanes and shift them left by 12. This discards the high
+bits and preserves the original counts when data and counts share a
+register. For amounts 8, 4, 2 and 1, sign-extend the current top bit to
+a lane mask and select the shifted or original lane using
+`x ^ ((shifted ^ x) & mask)`. Double the count words between steps.
+This needs three scratch registers for the counts, mask and candidate.
+Reserve XMM13–15 on System V and XMM3–5 on Windows. A shared pair alone
+cannot accommodate this sequence, so those inline regions scalarize.
+
+Build the [product benchmark](#packed-integer-multiplication) and run
+`target/products --shifts` to measure the same dependency chain for shifts.
+On one AMD EPYC 9V74 host, seven samples of three million calls per mode
+gave these median CPU times. Sizes are ELF function bytes excluding padding.
+
+| Kernel | Scalar bytes | SSE2 bytes | Scalar ns/call | SSE2 ns/call |
+| --- | ---: | ---: | ---: | ---: |
+| `shl16` | 429 | 190 | 10.44 | 9.09 |
+| `shru16` | 591 | 190 | 15.53 | 9.02 |
+| `shrs16` | 591 | 190 | 15.24 | 8.08 |
+| `shift_sum16` | 1246 | 380 | 27.85 | 8.75 |
+
+The native C check covers all 65,536 halfword values and all 16 effective
+counts in each lane. The linked tests also check nonuniform high bits,
+overlap, chained operations and a by-value arithmetic shift of a vector
+by itself. Timings are local observations and do not gate tests.
 
 ## Packed integer multiplication
 

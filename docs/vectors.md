@@ -92,10 +92,15 @@ fn main() {
 }
 ```
 
-NEON and RISC-V V support all four lane widths. On x86-64, SSE2 packed
-shifts use a single count for all lanes. Choose `Mode::Auto` for scalar
-fallback. `Mode::RequireSimd` and the x86-64 `ByValue` backend reject
-live per-lane shifts. Use [I128 values](#calling-a-kernel-with-i128-values)
+NEON and RISC-V V support all four lane widths. On x86-64, SSE2
+supports all three shifts for `Shape::I16x8` using four masked steps.
+This uses three scratch registers and works with pointer and by-value
+calls. Inline kernels sharing registers with scalar floating-point code
+fall back to scalar shifts. See [measurements](design.md#packed-halfword-shifts).
+
+For other integer widths on SSE2 choose `Mode::Auto` for scalar fallback.
+`Mode::RequireSimd` and the x86-64 `ByValue` backend reject live shifts
+at those widths. Use [I128 values](#calling-a-kernel-with-i128-values)
 or the pointer interface when you need portable calls.
 
 ## Calling from C
@@ -242,9 +247,10 @@ Windows leaf kernels use the six volatile registers XMM0–5. All four
 integer lane widths support wrapping multiplication. I16x8 uses
 `PMULLW` directly. Live I8x16, I32x4 or I64x2 products reserve XMM4
 and XMM5 for intermediate results, leaving four registers for inputs
-and other values. Unused inputs and dead steps do not consume registers.
+and other values. Halfword shifts reserve XMM3–5, leaving three registers
+for live values. Unused inputs and dead steps do not consume registers.
 The scheduler rejects kernels that exceed the available registers,
-variable integer shifts, and byte or halfword permutations. The
+shifts of 8-, 32- or 64-bit lanes, and byte or halfword permutations. The
 generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
@@ -385,7 +391,7 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic and logic, 32- and 64-bit permutations | 5 |
+| `Native::SystemV64` | SSE2 arithmetic and logic, 16-bit per-lane shifts, 32- and 64-bit permutations | 5 |
 | `Native::Aapcs64` | NEON arithmetic, logic, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
