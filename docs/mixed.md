@@ -297,9 +297,13 @@ takes the caller's normal error path before any later call or entry
 into the continuation. Each callee can independently use a full Coil
 body or an Armature implementation behind its own wrapper.
 
-The direct calls must be consecutive at the start of the entry block.
-A computation before the first call, a later call, an entry tail call,
-or a body that simply returns after the calls stays on Coil's usual path.
+The entry block may start with direct calls and scalar literals. For
+example, `prefix_add(x, 1)` can feed `prefix_multiply(sum, 3)`. The
+wrapper evaluates the arguments in order. Armature can reuse the same
+literals in the remaining computation without extra parameters.
+Arithmetic before or between calls, a call in another block, an entry
+tail call or a simple return after the calls keeps the body on Coil's
+usual path.
 Inlining and constant folding can change which instructions qualify.
 The wrapper requires exact scalar signatures and excludes calls needing
 collection, finalizers, special pair operations, generators or runtime
@@ -324,8 +328,11 @@ original. The input body is unchanged.
 1. Verify call targets, signatures, calling conventions, runtime checks
    and polling requirements in the host. Keep the original implementation
    available until compilation and installation succeed.
-2. In the wrapper, execute all leading calls once in order. On failure
-   follow the original call's error path immediately.
+2. Execute the instructions in `armature_select::continuation_prefix(&body.mir)`
+   once in order in the wrapper. This slice ends at the last leading
+   call and includes any scalar literals before or between calls. On
+   failure follow the original call's error path immediately. Literal
+   definitions stay in the private body, so never pass them as arguments.
 3. Pass the original arguments followed by **all** results of each call
    in instruction order and field order, including unused fields. For
    `chain_calls` the private arguments are `x, y, factor, divisor, sum, product`.

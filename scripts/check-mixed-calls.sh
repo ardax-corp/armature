@@ -20,8 +20,8 @@ case ${1:-} in
     *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
 esac
 
-continuations=(add_then_scale chain_calls mixed_branch pair_tail 'wide_tail$words')
-helpers=(prefix_add prefix_multiply prefix_less prefix_diff prefix_pair 'prefix_wide$words')
+continuations=(add_then_scale chain_calls literal_chain literal_branch mixed_branch pair_tail 'wide_tail$words')
+helpers=(prefix_add prefix_multiply prefix_less prefix_diff prefix_flag prefix_pair 'prefix_wide$words')
 for mode in mixed automatic baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == mixed ]]; then
@@ -83,6 +83,15 @@ check_case 0 -10 chain -9 2 6 4
 check_case 1 prefix_add chain "$max" 1 2 0
 check_case 1 prefix_multiply chain "$max" 0 2 0
 check_case 1 chain_calls chain 1 6 5 0
+check_case 0 17 literal 10 0 0 5
+check_case 0 -3 literal -14 0 0 2
+check_case 1 prefix_add literal "$max" 0 0 0
+check_case 1 prefix_multiply literal 9223372036854775800 0 0 0
+check_case 1 literal_chain literal 10 0 0 0
+# Product is INT64_MAX - 1. Only the final reuse of seven overflows.
+check_case 1 literal_chain literal 3074457345618258595 0 0 1
+check_case 0 11.75 literal-branch 0 0 0 0
+check_case 0 -1.25 literal-branch -1 0 0 0
 check_case 0 7.75 branch -9 2 0 0
 check_case 0 2.0 branch 2 -9 0 0
 check_case 0 false,-42 pair -9 2 6 0

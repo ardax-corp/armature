@@ -1,9 +1,26 @@
 //! Extract a private scalar implementation following a prefix of direct calls.
 //! The host retains the original entry, all call sites and their ABI checks.
-use compiler::native_mir::{MirInst, NativeBody, Terminator, ValueId};
+use compiler::native_mir::{MirFunc, MirInst, NativeBody, Terminator, ValueId};
 
-/// Split off the maximal sequence of direct calls at the start of the entry
-/// block. Pass the original arguments, then *every* result of those calls in
+/// Leading direct calls and the scalar literals before or between them.
+/// The wrapper emits these in order. The slice ends at the last call, so
+/// trailing literals stay entirely in the continuation.
+pub fn continuation_prefix(f: &MirFunc) -> &[MirInst] {
+    let Some(entry) = f.blocks.first() else { return &[] };
+    if f.entry.index() != 0 { return &[]; }
+    let mut end = 0;
+    for (i, op) in entry.insts.iter().enumerate() {
+        match op {
+            MirInst::Call { .. } => end = i + 1,
+            MirInst::Const { dest, c } if f.types.get(dest.index()) == Some(&c.ty()) => {}
+            _ => break,
+        }
+    }
+    &entry.insts[..end]
+}
+
+/// Split off the calls in [continuation_prefix], keeping all literals in
+/// the body. Pass original arguments, then *every* result of those calls in
 /// instruction and field order, to the returned body. The host must verify
 /// the callees and execute each call exactly once, in order, before entering
 /// the continuation. The poll and result ABI rules of [crate::compile_package_results]
@@ -16,11 +33,11 @@ pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), S
     let f = &body.mir;
     let entry = f.blocks.first().ok_or("missing continuation entry")?;
     let direct = |op: &MirInst| matches!(op, MirInst::Call { .. });
-    let count = entry.insts.iter().take_while(|op| direct(op)).count();
-    if count == 0 || f.entry.index() != 0 {
+    let prefix = continuation_prefix(f);
+    if prefix.is_empty() {
         return Err("expected leading direct calls in block zero".into());
     }
-    if count == entry.insts.len() && matches!(entry.term, Some(Terminator::Return { .. })) {
+    if prefix.len() == entry.insts.len() && matches!(entry.term, Some(Terminator::Return { .. })) {
         return Err("no work after leading calls".into());
     }
     // Reject ineligible callers before copying their MIR.
@@ -29,12 +46,12 @@ pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), S
     {
         return Err("continuation requires ordinary scalar frame and calls".into());
     }
-    if f.blocks.iter().flat_map(|b| &b.insts).skip(count)
+    if f.blocks.iter().flat_map(|b| &b.insts).skip(prefix.len())
         .any(|op| direct(op) || matches!(op, MirInst::CallIndirect { .. }))
     {
         return Err("additional call after entry prefix".into());
     }
-    let results = || entry.insts[..count].iter().flat_map(MirInst::dests);
+    let results = || prefix.iter().filter(|op| direct(op)).flat_map(MirInst::dests);
     let extra = results().count();
     if f.params.len() + extra > 256 {
         return Err("continuation exceeds 256 arguments".into());
@@ -57,7 +74,9 @@ pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), S
     let g = &mut tail.mir;
     g.params.reserve(extra);
     g.params.extend(results());
-    g.blocks[0].insts.drain(..count);
+    // Constants can also feed the suffix. Rematerialize them under their
+    // original IDs instead of adding redundant ABI arguments.
+    g.blocks[0].insts.retain(|op| !direct(op));
     g.pure_calls.clear();
     g.steady_calls.clear();
     g.tail_targets.clear();
@@ -69,7 +88,7 @@ pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler::native_mir::{Label, MirBinOp, MirFunc, MirTy};
+    use compiler::native_mir::{Label, MirBinOp, MirConst, MirTy};
 
     fn caller() -> NativeBody {
         let mut f = MirFunc::new("caller");
@@ -108,6 +127,35 @@ mod tests {
         assert_eq!(tail.entry, None);
         assert_eq!(body.mir.params.len(), 2);
         assert_eq!(body.mir.blocks[0].insts.len(), 3);
+    }
+
+    #[test]
+    fn scalar_literals_stay_in_the_tail_without_becoming_parameters() {
+        let mut body = caller();
+        let f = &mut body.mir;
+        f.types.extend([MirTy::I64, MirTy::Bool, MirTy::F64, MirTy::I64]);
+        let ops = &mut f.blocks[0].insts;
+        let MirInst::Call { args, .. } = &mut ops[0] else { unreachable!() };
+        *args = vec![ValueId(7), ValueId(8)];
+        let MirInst::Call { args, .. } = &mut ops[1] else { unreachable!() };
+        args[0] = ValueId(9);
+        // The first constant feeds the first call and the checked suffix.
+        let MirInst::Bin { lhs, .. } = &mut ops[2] else { unreachable!() };
+        *lhs = ValueId(7);
+        ops.insert(0, MirInst::Const { dest: ValueId(7), c: MirConst::I64(i64::MIN) });
+        ops.insert(1, MirInst::Const { dest: ValueId(8), c: MirConst::Bool(true) });
+        ops.insert(3, MirInst::Const { dest: ValueId(9), c: MirConst::f64(-0.0) });
+        ops.insert(5, MirInst::Const { dest: ValueId(10), c: MirConst::I64(1) });
+        assert_eq!(continuation_prefix(f), &f.blocks[0].insts[..5]);
+        let (tail, sites) = prepare(&body).unwrap();
+        assert_eq!(sites, [ValueId(4)]);
+        assert_eq!(tail.mir.params, [0, 1, 5, 3, 6, 2].map(ValueId));
+        let expected = body.mir.blocks[0].insts.iter().filter(|op| !matches!(op, MirInst::Call { .. }));
+        assert!(tail.mir.blocks[0].insts.iter().eq(expected));
+        assert!(continuation_prefix(&tail.mir).is_empty());
+        body.mir.types[9] = MirTy::Bool;
+        assert_eq!(continuation_prefix(&body.mir).len(), 3);
+        assert!(package_continuation(&body).is_err());
     }
 
     #[test]

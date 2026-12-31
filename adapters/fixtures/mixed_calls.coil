@@ -25,6 +25,14 @@ fn chain_calls(int x, int y, int factor, int divisor) -> int {
     return product / divisor;
 }
 
+// Both calls take literals. The seven is also live in the checked suffix.
+#[inline(never)]
+fn literal_chain(int x, int divisor) -> int {
+    let sum = prefix_add(x, 7);
+    let product = prefix_multiply(sum, 3);
+    return product / divisor + 7;
+}
+
 #[inline(never)]
 fn prefix_less(int x, int y) -> bool {
     return x < y;
@@ -33,6 +41,23 @@ fn prefix_less(int x, int y) -> bool {
 #[inline(never)]
 fn prefix_diff(float x, float y) -> float {
     return x - y;
+}
+
+#[inline(never)]
+fn prefix_flag(bool a, bool b) -> bool {
+    return a != b;
+}
+
+#[inline(never)]
+fn literal_branch(int x, float value) -> float {
+    let less = prefix_less(x, 0);
+    let diff = prefix_diff(6.5, value);
+    let take = prefix_flag(less, true);
+    return if take {
+        diff + 6.5
+    } else {
+        diff - 6.5
+    };
 }
 
 #[inline(never)]
@@ -86,6 +111,10 @@ fn main() {
             println(add_then_scale(x, y, factor).show())?;
         } else if argv[1] == "chain" {
             println(chain_calls(x, y, factor, divisor).show())?;
+        } else if argv[1] == "literal" {
+            println(literal_chain(x, divisor).show())?;
+        } else if argv[1] == "literal-branch" {
+            println(literal_branch(x, 1.25).show())?;
         } else if argv[1] == "branch" {
             println(mixed_branch(x, y, 4.5, 1.25).show())?;
         } else if argv[1] == "pair" {

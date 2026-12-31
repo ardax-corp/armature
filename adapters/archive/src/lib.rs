@@ -4,7 +4,7 @@
 
 mod cleanup;
 mod continuation;
-pub use continuation::package_continuation;
+pub use continuation::{continuation_prefix, package_continuation};
 mod leaf_batch;
 mod package_group;
 pub use package_group::{

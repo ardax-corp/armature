@@ -1,5 +1,6 @@
 //! Experimental package-only integration, built in an isolated compiler tree.
 use super::*;
+use armature_select::continuation_prefix as prefix;
 
 // The Coil wrapper checks SP after reserving its frame and outgoing args.
 // Keep at least half the 64 KiB between its stack limit and the guard free.
@@ -71,7 +72,7 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
                 for (i, leaf) in indices.into_iter().zip(leaves) {
                     match leaf {
                         Ok(leaf) if leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
-                            let count = prefix(&bodies[i].mir).len();
+                            let count = leading_calls(&bodies[i].mir).count();
                             if count != 0 {
                                 eprintln!("armature: continuation {} ({count} leading calls)", bodies[i].name);
                             }
@@ -97,10 +98,8 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
 type Provider = fn(&[NativeBody], &[usize], &str, bool)
     -> Result<Vec<Result<armature_select::PackageLeaf, String>>, String>;
 
-fn prefix(f: &MirFunc) -> &[MirInst] {
-    let Some(entry) = f.blocks.first() else { return &[] };
-    let count = entry.insts.iter().take_while(|op| matches!(op, MirInst::Call { .. })).count();
-    &entry.insts[..count]
+fn leading_calls(f: &MirFunc) -> impl Iterator<Item = &MirInst> {
+    prefix(f).iter().filter(|op| matches!(op, MirInst::Call { .. }))
 }
 
 // The wrapper keeps Coil's own calls and bail paths. Decline any site
@@ -110,7 +109,7 @@ fn ordinary_calls(plan: &Plan, bodies: &[NativeBody], i: usize) -> bool {
     if plan.may_gc.contains(&i) || plan.tail_sites.get(&i).is_some_and(|s| s.contains(&f.entry)) {
         return false;
     }
-    for inst in prefix(f) {
+    for inst in leading_calls(f) {
         let MirInst::Call { target, args, .. } = inst else { return false };
         let Some(&id) = plan.by_label.get(target) else { return false };
         if plan.compile.binary_search(&id).is_err() || plan.steps.contains_key(&id)
@@ -132,7 +131,7 @@ fn ordinary_calls(plan: &Plan, bodies: &[NativeBody], i: usize) -> bool {
 }
 
 fn private_params(f: &MirFunc) -> impl Iterator<Item = ValueId> + '_ {
-    f.params.iter().copied().chain(prefix(f).iter().flat_map(MirInst::dests))
+    f.params.iter().copied().chain(leading_calls(f).flat_map(MirInst::dests))
 }
 
 // Entry checks cannot replace a poll on a backedge. Use the same
@@ -155,7 +154,7 @@ fn needs_loop_poll(plan: &Plan, i: usize, f: &MirFunc) -> bool {
 // see the original signature, including its word-sized boolean convention.
 pub(super) fn signature(module: &impl Module, f: &MirFunc, checked: bool) -> Signature {
     let mut sig = impl_signature(module, f, false, false);
-    sig.params.extend(prefix(f).iter().flat_map(MirInst::dests)
+    sig.params.extend(leading_calls(f).flat_map(MirInst::dests)
         .map(|id| AbiParam::new(cl_ty(f.ty(id)))));
     for (arg, id) in sig.params.iter_mut().zip(private_params(f)) {
         if f.ty(id) == MirTy::Bool {
@@ -189,17 +188,20 @@ impl Lower<'_> {
         self.b.func.sized_stack_slots[self.view_slot].size = 8 * slots as u32;
         let entry = self.b.current_block().expect("leaf entry");
         let mut args = self.b.block_params(entry).to_vec();
-        let calls = prefix(f);
+        let initial = prefix(f);
         self.pinned = true;
-        if !calls.is_empty() {
+        if !initial.is_empty() {
             for (&id, &value) in f.params.iter().zip(&args) {
                 self.set(f, id, value);
             }
         }
         self.entry_checks(self.body_index.is_some_and(|i| self.plan.may_gc.contains(&i)));
-        for inst in calls {
+        for inst in initial {
             self.at(Some(f.op_loc(inst.dest())));
             self.inst(f, inst)?;
+            // Literal definitions are retained in the continuation. Only
+            // call results need to cross the private ABI.
+            if matches!(inst, MirInst::Const { .. }) { continue; }
             // self.call has already branched to the caller's bail block
             // on failure. Only a successful call supplies these values.
             args.extend(inst.dests().map(|id| self.get(f, id)));
