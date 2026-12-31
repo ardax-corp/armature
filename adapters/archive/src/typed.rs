@@ -173,10 +173,16 @@ fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
     })
 }
 
+// Large joins otherwise rescan a phi's entire predecessor list on each
+// incoming edge. Most lists are already in block order and need no copy.
+const LINEAR_PHI_LIMIT: usize = 16;
+type PhiIndex = HashMap<ValueId, Vec<(BlockId, ValueId)>>;
+
 // Phi operands are read in their predecessor. Propagate other cross-block
 // uses backwards only as far as the defining block. Sorted live-ins make
 // the argument order independent of the worklist and hash table seeds.
 struct Flow {
+    reordered: PhiIndex,
     switches: HashMap<BlockId, switches::Switch>,
     live: Vec<BTreeSet<ValueId>>,
     starts: Vec<i64>,
@@ -184,6 +190,7 @@ struct Flow {
 }
 
 fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Flow, String> {
+    let mut reordered = PhiIndex::new();
     let mut local_borrows = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
@@ -232,9 +239,15 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
             }
         };
         for inst in &block.insts {
-            if let Inst::Phi { args, .. } = inst {
+            if let Inst::Phi { dest, args, .. } = inst {
                 if block.id == f.entry {
                     return Err("unsupported entry phi".into());
+                }
+                if args.len() > LINEAR_PHI_LIMIT && !args.is_sorted_by_key(|&(pred, _)| pred) {
+                    let mut sorted = args.clone();
+                    // Stable sort preserves the first input for repeated edges.
+                    sorted.sort_by_key(|&(pred, _)| pred);
+                    reordered.insert(*dest, sorted);
                 }
                 for &(pred, value) in args {
                     require(pred, value);
@@ -266,8 +279,8 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Fl
             work.extend(preds[at.index()].iter().map(|&p| (p, v)));
         }
     }
-    let switches = switches::plan(f, &candidates, &preds, &live, &defs, &mut starts)?;
-    Ok(Flow { live, starts, local_borrows, switches })
+    let switches = switches::plan(f, &candidates, &preds, &live, &reordered, &defs, &mut starts)?;
+    Ok(Flow { live, starts, local_borrows, switches, reordered })
 }
 
 // One extra I64 is carried on every edge of a checked package pair.
@@ -299,13 +312,13 @@ fn split_select(inst: &Inst) -> bool {
 // receives the chosen value followed by the live-through values. Compute
 // those only in blocks containing selects, in one backwards traversal.
 fn select_inputs(
-    f: &MirFunc, block: BlockId, live: &[BTreeSet<ValueId>],
+    f: &MirFunc, block: BlockId, live: &[BTreeSet<ValueId>], reordered: &PhiIndex,
 ) -> Result<Vec<Vec<ValueId>>, String> {
     let b = f.block(block);
     let term = b.term.as_ref().ok_or("missing terminator")?;
     let mut needed: BTreeSet<_> = term.uses().collect();
     for to in term.successors() {
-        edge_inputs(f, live, block, to, |v| {
+        edge_inputs(f, live, reordered, block, to, |v| {
             needed.insert(v);
             Ok(())
         })?;
@@ -327,14 +340,20 @@ fn select_inputs(
 }
 
 fn edge_inputs(
-    f: &MirFunc, live: &[BTreeSet<ValueId>], from: BlockId, to: BlockId,
+    f: &MirFunc, live: &[BTreeSet<ValueId>], reordered: &PhiIndex, from: BlockId, to: BlockId,
     mut emit: impl FnMut(ValueId) -> Result<(), String>,
 ) -> Result<(), String> {
     // MIR verification requires phis to form a prefix.
     for inst in &f.block(to).insts {
-        let Inst::Phi { args, .. } = inst else { break };
-        let (_, v) = args.iter().find(|(pred, _)| *pred == from).ok_or("missing phi input")?;
-        emit(*v)?;
+        let Inst::Phi { dest, args, .. } = inst else { break };
+        let input = if args.len() > LINEAR_PHI_LIMIT {
+            let sorted = reordered.get(dest).unwrap_or(args);
+            let at = sorted.partition_point(|&(pred, _)| pred < from);
+            sorted.get(at).filter(|(pred, _)| *pred == from)
+        } else {
+            args.iter().find(|(pred, _)| *pred == from)
+        };
+        emit(input.ok_or("missing phi input")?.1)?;
     }
     for &v in &live[to.index()] {
         emit(v)?;
@@ -1018,7 +1037,7 @@ impl Group {
         let rooted = calls.named.has_cleanup(index);
         let access = if rooted { None } else { OwnedRead::find(f)? };
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
-        let Flow { mut live, mut starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
+        let Flow { mut live, mut starts, local_borrows, switches, reordered } = analyze(f, access.as_ref(), calls.switches)?;
         let mut checks = Vec::new();
         let mut share_inputs = BTreeSet::new();
         let extra_read_blocks = access.as_ref().map_or(0, |read| read.additional_blocks(calls));
@@ -1090,7 +1109,7 @@ impl Group {
             let mut block = starts[b.id.index()];
             let mut splits = if starts[b.id.index() + 1] > block + 1
                 && b.insts.iter().any(split_select) {
-                select_inputs(f, b.id, &live)?
+                select_inputs(f, b.id, &live, &reordered)?
             } else {
                 Vec::new()
             };
@@ -1591,7 +1610,7 @@ impl Group {
                 // A validated owning join has exactly one phi, followed by
                 // scalar live-ins. Only that phi takes the retained result.
                 let mut transfer = retained;
-                edge_inputs(f, &live, from, to, |v| {
+                edge_inputs(f, &live, &reordered, from, to, |v| {
                     out.push(transfer.take().unwrap_or(id(&v)?));
                     Ok(())
                 })?;
@@ -2033,6 +2052,52 @@ mod tests {
     }
 
     #[test]
+    fn large_joins_borrow_sorted_phis_and_index_only_unordered_inputs() {
+        use compiler::native_mir::MirBlock;
+        let mut f = MirFunc::new("large_join");
+        let n = 4096;
+        let join = BlockId(n);
+        f.types = vec![Ty::Bool];
+        f.params = vec![ValueId(0)];
+        f.ret_ty = Some(Ty::I64);
+        let mut inputs = Vec::new();
+        for i in 0..n {
+            let dest = ValueId(i + 1);
+            inputs.push((BlockId(i), dest));
+            f.types.push(Ty::I64);
+            if i > 0 { f.blocks.push(MirBlock::new(BlockId(i))); }
+            let b = &mut f.blocks[i as usize];
+            b.insts.push(Inst::Const { dest, c: MirConst::I64(i as i64) });
+            b.term = Some(if i + 1 == n {
+                Terminator::Jump { dest: join }
+            } else {
+                Terminator::Br { cond: ValueId(0), taken: join, not_taken: BlockId(i + 1) }
+            });
+        }
+        let mut exit = MirBlock::new(join);
+        let (first, second) = (ValueId(n + 1), ValueId(n + 2));
+        f.types.extend([Ty::I64, Ty::I64]);
+        exit.insts.push(Inst::Phi { dest: first, ty: Ty::I64, args: inputs.clone() });
+        inputs.reverse();
+        exit.insts.push(Inst::Phi { dest: second, ty: Ty::I64, args: inputs });
+        exit.term = Some(Terminator::Return { lo: Some(second), hi: None, more: vec![] });
+        f.blocks.push(exit);
+        f.verify().unwrap();
+        let flow = analyze(&f, None, false).unwrap();
+        assert_eq!(flow.reordered.len(), 1);
+        assert!(flow.reordered.contains_key(&second));
+        for i in 0..n {
+            let mut args = Vec::new();
+            edge_inputs(&f, &flow.live, &flow.reordered, BlockId(i), join, |v| {
+                args.push(v);
+                Ok(())
+            }).unwrap();
+            assert_eq!(args, [ValueId(i + 1); 2]);
+        }
+        assert!(edge_inputs(&f, &flow.live, &flow.reordered, join, join, |_| Ok(())).is_err());
+    }
+
+    #[test]
     fn loop_phi_keeps_its_borrow_role_on_the_backedge() {
         let mut f = MirFunc::new("loop_length");
         f.params = vec![ValueId(0), ValueId(1)];
@@ -2096,7 +2161,7 @@ mod tests {
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(6)), hi: None, more: vec![] });
         let flow = analyze(&f, None, false).unwrap();
         assert_eq!(flow.starts, [0, 2]);
-        assert_eq!(select_inputs(&f, f.entry, &flow.live).unwrap(), [vec![ValueId(0), ValueId(3), ValueId(4)]]);
+        assert_eq!(select_inputs(&f, f.entry, &flow.live, &flow.reordered).unwrap(), [vec![ValueId(0), ValueId(3), ValueId(4)]]);
     }
 
     #[test]

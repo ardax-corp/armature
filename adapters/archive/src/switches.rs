@@ -1,6 +1,6 @@
 //! Recognize pure integer equality ladders after Coil's MIR passes.
 //! All branch destinations and phi predecessors refer to original MIR.
-use super::{BlockId, Cmp, Inst, MirConst, MirFunc, Terminator, Ty, ValueId, edge_inputs};
+use super::{BlockId, Cmp, Inst, MirConst, MirFunc, PhiIndex, Terminator, Ty, ValueId, edge_inputs};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 // Seven sparse tests take at most four comparisons in the balanced
@@ -50,7 +50,7 @@ fn interior(f: &MirFunc, preds: &[Vec<BlockId>], from: BlockId, to: BlockId) -> 
 
 pub(super) fn plan(
     f: &MirFunc, candidates: &[BlockId], preds: &[Vec<BlockId>],
-    live: &[BTreeSet<ValueId>], defs: &[Option<BlockId>], starts: &mut [i64],
+    live: &[BTreeSet<ValueId>], reordered: &PhiIndex, defs: &[Option<BlockId>], starts: &mut [i64],
 ) -> Result<HashMap<BlockId, Switch>, String> {
     let mut plans = HashMap::new();
     if candidates.len() < MIN_CASES { return Ok(plans); }
@@ -95,7 +95,7 @@ pub(super) fn plan(
         inputs.insert(selector);
         let mut valid = true;
         for (from, to) in cases.iter().map(|&(_, p, t)| (p, t)).chain([fallback]) {
-            edge_inputs(f, live, from, to, |v| {
+            edge_inputs(f, live, reordered, from, to, |v| {
                 if removed.contains(&v)
                     || (defs[v.index()] != Some(head) && !live[head.index()].contains(&v))
                     || (inputs.insert(v) && inputs.len() > 256)
