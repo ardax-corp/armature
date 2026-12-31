@@ -166,6 +166,7 @@ jobs:
           scripts/build-archive.sh --cache
           scripts/check-archive-reuse.sh
           scripts/check-archive.sh
+          scripts/check-tree.sh --cross
           scripts/check-runtime.sh
       - name: Compare in-process and command-line object emission
         working-directory: armature

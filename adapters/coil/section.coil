@@ -4466,6 +4466,7 @@ impl Reader {
         int count,
         string handler,
         Trace trace,
+        Vec<int> children,
     ) -> Result<int, string> {
         // The common case is a suffix of fixed-size bindings and a
         // conditional terminator. Let enum_branch validate it once.
@@ -4503,6 +4504,7 @@ impl Reader {
                 }
             }
             if self.data[self.types + id] as int == 3 {
+                children.push(id);
                 fields.push((id, Width::I64));
             } else {
                 fields.push((id, self.width(id)?));
@@ -5457,6 +5459,10 @@ impl Reader {
         let transfers: HashMap<int, int> = HashMap::new();
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
+        // A recursive traversal can keep child borrows across calls only
+        // when every path through this function leaves the parent intact.
+        let recursive_payload = false;
+        let traversal_only = true;
         let payload_reads: Vec<int> = Vec::new();
         let split_owner = -1;
         let selector_fallback = -1;
@@ -5575,6 +5581,7 @@ impl Reader {
             let tested_owner = false;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
+            let children: Vec<int> = Vec::new();
             let payload_start = -1;
             let payload_count = 0;
             let consumed = 0;
@@ -5738,6 +5745,41 @@ impl Reader {
                 }
                 if i == 0 && tag == 0 {
                     leading_integer = true;
+                }
+                if last_arm && tag == 8 && label_id != 0xffffffff && high == 255 {
+                    // Single scalar result, no extra words, same entry.
+                    // The ordinary call decoder checks the complete shape
+                    // against the definition and records the unwind site.
+                    let start = self.take(4)?;
+                    self.expect(0)?;
+                    if self.word()? != 0 || self.word()? != label_id {
+                        raise "expected recursive MIR payload call";
+                    }
+                    self.at = start;
+                    let borrowed: Vec<int> = Vec::new();
+                    let _ = self.managed_call(
+                        false,
+                        borrowed,
+                        entry,
+                        block,
+                        context,
+                        handler,
+                        trace,
+                    )?;
+                    if borrowed.len() == 0 {
+                        raise "expected borrowed MIR child";
+                    }
+                    for id in borrowed {
+                        if position(children, id) < 0 {
+                            raise "expected borrowed MIR child";
+                        }
+                    }
+                    recursive_payload = true;
+                    checked_helpers = true;
+                    continue;
+                }
+                if tag > 6 && tag != 18 {
+                    traversal_only = false;
                 }
                 if last_arm && tag > 6 {
                     raise "expected scalar MIR final arm";
@@ -7403,7 +7445,14 @@ impl Reader {
                 }
                 if tag == 18 && runtime && !owned && pending < 0 {
                     if i == 0 && scalar_return && !niche {
-                        consumed = self.final_payload(entry, block, count, handler, trace)?;
+                        consumed = self.final_payload(
+                            entry,
+                            block,
+                            count,
+                            handler,
+                            trace,
+                            children,
+                        )?;
                         if consumed > 0 {
                             products = true;
                             last_arm = true;
@@ -7728,6 +7777,9 @@ impl Reader {
             }
             block.ended = true;
             blocks.push(block);
+        }
+        if recursive_payload && !traversal_only {
+            raise "expected read-only MIR traversal";
         }
         if selector_fallback >= 0 && !selector_match {
             raise "missing MIR consuming selector match";

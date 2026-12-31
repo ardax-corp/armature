@@ -3530,6 +3530,38 @@ checks the runtime failure flag on those paths too. It rejects payload
 uses reachable from a miss, even when the archive lists the reader before
 the match. Owning match parameters are still unsupported.
 
+### Traverse a recursive enum
+
+Coil’s `examples/tree.coil` defines a leaf and a node with a value and
+two child trees. The last match arm computes
+`v + sum_tree(left) + sum_tree(right)`. To compile just the traversal,
+build the [archive driver](#compile-selected-functions-from-a-coil-archive) and run the following
+from the Armature checkout.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/tree.coil -o target/tree.ccoil
+scripts/archive-object.sh target/tree.ccoil sum_tree x86_64 target/tree.o \
+    --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-tree tests/sum_tree.c target/tree.o
+```
+
+`sum_tree(context, tree)` returns a signed 64-bit sum. Keep the root
+and its descendants alive and unchanged through the call. Shared subtrees
+are visited once per incoming edge. Each child is borrowed from the parent
+without a retain or release. The traversal uses native recursion, so the
+tree must be acyclic and its depth must fit the thread stack.
+
+The adapter accepts direct calls to the same scalar function on reference
+fields bound in the final arm of a read-only match. Each recursive return
+checks the panic flag before using the result. If the first addition
+overflows, the right child is never visited. The [test harness](../tests/sum_tree.c)
+shows the panic handler and checks the source sites at each caller.
+On x86-64 Linux, `scripts/check-tree.sh` also links both versions of the
+traversal into Coil’s original program. Coil allocates and releases the tree,
+and the test checks that the Armature function ran and the program printed
+`6`. Use `--cross` to run the C harness on AArch64 and RV64 under QEMU.
+
 ### Match an enum in a vector scan
 
 Use the [constructor fixture](#return-a-new-class-instance) and select the
