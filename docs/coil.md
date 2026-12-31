@@ -408,7 +408,7 @@ the following reason codes.
 
 | Reason | Coil panic | Trigger |
 | --- | --- | --- |
-| 0 | runtime helper failure | Missing [per-context static slot](#use-per-context-coil-statics) |
+| 0 | runtime helper failure | Missing [per-context static slot](#use-per-context-coil-statics) or [failed row hook](#handle-a-failed-row-length-or-read) |
 | 1 | integer overflow | Signed addition, subtraction, multiplication, exponentiation or negation outside I64, or MIN divided by −1 |
 | 2 | division by zero | Zero divisor in division or remainder |
 | 3 | negative exponent | Integer exponent below zero, including for bases 0 and ±1 |
@@ -1829,6 +1829,57 @@ target/direct-returned
 
 The final read can use an index literal, a previously computed integer
 or the result of a supported scalar helper.
+
+### Handle a failed row length or read
+
+Use either or both of these optional hooks with `--typed` for the final
+length or scalar read of an owned row. This includes a retained row
+selected at a join. The outer vector still uses `--array-len` and
+`--array-borrow`. Each new hook overrides its ordinary counterpart
+only for the corresponding owned operation.
+
+```c
+#include <stdint.h>
+typedef struct { int64_t value, status; } RowRead;
+int64_t try_length(int64_t row);
+RowRead try_read(int64_t row, int64_t index);
+```
+
+* `--try-row-len try_length` returns a nonnegative count or a negative
+  value on failure. A failure skips the bounds check and the read.
+* `--try-row-read try_read` receives an in-range index. Return a
+  [scalar word](#read-scalar-vectors-directly) with status zero.
+  Any nonzero 64-bit status signals failure. Initialize both fields
+  even on failure, for example by returning `(RowRead){0, -1}`.
+  This leaves every bit pattern available for successful values.
+
+Both hooks borrow the row. Do not release it or let an exception escape
+from the hook. The generated code releases the owner once on success
+or failure. On failure it then calls the optional reporter with reason
+0 and the MIR destination of the length or index operation. An invalid
+index still reports reason 5. Execution traps if the reporter returns
+or is absent.
+
+Build the [sample runtime](../tests/direct_try_row.c) on Linux x86-64
+after [building the host](#build-and-try-the-rust-host).
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_returned.coil returned_size,returned_at,returned_first \
+    x86_64 report --typed --array-len test_length --array-borrow test_borrow \
+    --retain-return test_retain --share-row test_share --release test_release \
+    --try-row-len try_length --try-row-read try_read \
+    --debug-lines --optimize --unwind-tables >target/try-row.o
+cc -std=c11 -O2 tests/direct_try_row.c target/try-row.o -o target/try-row
+target/try-row
+```
+
+Run `scripts/check-direct-try-row.sh` to inject failures. For C++ on
+Linux x86-64, the [exception test](../tests/direct_live_unwind.cpp)
+catches inside each hook, saves the exception and rethrows it from
+the reporter after cleanup. Build with `--unwind-tables` for this use.
+In a concurrent or reentrant runtime, store pending exceptions per
+invocation. The test uses a single active invocation.
 
 ### Keep a row alive across scalar calls
 

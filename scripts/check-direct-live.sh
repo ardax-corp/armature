@@ -10,8 +10,20 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 src=adapters/fixtures/direct_live.coil
 cross=${1:-}
 roots=live_at,live_twice,live_join
-hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
-       --array-read test_read --share-row test_share --release test_release)
+row_hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
+           --share-row test_share --release test_release)
+hooks=("${row_hooks[@]}" --array-read test_read)
+
+check_exceptions() {
+    local flags=(-std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
+    c++ "${flags[@]}" tests/direct_live_unwind.cpp "$work/checked.o" -o "$work/throw"
+    "$work/throw"
+
+    "$host" "$work/input.ccoil" "$roots" x86_64 report "${row_hooks[@]}" \
+        --try-row-len try_length --try-row-read try_read --optimize --debug-lines --unwind-tables >"$work/try.o"
+    c++ "${flags[@]}" -DTRY_ROW tests/direct_live_unwind.cpp "$work/try.o" -o "$work/throw"
+    "$work/throw"
+}
 
 check_variant() {
     local fixture=$1 source=$2 arch obj
@@ -30,11 +42,7 @@ check_variant() {
             "$host" --source --root "$stdlib" "$source" "${opts[@]}" >"$work/source.o"
             cmp "$work/source.o" "$work/checked.o"
             scripts/run-linux-fixture.sh x86_64 "$work/walk" "tests/$fixture.c" "$work/checked.o" -DWALK_OWNER
-            if [[ $fixture == direct_live_nested ]]; then
-                c++ -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer \
-                    tests/direct_live_unwind.cpp "$work/checked.o" -o "$work/throw"
-                "$work/throw"
-            fi
+            if [[ $fixture == direct_live_nested ]]; then check_exceptions; fi
         elif [[ $cross != --cross ]]; then
             continue
         fi

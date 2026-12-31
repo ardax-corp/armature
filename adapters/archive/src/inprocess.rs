@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -49,7 +49,9 @@ fn run() -> Result<(), String> {
             "--allow-libc" => libc = true,
             "--allow-memory" => imports.memory = true,
             "--atomic-runtime" => imports.atomic_runtime = true,
-            flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read" | "--array-borrow" | "--array-write" | "--array-replace" | "--share-row" | "--keep-text" | "--array-new") => {
+            flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read"
+                | "--try-row-len" | "--try-row-read" | "--array-borrow" | "--array-write"
+                | "--array-replace" | "--share-row" | "--keep-text" | "--array-new") => {
                 let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
                 imports.hook(flag, symbol)?;
             }

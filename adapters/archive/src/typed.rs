@@ -8,6 +8,8 @@ use compiler::native_mir::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "row_failure.rs"]
+mod row_failure;
 #[path = "live_edges.rs"]
 mod live_edges;
 #[path = "live_graph.rs"]
@@ -322,6 +324,8 @@ pub struct Imports {
     release: Option<String>,
     length: Option<String>,
     read: Option<String>,
+    try_length: Option<String>,
+    try_read: Option<String>,
     borrow: Option<String>,
     write: Option<String>,
     replace: Option<String>,
@@ -370,6 +374,7 @@ impl Imports {
 
     pub fn managed(&self) -> bool {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
+            || self.try_length.is_some() || self.try_read.is_some()
             || self.read.is_some() || self.borrow.is_some() || self.write.is_some() || self.array.is_some()
             || self.replace.is_some() || self.share.is_some() || self.keep.is_some()
     }
@@ -381,6 +386,8 @@ impl Imports {
             "--array-len" => &mut self.length,
             "--array-borrow" => &mut self.borrow,
             "--array-read" => &mut self.read,
+            "--try-row-len" => &mut self.try_length,
+            "--try-row-read" => &mut self.try_read,
             "--array-write" => &mut self.write,
             "--array-replace" => &mut self.replace,
             "--share-row" => &mut self.share,
@@ -414,6 +421,8 @@ struct Calls<'a> {
     release: Option<i64>,
     length: Option<i64>,
     read: Option<i64>,
+    try_length: Option<i64>,
+    try_read: Option<i64>,
     borrow: Option<i64>,
     write: Option<i64>,
     replace: Option<i64>,
@@ -541,12 +550,18 @@ impl Group {
     }
 
     fn import(&mut self, name: &str, result: i64, params: &[i64]) -> Result<i64, String> {
+        self.import_signature(name, &[result], params)
+    }
+
+    fn import_signature(&mut self, name: &str, result: &[i64], params: &[i64]) -> Result<i64, String> {
         if self.imports.iter().any(|s| s == name) {
             return Err(format!("conflicting import {name}"));
         }
         let index = self.words[5] + self.words[6];
         self.words[6] += 1;
-        self.words.extend([result, params.len() as i64]);
+        if result.first() == Some(&PAIR) { self.words[3] |= FEATURE_PAIRS; }
+        self.words.extend_from_slice(result);
+        self.words.push(params.len() as i64);
         self.words.extend_from_slice(params);
         self.imports.push(name.into());
         Ok(index)
@@ -675,6 +690,9 @@ impl Group {
             length: group.hook(&imports.length, 3, &[BORROW])?,
             borrow: group.hook(&imports.borrow, BORROW, &[BORROW, 3])?,
             read: group.hook(&imports.read, 3, &[BORROW, 3])?,
+            try_length: group.hook(&imports.try_length, 3, &[BORROW])?,
+            try_read: imports.try_read.as_deref().map(|name|
+                group.import_signature(name, &[PAIR, 3, 3], &[BORROW, 3])).transpose()?,
             write: group.hook(&imports.write, 6, &[BORROW, 3, 3])?,
             replace: group.hook(&imports.replace, 6, &[BORROW, 3, OWNER])?,
             share: group.hook(&imports.share, OWNER, &[BORROW])?,
@@ -789,10 +807,12 @@ impl Group {
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
         let Flow { mut live, mut starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         let mut checks = Vec::new();
-        if let Some(read) = &access && !read.calls.is_empty() {
-            checks = live_edges::plan(f, read, calls)?;
-            for start in &mut starts[read.block.index() + 1..] {
-                *start += 2 * checks.len() as i64;
+        let extra_read_blocks = access.as_ref().map_or(0, |read| read.additional_blocks(calls));
+        if let Some(read) = &access {
+            if !read.calls.is_empty() { checks = live_edges::plan(f, read, calls)?; }
+            let added = 2 * checks.len() as i64 + extra_read_blocks;
+            if added != 0 {
+                for start in &mut starts[read.block.index() + 1..] { *start += added; }
             }
         }
         let ring = calls.named.rings.get(&index);
@@ -926,8 +946,13 @@ impl Group {
                             Some(next - 1)
                         }
                     };
-                    out[count] = next - base + 2;
-                    let sites = read.emit(f, calls, out, block, owner, next, at)?;
+                    let sites = if extra_read_blocks == 0 {
+                        out[count] = next - base + 2;
+                        read.emit(f, calls, out, block, owner, next, at)?
+                    } else {
+                        out[count] = next - base + 3;
+                        read.emit_fallible(f, calls, out, block, owner, next, at)?
+                    };
                     if lines {
                         self.sites.insert((index, read.result), sites.length);
                         self.sites.insert((index, read.release), sites.release);
@@ -1412,6 +1437,7 @@ mod tests {
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
+            try_length: None, try_read: None,
         };
         group.body(f, 0, false, false, &mut calls)?;
         Ok(group.words)
@@ -1427,6 +1453,44 @@ mod tests {
         });
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
         NativeBody { name: "atomic".into(), entry: None, mir: f }
+    }
+
+    #[test]
+    fn fallible_row_imports_preserve_ordinary_hooks_and_pair_shape() {
+        let mut imports = Imports::default();
+        let encode = |opts: &Imports| Group::encode(&[], false, false, opts, "x86_64", false);
+        imports.hook("--try-row-len", "try_len").unwrap();
+        let group = encode(&imports).unwrap();
+        assert_eq!(group.words[3] & (FEATURE_HANDLES | FEATURE_PAIRS), FEATURE_HANDLES);
+        assert_eq!(&group.words[6..], &[1, 3, 1, BORROW]);
+
+        imports.hook("--array-len", "len").unwrap();
+        imports.hook("--array-read", "read").unwrap();
+        imports.hook("--try-row-read", "try_read").unwrap();
+        let group = encode(&imports).unwrap();
+        assert_eq!(group.imports, ["len", "read", "try_len", "try_read"]);
+        assert_ne!(group.words[3] & FEATURE_PAIRS, 0);
+        assert_eq!(&group.words[6..], &[
+            4, 3, 1, BORROW, 3, 2, BORROW, 3,
+            3, 1, BORROW, PAIR, 3, 3, 2, BORROW, 3,
+        ]);
+    }
+
+    #[test]
+    fn fallible_row_hooks_require_distinct_valid_symbols() {
+        for flag in ["--try-row-len", "--try-row-read"] {
+            let mut imports = Imports::default();
+            for name in ["", "--release", "a,b", "a\0b", "a\nb", "a\rb"] {
+                assert!(imports.hook(flag, name).is_err());
+            }
+            assert!(!imports.managed());
+            imports.hook(flag, "row").unwrap();
+            assert!(imports.managed());
+            assert!(imports.hook(flag, "other").is_err());
+            imports.hook("--array-len", "row").unwrap();
+            let err = Group::encode(&[], false, false, &imports, "x86_64", false).err().unwrap();
+            assert_eq!(err, "conflicting import row");
+        }
     }
 
     #[test]

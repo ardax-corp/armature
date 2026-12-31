@@ -18,6 +18,10 @@ for flags in 0 3; do
         clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_direct_atomics.c \
             "$fixtures/$arch-direct_atomics-$flags.o" "$fixtures/$arch-atomic_helpers.o" -o "$output"
         "$output"
+        output="$fixtures/$arch-direct_try_row-$flags.exe"
+        clang -std=c11 -O2 -Wall -Wextra -Werror tests/direct_try_row.c \
+            "$fixtures/$arch-direct_try_row-$flags.o" -o "$output"
+        "$output"
         for group in direct_pairs direct_select direct_memory direct_switch direct_callbacks \
                      direct_choices direct_captures direct_two direct_iteration direct_carried direct_factory \
                      direct_factory_choices direct_rolling direct_rolling_sizes; do
