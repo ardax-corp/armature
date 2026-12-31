@@ -1,0 +1,312 @@
+use armature::dwarf::encode_jit_inline;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::mapped;
+use armature::inline_debug::expand;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_with;
+use armature::inlining::inline_calls;
+use armature::inspect_target::profile;
+use armature::ir::FloatOp;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::scalar_graph::emit_scalar_graph;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn profiles() -> Vec<string> {
+    return ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"];
+}
+
+// Every graph has an unreachable block before its live arithmetic.
+// Both node and terminator positions must survive renumbering together.
+fn function(string callee, bool twice) -> Graph {
+    let w = Width::F64;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Jump(new Edge(2, [0]));
+    let dead = Block::new([w]);
+    dead.exit = Exit::Return(dead.push(Node::Direct(callee, [0], w)));
+    let b = Block::new([w]);
+    let a = b.push(Node::Float(FloatOp::Mul, 0, 0));
+    let x = b.push(Node::Direct(callee, [a], w));
+    if twice {
+        x = b.push(Node::Direct(callee, [x], w));
+    }
+    b.exit = Exit::Return(b.push(Node::Float(FloatOp::Add, x, 0)));
+    return new Graph([entry, dead, b], w);
+}
+
+fn positions(string path, bool twice) -> Vec<Source> {
+    let result: Vec<Source> = [
+        new Source(path, 1, 2),
+        new Source("dead", 2, 3),
+        new Source("dead", 3, 4),
+        new Source(path, 4, 5),
+        new Source(path, 5, 6),
+    ];
+    if twice {
+        result.push(new Source(path, 6, 7));
+    }
+    result.push(new Source(path, 7, 8));
+    result.push(new Source(path, 8, 9));
+    return result;
+}
+
+test("nested repeated expansions preserve call ancestry, discard dead sites and emit ordinary code") {
+    let root = function("wrapper", true);
+    let middle = function("leaf", false);
+    let inner = function("probe", false);
+    let caller = mapped(root, positions("root.coil", true))?;
+    let wrapper = mapped(middle, positions("wrapper.coil", false))?;
+    let leaf = mapped(inner, positions("leaf.coil", false))?;
+    for m in [caller, wrapper, leaf] {
+        assert!(m.graph.blocks.len() == 2 && m.positions.len() == 2);
+        assert!(m.positions[1][0].line == 4);
+    }
+    let expected = inline_calls(root, "wrapper", inline_calls(middle, "leaf", inner)?)?;
+    // Expanding from either direction should produce the same source stack.
+    let bottom = expand(caller, "wrapper", expand(wrapper, "leaf", leaf)?)?;
+    let top = expand(expand(caller, "wrapper", wrapper)?, "leaf", leaf)?;
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let target = profile(spec, true)?;
+        let ordinary = emit_scalar_graph(
+            target.machine,
+            target.scalar,
+            expected,
+            verify_graph(expected)?,
+            None,
+            None,
+        )?;
+        for input in [bottom, top] {
+            assert!(input.graph.blocks.len() == expected.blocks.len());
+            let out = compile(spec, input)?;
+            let bytes = out.artifact.bytes;
+            assert!(bytes == ordinary.bytes);
+            assert!(out.artifact.relocations.len() == ordinary.relocations.len());
+            let sites = out.sites(7);
+            let rows = out.rows(7);
+            assert!(sites.len() == 4 && rows.len() >= 4);
+            let last = -1;
+            for row in rows {
+                assert!(row.id == 7 && row.path != "dead");
+                assert!(row.offset > last && row.offset < bytes.len());
+                last = row.offset;
+            }
+            for i in 0..2 {
+                let outer = sites[2 * i];
+                let nested = sites[2 * i + 1];
+                assert!(outer.id == 7 && nested.id == 7);
+                assert!(outer.name == "wrapper" && outer.path == "root.coil");
+                assert!(outer.line == 5 + i && outer.column == 6 + i);
+                assert!(nested.name == "leaf" && nested.path == "wrapper.coil");
+                assert!(nested.line == 5 && nested.column == 6);
+                assert!(outer.start <= nested.start && nested.end <= outer.end);
+                assert!(nested.start < nested.end && outer.end <= bytes.len());
+                let probe = false;
+                for j in 0..ordinary.relocations.len() {
+                    let actual = out.artifact.relocations[j];
+                    let original = ordinary.relocations[j];
+                    assert!(actual.offset == original.offset && actual.kind == original.kind);
+                    assert!(actual.symbol == "probe" && actual.symbol == original.symbol);
+                    assert!(actual.addend == original.addend);
+                    if actual.offset >= nested.start && actual.offset < nested.end {
+                        let line = 0;
+                        for row in rows {
+                            if row.offset <= actual.offset {
+                                line = row.line;
+                            }
+                        }
+                        assert!(line == 5);
+                        probe = true;
+                    }
+                }
+                assert!(probe);
+                let inside = false;
+                for row in rows {
+                    if row.offset >= nested.start && row.offset < nested.end {
+                        assert!(row.path == "leaf.coil");
+                        inside = true;
+                    }
+                }
+                assert!(inside);
+            }
+            assert!(sites[0].end <= sites[2].start);
+            let stride = if spec.isa() == Isa::X86_64 {
+                1
+            } else {
+                4
+            };
+            let _ = encode_jit_inline(
+                4096,
+                stride,
+                ["root"],
+                [0],
+                [bytes.len()],
+                out.rows(0),
+                [],
+                out.sites(0),
+            )?;
+        }
+    }
+}
+
+test("an identity with no emitted instructions contributes no empty inline site") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("identity", [0], w)));
+    let identity = Block::new([w]);
+    identity.exit = Exit::Return(0);
+    let caller = mapped(new Graph([b], w), [new Source("c", 2, 5), new Source("c", 3, 1)])?;
+    let body = mapped(new Graph([identity], w), [new Source("id", 4, 7)])?;
+    let expanded = expand(caller, "identity", body)?;
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let out = compile(spec, expanded)?;
+        assert!(out.artifact.relocations.len() == 0);
+        assert!(out.sites(0).len() == 0, arch);
+        let rows = out.rows(0);
+        assert!(rows.len() > 0);
+        let last = rows[rows.len() - 1];
+        assert!(last.path == "c" && last.line == 3 && last.column == 1);
+        let unchanged = compile(spec, expand(caller, "missing", body)?)?;
+        assert!(unchanged.sites(0).len() == 0 && unchanged.artifact.relocations.len() > 0);
+    }
+}
+
+test("the unit value synthesized for an inlined void call keeps a valid continuation map") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(b.push(Node::Direct("save", [0, 1], Width::Void)));
+    let store = Block::new([w, w]);
+    store.exit = Exit::Return(store.push(Node::Store(0, 1)));
+    let caller = mapped(new Graph([b], w), [new Source("c", 9, 1), new Source("c", 10, 1)])?;
+    let callee = mapped(
+        new Graph([store], Width::Void),
+        [new Source("s", 1, 1), new Source("s", 2, 1)],
+    )?;
+    let expanded = expand(caller, "save", callee)?;
+    for arch in profiles() {
+        let out = compile(TargetSpec::parse(arch)?, expanded)?;
+        assert!(out.artifact.relocations.len() == 0);
+        let sites = out.sites(1);
+        assert!(sites.len() == 1 && sites[0].name == "save" && sites[0].line == 9);
+        let seen = false;
+        for row in out.rows(1) {
+            if sites[0].start <= row.offset && row.offset < sites[0].end {
+                assert!(row.path == "s");
+                seen = true;
+            }
+        }
+        assert!(seen);
+    }
+}
+
+test("inline mappings reject malformed positions, invalid graphs and unsafe substitutions") {
+    let w = Width::I64;
+    let a = new Source("a", 1, 0);
+    let b = Block::new([w]);
+    assert!(mapped(new Graph([b], w), [a]).is_err());
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], w);
+    assert!(mapped(g, []).is_err());
+    assert!(mapped(g, [a, a]).is_err());
+    for bad in [
+        new Source("", 1, 1),
+        new Source("bad\0path", 1, 0),
+        new Source("a", 0, 0),
+        new Source("a", 0x100000000, 0),
+        new Source("a", 1, -1),
+        new Source("a", 1, 0x100000000),
+    ] {
+        assert!(mapped(g, [bad]).is_err());
+    }
+    let caller = mapped(function("leaf", false), positions("c", false))?;
+    let wrong = mapped(g, [a])?;
+    assert!(expand(caller, "leaf", wrong).is_err());
+    for bad in ["", "bad\0name"] {
+        assert!(expand(caller, bad, wrong).is_err());
+    }
+    let stale = mapped(g, [a])?;
+    let _ = stale.graph.blocks[0].push(Node::Const(w, 8));
+    let spec = TargetSpec::parse("aarch64")?;
+    assert!(compile(spec, stale).is_err());
+    assert!(expand(stale, "id", wrong).is_err());
+    assert!(expand(wrong, "id", stale).is_err());
+    let stack = Block::new([Width::F64]);
+    let _ = stack.push(Node::StackSlot(8));
+    stack.exit = Exit::Return(0);
+    let local = mapped(new Graph([stack], Width::F64), [a, a])?;
+    assert!(expand(caller, "leaf", local).is_err());
+    assert!(compile(TargetSpec::parse("x86_64-windows")?, caller).is_err());
+}
+
+test("long branch replay replaces rather than appends the inline block offsets") {
+    let w = Width::I32;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("large", [0], w)));
+    let caller = mapped(new Graph([b], w), [new Source("a", 2, 5), new Source("a", 3, 1)])?;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Branch(0, new Edge(1, [0]), new Edge(2, [0]));
+    let gap = Block::new([w]);
+    let positions: Vec<Source> = [new Source("b", 1, 1)];
+    let v = 0;
+    for i in 0..1050 {
+        v = gap.push(Node::Apply(Binary::Add, v, 0));
+        positions.push(new Source("b", 2, 1));
+    }
+    gap.exit = Exit::Return(v);
+    positions.push(new Source("b", 3, 1));
+    let other = Block::new([w]);
+    other.exit = Exit::Return(other.push(Node::Apply(Binary::Sub, 0, 0)));
+    positions.push(new Source("b", 4, 1));
+    positions.push(new Source("b", 5, 1));
+    let callee = mapped(new Graph([entry, gap, other], w), positions)?;
+    let joined = expand(caller, "large", callee)?;
+    let out = compile(TargetSpec::parse("riscv64")?, joined)?;
+    let sites = out.sites(0);
+    let custom = compile_with(profile(TargetSpec::parse("riscv64")?, false)?, joined)?;
+    assert!(custom.artifact.bytes == out.artifact.bytes);
+    assert!(custom.sites(0)[0].end == sites[0].end);
+    assert!(sites.len() == 1 && sites[0].end - sites[0].start > 4096);
+    // Repeated positions on the long expression share one line row.
+    assert!(out.rows(0).len() <= 7);
+    let last = -1;
+    let tail = false;
+    for row in out.rows(0) {
+        assert!(row.offset > last && row.offset < out.artifact.bytes.len());
+        last = row.offset;
+        if row.path == "b" {
+            assert!(sites[0].start <= row.offset && row.offset < sites[0].end);
+            if row.line >= 4 {
+                assert!(row.offset - sites[0].start > 4096);
+                tail = true;
+            }
+        }
+    }
+    assert!(tail);
+}
+
+test("changing reachability cannot reindex an attached source table") {
+    let w = Width::I64;
+    let first = Block::new([w]);
+    first.exit = Exit::Jump(new Edge(1, [0]));
+    let skip = Block::new([w]);
+    skip.exit = Exit::Jump(new Edge(2, [0]));
+    let last = Block::new([w]);
+    let n = last.push(Node::Const(w, 1));
+    last.exit = Exit::Return(last.push(Node::Direct("leaf", [n], w)));
+    let p = new Source("a", 1, 1);
+    let caller = mapped(new Graph([first, skip, last], w), [p, p, p, p, p])?;
+    caller.graph.blocks[0].exit = Exit::Jump(new Edge(2, [0]));
+    let ret = Block::new([w]);
+    ret.exit = Exit::Return(0);
+    let body = mapped(new Graph([ret], w), [p])?;
+    assert!(expand(caller, "leaf", body).is_err());
+}

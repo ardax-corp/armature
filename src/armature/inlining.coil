@@ -66,6 +66,21 @@ fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
 /// Replace every direct call to name in the original caller. The driver
 /// guarantees the named definition is fixed and cannot be interposed.
 fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
+    return inline_recorded(caller, name, body, None);
+}
+
+// Optional (block, node ordinal) pairs in expansion order. These refer
+// to the reachable caller before localization adds live-in parameters.
+shared class Expansions {
+    pub calls: Vec<(int, int)>,
+}
+
+fn inline_recorded(
+    Graph caller,
+    string name,
+    Graph body,
+    Option<Expansions> calls,
+) -> Result<Graph, Error> {
     let types = verify_graph(caller)?;
     validate_graph(body)?;
     if buffer_result(body.result) || record_width(body.result) {
@@ -108,6 +123,11 @@ fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
     let live = remove_unreachable(caller);
     let callee = remove_unreachable(body);
     if live.blocks.len() != caller.blocks.len() || callee.blocks.len() != body.blocks.len() {
+        // Source maps were already compacted when attached. Reapplying
+        // that permutation would invalidate their block indices.
+        if calls.is_some() {
+            raise Error::Unsupported("stale mapped graph reachability");
+        }
         return inline_calls(live, name, callee);
     }
     let returns = false;
@@ -135,6 +155,9 @@ fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
         for node in b.nodes {
             if let Node::Direct(symbol, args, _) = node {
                 if symbol == name {
+                    if let Some(trace) = calls {
+                        trace.calls.push((index, ids.len() - b.params.len()));
+                    }
                     let result = append_body(out, body, start, remap_args(args, ids));
                     ids.push(result);
                     start = start + body.blocks.len() + 1;

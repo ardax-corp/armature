@@ -545,7 +545,18 @@ fn write_children(
         was_scope = !take_call;
         if take_call {
             let site = sites[cursor];
-            info.emit(9);
+            // Look ahead in both streams. A leaf carries no child list
+            // and must not contribute a null DIE when the range closes.
+            let child = (local && scopes[index].start < hi) ||
+                        (cursor + 1 < sites.len() &&
+                         sites[cursor + 1].id == id &&
+                         sites[cursor + 1].start < hi);
+            if child {
+                info.emit(9);
+            } else {
+                info.emit(10);
+                let _ = ends.pop();
+            }
             info.word(origins.get_or(site.name, 0));
             ir.add(info, 1, start + lo);
             quad(info, hi - lo);
@@ -671,13 +682,20 @@ fn write_sections(
         let _ = abbrev.pop();
         // Abstract subprogram (name, inline) and inlined subroutine
         // (abstract origin, low/high PC, call file/line/column).
-        let records: Vec<byte> = [
-            8, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0, 9, 0x1d, 1, 0x31, 0x13, 0x11, 1, 0x12, 7, 0x58, 0x0f, 0x59, 0x0f, 0x57, 0x0f, 0,
-            0, 0,
-        ];
-        for b in records {
+        let origin: Vec<byte> = [8, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0];
+        for b in origin {
             abbrev.push(b);
         }
+        let attrs: Vec<byte> = [0x31, 0x13, 0x11, 1, 0x12, 7, 0x58, 0x0f, 0x59, 0x0f, 0x57, 0x0f, 0, 0];
+        for code in 9..11 {
+            abbrev.push(code as byte);
+            abbrev.push(0x1d);
+            abbrev.push((10 - code) as byte);
+            for b in attrs {
+                abbrev.push(b);
+            }
+        }
+        abbrev.push(0);
     }
     let info = Code::reserve(64);
     let ir = if image.is_some() {

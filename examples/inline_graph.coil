@@ -1,0 +1,133 @@
+// Three independent scalar graphs with source positions before inlining.
+// observed_score(x):
+//   input = x + 1
+//   adjusted = scaled_score(input)
+//   return x + adjusted
+// scaled_score(input):
+//   scaled = input * 3
+//   score = adjust_score(scaled)
+//   return score + input
+// adjust_score(scaled):
+//   if scaled < 0:
+//       magnitude = 0 - scaled
+//       return magnitude + 7
+//   square = scaled * scaled
+//   return square + 7
+use armature::builtins::linux_elf;
+use armature::dwarf::Scope;
+use armature::elf::Module as Elf;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::macho::Module as Mach;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn at(int line, int column) -> Source {
+    return new Source("examples/inline_graph.coil", line, column);
+}
+
+fn outer() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let one = b.push(Node::Const(w, 1));
+    let input = b.push(Node::Apply(Binary::Add, 0, one));
+    let adjusted = b.push(Node::Direct("scaled_score", [input], w));
+    let sum = b.push(Node::Apply(Binary::Add, 0, adjusted));
+    b.exit = Exit::Return(sum);
+    return mapped(new Graph([b], w), [at(3, 18), at(3, 16), at(4, 17), at(5, 15), at(5, 6)]);
+}
+
+fn middle() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let factor = b.push(Node::Const(w, 3));
+    let scaled = b.push(Node::Apply(Binary::Mul, 0, factor));
+    let score = b.push(Node::Direct("adjust_score", [scaled], w));
+    let sum = b.push(Node::Apply(Binary::Add, score, 0));
+    b.exit = Exit::Return(sum);
+    return mapped(new Graph([b], w), [at(7, 23), at(7, 21), at(8, 14), at(9, 19), at(9, 6)]);
+}
+
+fn inner() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let negative = entry.push(Node::Apply(Binary::LtS, 0, zero));
+    entry.exit = Exit::Branch(negative, new Edge(1, [0, zero]), new Edge(2, [0]));
+
+    let yes = Block::new([w, w]);
+    let magnitude = yes.push(Node::Apply(Binary::Sub, 1, 0));
+    let seven = yes.push(Node::Const(w, 7));
+    yes.exit = Exit::Return(yes.push(Node::Apply(Binary::Add, magnitude, seven)));
+
+    let no = Block::new([w]);
+    let square = no.push(Node::Apply(Binary::Mul, 0, 0));
+    let increment = no.push(Node::Const(w, 7));
+    no.exit = Exit::Return(no.push(Node::Apply(Binary::Add, square, increment)));
+
+    // Every block contributes one position per node, then its terminator.
+    let source: Vec<Source> = [
+        at(11, 18),
+        at(11, 16),
+        at(11, 6),
+        at(12, 24),
+        at(13, 29),
+        at(13, 27),
+        at(13, 10),
+        at(14, 22),
+        at(15, 22),
+        at(15, 20),
+        at(15, 6),
+    ];
+    return mapped(new Graph([entry, yes, no], w), source);
+}
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    let body = expand(middle()?, "adjust_score", inner()?)?;
+    let graph = expand(outer()?, "scaled_score", body)?;
+    let output = compile(TargetSpec::parse(arch)?, graph)?;
+    let scopes: Vec<Scope> = Vec::new();
+    if arch == "x86_64-macos" || arch == "aarch64-macos" {
+        let m = if arch == "x86_64-macos" {
+            Mach::x86_64()
+        } else {
+            Mach::arm64()
+        };
+        if m.define_artifact("_observed_score", output.artifact).is_err() {
+            raise "cannot define Mach-O inline graph";
+        }
+        return m.finish_debug_inline(output.rows(0), scopes, output.sites(0));
+    }
+    let m = match Elf::with_target(linux_elf(arch)?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "cannot create ELF module";
+        },
+    };
+    if m.define_artifact("observed_score", output.artifact).is_err() {
+        raise "cannot define ELF inline graph";
+    }
+    return m.finish_debug_inline(output.rows(0), scopes, output.sites(0));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "cannot write inline graph";
+    }
+}

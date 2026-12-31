@@ -1,0 +1,123 @@
+use armature::Code;
+use armature::Artifact;
+use armature::fp::Markers;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inspect_target::Profile;
+use armature::inspect_target::profile;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::scalar_graph::GraphMarkers;
+use armature::scalar_graph::emit_marked_graph;
+use armature::scalar_graph::emit_mapped_graph;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn mapped(
+    Profile p,
+    Graph g,
+    Option<GraphMarkers> points,
+    Vec<int> offsets,
+) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    return emit_mapped_graph(p.machine, p.scalar, g, types, None, None, points, offsets);
+}
+
+fn ordinary(Profile p, Graph g) -> Result<Artifact, Error> {
+    return emit_marked_graph(p.machine, p.scalar, g, verify_graph(g)?, None, None, None);
+}
+
+fn noop(Code code) {}
+
+fn reject(Code code, int at, int to) -> bool {
+    return false;
+}
+
+test("layout labels follow the prologue and preserve empty fallthrough blocks") {
+    let entry = Block::new(Vec::new());
+    entry.exit = Exit::Jump(new Edge(1, Vec::new()));
+    let next = Block::new(Vec::new());
+    next.exit = Exit::Jump(new Edge(2, Vec::new()));
+    let last = Block::new(Vec::new());
+    last.exit = Exit::Return(last.push(Node::Const(Width::I64, 19)));
+    let g = new Graph([entry, next, last], Width::I64);
+    let offsets: Vec<int> = [999];
+    for (arch, start) in [
+        ("x86_64", 0),
+        ("x86_64-macos", 0),
+        ("x86_64-windows", 4),
+        ("aarch64", 0),
+        ("aarch64-macos", 8),
+        ("riscv64", 0),
+        ("riscv64+v", 0),
+    ] {
+        let p = profile(TargetSpec::parse(arch)?, true)?;
+        let plain = ordinary(p, g)?;
+        let body = mapped(p, g, None, offsets)?;
+        assert!(body.bytes == plain.bytes);
+        let expected: Vec<int> = [start, start, start, body.bytes.len()];
+        assert!(offsets == expected && offsets[3] > start);
+    }
+}
+
+test("single block preserves stack relay but explicit markers request normal layout") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w, w, w, w, w, w]);
+    let call = entry.push(Node::Direct("relay", [0, 1, 2, 3, 4, 5, 6, 7, 8], w));
+    entry.exit = Exit::Return(call);
+    let g = new Graph([entry], w);
+    for name in ["x86_64", "x86_64-windows", "aarch64", "aarch64-macos", "riscv64"] {
+        let p = profile(TargetSpec::parse(name)?, true)?;
+        let offsets: Vec<int> = Vec::with_capacity(2);
+        let plain = ordinary(p, g)?;
+        let body = mapped(p, g, None, offsets)?;
+        assert!(
+            body.bytes == plain.bytes && body.relocations[0].offset == plain.relocations[0].offset,
+        );
+        assert!(offsets.len() == 2 && offsets[0] == 0 && offsets[1] == body.bytes.len());
+        let marks = new Markers([(call, call)], noop, Vec::new(), Vec::new());
+        let trace = new GraphMarkers([Some(marks)], Vec::new());
+        let marked = mapped(p, g, Some(trace), offsets)?;
+        assert!(marks.ranges.len() == 1 && trace.plans.len() == 1);
+        let (start, end) = marks.ranges[0];
+        assert!(start == end && offsets[0] == start && start > 0);
+        assert!(offsets[1] == marked.bytes.len() && marked.relocations[0].offset >= start);
+    }
+}
+
+test("RV64 source markers preserve compare fusion and refresh offsets on a long branch retry") {
+    let w = Width::I32;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let cond = entry.push(Node::Apply(Binary::LtS, 0, zero));
+    // Empty edges branch directly. A local argument shuffle could turn
+    // this into a nearby conditional and an unconditional far jump.
+    entry.exit = Exit::Branch(cond, new Edge(1, Vec::new()), new Edge(2, Vec::new()));
+    let gap = Block::new(Vec::new());
+    let value = gap.push(Node::Const(w, 1));
+    for i in 0..1050 {
+        value = gap.push(Node::Apply(Binary::Add, value, 0));
+    }
+    gap.exit = Exit::Return(value);
+    let done = Block::new(Vec::new());
+    done.exit = Exit::Return(done.push(Node::Const(w, 1)));
+    let g = new Graph([entry, gap, done], w);
+    let p = profile(TargetSpec::parse("riscv64")?, false)?;
+    let plain = ordinary(p, g)?;
+    let marks = new Markers([(0, 0)], noop, Vec::new(), Vec::new());
+    let trace = new GraphMarkers([None, None, Some(marks)], Vec::new());
+    let offsets: Vec<int> = Vec::new();
+    let body = mapped(p, g, Some(trace), offsets)?;
+    assert!(body.bytes == plain.bytes && offsets.len() == 4);
+    assert!(offsets[0] == 0 && offsets[1] == 8 && (body.bytes[4] as int & 127) == 0x6f);
+    assert!(offsets[2] > 4096 && offsets[3] == body.bytes.len());
+    assert!(marks.ranges.len() == 1 && marks.ranges[0] == (offsets[2], offsets[2]));
+    // A failed long-jump fixup must not expose partial ranges to the caller.
+    p.machine.patch = reject;
+    assert!(mapped(p, g, None, offsets).is_err() && offsets.len() == 0);
+}

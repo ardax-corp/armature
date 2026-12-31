@@ -760,6 +760,10 @@ The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
 
 ## Inspect inline calls
 
+Use [source-aware graph inlining](blocks.md#preserve-source-locations-through-inlining)
+to generate the tables automatically. For custom transformations, follow
+the steps below.
+
 When an optimizer places a callee's instructions inside its caller, GDB
 can still show both functions in a backtrace. Supply the final ranges to
 an ELF or Mach-O module with `finish_debug_inline(rows, scopes, sites)?`.

@@ -571,6 +571,48 @@ Each site duplicates the body. Prefer a shared definition for large or
 frequently repeated routines when code size matters. Keep the original
 caller available if you want to fall back to a normal call.
 
+### Preserve source locations through inlining
+
+For scalar graphs on Linux and macOS, use `armature::inline_debug`.
+The [worked example](../examples/inline_graph.coil) expands two calls,
+including a callee with two returns. You can stop in either branch and
+see all three logical functions in GDB.
+
+1. Call `mapped(graph, positions)?` for each input. Visit blocks in graph
+   order. Supply one `new Source(path, line, column)` for every node,
+   followed by one for the block exit. Skip parameters. Include unreachable
+   blocks in this input. The mapper removes them together with their source
+   positions. Use a nonempty path, one-based lines and column zero when
+   the column is unknown.
+2. Call `expand(caller, "scaled_score", callee)?` for each fixed definition.
+   The same [inlining rules](#inlining-direct-calls) apply. You can expand
+   calls in the callee first or expand them in the combined graph later.
+   Each occurrence gets a separate range. The source of the original
+   direct call supplies the caller location for its inline frame.
+3. Pass the resulting map to `compile(spec, input)?`. Keep the map and
+   graph together. Independent edits or passes that reorder nodes require
+   rebuilding the map. The compiler resolves addresses after branch layout.
+   Folded nodes and empty inline bodies have no separate instruction to
+   break on. A fused branch uses the exit position.
+4. Define `output.artifact` in your ELF or Mach-O module. Use the returned
+   function ID for both `output.rows(id)` and `output.sites(id)`. Pass those
+   vectors and an empty `Vec<Scope>` to
+   [`finish_debug_inline`](modules.md#inspect-inline-calls). For a Linux
+   JIT image, pass the same tables to
+   [`load_debug_inline`](jit.md#inspect-suspended-jit-callers).
+
+For a custom DWARF target, use `compile_with(profile, input)?` with
+an `armature::inspect_target::Profile` whose machine and scalar calling
+convention cover any remaining calls. Consecutive nodes with identical
+coordinates in one block share a single line entry.
+
+This path records source coordinates without inserting breakpoint
+instructions. It does not track variable watches through the expansion.
+For custom passes that already know their final byte ranges, supply
+[`InlineSite` records directly](modules.md#inspect-inline-calls).
+Run `scripts/check-inline-graph.sh --cross` to check both paths through
+the example, including the source lines after each return.
+
 ## Passing private fields to a fixed callee
 
 Use `armature::field_calls::FieldCall` when you control both ends of a

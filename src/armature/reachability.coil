@@ -6,6 +6,13 @@ fn mapped(Edge edge, Vec<int> ids) -> Edge {
 
 /// Use with transform_graph. Keep the original layout of surviving blocks.
 fn remove_unreachable(Graph g) -> Graph {
+    let (ids, count) = reachable_ids(g);
+    return retain_reachable(g, ids, count);
+}
+
+// Old block index to compacted index, or -1 for discarded blocks.
+// Source-aware passes apply this same permutation to their side tables.
+fn reachable_ids(Graph g) -> (Vec<int>, int) {
     let ids: Vec<int> = Vec::with_capacity(g.blocks.len());
     while ids.len() < g.blocks.len() {
         ids.push(-1);
@@ -35,11 +42,15 @@ fn remove_unreachable(Graph g) -> Graph {
         }
         i = i + 1;
     }
+    return (ids, count);
+}
+
+fn retain_reachable(Graph g, Vec<int> ids, int count) -> Graph {
     if count == ids.len() {
         return g;
     }
     let live: Vec<Block> = Vec::with_capacity(count);
-    i = 0;
+    let i = 0;
     for block in g.blocks {
         if ids[i] >= 0 {
             let exit = match block.exit {

@@ -29,6 +29,7 @@ use armature::ir::Node;
 use armature::branches::MoveSink;
 use armature::branches::roots;
 use armature::branches::emit_layout;
+use armature::branches::emit_layout_labels;
 use armature::branches::transfer;
 use armature::branches::schedule;
 use armature::branches::copy_reg;
@@ -557,6 +558,44 @@ fn emit_marked_graph(
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
     Option<GraphMarkers> markers,
 ) -> Result<Artifact, Error> {
+    return emit_graph_impl(m, t, g, types, saves, unshared, markers, false, Vec::new());
+}
+
+/// Record one function-relative byte offset per block followed by the
+/// exclusive end. Empty fallthrough blocks may share a PC. Markers here
+/// are source-only, so branch predicates need no extra register homes.
+/// Supply a vector with capacity blocks.len() + 1 to avoid growth.
+fn emit_mapped_graph(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+    Vec<int> offsets,
+) -> Result<Artifact, Error> {
+    offsets.clear();
+    let result = emit_graph_impl(m, t, g, types, saves, unshared, markers, true, offsets);
+    if let Ok(artifact) = result {
+        offsets.push(artifact.bytes.len());
+    } else {
+        offsets.clear();
+    }
+    return result;
+}
+
+fn emit_graph_impl(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+    bool mapped,
+    Vec<int> offsets,
+) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     if n == 1 &&
@@ -567,6 +606,10 @@ fn emit_marked_graph(
         if let Exit::Return(id) = entry.exit {
             let f = new Function(entry.params, g.result, entry.nodes, id);
             let bank = block_target(t, entry.nodes, types[0], unshared);
+            // This whole-function shortcut has no separate entry label.
+            if mapped {
+                offsets.push(0);
+            }
             return emit_classified(m, bank, f, types[0], sig);
         }
     }
@@ -582,7 +625,7 @@ fn emit_marked_graph(
         }
     }
     // A watched branch predicate needs a real home before the terminator.
-    let fuse = markers.is_none();
+    let fuse = markers.is_none() || mapped;
     let first = plan_blocks(m, t, allocation, types, sig, fuse);
     let (plans, cursor, aligned, frame, has_locals) = match first {
         Err(Error::FrameLimit(id)) => {
@@ -634,15 +677,11 @@ fn emit_marked_graph(
         }
         homes.push(row);
     }
-    return emit_layout(
-        new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers),
-        m,
-        g,
-        types,
-        homes,
-        frame,
-        kept,
-    );
+    let body = new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers);
+    if mapped {
+        return emit_layout_labels(body, m, g, types, homes, frame, kept, offsets);
+    }
+    return emit_layout(body, m, g, types, homes, frame, kept);
 }
 
 fn plan_blocks(

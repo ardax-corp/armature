@@ -1,0 +1,315 @@
+// Side tables use node ordinals, independent of SSA value numbering.
+// The normal graph and inliner carry no per-node debugging fields.
+use armature::Artifact;
+use armature::Code;
+use armature::dwarf::Line;
+use armature::dwarf::InlineSite;
+use armature::graph::Graph;
+use armature::graph::validate_graph;
+use armature::inlining::Expansions;
+use armature::inlining::inline_recorded;
+use armature::inspect_target::Profile;
+use armature::inspect::checked_types;
+use armature::inspect::graph_profile;
+use armature::inspect::check_scalar;
+use armature::reachability::reachable_ids;
+use armature::reachability::retain_reachable;
+use armature::fp::Markers;
+use armature::scalar_graph::GraphMarkers;
+use armature::scalar_graph::emit_mapped_graph;
+use armature::targets::TargetSpec;
+use armature::targets::ObjectFormat;
+use armature::ir::Width;
+use armature::ir::buffer_result;
+use text::Searchable;
+
+class Source {
+    pub path: string,
+    pub line: int,
+    pub column: int,
+}
+
+// Half-open range of consecutive blocks in the expanded graph.
+class Expansion {
+    pub first: int,
+    pub end: int,
+    pub name: string,
+    pub call: Source,
+}
+
+class Mapped {
+    pub graph: Graph,
+    pub positions: Vec<Vec<Source>>,
+    pub spans: Vec<Expansion>,
+}
+
+/// Supply each block's nodes followed by its exit, in graph order.
+/// Remove unreachable blocks and their source positions together.
+fn mapped(Graph g, Vec<Source> positions) -> Result<Mapped, string> {
+    if validate_graph(g).is_err() {
+        raise "invalid source graph";
+    }
+    let (ids, count) = reachable_ids(g);
+    let sources: Vec<Vec<Source>> = Vec::with_capacity(count);
+    let cursor = 0;
+    for i in 0..g.blocks.len() {
+        let length = g.blocks[i].nodes.len() + 1;
+        if length > positions.len() - cursor {
+            raise "missing graph source position";
+        }
+        let row: Vec<Source> = if ids[i] >= 0 {
+            Vec::with_capacity(length)
+        } else {
+            Vec::new()
+        };
+        for j in cursor..(cursor + length) {
+            let p = positions[j];
+            if p.path == "" ||
+               p.path.contains("\0") ||
+               p.line < 1 ||
+               p.line > 0xffffffff ||
+               p.column < 0 ||
+               p.column > 0xffffffff {
+                raise "invalid graph source position";
+            }
+            if ids[i] >= 0 {
+                row.push(p);
+            }
+        }
+        cursor += length;
+        if ids[i] >= 0 {
+            sources.push(row);
+        }
+    }
+    if cursor != positions.len() {
+        raise "extra graph source positions";
+    }
+    return Ok(new Mapped(retain_reachable(g, ids, count), sources, []));
+}
+
+fn check_layout(Mapped input) -> Result<(), string> {
+    if input.positions.len() != input.graph.blocks.len() {
+        raise "stale graph source map";
+    }
+    for i in 0..input.positions.len() {
+        if input.positions[i].len() != input.graph.blocks[i].nodes.len() + 1 {
+            raise "stale block source map";
+        }
+    }
+    for span in input.spans {
+        if span.first < 0 || span.first >= span.end || span.end > input.positions.len() {
+            raise "invalid expansion bounds";
+        }
+    }
+    return Ok(());
+}
+
+/// Expand all direct calls to one fixed definition. Both inputs can
+/// already contain inline history. A call splits its block before the
+/// inserted body and adds a continuation after it.
+fn expand(Mapped caller, string name, Mapped body) -> Result<Mapped, string> {
+    if name == "" || name.contains("\0") {
+        raise "invalid inline name";
+    }
+    check_layout(caller)?;
+    check_layout(body)?;
+    let trace = new Expansions(Vec::new());
+    let graph = match inline_recorded(caller.graph, name, body.graph, Some(trace)) {
+        Ok(g) => g,
+        Err(_) => {
+            raise "cannot inline " + name;
+        },
+    };
+    let calls = trace.calls;
+    if calls.len() == 0 {
+        return Ok(caller);
+    }
+    // Translate boundaries of pre-existing spans, including any new
+    // calls inside them. Existing siblings stay in emission order.
+    let starts: Vec<int> = Vec::with_capacity(caller.positions.len() + 1);
+    let cursor = 0;
+    for i in 0..caller.positions.len() {
+        starts.push(i + cursor * (body.positions.len() + 1));
+        while cursor < calls.len() {
+            let (block, _) = calls[cursor];
+            if block != i {
+                break;
+            }
+            cursor += 1;
+        }
+    }
+    starts.push(graph.blocks.len());
+    let rows: Vec<Vec<Source>> = Vec::with_capacity(graph.blocks.len());
+    let spans: Vec<Expansion> = Vec::new();
+    let old = 0;
+    cursor = 0;
+    for i in 0..caller.positions.len() {
+        while old < caller.spans.len() && caller.spans[old].first == i {
+            let s = caller.spans[old];
+            spans.push(new Expansion(starts[i], starts[s.end], s.name, s.call));
+            old += 1;
+        }
+        let sources = caller.positions[i];
+        if starts[i + 1] == starts[i] + 1 {
+            rows.push(sources);
+            continue;
+        }
+        let row: Vec<Source> = Vec::new();
+        let from = 0;
+        while cursor < calls.len() {
+            let (block, node) = calls[cursor];
+            if block != i {
+                break;
+            }
+            // The original call becomes the jump into the callee.
+            for j in from..(node + 1) {
+                row.push(sources[j]);
+            }
+            rows.push(row);
+            let first = rows.len();
+            spans.push(new Expansion(first, first + body.positions.len(), name, sources[node]));
+            for s in body.spans {
+                spans.push(new Expansion(first + s.first, first + s.end, s.name, s.call));
+            }
+            for positions in body.positions {
+                rows.push(positions);
+            }
+            row = Vec::new();
+            // append_body synthesizes a dummy result node for void calls.
+            if body.graph.result == Width::Void {
+                row.push(sources[node]);
+            }
+            from = node + 1;
+            cursor += 1;
+        }
+        for j in from..sources.len() {
+            row.push(sources[j]);
+        }
+        rows.push(row);
+    }
+    let result = new Mapped(graph, rows, spans);
+    check_layout(result)?;
+    return Ok(result);
+}
+
+class Output {
+    pub artifact: Artifact,
+    lines: Vec<Line>,
+    calls: Vec<InlineSite>,
+}
+
+impl Output {
+    pub fn rows(int id) -> Vec<Line> {
+        let rows: Vec<Line> = Vec::with_capacity(self.lines.len());
+        for p in self.lines {
+            rows.push(new Line(id, p.offset, p.path, p.line, p.column));
+        }
+        return rows;
+    }
+
+    pub fn sites(int id) -> Vec<InlineSite> {
+        let sites: Vec<InlineSite> = Vec::with_capacity(self.calls.len());
+        for p in self.calls {
+            sites.push(new InlineSite(id, p.start, p.end, p.name, p.path, p.line, p.column));
+        }
+        return sites;
+    }
+}
+
+// Observe the code cursor without inserting an instruction.
+fn observe(Code code) {}
+
+/// Resolve source positions after branch relaxation. A folded node has
+/// no address of its own and yields to the next emitting node.
+fn compile(TargetSpec spec, Mapped input) -> Result<Output, string> {
+    if spec.format() == ObjectFormat::Coff {
+        raise "inline debugging requires a DWARF target";
+    }
+    return compile_with(graph_profile(spec, input.graph)?, input);
+}
+
+/// Supply the scalar profile for a custom DWARF target. It must support
+/// any calls still present after expansion, including indirect calls.
+fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
+    check_layout(input)?;
+    let g = input.graph;
+    if buffer_result(g.result) {
+        raise "inline debugging requires a scalar result";
+    }
+    let types = checked_types(g)?;
+    let blocks: Vec<Option<Markers>> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        let i = blocks.len();
+        check_scalar(b, types[i])?;
+        // One boundary per run keeps a long expression on one source
+        // line from fragmenting integer emission or the DWARF line table.
+        let bounds: Vec<(int, int)> = Vec::new();
+        let positions = input.positions[i];
+        for j in 0..positions.len() {
+            if j > 0 {
+                let a = positions[j - 1];
+                let b = positions[j];
+                if a.line == b.line && a.column == b.column && a.path == b.path {
+                    continue;
+                }
+            }
+            let id = b.params.len() + j;
+            bounds.push((id, id));
+        }
+        blocks.push(Some(new Markers(bounds, observe, Vec::with_capacity(bounds.len()), [])));
+    }
+    let offsets: Vec<int> = Vec::with_capacity(blocks.len() + 1);
+    let trace = new GraphMarkers(blocks, Vec::new());
+    let artifact = match emit_mapped_graph(
+        target.machine,
+        target.scalar,
+        g,
+        types,
+        None,
+        None,
+        Some(trace),
+        offsets,
+    ) {
+        Ok(a) => a,
+        Err(_) => {
+            raise "could not lower mapped graph";
+        },
+    };
+    if offsets.len() != blocks.len() + 1 {
+        raise "missing block boundaries";
+    }
+    let lines: Vec<Line> = Vec::new();
+    for i in 0..blocks.len() {
+        if let Some(marks) = blocks[i] {
+            if marks.ranges.len() != marks.bounds.len() {
+                raise "missing node boundary";
+            }
+            for j in 0..marks.ranges.len() {
+                let (pc, _) = marks.ranges[j];
+                if pc >= offsets[i + 1] {
+                    continue;
+                }
+                if j + 1 < marks.ranges.len() {
+                    let (next, _) = marks.ranges[j + 1];
+                    if pc == next {
+                        continue;
+                    }
+                }
+                let (id, _) = marks.bounds[j];
+                let p = input.positions[i][id - g.blocks[i].params.len()];
+                lines.push(new Line(0, pc, p.path, p.line, p.column));
+            }
+        }
+    }
+    let sites: Vec<InlineSite> = Vec::with_capacity(input.spans.len());
+    for span in input.spans {
+        let start = offsets[span.first];
+        let end = offsets[span.end];
+        if start == end {
+            continue;
+        }
+        let p = span.call;
+        sites.push(new InlineSite(0, start, end, span.name, p.path, p.line, p.column));
+    }
+    return Ok(new Output(artifact, lines, sites));
+}

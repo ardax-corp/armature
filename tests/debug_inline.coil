@@ -201,8 +201,9 @@ test("equal inline ranges preserve ancestry, abstract origins and local ownershi
     assert!(info[p] == 4 && read(info, p + 1, 8) == base + 36 && read(info, p + 9, 8) == 8);
     assert!(read(info, p + 17, 3) == 0x7806 && read(info, p + 27, 3) == 0);
     p += 30;
-    assert!(info[p] == 9 && read(info, p + 1, 4) == g);
+    // The final call is a leaf and has no null child terminator.
+    assert!(info[p] == 10 && read(info, p + 1, 4) == g);
     assert!(read(info, p + 5, 8) == base + 44 && read(info, p + 13, 8) == 4);
     assert!(read(info, p + 21, 3) == 0x031502);
-    assert!(read(info, p + 24, 4) == 0 && p + 28 == info.len());
+    assert!(read(info, p + 24, 3) == 0 && p + 27 == info.len());
 }
