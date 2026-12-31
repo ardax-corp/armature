@@ -5,6 +5,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      COIL_STDLIB: .tools/.deps/stdlib/src
     steps:
       - uses: actions/checkout@v4
       - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
@@ -12,24 +14,17 @@ jobs:
         with:
           repository: ardax-corp/coil-stdlib
           ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
-          path: .tools/stdlib
+          # Coil excludes .deps from project test and doc-example discovery.
+          path: .tools/.deps/stdlib
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
       - run: scripts/test.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-link.sh
       - run: scripts/check-precision.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coff.sh --adapter
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - uses: actions/upload-artifact@v4
         with:
           name: win64-fixture
@@ -42,8 +37,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - run: scripts/check-macho.sh --adapter
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - uses: actions/upload-artifact@v4
         with:
           name: macos-fixtures
@@ -64,41 +57,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
       - run: scripts/check-identities.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-fold-wide.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-fold-unary.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-narrow-fields.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-dead-cover.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-image.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-compiled.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - name: Check persistent compilation and concurrent cache access
-        env:
-          COIL_STDLIB: .tools/stdlib/src
         run: |
           scripts/check-cache-files.sh
           scripts/check-cache.sh
       - run: scripts/check-parallel-image.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - name: Verify inline frames and local variables across object formats
-        env:
-          COIL_STDLIB: .tools/stdlib/src
         run: |
           scripts/check-debug-locals.sh
           scripts/check-debug-inline.sh --cross
@@ -112,45 +83,19 @@ jobs:
         run: |
           scripts/check-jit-debug.sh
           scripts/check-jit-inspect.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-cleanup.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-unwind.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-typed-jit.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-runtime.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coil-panic.sh --cross
       - run: scripts/check-jit-guard.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-panic.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-image.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-unwind.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-cleanup-unwind.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-graph-cleanup.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-pair-cleanup.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-buffer-cleanup.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - name: Compare scalarized fields on AArch64 and RV64
         run: |
           for arch in aarch64 riscv64; do
@@ -158,7 +103,6 @@ jobs:
           done
       - name: Check custom ELF targets, switches, vector reductions and atomic helpers
         env:
-          COIL_STDLIB: .tools/stdlib/src
           ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
         run: |
           scripts/check-custom-rela.sh
@@ -173,28 +117,14 @@ jobs:
           retention-days: 1
       - run: scripts/check-section-calls.sh
       - run: scripts/check-atomics.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-vector-abi.sh --cross
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-rvv.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-encodings.sh
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/differential.sh --seed 0 --count 48
-        env:
-          COIL_STDLIB: .tools/stdlib/src
-      - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/compile.coil
-      - run: coil --release --fold-calls off --root .tools/stdlib/src benchmarks/typed.coil
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
       - run: scripts/bench-fib.sh 2
-        env:
-          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
-        env:
-          COIL_STDLIB: .tools/stdlib/src
   archive:
     runs-on: ubuntu-latest
     steps:
