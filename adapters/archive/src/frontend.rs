@@ -19,7 +19,7 @@ fn triple(target: &str) -> Result<&'static str, String> {
 }
 
 pub fn compile(
-    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool, libc: bool,
+    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool, libc: bool, managed: bool,
 ) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, common::ProgramDebug), String> {
     let mut pipeline = Pipeline::new();
     let mut grants = pipeline.host_grants().clone();
@@ -37,6 +37,9 @@ pub fn compile(
     }
     let bodies = native_mir::take_native_capture();
     pipeline.finish_reporting().map_err(|e| e.to_string())?;
+    if managed && pipeline.memory() != common::MemoryStrategy::Counting {
+        return Err("handle hooks require reference-counted Coil MIR".into());
+    }
     native_mir::archive::validate_memory_hooks(&bodies, pipeline.memory())?;
     // Avoid reading source files again unless the host requested lines.
     let mut debug = if lines {

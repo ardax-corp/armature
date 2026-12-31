@@ -183,6 +183,57 @@ fn math_index(op: &Bin) -> Option<usize> {
     }
 }
 
+const OWNER: i64 = 8;
+const BORROW: i64 = 9;
+const FEATURE_HANDLES: i64 = 128;
+
+#[derive(Default)]
+pub struct Imports {
+    pub bindings: Bindings,
+    pub memory: bool,
+    pub libm: bool,
+    retain: Option<String>,
+    release: Option<String>,
+    length: Option<String>,
+}
+
+impl Imports {
+    pub fn managed(&self) -> bool {
+        self.retain.is_some() || self.release.is_some() || self.length.is_some()
+    }
+
+    pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
+        let slot = match flag {
+            "--retain-return" => &mut self.retain,
+            "--release" => &mut self.release,
+            "--array-len" => &mut self.length,
+            _ => return Err(format!("unknown handle hook {flag}")),
+        };
+        if slot.is_some() || name.is_empty() || name.starts_with("--") || name.contains([',', '\0', '\n', '\r']) {
+            return Err(format!("invalid or repeated {flag}"));
+        }
+        *slot = Some(name.into());
+        Ok(())
+    }
+}
+
+struct Calls<'a> {
+    labels: HashMap<u32, i64>,
+    reporter: i64,
+    math: [Option<i64>; MATH.len()],
+    bindings: &'a Bindings,
+    first: i64,
+    retain: Option<i64>,
+    release: Option<i64>,
+    length: Option<i64>,
+}
+
+// Ordinary entries borrow all HeapRef inputs. A counting compiler's
+// consuming twin receives an independent owner for every such position.
+fn owning(name: &str) -> bool {
+    name.ends_with(common::OWN_TWIN_SUFFIX)
+}
+
 pub struct Group {
     pub imports: Vec<String>,
     pub words: Vec<i64>,
@@ -190,13 +241,28 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool, libm: bool,
-        bindings: &Bindings, memory: bool) -> Result<Self, String> {
+    fn hook(&mut self, symbol: &Option<String>, result: i64, param: i64) -> Result<Option<i64>, String> {
+        let Some(name) = symbol else { return Ok(None) };
+        if self.imports.contains(name) {
+            return Err(format!("conflicting import {name}"));
+        }
+        let index = self.words[5] + self.words[6];
+        self.words[6] += 1;
+        self.words.extend([result, 1, param]);
+        self.imports.push(name.clone());
+        Ok(Some(index))
+    }
+
+    pub fn encode(
+        bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports,
+    ) -> Result<Self, String> {
         let mut group = Self {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
         };
+        let managed = imports.managed();
+        if managed { group.words[3] |= FEATURE_HANDLES; }
         let mut labels = HashMap::new();
         for (i, body) in bodies.iter().enumerate() {
             if let Some(label) = body.entry {
@@ -211,10 +277,19 @@ impl Group {
             }
             f.verify().map_err(|e| format!("{}: {e}", body.name))?;
             let result = f.ret_ty.ok_or_else(|| format!("{}: missing scalar result", body.name))?;
-            let tag = |ty| scalar(ty).map_err(|e| format!("{}: {e}", body.name));
-            group.words.extend([tag(result)?, f.params.len() as i64]);
+            let tag = |ty, owned| {
+                if ty == Ty::HeapRef {
+                    if !managed {
+                        return Err(format!("{}: HeapRef requires explicit handle hooks", body.name));
+                    }
+                    Ok(if owned { OWNER } else { BORROW })
+                } else {
+                    scalar(ty).map_err(|e| format!("{}: {e}", body.name))
+                }
+            };
+            group.words.extend([tag(result, true)?, f.params.len() as i64]);
             for &v in &f.params {
-                group.words.push(tag(f.ty(v))?);
+                group.words.push(tag(f.ty(v), owning(&body.name))?);
             }
         }
         let reporter = if report {
@@ -224,7 +299,7 @@ impl Group {
             -1
         };
         let mut math = [None; MATH.len()];
-        if libm {
+        if imports.libm {
             let mut used = [false; MATH.len()];
             for inst in bodies.iter().flat_map(|b| &b.mir.blocks).flat_map(|b| &b.insts) {
                 if let Inst::Bin { ty: Ty::F64, op, .. } = inst
@@ -242,9 +317,16 @@ impl Group {
                 }
             }
         }
-        let first = bindings.signatures(&mut group.words, &mut group.imports, memory)?;
+        let calls = Calls {
+            labels, reporter, math,
+            bindings: &imports.bindings,
+            first: imports.bindings.signatures(&mut group.words, &mut group.imports, imports.memory)?,
+            retain: group.hook(&imports.retain, OWNER, BORROW)?,
+            release: group.hook(&imports.release, 6, OWNER)?,
+            length: group.hook(&imports.length, 3, BORROW)?,
+        };
         for (i, body) in bodies.iter().enumerate() {
-            let power = group.body(&body.mir, i, &labels, lines, reporter, &math, bindings, first)
+            let power = group.body(&body.mir, i, lines, owning(&body.name), &calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             if power {
                 // Older readers still accept groups without powers.
@@ -256,10 +338,17 @@ impl Group {
     }
 
     fn body(
-        &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
-        math: &[Option<i64>; MATH.len()], bindings: &Bindings, first: i64,
+        &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &Calls,
     ) -> Result<bool, String> {
+        let reporter = calls.reporter;
         let skipped = loader_values(f)?;
+        let local = |v| {
+            if f.ty(v) == Ty::HeapRef {
+                Ok(if owned || !f.params.contains(&v) { OWNER } else { BORROW })
+            } else {
+                scalar(f.ty(v))
+            }
+        };
         let mut power = false;
         let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
@@ -280,7 +369,7 @@ impl Group {
                 });
                 for v in phis.chain(live[b.id.index()].iter().copied()) {
                     ids.insert(v, ids.len() as i64);
-                    out.push(scalar(f.ty(v))?);
+                    out.push(local(v)?);
                 }
                 out[start] = ids.len() as i64;
             }
@@ -294,12 +383,16 @@ impl Group {
             let mut next = base;
             let mut count = out.len();
             out.push(0);
+            let mut retained = None;
             for inst in &b.insts {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
-                let ty = scalar(f.ty(dest))?;
+                if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. }) {
+                    return Err(format!("unsupported managed definition at {dest}"));
+                }
+                let ty = local(dest)?;
                 match inst {
                     Inst::Phi { .. } => continue,
                     Inst::Select { cond, then, els, .. } => {
@@ -319,7 +412,7 @@ impl Group {
                         out.extend([base, ty]);
                         for v in carry {
                             ids.insert(v, ids.len() as i64);
-                            out.push(scalar(f.ty(v))?);
+                            out.push(local(v)?);
                         }
                         count = out.len();
                         out.push(0);
@@ -351,7 +444,7 @@ impl Group {
                             _ => None,
                         };
                         if *ty == Ty::F64 && let Some(slot) = math_index(op) {
-                            let callee = math[slot].ok_or("floating power or remainder requires --libm")?;
+                            let callee = calls.math[slot].ok_or("floating power or remainder requires --libm")?;
                             if lines {
                                 self.sites.insert((index, dest), out.len() as i64);
                             }
@@ -423,13 +516,38 @@ impl Group {
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
                         out.extend([65, id(src)?]);
                     }
+                    Inst::ArrayLen { array, .. } => {
+                        let callee = calls.length.ok_or("array length requires --array-len")?;
+                        if lines { self.sites.insert((index, dest), out.len() as i64); }
+                        out.extend([CALL, callee, 1, id(array)?]);
+                    }
+                    Inst::RcInc { src, guard: None, .. } | Inst::RcDec { src, guard: None, .. }
+                        if f.ty(*src) == Ty::HeapRef =>
+                    {
+                        let callee = if matches!(inst, Inst::RcInc { .. }) {
+                            if b.insts.last().map(Inst::dest) != Some(dest)
+                                || !matches!(&b.term, Some(Terminator::Return { lo: Some(v), .. }) if v == src)
+                            {
+                                return Err("retain must immediately precede return of the same handle".into());
+                            }
+                            retained = Some(next);
+                            calls.retain.ok_or("retained result requires --retain-return")?
+                        } else {
+                            calls.release.ok_or("owner release requires --release")?
+                        };
+                        if lines { self.sites.insert((index, dest), out.len() as i64); }
+                        out.extend([CALL, callee, 1, id(src)?]);
+                        // MIR's unit token is never the new reference.
+                        next += 1;
+                        continue;
+                    }
                     Inst::ExternCall { .. } => {
                         if skipped.is_empty() { return Err("missing extern loader".into()); }
-                        let site = bindings.emit(f, inst, first, id, out, &mut next)?;
+                        let site = calls.bindings.emit(f, inst, calls.first, id, out, &mut next)?;
                         if lines { self.sites.insert((index, dest), site); }
                     }
                     Inst::Call { target, args, dest_hi: None, dest_more, .. } if dest_more.is_empty() => {
-                        let callee = labels.get(&target.0).ok_or("missing call target")?;
+                        let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
                         if lines {
                             self.sites.insert((index, dest), out.len() as i64);
                         }
@@ -461,7 +579,7 @@ impl Group {
             };
             match b.term.as_ref().ok_or("missing terminator")? {
                 Terminator::Return { lo: Some(v), hi: None, more } if more.is_empty() => {
-                    out.extend([RETURN, id(v)?]);
+                    out.extend([RETURN, retained.unwrap_or(id(v)?)]);
                 }
                 Terminator::Jump { dest } => {
                     out.push(JUMP);
@@ -486,7 +604,11 @@ mod tests {
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
         f.verify()?;
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new() };
-        group.body(f, 0, &HashMap::new(), false, -1, &[None; MATH.len()], &Bindings::default(), 0)?;
+        let calls = Calls {
+            labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
+            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None,
+        };
+        group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
     }
 

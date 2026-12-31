@@ -30,16 +30,19 @@ pub fn write_mapped(
         let mir = &body.mir;
         // The archive has no separate function declaration span.
         // Use the earliest known outer location as an entry anchor.
-        if let Some(first) = mir.value_locs.values().chain(mir.op_locs.values())
-            .chain(mir.term_locs.values()).filter_map(|loc| position(*loc)).min()
-        {
+        let entry = mir.value_locs.values().chain(mir.op_locs.values())
+            .chain(mir.term_locs.values()).filter_map(|loc| position(*loc)).min();
+        if let Some(first) = entry {
             record(-1, first)?;
         }
-        for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
+        for (block, inst) in mir.blocks.iter().flat_map(|b| b.insts.iter().map(move |i| (b.id, i))) {
             let dest = match inst {
                 // In the typed subset these are validated loader reads,
                 // removed together with the corresponding release sequence.
                 MirInst::LoadStatic { .. } if checked => continue,
+                MirInst::ArrayLen { dest, .. } if checked => *dest,
+                MirInst::RcInc { dest, src, .. } | MirInst::RcDec { dest, src, .. }
+                    if checked && mir.ty(*src) == MirTy::HeapRef => *dest,
                 MirInst::Bin {
                     dest, ty: MirTy::I64,
                     op: MirBinOp::Add | MirBinOp::Sub | MirBinOp::Mul | MirBinOp::Div
@@ -58,7 +61,13 @@ pub fn write_mapped(
                 | MirInst::HostInvoke { dest, .. } => *dest,
                 _ => continue,
             };
-            if let Some(loc) = position(mir.op_loc(dest)) {
+            // Counting inserts retain/release nodes after source mapping.
+            // Attribute these to the exit they implement, then the entry.
+            let origin = position(mir.op_loc(dest)).or_else(|| match inst {
+                MirInst::RcInc { .. } | MirInst::RcDec { .. } => position(mir.term_loc(block)).or(entry),
+                _ => None,
+            });
+            if let Some(loc) = origin {
                 record(key(id, dest)?, loc)?;
             }
         }

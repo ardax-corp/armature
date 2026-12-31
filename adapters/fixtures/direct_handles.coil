@@ -1,0 +1,50 @@
+use io::sync::println;
+
+#[inline(never)]
+fn pick_handle(bool first, string a, string b) -> string {
+    return if first {
+        a
+    } else {
+        b
+    };
+}
+
+#[inline(never)]
+fn relay_handle(bool first, string a, string b) -> string {
+    return pick_handle(first, a, b);
+}
+
+#[inline(never)]
+fn handle_length(Vec<int> items) -> int {
+    return items.len();
+}
+
+#[inline(never)]
+fn handle_fits(Vec<int> items, int n) -> bool {
+    return n <= handle_length(items);
+}
+
+#[inline(never)]
+fn pick_items(bool first, Vec<int> a, Vec<int> b) -> Vec<int> {
+    return if first {
+        a
+    } else {
+        b
+    };
+}
+
+fn main() {
+    let n = 0;
+    while n < 3 {
+        let a = "left" + n.show();
+        let b = "right" + n.show();
+        println(relay_handle(n == 0, a, b))?;
+        println(pick_handle(n == 1, a, b))?;
+        let items: Vec<int> = [n, n];
+        println(handle_fits(items, n).show())?;
+        println(handle_length(items).show())?;
+        let more: Vec<int> = [n];
+        println(handle_length(pick_items(n == 1, items, more)).show())?;
+        n += 1;
+    }
+}

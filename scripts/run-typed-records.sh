@@ -14,7 +14,7 @@ for flags in 0 3; do
     done
 done
 if [[ ${3:-} == --direct ]]; then
-    for name in extern_bool extern_integers extern_void extern_ptr; do
+    for name in extern_bool extern_integers extern_void extern_ptr direct_handles; do
         output="$fixtures/$arch-$name.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror "tests/$name.c" "$fixtures/$arch-$name.o" -o "$output"
         "$output"

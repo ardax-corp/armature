@@ -92,9 +92,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    accepts format 35 from a compiler host. An optional [source path](docs/coil.md#compile-from-source-without-creating-an-archive)
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
-   bypasses format 35 for scalar groups including checked arithmetic and
-   optional math calls and [fixed C imports](docs/coil.md#link-a-scalar-c-extern).
-   Extend it to managed calls while preserving source locations.
+   bypasses format 35 for checked scalar arithmetic, optional math calls,
+   [fixed C imports](docs/coil.md#link-a-scalar-c-extern) and
+   [managed handle calls](docs/coil.md#pass-managed-handles-directly)
+   including borrowed and consuming selectors and vector lengths.
+   Extend it to allocation, mutation and cleanup while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)

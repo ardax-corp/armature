@@ -1109,7 +1109,8 @@ accepted in place of `--source FILE.coil`. It is decoded once and the
 selected bodies then use the same typed path.
 
 The experimental producer accepts single-result functions with
-`int`, `float` and `bool` machine types. Supported operations include
+`int`, `float` and `bool` machine types, plus opt-in
+[opaque handles](#pass-managed-handles-directly). Supported operations include
 constants, scalar comparisons, logical negation, integer AND/OR/XOR,
 floating addition, subtraction, multiplication, division and negation,
 direct calls, branches, joins and loops.
@@ -1182,8 +1183,8 @@ validity and lifetime. Direct linkage bypasses Coil's dynamic loader.
 The host accepts only the recognized loader setup and cleanup, and
 rejects variadic calls, by-value structs and unrelated cleanup.
 
-The exact compiled MIR determines eligibility. Managed operations,
-indirect calls, multiword results, cleanup bodies and panic
+The exact compiled MIR determines eligibility. Managed allocation,
+indirect calls, multiword results, general cleanup bodies and panic
 propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit
 `--typed` to use the existing format 35 path when it supports that group.
@@ -1193,6 +1194,62 @@ Run `scripts/check-direct.sh --cross` after building the host to compare
 both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
 for host execution and cross-emission only. Set `COIL` to the matching
 compiler binary if it is outside your path.
+
+### Pass managed handles directly
+
+Use `--typed` with the hooks below for reference-counted Coil source or
+archives compiled with the default `--memory rc`. Supply only the hooks
+needed by the selected functions and their callees. Each symbol must be
+distinct. The [opaque handle contract](handoff.md#opaque-handles-18)
+uses a 64-bit word (`H`) for every managed argument and result. The host
+owns the object representation and provides these C functions.
+
+| Option | Prototype | Required behavior |
+| --- | --- | --- |
+| `--retain-return keep` | `H keep(H h)` | Acquire one owner and return the same word |
+| `--release drop` | `void drop(H h)` | Consume exactly one owner |
+| `--array-len size_of` | `int64_t size_of(H h)` | Borrow a vector and return its logical element count |
+
+The hooks must return normally. These ordinary C calls have no implicit
+runtime context. Use wrappers if your runtime needs one. In particular,
+`coil_native_rc` takes three arguments and cannot be passed directly as
+`keep` or `drop`. For the context-first runtime ABI, see
+[the archive runtime path](#retain-through-coils-native-runtime).
+
+A regular entry borrows its managed inputs for the duration of the call.
+A compiler-generated `$own` entry consumes one owner per managed parameter.
+When two such arguments alias, provide two independent owners. A managed
+result transfers one owner to the caller. Release it once when finished.
+For example, `pick_items` retains the selected vector, while
+`pick_items$own` releases the unselected vector and transfers the other
+reference directly.
+
+After [building the host](#build-and-try-the-rust-host), run this
+[example](../adapters/fixtures/direct_handles.coil) on x86-64 Linux.
+Quote the function list to preserve the dollar sign.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_handles.coil 'relay_handle,handle_fits,pick_items,pick_items$own' \
+    x86_64 --typed --retain-return test_retain --release test_release \
+    --array-len test_length --optimize --debug-lines --unwind-tables >target/direct-handles.o
+cc -std=c11 -O2 tests/direct_handles.c target/direct-handles.o -o target/direct-handles
+target/direct-handles
+```
+
+The [test host](../tests/direct_handles.c) uses opaque tokens and checks
+both aliasing and independent owners. The direct path supports borrowed
+vector lengths, unconditional releases, retains immediately before
+returning the same reference, and calls forwarding managed arguments
+or results. It rejects managed phi nodes, guarded reference counts,
+implicit cleanup and checks that could trap with live owners. A missing
+hook fails compilation before any object is written.
+
+Run `scripts/check-direct-handles.sh --cross` to also exercise a mixed
+link against the real Coil runtime on x86-64 Linux and run token checks
+under AArch64 and RV64 QEMU. The [test bridge](../tests/direct_handles_bridge.S)
+depends on the toolkit's private entry convention and assumes a single
+active context.
 
 ### Use captured bodies in a Rust driver
 

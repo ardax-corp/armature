@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Exercise the typed ownership contract with opaque tokens and real Coil objects.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d target/direct-handles.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+host=target/archive-build/debug/armature-inprocess
+src=adapters/fixtures/direct_handles.coil
+stdlib=${COIL_STDLIB:-../coil-stdlib/src}
+coil=${COIL:-coil}
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+roots='relay_handle,handle_fits,pick_items,pick_items$own'
+hooks=(--typed --retain-return test_retain --release test_release --array-len test_length)
+
+for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+    opts=("$roots" "$arch" "${hooks[@]}" --optimize --debug-lines --unwind-tables)
+    "$host" "$work/input.ccoil" "${opts[@]}" >"$work/$arch.o"
+    if [[ $arch != *-* ]]; then
+        python3 - "$arch" "$work/$arch.o" <<'PYTHON'
+import subprocess
+import sys
+from collections import Counter
+
+arch, obj = sys.argv[1:]
+def rows(option):
+    return [s.split() for s in subprocess.check_output(["readelf", option, obj], text=True).splitlines()]
+
+lines = {int(r[2], 0): int(r[1]) for r in rows("-wL")
+         if len(r) >= 3 and r[0].endswith("direct_handles.coil") and r[1].isdigit()}
+expected = Counter({("pick_handle", 14): 1, ("handle_length", 24): 1, ("test_length", 19): 1,
+                    ("test_retain", 5): 2, ("test_retain", 29): 2, ("test_release", 29): 2})
+calls = Counter((r[4], lines[int(r[0], 16) - (arch == "x86_64")]) for r in rows("-Wr")
+                if len(r) >= 5 and r[4] in {name for name, line in expected})
+assert calls == expected, calls
+PYTHON
+    fi
+    if [[ $arch == x86_64 ]]; then
+        "$host" --source --root "$stdlib" "$src" "${opts[@]}" >"$work/source.o"
+        cmp "$work/source.o" "$work/$arch.o"
+    fi
+    if [[ $arch == x86_64 || ( ${1:-} == --cross && $arch != *-* ) ]]; then
+        "$host" "$work/input.ccoil" "$roots" "$arch" "${hooks[@]}" >"$work/plain.o"
+        for obj in "$work/plain.o" "$work/$arch.o"; do
+            scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/direct_handles.c "$obj"
+        done
+    fi
+    if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
+        mkdir -p "$ARMATURE_TYPED_FIXTURES"
+        cp "$work/$arch.o" "$ARMATURE_TYPED_FIXTURES/$arch-direct_handles.o"
+    fi
+done
+
+reject() {
+    local reason=$1
+    shift
+    if "$host" "$@" --typed >"$work/bad.o" 2>"$work/error"; then
+        echo "accepted invalid handle contract, expected $reason" >&2
+        exit 1
+    fi
+    test ! -s "$work/bad.o"
+    grep -Fq -- "$reason" "$work/error" || { cat "$work/error" >&2; exit 1; }
+}
+reject 'explicit handle hooks' "$work/input.ccoil" pick_items x86_64
+reject 'requires --retain-return' "$work/input.ccoil" pick_items x86_64 --release drop
+reject 'requires --release' "$work/input.ccoil" 'pick_items$own' x86_64 --retain-return keep
+reject 'requires --array-len' "$work/input.ccoil" handle_fits x86_64 --release drop
+reject 'conflicting import' "$work/input.ccoil" pick_items x86_64 --retain-return same --release same
+reject 'conflicts with import' "$work/input.ccoil" pick_items x86_64 --retain-return pick_items
+"$coil" compile --memory none "${args[@]}" -o "$work/none.ccoil"
+reject 'reference-counted Coil MIR' "$work/none.ccoil" pick_items x86_64 --retain-return keep
+
+# Redirect five private entries in a disposable object. The context shim is
+# specific to this toolkit, independent of the target-neutral hook signatures.
+"$coil" package --release --emit obj "${args[@]}" -o "$work/program.o"
+python3 testing/runtime_symbols.py "$work/program.o" relay_handle pick_handle handle_length handle_fits 'pick_items$own' >"$work/ids"
+mapfile -t ids <"$work/ids"
+macros=(RELAY PICK LENGTH FITS TAKE)
+expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len)
+weaken=()
+defines=()
+for i in "${!ids[@]}"; do
+    expose+=("--globalize-symbol=${ids[i]}")
+    weaken+=("--weaken-symbol=${ids[i]}")
+    defines+=("-D${macros[i]}=${ids[i]}")
+done
+objcopy "${expose[@]}" "$work/program.o" "$work/exposed.o"
+objcopy "${weaken[@]}" "$work/exposed.o" "$work/runtime.o"
+cc "${defines[@]}" tests/direct_handles_bridge.S tests/direct_handles_runtime.c \
+    "$work/runtime.o" "$work/x86_64.o" -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -o "$work/mixed"
+"$work/mixed" >"$work/output" 2>"$work/counts"
+grep -Fxq 'retains 6 releases 3 lengths 9' "$work/counts" || { cat "$work/counts" >&2; exit 1; }
+for engine in native wasm; do
+    "$coil" --engine "$engine" "${args[@]}" >"$work/$engine"
+    diff -u "$work/$engine" "$work/output"
+done
+echo "direct handle calls matched native and Wasm"

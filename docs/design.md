@@ -178,6 +178,23 @@ loop needs no iterative dataflow pass. Ordinary scalar groups skip these
 checks. Opaque handles become I64 operands in core IR. They carry no
 implicit uniqueness, alias or purity guarantees.
 
+The [direct producer](coil.md#pass-managed-handles-directly) maps
+`HeapRef` parameters to borrows or to owners for consuming twins.
+A retained return uses the retain hook's result ID. The original
+borrow stays borrowed and the MIR unit token has no usable handle ID.
+An owned call result can pass directly to the return terminator. An
+inserted count operation without its own source span uses the block
+terminator's location when known, then the entry anchor.
+
+For [the retained selector fixture](../adapters/fixtures/retained.coil)
+with `--optimize --unwind-tables`, the direct and format 35 paths produced
+byte-identical Linux objects. The measured `choose_text` and `sign_text`
+sizes were 48 and 84 bytes on x86-64, 52 and 84 on AArch64 and 88 and
+140 on RV64. The [mixed runtime test](../scripts/check-direct-handles.sh)
+redirects five compiled entries and checks six retains, three releases
+and nine lengths against actual Coil objects, with output compared to
+the native and Wasm engines.
+
 The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
 The table counts dynamic operations during one `typed_attempt` call,
 excluding setup and teardown. A move to fresh storage on every append

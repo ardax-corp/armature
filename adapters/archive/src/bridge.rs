@@ -105,15 +105,15 @@ impl Backend {
 
     pub fn compile_typed(
         &mut self, bodies: &[NativeBody], debug: Option<&common::ProgramDebug>,
-        target: &str, handler: &str, optimize: bool, tables: bool, libm: bool,
-        bindings: &crate::externs::Bindings, memory: bool,
+        target: &str, handler: &str, optimize: bool, tables: bool,
+        imports: &crate::typed::Imports,
     ) -> Result<Vec<u8>, String> {
         let (target, mut names) = Self::arguments(bodies, target)?;
         let report = !handler.is_empty();
         if report && (handler.contains([',', '\0', '\n', '\r']) || bodies.iter().any(|b| b.name == handler)) {
             return Err("expected a separate trap reporter symbol".into());
         }
-        let group = crate::typed::Group::encode(bodies, debug.is_some(), report, libm, bindings, memory)?;
+        let group = crate::typed::Group::encode(bodies, debug.is_some(), report, imports)?;
         if report || !group.imports.is_empty() {
             let mut list = names.into_bytes();
             if report {

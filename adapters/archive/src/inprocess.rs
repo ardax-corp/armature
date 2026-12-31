@@ -27,17 +27,15 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory]] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL]] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
     let mut tables = false;
     let mut lines = false;
     let mut typed = false;
-    let mut libm = false;
-    let mut bindings = externs::Bindings::default();
+    let mut imports = typed::Imports::default();
     let mut libc = false;
-    let mut memory = false;
     let mut options = options.iter().enumerate();
     while let Some((i, option)) = options.next() {
         match option.as_str() {
@@ -45,29 +43,36 @@ fn run() -> Result<(), String> {
             "--unwind-tables" => tables = true,
             "--typed" => typed = true,
             "--allow-libc" => libc = true,
-            "--allow-memory" => memory = true,
+            "--allow-memory" => imports.memory = true,
+            flag @ ("--retain-return" | "--release" | "--array-len") => {
+                let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
+                imports.hook(flag, symbol)?;
+            }
             "--extern" => {
                 let mut arg = || options.next().map(|(_, v)| v.as_str())
                     .ok_or("expected --extern NAME SYMBOL SIG");
-                bindings.add(arg()?, arg()?, arg()?)?;
+                imports.bindings.add(arg()?, arg()?, arg()?)?;
             }
-            "--libm" => libm = true,
+            "--libm" => imports.libm = true,
             "--debug-lines" => lines = true,
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
-    if !typed && (!bindings.is_empty() || libc || memory) {
-        return Err("extern options require --typed in the in-process host".into());
+    if !typed && (!imports.bindings.is_empty() || libc || imports.memory || imports.managed()) {
+        return Err("foreign and handle options require --typed in the in-process host".into());
     }
-    if libm && !typed {
+    if imports.libm && !typed {
         return Err("--libm requires --typed in the in-process host".into());
     }
     let (bodies, ids, debug) = if source {
-        frontend::compile(path, target, roots, lines, typed, libc)?
+        frontend::compile(path, target, roots, lines, typed, libc, imports.managed())?
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
+        if imports.managed() && program.memory != common::MemoryStrategy::Counting {
+            return Err("handle hooks require reference-counted Coil MIR".into());
+        }
         let (bodies, ids) = archive::decode_executable(&program.native_mir, program.memory)?;
         let debug = if lines {
             program.debug
@@ -82,7 +87,7 @@ fn run() -> Result<(), String> {
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
-        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, libm, &bindings, memory)
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, &imports)
             .map_err(|e| format!("typed handoff: {e}"))?
     } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?
