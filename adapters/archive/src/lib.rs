@@ -121,14 +121,29 @@ fn run(
     })
 }
 
+// Keep small leaves together, but bound the transient typed stream for
+// large ones. Always make progress, including for a single oversized MIR.
+fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
+    let mut remaining = 16_384usize;
+    for (i, &id) in indices.iter().take(128).enumerate() {
+        let values = bodies.get(id).map_or(0, |body| body.mir.types.len());
+        if values > remaining { return i.max(1); }
+        remaining -= values;
+    }
+    indices.len().min(128)
+}
+
 fn compile(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, package: bool,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
-    // Bound the lifetime of temporary MIR copies and object data. Use local
+    // Bound the size of temporary typed groups and object data. Use local
     // names independent of Coil paths, overloads, labels and duplicate requests.
-    for batch in indices.chunks(128) {
+    let mut pending = indices;
+    while !pending.is_empty() {
+        let (batch, rest) = pending.split_at(batch_len(bodies, pending));
+        pending = rest;
         let mut selected = Vec::new();
         let mut slots = Vec::new();
         for &id in batch {
@@ -139,9 +154,7 @@ fn compile(
                 Ok((body, sites)) => {
                     slots.push((results.len(), sites));
                     results.push(Err(String::new()));
-                    selected.push(NativeBody {
-                        name: format!("leaf_{}", selected.len()), entry: None, mir: body.mir.clone(),
-                    });
+                    selected.push(body);
                 }
             }
         }
@@ -150,12 +163,13 @@ fn compile(
             Some(host) => host,
             None => backend.insert(bridge::Backend::new()?),
         };
-        let mut imports = typed::Imports::default();
-        if slots.iter().any(|(_, sites)| !sites.is_empty()) {
-            imports.guard_status = slots.iter().map(|(_, sites)| !sites.is_empty()).collect();
-        }
-        let object = host.compile_typed(&selected, None, arch, "", optimize, false, 0, &imports)?;
-        let names: Vec<_> = selected.into_iter().map(|b| b.name).collect();
+        let names: Vec<_> = (0..selected.len()).map(|i| format!("leaf_{i}")).collect();
+        let status = if package {
+            slots.iter().map(|(_, sites)| !sites.is_empty()).collect()
+        } else {
+            Vec::new()
+        };
+        let object = host.compile_verified_leaves(&selected, &names, status, arch, optimize)?;
         let leaves = leaf_object::extract(&object, arch, &names)?;
         if leaves.len() != slots.len() { return Err("incomplete leaf object".into()); }
         for ((slot, sites), leaf) in slots.into_iter().zip(leaves) {
@@ -207,6 +221,29 @@ mod tests {
             f.blocks.push(b);
         }
         body
+    }
+
+    #[test]
+    fn borrowed_leaf_batches_match_detached_bodies_with_duplicate_labels_and_requests() {
+        let mut checked = split_checked();
+        let mut plain = binary(MirTy::I64, Bin::Xor);
+        checked.entry = Some(compiler::native_mir::Label(42));
+        plain.entry = checked.entry;
+        let selected = [&checked, &plain, &checked];
+        let status: Vec<_> = selected.iter()
+            .map(|body| !eligible(body, true).unwrap().is_empty()).collect();
+        // Reproduce the previous detached group as an independent reference.
+        let detached: Vec<_> = selected.iter().enumerate().map(|(i, body)| NativeBody {
+            name: format!("leaf_{i}"), entry: None, mir: body.mir.clone(),
+        }).collect();
+        let mut options = typed::Imports::default();
+        options.guard_status = status.clone();
+        let reference = typed::Group::encode(&detached, false, false, &options, "x86_64", true).unwrap();
+        let group = typed::Group::encode_verified_leaves(&selected, status, "x86_64", true).unwrap();
+        assert_eq!(group.words, reference.words);
+        let leaves = compile_package_leaves(&[plain, checked], &[1, 0, 1], "x86_64", true).unwrap();
+        assert_eq!(leaves[0].as_ref().unwrap().code.bytes, leaves[2].as_ref().unwrap().code.bytes);
+        assert!(leaves[1].as_ref().unwrap().sites.is_empty());
     }
 
     #[test]
@@ -388,6 +425,17 @@ mod tests {
                 for result in results { assert!(!result.unwrap().bytes.is_empty()); }
             }
         }
+    }
+
+    #[test]
+    fn batches_limit_value_count_without_refusing_large_bodies() {
+        let mut bodies = [binary(MirTy::I64, Bin::Xor), binary(MirTy::I64, Bin::Add)];
+        bodies[1].mir.types.resize(1024, MirTy::I64);
+        assert_eq!(batch_len(&bodies, &[0; 129]), 128);
+        assert_eq!(batch_len(&bodies, &[1; 128]), 16);
+        bodies[1].mir.types.resize(16_385, MirTy::I64);
+        assert_eq!(batch_len(&bodies, &[1, 0]), 1);
+        assert_eq!(batch_len(&bodies, &[0, usize::MAX, 1]), 2);
     }
 
     #[test]

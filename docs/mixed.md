@@ -107,7 +107,10 @@ Results follow index order, including repeated requests. Each successful
 declines one body. An outer error rejects the request as a whole. Install
 code only after validating the results and preserve the host implementation
 for every refusal. The adapter uses a scoped worker to avoid replacing the
-calling thread's runtime and limits temporary object batches to 128 bodies.
+calling thread's runtime. It borrows the input MIR and verifies each
+requested body once. Temporary object batches contain at most 128 requests
+and normally at most 16,384 MIR values. A larger individual request gets
+a batch of its own. The example compiler separately limits frame size.
 
 The host owns ABI selection, entry wrappers, instrumentation, runtime
 state and linking. The [example integration](../adapters/mixed/leaves.rs)
@@ -157,3 +160,25 @@ scalar return type. Other hosts can choose their own reporting policy.
 The ELF reader rejects text relocations.
 It relies on the trusted producer for instruction semantics. These raw
 bodies carry no external data, source records or unwind tables.
+
+## Measure batch memory on Linux
+
+After building the shared library, use the same Coil source checkout as
+above. The archive preparation script reads the checkout's working tree.
+
+```sh
+scripts/prepare-archive.sh
+LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+  cargo run --manifest-path target/archive-driver/Cargo.toml \
+    --target-dir target/archive-build --no-default-features \
+    --features leaves --example leaf-batch
+```
+
+The [probe](../adapters/archive/examples/leaf-batch.rs) requests one
+1,024-value function 128 times so the caller's input storage stays fixed.
+It times the provider call and reads the process peak resident memory
+(`VmHWM`) from Linux. This includes the shared library and excludes Cargo
+and the Coil frontend. On one x86-64 Linux host, median peak memory across
+three runs fell from 39.0 MiB with cloned MIR and fixed 128-body batches
+to 23.1 MiB with borrowed MIR and the value budget. Both versions emitted
+791,808 bytes of code. Results depend on the host, compiler and workload.

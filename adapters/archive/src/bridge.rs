@@ -137,13 +137,11 @@ impl Backend {
             }
             names = CString::new(list).map_err(|_| "invalid import name")?;
         }
-        let words = group.words.as_ptr();
-        let count = group.words.len() as i64;
         let flags = i64::from(optimize) | (i64::from(tables) << 1)
             | (i64::from(imports.memory) << 2) | (i64::from(jobs) << 16);
         // All exports borrow aligned words synchronously. Map call and trap origins
         // after the encoder has assigned absolute instruction positions.
-        let handle = if let Some(debug) = debug {
+        let map = if let Some(debug) = debug {
             let mut rows = Vec::new();
             crate::locations::write_mapped(&mut rows, bodies, debug, true, &group.dispatch_sites, |id, dest| {
                 let key = (id, dest);
@@ -152,7 +150,30 @@ impl Backend {
                 let extra = group.extra_sites.get(&key).copied().unwrap_or([0; 3]);
                 Ok(std::iter::once(site).chain(extra).filter(|&v| v != 0))
             })?;
-            let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
+            Some(CString::new(rows).map_err(|_| "embedded NUL in source map")?)
+        } else {
+            None
+        };
+        self.submit_typed(&target, &names, group, flags, map.as_deref())
+    }
+
+    #[cfg(feature = "leaves")]
+    pub(crate) fn compile_verified_leaves(
+        &mut self, leaves: &[&NativeBody], names: &[String], status: Vec<bool>,
+        arch: &str, optimize: bool,
+    ) -> Result<Vec<u8>, String> {
+        let target = CString::new(arch).map_err(|_| "invalid target")?;
+        let names = CString::new(names.join(",")).map_err(|_| "invalid leaf name")?;
+        let group = crate::typed::Group::encode_verified_leaves(leaves, status, arch, optimize)?;
+        self.submit_typed(&target, &names, group, i64::from(optimize), None)
+    }
+
+    fn submit_typed(
+        &mut self, target: &CStr, names: &CStr, group: crate::typed::Group, flags: i64, map: Option<&CStr>,
+    ) -> Result<Vec<u8>, String> {
+        let words = group.words.as_ptr();
+        let count = group.words.len() as i64;
+        let handle = if let Some(map) = map {
             unsafe {
                 armature_compile_typed_debug_v1(
                     target.as_ptr(), names.as_ptr(), words, count, flags, map.as_ptr(),

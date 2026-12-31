@@ -13,3 +13,5 @@ mkdir -p target/archive-driver/src
 ln -sfnT "$(realpath "$source_dir")" target/archive-driver/coil-lang
 cp adapters/archive/Cargo.toml "$source_dir/Cargo.lock" target/archive-driver/
 cp adapters/archive/src/*.rs target/archive-driver/src/
+mkdir -p target/archive-driver/examples
+cp adapters/archive/examples/leaf-batch.rs target/archive-driver/examples/

@@ -638,10 +638,29 @@ impl Group {
     pub fn encode(
         bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
+        Self::encode_group(bodies, &[], lines, report, imports, arch, optimize)
+    }
+
+    // The mixed AOT provider already verified each MIR and proved there are
+    // no calls. Keep archive labels, callback indices and imports out of it.
+    #[cfg(feature = "leaves")]
+    pub(crate) fn encode_verified_leaves(
+        leaves: &[&NativeBody], status: Vec<bool>, arch: &str, optimize: bool,
+    ) -> Result<Self, String> {
+        let imports = Imports { guard_status: status, ..Default::default() };
+        Self::encode_group(&[], leaves, false, false, &imports, arch, optimize)
+    }
+
+    fn encode_group(
+        bodies: &[NativeBody], verified: &[&NativeBody], lines: bool, report: bool,
+        imports: &Imports, arch: &str, optimize: bool,
+    ) -> Result<Self, String> {
+        let definitions = || bodies.iter().chain(verified.iter().copied()).enumerate();
+        let count = bodies.len() + verified.len();
         imports.check_options(optimize)?;
         let mut group = Self {
             generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(),
-            words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
+            words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, count as i64, report as i64],
             sites: HashMap::new(),
             extra_sites: HashMap::new(),
         };
@@ -674,7 +693,7 @@ impl Group {
         let named = if imports.callbacks.is_empty() { named::Plan::default() }
             else { imports.functions.plan(bodies, &imports.callbacks)? };
         let mut labels = HashMap::new();
-        for (i, body) in bodies.iter().enumerate() {
+        for (i, body) in definitions() {
             let f = &body.mir;
             let factory = named.factories.contains_key(&i);
             let result = f.ret_ty.ok_or_else(|| format!("{}: missing primary result", body.name))?;
@@ -703,7 +722,7 @@ impl Group {
             } else {
                 group.words.push(tag(result, true)?);
             }
-            if let Some(label) = body.entry {
+            if verified.is_empty() && let Some(label) = body.entry {
                 labels.insert(label.0, Callee {
                     index: i as i64, result, high: f.ret_hi_ty, option_tag: literal_tags(f),
                 });
@@ -783,7 +802,7 @@ impl Group {
             try_keep: group.hook(&imports.try_keep, TRY_OWNER, &[ON_SUCCESS])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
-        for (i, body) in bodies.iter().enumerate() {
+        for (i, body) in definitions() {
             calls.reporter = if imports.guard_status.get(i) == Some(&true) { -2 } else { reporter };
             let features = group.body(&body.mir, i, lines, owning(&body.name), &mut calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
