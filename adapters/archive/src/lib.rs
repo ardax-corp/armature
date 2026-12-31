@@ -5,7 +5,7 @@
 mod cleanup;
 mod leaf_object;
 mod package_group;
-pub use package_group::{compile_package_group, PackageGroup};
+pub use package_group::{compile_package_group, compile_package_result_group, PackageGroup};
 mod raw;
 
 // The shared producer also has entry points for the archive CLI, debug
@@ -44,7 +44,7 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled, Functions, Results, Group }
+enum Mode { Plain, Package, Unpolled, Functions, Results, Group, ResultGroup }
 
 pub use typed::package_output_words;
 
@@ -54,10 +54,12 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         return Err("requires debug or coverage instrumentation".into());
     }
     let scalar = typed::live_calls::scalar;
-    let pairs = matches!(mode, Mode::Functions | Mode::Results);
+    let group = matches!(mode, Mode::Group | Mode::ResultGroup);
+    let wide = matches!(mode, Mode::Results | Mode::ResultGroup);
+    let pairs = mode == Mode::Functions || wide;
     if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
         || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty))
-        || (!f.ret_more_tys.is_empty() && (mode != Mode::Results || !f.ret_more_tys.iter().copied().all(scalar)))
+        || (!f.ret_more_tys.is_empty() && (!wide || !f.ret_more_tys.iter().copied().all(scalar)))
         || f.params.iter().any(|&p| !scalar(f.ty(p)))
     {
         return Err("unsupported scalar parameter or result signature".into());
@@ -67,8 +69,11 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     if mode != Mode::Plain {
         let loops = matches!(mode, Mode::Unpolled | Mode::Functions | Mode::Results);
         let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
-            if mode == Mode::Group {
-                return matches!(inst, MirInst::Call { dest_hi: None, dest_more, .. } if dest_more.is_empty());
+            if group {
+                // The full signature is checked against the selected callee
+                // once the group's label map has been built.
+                return matches!(inst, MirInst::Call { dest_hi, dest_more, .. }
+                    if wide || (dest_hi.is_none() && dest_more.is_empty()));
             }
             let dest = match inst {
                 MirInst::Bin {
@@ -89,7 +94,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         if package_output_words(f, !sites.is_empty()) != 0 {
             typed::check_pair_buffer(f)?;
         }
-        if mode == Mode::Group || (loops && f.blocks.len() > 1) {
+        if group || (loops && f.blocks.len() > 1) {
             // Ordinary MIR verification permits later definitions for phi
             // operands. Check they are actually available on each backedge.
             f.verify_dominance()?;
@@ -251,6 +256,7 @@ fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::typed::two_slot;
     use compiler::native_mir::{BlockId, MirBlock, MirConst, MirFunc, Terminator};
 
     fn binary(ty: MirTy, op: Bin) -> NativeBody {
@@ -371,23 +377,6 @@ mod tests {
         assert!(results.iter().all(Result::is_err));
     }
 
-    // The compiler exports the layout field but keeps its TwoSlot variant
-    // private. Locate the discriminant through two public layout constructors
-    // and round-trip a TwoSlot (archive tag 1) without assuming byte offsets.
-    fn two_slot(mut body: NativeBody) -> NativeBody {
-        use compiler::native_mir::archive;
-        let encode = |b: &NativeBody| archive::encode(std::slice::from_ref(b), &Default::default(), &[]);
-        let mut bytes = encode(&body);
-        body.mir.ret_layout = MirTy::NicheOpt.layout();
-        let other = encode(&body);
-        let mut changed = bytes.iter_mut().zip(other).filter(|(a, b)| **a != *b);
-        let (layout, tag) = changed.next().unwrap();
-        assert_eq!((*layout, tag), (0, 2));
-        *layout = 1;
-        assert!(changed.next().is_none());
-        archive::decode(&bytes).unwrap().0.pop().unwrap()
-    }
-
     fn pair_body(low: MirTy, high: MirTy, checked: bool) -> NativeBody {
         let mut f = MirFunc::new("pair");
         f.params = (0..4).map(ValueId).collect();
@@ -492,6 +481,47 @@ mod tests {
             assert!(results[0].as_ref().unwrap().sites.is_empty());
             assert!(results[1].is_err());
             assert_eq!(results[2].as_ref().unwrap().sites, [ValueId(4)]);
+        }
+    }
+
+    #[test]
+    fn result_groups_forward_all_fields_across_block_edges_with_a_separate_output() {
+        use compiler::native_mir::{Label, MAX_CALL_RET_MORE};
+        for n in [0, 1, MAX_CALL_RET_MORE] {
+            let mut callee = pair_body(MirTy::F64, MirTy::Bool, false);
+            callee.entry = Some(Label(7));
+            let f = &mut callee.mir;
+            let fields: Vec<_> = (0..n).map(|i| ValueId((i % 4) as u32)).collect();
+            f.ret_more_tys = fields.iter().map(|&v| f.ty(v)).collect();
+            f.blocks[0].term = Some(Terminator::Return {
+                lo: Some(ValueId(2)), hi: Some(ValueId(3)), more: fields,
+            });
+            let mut caller = callee.clone();
+            caller.entry = None;
+            let g = &mut caller.mir;
+            let more: Vec<_> = (6..6 + n as u32).map(ValueId).collect();
+            g.types.extend([MirTy::F64, MirTy::Bool]);
+            g.types.extend_from_slice(&g.ret_more_tys);
+            g.blocks[0].insts.push(MirInst::Call {
+                target: Label(7), args: g.params.clone(), dest: ValueId(4),
+                dest_hi: Some(ValueId(5)), dest_more: more.clone(),
+            });
+            g.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+            let mut exit = MirBlock::new(BlockId(1));
+            exit.term = Some(Terminator::Return {
+                lo: Some(ValueId(4)), hi: Some(ValueId(5)), more,
+            });
+            g.blocks.push(exit);
+            let bodies = [caller, callee];
+            assert!(compile_package_group(&bodies, &[0, 1], "x86_64", false).is_err());
+            assert!(eligible(&bodies[0], Mode::Results).is_err());
+            for target in leaf_object::TARGETS {
+                for optimize in [false, true] {
+                    let group = compile_package_result_group(&bodies, &[1, 0], target.arch, optimize).unwrap();
+                    assert_eq!(group.offsets.len(), 2);
+                    assert!(group.offsets[1] > 0 && group.offsets[1] < group.bytes.len());
+                }
+            }
         }
     }
 

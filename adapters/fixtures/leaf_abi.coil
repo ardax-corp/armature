@@ -80,6 +80,49 @@ fn group_run(int x, int y, bool flag, float a, float b) -> float {
     };
 }
 
+#[inline(never)]
+fn result_pair(bool flag, float value) -> (bool, float) {
+    return (!flag, value);
+}
+
+#[inline(never)]
+fn result_three(int key, bool flag, float value) -> (float, bool, int) {
+    return (value, flag, key);
+}
+
+#[inline(never)]
+fn result_packet(
+    int a,
+    int b,
+    int c,
+    int d,
+    int e,
+    int f,
+    int g,
+    bool flag,
+    float x,
+    float y,
+) -> (float, bool, int, float, bool) {
+    return (y, !flag, a ^ b ^ c ^ d ^ e ^ f ^ g, x, flag);
+}
+
+// The first packet must survive reusing the outgoing stack arguments and
+// result area for the second packet. The final call produces words 13..15.
+#[inline(never)]
+fn result_run(
+    int a,
+    int b,
+    float x,
+    float y,
+    bool flag,
+) -> (float, bool, int, float, bool, float, bool, int, float, bool, bool, float, float, bool, int) {
+    let (a0, a1, a2, a3, a4) = result_packet(a, 1, 2, 4, 8, 16, 32, flag, x, y);
+    let (b0, b1, b2, b3, b4) = result_packet(b, 2, 4, 8, 16, 32, 64, a1, y, x);
+    let (c0, c1) = result_pair(a4, a3);
+    let (d0, d1, d2) = result_three(a2 ^ b2, b4, b3);
+    return (a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, c0, c1, d0, d1, d2);
+}
+
 fn main() {
     let (sum, high) = abi_checked(41, 1, 3.5);
     let (flag, value) = abi_plain(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, false), high);
@@ -87,6 +130,8 @@ fn main() {
     let (first, second, key, fourth, last) = abi_wide(sum, value, flag, -1.25);
     let (x, y, active, z, code) = abi_wide_checked(key, 1, last, first, 1, 2, 4, 8, 16, fourth);
     println(second.show() + x.show() + y.show() + active.show() + z.show() + code.show())?;
+    let (p, q, r, s, t, u, v, w, j, k, l, m, n, o, h) = result_run(key, sum, value, first, flag);
+    println(p.show() + q.show() + h.show())?;
     println(sum.show())?;
     println(flag.show())?;
     println(abi_float(value, 1.5).show())?;

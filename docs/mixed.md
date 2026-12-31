@@ -278,10 +278,34 @@ fn build(bodies: &[NativeBody]) -> Result<PackageGroup, String> {
 The input must contain at least one definition. Supply each body once.
 Each call must resolve to exactly one selected MIR label with matching
 parameter and result types. Calls may go forward or backward in the
-selection. Recursion, loops, checked operations, managed values, external
-dependencies and multiple results are unsupported in this API. A refusal
-returns one error for the entire group. Keep the original implementation
-of every member in that case.
+selection. Recursion, loops, checked operations, managed values and external
+dependencies are unsupported. A refusal returns one error for the entire
+group. Keep the original implementation of every member in that case.
+
+`compile_package_group` requires a single scalar result at every call and
+entry. Use `compile_package_result_group` for a mix of single results, pairs
+and wider returns. Both APIs take the same arguments. The second checks
+every result field against its callee, including fields the caller ignores.
+
+```rust
+use armature_select::{compile_package_result_group, package_output_words, PackageGroup};
+use compiler::native_mir::NativeBody;
+
+fn build(bodies: &[NativeBody], indices: &[usize]) -> Result<(PackageGroup, Vec<usize>), String> {
+    let group = compile_package_result_group(bodies, indices, "x86_64", true)?;
+    // slots[i] gives the buffer size in words for group.offsets[i].
+    let slots = indices.iter().map(|&id| package_output_words(&bodies[id].mir, false)).collect();
+    Ok((group, slots))
+}
+```
+
+Use the [unchecked result convention](#return-multiple-scalar-fields) for
+each external call. For instance, a five-field entry returns the first
+two words in registers. Append a pointer to three aligned words for the
+remaining fields. Internal calls handle their own buffers. Calls in the
+same basic block share a stack slot sized for the largest result tail.
+The caller reads each field before reusing that slot, so a previous
+result can remain live across a later call.
 
 The output is one position-independent region of Linux x86-64, AArch64
 or RV64 LP64D code (both `riscv64` and `riscv64+v`). Copy all of `group.bytes` together to a
@@ -316,7 +340,9 @@ stack arguments, two- and five-field results, exact NaN payloads, negative
 zero and unchanged output buffers after overflow. It runs without a Coil runtime
 on the destination. All four profiles also test a direct call group
 with a Boolean stack argument and integers and doubles live across calls.
-Both RISC-V profiles exercise the scalar calling
+A second group returns 15 fields assembled from two five-field calls,
+a pair and a triple. The test checks the exact bits of every field and
+the words immediately outside the output buffer. Both RISC-V profiles exercise the scalar calling
 convention here. For vector instructions see [RISC-V](riscv64.md).
 
 ## Measure batch memory on Linux

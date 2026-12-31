@@ -171,9 +171,16 @@ impl Backend {
         let target = CString::new(arch).map_err(|_| "invalid target")?;
         let names = CString::new(names.join(",")).map_err(|_| "invalid leaf name")?;
         let group = crate::typed::Group::encode_verified_leaves(leaves, status, arch, optimize)?;
-        let memory = group.words[3] & crate::typed::FEATURE_MEMORY != 0;
-        let flags = i64::from(optimize) | (i64::from(memory) << 2);
+        let flags = Self::package_flags(&group, optimize);
         self.submit_typed(&target, &names, group, flags, None)
+    }
+
+    // Verified package MIR excludes raw memory operations. Only grant
+    // memory access when the encoder needs an output buffer or call slot.
+    #[cfg(feature = "leaves")]
+    fn package_flags(group: &crate::typed::Group, optimize: bool) -> i64 {
+        let memory = group.words[3] & crate::typed::FEATURE_MEMORY != 0;
+        i64::from(optimize) | (i64::from(memory) << 2)
     }
 
     /// Keep the result alive until both its machine code and its entry
@@ -194,7 +201,7 @@ impl Backend {
         let handle = unsafe {
             armature_compile_typed_text_v1(
                 target.as_ptr(), names.as_ptr(), group.words.as_ptr(), group.words.len() as i64,
-                i64::from(optimize),
+                Self::package_flags(&group, optimize),
             )
         };
         drop(group);

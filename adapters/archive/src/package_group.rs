@@ -22,6 +22,23 @@ pub struct PackageGroup {
 pub fn compile_package_group(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<PackageGroup, String> {
+    compile_group(bodies, indices, arch, optimize, Mode::Group)
+}
+
+/// Like [compile_package_group], with the nontrapping multi-result ABI of
+/// [crate::compile_package_results]. A host calling a wide entry must append
+/// a pointer to [crate::package_output_words] aligned words (checked = false).
+/// Internal calls supply their own storage. All calls must agree on the
+/// number, order and scalar type of every result field.
+pub fn compile_package_result_group(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<PackageGroup, String> {
+    compile_group(bodies, indices, arch, optimize, Mode::ResultGroup)
+}
+
+fn compile_group(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
+) -> Result<PackageGroup, String> {
     leaf_object::target(arch)?;
     if indices.is_empty() { return Err("empty package group".into()); }
     on_worker(|| {
@@ -30,7 +47,7 @@ pub fn compile_package_group(
         for &id in indices {
             let body = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))?;
             if !seen.insert(id) { return Err(format!("duplicate body index {id}")); }
-            eligible(body, Mode::Group).map_err(|e| format!("{}: {e}", body.name))?;
+            eligible(body, mode).map_err(|e| format!("{}: {e}", body.name))?;
             selected.push(body);
         }
         drop(seen);
@@ -90,8 +107,10 @@ mod tests {
     #[test]
     fn rejects_unresolved_recursive_and_mismatched_calls_before_codegen() {
         let reject = |bodies: &[NativeBody], ids: &[usize], reason: &str| {
-            let err = compile_package_group(bodies, ids, "x86_64", false).unwrap_err();
-            assert!(err.contains(reason), "{err}");
+            for compile in [compile_package_group, compile_package_result_group] {
+                let err = compile(bodies, ids, "x86_64", false).unwrap_err();
+                assert!(err.contains(reason), "{err}");
+            }
         };
         let one = make(1, Ty::I64, &[]);
         reject(&[], &[], "empty");

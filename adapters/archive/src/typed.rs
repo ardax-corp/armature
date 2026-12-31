@@ -69,6 +69,7 @@ const CHECK_OWNER: i64 = 6;
 const TRY_OWNER: i64 = 10;
 const ON_SUCCESS: i64 = 11;
 const SLOT: i64 = 98;
+const LOAD: i64 = 90;
 pub(crate) const STORE: i64 = 91;
 pub(crate) const FEATURE_MEMORY: i64 = 32;
 const FEATURE_MOVE: i64 = 524288;
@@ -777,7 +778,7 @@ impl Group {
             };
             let status = imports.guard_status.get(i) == Some(&true);
             let private_pair = !verified.is_empty() && f.ret_hi_ty.is_some();
-            if !f.ret_more_tys.is_empty() && (!private_pair || closed
+            if !f.ret_more_tys.is_empty() && (!private_pair
                 || f.ret_more_tys.len() > compiler::native_mir::MAX_CALL_RET_MORE
                 || !f.ret_more_tys.iter().copied().all(live_calls::scalar))
             {
@@ -1133,6 +1134,10 @@ impl Group {
             let terminal_read = access.as_ref().filter(|r| r.block == b.id);
             let mut retained = None;
             let mut option_tags = BTreeSet::new();
+            // Each wide package call consumes its out-parameter synchronously.
+            // A block-local slot dominates subsequent calls in that block,
+            // and all results are loaded into SSA before the next call.
+            let mut result_slot = None;
             let end = b.insts.len() - if switch.is_some() { 2 } else { 0 };
             for inst in &b.insts[..end] {
                 let id = |v: &ValueId| ids.get(v).copied()
@@ -1545,15 +1550,29 @@ impl Group {
                         out.extend([CALL, *dispatcher as i64, 1 + args.len() as i64, id(callee)?]);
                         for v in args { out.push(id(v)?); }
                     }
-                    Inst::Call { target, args, dest_hi, dest_more, .. } if dest_more.is_empty() => {
+                    Inst::Call { target, args, dest_hi, dest_more, .. } if package || dest_more.is_empty() => {
                         let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
                         if callee.result != f.ty(dest) || callee.high != dest_hi.map(|v| f.ty(v)) {
                             return Err(format!("call result mismatch at {dest}"));
                         }
-                        // Distinct call sites can have overlapping lifetimes.
-                        // Reserve a separate aligned slot for each result.
                         let target = calls.named.factories.get(&(callee.index as usize));
-                        let buffer = if let Some(&capture) = target {
+                        let buffer = if !dest_more.is_empty() {
+                            if dest_hi.is_none() || dest_more.len() > compiler::native_mir::MAX_CALL_RET_MORE {
+                                return Err(format!("invalid wide call at {dest}"));
+                            }
+                            // Grow the declaration to the largest result in
+                            // this block without another instruction scan.
+                            let (address, size) = *result_slot.get_or_insert_with(|| {
+                                features |= FEATURE_MEMORY | FEATURE_SLOTS;
+                                out.extend([SLOT, 0, 8]);
+                                next += 1;
+                                (next - 1, out.len() - 2)
+                            });
+                            out[size] = out[size].max(8 * dest_more.len() as i64);
+                            Some(address)
+                        } else if let Some(&capture) = target {
+                            // Factory results can overlap in lifetime and
+                            // cannot use the scalar result scratch slot.
                             if factory {
                                 // Never return a pointer to a wrapper's own stack.
                                 Some(extra.ok_or("missing factory output")?)
@@ -1584,10 +1603,22 @@ impl Group {
                         if let Some(high) = dest_hi {
                             let pair = next;
                             next += 1;
-                            for (field, v) in [(0, dest), (1, *high)] {
-                                out.extend([FIELD, pair, field]);
-                                if f.ty(v) == Ty::Bool {
-                                    out.extend([TO_BOOL, next]);
+                            for (field, v) in inst.dests().enumerate() {
+                                if field < 2 {
+                                    out.extend([FIELD, pair, field as i64]);
+                                } else {
+                                    let address = buffer.ok_or("missing wide call slot")?;
+                                    out.extend([LOAD, 3, address, 8 * (field as i64 - 2)]);
+                                }
+                                // Archive F64 pairs use native float fields.
+                                // Package pairs and buffer words use I64 bits.
+                                let convert = match f.ty(v) {
+                                    Ty::Bool => Some(TO_BOOL),
+                                    Ty::F64 if package => Some(BITCAST),
+                                    _ => None,
+                                };
+                                if let Some(op) = convert {
+                                    out.extend([op, next]);
                                     next += 1;
                                 }
                                 ids.insert(v, next);
@@ -1714,6 +1745,24 @@ impl Group {
     }
 }
 
+#[cfg(all(test, feature = "leaves"))]
+// The compiler exports the layout field but keeps its TwoSlot variant
+// private. Locate the discriminant through two public layout constructors
+// and round-trip a TwoSlot (archive tag 1) without assuming byte offsets.
+pub(crate) fn two_slot(mut body: NativeBody) -> NativeBody {
+    use compiler::native_mir::archive;
+    let encode = |b: &NativeBody| archive::encode(std::slice::from_ref(b), &Default::default(), &[]);
+    let mut bytes = encode(&body);
+    body.mir.ret_layout = Ty::NicheOpt.layout();
+    let other = encode(&body);
+    let mut changed = bytes.iter_mut().zip(other).filter(|(a, b)| **a != *b);
+    let (layout, tag) = changed.next().unwrap();
+    assert_eq!((*layout, tag), (0, 2));
+    *layout = 1;
+    assert!(changed.next().is_none());
+    archive::decode(&bytes).unwrap().0.pop().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1772,7 +1821,8 @@ mod tests {
         ]);
         assert!(Group::encode(std::slice::from_ref(&body), false, false,
             &Imports::default(), "x86_64", false).is_err());
-        assert!(Group::encode_closed(&[&body], "x86_64", false).is_err());
+        let closed = Group::encode_closed(&[&body], "x86_64", false).unwrap();
+        assert_eq!(closed.words, plain.words);
 
         body.mir.types.push(Ty::I64);
         body.mir.blocks[0].insts.push(Inst::Bin {
@@ -1798,6 +1848,66 @@ mod tests {
         assert!(encode(&body, true).is_err());
         body.mir.ret_more_tys.pop();
         assert!(encode(&body, true).is_err());
+    }
+
+    #[cfg(feature = "leaves")]
+    #[test]
+    fn package_calls_load_every_result_before_reusing_the_largest_slot() {
+        use compiler::native_mir::{Label, MirBlock};
+        let leaf = |n: usize| {
+            let mut f = MirFunc::new("repeat");
+            f.params = vec![ValueId(0), ValueId(1)];
+            f.types = vec![Ty::F64, Ty::Bool];
+            f.ret_ty = Some(Ty::F64);
+            f.ret_hi_ty = Some(Ty::Bool);
+            f.ret_more_tys = f.types[..n].to_vec();
+            f.blocks[0].term = Some(Terminator::Return {
+                lo: Some(ValueId(0)), hi: Some(ValueId(1)), more: f.params[..n].to_vec(),
+            });
+            two_slot(NativeBody { name: "repeat".into(), entry: Some(Label(n as u32)), mir: f })
+        };
+        let (pair, triple, quad) = (leaf(0), leaf(1), leaf(2));
+        let mut f = MirFunc::new("caller");
+        f.params = pair.mir.params.clone();
+        f.types = pair.mir.types.clone();
+        f.ret_ty = Some(Ty::F64);
+        let mut args = f.params.clone();
+        for b in [&pair, &triple, &quad] {
+            let i = f.types.len() as u32;
+            f.types.extend([Ty::F64, Ty::Bool]);
+            f.types.extend_from_slice(&b.mir.ret_more_tys);
+            f.blocks[0].insts.push(Inst::Call {
+                target: b.entry.unwrap(), args, dest: ValueId(i), dest_hi: Some(ValueId(i + 1)),
+                dest_more: (i + 2..f.types.len() as u32).map(ValueId).collect(),
+            });
+            args = vec![ValueId(i), ValueId(i + 1)];
+        }
+        // v6 must survive the next call overwriting its former memory location.
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let mut exit = MirBlock::new(BlockId(1));
+        f.types.push(Ty::F64);
+        exit.insts.push(Inst::Select {
+            dest: ValueId(11), ty: Ty::F64, cond: ValueId(10), then: ValueId(6), els: ValueId(9),
+        });
+        exit.term = Some(Terminator::Return { lo: Some(ValueId(11)), hi: None, more: vec![] });
+        f.blocks.push(exit);
+        let caller = NativeBody { name: "caller".into(), entry: None, mir: f };
+        let group = Group::encode_closed(&[&caller, &pair, &triple, &quad], "x86_64", false).unwrap();
+        let required = FEATURE_MEMORY | FEATURE_SLOTS | FEATURE_PAIRS;
+        assert_eq!(group.words[3] & required, required);
+        assert!(group.words[7..].starts_with(&[
+            5, 2, 5, 1, PAIR, 3, 3, 2, 5, 1,
+            PAIR, 3, 3, 3, 5, 1, 3, PAIR, 3, 3, 3, 5, 1, 3,
+            2, 22,
+            CALL, 1, 2, 0, 1, FIELD, 2, 0, BITCAST, 3, FIELD, 2, 1, TO_BOOL, 5,
+            SLOT, 16, 8,
+            CALL, 2, 3, 4, 6, 7, FIELD, 8, 0, BITCAST, 9, FIELD, 8, 1, TO_BOOL, 11,
+            LOAD, 3, 7, 0, BITCAST, 13,
+            CALL, 3, 3, 10, 12, 7, FIELD, 15, 0, BITCAST, 16, FIELD, 15, 1, TO_BOOL, 18,
+            LOAD, 3, 7, 0, BITCAST, 20, LOAD, 3, 7, 8, TO_BOOL, 22,
+            JUMP, 1, 3, 14, 21, 23,
+            3, 5, 5, 1, 1, SELECT, 2, 0, 1, RETURN, 3,
+        ]));
     }
 
     fn atomic_body(native_id: u16, args: Vec<ValueId>) -> NativeBody {

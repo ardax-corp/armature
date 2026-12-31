@@ -15,6 +15,33 @@ extern I group_mix(I, I);
 extern int32_t group_test(I, I, I, I, I, I, I, I, int32_t);
 extern double group_delta(double, double);
 extern double group_run(I, I, int32_t, double, double);
+extern Pair result_run(I, I, double, double, int32_t, I *);
+
+static int check_result_group(void) {
+    const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
+    const I a = INT64_MIN + 17, b = INT64_MAX;
+    const I key_a = a ^ 63, key_b = b ^ 126;
+    for (int flag = 0; flag < 2; ++flag) {
+        I x = flag ? nan.bits : INT64_MIN, y = flag ? INT64_MIN : nan.bits;
+        // Two packets, the pair and the triple in the order returned by Coil.
+        const I expected[] = {
+            y, !flag, key_a, x, flag,
+            x, flag, key_b, y, !flag,
+            !flag, x,
+            y, !flag, key_a ^ key_b,
+        };
+        // Two words are returned in registers. Guard the remaining 13 on both sides.
+        I slots[15];
+        for (int i = 0; i < 15; ++i) slots[i] = 100 + i;
+        Pair result = result_run(a, b, flag ? nan.value : -0.0, flag ? -0.0 : nan.value,
+                                 flag, slots + 1);
+        if (result.first != expected[0] || result.second != expected[1]) return 20;
+        for (int i = 2; i < 15; ++i)
+            if (slots[i - 1] != expected[i]) return 20 + i;
+        if (slots[0] != 100 || slots[14] != 114) return 35;
+    }
+    return 0;
+}
 
 static int check_wide(void) {
     const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
@@ -90,5 +117,7 @@ int main(void) {
     if (abi_float(1.25, 7.75) != -6.5) return 9;
     int wide = check_wide();
     if (wide) return wide;
-    return check_group();
+    int group = check_group();
+    if (group) return group;
+    return check_result_group();
 }

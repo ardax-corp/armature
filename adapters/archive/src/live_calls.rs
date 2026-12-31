@@ -70,15 +70,35 @@ pub(super) fn check_group(
     for body in bodies {
         let f = &body.mir;
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            let Inst::Call { dest, target, args, .. } = inst else { continue };
+            let Inst::Call { dest, dest_hi, dest_more, target, args } = inst else { continue };
             let callee = labels.get(&target.0)
                 .ok_or_else(|| format!("{}: missing call target {}", body.name, target.0))?;
             let index = callee.index as usize;
             let g = &bodies[index].mir;
-            if f.ty(*dest) != callee.result || args.len() != g.params.len()
-                || args.iter().zip(&g.params).any(|(&a, &p)| f.ty(a) != g.ty(p))
-            {
-                return Err(format!("{}: call signature mismatch at {dest}", body.name));
+            // Check the source signatures, before any hidden buffer argument
+            // or result bitcasts are introduced by the private package ABI.
+            let mismatch = |detail: std::fmt::Arguments<'_>| {
+                format!("{}: call signature mismatch at {dest} for {}: {detail}", body.name, bodies[index].name)
+            };
+            if args.len() != g.params.len() {
+                return Err(mismatch(format_args!("expected {} arguments, got {}", g.params.len(), args.len())));
+            }
+            for (i, (&a, &p)) in args.iter().zip(&g.params).enumerate() {
+                if f.ty(a) != g.ty(p) {
+                    return Err(mismatch(format_args!("argument {} expected {}, got {}", i + 1, g.ty(p), f.ty(a))));
+                }
+            }
+            if dest_hi.is_some() != g.ret_hi_ty.is_some() || dest_more.len() != g.ret_more_tys.len() {
+                let expected = 1 + usize::from(g.ret_hi_ty.is_some()) + g.ret_more_tys.len();
+                let actual = 1 + usize::from(dest_hi.is_some()) + dest_more.len();
+                return Err(mismatch(format_args!("expected {expected} result words, got {actual}")));
+            }
+            let outputs = std::iter::once(dest).chain(dest_hi).chain(dest_more);
+            let results = g.ret_ty.iter().chain(&g.ret_hi_ty).chain(&g.ret_more_tys);
+            for (i, (&v, &ty)) in outputs.zip(results).enumerate() {
+                if f.ty(v) != ty {
+                    return Err(mismatch(format_args!("result {} expected {ty}, got {}", i + 1, f.ty(v))));
+                }
             }
             incoming[index] += 1;
         }
@@ -156,6 +176,58 @@ mod tests {
             lo: Some(ValueId(2)), hi: None, more: vec![],
         });
         f
+    }
+
+    #[cfg(feature = "leaves")]
+    #[test]
+    fn group_checks_every_result_word_even_if_the_caller_ignores_it() {
+        use super::super::{Callee, NativeBody};
+        let check = |count: usize, received: usize, wrong: Option<usize>| {
+            let mut g = MirFunc::new("fields");
+            g.types = vec![Ty::I64, Ty::Bool, Ty::F64];
+            g.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+            let fields: Vec<_> = g.params.iter().copied().cycle().take(count).collect();
+            g.ret_ty = Some(g.ty(fields[0]));
+            g.ret_hi_ty = fields.get(1).map(|&v| g.ty(v));
+            g.ret_more_tys = fields.iter().skip(2).map(|&v| g.ty(v)).collect();
+            g.blocks[0].term = Some(Terminator::Return {
+                lo: Some(fields[0]), hi: fields.get(1).copied(), more: fields.into_iter().skip(2).collect(),
+            });
+            let mut f = MirFunc::new("caller");
+            f.params = g.params.clone();
+            f.types = g.types.clone();
+            let mut outputs = Vec::new();
+            for (i, &ty) in g.types.iter().cycle().take(received).enumerate() {
+                outputs.push(ValueId(f.types.len() as u32));
+                f.types.push(if wrong == Some(i) { g.types[(i + 1) % 3] } else { ty });
+            }
+            f.blocks[0].insts.push(Inst::Call {
+                dest: outputs[0], dest_hi: outputs.get(1).copied(), dest_more: outputs.into_iter().skip(2).collect(),
+                target: Label(8), args: f.params.clone(),
+            });
+            f.ret_ty = Some(Ty::I64);
+            f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(0)), hi: None, more: vec![] });
+            f.verify().unwrap();
+            let labels = HashMap::from([(8, Callee {
+                index: 1, result: Ty::I64, high: g.ret_hi_ty, option_tag: false,
+            })]);
+            let caller = NativeBody { name: f.name.clone(), entry: None, mir: f };
+            let fields = NativeBody { name: g.name.clone(), entry: Some(Label(8)), mir: g };
+            let fields = if count > 1 { super::super::two_slot(fields) } else { fields };
+            fields.mir.verify().unwrap();
+            check_group(&[&caller, &fields], &labels)
+        };
+        for n in [2, 3, 16] {
+            check(n, n, None).unwrap();
+            for i in 0..n {
+                let err = check(n, n, Some(i)).unwrap_err();
+                assert!(err.contains(&format!("result {} expected", i + 1)), "{err}");
+            }
+            for (expected, actual) in [(n, n - 1), (n - 1, n)] {
+                let err = check(expected, actual, None).unwrap_err();
+                assert!(err.contains("result words"), "{err}");
+            }
+        }
     }
 
     #[test]

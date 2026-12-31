@@ -89,11 +89,24 @@ fn emit_group(bodies: &[NativeBody], arch: &str, optimize: bool, dir: &Path) -> 
     duplicate.push(duplicate[0]);
     assert!(compile_package_group(bodies, &duplicate, arch, optimize).is_err());
 
+    write_group(group, &names, dir, "group.bin")?;
+
+    let ids = resolve(bodies, &[
+        "result_packet$words", "result_run$words", "result_pair", "result_three$words",
+    ])?;
+    let names = ["result_packet", "result_run", "result_pair", "result_three"];
+    let group = armature_select::compile_package_result_group(bodies, &ids, arch, optimize)?;
+    write_group(group, &names, dir, "result-group.bin")
+}
+
+fn write_group(group: armature_select::PackageGroup, names: &[&str], dir: &Path, file: &str)
+    -> Result<(), String>
+{
     assert_eq!(group.offsets.len(), names.len());
     assert!(group.align.is_power_of_two());
     let mut entries: Vec<_> = group.offsets.into_iter().zip(names).collect();
     entries.sort_unstable();
-    let file = dir.join("group.bin");
+    let file = dir.join(file);
     fs::write(&file, &group.bytes).map_err(|e| e.to_string())?;
     println!(".balign {}", group.align);
     // Keep every byte, including any prefix and padding, at its linked offset.
