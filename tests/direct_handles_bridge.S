@@ -7,7 +7,11 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef RETURNED
+#ifdef LIVE
+wrap LIVE_AT, live_at
+wrap LIVE_TWICE, live_twice
+wrap LIVE_JOIN, live_join
+#elif defined(RETURNED)
 wrap RETURNED_SIZE, returned_size
 wrap RETURNED_AT, returned_at
 wrap RETURNED_FIRST, returned_first

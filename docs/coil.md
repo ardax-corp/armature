@@ -1827,10 +1827,45 @@ cc -std=c11 -O2 tests/direct_returned.c target/direct-returned.o -o target/direc
 target/direct-returned
 ```
 
-This supports a direct call followed by Coil's copy-on-write sequence
-and one final length query or scalar read. The index may be a literal
-or a previously computed integer. Keeping the share across another
-potentially trapping call requires additional cleanup support.
+The final read can use an index literal, a previously computed integer
+or the result of a supported scalar helper.
+
+### Keep a row alive across scalar calls
+
+In [direct_live.coil](../adapters/fixtures/direct_live.coil), `live_at`
+reads `fetch_row(rows, i)[flip(j)]`. Coil acquires the row before calling
+`flip`. The helper toggles the low bit of the index. `live_twice` calls
+it twice, passing the first result into the second call. `live_join`
+chooses between two borrowed rows and retains the selected row before
+computing the index.
+
+Run on x86-64 Linux after [building the host](#build-and-try-the-rust-host).
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_live.coil live_at,live_twice,live_join x86_64 report \
+    --typed --array-len test_length --array-borrow test_borrow --array-read test_read \
+    --retain-return test_retain --share-row test_share --release test_release \
+    --optimize --debug-lines --unwind-tables >target/direct-live.o
+cc -std=c11 -O2 -DPRINT_LIVE tests/direct_live.c target/direct-live.o -o target/run-live
+target/run-live
+```
+
+The [test runtime](../tests/direct_live.c) prints `42`, `-7` and `9`.
+It checks that exactly one owner is live when the row is read. The
+generated code releases that owner after a successful read or before
+calling the bounds failure reporter. The scalar calls require no extra
+retains or releases.
+
+The direct path accepts consecutive calls to scalar leaf functions
+between saving the owner and the final length query or element read.
+Each helper must take scalar arguments and return one scalar. Supported
+operations include constants, integer bitwise operations, integer and
+Boolean comparisons, and forward branches that return on every path.
+The helper cannot receive the row or its saved address. Calls, loops,
+memory access and checked arithmetic inside the helper are rejected.
+For example, replacing `j ^ 1` with `j + 1` introduces an overflow trap
+that could bypass cleanup.
 
 ### Write scalar vectors directly
 

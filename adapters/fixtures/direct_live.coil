@@ -1,0 +1,34 @@
+use io::sync::println;
+
+#[inline(never)]
+fn fetch_row(Vec<Vec<int>> rows, int i) -> Vec<int> {
+    return rows[i];
+}
+
+#[inline(never)]
+fn flip(int j) -> int {
+    return j ^ 1;
+}
+
+#[inline(never)]
+fn live_at(Vec<Vec<int>> rows, int i, int j) -> int {
+    return fetch_row(rows, i)[flip(j)];
+}
+
+#[inline(never)]
+fn live_twice(Vec<Vec<int>> rows, int i, int j) -> int {
+    return fetch_row(rows, i)[flip(flip(j))];
+}
+
+#[inline(never)]
+fn live_join(bool first, Vec<Vec<int>> rows, int j) -> int {
+    let row = if first { rows[0] } else { rows[1] };
+    return row[flip(j)];
+}
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[-7, 42], [5, 9]];
+    println(live_at(rows, 0, 0).show())?;
+    println(live_twice(rows, 0, 0).show())?;
+    println(live_join(false, rows, 0).show())?;
+}

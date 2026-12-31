@@ -30,8 +30,9 @@ pub fn verify_cleanup(f: &MirFunc, mut homes: HashSet<u16>) -> Result<(), String
 
 // A terminal scalar read borrows a single owner saved for cleanup.
 // Its source is either a branch merge or a share of a direct call result.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct OwnedRead {
+    pub calls: std::ops::Range<usize>,
     pub block: BlockId,
     pub owner: ValueId,
     pub returned: Option<Returned>,
@@ -71,14 +72,24 @@ impl OwnedRead {
                  Inst::Index { index, .. }) if dest == index => (rest, Some(*n)),
                 _ => (prefix, None),
             };
+            // Only an uninterrupted run of direct calls may precede
+            // the read (or its private index literal). The producer call
+            // remains separated from this run by the ownership transfer.
+            let start = prefix.iter().rposition(|op| !matches!(op, Inst::Call { .. }))
+                .map_or(0, |i| i + 1);
+            let calls = start..prefix.len();
+            let (prefix, between) = prefix.split_at(start);
+            let mut private = HashSet::with_capacity(12);
             let (owner, view, returned) = match prefix {
                 [Inst::Phi { dest, ty: Ty::HeapRef, args },
                  Inst::Cast { dest: bits, kind: Cast::Word, src, to: Ty::I64 },
                  Inst::HomeStore { home: 0, value, .. }] if dest == src && bits == value => {
                     if args.is_empty() { return Err(bad.into()); }
                     for &(pred, input) in args {
-                        let from = f.block(pred);
-                        if !matches!(from.insts.last(), Some(Inst::RcInc { src, guard: None, .. }) if *src == input)
+                        let from = f.blocks.get(pred.index()).ok_or(bad)?;
+                        let Some(Inst::RcInc { dest, src, guard: None }) = from.insts.last()
+                            else { return Err(bad.into()) };
+                        if *src != input || f.ty(input) != Ty::HeapRef || !private.insert(*dest)
                             || !matches!(from.term, Some(Terminator::Jump { dest }) if dest == b.id)
                         {
                             return Err(bad.into());
@@ -94,6 +105,7 @@ impl OwnedRead {
                  Inst::HomeStore { home: 0, value, .. },
                  Inst::RcDec { dest: consumed, src: old, guard: None }] => {
                     if !dest_more.is_empty() || original != src || original != old
+                        || f.ty(*original) != Ty::HeapRef || original == dest || original == alias || dest == alias
                         || dest != object || dest != target || dest != saved || bits != value
                     {
                         return Err(bad.into());
@@ -104,9 +116,29 @@ impl OwnedRead {
                 }
                 _ => continue,
             };
+            // Neither the saved address bits nor MIR unit tokens have a
+            // scalar representation in the emitted graph. The original
+            // call result has also been consumed before this point.
+            let erased = if returned.is_some() { 7 } else { 3 };
+            private.extend(prefix[prefix.len() - erased..].iter().map(Inst::dest));
+            private.extend(b.insts[b.insts.len() - 4..].iter().map(Inst::dest));
+            if f.ty(*owner) != Ty::HeapRef || f.ty(*view) != Ty::HeapRef {
+                return Err(bad.into());
+            }
+            let scalar = |v| matches!(f.ty(v), Ty::I64 | Ty::Bool | Ty::F64);
+            for call in between {
+                let Inst::Call { dest, dest_hi: None, dest_more, args, .. } = call
+                    else { return Err(bad.into()) };
+                if !dest_more.is_empty() || !scalar(*dest) || private.contains(dest)
+                    || args.iter().any(|v| !scalar(*v) || private.contains(v))
+                {
+                    return Err(bad.into());
+                }
+            }
             let at = match op {
                 Inst::ArrayLen { array, .. } if array == view => None,
-                Inst::Index { array, index, .. } if array == view && f.ty(*index) == Ty::I64 => {
+                Inst::Index { array, index, .. } if array == view && f.ty(*index) == Ty::I64
+                    && !private.contains(index) => {
                     Some(literal.map_or(ReadIndex::Value(*index), ReadIndex::Literal))
                 }
                 _ => return Err(bad.into()),
@@ -119,7 +151,7 @@ impl OwnedRead {
             {
                 return Err(bad.into());
             }
-            found = Some(Self { block: b.id, owner: *owner, returned, result, at, release: *release });
+            found = Some(Self { block: b.id, owner: *owner, returned, result, at, release: *release, calls });
         }
         if found.is_some() {
             verify_cleanup(f, [0].into())?;
@@ -227,8 +259,7 @@ pub(crate) fn single_drop() -> Box<MirFunc> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn returned_row_requires_distinct_original_and_share_lifetimes() {
+    fn returned_row() -> MirFunc {
         let mut f = MirFunc::new("returned");
         f.types = vec![Ty::HeapRef, Ty::HeapRef, Ty::HeapRef, Ty::Bool, Ty::I64,
                        Ty::Bool, Ty::Bool, Ty::I64, Ty::I64, Ty::I64, Ty::Bool, Ty::Bool];
@@ -251,7 +282,14 @@ mod tests {
             Inst::RcDec { dest: ValueId(11), src: ValueId(1), guard: None },
         ];
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(8)), hi: None, more: vec![] });
+        f
+    }
+
+    #[test]
+    fn returned_row_requires_distinct_original_and_share_lifetimes() {
+        let mut f = returned_row();
         let plan = OwnedRead::find(&f).unwrap().unwrap();
+        assert_eq!(plan.calls, 7..7);
         assert!(matches!(plan.at, Some(ReadIndex::Literal(-1))));
         assert_eq!(plan.returned.unwrap().original, ValueId(0));
         for (i, replacement) in [
@@ -266,6 +304,54 @@ mod tests {
             assert!(OwnedRead::find(&f).is_err());
             f.blocks[0].insts[i] = old;
         }
+    }
+
+    fn scalar_call(dest: u32, arg: u32) -> Inst {
+        Inst::Call { dest: ValueId(dest), target: compiler::native_mir::Label(10),
+            dest_hi: None, dest_more: vec![], args: vec![ValueId(arg)] }
+    }
+
+    #[test]
+    fn live_row_accepts_chained_scalar_calls_and_preserves_index_literal() {
+        let mut f = returned_row();
+        f.types.extend([Ty::I64, Ty::I64, Ty::I64]);
+        f.params.push(ValueId(12));
+        f.blocks[0].insts.splice(7..7, [scalar_call(13, 12), scalar_call(14, 13)]);
+        let plan = OwnedRead::find(&f).unwrap().unwrap();
+        assert_eq!(plan.calls, 7..9);
+        assert!(matches!(plan.at, Some(ReadIndex::Literal(-1))));
+        f.blocks[0].insts.remove(9);
+        if let Inst::Index { index, .. } = &mut f.blocks[0].insts[9] { *index = ValueId(14); }
+        let plan = OwnedRead::find(&f).unwrap().unwrap();
+        assert_eq!(plan.calls, 7..9);
+        assert!(matches!(plan.at, Some(ReadIndex::Value(ValueId(14)))));
+        if let Inst::Index { index, .. } = &mut f.blocks[0].insts[9] { *index = ValueId(4); }
+        assert!(OwnedRead::find(&f).is_err());
+    }
+
+    #[test]
+    fn live_calls_cannot_observe_cleanup_tokens_or_take_managed_values() {
+        let mut f = returned_row();
+        f.types.extend([Ty::I64, Ty::I64, Ty::I64]);
+        f.params.push(ValueId(12));
+        f.blocks[0].insts[7] = scalar_call(7, 12);
+        assert_eq!(OwnedRead::find(&f).unwrap().unwrap().calls, 7..8);
+        for arg in [0, 1, 2, 3, 4, 5, 6, 9, 10, 11] {
+            f.blocks[0].insts[7] = scalar_call(7, arg);
+            assert!(OwnedRead::find(&f).is_err());
+        }
+        f.blocks[0].insts[7] = scalar_call(7, 12);
+        f.types[7] = Ty::HeapRef;
+        assert!(OwnedRead::find(&f).is_err());
+        f.types[7] = Ty::I64;
+        if let Inst::Call { dest_hi, .. } = &mut f.blocks[0].insts[7] {
+            *dest_hi = Some(ValueId(13));
+        }
+        assert!(OwnedRead::find(&f).is_err());
+        f.blocks[0].insts[7] = Inst::Cast {
+            dest: ValueId(7), kind: Cast::Word, src: ValueId(1), to: Ty::I64,
+        };
+        assert!(!matches!(OwnedRead::find(&f), Ok(Some(_))));
     }
 
     #[test]
@@ -343,6 +429,15 @@ mod tests {
             assert!(OwnedRead::find(&f).is_err());
             f.blocks[1].insts[i] = original;
         }
+        f.types.extend([Ty::I64, Ty::I64]);
+        f.params.push(ValueId(9));
+        f.blocks[1].insts.insert(3, scalar_call(10, 9));
+        assert_eq!(OwnedRead::find(&f).unwrap().unwrap().calls, 3..4);
+        for arg in [0, 1, 2, 3, 4] {
+            f.blocks[1].insts[3] = scalar_call(10, arg);
+            assert!(OwnedRead::find(&f).is_err());
+        }
+        f.blocks[1].insts.remove(3);
         let keep = f.blocks[0].insts.pop().unwrap();
         assert!(OwnedRead::find(&f).is_err());
         f.blocks[0].insts.push(keep);

@@ -244,3 +244,14 @@ check_operators direct_returned "${1:-}"
 macros=(RETURNED_SIZE RETURNED_AT RETURNED_FIRST)
 counts='borrows 4 reads 3 retains 8 releases 8 lengths 8'
 mixed_link -DRETURNED -DELEMENTS
+
+# Keep the owner live across one or two calls with the actual Coil heap.
+src=adapters/fixtures/direct_live.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+names=(live_at live_twice live_join)
+roots=$(IFS=,; echo "${names[*]}")
+"$host" --source --root "$stdlib" "$src" "$roots" x86_64 "${hooks[@]}" \
+    --optimize --unwind-tables --debug-lines >"$work/x86_64.o"
+macros=(LIVE_AT LIVE_TWICE LIVE_JOIN)
+counts='borrows 3 reads 3 retains 5 releases 5 lengths 6'
+mixed_link -DLIVE -DRETURNED -DELEMENTS

@@ -8,6 +8,8 @@ use compiler::native_mir::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "live_calls.rs"]
+mod live_calls;
 #[path = "callbacks.rs"]
 mod callbacks;
 #[path = "factory.rs"]
@@ -389,6 +391,8 @@ impl Imports {
 }
 
 struct Calls<'a> {
+    bodies: &'a [NativeBody],
+    safe_leaves: std::collections::HashSet<u32>,
     callbacks: Option<callbacks::Plan>,
     named: named::Plan,
     dispatchers: environments::Dispatchers,
@@ -653,7 +657,8 @@ impl Group {
         if let Some(plan) = &mut callbacks {
             dispatchers.bind(&mut group, &imports.callbacks, plan)?;
         }
-        let calls = Calls {
+        let mut calls = Calls {
+            bodies, safe_leaves: Default::default(),
             labels, reporter, math, atomics, callbacks, named, dispatchers,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
@@ -671,7 +676,7 @@ impl Group {
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
-            let features = group.body(&body.mir, i, lines, owning(&body.name), &calls)
+            let features = group.body(&body.mir, i, lines, owning(&body.name), &mut calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             group.words[3] |= features;
         }
@@ -767,7 +772,7 @@ impl Group {
     }
 
     fn body(
-        &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &Calls,
+        &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &mut Calls,
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
         if let Some(plan) = Replacement::find(f, owned)? {
@@ -874,9 +879,34 @@ impl Group {
                     } else {
                         id(&read.owner)?
                     };
+                    // The owner stays live until either bounds edge releases
+                    // it. A call that could trap would bypass both edges.
+                    for op in &b.insts[read.calls.clone()] {
+                        let Inst::Call { dest, target, args, .. } = op else {
+                            return Err("expected a scalar call before the owned read".into());
+                        };
+                        let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
+                        let body = &calls.bodies[callee.index as usize];
+                        let params = &body.mir.params;
+                        if callee.result != f.ty(*dest) || params.len() != args.len()
+                            || args.iter().zip(params).any(|(&v, &p)| f.ty(v) != body.mir.ty(p))
+                        {
+                            return Err("owned read helper signature mismatch".into());
+                        }
+                        if calls.safe_leaves.insert(target.0) && !live_calls::safe(&body.mir) {
+                            return Err(format!("{}: live owner requires a nontrapping scalar helper", body.name));
+                        }
+                        if lines { self.sites.insert((index, *dest), out.len() as i64); }
+                        out.extend([CALL, callee.index, args.len() as i64]);
+                        for v in args {
+                            out.push(*ids.get(v).ok_or("missing owned read helper argument")?);
+                        }
+                        ids.insert(*dest, next);
+                        next += 1;
+                    }
                     let at = match read.at {
                         None => None,
-                        Some(ReadIndex::Value(v)) => Some(id(&v)?),
+                        Some(ReadIndex::Value(v)) => Some(*ids.get(&v).ok_or("missing owned read index")?),
                         Some(ReadIndex::Literal(n)) => {
                             out.extend([CONST, 3, n]);
                             next += 1;
@@ -1360,7 +1390,8 @@ mod tests {
     fn encode_with(f: &MirFunc, labels: HashMap<u32, Callee>) -> Result<Vec<i64>, String> {
         f.verify()?;
         let mut group = Group { generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
-        let calls = Calls {
+        let mut calls = Calls {
+            bodies: &[], safe_leaves: Default::default(),
             memory: crate::raw::Access::Disabled,
             callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
             switches: false,
@@ -1369,7 +1400,7 @@ mod tests {
             replace: None, share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
         };
-        group.body(f, 0, false, false, &calls)?;
+        group.body(f, 0, false, false, &mut calls)?;
         Ok(group.words)
     }
 

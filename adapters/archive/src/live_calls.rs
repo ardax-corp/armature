@@ -1,0 +1,152 @@
+//! A helper called with a live owner must return normally. This proof
+//! applies to verified MIR and follows the typed encoder's checked integer
+//! semantics. Even a pure callee can panic on overflow.
+use compiler::native_mir::{
+    MirBinOp as Bin, MirCmpOp as Cmp, MirFunc, MirInst as Inst, MirTy as Ty,
+    MirUnaryOp as Unary, Terminator,
+};
+
+fn scalar(ty: Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::Bool | Ty::F64)
+}
+
+fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
+    match inst {
+        Inst::Const { dest, c } => f.ty(*dest) == c.ty() && scalar(c.ty()),
+        Inst::Bin { dest, ty, op, lhs, rhs } => {
+            matches!((ty, op),
+                (Ty::I64 | Ty::Bool, Bin::BitAnd | Bin::BitOr) | (Ty::I64, Bin::Xor))
+                && f.ty(*dest) == *ty && f.ty(*lhs) == *ty && f.ty(*rhs) == *ty
+        }
+        Inst::Cmp { dest, ty, op, lhs, rhs } => {
+            (*ty == Ty::I64 || (*ty == Ty::Bool && matches!(op, Cmp::Eq | Cmp::Ne)))
+                && f.ty(*dest) == Ty::Bool && f.ty(*lhs) == *ty && f.ty(*rhs) == *ty
+        }
+        Inst::Unary { dest, op: Unary::Not, src } => {
+            f.ty(*dest) == Ty::Bool && matches!(f.ty(*src), Ty::Bool | Ty::I64)
+        }
+        Inst::Select { dest, ty, cond, then, els } => {
+            scalar(*ty) && f.ty(*dest) == *ty && f.ty(*cond) == Ty::Bool
+                && f.ty(*then) == *ty && f.ty(*els) == *ty
+        }
+        Inst::Phi { dest, ty, args } => {
+            scalar(*ty) && f.ty(*dest) == *ty && !args.is_empty()
+                && args.iter().all(|&(_, v)| f.ty(v) == *ty)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn safe(f: &MirFunc) -> bool {
+    if f.entry.index() != 0 || f.blocks.is_empty()
+        || !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+        || f.params.iter().any(|&v| !scalar(f.ty(v)))
+        || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
+        || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()
+    {
+        return false;
+    }
+    // Strictly increasing targets establish termination without building
+    // a second CFG. Check both arms even for a constant condition.
+    for (i, b) in f.blocks.iter().enumerate() {
+        if b.id.index() != i || !b.insts.iter().all(|op| safe_inst(f, op)) {
+            return false;
+        }
+        let forward = |j: usize| i < j && j < f.blocks.len();
+        match &b.term {
+            Some(Terminator::Return { lo: Some(v), hi: None, more })
+                if more.is_empty() && Some(f.ty(*v)) == f.ret_ty => {}
+            Some(Terminator::Jump { dest }) if forward(dest.index()) => {}
+            Some(Terminator::Br { cond, taken, not_taken })
+                if f.ty(*cond) == Ty::Bool && forward(taken.index()) && forward(not_taken.index()) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compiler::native_mir::{BlockId, Label, MirBlock, MirConst, ValueId};
+
+    fn flip() -> MirFunc {
+        let mut f = MirFunc::new("flip");
+        f.params = vec![ValueId(0)];
+        f.types = vec![Ty::I64; 3];
+        f.ret_ty = Some(Ty::I64);
+        f.blocks[0].insts = vec![
+            Inst::Const { dest: ValueId(1), c: MirConst::I64(1) },
+            Inst::Bin {
+                dest: ValueId(2), op: Bin::Xor, ty: Ty::I64, lhs: ValueId(0), rhs: ValueId(1),
+            },
+        ];
+        f.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: None, more: vec![],
+        });
+        f
+    }
+
+    #[test]
+    fn bitwise_leaf_but_no_checked_arithmetic() {
+        let mut f = flip();
+        f.verify().unwrap();
+        assert!(safe(&f));
+        for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div, Bin::Rem, Bin::Pow, Bin::Shl, Bin::Shr] {
+            f.blocks[0].insts[1] = Inst::Bin {
+                dest: ValueId(2), op, ty: Ty::I64, lhs: ValueId(0), rhs: ValueId(1),
+            };
+            assert!(!safe(&f), "{op:?}");
+        }
+        f.blocks[0].insts[1] = Inst::Unary { dest: ValueId(2), op: Unary::Neg, src: ValueId(0) };
+        assert!(!safe(&f));
+    }
+
+    #[test]
+    fn reject_calls_memory_panic_and_cleanup_even_if_unused() {
+        let mut f = flip();
+        let dest = ValueId(3);
+        f.types.push(Ty::I64);
+        for op in [
+            Inst::Call { dest, target: Label(3), args: vec![ValueId(0)], dest_hi: None, dest_more: vec![] },
+            Inst::CallIndirect { dest, callee: ValueId(0), args: vec![], pair: None, dicts: 0 },
+            Inst::Index { dest, array: ValueId(0), index: ValueId(1), unchecked: true },
+            Inst::Panic { dest, msg: ValueId(0), explicit: true },
+        ] {
+            f.blocks[0].insts.push(op);
+            assert!(!safe(&f));
+            f.blocks[0].insts.pop();
+        }
+        f.cleanup = Some(Box::new(MirFunc::new("cleanup")));
+        assert!(!safe(&f));
+        f.cleanup = None;
+        f.params.push(dest);
+        f.types[3] = Ty::HeapRef;
+        assert!(!safe(&f));
+    }
+
+    #[test]
+    fn every_branch_must_move_forward_to_a_normal_return() {
+        let mut f = flip();
+        f.types.push(Ty::Bool);
+        f.params.push(ValueId(3));
+        let mut left = MirBlock::new(BlockId(1));
+        left.term = f.blocks[0].term.take();
+        let mut right = left.clone();
+        right.id = BlockId(2);
+        f.blocks[0].term = Some(Terminator::Br {
+            cond: ValueId(3), taken: left.id, not_taken: right.id,
+        });
+        f.blocks.extend([left, right]);
+        f.verify().unwrap();
+        assert!(safe(&f));
+        for dest in [0, 2, 3] {
+            f.blocks[2].term = Some(Terminator::Jump { dest: BlockId(dest) });
+            assert!(!safe(&f));
+        }
+        f.blocks[2].term = Some(Terminator::Unreachable);
+        assert!(!safe(&f));
+        f.blocks[2].term = None;
+        assert!(!safe(&f));
+    }
+}
