@@ -19,43 +19,50 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
         eprintln!("armature: skipping debug or instrumented package");
         return result;
     }
-    let requested: HashSet<_> = request.split(',').collect();
+    let automatic = request == "*";
+    let mut requested: HashSet<_> = request.split(',').filter(|s| !s.is_empty()).collect();
     let mut candidates = Vec::new();
     for &i in &plan.compile {
         let name = &bodies[i].name;
-        if !requested.contains(name.as_str()) {
+        if !automatic && !requested.remove(name.as_str()) {
             continue;
         }
         // The wrapper owns the incoming convention and GC safepoint.
         // A program-wide pin set can include pure arithmetic when unrelated
         // code uses COW. The provider rejects all actual pin operations.
         if plan.steps.contains_key(&i) || plan.runtime_reach.contains(&i) {
-            eprintln!("armature: fallback {name} (generator or runtime dependency)");
+            if !automatic { eprintln!("armature: fallback {name} (generator or runtime dependency)"); }
             continue;
         }
         // Coil checks the stack in the wrapper. Bound the additional
         // unchecked scalar frame until the provider returns frame sizes.
         // Each spill is one word, with no calls or local stack objects.
         if bodies[i].mir.types.len() > 1024 {
-            eprintln!("armature: fallback {name} (frame budget)");
+            if !automatic { eprintln!("armature: fallback {name} (frame budget)"); }
             continue;
         }
         candidates.push(i);
     }
-    if candidates.is_empty() {
-        return result;
+    if !automatic {
+        for name in request.split(',').filter(|name| requested.remove(name)) {
+            eprintln!("armature: no compiled body named {name}");
+        }
     }
     match armature_select::compile_leaves(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
                     Ok(leaf) => { result.insert(i, leaf); }
+                    Err(_) if automatic => {}
                     Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
                 }
             }
         }
         Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
         Err(why) => eprintln!("armature: fallback ({why})"),
+    }
+    if automatic {
+        eprintln!("armature: selected {} of {} package bodies", result.len(), plan.compile.len());
     }
     result
 }

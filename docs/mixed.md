@@ -3,8 +3,9 @@
 This experiment builds a separate Linux compiler. It exercises Armature
 inside Coil's native package build, including calls from ordinary Coil
 code. The installed compiler and the source checkout stay unchanged.
-The trial uses an opt-in list of exact MIR names. It does not change
-the defaults for Coil packages or the JIT.
+Set `COIL_ARMATURE_LEAVES` to a comma-separated list of exact MIR names
+to try specific functions, or to `*` to try every eligible package body.
+Leaving it unset keeps Coil's usual compiler. The JIT is unchanged.
 
 ## Run the example
 
@@ -23,13 +24,13 @@ scripts/build-mixed.sh
 scripts/check-mixed.sh
 ```
 
-The check packages [the fixture](../adapters/fixtures/mixed.coil) twice,
-with and without an explicit request. It checks that the compiler
+The check packages [the fixture](../adapters/fixtures/mixed.coil) three times
+using automatic selection, named selection and the default compiler. It checks that the compiler
 installed six integer, floating-point and boolean functions, declined
 two checked arithmetic functions and produced identical output. To try a package manually:
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=leaf_bits,leaf_blend,leaf_pick,leaf_invert,leaf_different,leaf_stack,needs_check,needs_bool_check \
+LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES='*' \
   target/mixed-build/debug/coil package --no-build-cache --strip-debug \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed.coil -o target/mixed-demo
@@ -44,6 +45,15 @@ also uses `--no-build-cache` for the baseline.
 Use `#[inline(never)]` on functions you want to observe. Inlined,
 eliminated or unmatched functions have no implementation to replace.
 Look for `armature: defined` on standard error to confirm dispatch.
+Automatic mode reports a selection count for the package and leaves
+ineligible functions on Coil's usual path. To see why a function was
+declined, retry with its exact name, for example
+`COIL_ARMATURE_LEAVES=leaf_bits,needs_check`. Named mode reports
+missing names separately from known functions that require fallback.
+
+The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
+runs these checks for changes to the integration and can be started
+manually for backend changes.
 
 ## Cross-compile the example
 
