@@ -1,0 +1,311 @@
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_locals;
+use armature::inspect::Point;
+use armature::inspect::Watch;
+use armature::inspect::compile;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use collections::set::HashSet;
+use tests::{assert, matches};
+
+fn profiles() -> Vec<string> {
+    return [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ];
+}
+
+fn point(int before, Vec<Watch> values) -> Point {
+    return new Point(before, "f.coil", 10 + before, 3, values);
+}
+
+fn register_ok(Isa isa, int reg, bool fp) -> bool {
+    if fp {
+        return match isa {
+            Isa::X86_64 => reg >= 17 && reg <= 32,
+            Isa::Aarch64 => reg >= 64 && reg <= 95,
+            Isa::Riscv64 => reg >= 32 && reg <= 63,
+        };
+    }
+    return match isa {
+        Isa::X86_64 => reg >= 0 && reg < 16 && reg != 7,
+        Isa::Aarch64 => reg >= 0 && reg < 31,
+        Isa::Riscv64 => reg > 0 && reg < 32 && reg != 2,
+    };
+}
+
+test("inspection emits exactly one target NOP for each source and variable range") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let k = f.push(Node::Const(w, -1));
+    f.output = f.push(Node::Apply(Binary::Xor, 0, k));
+    let input = new Watch(0, "value", Scalar::I64);
+    let points: Vec<Point> = [
+        point(1, [input]),
+        point(2, [input, new Watch(k, "mask", Scalar::U64)]),
+        point(3, [new Watch(f.output, "value", Scalar::U64)]),
+    ];
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let plan = compile(spec, f, points)?;
+        let bytes = plan.artifact.bytes;
+        let nop: Vec<byte> = match spec.isa() {
+            Isa::X86_64 => [0x90],
+            Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::Riscv64 => [0x13, 0, 0, 0],
+        };
+        let rows = plan.rows(42);
+        let scopes = plan.scopes(42);
+        assert!(rows.len() == 3 && scopes.len() == 3);
+        let end = 0;
+        for i in 0..3 {
+            let row = rows[i];
+            let scope = scopes[i];
+            assert!(row.id == 42 && scope.id == 42 && row.offset == scope.start);
+            assert!(row.path == "f.coil" && row.line == 11 + i && row.column == 3);
+            assert!(scope.start >= end && scope.end == scope.start + nop.len());
+            assert!(scope.end <= bytes.len() && scope.start % nop.len() == 0);
+            for j in 0..nop.len() {
+                assert!(bytes[scope.start + j] == nop[j]);
+            }
+            end = scope.end;
+            let vars = scope.variables;
+            assert!(vars.len() == points[i].values.len());
+            assert!(vars[0].name == "value");
+            if i == 1 {
+                assert!(vars[1].name == "mask" && vars[1].kind == Scalar::U64);
+                assert!(matches!(Location::Constant(-1), vars[1].location));
+            }
+        }
+        // Rebinding the same inspection to another definition should give
+        // a valid standalone debug image without rewriting earlier rows.
+        let _ = encode_jit_locals(
+            4096,
+            nop.len(),
+            ["f"],
+            [0],
+            [bytes.len()],
+            plan.rows(0),
+            plan.scopes(0),
+        )?;
+        assert!(rows[0].id == 42 && scopes[0].id == 42);
+    }
+}
+
+test("return-point watches identify both scalar register banks in target DWARF numbering") {
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        for (width, kind) in [
+            (Width::I32, Scalar::I32),
+            (Width::I32, Scalar::U32),
+            (Width::I64, Scalar::I64),
+            (Width::I64, Scalar::U64),
+            (Width::Bool, Scalar::Bool),
+            (Width::F32, Scalar::F32),
+            (Width::F64, Scalar::F64),
+        ] {
+            let f = Function::new([width], width);
+            f.output = 0;
+            let plan = compile(spec, f, [point(1, [new Watch(0, "x", kind)])])?;
+            let variable = plan.scopes(0)[0].variables[0];
+            assert!(variable.kind == kind);
+            if let Location::Register(reg) = variable.location {
+                let fp = width == Width::F32 || width == Width::F64;
+                assert!(register_ok(spec.isa(), reg, fp));
+            } else {
+                panic "identity argument should fit in a register";
+            }
+        }
+    }
+}
+
+test("the same I32 constant has distinct signed and unsigned debugger values") {
+    let f = Function::new(Vec::new(), Width::I32);
+    f.output = f.push(Node::Const(Width::I32, 0x180000000));
+    let p = point(1, [new Watch(0, "signed", Scalar::I32), new Watch(0, "unsigned", Scalar::U32)]);
+    for arch in profiles() {
+        let plan = compile(TargetSpec::parse(arch)?, f, [p])?;
+        let vars = plan.scopes(0)[0].variables;
+        assert!(matches!(Location::Constant(-2147483648), vars[0].location));
+        assert!(matches!(Location::Constant(2147483648), vars[1].location));
+    }
+}
+
+test("simultaneously live computed values have distinct registers and spill slots") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let watches: Vec<Watch> = [];
+    for i in 0..40 {
+        let n = f.push(Node::Const(w, i + 1));
+        let value = f.push(Node::Apply(Binary::Add, 0, n));
+        watches.push(new Watch(value, "x" + i.show(), Scalar::I64));
+    }
+    let before = f.params.len() + f.nodes.len();
+    let sum = watches[0].id;
+    for i in 1..watches.len() {
+        sum = f.push(Node::Apply(Binary::Add, sum, watches[i].id));
+    }
+    f.output = sum;
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let sp = match spec.isa() {
+            Isa::X86_64 => 7,
+            Isa::Aarch64 => 31,
+            Isa::Riscv64 => 2,
+        };
+        let plan = compile(spec, f, [point(before, watches)])?;
+        let registers: HashSet<int> = HashSet::new();
+        let offsets: HashSet<int> = HashSet::new();
+        let vars = plan.scopes(0)[0].variables;
+        assert!(vars.len() == watches.len());
+        for i in 0..vars.len() {
+            assert!(vars[i].name == watches[i].name);
+            match vars[i].location {
+                Location::Register(reg) => {
+                    assert!(register_ok(spec.isa(), reg, false) && registers.insert(reg));
+                },
+                Location::Relative(base, offset) => {
+                    assert!(base == sp && offset % 8 == 0 && offsets.insert(offset));
+                },
+                default => {
+                    panic "computed value incorrectly shown as a constant";
+                },
+            }
+        }
+        assert!(offsets.len() > 0 && registers.len() > 0);
+    }
+}
+
+test("inspection rejects bad source coordinates, overlapping requests and invalid watches") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let f = Function::new([Width::I64, Width::I64], Width::I64);
+    let sum = f.push(Node::Apply(Binary::Add, 0, 1));
+    f.output = f.push(Node::Apply(Binary::Sub, sum, 1));
+    let x = new Watch(0, "x", Scalar::I64);
+    let z = new Watch(sum, "z", Scalar::I64);
+    let first = point(2, [x]);
+    let second = point(3, [z]);
+    assert!(compile(spec, f, [first, second]).is_ok());
+    assert!(compile(spec, f, []).is_err());
+    assert!(compile(spec, f, [second, first]).is_err());
+    assert!(compile(spec, f, [first, point(2, [new Watch(1, "y", Scalar::I64)])]).is_err());
+    for bad in [
+        point(1, [x]),
+        point(5, [new Watch(f.output, "result", Scalar::I64)]),
+        point(2, []),
+        point(2, [x, new Watch(1, "x", Scalar::U64)]),
+        point(2, [new Watch(1, "", Scalar::I64)]),
+        point(2, [new Watch(1, "x\0y", Scalar::I64)]),
+        point(2, [new Watch(-1, "unknown", Scalar::I64)]),
+        point(2, [new Watch(9, "outside", Scalar::I64)]),
+        point(2, [z]), // defined by the next node
+        point(2, [new Watch(f.output, "future", Scalar::I64)]),
+        point(3, [x]), // last use was in the first add
+        point(4, [z]), // only the result remains live on return
+        new Point(2, "", 1, 0, [x]),
+        new Point(2, "a\0b", 1, 0, [x]),
+        new Point(2, "a", 0, 0, [x]),
+        new Point(2, "a", 1, -1, [x]),
+        new Point(2, "a", 0x100000000, 0, [x]),
+        new Point(2, "a", 1, 0x100000000, [x]),
+    ] {
+        assert!(compile(spec, f, [bad]).is_err());
+    }
+    for kind in [Scalar::I32, Scalar::U32, Scalar::Bool, Scalar::F64, Scalar::F32] {
+        assert!(compile(spec, f, [point(2, [new Watch(0, "x", kind)])]).is_err());
+    }
+}
+
+test("inspection rejects invalid functions and nonscalar inputs before emission") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let w = Width::I64;
+    let x = new Watch(0, "x", Scalar::I64);
+    let f = Function::new([w], w);
+    assert!(compile(spec, f, [point(1, [x])]).is_err());
+    f.output = f.push(Node::Apply(Binary::Add, 0, 8));
+    assert!(compile(spec, f, [point(1, [x])]).is_err());
+    let pair = Function::new([w], Width::I64Pair);
+    pair.output = pair.push(Node::Words(0, 0));
+    assert!(compile(spec, pair, [point(1, [x])]).is_err());
+    let wide = Function::new([w, Width::I128], w);
+    wide.output = 0;
+    assert!(compile(spec, wide, [point(2, [x])]).is_err());
+}
+
+test("a watched value live across a call stays distinct from the returned scalar") {
+    let w = Width::F64;
+    let f = Function::new([w], w);
+    let call = f.push(Node::Direct("change", [0], w));
+    f.output = f.push(Node::Float(FloatOp::Add, 0, call));
+    let x = new Watch(0, "original", Scalar::F64);
+    let y = new Watch(call, "returned", Scalar::F64);
+    for arch in profiles() {
+        let plan = compile(
+            TargetSpec::parse(arch)?,
+            f,
+            [point(call, [x]), point(f.output, [x, y])],
+        )?;
+        let ranges = plan.scopes(0);
+        let vars = ranges[1].variables;
+        assert!(vars.len() == 2 && vars[0].location != vars[1].location);
+        let seen = false;
+        for reloc in plan.artifact.relocations {
+            if reloc.symbol == "change" {
+                assert!(reloc.offset >= ranges[0].end && reloc.offset < ranges[1].start);
+                seen = true;
+            }
+        }
+        assert!(seen);
+    }
+}
+
+test("floating constants have physical locations usable in scalar debug records") {
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        for (w, kind) in [(Width::F32, Scalar::F32), (Width::F64, Scalar::F64)] {
+            let f = Function::new(Vec::new(), w);
+            f.output = f.push(Node::Const(w, 0x3f800000));
+            let plan = compile(spec, f, [point(1, [new Watch(0, "x", kind)])])?;
+            let vars = plan.scopes(0)[0].variables;
+            assert!(!matches!(Location::Constant(_), vars[0].location));
+            assert!(
+                encode_jit_locals(
+                    4096,
+                    1,
+                    ["f"],
+                    [0],
+                    [plan.artifact.bytes.len()],
+                    plan.rows(0),
+                    plan.scopes(0),
+                )
+                    .is_ok(),
+            );
+        }
+    }
+}
+
+test("CodeView source constraints apply only to Windows inspection targets") {
+    let f = Function::new([Width::Bool], Width::Bool);
+    f.output = 0;
+    let x = new Watch(0, "active", Scalar::Bool);
+    let win = TargetSpec::parse("x86_64-windows")?;
+    let elf = TargetSpec::parse("x86_64")?;
+    for (line, column) in [(0x1000000, 0), (0xfeefee, 0), (0xf00f00, 0), (1, 65536)] {
+        let invalid = new Point(1, "f.coil", line, column, [x]);
+        assert!(compile(win, f, [invalid]).is_err());
+        assert!(compile(elf, f, [invalid]).is_ok());
+    }
+    assert!(compile(win, f, [new Point(1, "f.coil", 0xffffff, 65535, [x])]).is_ok());
+    assert!(compile(new TargetSpec(elf.abi, true), f, [point(1, [x])]).is_err());
+}

@@ -1,0 +1,269 @@
+// Opt-in debug points for straight-line scalar code.
+use armature::Artifact;
+use armature::Code;
+use armature::dwarf::Line;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::dwarf::Scalar;
+use armature::dwarf::Location;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::verify;
+use armature::ir::floating;
+use armature::ir::call_result;
+use armature::ir::call_inputs;
+use armature::ir::buffer_result;
+use armature::targets::TargetSpec;
+use armature::targets::ObjectFormat;
+use armature::inspect_target::Profile;
+use armature::inspect_target::profile;
+use armature::passes::last_uses;
+use armature::fp::Markers;
+use armature::fp::ScalarPlan;
+use armature::fp::scalar_plan;
+use armature::fp::frame_size;
+use armature::fp::scalar_entry;
+use armature::fp::marked_nodes;
+use armature::fp::scalar_result;
+use armature::stack::FIRST_SLOT;
+use armature::stack::adjust;
+use armature::simplify::signed_value;
+use collections::map::HashMap;
+use text::Searchable;
+
+class Watch {
+    pub id: int,
+    pub name: string,
+    pub kind: Scalar,
+}
+
+/// Stop before a value definition or at the end of the body before return.
+class Point {
+    pub before: int,
+    pub path: string,
+    pub line: int,
+    pub column: int,
+    pub values: Vec<Watch>,
+}
+
+class Site {
+    pub start: int,
+    pub end: int,
+    pub path: string,
+    pub line: int,
+    pub column: int,
+    pub variables: Vec<Variable>,
+}
+
+class Inspection {
+    pub artifact: Artifact,
+    sites: Vec<Site>,
+}
+
+impl Inspection {
+    pub fn rows(int id) -> Vec<Line> {
+        let rows: Vec<Line> = Vec::with_capacity(self.sites.len());
+        for s in self.sites {
+            rows.push(new Line(id, s.start, s.path, s.line, s.column));
+        }
+        return rows;
+    }
+
+    pub fn scopes(int id) -> Vec<Scope> {
+        let scopes: Vec<Scope> = Vec::with_capacity(self.sites.len());
+        for s in self.sites {
+            scopes.push(new Scope(id, s.start, s.end, s.variables));
+        }
+        return scopes;
+    }
+}
+
+fn storage(Scalar kind) -> Width {
+    return match kind {
+        Scalar::I32 => Width::I32,
+        Scalar::U32 => Width::I32,
+        Scalar::I64 => Width::I64,
+        Scalar::U64 => Width::I64,
+        Scalar::F32 => Width::F32,
+        Scalar::F64 => Width::F64,
+        Scalar::Bool => Width::Bool,
+    };
+}
+
+fn validate(
+    Function f,
+    Vec<Width> widths,
+    Vec<Point> points,
+    bool coff,
+) -> Result<Vec<int>, string> {
+    if points.len() == 0 {
+        raise "inspection needs at least one point";
+    }
+    if buffer_result(f.result) {
+        raise "inspection requires a scalar function";
+    }
+    for w in widths {
+        if w != Width::I32 &&
+           w != Width::I64 &&
+           w != Width::Bool &&
+           w != Width::F32 &&
+           w != Width::F64 {
+            raise "inspection requires scalar values";
+        }
+    }
+    for node in f.nodes {
+        if let Node::Vector(_, _) = node {
+            raise "inspection does not support vector kernels";
+        }
+        if buffer_result(call_result(node)) {
+            raise "inspection requires scalar calls";
+        }
+    }
+    // Include logical operands even when the target folds an immediate.
+    let last = last_uses(f);
+    let names: HashMap<string, int> = HashMap::new();
+    let before: Vec<int> = Vec::with_capacity(points.len());
+    let previous = f.params.len() - 1;
+    for p in points {
+        if p.before <= previous || p.before > widths.len() || p.values.len() == 0 {
+            raise "inspection needs ordered, distinct body positions with watches";
+        }
+        if p.path == "" ||
+           p.path.contains("\0") ||
+           p.line < 1 ||
+           p.line > 0xffffffff ||
+           p.column < 0 ||
+           p.column > 0xffffffff {
+            raise "invalid inspection source position";
+        }
+        if coff &&
+           (p.line > 0xffffff || p.line == 0xfeefee || p.line == 0xf00f00 || p.column > 65535) {
+            raise "inspection position cannot be represented by CodeView";
+        }
+        for v in p.values {
+            if v.id < 0 || v.id >= p.before || last[v.id] < p.before {
+                raise "watched value is not live at the inspection point";
+            }
+            if storage(v.kind) != widths[v.id] {
+                raise "watch type does not match the value";
+            }
+            if v.name == "" || v.name.contains("\0") || names.get_or(v.name, -1) == p.before {
+                raise "invalid or duplicate watch name";
+            }
+            let _ = names.insert(v.name, p.before);
+        }
+        before.push(p.before);
+        previous = p.before;
+    }
+    return Ok(before);
+}
+
+fn locate(Profile target, Function f, ScalarPlan plan, Watch v) -> Result<Location, string> {
+    if !floating(storage(v.kind)) && v.id >= f.params.len() {
+        if let Node::Const(w, n) = f.nodes[v.id - f.params.len()] {
+            if v.kind == Scalar::U32 {
+                return Ok(Location::Constant(n & 0xffffffff));
+            }
+            return Ok(Location::Constant(signed_value(w, n)));
+        }
+    }
+    let fp = floating(storage(v.kind));
+    let loc = if fp {
+        plan.regs[v.id]
+    } else {
+        plan.gp[v.id]
+    };
+    if loc >= FIRST_SLOT {
+        return Ok(Location::Relative(target.stack, (loc - FIRST_SLOT) * 8));
+    }
+    if loc < 0 {
+        raise "watched value has no physical location";
+    }
+    let reg = if fp {
+        target.floating(loc)
+    } else {
+        target.integer(loc)
+    };
+    if reg < 0 {
+        raise "unknown debugger register";
+    }
+    return Ok(Location::Register(reg));
+}
+
+fn emit(
+    Profile target,
+    Function f,
+    Vec<Width> widths,
+    Markers marks,
+) -> Result<(Code, ScalarPlan), Error> {
+    let m = target.machine;
+    let t = target.scalar;
+    let sig = t.abi.classify(f.params, f.result)?;
+    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
+    let (frame, aligned) = frame_size(
+        m,
+        plan.frame,
+        plan.local_bytes,
+        plan.aligned_bytes,
+        f.output,
+    )?;
+    let code = Code::reserve(8 * f.nodes.len() + 16);
+    scalar_entry(code, m, t, sig, f.params, plan, frame, 0, None);
+    marked_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned, Some(marks))?;
+    scalar_result(code, m, t, plan, f.output, f.result, sig.result);
+    adjust(code, m, frame, false);
+    m.ret(code);
+    return Ok((code, plan));
+}
+
+fn compile_with(
+    Profile target,
+    Function f,
+    Vec<Point> points,
+    bool coff,
+) -> Result<Inspection, string> {
+    let widths = match verify(f) {
+        Ok(ws) => ws,
+        Err(_) => {
+            raise "invalid inspection function";
+        },
+    };
+    let before = validate(f, widths, points, coff)?;
+    let marks = new Markers(before, target.marker, Vec::new());
+    let (code, plan) = match emit(target, f, widths, marks) {
+        Ok(pair) => pair,
+        Err(_) => {
+            raise "could not lower inspection function";
+        },
+    };
+    if marks.ranges.len() != points.len() {
+        raise "missing inspection point";
+    }
+    let sites: Vec<Site> = Vec::with_capacity(points.len());
+    for i in 0..points.len() {
+        let p = points[i];
+        let (start, end) = marks.ranges[i];
+        if end <= start {
+            raise "empty inspection instruction";
+        }
+        let variables: Vec<Variable> = Vec::with_capacity(p.values.len());
+        for v in p.values {
+            variables.push(new Variable(v.name, v.kind, locate(target, f, plan, v)?));
+        }
+        sites.push(new Site(start, end, p.path, p.line, p.column, variables));
+    }
+    return Ok(new Inspection(code.artifact(), sites));
+}
+
+fn compile(TargetSpec spec, Function f, Vec<Point> points) -> Result<Inspection, string> {
+    let calls = false;
+    for node in f.nodes {
+        if call_inputs(node).is_some() {
+            calls = true;
+            break;
+        }
+    }
+    return compile_with(profile(spec, calls)?, f, points, spec.format() == ObjectFormat::Coff);
+}

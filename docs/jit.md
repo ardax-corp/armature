@@ -162,6 +162,9 @@ function end. Omitted functions still have names.
 Call `armature::jit_debug::load_debug_locals(plan, imports, exports, rows, scopes)?`
 with the same [local scopes](modules.md#inspect-local-variables) used for
 objects. The loader rebases the ranges separately for each mapping.
+For [inspection points](modules.md#inspect-allocated-values), add
+`inspected.artifact` with `define_artifact` on an unframed image module.
+Pass `inspected.rows(id)` and `inspected.scopes(id)` using the ID it returns.
 Close the handle to unregister the debug image. Invalid scopes return
 `LoadError::SourceMap` before publication.
 

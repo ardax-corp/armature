@@ -520,6 +520,52 @@ return an error without changing the module. Calling `finish()` still
 produces a snapshot without source maps. For debugging Coil archives,
 see [source breakpoints](coil.md#debug-a-coil-archive).
 
+## Inspect allocated values
+
+Use `armature::inspect::compile(spec, f, points)?` to set source breakpoints
+in a straight-line scalar `Function`. The [worked example](../examples/inspect_values.coil)
+keeps 74 values live at a reduction and inspects the result before return.
+Run `scripts/check-inspect-values.sh` on Linux x86-64 with GDB. Add
+`--cross` to execute the AArch64 and RV64 objects under QEMU as well.
+
+1. Finish transforming the function first. Use the value IDs in that
+   version of the function. Import `Watch` and `Point` from `armature::inspect`
+   and `Scalar` from `armature::dwarf`.
+2. Create a watch such as `new Watch(0, "count", Scalar::U32)` for an I32
+   parameter. Signedness controls display. The width must match exactly.
+   Give each watch a unique nonempty name within the point.
+3. Build `new Point(before, path, line, column, watches)` with at least one
+   watch. Use the ID returned by `f.push` to stop **before** that operation.
+   Use `f.params.len()` for entry after argument setup, or
+   `f.params.len() + f.nodes.len()` for the position before return.
+   Lines start at one. Column zero means unspecified. Supply points in
+   strictly increasing order, combining watches at the same position.
+4. Call `let inspected = compile(spec, f, points)?;` and open a writer
+   with `let writer = spec.open_locals(false)?;`. Define the function with
+   `writer.object.define_artifact(name, inspected.artifact)`. Use its returned
+   ID in `writer.finish_debug_locals(inspected.rows(id), inspected.scopes(id))?`.
+   For several definitions concatenate rows and scopes in definition order.
+   Raw artifacts do not carry unwind rules.
+
+A value must already exist and have a live use at or after the point.
+For example, stop before an addition to inspect its operands and before
+the next operation to inspect its live sum. Dead or unavailable values
+produce an error. Watches do not keep computations alive. Integer and
+Boolean literals can be shown even when folded into an instruction.
+
+Each point adds one target no-op and can prevent instruction fusion across
+that position. Break on the requested line. The reported locations apply
+only to the marker instruction, since the next instruction may reuse a
+register. Regular compilation emits no markers. All built-in profiles
+support scalar integer, Boolean, F32 and F64 watches. For graphs, vectors,
+aggregate results or longer lifetimes use [explicit scopes](#inspect-local-variables).
+
+Custom backends can use `compile_with(profile, f, points, coff)`. Supply
+an `armature::inspect_target::Profile` with the machine and scalar ABI
+configured for the function, integer and floating register maps to DWARF
+numbers, the stack pointer's DWARF number and a callback that emits one
+flag-preserving no-op. Set `coff` for CodeView source position limits.
+
 ## Inspect local variables
 
 Call `finish_debug_locals(rows, scopes)?` on an ELF, Mach-O or AMD64

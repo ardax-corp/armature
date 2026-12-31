@@ -1,0 +1,109 @@
+use armature::Code;
+use armature::targets::TargetSpec;
+use armature::targets::PlatformAbi;
+use armature::inspect_target::profile;
+use armature::inspect_target::Profile;
+use armature::convention::Location;
+use armature::ir::Width;
+use tests::assert;
+
+fn marker(Profile p) -> Vec<byte> {
+    let out = Code::reserve(4);
+    p.marker(out);
+    return out.finish();
+}
+
+fn frame(Profile p) -> Code {
+    let out = Code::reserve(16);
+    if let Some(setup) = p.scalar.abi.setup {
+        setup(out);
+    }
+    p.machine.ret(out);
+    return out;
+}
+
+test("inspection maps physical registers and emits a single NOP per ISA") {
+    let x86: Vec<byte> = [0x90];
+    let rv: Vec<byte> = [0x13, 0, 0, 0];
+    let arm: Vec<byte> = [0x1f, 0x20, 0x03, 0xd5];
+    for name in ["x86_64", "x86_64-macos", "x86_64-windows"] {
+        let p = profile(TargetSpec::parse(name)?, false)?;
+        assert!(marker(p) == x86);
+        assert!(p.stack == 7 && p.integer(p.scalar.sp) == p.stack);
+        let regs = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+        for i in 0..16 {
+            assert!(p.integer(i) == regs[i]);
+            assert!(p.floating(i) == i + 17);
+        }
+    }
+    for name in ["riscv64", "riscv64+v", "aarch64", "aarch64-macos"] {
+        let p = profile(TargetSpec::parse(name)?, false)?;
+        let riscv = name == "riscv64" || name == "riscv64+v";
+        let base = if riscv {
+            32
+        } else {
+            64
+        };
+        let sp = if riscv {
+            2
+        } else {
+            31
+        };
+        assert!(
+            marker(p) == (if riscv {
+                rv
+            } else {
+                arm
+            }),
+        );
+        assert!(p.stack == sp && p.integer(p.scalar.sp) == sp);
+        for i in 0..32 {
+            assert!(p.integer(i) == i);
+            assert!(p.floating(i) == i + base);
+        }
+    }
+    assert!(profile(new TargetSpec(PlatformAbi::LinuxSystemV, true), false).is_err());
+}
+
+test("inspection retains Apple natural stack layout and nonleaf frame record") {
+    let spec = TargetSpec::parse("aarch64-macos")?;
+    let leaf = profile(spec, false)?;
+    let called = profile(spec, true)?;
+    let linux = profile(TargetSpec::parse("aarch64")?, true)?;
+    let w = Width::I32;
+    let args: Vec<Width> = [w, w, w, w, w, w, w, w, w, w];
+    for p in [leaf, called] {
+        let sig = p.scalar.abi.classify(args, w)?;
+        assert!(sig.args[9] == Location::Stack(4));
+    }
+    let linux_args = linux.scalar.abi.classify(args, w)?;
+    assert!(linux_args.args[9] == Location::Stack(8));
+    assert!(linux.machine.abi.link == 30 && linux.scalar.abi.setup.is_none());
+    assert!(leaf.machine.abi.entry_bytes == 0 && leaf.machine.abi.link == 30);
+    assert!(frame(leaf).offset() == 4);
+    assert!(called.machine.abi.entry_bytes == 16 && called.machine.abi.link == -1);
+    assert!(called.scalar.abi.integer.entry_bytes == 16 && called.scalar.abi.integer.link == -1);
+    let code = frame(called);
+    assert!(code.offset() == 16);
+    assert!(code.read_word(0) == 0xa9bf7bfd && code.read_word(4) == 0x910003fd);
+    assert!(code.read_word(8) == 0xa8c17bfd && code.read_word(12) == 0xd65f03c0);
+}
+
+test("inspection respects Win64 argument slots, home area and frame even in leaves") {
+    let w = Width::I64;
+    let args: Vec<Width> = [w, Width::F64, w, w, w];
+    let expected: Vec<byte> = [0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3];
+    for calls in [false, true] {
+        let p = profile(TargetSpec::parse("x86_64-windows")?, calls)?;
+        let sig = p.scalar.abi.classify(args, w)?;
+        assert!(sig.args[1] == Location::Float(1) && sig.args[2] == Location::Integer(8));
+        assert!(sig.args[4] == Location::Stack(32) && p.scalar.available == 15);
+        assert!(frame(p).finish() == expected && p.machine.abi.entry_bytes == 16);
+        for name in ["x86_64", "x86_64-macos"] {
+            let sys = profile(TargetSpec::parse(name)?, calls)?;
+            let unix = sys.scalar.abi.classify(args, w)?;
+            assert!(unix.args[1] == Location::Float(0) && unix.args[2] == Location::Integer(6));
+            assert!(frame(sys).offset() == 1 && sys.machine.abi.entry_bytes == 8);
+        }
+    }
+}

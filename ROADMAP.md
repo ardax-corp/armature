@@ -377,8 +377,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Typed hosts](docs/handoff.md#source-locations) can map entries, direct
    calls, indirect callbacks and native traps across all built-in profiles.
    [Local scopes](docs/modules.md#inspect-local-variables) support explicit
-   register, memory and constant locations across these formats. Derive
-   locations from allocation and extend coverage to statements and inline scopes. Check
+   register, memory and constant locations across these formats.
+   [Inspection points](docs/modules.md#inspect-allocated-values) derive
+   locations from scalar allocation. Extend tracking to control flow,
+   statement ranges and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.

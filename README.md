@@ -20,7 +20,9 @@ For source breakpoints, use DWARF maps on [Linux](docs/modules.md#linux-source-m
 and [macOS](docs/modules.md#macos-source-maps), or [CodeView on Windows](docs/modules.md#windows-x64-source-maps).
 The [archive driver](docs/coil.md#debug-a-coil-archive) selects the format with `--debug-lines`.
 Object and Linux JIT clients can [describe local variables](docs/modules.md#inspect-local-variables)
-in registers, stack slots or constants.
+in registers, stack slots or constants. For straight-line scalar functions,
+[watch values by ID at selected lines](docs/modules.md#inspect-allocated-values)
+and let Armature find their locations.
 For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking),
 [macOS compact unwind](docs/modules.md#macos-compact-unwind) and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).
 

@@ -708,6 +708,45 @@ fn scalar_nodes(
     int local_base,
     int aligned_base,
 ) -> Result<unit, Error> {
+    return marked_nodes(code, m, t, nodes, widths, plan, local_base, aligned_base, None);
+}
+
+// A marker never runs inside an argument shuffle or a temporary call
+// frame. Flush pending integer instructions before recording its range.
+shared class Markers {
+    pub before: Vec<int>,
+    pub emit: fn(Code) -> unit,
+    pub ranges: Vec<(int, int)>,
+}
+
+impl Markers {
+    pub fn next() -> int {
+        let i = self.ranges.len();
+        return if i < self.before.len() {
+            self.before[i]
+        } else {
+            -1
+        };
+    }
+
+    pub fn mark(Code code) {
+        let start = code.offset();
+        self.emit(code);
+        self.ranges.push((start, code.offset()));
+    }
+}
+
+fn marked_nodes(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    ScalarPlan plan,
+    int local_base,
+    int aligned_base,
+    Option<Markers> markers,
+) -> Result<unit, Error> {
     let regs = plan.regs;
     let gp = plan.gp;
     let gp_live = plan.gp_live;
@@ -717,7 +756,21 @@ fn scalar_nodes(
     let saves: Vec<int> = Vec::new();
     let start = id;
     let call_index = 0;
+    let next = match markers {
+        Some(points) => points.next(),
+        None => -1,
+    };
     for node in nodes {
+        if id == next {
+            if start < id {
+                t.integer(code, m, nodes, widths, gp, saves, start, id, used);
+                start = id;
+            }
+            if let Some(points) = markers {
+                points.mark(code);
+                next = points.next();
+            }
+        }
         let cross = match node {
             Node::PackedCall(_, _) => true,
             Node::PackedDirect(_, _, _) => true,
@@ -988,6 +1041,11 @@ fn scalar_nodes(
     }
     if start < id {
         t.integer(code, m, nodes, widths, gp, saves, start, id, used);
+    }
+    if id == next {
+        if let Some(points) = markers {
+            points.mark(code);
+        }
     }
     return Ok(());
 }

@@ -71,6 +71,7 @@ jobs:
           COIL_STDLIB: .tools/stdlib/src
         run: |
           scripts/check-debug-locals.sh
+          scripts/check-inspect-values.sh --cross
           scripts/check-windows-locals.sh
       - run: scripts/check-jit-debug.sh
         env:
