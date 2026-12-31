@@ -87,6 +87,16 @@ def check(source, arch, output, options, count):
 
 for arch in (*linux, "riscv64+v", *desktop):
     check(group, arch, work / f"group-{arch}.o", flags, 3)
+    # Without debug call tracking, --jobs runs the scalar passes on workers.
+    # Compare with direct serial preparation, including frame tables.
+    direct = work / "scalar-direct.o"
+    parallel = work / "scalar-parallel.o"
+    options = ["--optimize", "--unwind-tables"]
+    baseline = emit([driver, *group, arch, direct, *options])
+    for budget in ("1", "2", "5"):
+        parallel.write_bytes(b"replace me")
+        actual = emit([driver, *group, arch, parallel, *options, "--jobs", budget])
+        assert actual == baseline and parallel.read_bytes() == direct.read_bytes(), (arch, budget)
 for arch in linux:
     obj = work / f"context-{arch}.o"
     check(context, arch, obj, [*runtime, *flags], 4)

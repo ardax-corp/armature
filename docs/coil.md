@@ -563,10 +563,14 @@ the Coil runtime, load external libraries or package a complete application.
 ### Reuse archive functions and compile in parallel
 
 Use `--jobs N` to give target lowering a positive thread budget, including
-the assembling thread. With no extra options the archive driver emits
-each graph directly. Try a small budget first, since moving graphs between
-threads adds overhead. Selection, import, optimization, source-map
-resolution and final assembly run on the calling thread.
+the assembling thread. With `--jobs N --optimize`, workers also run scalar
+optimization and block layout for each function. Adding `--debug-lines`
+or `--cache-dir` keeps those passes on the calling thread so it can resolve
+source locations or compute cache keys before lowering. Selection, import
+and final assembly always run on the calling thread.
+
+With no extra options the archive driver emits each graph directly. Try
+a small budget first, since moving graphs between threads adds overhead.
 
 For incremental builds, build the optional second emitter with file
 write access. The ordinary emitter keeps its read-only capability. With

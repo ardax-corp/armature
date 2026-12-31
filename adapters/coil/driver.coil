@@ -2,6 +2,7 @@ use armature::compiled::Body;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::parallel::define_all;
+use armature::parallel::define_scalar;
 use armature::targets::CompiledWriter;
 use coil::transfers::PairEntries;
 use coil::words::WordBinding;
@@ -387,13 +388,20 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     } else {
         "coil-layout-v1"
     };
+    // Debug aliases and cache keys require the optimized graph here.
+    let parallel_scalar = jobs > 0 && optimize && directory == "" && trace.calls.is_none();
     let i = 0;
-    // Bound the lifetime of optimized graphs. Flush a pending prefix even
+    // Bound the lifetime of prepared graphs. Flush a pending prefix even
     // on preparation failure so earlier emission errors retain priority.
     while i < graphs.len() {
         let pending: Vec<(string, Graph)> = Vec::new();
         let failure = "";
         while i < graphs.len() && pending.len() / 32 < workers {
+            if parallel_scalar {
+                pending.push((names[i], graphs[i]));
+                i += 1;
+                continue;
+            }
             let prepared = prepare(graphs[i], optimize);
             if let Err(reason) = prepared {
                 failure = reason;
@@ -415,7 +423,9 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         if pending.len() != 0 {
             let install = fn (string name, Body body) use (progress) => progress
                 .install(name, body);
-            let result = if directory == "" {
+            let result = if parallel_scalar {
+                define_scalar(spec, tables, jobs, pending, false, true, install)
+            } else if directory == "" {
                 define_all(spec, tables, jobs, pending, install)
             } else if let Some(submit) = cached {
                 submit(new Batch(spec, tables, workers, pending, install, directory, pipeline))
@@ -423,6 +433,10 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
                 raise "build the cache-enabled emitter for --cache-dir";
             };
             if result.is_err() {
+                if parallel_scalar {
+                    // Replay only the failed input to retain prepare's diagnostic.
+                    let _ = prepare(graphs[progress.next], true)?;
+                }
                 raise "target cannot emit " + names[progress.next];
             }
         }

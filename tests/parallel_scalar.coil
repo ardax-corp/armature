@@ -1,0 +1,151 @@
+use tests::{assert, matches};
+use armature::CallLog;
+use armature::compiled::Body;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::parallel::define_scalar;
+use armature::pipeline::scalar_graphs;
+use armature::targets::TargetSpec;
+
+fn leaf() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let x = b.push(Node::Load(w, slot));
+    let three = b.push(Node::Const(w, 3));
+    let nine = b.push(Node::Apply(Binary::Mul, three, three));
+    let a = b.push(Node::Apply(Binary::Add, x, nine));
+    let c = b.push(Node::Apply(Binary::Add, nine, x));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, a, c)));
+    return new Graph([b], w);
+}
+
+// The join precedes its second predecessor in source order.
+fn caller() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::Bool]);
+    entry.exit = Exit::Branch(1, new Edge(1, [0]), new Edge(2, [0]));
+    let join = Block::new([w]);
+    join.exit = Exit::Return(0);
+    let call = Block::new([w]);
+    let zero = call.push(Node::Const(w, 0));
+    let x = call.push(Node::Apply(Binary::Add, 0, zero));
+    let y = call.push(Node::Direct("leaf", [x], w));
+    call.exit = Exit::Jump(new Edge(1, [y]));
+    return new Graph([entry, join, call], w);
+}
+
+test("scalar workers emit the manual pipeline including slot promotion and block order") {
+    let jobs: Vec<(string, Graph)> = [
+        ("caller", caller()),
+        ("local", leaf()),
+        ("leaf", leaf()),
+        ("another", caller()),
+    ];
+    for slots in [false, true] {
+        for schedule in [false, true] {
+            let passes = scalar_graphs(slots);
+            if schedule {
+                passes.push(reorder);
+            }
+            let simple = transform_graph_many(leaf(), passes)?;
+            assert!(simple.blocks[0].nodes.len() < leaf().blocks[0].nodes.len());
+            assert!((simple.blocks[0].nodes[0] == Node::StackSlot(8)) == !slots);
+            let ordered = transform_graph_many(caller(), passes)?;
+            assert!((ordered.blocks[1].exit == Exit::Return(0)) == !schedule);
+            for arch in [
+                "x86_64",
+                "aarch64",
+                "riscv64",
+                "riscv64+v",
+                "aarch64-macos",
+                "x86_64-macos",
+                "x86_64-windows",
+            ] {
+                let spec = TargetSpec::parse(arch)?;
+                let tables = arch != "riscv64";
+                let direct = spec.open_object(tables)?;
+                for (name, graph) in jobs {
+                    let _ = direct.code.graph(name, transform_graph_many(graph, passes)?)?;
+                }
+                let expected = direct.code.finish()?;
+                for workers in [1, 2] {
+                    let m = spec.open_compiled(tables)?;
+                    let n = define_scalar(
+                        spec,
+                        tables,
+                        workers,
+                        jobs,
+                        slots,
+                        schedule,
+                        m.define_compiled,
+                    )?;
+                    assert!(n == jobs.len());
+                    assert!(m.object.code.finish()? == expected);
+                }
+            }
+        }
+    }
+}
+
+test("scalar passes report the first error and install only the valid prefix") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let good = leaf();
+    let bad = new Graph([Block::new([Width::I64])], Width::I64);
+    let empty = new Graph(Vec::new(), Width::I64);
+    for workers in [1, 2, 4] {
+        let m = spec.open_compiled(false)?;
+        let jobs: Vec<(string, Graph)> = [("a", good), ("b", good), ("c", bad), ("d", empty)];
+        let result = define_scalar(spec, false, workers, jobs, true, true, m.define_compiled);
+        assert!(matches!(Err(Error::MissingExit(0)), result));
+        assert!(m.object.code.graph("c", good)? == 2);
+        let more: Vec<(string, Graph)> = [("d", good), ("a", good), ("e", empty)];
+        let conflict = define_scalar(spec, false, workers, more, true, true, m.define_compiled);
+        assert!(matches!(Err(Error::DuplicateSymbol), conflict));
+        assert!(m.object.code.graph("e", good)? == 4);
+    }
+}
+
+fn inspect_sites(string name, Body body) -> Result<int, Error> {
+    let calls = body.indirect_sites();
+    let traps = body.trap_sites();
+    if name.len() != 1 || calls.len() != 1 || traps.len() != 1 {
+        raise Error::BadBody;
+    }
+    let (call, pc) = calls[0];
+    let (trap, end) = traps[0];
+    if call != 71 || trap != 82 || pc < 0 || pc >= end || end > body.artifact().bytes.len() {
+        raise Error::BadBody;
+    }
+    return Ok(0);
+}
+
+test("repeated scalar jobs keep annotation offsets private to their compiled body") {
+    let calls = new CallLog([(1, 2)]);
+    let traps = new TrapLog([(3, 4)]);
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let one = b.push(Node::Const(w, 1));
+    let x = b.push(Node::Apply(Binary::Mul, 1, one));
+    let y = b.push(Node::IndirectAt(0, [x], new Prototype([w], w), 71, calls));
+    b.exit = Exit::TrapAt(y, x, 82, traps);
+    let g = new Graph([b], w);
+    let jobs: Vec<(string, Graph)> = [("a", g), ("b", g), ("c", g)];
+    let spec = TargetSpec::parse("x86_64")?;
+    for workers in [1, 3] {
+        assert!(define_scalar(spec, true, workers, jobs, true, true, inspect_sites)? == 3);
+        assert!(calls.sites.len() == 1 && calls.sites[0] == (1, 2));
+        assert!(traps.sites.len() == 1 && traps.sites[0] == (3, 4));
+    }
+}

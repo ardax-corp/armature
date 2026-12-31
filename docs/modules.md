@@ -153,6 +153,25 @@ If compilation or installation fails, earlier successful definitions
 remain installed and no later definition is submitted. To discard even
 those earlier definitions, drop the writer.
 
+### Optimize and compile on the same worker
+
+For unoptimized input, call
+`armature::parallel::define_scalar(spec, tables, workers, jobs, false, true, writer.define_compiled)?`
+in place of `define_all`. See the [benchmark](parallel-scalar.md) for
+a comparison with serial optimization.
+
+The two switches select private slot promotion and final block scheduling,
+respectively. Each worker runs the checked [scalar graph passes](pipeline.md),
+optionally calls `armature::loops::reorder`, then emits the function. A
+single worker follows the same steps on the calling thread. The caller
+receives bodies in input order, including the surviving site keys and
+unwind information. Input graphs and their logs are left intact. The same
+prefix and error rules as `define_all` apply to invalid graphs.
+
+Use `define_all` for already optimized graphs. If you need to inspect the
+transformed graph, compute cache keys from it or use custom passes, run
+those passes before submission or build your own worker pool.
+
 For your own worker pool, send `armature::portable::freeze(graph)` to a
 worker. The resulting `Snapshot` retains local IDs, block order, operands
 and site keys. Call `snapshot.thaw()` on the worker to obtain a graph with

@@ -4,6 +4,10 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::loops::reorder;
+use armature::pipeline::scalar_graphs;
+use armature::parallel::define_scalar;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -17,18 +21,23 @@ use io::file::write_bytes;
 use io::sync::println;
 use text::{Searchable, Text};
 
-fn small(int seed) -> Graph {
+fn small(int seed, bool slots) -> Graph {
     let w = Width::I64;
     let b = Block::new([w, w]);
     let k = b.push(Node::Const(w, seed + 1));
     let sum = b.push(Node::Apply(Binary::Add, 0, k));
+    if slots {
+        let p = b.push(Node::StackSlot(8));
+        let _ = b.push(Node::Store(p, sum));
+        sum = b.push(Node::Load(w, p));
+    }
     b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, sum, 1)));
     return new Graph([b], w);
 }
 
 // Several control-flow joins with a live-through parameter and a call
 // relocation. The varying depth also exercises out-of-order completion.
-fn large(int seed) -> Graph {
+fn large(int seed, bool slots) -> Graph {
     let w = Width::I64;
     let blocks: Vec<Block> = Vec::new();
     for i in 0..(8 + seed % 5) {
@@ -41,6 +50,11 @@ fn large(int seed) -> Graph {
             let arm = Block::new([w, w]);
             let k = arm.push(Node::Const(w, seed + i + 3));
             let product = arm.push(Node::Apply(Binary::Mul, 0, k));
+            if slots {
+                let p = arm.push(Node::StackSlot(8));
+                let _ = arm.push(Node::Store(p, product));
+                product = arm.push(Node::Load(w, p));
+            }
             let next = arm.push(Node::Apply(op, product, 1));
             arm.exit = Exit::Jump(new Edge(n + 3, [next, 1]));
             blocks.push(arm);
@@ -55,14 +69,28 @@ fn large(int seed) -> Graph {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 7 {
-        raise "expected TARGET WORKLOAD FUNCTIONS THREADS TABLES OUTPUT";
+    if argv.len() != 7 && argv.len() != 10 {
+        raise "expected TARGET WORKLOAD FUNCTIONS THREADS TABLES OUTPUT [PLACEMENT SLOTS SCHEDULE]";
+    }
+    let placement = "raw";
+    let slots = false;
+    let schedule = false;
+    if argv.len() == 10 {
+        placement = argv[7];
+        if placement != "serial" && placement != "worker" {
+            raise "expected serial or worker scalar passes";
+        }
+        slots = parse_int(argv[8])? != 0;
+        schedule = parse_int(argv[9])? != 0;
     }
     let spec = TargetSpec::parse(argv[1])?;
     let workload = argv[2];
     let count = parse_int(argv[3])?;
     let workers = parse_int(argv[4])?;
     let tables = parse_int(argv[5])? != 0;
+    if placement != "raw" && workers == 0 {
+        raise "scalar passes require at least one compilation thread";
+    }
     if count <= 0 || workers < 0 {
         raise "expected positive function count and nonnegative thread count";
     }
@@ -73,9 +101,9 @@ fn main() {
     for i in 0..count {
         let heavy = workload == "large" || (workload == "mixed" && i % 4 == 0);
         let body = if heavy {
-            large(i)
+            large(i, slots)
         } else {
-            small(i)
+            small(i, slots)
         };
         functions.push(("function_" + i.show(), body));
     }
@@ -98,7 +126,30 @@ fn main() {
             expected = expected + 1;
         }
     } else {
-        match define_all(spec, tables, workers, functions, writer.define_compiled) {
+        let result = if placement == "worker" {
+            define_scalar(spec, tables, workers, functions, slots, schedule, writer.define_compiled)
+        } else {
+            if placement == "serial" {
+                // Replace each input in place, retaining one module of graphs
+                // as a frontend would when finishing the passes before emission.
+                let passes = scalar_graphs(slots);
+                for i in 0..functions.len() {
+                    let (name, g) = functions[i];
+                    let optimized = match transform_graph_many(g, passes) {
+                        Ok(graph) => graph,
+                        Err(_) => {
+                            raise "scalar passes failed";
+                        },
+                    };
+                    if schedule {
+                        optimized = reorder(optimized);
+                    }
+                    functions[i] = (name, optimized);
+                }
+            }
+            define_all(spec, tables, workers, functions, writer.define_compiled)
+        };
+        match result {
             Ok(n) => {
                 if n != count {
                     raise "missing compiled definitions";
