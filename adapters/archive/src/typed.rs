@@ -16,6 +16,10 @@ mod named;
 mod environments;
 #[path = "local_capture.rs"]
 mod local_capture;
+#[path = "carried.rs"]
+mod carried;
+#[path = "carried_cleanup.rs"]
+mod carried_cleanup;
 #[path = "switches.rs"]
 mod switches;
 
@@ -757,6 +761,7 @@ impl Group {
         if let Some(plan) = Replacement::find(f, owned)? {
             return self.replacement(plan, index, lines, calls);
         }
+        let ring = calls.named.rings.get(&index);
         let rooted = calls.named.has_cleanup(index);
         let access = if rooted { None } else { OwnedRead::find(f)? };
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
@@ -780,6 +785,9 @@ impl Group {
             if starts[b.id.index()] == starts[b.id.index() + 1] { continue; }
             let switch = switches.get(&b.id);
             ids.clear();
+            // The loop header and backedge have one private byte offset
+            // after the ordinary phi and live-through arguments.
+            let mut cursor = None;
             if b.id == f.entry {
                 for &v in &f.params {
                     ids.insert(v, ids.len() as i64);
@@ -795,7 +803,11 @@ impl Group {
                     ids.insert(v, ids.len() as i64);
                     out.push(local(v)?);
                 }
-                out[start] = ids.len() as i64;
+                if ring.is_some() && matches!(b.id.index(), 1 | 2) {
+                    cursor = Some(ids.len() as i64);
+                    out.push(3);
+                }
+                out[start] = ids.len() as i64 + i64::from(cursor.is_some());
             }
             let mut block = starts[b.id.index()];
             let mut splits = if starts[b.id.index() + 1] > block + 1
@@ -804,7 +816,7 @@ impl Group {
             } else {
                 Vec::new()
             };
-            let mut base = ids.len() as i64;
+            let mut base = ids.len() as i64 + i64::from(cursor.is_some());
             let mut next = base;
             let mut count = out.len();
             out.push(0);
@@ -820,7 +832,7 @@ impl Group {
                 if rooted && calls.named.skip(index, dest) {
                     // Word zero is the header. Mark validated, erased release
                     // sites explicitly so missing real calls remain errors.
-                    if lines && matches!(inst, Inst::RcDec { .. }) {
+                    if lines && matches!(inst, Inst::RcDec { .. } | Inst::RcInc { .. }) {
                         self.sites.insert((index, dest), 0);
                     }
                     continue;
@@ -903,7 +915,8 @@ impl Group {
                         if lines { self.sites.insert((index, dest), 0); }
                         if let Some(capture) = calls.named.capture(index, dest) {
                             let tag = calls.dispatchers.tags[capture];
-                            let slot = environments::snapshot(out, &mut next, tag, elems, id)?;
+                            let rotation = ring.filter(|r| r.allocation == dest);
+                            let slot = environments::snapshot(out, &mut next, tag, elems, id, rotation, &mut cursor)?;
                             ids.insert(dest, slot);
                             continue;
                         }
@@ -921,12 +934,13 @@ impl Group {
                         out[count] = next - base;
                         out.extend([BRANCH, id(cond)?]);
                         block += 1;
-                        base = carry.len() as i64 + 1;
+                        base = carry.len() as i64 + 1 + i64::from(cursor.is_some());
                         for choice in [then, els] {
                             out.extend([block, base, id(choice)?]);
                             for v in &carry {
                                 out.push(id(v)?);
                             }
+                            out.extend(cursor);
                         }
                         ids.clear();
                         ids.insert(dest, 0);
@@ -934,6 +948,10 @@ impl Group {
                         for v in carry {
                             ids.insert(v, ids.len() as i64);
                             out.push(local(v)?);
+                        }
+                        if cursor.is_some() {
+                            cursor = Some(base - 1);
+                            out.push(3);
                         }
                         count = out.len();
                         out.push(0);
@@ -1204,6 +1222,11 @@ impl Group {
                 ids.insert(dest, next);
                 next += 1;
             }
+            if ring.is_some() && b.id == f.entry {
+                cursor = Some(next);
+                out.extend([CONST, 3, 0]);
+                next += 1;
+            }
             out[count] = next - base;
             let id = |v: &ValueId| ids.get(v).copied()
                 .ok_or_else(|| format!("missing outgoing {v} in {}", b.id));
@@ -1220,6 +1243,9 @@ impl Group {
                     out.push(transfer.take().unwrap_or(id(&v)?));
                     Ok(())
                 })?;
+                if ring.is_some() && matches!(to.index(), 1 | 2) {
+                    out.push(cursor.ok_or("missing environment cursor")?);
+                }
                 out[start + 1] = (out.len() - start - 2) as i64;
                 Ok(())
             };

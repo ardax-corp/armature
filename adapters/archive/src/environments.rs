@@ -129,14 +129,55 @@ impl Dispatchers {
     }
 }
 
+// With d live snapshots a new construction needs one extra cell. Each
+// backedge drops the oldest snapshot, so the next cell in cyclic order
+// is always free. The cursor is private SSA state, never a user pointer.
+pub(super) struct Ring {
+    pub allocation: ValueId,
+    pub depth: i64,
+}
+
+impl Ring {
+    fn address(&self, out: &mut Vec<i64>, next: &mut i64, stride: i64, cursor: &mut Option<i64>)
+        -> Result<i64, String>
+    {
+        let offset = cursor.ok_or("missing environment cursor")?;
+        let start = *next;
+        const ADD: i64 = 20;
+        const SUB: i64 = 21;
+        const MUL: i64 = 22;
+        const NE: i64 = 28;
+        out.extend([SLOT, stride * (self.depth + 1), 8, ADD, start, offset, CONST, 3, stride]);
+        if self.depth == 1 {
+            // Alternate offsets 0 and stride.
+            out.extend([SUB, start + 2, offset]);
+            *next += 4;
+        } else {
+            // (offset + stride) * (offset != last)
+            out.extend([CONST, 3, stride * self.depth, NE, offset, start + 3,
+                        super::ZEXT, start + 4,
+                        ADD, offset, start + 2, MUL, start + 6, start + 5]);
+            *next += 8;
+        }
+        *cursor = Some(*next - 1);
+        Ok(start + 1)
+    }
+}
+
 pub(super) fn snapshot(
     out: &mut Vec<i64>, next: &mut i64, tag: Option<i64>, elems: &[ValueId],
     id: impl Fn(&ValueId) -> Result<i64, String>,
+    ring: Option<&Ring>, cursor: &mut Option<i64>,
 ) -> Result<i64, String> {
-    let address = *next;
     let base = i64::from(tag.is_some());
-    out.extend([SLOT, (base + elems.len() as i64) * 8, 8]);
-    *next += 1;
+    let stride = (base + elems.len() as i64) * 8;
+    let address = if let Some(ring) = ring {
+        ring.address(out, next, stride, cursor)?
+    } else {
+        out.extend([SLOT, stride, 8]);
+        *next += 1;
+        *next - 1
+    };
     if let Some(tag) = tag {
         out.extend([CONST, 3, tag, STORE, address, 0, *next]);
         *next += 2;

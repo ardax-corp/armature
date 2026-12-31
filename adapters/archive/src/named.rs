@@ -30,6 +30,7 @@ enum Root {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) rings: HashMap<usize, super::environments::Ring>,
     pub(super) captures: Vec<Capture>,
     roots: HashMap<(usize, ValueId), Root>,
     skipped: HashMap<usize, HashSet<ValueId>>,
@@ -221,7 +222,14 @@ impl Functions {
             {
                 return Err("stack captures require a single entry lifetime".into());
             }
-            if local { super::local_capture::check(f)?; }
+            if local && super::local_capture::check(f).is_err() {
+                let (allocation, header, chain) = super::carried::plan(f)?;
+                if !f.homes.is_empty() || f.cleanup.is_some() {
+                    plan.skipped.insert(i, super::carried_cleanup::check(f, allocation, header, &chain)?);
+                }
+                plan.rings.insert(i, super::environments::Ring { allocation, depth: chain.len() as i64 });
+                continue;
+            }
             if has_functions && (!f.homes.is_empty() || f.cleanup.is_some()) {
                 let skipped = cleanup(f)?;
                 plan.skipped.insert(i, skipped);

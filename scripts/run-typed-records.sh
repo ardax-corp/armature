@@ -19,7 +19,7 @@ for flags in 0 3; do
             "$fixtures/$arch-direct_atomics-$flags.o" "$fixtures/$arch-atomic_helpers.o" -o "$output"
         "$output"
         for group in direct_pairs direct_select direct_memory direct_switch direct_callbacks \
-                     direct_choices direct_captures direct_two direct_iteration; do
+                     direct_choices direct_captures direct_two direct_iteration direct_carried; do
             src="tests/typed_$group.c"
             if [[ $group == direct_pairs ]]; then src=tests/pairs.c; fi
             if [[ $group == direct_select ]]; then src=tests/typed_direct_pairs.c; fi

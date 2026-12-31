@@ -1364,8 +1364,45 @@ checks the compiler's root bookkeeping before removing it.
 In a [loop](../adapters/fixtures/iteration.coil), a construction outside
 the entry block can reuse one stack slot when all uses finish in that
 block. For root `repeated`, use `--capture-in repeated invoke_i i64,i64,i64`
-and `--callback visit 0 invoke_i i64,i64,i64`. A closure carried into the
-next iteration needs separate storage and is rejected by this path.
+and `--callback visit 0 invoke_i i64,i64,i64`.
+
+### Carry scalar captures around a loop
+
+In [carried.coil](../adapters/fixtures/carried.coil), each iteration
+creates a closure **before** calling one from a previous iteration.
+`carried` looks back one step and `lag` looks back two. Both start
+with a callback borrowed from the caller. Bind the seed and the new
+closures to the same dispatcher. On x86-64 Linux, run this in Bash
+after [building the host](#build-and-try-the-rust-host).
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+args=(--callback consume 0 invoke_old i64,i64,i64)
+for f in carried lag run_carried run_lag; do
+    args+=(--capture-in "$f" invoke_old i64,i64,i64)
+done
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/carried.coil \
+    run_carried,run_lag x86_64 --typed --allow-memory --optimize \
+    --debug-lines --unwind-tables "${args[@]}" >target/direct-carried.o
+cc -O2 -DCARRIED_MAIN tests/carried.c target/direct-carried.o -o target/run-carried
+target/run-carried
+```
+
+The test prints 46 lines in pairs and checks a 10,000-iteration run.
+With a seed of 7 and two iterations, the pair is 7 and 14.
+
+The host recognizes a loop with one entry, a conditional header,
+one body and one exit. One borrowed callback initializes every history
+position. Each iteration shifts the history by one and inserts a single
+new scalar closure. Branching histories, multiple new environments and
+escaping callbacks are unsupported.
+
+For a history of depth `d`, Armature reserves `d + 1` stack slots so
+construction leaves the oldest snapshot intact until its last use.
+The slots rotate without allocating on each iteration. Including the
+shared dispatcher’s eight-byte tag, the snapshots occupy 32 bytes in
+`carried` and 72 bytes in `lag`, independent of the iteration count.
+These sizes exclude the rest of the frame and the caller’s seed.
 
 ### Return pairs directly
 

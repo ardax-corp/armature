@@ -146,17 +146,6 @@ check captures captured apply_twice invoke_capture --capture-in captures
 check two two apply invoke_two --capture-all-in two_captures
 check iteration repeated visit invoke_i --capture-in iteration
 
-# A previously constructed closure is still needed after the next one is
-# created. Reusing the same slot here would change the program's result.
-archive="$work/carried.ccoil"
-"$coil" compile --root "$stdlib" --auto-par off --fold-calls off adapters/fixtures/carried.coil -o "$archive"
-for f in carried lag; do
-    root="run_$f"
-    reject 'must be used locally' --typed --allow-memory \
-        --callback consume 0 invoke_old i64,i64,i64 \
-        --capture-in "$f" invoke_old i64,i64,i64 --capture-in "$root" invoke_old i64,i64,i64
-done
-
 # At the 256-argument limit there is no spare slot to carry a tag.
 # Also combine an imported callback and a reporter with a generated
 # dispatcher so a misplaced definition changes the called symbol.
