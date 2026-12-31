@@ -116,6 +116,12 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Code generation revision 3 accounts for shorter x86-64 encodings and
+the resulting changes to instruction offsets. The revision is shared
+across targets, so the first build after upgrading from revision 2
+repopulates both raw and scalar entries on every target. The record
+format and scalar pass revisions remain at 1.
+
 ## Storage and eviction
 
 The file store creates the directory on first publication. Each

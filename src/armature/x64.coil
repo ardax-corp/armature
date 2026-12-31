@@ -1143,21 +1143,48 @@ fn frame_change(Code code, int size, bool enter) {
     }
 }
 
-fn jump(Code code, int condition) -> int {
-    if condition < 0 {
+// Choose after emitting the comparison, when the displacement from
+// the end of the two-byte instruction is exact. Return -1 for an already
+// resolved edge. Only the x64 patch callback interprets this sentinel.
+fn relative_jump(Code code, int cc) -> int {
+    let dest = code.branch_destination;
+    if dest >= 0 {
+        let delta = dest - code.offset() - 2;
+        if delta >= -128 && delta <= 127 {
+            code.emit(
+                if cc < 0 {
+                    0xeb
+                } else {
+                    cc - 0x10
+                },
+            );
+            code.emit(delta);
+            return -1;
+        }
+    }
+    if cc < 0 {
         code.emit(0xe9);
     } else {
-        code.x86_rr(0x85, condition, condition, false);
         code.emit(0x0f);
-        code.emit(0x84);
+        code.emit(cc);
     }
-
     let site = code.offset();
     code.word(0);
     return site;
 }
 
+fn jump(Code code, int condition) -> int {
+    if condition < 0 {
+        return relative_jump(code, -1);
+    }
+    code.x86_rr(0x85, condition, condition, false);
+    return relative_jump(code, 0x84);
+}
+
 fn patch(Code code, int site, int dest) -> bool {
+    if site == -1 {
+        return true;
+    }
     return code.patch_x86(site, dest);
 }
 
@@ -1240,11 +1267,7 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
     if invert {
         cc = cc ^ 1;
     }
-    code.emit(0x0f);
-    code.emit(cc);
-    let site = code.offset();
-    code.word(0);
-    return site;
+    return relative_jump(code, cc);
 }
 
 // Baseline x86-64 does not guarantee POPCNT, LZCNT or TZCNT.

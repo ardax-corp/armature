@@ -104,6 +104,8 @@ shared class CallLog {
 }
 
 class Code {
+    // Known block offset during a graph jump or branch callback, else -1.
+    pub branch_destination: int,
     pending: Vec<(CallLog, int, int)>,
     relocations: Vec<Relocation>,
     bytes: Vec<byte>,
@@ -122,13 +124,13 @@ impl Code {
     }
 
     pub static fn reserve(int capacity) -> Code {
-        return new Code(Vec::new(), Vec::new(), Vec::with_capacity(capacity));
+        return new Code(-1, Vec::new(), Vec::new(), Vec::with_capacity(capacity));
     }
 
     /// Append out-of-line code to a completed layout. Its existing
     /// relocation offsets stay valid and call logs were already committed.
     pub static fn resume_artifact(Artifact body) -> Code {
-        return new Code(Vec::new(), body.relocations, body.bytes);
+        return new Code(-1, Vec::new(), body.relocations, body.bytes);
     }
 
     pub fn relocate(RelocKind kind, string symbol, int addend) {

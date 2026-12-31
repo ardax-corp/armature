@@ -248,11 +248,23 @@ test against literal zero even when other immediates are disabled. The
 encoders. Custom targets that only implement a subset must reject
 unsupported predicates before graph lowering.
 
+During a graph `jump` or `branch`, read `code.branch_destination` to
+choose an encoding when the destination block has already been emitted.
+The value is an absolute byte offset in this buffer, including zero for
+a loop back to the first byte. A value of -1 means the destination is
+unknown. Targets can ignore this hint. The driver calls the matching
+patch callback immediately for known destinations and defers forward
+block fixups until the labels are bound. Treat the site as a target-owned
+token. For example, x86-64 emits a complete two-byte jump if the signed
+displacement from its end fits in eight bits and returns -1 to tell
+its patch callback that no work remains. No callback may resize an
+instruction during patching.
+
 With `far` false, return a site for `resolve`. A range miss causes one
 retry of the whole graph with `far` true. Emit a sequence such as an
 inverted condition over an unconditional jump, returning a site for
-`patch`. Both callbacks receive absolute byte offsets in the current
-buffer. Read an instruction with `code.read_word(site)` and rewrite it
+`patch`. Both callbacks receive the returned site and an absolute destination
+byte offset in the current buffer. Read an instruction with `code.read_word(site)` and rewrite it
 with `code.replace_word(site, bits)`. A second range miss produces
 `JumpRange`. Keep node emission and placement replayable, since a retry
 uses a fresh code buffer and repeats the callbacks.

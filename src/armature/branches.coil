@@ -611,6 +611,28 @@ fn fix(Code code, Machine t, int site, int dest, bool short) -> bool {
     return t.patch(code, site, dest);
 }
 
+// Already bound labels need no deferred fixup. Give the encoder the
+// destination before it commits to an instruction size.
+fn block_jump(
+    Code code,
+    Machine t,
+    Vec<int> labels,
+    Vec<(int, int, bool)> fixes,
+    int dest,
+) -> Result<unit, Error> {
+    if dest < labels.len() {
+        code.branch_destination = labels[dest];
+        let site = t.jump(code, -1);
+        code.branch_destination = -1;
+        if !t.patch(code, site, labels[dest]) {
+            raise Error::JumpRange(dest);
+        }
+    } else {
+        fixes.push((t.jump(code, -1), dest, false));
+    }
+    return Ok(());
+}
+
 fn lower<T: Locations>(
     T source,
     Machine target,
@@ -801,7 +823,7 @@ fn emit_labeled_body<T: GraphBody>(
                     body.moves(code, target, edge, regs, homes[edge.target]);
                 }
                 if edge.target != index + 1 {
-                    fixes.push((target.jump(code, -1), edge.target, false));
+                    block_jump(code, target, labels, fixes, edge.target)?;
                 }
             },
             Exit::Branch(cond, yes, no) => {
@@ -821,6 +843,10 @@ fn emit_labeled_body<T: GraphBody>(
                 } else {
                     (no, yes)
                 };
+                let bound = direct && taken.target < labels.len();
+                if bound {
+                    code.branch_destination = labels[taken.target];
+                }
                 let site = conditional(
                     code,
                     target,
@@ -831,14 +857,19 @@ fn emit_labeled_body<T: GraphBody>(
                     take_yes,
                     far,
                 );
-                if direct {
+                if bound {
+                    code.branch_destination = -1;
+                    if !fix(code, target, site, labels[taken.target], !far) {
+                        raise Error::JumpRange(taken.target);
+                    }
+                } else if direct {
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {
                     body.moves(code, target, fall, regs, homes[fall.target]);
                 }
                 if !direct || fall.target != next {
-                    fixes.push((target.jump(code, -1), fall.target, false));
+                    block_jump(code, target, labels, fixes, fall.target)?;
                 }
                 if !direct {
                     if !fix(code, target, site, code.offset(), !far) {
@@ -846,7 +877,7 @@ fn emit_labeled_body<T: GraphBody>(
                     }
                     body.moves(code, target, taken, regs, homes[taken.target]);
                     if taken.target != next {
-                        fixes.push((target.jump(code, -1), taken.target, false));
+                        block_jump(code, target, labels, fixes, taken.target)?;
                     }
                 }
             },

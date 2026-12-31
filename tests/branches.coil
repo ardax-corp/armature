@@ -39,7 +39,7 @@ test("a move-free loop edge becomes one conditional jump") {
     let x = generate_graph(new SystemV(), g).unwrap_or(Vec::new());
     let a = generate_graph(new Aapcs(), g).unwrap_or(Vec::new());
     let r = generate_graph(new Lp64d(), g).unwrap_or(Vec::new());
-    assert!(x.len() == 13 && x[4] == 0x82 as byte);
+    assert!(x.len() == 9 && x[3] == 0x72 as byte && x[4] == 0xfb as byte);
     assert!(a.len() == 12 && a[4] == 0xe3 as byte);
     assert!(r.len() == 8 && r[0] == 0x63 as byte && r[1] == 0x60 as byte);
 }
@@ -56,7 +56,7 @@ test("integer branches fuse while carrying a floating value around a loop") {
     let a = generate_graph(new Aapcs(), g)?;
     let r = generate_graph(new Lp64d(), g)?;
     // CMP + JB, CMP + B.LO and BLTU with no intermediate Boolean.
-    assert!(x[0] == 0x48 as byte && x[1] == 0x3b as byte && x[4] == 0x82 as byte);
+    assert!(x[0] == 0x48 as byte && x[1] == 0x3b as byte && x[3] == 0x72 as byte && x[4] == 0xfb as byte);
     assert!(a[3] == 0xeb as byte && a[4] == 0xe3 as byte);
     assert!(r[0] == 0x63 as byte && r[1] == 0x60 as byte);
 }
@@ -92,14 +92,69 @@ test("branch inputs survive intervening calls and shared comparisons keep their 
     }
 }
 
-// Exercise actual forward fixups without allocating a quarter-million IR nodes.
+// Exercise actual branch ranges without allocating a quarter-million IR nodes.
 fn pad(Code code, Machine t, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
     for node in nodes {
         if let Node::Const(_, bytes) = node {
             let i = 0;
-            while i < bytes {
+            while i + 4 <= bytes {
                 code.word(0);
                 i = i + 4;
+            }
+            while i < bytes {
+                code.emit(0);
+                i = i + 1;
+            }
+        }
+    }
+}
+
+test("x64 loop edges use rel8 through -128 and fall back to rel32 at -129") {
+    let w = Width::I32;
+    for conditional in [false, true] {
+        for start in [126, 127] {
+            let entry = Block::new([w]);
+            // A register test occupies three bytes before the branch.
+            let padding = if conditional {
+                start - 3
+            } else {
+                start
+            };
+            let _ = entry.push(Node::Const(w, padding));
+            let back = new Edge(0, [0]);
+            let blocks: Vec<Block> = if conditional {
+                entry.exit = Exit::Branch(0, back, new Edge(1, [0]));
+                let end = Block::new([w]);
+                end.exit = Exit::Return(0);
+                [entry, end]
+            } else {
+                entry.exit = Exit::Jump(back);
+                [entry]
+            };
+            let compiler = GraphCompiler::new(native_machine(Native::SystemV64), pad);
+            let bytes = generate_graph(compiler, new Graph(blocks, w))?;
+            if start == 126 {
+                let opcode = if conditional {
+                    0x75
+                } else {
+                    0xeb
+                };
+                assert!(bytes[start] == opcode as byte && bytes[start + 1] == 0x80 as byte);
+            } else {
+                let field = if conditional {
+                    start + 2
+                } else {
+                    start + 1
+                };
+                if conditional {
+                    assert!(bytes[start] == 0x0f as byte && bytes[start + 1] == 0x85 as byte);
+                } else {
+                    assert!(bytes[start] == 0xe9 as byte);
+                }
+                assert!(bytes[field] == ((-field - 4) & 255) as byte);
+                for i in [1, 2, 3] {
+                    assert!(bytes[field + i] == 255 as byte);
+                }
             }
         }
     }

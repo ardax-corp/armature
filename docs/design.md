@@ -1012,10 +1012,19 @@ components. Each affected component stays together as one flat region.
 Its first block is a layout anchor and may not dominate the other blocks.
 Liveness follows actual predecessor edges even within these regions.
 
-With direct edge transfers, scheduling reduces the checked loop from
-235 to 200 bytes on x86-64, 200 to 156 on AArch64 and 216 to 168 on RV64.
-All three still use zero stack accesses. The other nine fixtures retained
-their sizes. The benchmark tracks both layouts separately.
+Scheduling reduces the checked loop from 229 to 200 bytes on x86-64,
+200 to 156 on AArch64 and 216 to 168 on RV64. All three still use zero
+stack accesses. The [size limits](../benchmarks/code-size.txt) track
+both layouts separately.
+
+On x86-64, a jump to an already emitted block can use a two-byte
+instruction when the displacement from its end fits in a signed byte.
+In the `nested` benchmark the inner conditional saves four bytes and
+the outer jump saves three, reducing both layouts from 48 to 41 bytes.
+The unscheduled `checked` graph saves six bytes on two jumps back to
+the overflow trap. Scheduling places the trap after both checks,
+so these jumps keep their 32-bit displacements. The loop back edge
+itself exceeds short range in both layouts.
 
 ### Function-wide analysis cost
 

@@ -1,0 +1,117 @@
+use armature::RelocKind;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::mapped;
+use armature::inline_debug::compile_with;
+use armature::inspect_target::profile;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::object::artifact_sites;
+use armature::scalar_graph::emit_scalar_graph;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn edge(int block) -> Edge {
+    return new Edge(block, Vec::new());
+}
+
+fn mixed() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let skip = entry.push(Node::Apply(Binary::LtU, 0, 1));
+    entry.exit = Exit::Branch(skip, edge(5), edge(1));
+
+    // The first backedge is conditional. The retry block has just a jump.
+    let poll = Block::new(Vec::new());
+    let x = poll.push(Node::Direct("poll", [], w));
+    let zero = poll.push(Node::Const(w, 0));
+    let wait = poll.push(Node::Apply(Binary::Eq, x, zero));
+    poll.exit = Exit::Branch(wait, edge(1), edge(2));
+    let check = Block::new(Vec::new());
+    let y = check.push(Node::Direct("ready", [], w));
+    let z = check.push(Node::Const(w, 0));
+    let ok = check.push(Node::Apply(Binary::Ne, y, z));
+    check.exit = Exit::Branch(ok, edge(4), edge(3));
+    let retry = Block::new(Vec::new());
+    retry.exit = Exit::Jump(edge(1));
+
+    // Keep the entry branch outside rel8 range even after both backedges shrink.
+    let gap = Block::new(Vec::new());
+    let value = gap.push(Node::Const(w, 1));
+    for _ in 0..80 {
+        value = gap.push(Node::Apply(Binary::Add, value, value));
+    }
+    gap.exit = Exit::Return(value);
+    let done = Block::new(Vec::new());
+    let addr = done.push(Node::Address("data"));
+    let result = done.push(Node::Direct("finish", [addr], w));
+    done.exit = Exit::Return(result);
+    return new Graph([entry, poll, check, retry, gap, done], w);
+}
+
+fn rel32(Vec<byte> bytes, int end) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[end - 4 + i] as int) << (8 * i);
+    }
+    return end + value;
+}
+
+test("x64 forward branches, backward jumps and symbol sites agree with final source rows") {
+    let g = mixed();
+    let positions: Vec<Source> = Vec::new();
+    for i in 0..g.blocks.len() {
+        for _ in 0..(g.blocks[i].nodes.len() + 1) {
+            positions.push(new Source("poll.coil", i + 1, 1));
+        }
+    }
+    let input = mapped(g, positions)?;
+    for arch in ["x86_64", "x86_64-macos", "x86_64-windows"] {
+        let p = profile(TargetSpec::parse(arch)?, true)?;
+        let plain = emit_scalar_graph(p.machine, p.scalar, g, verify_graph(g)?, None, None)?;
+        let plan = compile_with(p, input)?;
+        let bytes = plan.artifact.bytes;
+        let rows = plan.rows(7);
+        assert!(bytes == plain.bytes && rows.len() == 6);
+        for i in 0..rows.len() {
+            assert!(rows[i].id == 7 && rows[i].line == i + 1);
+        }
+        let poll = rows[1].offset;
+        let check = rows[2].offset;
+        let retry = rows[3].offset;
+        let gap = rows[4].offset;
+        let done = rows[5].offset;
+        // JB rel32 across the loop and gap, JE rel8 to poll, JMP rel8 to poll.
+        assert!(bytes[poll - 6] == 0x0f as byte && bytes[poll - 5] == 0x82 as byte);
+        assert!(done - poll > 127 && rel32(bytes, poll) == done);
+        assert!(bytes[check - 2] == 0x74 as byte);
+        assert!(check + (bytes[check - 1] as int) - 256 == poll);
+        assert!(gap == retry + 2 && bytes[retry] == 0xeb as byte);
+        assert!(gap + (bytes[retry + 1] as int) - 256 == poll);
+
+        let refs = plan.artifact.relocations;
+        assert!(refs.len() == 4);
+        let sites = artifact_sites(bytes, refs, true)?;
+        assert!(sites == artifact_sites(plain.bytes, plain.relocations, true)?);
+        let calls = artifact_sites(bytes, refs, false)?;
+        assert!(
+            calls.len() == 3 && calls[0] == sites[0] && calls[1] == sites[1] && calls[2] == sites[3],
+        );
+        for (i, name, start, end) in [
+            (0, "poll", poll, check),
+            (1, "ready", check, retry),
+            (3, "finish", done, bytes.len()),
+        ] {
+            let (pc, symbol) = sites[i];
+            assert!(symbol == name && pc >= start && pc + 5 <= end);
+            assert!(refs[i].offset == pc + 1 && refs[i].kind == RelocKind::X86Call32);
+            assert!(bytes[pc] == 0xe8 as byte);
+        }
+        assert!(sites[2] == (done, "data") && refs[2].offset == done + 3);
+    }
+}
