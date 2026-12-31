@@ -1,4 +1,4 @@
-// Borrow word views for a store loop. Until every descriptor is valid,
+// Borrow numeric views for a store loop. Until every descriptor is valid,
 // a refusal resumes the checked scalar path at the original position.
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -8,6 +8,7 @@ use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
 use coil::guards::guard;
+use coil::paired::supported;
 
 fn arguments(int count) -> Vec<int> {
     let ids: Vec<int> = Vec::with_capacity(count);
@@ -21,7 +22,15 @@ fn arguments(int count) -> Vec<int> {
 // (handle, offset) for the destination and each source, then invariants.
 // The caller appends the loop at blocks.len(), with position, limit,
 // accumulator, destination cursor, source cursor(s) and invariants.
-fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec<Block> {
+// The mixed loop at blocks.len() + 2 also receives each cursor's byte
+// stride, in the same order as the cursors.
+fn store_setup(
+    string handler,
+    Width acc,
+    bool paired,
+    Vec<Width> splats,
+    Width element,
+) -> Vec<Block> {
     let w = Width::I64;
     let views = if paired {
         3
@@ -79,8 +88,9 @@ fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec
     let blocks: Vec<Block> = [entry, done, range];
 
     // Request read views first, then the write view. Handles may alias.
-    // Replace each handle with its descriptor address, keeping the
-    // destination first in the parameter list regardless of call order.
+    // Replace each handle with its byte stride. Descriptors occupy
+    // consecutive slots in call order, independent of the layout.
+    let floating = element == Width::F64;
     for i in 0..views {
         let write = i == views - 1;
         let handle = if write {
@@ -102,9 +112,15 @@ fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec
             view.push(Node::Const(w, 0))
         };
         let state = view.push(Node::Direct(handler + "!view", [handle, mode, slot], w));
-        let ok = view.push(Node::Apply(Binary::Eq, state, one));
+        let (words, ok) = supported(view, state, floating);
+        let wide = view.push(Node::Const(w, 8));
+        let narrow = if floating {
+            view.push(Node::Const(w, 4))
+        } else {
+            one
+        };
         let next = arguments(params.len());
-        next[handle] = slot;
+        next[handle] = view.push(Node::Select(words, wide, narrow));
         view.exit = Exit::Branch(ok, new Edge(blocks.len() + 1, next), retry);
         blocks.push(view);
     }
@@ -113,14 +129,19 @@ fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec
     // reported length before the loop performs any loads or stores.
     let check = Block::new(params);
     let count = check.push(Node::Apply(Binary::Sub, 1, 0));
-    let shift = check.push(Node::Const(w, 3));
+    let types: Vec<Width> = [w, w, acc];
     let next: Vec<int> = [0, 1, 2];
     let fits = -1;
     for i in 0..views {
-        let slot = 4 + 2 * i;
-        let first = slot + 1;
-        let data = check.push(Node::Load(w, slot));
-        let len = check.push(Node::LoadAt(w, slot, 8));
+        let stride = 4 + 2 * i;
+        let first = stride + 1;
+        let slot = if i == 0 {
+            views - 1
+        } else {
+            i - 1
+        };
+        let data = check.push(Node::LoadAt(w, 3, 16 * slot));
+        let len = check.push(Node::LoadAt(w, 3, 16 * slot + 8));
         let end = check.push(Node::Apply(Binary::Add, first, count));
         let ok = check.push(Node::Apply(Binary::LeU, end, len));
         fits = if i == 0 {
@@ -128,13 +149,36 @@ fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec
         } else {
             check.push(Node::Apply(Binary::And, fits, ok))
         };
-        let offset = check.push(Node::Apply(Binary::Shl, first, shift));
+        types.push(w);
+        let offset = check.push(Node::Apply(Binary::Mul, first, stride));
         next.push(check.push(Node::Apply(Binary::Add, data, offset)));
     }
     for i in base..params.len() {
         next.push(i);
+        types.push(params[i]);
+    }
+    let strides = types.len();
+    for i in 0..views {
+        next.push(4 + 2 * i);
+        types.push(w);
     }
     check.exit = Exit::Branch(fits, new Edge(blocks.len() + 1, next), retry);
     blocks.push(check);
+    // Only word strides have bit 3 set. Dispatch once for every
+    // combination, preserving a dedicated loop for all-word storage.
+    let dispatch = Block::new(types);
+    let common = strides;
+    for i in 1..views {
+        common = dispatch.push(Node::Apply(Binary::And, common, strides + i));
+    }
+    let eight = dispatch.push(Node::Const(w, 8));
+    let words = dispatch.push(Node::Apply(Binary::Eq, common, eight));
+    let start = blocks.len() + 1;
+    dispatch.exit = Exit::Branch(
+        words,
+        new Edge(start, arguments(strides)),
+        new Edge(start + 2, arguments(types.len())),
+    );
+    blocks.push(dispatch);
     return blocks;
 }

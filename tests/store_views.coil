@@ -1,0 +1,62 @@
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::mapped::store_map;
+use tests::assert;
+
+test("store graphs share one mixed loop across source and output widths") {
+    let w = Width::I64;
+    let f = Width::F64;
+    for element in [w, f] {
+        for paired in [false, true] {
+            let rhs = if paired {
+                4
+            } else if element == w {
+                2
+            } else {
+                3
+            };
+            let op = if element == w {
+                Node::Apply(Binary::Sub, 1, rhs)
+            } else {
+                Node::Float(FloatOp::Mul, 1, rhs)
+            };
+            for fold in [-1, 0, 1] {
+                let acc = if fold < 0 {
+                    w
+                } else {
+                    element
+                };
+                for input in [false, true] {
+                    let g = store_map("test", element, [w, f], [op], paired, acc, fold, input);
+                    assert!(verify_graph(g).is_ok());
+                    // One store per loop + one alternate packed store.
+                    let stores = 0;
+                    for block in g.blocks {
+                        for node in block.nodes {
+                            match node {
+                                Node::Store(_, _) => {
+                                    stores += 1;
+                                },
+                                Node::StoreNarrow(_, _, _) => {
+                                    stores += 1;
+                                },
+                                default => {},
+                            }
+                        }
+                    }
+                    assert!(stores == 3);
+                }
+            }
+        }
+    }
+}
+
+test("a plain copy can commit without an arithmetic expression") {
+    for element in [Width::I64, Width::F64] {
+        let g = store_map("test", element, [], [], false, Width::I64, -1, false);
+        assert!(verify_graph(g).is_ok());
+    }
+}

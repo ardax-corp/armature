@@ -5208,15 +5208,30 @@ A loop can also fold the stored expression or its first input into a
 running sum or product.
 
 **Writable view contract.** For `coil_native_view(handle, 1, out)`,
-return state 1 only when direct eight-byte writes to the numeric
-elements are safe. Set `out[0]` to the data pointer and `out[1]` to
-the element count. Perform any required write preparation before
-returning. Keep all previously granted read views valid, including
-when the destination aliases an input. Return 0 if a store needs
-per-element reference accounting, a write barrier, or a storage change.
-No direct access occurs for packed, declined or short views. The
-original scalar continuation then uses `coil_native_index` and
-`coil_native_store_index` from the starting index.
+set `out[0]` to the data pointer and `out[1]` to the element count.
+Perform any required write preparation before returning. Keep all
+previously granted read views valid, including when the destination
+aliases an input. Return 0 if direct writes require per-element
+reference accounting or a write barrier.
+
+| State | Destination | Direct write condition |
+| --- | --- | --- |
+| 1 | Eight-byte words | Any value of the matching numeric type |
+| -2 | Unsigned bytes | The integer is in the inclusive range 0–255 |
+| -3 | Packed singles | Converting the F64 value to F32 and back preserves all 64 bits |
+
+For each input, the runtime can independently grant a word view or a
+matching packed view. The all-word loop uses a fixed eight-byte stride.
+Other layouts share a loop that reads each input at its actual width.
+Declined, incompatible and short views resume scalar access at the
+starting index.
+
+When a value would lose precision, Armature leaves that element untouched
+and resumes the scalar loop at its index. The runtime can widen the
+destination in `coil_native_store_index`. No borrowed pointer is used
+after resuming. For example, mapping `[5, 127, 128]` into a byte vector
+with `map_total` writes 11 and 255 directly. The runtime then stores 257
+at index 2 and the function returns 260.
 
 The direct loop reads the inputs for each index before writing its
 output. If an integer check fails, it leaves that iteration untouched
@@ -5410,11 +5425,16 @@ done
 To time the three store loops and four integer reductions on the x86-64
 host, reuse the object above. The first command grants word views and
 the second grants unsigned byte views for values cycling from 0 to 255.
+The third times the same stores with packed inputs and destinations.
+It uses integers from 0 to 127 and exactly representable floating-point
+products so the runtime can keep the packed layout throughout.
 
 ```bash
 scripts/run-linux-fixture.sh x86_64 target/time-stores -DTIME_STORES \
     testing/vec_reduce.c target/x86_64-vec-reduce.o
 scripts/run-linux-fixture.sh x86_64 target/time-bytes -DTIME_BYTES \
+    testing/vec_reduce.c target/x86_64-vec-reduce.o
+scripts/run-linux-fixture.sh x86_64 target/time-packed -DTIME_PACKED \
     testing/vec_reduce.c target/x86_64-vec-reduce.o
 ```
 

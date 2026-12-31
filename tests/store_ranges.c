@@ -1,17 +1,30 @@
 // Inputs are borrowed in expression order, then the destination is
 // borrowed for writing. Scalar hooks must resume at the uncommitted lane.
+#if defined(__linux__) && __STDC_HOSTED__
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <unistd.h>
+static unsigned char *guarded[3];
+#endif
 extern long shifted_map(long, long, long, long, long);
 extern long delta_total(long, long, long, long, long);
 extern long delta_map(long, long, long, long, long);
 
 enum { count = 11, start = 2, shift = 2, bias = 7 };
 static long data[3][count + shift], lengths[3], expected[count];
+// Keep the first byte unaligned and surround each packed view with sentinels.
+static unsigned char bytes[3][count + shift + 9];
+static long packed[3], prior[count], widened;
 static long context, output, inputs, first, views, decline, state;
 static long reads, writes, panics, site, reason, retains, retained;
 #define CTX ((long)&context)
 #define OUT ((long)data[output])
 #define A ((long)data[1])
 #define B ((long)data[2])
+
+static long element(long v, long i) {
+    return packed[v] ? bytes[v][1 + i] : data[v][i];
+}
 
 long coil_native_len(long handle) {
     for (long i = 0; i < 3; ++i)
@@ -22,12 +35,17 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (!out || views > inputs || store != (views == inputs) ||
         handle != (store ? OUT : views ? B : A)) __builtin_trap();
-    long result = views++ == decline ? state : 1;
+    long v = store ? output : views ? 2 : 1;
+    long layout = packed[v] ? -2 : 1;
+    long result = views++ == decline ? state : layout;
     if (result) {
-        out[0] = handle;
+        out[0] = packed[v] ? (long)&bytes[v][1] : handle;
+#if defined(__linux__) && __STDC_HOSTED__
+        if (guarded[v]) out[0] = (long)guarded[v];
+#endif
         out[1] = coil_native_len(handle) - (result == 2);
     }
-    return result == 2 ? 1 : result;
+    return result == 2 ? layout : result;
 }
 
 long coil_native_index(long ctx, long handle, long i) {
@@ -35,13 +53,28 @@ long coil_native_index(long ctx, long handle, long i) {
         i >= coil_native_len(handle) || handle != (reads % inputs ? B : A) ||
         reads >= (writes + 1) * inputs) __builtin_trap();
     ++reads;
-    return ((long *)handle)[i];
+    return element(handle == A ? 1 : 2, i);
 }
 
 long coil_native_store_index(long ctx, long handle, long i, long value) {
     if (ctx != CTX || panics || handle != OUT || i != first + writes || i >= lengths[output] ||
         reads != (writes + 1) * inputs || expected[i] != value) __builtin_trap();
     ++writes;
+    if (packed[output]) {
+        // A failed fast store cannot publish a truncated byte, even
+        // briefly. Widening also invalidates a read view of this handle.
+        if (element(output, i) != prior[i]) __builtin_trap();
+        if (value >= 0 && value <= 255) {
+            bytes[output][1 + i] = (unsigned char)value;
+            return value;
+        }
+        for (long j = 0; j < count; ++j) {
+            data[output][j] = element(output, j);
+            bytes[output][1 + j] = 0xcc;
+        }
+        packed[output] = 0;
+        widened = i;
+    }
     data[output][i] = value;
     return value;
 }
@@ -64,6 +97,8 @@ static void reset(long sources, long dest) {
     inputs = sources;
     first = start;
     decline = -1;
+    packed[0] = packed[1] = packed[2] = 0;
+    widened = -1;
     writes = reads = views = panics = retains = 0;
     lengths[0] = lengths[2] = count;
     lengths[1] = count + (sources == 1 ? shift : 0);
@@ -86,7 +121,7 @@ static int success(long value, long indexed) {
     if (value != count || panics || retains != 1 || retained != count ||
         writes != indexed || reads != indexed * inputs) return 0;
     for (long i = 0; i < count; ++i)
-        if (data[output][i] != expected[i]) return 0;
+        if (element(output, i) != expected[i]) return 0;
     return 1;
 }
 
@@ -96,6 +131,112 @@ static int failed(long value, long code, long location, long lane, long loaded) 
     for (long i = 0; i < count; ++i)
         if (data[0][i] != (i < lane ? expected[i] : -99)) return 0;
     return 1;
+}
+
+static void byte_case(long n, long dest, long mask) {
+    reset(n, dest);
+    for (long v = 0; v <= n; ++v) {
+        packed[v] = (mask >> v) & 1;
+        for (long i = 0; i < (long)sizeof bytes[v]; ++i) bytes[v][i] = 0xad;
+        for (long i = 0; i < lengths[v]; ++i) {
+            long x = v == 0 ? 99 : v == 1 ? 180 + i : 130 - i;
+            // Both maps reach 255. The paired map also reaches zero.
+            if (v == 1 && i == start + (n == 1 ? shift : 0)) x = n == 1 ? 248 : 255;
+            if (v == 2 && i == start) x = 0;
+            if (n == 2 && i == start + 1) x = 250;
+            data[v][i] = packed[v] ? -1 : x;
+            bytes[v][i + 1] = (unsigned char)x;
+        }
+    }
+    for (long i = 0; i < count; ++i) {
+        prior[i] = element(dest, i);
+        expected[i] = i < start ? prior[i] : n == 1 ? element(1, i + shift) + bias :
+                                                       element(1, i) - element(2, i);
+    }
+}
+
+static int intact(void) {
+    for (long v = 0; v <= inputs; ++v) {
+        if (bytes[v][0] != 0xad) return 0;
+        for (long i = lengths[v] + 1; i < (long)sizeof bytes[v]; ++i)
+            if (bytes[v][i] != 0xad) return 0;
+    }
+    return 1;
+}
+
+#if defined(__linux__) && __STDC_HOSTED__
+// Put each input and the output directly before an inaccessible page.
+// A speculative full-word read at the last byte must fault here.
+static int page_ends(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page < count + shift) return 15;
+    unsigned char *base = mmap(0, 6 * page, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return 16;
+    for (long v = 0; v < 3; ++v)
+        if (mprotect(base + (2 * v + 1) * page, page, PROT_NONE)) return 17;
+    for (long n = 1; n <= 2; ++n) {
+        byte_case(n, 0, 7);
+        for (long v = 0; v <= n; ++v) {
+            guarded[v] = base + (2 * v + 1) * page - lengths[v];
+            for (long i = 0; i < lengths[v]; ++i) guarded[v][i] = element(v, i);
+        }
+        if (run() != count || views != n + 1 || reads || writes || panics) return 18;
+        for (long i = 0; i < count; ++i)
+            if (guarded[0][i] != expected[i]) return 19;
+    }
+    for (long v = 0; v < 3; ++v) guarded[v] = 0;
+    return munmap(base, 6 * page) ? 20 : 0;
+}
+#endif
+
+static int byte_stores(void) {
+    for (long n = 1; n <= 2; ++n) {
+        for (long mask = 0; mask < (1L << (n + 1)); ++mask) {
+            byte_case(n, 0, mask);
+            if (!success(run(), 0) || views != n + 1 || !intact()) return 9;
+            for (long side = 0; side <= n; ++side) {
+                byte_case(n, 0, mask);
+                decline = side;
+                state = 2;
+                if (!success(run(), count - start) || views != n + 1 ||
+                    widened != -1 || !intact()) return 10;
+            }
+        }
+        // A shifted 249 + 7 gives 256. A paired 0 - 1 gives -1.
+        // Each must retry at exactly this lane and widen once.
+        for (long lane = start; lane < count; ++lane) {
+            long dest = n == 1 ? 0 : 1 + (lane & 1);
+            byte_case(n, dest, 7);
+            first = lane;
+            if (n == 1) {
+                bytes[1][1 + lane + shift] = 249;
+                expected[lane] = 256;
+            } else {
+                bytes[1][1 + lane] = 0;
+                bytes[2][1 + lane] = 1;
+                prior[lane] = element(dest, lane);
+                expected[lane] = -1;
+            }
+            if (!success(run(), count - lane) || views != n + 1 ||
+                widened != lane || !intact()) return 11;
+        }
+        // Signed overflow takes priority over widening. Leave the failed
+        // lane and every subsequent byte untouched.
+        byte_case(n, 0, 5);
+        first = start + 3;
+        const long max = 0x7fffffffffffffffL;
+        data[1][first + (n == 1 ? shift : 0)] = n == 1 ? max : -max - 1;
+        if (run() || views != n + 1 || reads != n || writes || retains || panics != 1 ||
+            reason != 1 || site != (n == 1 ? 4 : 9) || widened != -1 || !intact()) return 12;
+        for (long i = 0; i < count; ++i)
+            if (element(0, i) != (i < first ? expected[i] : prior[i])) return 13;
+    }
+    for (long dest = 1; dest <= 2; ++dest) {
+        byte_case(2, dest, 7);
+        if (!success(run(), 0) || views != 3 || !intact()) return 14;
+    }
+    return 0;
 }
 
 int main(void) {
@@ -147,5 +288,9 @@ int main(void) {
     reset(2, 0);
     lengths[2]--;
     if (!failed(run(), 5, 7, count - 1, 2 * (count - start) - 1) || views) return 7;
-    return 0;
+#if defined(__linux__) && __STDC_HOSTED__
+    int boundary = page_ends();
+    if (boundary) return boundary;
+#endif
+    return byte_stores();
 }

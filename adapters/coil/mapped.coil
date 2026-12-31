@@ -321,35 +321,17 @@ fn mapped(
     return new Graph(blocks, Width::I128);
 }
 
-// A single word store can commit together with a reduction of either
-// the stored expression or its first input. The scalar continuation
-// performs the entire failing iteration, including stores before a trap.
-fn store_map(
-    string handler,
-    Width element,
-    Vec<Width> splats,
+// Return the stored result, updated accumulator and a possible failure
+// predicate. No memory changes until the whole lane can commit.
+fn store_values(
+    Block body,
+    int first,
+    Vec<int> ids,
     Vec<Node> term,
-    bool paired,
     Width acc,
     int fold,
     bool fold_input,
-) -> Graph {
-    let w = Width::I64;
-    let blocks = store_setup(handler, acc, paired, splats);
-    let loop_id = blocks.len();
-    // Position, limit, accumulator, output cursor and input cursor(s).
-    let prefix: Vec<Width> = [w, w, acc, w, w];
-    if paired {
-        prefix.push(w);
-    }
-    let fixed = prefix.len();
-    let params = with_types(prefix, splats);
-    let body = Block::new(params);
-    let first = body.push(Node::Load(element, 4));
-    let ids = with_inputs([0, first], fixed, splats.len());
-    if paired {
-        ids.push(body.push(Node::Load(element, 5)));
-    }
+) -> (int, int, int) {
     let (stored, failed) = if term.len() == 0 {
         (first, -1)
     } else {
@@ -366,30 +348,204 @@ fn store_map(
         updated = next;
         failed = fault;
     }
-    let args = with_inputs([0, 1, updated], 3, params.len() - 3);
+    return (stored, updated, failed);
+}
+
+// Mixed layouts share a single arithmetic body. Branch before loading
+// each source, since a wide speculative load can pass the end of a view.
+fn load_source(Vec<Block> blocks, Vec<Width> params, Width element, int cursor, int stride) {
+    let choose = Block::new(params);
+    let eight = choose.push(Node::Const(Width::I64, 8));
+    let wide = choose.push(Node::Apply(Binary::Eq, stride, eight));
+    let args = with_inputs([], 0, params.len());
+    let id = blocks.len();
+    choose.exit = Exit::Branch(wide, new Edge(id + 1, args), new Edge(id + 2, args));
+    blocks.push(choose);
+    let packed = if element == Width::F64 {
+        Lane::Single
+    } else {
+        Lane::Byte
+    };
+    for lane in [Lane::Word(element), packed] {
+        let read = Block::new(params);
+        let next = with_inputs([], 0, params.len());
+        next.push(read_element(read, lane, cursor));
+        read.exit = Exit::Jump(new Edge(id + 3, next));
+        blocks.push(read);
+    }
+}
+
+// The scalar continuation performs any storage change. Preserve the old
+// accumulator and leave the destination untouched if narrowing loses bits.
+fn write_mixed(Vec<Block> blocks, Vec<Width> params, Width element, Width acc, int stride) {
+    let stored = params.len();
+    let updated = stored + 1;
+    let types = with_types([], params);
+    types.push(element);
+    types.push(acc);
+    let id = blocks.len();
+    let choose = Block::new(types);
+    let eight = choose.push(Node::Const(Width::I64, 8));
+    let wide = choose.push(Node::Apply(Binary::Eq, stride, eight));
+    let args = with_inputs([], 0, types.len());
+    choose.exit = Exit::Branch(wide, new Edge(id + 1, args), new Edge(id + 2, args));
+    blocks.push(choose);
+
+    let word = Block::new(types);
+    let _ = word.push(Node::Store(3, stored));
+    let next = with_inputs([0, 1, updated], 3, params.len() - 3);
+    word.exit = Exit::Jump(new Edge(id + 4, next));
+    blocks.push(word);
+
+    let check = Block::new(types);
+    let single = element == Width::F64;
+    let value = stored;
+    let fits = if single {
+        value = check.push(Node::Convert(Conversion::Demote, stored));
+        let widened = check.push(Node::Convert(Conversion::Promote, value));
+        let original = check.push(Node::Convert(Conversion::Bitcast, stored));
+        let bits = check.push(Node::Convert(Conversion::Bitcast, widened));
+        check.push(Node::Apply(Binary::Eq, original, bits))
+    } else {
+        let limit = check.push(Node::Const(Width::I64, 256));
+        check.push(Node::Apply(Binary::LtU, stored, limit))
+    };
+    next.push(value);
+    check.exit = Exit::Branch(fits, new Edge(id + 3, next), new Edge(1, [2, 0]));
+    blocks.push(check);
+    let narrow = with_types([], params);
+    narrow.push(if single {
+        Width::F32
+    } else {
+        Width::I64
+    });
+    let packed = Block::new(narrow);
+    if single {
+        let _ = packed.push(Node::Store(3, stored));
+    } else {
+        let _ = packed.push(Node::StoreNarrow(Narrow::Byte, 3, stored));
+    }
+    packed.exit = Exit::Jump(new Edge(id + 4, with_inputs([], 0, params.len())));
+    blocks.push(packed);
+}
+
+fn store_loop(
+    Vec<Block> blocks,
+    Width element,
+    Vec<Width> splats,
+    Vec<Node> term,
+    bool paired,
+    Width acc,
+    int fold,
+    bool fold_input,
+    bool mixed,
+) {
+    let w = Width::I64;
+    let loop_id = blocks.len();
+    // Position, limit, accumulator, output cursor and input cursor(s).
+    let prefix: Vec<Width> = [w, w, acc, w, w];
+    if paired {
+        prefix.push(w);
+    }
+    let fixed = prefix.len();
+    let params = with_types(prefix, splats);
+    let strides = params.len();
+    if mixed {
+        for i in 3..fixed {
+            params.push(w);
+        }
+    }
+    let inputs = with_types([], params);
+    if mixed {
+        for cursor in 4..fixed {
+            load_source(blocks, inputs, element, cursor, strides + cursor - 3);
+            inputs.push(element);
+        }
+    }
+    let body = Block::new(inputs);
+    let first = if mixed {
+        params.len()
+    } else {
+        body.push(Node::Load(element, 4))
+    };
+    let ids = with_inputs([0, first], fixed, splats.len());
+    if paired {
+        ids.push(
+            if mixed {
+                first + 1
+            } else {
+                body.push(Node::Load(element, 5))
+            },
+        );
+    }
+    let (stored, updated, failed) = store_values(body, first, ids, term, acc, fold, fold_input);
+    let args = with_inputs(
+        [0, 1, if mixed {
+            2
+        } else {
+            updated
+        }],
+        3,
+        params.len() - 3,
+    );
     args.push(stored);
-    let commit = new Edge(loop_id + 1, args);
+    if mixed {
+        args.push(updated);
+    }
+    let commit = new Edge(blocks.len() + 1, args);
     body.exit = if failed < 0 {
         Exit::Jump(commit)
     } else {
         Exit::Branch(failed, new Edge(1, [2, 0]), commit)
     };
     blocks.push(body);
-
-    let types = params;
-    types.push(element);
+    let types = with_types([], params);
+    if mixed {
+        write_mixed(blocks, params, element, acc, strides);
+    } else {
+        types.push(element);
+    }
     let advance = Block::new(types);
-    let _ = advance.push(Node::Store(3, types.len() - 1));
+    if !mixed {
+        let _ = advance.push(Node::Store(3, types.len() - 1));
+    }
     let one = advance.push(Node::Const(w, 1));
     let pos = advance.push(Node::Apply(Binary::Add, 0, one));
-    let stride = advance.push(Node::Const(w, 8));
+    let step = if mixed {
+        -1
+    } else {
+        advance.push(Node::Const(w, 8))
+    };
     let next: Vec<int> = [pos, 1, 2];
     for i in 3..fixed {
+        let stride = if mixed {
+            strides + i - 3
+        } else {
+            step
+        };
         next.push(advance.push(Node::Apply(Binary::Add, i, stride)));
     }
     let more = advance.push(Node::Apply(Binary::LtS, pos, 1));
-    let again = new Edge(loop_id, with_inputs(next, fixed, splats.len()));
+    let again = new Edge(loop_id, with_inputs(next, fixed, params.len() - fixed));
     advance.exit = Exit::Branch(more, again, new Edge(1, [2, pos]));
     blocks.push(advance);
+}
+
+// Keep the all-word fast path free of per-lane layout tests. Every
+// other accepted combination uses the same variable-stride loop.
+fn store_map(
+    string handler,
+    Width element,
+    Vec<Width> splats,
+    Vec<Node> term,
+    bool paired,
+    Width acc,
+    int fold,
+    bool fold_input,
+) -> Graph {
+    let blocks = store_setup(handler, acc, paired, splats, element);
+    for mixed in [false, true] {
+        store_loop(blocks, element, splats, term, paired, acc, fold, fold_input, mixed);
+    }
     return new Graph(blocks, Width::I128);
 }

@@ -13,6 +13,11 @@ extern double dot_keep(long, long, long, long, long);
 enum { n = 8192, integers = 1, left, right, out };
 static long data[5][n], enabled, context;
 static unsigned char bytes[n];
+#ifdef TIME_PACKED
+static unsigned char byte_output[n];
+static float singles[5][n];
+static int timing, integer_store;
+#endif
 #define CTX ((long)&context)
 
 static long bits(double x) {
@@ -29,6 +34,16 @@ long coil_native_view(long handle, long writing, long *view) {
     if (!view || writing != (handle == out)) __builtin_trap();
     if (!enabled) return 0;
     view[1] = coil_native_len(handle);
+#ifdef TIME_PACKED
+    if (timing) {
+        if (integer_store) {
+            view[0] = (long)(writing ? byte_output : bytes);
+            return -2;
+        }
+        view[0] = (long)singles[handle];
+        return -3;
+    }
+#endif
     if (enabled == 2 && handle == integers) {
         view[0] = (long)bytes;
         return -2;
@@ -39,11 +54,25 @@ long coil_native_view(long handle, long writing, long *view) {
 
 long coil_native_index(long ctx, long handle, long i) {
     if (ctx != CTX || i < 0 || i >= coil_native_len(handle)) __builtin_trap();
+#ifdef TIME_PACKED
+    if (timing) return integer_store ? bytes[i] : bits(singles[handle][i]);
+#endif
     return data[handle][i];
 }
 
 long coil_native_store_index(long ctx, long handle, long i, long word) {
     if (ctx != CTX || handle != out || i < 0 || i >= n) __builtin_trap();
+#ifdef TIME_PACKED
+    if (timing) {
+        // The benchmark chooses inputs whose results fit in packed storage.
+        if (integer_store) byte_output[i] = (unsigned char)word;
+        else {
+            union { double x; long word; } value = {.word = word};
+            singles[out][i] = (float)value.x;
+        }
+        return word;
+    }
+#endif
     data[out][i] = word;
     return word;
 }
@@ -89,7 +118,7 @@ static int check(long start) {
     return 0;
 }
 
-#if defined(TIME_STORES) || defined(TIME_BYTES)
+#if defined(TIME_STORES) || defined(TIME_BYTES) || defined(TIME_PACKED)
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -110,6 +139,9 @@ static int measure(void) {
 #endif
     puts("kernel      declined    granted   (ns/element)");
     for (size_t kernel = 0; kernel < sizeof names / sizeof names[0]; ++kernel) {
+#ifdef TIME_PACKED
+        integer_store = kernel == 1;
+#endif
         double times[2][samples];
         double reference = 0;
         for (int sample = 0; sample <= samples; ++sample) {
@@ -134,6 +166,14 @@ static int measure(void) {
                 if (start == (clock_t)-1 || end <= start) return 10;
                 if (!sample && !j) reference = result;
                 if (result != reference) return 11;
+#ifdef TIME_PACKED
+                for (long i = 0; i < n; ++i) {
+                    if (integer_store) {
+                        if (byte_output[i] != bytes[i] * 2 + 1) return 12;
+                    } else if (singles[out][i] != (kernel ? a(i) * b(i) : a(i) * 1.5 + 1.0))
+                        return 13;
+                }
+#endif
                 // Starts 0, 1 and 2 occur equally often. Skip the warm-up.
                 if (sample) times[mode][sample - 1] =
                     1e9 * (end - start) / CLOCKS_PER_SEC / (calls * (n - 1));
@@ -164,6 +204,14 @@ int main(void) {
         }
     }
 #ifdef TIME_BYTES
+    return measure();
+#elif defined(TIME_PACKED)
+    for (long i = 0; i < n; ++i) {
+        bytes[i] = (unsigned char)(i % 128);
+        singles[left][i] = (float)a(i);
+        singles[right][i] = (float)b(i);
+    }
+    timing = 1;
     return measure();
 #elif defined(TIME_STORES)
     // Use the same signed input for both timing modes.

@@ -6,6 +6,8 @@ extern double dot_keep(long, long, long, long, long);
 
 enum { count = 9, start = 2 };
 static long data[3][count], lengths[3], expected[count], output, inputs;
+static unsigned char bytes[3][count];
+static float singles[3][count];
 static long views, state[3], available[3], before[count], resume;
 static long context, reads, writes, panics, reason, site, retains, retained;
 #define CTX ((long)&context)
@@ -23,8 +25,10 @@ long coil_native_view(long handle, long store, long *out) {
     long v = views++;
     if (v > inputs || !out || reads || writes || store != (v == inputs) ||
         handle != (store ? OUT : v ? B : A)) __builtin_trap();
-    if (state[v] == 1) {
-        out[0] = handle;
+    if (state[v]) {
+        long row = store ? output : v + 1;
+        out[0] = state[v] == -2 ? (long)bytes[row] :
+                 state[v] == -3 ? (long)singles[row] : handle;
         out[1] = available[v];
     }
     return state[v];
@@ -40,9 +44,12 @@ long coil_native_index(long ctx, long handle, long i) {
     return ((long *)handle)[i];
 }
 
+static void unpack(long end);
+
 long coil_native_store_index(long ctx, long handle, long i, long value) {
     if (ctx != CTX || panics || handle != OUT || i != resume + writes || i >= lengths[output] ||
         reads != (writes + 1) * inputs || expected[i] != value) __builtin_trap();
+    if (!writes && state[inputs] < 0 && resume > start) unpack(i);
     ++writes;
     data[output][i] = value;
     return value;
@@ -93,12 +100,22 @@ static int failed(long value, long code, long location, long stored, long loaded
 
 static int complete(long scalar, long requested) {
     return !panics && views == requested && reads == inputs * writes &&
-           writes == (scalar ? count - start : 0) && contents(count - start);
+           writes == (scalar ? count - resume : 0) && contents(count - start);
 }
 
 static long bits(double x) {
     union { double value; long word; } v = {.value = x};
     return v.word;
+}
+
+// The runtime can widen a packed output on the first scalar store.
+// Check the direct prefix and untouched suffix before simulating that copy.
+static void unpack(long end) {
+    for (long i = 0; i < count; ++i) {
+        long value = state[inputs] == -2 ? bytes[output][i] : bits(singles[output][i]);
+        if (value != (i >= start && i < end ? expected[i] : before[i])) __builtin_trap();
+        data[output][i] = value;
+    }
 }
 
 static int map_boundaries(long edge, long step) {
@@ -136,6 +153,100 @@ static int map_boundaries(long edge, long step) {
     return 0;
 }
 
+static int packed_stores(void) {
+    const long retry = start + 3;
+    // Include 255 as an exact output. The next input above 127 produces
+    // 257, while a negative word input would produce -1.
+    for (int mode = 0; mode < 4; ++mode) {
+        long sum = 0;
+        for (long i = 0; i < count; ++i) {
+            long x = i == start ? 127 : i;
+            if (i == retry && mode == 2) x = 128;
+            if (i == retry && mode == 3) x = -1;
+            data[1][i] = x;
+            bytes[1][i] = (unsigned char)x;
+            expected[i] = 2 * x + 1;
+            if (i >= start) sum += x;
+        }
+        reset(mode == 1 || mode == 2, 1);
+        state[0] = mode == 3 ? 1 : -2;
+        state[1] = mode == 0 ? 1 : -2;
+        if (mode == 3) {
+            for (long i = 0; i < count; ++i)
+                data[0][i] = before[i] = bytes[0][i] = 42;
+        }
+        if (mode >= 2) resume = retry;
+        long result = map_total(CTX, OUT, A, start);
+        if (mode == 1) unpack(count);
+        if (result != sum || retained != sum || retains != 1 || !complete(mode >= 2, 2))
+            return 22;
+    }
+
+    // Exact packed in-place scaling followed by a word input whose
+    // low bits cannot be represented in the destination.
+    for (int loss = 0; loss < 2; ++loss) {
+        for (long i = 0; i < count; ++i) {
+            double x = i + (loss && i == retry ? 0x1p-30 : 0.0);
+            data[1][i] = bits(x);
+            singles[1][i] = (float)x;
+            expected[i] = bits(x * 0.5 + 1.0);
+        }
+        reset(!loss, 1);
+        state[0] = loss ? 1 : -3;
+        state[1] = -3;
+        if (loss) {
+            resume = retry;
+            for (long i = 0; i < count; ++i)
+                data[0][i] = before[i] = bits(singles[0][i] = -9.0f);
+        }
+        long result = scale(CTX, OUT, A, 0.5, start);
+        if (!loss) unpack(count);
+        if (result != count || retains != 1 || retained != count || !complete(loss, 2))
+            return 23;
+    }
+
+    // Vary both inputs and the destination independently. Preserve -0
+    // and retry the first product that cannot round-trip through F32.
+    for (int mode = 0; mode <= 8; ++mode) {
+        int loss = mode == 8;
+        reset(0, 2);
+        for (long v = 0; v < 3; ++v) state[v] = loss || (mode & (1 << v)) ? -3 : 1;
+        if (loss) resume = retry;
+        double total = 0.0;
+        for (long i = 0; i < count; ++i) {
+            double a = i == start ? -0.0 : i;
+            double b = 0.5;
+            if (loss && i == retry) a = b = 1.0 + 0x1p-22;
+            data[0][i] = before[i] = bits(singles[0][i] = -9.0f);
+            data[1][i] = bits(singles[1][i] = (float)a);
+            data[2][i] = bits(singles[2][i] = (float)b);
+            expected[i] = bits(a * b);
+            if (i >= start) total += a * b;
+        }
+        double result = dot_keep(CTX, OUT, A, B, start);
+        if (!loss && state[2] == -3) unpack(count);
+        if (result != total || retains || !complete(loss, 3)) return 24;
+    }
+    // Compare representations after widening. Infinity and a canonical
+    // quiet NaN round-trip. Finite values outside F32's range do not.
+    const double special[] = {__builtin_inf(), __builtin_nan(""), 0x1p128, -0x1p-150};
+    for (int mode = 0; mode < 4; ++mode) {
+        reset(0, 2);
+        state[2] = -3;
+        if (mode >= 2) resume = retry;
+        for (long i = 0; i < count; ++i) {
+            double x = i == retry ? special[mode] : 0.0;
+            data[0][i] = before[i] = bits(singles[0][i] = -9.0f);
+            data[1][i] = expected[i] = bits(x);
+            data[2][i] = bits(1.0);
+        }
+        double result = dot_keep(CTX, OUT, A, B, start);
+        if (mode < 2) unpack(count);
+        if (bits(result) != bits(special[mode]) || retains || !complete(mode >= 2, 3)) return 25;
+    }
+    return 0;
+}
+
 int main(void) {
     for (long i = 0; i < count; ++i) {
         data[1][i] = bits(i - 3.5);
@@ -148,7 +259,7 @@ int main(void) {
     reset(0, 1);
     if (!failed(scale(CTX, OUT, A, -0.5, -1), 5, 0, 0, 0, 0)) return 2;
     reset(0, 1);
-    state[1] = -3;
+    state[1] = -2;
     if (scale(CTX, OUT, A, -0.5, start) != count || !complete(1, 2) ||
         retains != 1 || retained != count) return 11;
     reset(0, 1);
@@ -177,7 +288,7 @@ int main(void) {
     if (!failed(map_total(CTX, OUT, A, start), 1, 5, 2, 1, 2)) return 12;
     data[1][start + 2] = 0;
     reset(0, 1);
-    state[0] = -2;
+    state[0] = -3;
     if (map_total(CTX, OUT, A, start) != sum || !complete(1, 1) ||
         retains != 1 || retained != sum) return 13;
     reset(0, 1);
@@ -232,5 +343,5 @@ int main(void) {
     if (dot_keep(CTX, OUT, A, B, start) != 1.0 || retains || !complete(0, 3)) return 19;
     reset(2, 2);
     if (dot_keep(CTX, OUT, A, B, start) != 1.0 || retains || !complete(0, 3)) return 10;
-    return 0;
+    return packed_stores();
 }
