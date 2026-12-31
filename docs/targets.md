@@ -427,6 +427,13 @@ consecutively from `FIRST_SLOT`. Supply a mask for every call, including
 a zero mask when no values cross the call. Use the final locations
 and frame size for debug information and stack offsets.
 
+An instruction result can reuse the register of a dying right operand
+after slot promotion. Read that input before copying the left operand
+into the destination. On x86-64, commutative instructions can exchange
+operands. Subtraction and variable shifts instead save the right input
+in the reserved reload register. The [encoding tests](../tests/x64_reuse.coil)
+show these assignments with R14 as both input and destination.
+
 For a verified straight-line function, use
 `preserve::function_plan(target, f)?`. It returns
 `(regs, frame, saved, kept)`. The first three fields have the same meaning

@@ -157,6 +157,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             scripts/run-linux-fixture.sh "$arch" "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
             scripts/run-linux-fixture.sh "$arch" "$work/wide" tests/typed_wide_run.c "$work/wide.o"
+            python3 -B testing/typed_divmod.py "$arch" "$work/divmod" "$work/wide.o"
             scripts/run-linux-fixture.sh "$arch" "$work/wideabi" tests/typed_wideabi_run.c "$work/wideabi.o"
             run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/switch" tests/typed_switch_run.c "$work/switch.o"

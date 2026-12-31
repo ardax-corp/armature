@@ -363,10 +363,32 @@ fn indexed_memory(
     }
 }
 
-// The allocator permits dst == lhs, but cannot overwrite a distinct rhs.
+// A reused spill slot can become the right input and the result after
+// promotion. The right reload register is free when that input is resident.
+fn two_address(Code code, int opcode, bool wide, int dst, int lhs, int rhs) {
+    if dst != lhs {
+        if dst == rhs {
+            if opcode != 0x2b {
+                // ADD (including carry detection), IMUL, AND, OR and XOR.
+                code.x86_rr(opcode, dst, lhs, wide);
+                return;
+            }
+            // Preserve operand order and the borrow flag for SUB.
+            code.x86_rr(0x8b, 11, rhs, wide);
+            rhs = 11;
+        }
+        code.x86_rr(0x8b, dst, lhs, wide);
+    }
+    code.x86_rr(opcode, dst, rhs, wide);
+}
+
 // CL is implicit. Exchange the full count register with RCX around the
 // operation so even live I64 values survive an I32 shift.
 fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool immediate) {
+    if !immediate && dst == count && dst != lhs {
+        code.x86_rr(0x8b, 11, count, true);
+        count = 11;
+    }
     if dst != lhs {
         code.x86_rr(0x8b, dst, lhs, wide);
     }
@@ -1114,10 +1136,7 @@ fn emit_body(
                        tests_wrap(nodes[id - params], op, a, b, id - 1) {
                         flag_id = id;
                         carry_set = op == Binary::Add;
-                        if dst != lhs {
-                            code.x86_rr(0x8b, dst, lhs, wide);
-                        }
-                        code.x86_rr(opcode, dst, rhs, wide);
+                        two_address(code, opcode, wide, dst, lhs, rhs);
                     } else if is_division(op) || is_high_product(op) {
                         if used < 0 {
                             used = occupied(regs);
@@ -1144,10 +1163,7 @@ fn emit_body(
                     } else if op == Binary::Add && dst != lhs {
                         address(code, 0x8d, wide, lhs, dst, rhs, 0);
                     } else {
-                        if dst != lhs {
-                            code.x86_rr(0x8b, dst, lhs, wide);
-                        }
-                        code.x86_rr(opcode, dst, rhs, wide);
+                        two_address(code, opcode, wide, dst, lhs, rhs);
                     }
                 }
                 if compare {
