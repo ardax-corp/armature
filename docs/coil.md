@@ -1210,6 +1210,7 @@ owns the object representation and provides these C functions.
 | `--release drop` | `void drop(H h)` | Consume exactly one owner |
 | `--array-len size_of` | `int64_t size_of(H h)` | Borrow a vector and return its logical element count |
 | [`--array-read get`](#read-scalar-vectors-directly) | `int64_t get(H h, int64_t index)` | Borrow a vector and return one element as raw bits |
+| [`--array-write put`](#write-scalar-vectors-directly) | `void put(H h, int64_t index, int64_t bits)` | Update one scalar element in a borrowed vector |
 | [`--array-new make`](#allocate-scalar-vectors-directly) | `H make(const uint64_t *words, int64_t count, int64_t storage)` | Copy the elements and return one owned vector, or zero on failure |
 
 The hooks must return normally. These ordinary C calls have no implicit
@@ -1336,6 +1337,36 @@ in order and only checks signed addition after both reads succeed.
 With `--debug-lines`, the length call, bounds failure and read point
 to the indexing expression. Each check requires that no owner needs
 cleanup on its failure path.
+
+### Write scalar vectors directly
+
+Provide `--array-len` and `--array-write` for stores. Include
+`--array-read` if a function also reads elements, as in this swap
+example for x86-64 Linux.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/writes.coil write_int,write_float,write_bool,write_byte,swap \
+    x86_64 report --typed --array-len test_length --array-read test_read \
+    --array-write test_write --optimize --debug-lines --unwind-tables >target/direct-writes.o
+cc -std=c11 -O2 tests/direct_writes.c target/direct-writes.o -o target/direct-writes
+target/direct-writes
+```
+
+The caller must supply a live vector that permits mutation. The write
+hook receives an in-range index and one element in the same word format
+as [reads](#read-scalar-vectors-directly). Update that element synchronously
+and leave the handle and length valid. The runtime controls storage and
+any widening. No retain or release is needed for these scalar elements.
+The hook returns void. A Coil assignment expression still yields its
+original typed value. The example functions return Coil unit (a zero word).
+
+Each store checks bounds before invoking the hook. Failure reports the
+same reason and site convention as reads. Earlier effects remain visible.
+In `swap`, both reads precede both writes, so an invalid second index
+leaves the vector unchanged. Only scalar stores without ownership transfer
+are supported. For a minimal host implementation, see
+[direct_writes.c](../tests/direct_writes.c).
 
 ### Use captured bodies in a Rust driver
 

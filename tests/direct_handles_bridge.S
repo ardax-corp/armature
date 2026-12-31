@@ -7,7 +7,13 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef READS
+#ifdef WRITES
+wrap WRITE_INT, write_int
+wrap WRITE_FLOAT, write_float
+wrap WRITE_BOOL, write_bool
+wrap WRITE_BYTE, write_byte
+wrap SWAP, swap
+#elif defined(READS)
 wrap READ_INT, read_int
 wrap READ_FLOAT, read_float
 wrap READ_BOOL, read_bool

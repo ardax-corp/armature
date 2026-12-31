@@ -212,13 +212,14 @@ pub struct Imports {
     release: Option<String>,
     length: Option<String>,
     read: Option<String>,
+    write: Option<String>,
     array: Option<String>,
 }
 
 impl Imports {
     pub fn managed(&self) -> bool {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
-            || self.read.is_some() || self.array.is_some()
+            || self.read.is_some() || self.write.is_some() || self.array.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -227,6 +228,7 @@ impl Imports {
             "--release" => &mut self.release,
             "--array-len" => &mut self.length,
             "--array-read" => &mut self.read,
+            "--array-write" => &mut self.write,
             "--array-new" => &mut self.array,
             _ => return Err(format!("unknown handle hook {flag}")),
         };
@@ -248,6 +250,7 @@ struct Calls<'a> {
     release: Option<i64>,
     length: Option<i64>,
     read: Option<i64>,
+    write: Option<i64>,
     array: Option<i64>,
 }
 
@@ -400,6 +403,7 @@ impl Group {
             release: group.hook(&imports.release, 6, &[OWNER])?,
             length: group.hook(&imports.length, 3, &[BORROW])?,
             read: group.hook(&imports.read, 3, &[BORROW, 3])?,
+            write: group.hook(&imports.write, 6, &[BORROW, 3, 3])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
@@ -623,11 +627,34 @@ impl Group {
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
                         out.extend([65, id(src)?]);
                     }
-                    Inst::Index { array, index: at, .. } => {
+                    Inst::Index { array, index: at, .. }
+                    | Inst::StoreIndex { array, index: at, scalar: true, owned: None, .. } => {
                         // Guard even unchecked MIR. The proof from a different
                         // compiler pipeline is not part of this interface.
-                        let length = calls.length.ok_or("indexed read requires --array-len")?;
-                        let read = calls.read.ok_or("indexed read requires --array-read")?;
+                        let length = calls.length.ok_or("indexed access requires --array-len")?;
+                        // Keep the original SSA value as the result of a store.
+                        // The runtime accepts a word and returns void.
+                        let store = if let Inst::StoreIndex { value, .. } = inst {
+                            let write = calls.write.ok_or("indexed write requires --array-write")?;
+                            let source = id(value)?;
+                            let bits = match f.ty(*value) {
+                                Ty::I64 => source,
+                                Ty::F64 => {
+                                    out.extend([BITCAST, source]);
+                                    next += 1;
+                                    next - 1
+                                }
+                                Ty::Bool => {
+                                    out.extend([BOOL_I32, source, ZEXT, next]);
+                                    next += 2;
+                                    next - 1
+                                }
+                                _ => return Err("unsupported indexed value".into()),
+                            };
+                            Some((write, source, bits))
+                        } else {
+                            None
+                        };
                         features |= FEATURE_BOUNDS;
                         let handle = id(array)?;
                         let start = out.len() as i64;
@@ -638,6 +665,13 @@ impl Group {
                             self.sites.insert((index, dest), start);
                             self.extra_sites.insert((index, dest), (Some(check), out.len() as i64));
                         }
+                        if let Some((write, source, bits)) = store {
+                            out.extend([CALL, write, 3, handle, next + 1, bits]);
+                            next += 3;
+                            ids.insert(dest, source);
+                            continue;
+                        }
+                        let read = calls.read.ok_or("indexed read requires --array-read")?;
                         out.extend([CALL, read, 2, handle, next + 1]);
                         next += 2;
                         match f.ty(dest) {
@@ -739,10 +773,33 @@ mod tests {
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
-            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None, read: None, array: None,
+            bindings: &Bindings::default(), first: 0, retain: None, release: None,
+            length: Some(1), read: None, write: Some(2), array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
+    }
+
+    #[test]
+    fn store_yields_original_value_and_rechecks_unchecked_indices() {
+        for ty in [Ty::I64, Ty::F64, Ty::Bool] {
+            let mut f = MirFunc::new("store");
+            f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+            f.types = vec![Ty::HeapRef, Ty::I64, ty, ty];
+            f.ret_ty = Some(ty);
+            f.blocks[0].insts.push(Inst::StoreIndex {
+                dest: ValueId(3), array: ValueId(0), index: ValueId(1), value: ValueId(2),
+                unchecked: true, scalar: true, owned: None,
+            });
+            f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+            let words = encode(&f).unwrap();
+            assert!(words.windows(2).any(|w| w == [CHECKED, BOUNDS]));
+            assert!(words.ends_with(&[RETURN, 2]));
+            if let Inst::StoreIndex { scalar, .. } = &mut f.blocks[0].insts[0] {
+                *scalar = false;
+            }
+            assert!(encode(&f).is_err());
+        }
     }
 
     #[test]

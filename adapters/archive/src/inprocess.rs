@@ -27,7 +27,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-new SYMBOL]] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-write SYMBOL] [--array-new SYMBOL]] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
@@ -44,7 +44,7 @@ fn run() -> Result<(), String> {
             "--typed" => typed = true,
             "--allow-libc" => libc = true,
             "--allow-memory" => imports.memory = true,
-            flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read" | "--array-new") => {
+            flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read" | "--array-write" | "--array-new") => {
                 let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
                 imports.hook(flag, symbol)?;
             }

@@ -225,6 +225,14 @@ success edge even when a caller discards the result. The producer
 keeps separate debug keys for all three operations. A checked failure
 maps both the reporter call and the machine trap to its own key.
 
+[Scalar stores](coil.md#write-scalar-vectors-directly) share this check.
+The write hook takes a borrowed handle, the checked index and a raw
+element word. The producer maps the store result to the original typed
+input. No runtime round trip is needed to recover an assignment value.
+The check stays in source order even for an unchecked MIR store because
+the interface carries no proof about intervening calls or changes to
+the backing storage.
+
 The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
 The table counts dynamic operations during one `typed_attempt` call,
 excluding setup and teardown. A move to fresh storage on every append

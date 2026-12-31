@@ -76,7 +76,8 @@ mixed_link() {
     "$coil" package --release --emit obj "${args[@]}" -o "$work/program.o"
     python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" >"$work/ids"
     mapfile -t ids <"$work/ids"
-    expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_index)
+    expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_index
+            --globalize-symbol=coil_native_store_index)
     weaken=()
     defines=("$@")
     for i in "${!ids[@]}"; do
@@ -124,10 +125,10 @@ check_operators() {
             for obj in "$work/$arch.o" "$work/checked.o"; do
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
             done
-            if [[ $fixture == direct_reads ]]; then
+            if [[ $fixture != direct_arrays ]]; then
                 scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
-                scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/direct_reads.c "$work/ref.o" -DARCHIVE
-                python3 -B testing/direct_reads.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o"
+                scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$work/ref.o" -DARCHIVE
+                python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o" "$fixture"
             else
                 python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
             fi
@@ -153,3 +154,16 @@ check_operators direct_reads "${1:-}"
 macros=(READ_INT READ_FLOAT READ_BOOL READ_BYTE READ_PAIR)
 counts='reads 6 retains 0 releases 0 lengths 6'
 mixed_link -DREADS
+
+src=adapters/fixtures/writes.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(write_int write_float write_bool write_byte swap)
+roots=$(IFS=,; echo "${names[*]}")
+hooks=(--typed --array-len test_length --array-read test_read --array-write test_write)
+reject 'requires --array-write' "$work/input.ccoil" write_int x86_64 --array-len test_length
+reject 'requires --array-len' "$work/input.ccoil" write_int x86_64 --array-write test_write
+check_operators direct_writes "${1:-}"
+macros=(WRITE_INT WRITE_FLOAT WRITE_BOOL WRITE_BYTE SWAP)
+counts='writes 6 reads 2 retains 0 releases 0 lengths 8'
+mixed_link -DWRITES
