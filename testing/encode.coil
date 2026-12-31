@@ -489,21 +489,29 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             Native::Lp64d => Ok(generate_graph(new Lp64d(), g).unwrap_or(Vec::new())),
         };
     } else if op == 36 {
-        // Adjacent low and high products with low in RAX, RDX live and
-        // either R11 available or R11 occupied (independent fallback).
+        // Adjacent low and high products. Hundreds select R11 occupancy
+        // and operand order, thousands select the low destination.
         let w = if bits == 32 {
             Width::I32
         } else {
             Width::I64
         };
-        let extra = if n > 100 {
+        let extra = if (n / 100) % 2 == 1 {
             11
         } else {
             9
         };
         let low = Node::Apply(Binary::Mul, 0, 1);
-        let high = Node::Apply(binary[(n % 100) - 1], 0, 1);
-        x64(code, target, [low, high], [w, w, w, w, w, w], [a, b, 2, extra, 0, d], [0]);
+        let first = (n % 1000) / 200;
+        let high = Node::Apply(binary[(n % 100) - 1], first, 1 - first);
+        x64(
+            code,
+            target,
+            [low, high],
+            [w, w, w, w, w, w, w],
+            [a, b, 0, 2, extra, n / 1000, d],
+            [0],
+        );
     } else if op == 31 || op == 33 {
         // Full path through verification, physical liveness and allocation.
         let w = if bits == 32 {

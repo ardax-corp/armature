@@ -82,7 +82,7 @@ using the same Coil capture with `--optimize --unwind-tables --debug-lines`.
 
 | Target | Float format 35 | Float typed | Integer format 35 | Integer typed |
 | --- | ---: | ---: | ---: | ---: |
-| x86-64 | 294 | 284 | 253 | 300 |
+| x86-64 | 294 | 284 | 249 | 290 |
 | AArch64 | 224 | 216 | 240 | 292 |
 | RV64 | 260 | 252 | 228 | 280 |
 
@@ -101,17 +101,19 @@ The separate columns reproduce the previous layout by adding
 
 | Target | Separate | Shared | Separate with reporter | Shared with reporter |
 | --- | ---: | ---: | ---: | ---: |
-| x86-64 | 300 | 259 | 411 | 296 |
+| x86-64 | 290 | 249 | 401 | 286 |
 | AArch64 | 292 | 240 | 412 | 280 |
 | RV64 | 280 | 228 | 388 | 264 |
 
 Sharing saves 41 to 52 bytes without a reporter and 115 to 132 bytes
 with one. The [branch simplifier](blocks.md#simplifying-branches)
 lets a branch consume the comparison directly, eliminating a redundant
-Bool conversion in the loop. This saves another 22 bytes on x86-64,
-12 on AArch64 and 8 on RV64 compared with `74c9f51`. The shared loop
-matches format 35 in size on AArch64 and RV64. On x86-64 two register
-moves around the high multiply account for the remaining six bytes.
+Bool conversion in the loop. That change alone saved 22 bytes on x86-64,
+12 on AArch64 and 8 on RV64 between `74c9f51` and `ed1467a`.
+Pairing the low and high products then saved 10 more bytes on x86-64
+for typed input and four for format 35. With source lines disabled,
+both paths now produce the same code size on all three Linux targets,
+with or without the reporter.
 These sizes measure code only, excluding debug and unwind sections.
 They do not measure execution time or compiler memory.
 
@@ -568,6 +570,16 @@ on its own, branch before executing that operation.
 Signed multiplication uses [both halves of the product](typed.md#high-half-multiplication).
 The high half must match the sign extension of the low half. This avoids
 division on the success path and covers MIN times −1 without a special case.
+On x86-64, a register-resident `Mul` followed immediately by
+`MulHighS` or `MulHighU` on the same operands can use one full multiply.
+The emitter reads the right operand directly from RDX when available,
+or exchanges the input roles if the right operand is already in RAX.
+It copies both halves out before restoring live registers. Reversed
+destinations use a register exchange. When the low result stays in RAX,
+a free R11 can preserve RDX without stack traffic. A standalone high
+product follows the same input rules. Division still needs its own
+sequence because preparing the dividend overwrites RDX.
+
 When all guards share one reason the adapter materializes that constant in
 the failure block. Only the site travels along each failure edge.
 

@@ -5,6 +5,7 @@ import struct
 import subprocess
 import tempfile
 
+import capstone as cs
 import unicorn as u
 from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
@@ -98,7 +99,14 @@ def check(arch, ops):
     cases += [(31, w, op, swap, 0, n) for w, op, swap, n
               in product((32, 64), ops, (0, 1), COUNTS)]
     if arch == "x86_64" and ops == HIGH:
-        # R11 is a reserved spill scratch in the standalone cases.
+        # Overlap either input with either output, including squares,
+        # exchanged halves, and reversed operands for the high product.
+        pair_regs = (0, 2, 7, 9)
+        decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
+        cases += [(36, w, a, b, high, op + 100 + swap + 1000 * low)
+                  for w, op, swap in product((32, 64), HIGH, (0, 200))
+                  for a, b, low, high in product(pair_regs, repeat=4) if low != high]
+        # Check the free R11 path separately.
         cases += [(36, w, a, b, d, op + busy)
                   for w, op, busy in product((32, 64), HIGH, (0, 100))
                   for a, b, d in ((7, 6, 7), (7, 6, 2), (7, 2, 7), (2, 6, 1), (7, 7, 7))]
@@ -141,6 +149,12 @@ def check(arch, ops):
         start = CODE + i * stride
         cpu.mem_write(start, code)
         inputs = [(VALUES[j % len(VALUES)], c) for j, c in enumerate(COUNTS)]
+        if kind == 36:
+            low = n // 1000
+            instructions = [ins.mnemonic for ins in decoder.disasm(code, 0)]
+            assert sum(i in ("mul", "imul") for i in instructions) == 1, (case, instructions)
+            if n < 100:
+                assert "push" not in instructions and "pop" not in instructions, (case, instructions)
         if implicit_pair:
             minimum = -(1 << (w - 1))
             inputs += [(minimum, -1), (minimum, 0), (minimum, 1), (minimum, 3),
@@ -170,7 +184,7 @@ def check(arch, ops):
                 x, y = read(a), read(b)
                 saved = {k: read(k) for k in regs if k != dst}
                 if kind == 36:
-                    saved = {k: read(k) for k in (a, b, 2, 11) if k != dst}
+                    del saved[low]
                     if n < 100:
                         del saved[11]
                 end = start + length
@@ -197,7 +211,7 @@ def check(arch, ops):
                 want = word(expected(op, w, x, y), w)
             mask = MASK if arch == "riscv64" else (1 << w) - 1
             if kind == 36:
-                assert read(0) & mask == (x * y) & mask, (case, x, y, code.hex())
+                assert read(low) & mask == (x * y) & mask, (case, x, y, code.hex())
             assert read(dst) & mask == want, (arch, case, x, y, read(dst), want, code.hex())
             assert cpu.reg_read(pc) == end and cpu.reg_read(sp) == STACK + 8 * (
                 kind in (31, 48) and link is None), (arch, case)

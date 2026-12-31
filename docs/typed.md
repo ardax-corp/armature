@@ -422,6 +422,13 @@ For I32, shift by 31. Unsigned multiplication overflows exactly when
 `MulHighU` is nonzero. Neither operation traps. A frontend can use the
 comparison as a [branch to a trap block](blocks.md#runtime-traps).
 
+If you need both halves, emit `Mul` immediately before `MulHighS` or
+`MulHighU` with the same input IDs. Either operand order works. On
+x86-64, when the inputs are in registers and the two live results have
+distinct registers, Armature can compute both with one multiply.
+The emitter handles the implicit RAX and RDX results. No target
+registers appear in the IR. Spills and separate uses still work.
+
 ## Division and remainder
 
 Use `Node::Apply(op, dividend, divisor)` with matching I32, I64 or I128 operands.

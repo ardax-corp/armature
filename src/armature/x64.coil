@@ -308,46 +308,65 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
     }
 }
 
-// A full multiply also writes the low half to RAX. When allocation
-// already put that result there, emit the pair once. Avoid a stack
-// save when R11 is free for the entire block. A spill, folded operand
-// or incompatible placement falls back to independent instructions.
-fn product_pair(Code code, Binary op, bool wide, int lhs, int rhs, int high, int used) -> bool {
-    if lhs <= 0 ||
-       lhs >= FIRST_SLOT ||
-       rhs <= 0 ||
-       rhs >= FIRST_SLOT ||
-       high <= 0 ||
-       high >= FIRST_SLOT {
-        return false;
+// MUL and IMUL read their operand before overwriting RDX:RAX. Either
+// input can already be in RAX, including a square. A negative low ID
+// means only the high result was requested.
+fn product(Code code, Binary op, bool wide, int lhs, int rhs, int low, int high, int used) {
+    let save_a = low != 0 && high != 0 && (used & 1) != 0;
+    let save_d = low != 2 && high != 2 && (used & 4) != 0;
+    // Keep the common RAX pair stack-free if R11 is unused in the block.
+    let scratch = low == 0 && (used & (1 << 11)) == 0;
+    if save_a {
+        code.emit(0x50);
     }
-    let preserve = high != 2 && (used & 4) != 0;
-    if preserve {
-        if (used & (1 << 11)) != 0 {
-            return false;
+    if save_d {
+        if scratch {
+            code.x86_rr(0x8b, 11, 2, true);
+        } else {
+            code.emit(0x52);
         }
-        code.x86_rr(0x8b, 11, 2, true);
     }
-    code.x86_rr(0x8b, 0, lhs, wide);
+    if rhs == 0 {
+        rhs = lhs;
+    } else if lhs != 0 {
+        code.x86_rr(0x8b, 0, lhs, wide);
+    }
     let subcode = if op == Binary::MulHighS {
         5
     } else {
         4
     };
     code.x86_rr(0xf7, subcode, rhs, wide);
-    if high != 2 {
-        code.x86_rr(0x8b, high, 2, wide);
+
+    // Copy out both halves before restoring any unrelated live values.
+    if low == 2 && high == 0 {
+        code.x86_rr(0x87, 0, 2, wide);
+    } else {
+        if low > 0 && low != 2 {
+            code.x86_rr(0x8b, low, 0, wide);
+        }
+        if high != 2 {
+            code.x86_rr(0x8b, high, 2, wide);
+        }
+        if low == 2 {
+            code.x86_rr(0x8b, 2, 0, wide);
+        }
     }
-    if preserve {
-        code.x86_rr(0x8b, 2, 11, true);
+    if save_d {
+        if scratch {
+            code.x86_rr(0x8b, 2, 11, true);
+        } else {
+            code.emit(0x5a);
+        }
     }
-    return true;
+    if save_a {
+        code.emit(0x58);
+    }
 }
 
-fn implicit_pair(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
+fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
     let signed = op == Binary::DivS || op == Binary::RemS;
     let rem = op == Binary::RemS || op == Binary::RemU;
-    let high = is_high_product(op);
     // If the right operand occupies RAX or RDX its temporary also preserves
     // the original bits. Only the other implicit register may need a save.
     let original = rhs;
@@ -389,7 +408,7 @@ fn implicit_pair(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int
     // most 32 bytes. No guards are needed for a known safe divisor.
     let zero = -1;
     let minus = -1;
-    if !high && !safe {
+    if !safe {
         code.x86_rr(0x85, rhs, rhs, wide);
         code.emit(0x75); // JNZ
         let nonzero = code.offset();
@@ -421,14 +440,7 @@ fn implicit_pair(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int
             code.patch_x86_short(normal);
         }
     }
-    if high {
-        let subcode = if op == Binary::MulHighS {
-            5
-        } else {
-            4
-        };
-        code.x86_rr(0xf7, subcode, rhs, wide);
-    } else if signed {
+    if signed {
         if wide {
             code.emit(0x48);
         }
@@ -444,7 +456,7 @@ fn implicit_pair(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int
     if zero >= 0 {
         code.patch_x86_short(zero);
     }
-    let result = if high || rem {
+    let result = if rem {
         2
     } else {
         0
@@ -866,24 +878,33 @@ fn emit_body(
             ),
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
-                if op == Binary::Mul && dst == 0 && id < end {
+                if op == Binary::Mul && location < FIRST_SLOT && id < end {
                     if let Node::Apply(next, x, y) = nodes[id - params] {
-                        if is_high_product(next) && x == a && y == b {
+                        let high = regs[id];
+                        if is_high_product(next) &&
+                           ((x == a && y == b) || (x == b && y == a)) &&
+                           high >= 0 &&
+                           high < FIRST_SLOT &&
+                           high != dst &&
+                           regs[a] >= 0 &&
+                           regs[a] < FIRST_SLOT &&
+                           regs[b] >= 0 &&
+                           regs[b] < FIRST_SLOT {
                             if used < 0 {
                                 used = occupied(regs);
                             }
-                            paired = product_pair(
+                            product(
                                 code,
                                 next,
                                 widths[a] == Width::I64,
                                 regs[a],
                                 regs[b],
-                                regs[id],
+                                dst,
+                                high,
                                 used,
                             );
-                            if paired {
-                                continue;
-                            }
+                            paired = true;
+                            continue;
                         }
                     }
                 }
@@ -935,17 +956,23 @@ fn emit_body(
                         if used < 0 {
                             used = occupied(regs);
                         }
-                        let safe = false;
-                        if is_division(op) && b >= params {
-                            if let Node::Const(_, _) = nodes[b - params] {
-                                let divisor = literal(nodes[b - params]);
-                                safe = divisor != 0 &&
-                                       (divisor != -1 || op == Binary::DivU || op == Binary::RemU);
+                        if is_high_product(op) {
+                            product(code, op, wide, lhs, rhs, -1, dst, used);
+                        } else {
+                            let safe = false;
+                            if b >= params {
+                                if let Node::Const(_, _) = nodes[b - params] {
+                                    let divisor = literal(nodes[b - params]);
+                                    safe = divisor != 0 &&
+                                           (divisor != -1 ||
+                                            op == Binary::DivU ||
+                                            op == Binary::RemU);
+                                }
                             }
+                            // RSI and RDI can be nonvolatile on other x86-64 ABIs.
+                            let protected = used | (0xc0 & ~target.abi.available);
+                            divide(code, op, wide, dst, lhs, rhs, protected, safe);
                         }
-                        // RSI and RDI can be nonvolatile on other x86-64 ABIs.
-                        let protected = used | (0xc0 & ~target.abi.available);
-                        implicit_pair(code, op, wide, dst, lhs, rhs, protected, safe);
                     } else if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
