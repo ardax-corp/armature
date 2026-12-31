@@ -303,6 +303,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Integer and floating-point vector kernels](docs/vectors.md) support SSE2, NEON,
    [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and
    per-kernel scalar fallback in [functions and graphs](docs/vectors.md#inline-operations-in-functions-and-graphs).
+   The [typed C interface](docs/handoff.md#vector-kernels-115) accepts multi-step kernels on buffers.
    Standalone kernels support [by-value vector parameters and results](docs/vectors.md#passing-vectors-by-value)
    on all six [platform ABIs](docs/vectors.md#selecting-the-platform-vector-abi) and [I128 calls](docs/vectors.md#calling-a-kernel-with-i128-values)
    in typed IR. [Straight-line vectorization](docs/vectors.md#automatic-straight-line-vectorization)

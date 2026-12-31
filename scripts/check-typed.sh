@@ -43,6 +43,13 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/compact.o"
         "$work/host" "$arch" "$flags" memory >"$work/memory.o"
         test -s "$work/memory.o"
+        "$work/host" "$arch" "$flags" vectors >"$work/vectors.o"
+        test -s "$work/vectors.o"
+        if [[ $arch == riscv64+v && ${1:-} == --cross ]]; then
+            QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
+                riscv64 "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
+            qemu-riscv64 -cpu rv64,v=true,vlen=512,vext_spec=v1.0 "$work/vectors"
+        fi
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
         "$work/host" "$arch" "$flags" handles >"$work/handles.o"
@@ -55,7 +62,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact memory slots handles fallible acquire cleanup; do
+            for group in args pairs compact memory slots vectors handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -92,6 +99,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             python3 -B testing/typed_division.py "$arch" "$work/division" "$work/division.o"
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
             run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"

@@ -41,13 +41,36 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [failure returns](handoff.md#failure-returns-110) (1.10, bit 9),
 [checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10),
 [integer powers](handoff.md#integer-powers-112) (1.12, bit 11),
-[bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12) and
-[borrowed projections](handoff.md#borrowed-projections-114) (1.14, bit 13)
+[bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12),
+[borrowed projections](handoff.md#borrowed-projections-114) (1.14, bit 13) and
+[vector kernels](handoff.md#vector-kernels-115) (1.15, bit 14)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
 result placement and temporary storage.
-Memory operations require separate host permission. They lower to
+The vector extension carries the whole expression as one `Node::Vector`.
+Only buffer operands need remapping when earlier instructions expand.
+Keeping lane operations together lets a target schedule them or choose
+scalar expansion after optimization. All buffer operands pass through
+the same handle checks as scalar loads and stores.
+
+For the [typed vector fixture](../tests/typed_host.c), ELF symbol sizes in
+bytes with optimization and memory enabled, unwind tables disabled
+(`host ARCH 1 vectors` using the host built by
+`scripts/check-typed.sh`, then `readelf -Ws` on its output) were
+
+| Kernel | x86-64 | AArch64 | RV64 | RV64+V |
+| --- | ---: | ---: | ---: | ---: |
+| `reverse4`, reverse a four-lane sum | 25 | 28 | 68 | 40 |
+| `shift8`, shift eight halfwords by individual counts | 429 | 28 | 212 | 24 |
+| `bytes16`, byte addition followed by XOR | 28 | 24 | 700 | 28 |
+
+The scalar fallback for per-lane shifts on SSE2 and byte arithmetic
+on base RV64 can cost hundreds of bytes. Keep this distinction visible
+to future automatic vectorization cost models. These sizes describe
+explicit kernels and do not establish a speedup.
+
+Memory operations require separate host permission. Scalar accesses lower to
 ordinary scalar IR with signed byte offsets, so existing optimizations
 can reason about their widths, dependencies and aliasing. Record
 fields have explicit addresses independent of the call ABI.

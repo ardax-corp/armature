@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.14 profile to compile a group of
+Use this experimental version 1.15 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -10,8 +10,8 @@ loops, [two-field results](#two-field-results-13),
 [opaque handles](#opaque-handles-18),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
-[bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114)
-and hard traps.
+[bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
+[vector kernels](#vector-kernels-115) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -863,6 +863,57 @@ pin the child for that duration. The verifier checks handle roles but
 cannot enforce the runtime's lifetime guarantee. If the host cannot
 provide it, use an owning import and explicit cleanup.
 
+## Vector kernels (1.15)
+
+Use `ARM_VECTOR_HEADER(defs, imports)` and pass `ARM_ALLOW_MEMORY` in the
+compile flags. For a custom header set `ARM_FEATURE_VECTORS` (mask 16384)
+and `ARM_FEATURE_MEMORY`. The same words work across targets. Armature
+selects SSE2, NEON, RISC-V V on `riscv64+v`, or scalar instructions
+according to the [target and operations](vectors.md).
+
+For example, replace the word array in the [host](#build-a-host) with
+this one, use the symbol `reverse4` and set flags to `3 | ARM_ALLOW_MEMORY`.
+The emitted function has C signature
+`uint32_t *reverse4(uint32_t *dst, const uint32_t *a, const uint32_t *b)`.
+It adds four corresponding lanes with wraparound and reverses the sum.
+
+```c
+    int64_t words[] = {
+        ARM_VECTOR_HEADER(1, 0),
+        ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+        1, 1,                           // one block, one instruction
+        ARM_VECTOR, ARM_I32X4, 3, 0, 1, 2,
+        2,                              // two kernel steps
+        ARM_ADD, 0, 1,                  // kernel value 2 = a + b
+        ARM_PERMUTE, 2, 3, 2, 1, 0,     // kernel value 3 = reverse(2)
+        3,                              // store kernel value 3
+        ARM_RETURN, 3                   // return block value 3 (dst)
+    };
+```
+
+Encode `ARM_VECTOR, shape, buffer_count, destination, sources…,
+step_count, steps…, output`. The buffer count includes the destination
+and 1 to 255 sources. Buffer IDs refer to I64 addresses in the enclosing
+block. Opaque handles cannot serve as addresses. Each buffer must cover
+16 bytes aligned for its lane type. Sources are read before any write,
+including when buffers partially overlap. The instruction produces the
+destination address. The caller handles bounds and tails.
+
+Within the kernel, number sources from zero in order, then number steps
+consecutively. Each binary step takes an opcode and two earlier kernel IDs.
+Select any kernel ID for output, including an input for a simple copy.
+Even unused steps must be valid.
+
+| Shape | Step opcodes |
+| --- | --- |
+| `ARM_I8X16`, `ARM_I16X8`, `ARM_I32X4`, `ARM_I64X2` | `ARM_ADD`, `ARM_SUB`, `ARM_MUL`, `ARM_AND`, `ARM_OR`, `ARM_XOR`, `ARM_SHL`, `ARM_ASHR`, `ARM_LSHR` |
+| `ARM_F32X4`, `ARM_F64X2` | `ARM_FADD`, `ARM_FSUB`, `ARM_FMUL`, `ARM_FDIV` |
+| All | `ARM_PERMUTE, source, indices…` with one zero-based source lane index per output lane, repeats allowed |
+
+Integer arithmetic wraps at lane width. Shift counts are reduced modulo
+that width in each lane. See the [C execution tests](../tests/typed_vector_run.c)
+for in-place and overlapping examples.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -902,7 +953,7 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
-To run the handle, slot, memory and record tests on another host, set
+To run the handle, slot, memory, vector and record tests on another host, set
 `ARMATURE_TYPED_FIXTURES=target/typed-fixtures` when running
 `scripts/check-typed.sh` on Linux. Copy that directory to the same
 location in a checkout on the destination machine. Run

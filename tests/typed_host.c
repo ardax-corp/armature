@@ -229,6 +229,21 @@ static int64_t slots[] = {
           ARM_MAKE_PAIR, 5, 6, ARM_RETURN, 7,
 };
 
+#define BUFFER_SIG ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64
+#define KERNEL(shape) 1, 1, ARM_VECTOR, shape, 3, 0, 1, 2
+static int64_t vectors[] = {
+    ARM_VECTOR_HEADER(7, 0),
+    BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG, BUFFER_SIG,
+    ARM_VOID, 2, ARM_I64, ARM_I64,
+    KERNEL(ARM_I8X16), 2, ARM_ADD, 0, 1, ARM_XOR, 2, 0, 3, ARM_RETURN, 3,
+    KERNEL(ARM_I16X8), 1, ARM_SHL, 0, 1, 2, ARM_RETURN, 3,
+    KERNEL(ARM_I32X4), 2, ARM_ADD, 0, 1, ARM_PERMUTE, 2, 3, 2, 1, 0, 3, ARM_RETURN, 3,
+    KERNEL(ARM_I64X2), 1, ARM_MUL, 0, 1, 2, ARM_RETURN, 3,
+    KERNEL(ARM_F32X4), 2, ARM_FMUL, 1, 0, ARM_FADD, 2, 0, 3, ARM_RETURN, 3,
+    KERNEL(ARM_F64X2), 1, ARM_FDIV, 0, 1, 2, ARM_RETURN, 3,
+    1, 1, ARM_VECTOR, ARM_I32X4, 2, 0, 1, 0, 0, ARM_RETURN_VOID,
+};
+
 static const char memory_names[] =
     "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,typed_counted,host_step";
 static int64_t memory[] = {
@@ -736,10 +751,40 @@ static void invalid(coil_runtime *runtime) {
     reject("a,a,b,c,d,e,f,g,h,i,j", group, COUNT(group), "duplicate");
     int64_t tiny[] = {ARM_TYPED_HEADER(1), ARM_F32, 1, ARM_F32, 1, 0, ARM_RETURN, 0};
     for (int64_t i = 0; i < COUNT(tiny); ++i) reject("x", tiny, i, "");
+    int64_t v[] = {ARM_VECTOR_HEADER(1, 0), BUFFER_SIG,
+                   KERNEL(ARM_I64X2), 1, ARM_PERMUTE, 0, 1, 0, 2, ARM_RETURN, 3};
+    reject("x", v, COUNT(v), "ARM_ALLOW_MEMORY");
+    v[2] = 14;
+    reject("x", v, COUNT(v), "version 1.15");
+    v[2] = 15;
+    v[3] &= ~ARM_FEATURE_MEMORY;
+    reject("x", v, COUNT(v), "ARM_FEATURE_MEMORY");
+    v[3] |= ARM_FEATURE_MEMORY;
+    v[3] &= ~ARM_FEATURE_VECTORS;
+    reject_flags("x", v, COUNT(v), "ARM_FEATURE_VECTORS", ARM_ALLOW_MEMORY);
+    v[3] |= ARM_FEATURE_VECTORS | ARM_FEATURE_HANDLES;
+    for (int i = 9; i <= 11; ++i) {
+        v[i] = ARM_BORROW;
+        reject_flags("x", v, COUNT(v), "received handle", ARM_ALLOW_MEMORY);
+        v[i] = ARM_I64;
+    }
+    for (int64_t i = 0; i < COUNT(v); ++i)
+        reject_flags("x", v, i, "", ARM_ALLOW_MEMORY);
+    const int fields[] = {15, 16, 19, 21, 22, 23, 25};
+    const int bad_values[] = {0, 1, 3, ARM_CALL, 2, 2, -1};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        int64_t saved = v[fields[i]];
+        v[fields[i]] = bad_values[i];
+        reject_flags("x", v, COUNT(v), "vector", ARM_ALLOW_MEMORY);
+        v[fields[i]] = saved;
+    }
+    v[21] = ARM_FADD;
+    v[24] = 2;
+    reject_flags("x", v, COUNT(v), "invalid vector", ARM_ALLOW_MEMORY);
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 16384;
+    tiny[3] = 32768;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1011,6 +1056,9 @@ int main(int argc, char **argv) {
                                                   "0\t62\t15\t3\tdivision.coil\n");
     } else if (!strcmp(argv[3], "division-plain")) {
         h = armature_compile_typed_v1(argv[1], division_symbols, division, COUNT(division), flags);
+    } else if (!strcmp(argv[3], "vectors")) {
+        h = armature_compile_typed_v1(argv[1], "bytes16,shift8,reverse4,product2,mix4,divide2,copy4",
+                                      vectors, COUNT(vectors), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "slots")) {
         assert(slots[186] == ARM_CALL);
         h = armature_compile_typed_debug_v1(argv[1], slot_names, slots, COUNT(slots),

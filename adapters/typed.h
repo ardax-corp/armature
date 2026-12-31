@@ -88,6 +88,16 @@
 #define ARM_PROJECTION_HEADER(defs, imports) \
     0x41524d54, 1, 14, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                         ARM_FEATURE_PROJECTIONS), 0, (defs), (imports)
+/* v1.15 fixed 16-byte buffer kernels, with host ARM_ALLOW_MEMORY. */
+#define ARM_FEATURE_VECTORS 16384
+#define ARM_VECTOR_HEADER(defs, imports) \
+    0x41524d54, 1, 15, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_MEMORY | \
+                       ARM_FEATURE_VECTORS), 0, (defs), (imports)
+enum arm_shape {
+    ARM_I8X16 = 1, ARM_I16X8, ARM_I32X4, ARM_I64X2, ARM_F32X4, ARM_F64X2
+};
+#define ARM_PERMUTE 103 /* kernel step only: source, one index per output lane */
+
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
@@ -161,6 +171,7 @@ enum arm_instruction {
     ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
     ARM_STORE8 = 96, ARM_STORE16 = 97,
     ARM_CHECKED = 99, /* binary opcode, lhs, rhs, literal site, reporter index or -1 */
+    ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };
 enum arm_terminator {

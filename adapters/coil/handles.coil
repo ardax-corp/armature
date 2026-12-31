@@ -160,6 +160,11 @@ impl Handles {
                 self.live += 1;
             }
             self.roles.push(result);
+        } else if let Node::Vector(_, buffers) = node {
+            for id in buffers {
+                self.scalar(id)?;
+            }
+            self.roles.push(0);
         } else {
             let (a, b) = operands(node);
             self.scalar(a)?;
