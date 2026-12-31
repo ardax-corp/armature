@@ -7,6 +7,14 @@ extern _Bool typed_compare(long long, long long);
 extern double typed_scale(long long, double);
 extern _Bool typed_different(double, double);
 
+extern long long typed_pick_int(_Bool, long long, long long);
+extern double typed_pick_float(_Bool, double, double);
+extern _Bool typed_pick_bool(_Bool, _Bool, _Bool);
+extern long long typed_truncate(double);
+extern long long typed_flag_word(_Bool);
+
+typedef union { double value; unsigned long long bits; } FloatBits;
+
 static double reference(double x, double y) {
     volatile float a = (float)x, b = (float)y;
     volatile float sum = (float)((double)a + (double)b);
@@ -35,6 +43,32 @@ int main(void) {
     for (int i = 0; i < 32; ++i) {
         if (typed_series(-9, i) != acc) return 12;
         acc = acc * 3 + i;
+    }
+    for (int i = 0; i < 8; ++i) {
+        _Bool c = i & 1, a = i & 2, b = i & 4;
+        if (typed_flag_word(c) != c) return 19;
+        if (typed_pick_bool(c, a, b) != !(c ? a : b)) return 13;
+        if (typed_pick_int(c, min, -1) != (c ? 0 : 9223372036854775807LL)) return 14;
+        FloatBits x = {.bits = 0x7ff8000012345678ULL}, y = {.bits = 1ULL << 63};
+        FloatBits selected = {.value = typed_pick_float(c, x.value, y.value)};
+        if (selected.bits != (c ? x.bits : y.bits)) return 15;
+    }
+    if (typed_truncate(__builtin_nan("")) || typed_truncate(-0.) ||
+        typed_truncate(3.75) != 3 || typed_truncate(-3.75) != -3) return 16;
+    if (typed_truncate(__builtin_inf()) != 9223372036854775807LL ||
+        typed_truncate(-__builtin_inf()) != min || typed_truncate(-0x1p63) != min ||
+        typed_truncate(0x1p63) != 9223372036854775807LL ||
+        typed_truncate(0x1.fffffffffffffp62) != 9223372036854774784LL) return 17;
+    for (int a = -3; a <= 7; ++a) {
+        for (int b = -3; b <= 7; ++b) {
+            long long expected = 0;
+            for (int n = 0; n <= 10; ++n) {
+                if (typed_checked_choices(n, a, b) != expected) return 18;
+                int x = n < a ? n : b;
+                int y = n < b ? a : x;
+                expected += x ^ y;
+            }
+        }
     }
     return 0;
 }

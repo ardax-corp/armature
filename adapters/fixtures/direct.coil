@@ -87,7 +87,73 @@ fn typed_checked_combo(int x, int y) -> int {
     return n / y;
 }
 
+#[inline(never)]
+fn typed_pick_int(bool c, int a, int b) -> int {
+    let x = if c {
+        a
+    } else {
+        b
+    };
+    return x ^ a;
+}
+
+#[inline(never)]
+fn typed_pick_float(bool c, float a, float b) -> float {
+    return if c {
+        a
+    } else {
+        b
+    };
+}
+
+#[inline(never)]
+fn typed_pick_bool(bool c, bool a, bool b) -> bool {
+    let x = if c {
+        a
+    } else {
+        b
+    };
+    return !x;
+}
+
+#[inline(never)]
+fn typed_truncate(float a) -> int {
+    return a as int;
+}
+
+#[inline(never)]
+fn typed_checked_choices(int n, int a, int b) -> int {
+    let i = 0;
+    let acc = 0;
+    while i < n {
+        let x = if i < a {
+            i
+        } else {
+            b
+        };
+        let y = if i < b {
+            a
+        } else {
+            x
+        };
+        acc = acc + (x ^ y);
+        i = i + 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn typed_flag_word(bool x) -> int {
+    return x as int;
+}
+
 fn main() {
+    let _ = typed_flag_word(false);
+    let _ = typed_pick_int(false, 5, 2);
+    let _ = typed_pick_float(true, 1.0, 0.0);
+    let _ = typed_pick_bool(false, false, true);
+    let _ = typed_truncate(1.5);
+    let _ = typed_checked_choices(8, 2, 5);
     let _ = typed_checked_combo(5, 2);
     let _ = typed_checked_sub(7, 2);
     let _ = typed_checked_mul(7, 2);

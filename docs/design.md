@@ -66,7 +66,19 @@ The optional [Rust producer](../adapters/archive/src/typed.rs) connects
 Coil compiler bodies to the public 1.11 typed protocol. It converts MIR
 phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
-each block signature. A local ID table is reused across blocks. Signed arithmetic carries a literal site
+each block signature. A local ID table is reused across blocks.
+
+Scalar MIR selections use the same public branch and edge records.
+The producer counts selections while indexing definitions and reserves
+the corresponding continuation block numbers. Only blocks containing
+selections need a reverse scan. It starts with terminator operands,
+outgoing phi inputs and values forwarded to successors, then records
+the values still needed after each selection. Both edges lead to the
+same block with the selected value first. This preserves incoming loop
+edges, keeps unused temporaries out of the block signature and requires
+no target-specific conditional move or new wire version.
+
+Signed arithmetic carries a literal site
 and optional reporter. The Coil library splits blocks at checks and
 passes only live values to each continuation. Call and trap
 origins are recorded only when the caller requests source lines, using
@@ -122,6 +134,13 @@ with and without `--typed` and inspect `readelf -Ws target/direct.o`
 after each build. The test compares behavior between the two handoffs.
 Within the typed path it also checks byte equality between captured and
 archived inputs for this target-independent source.
+
+The same fixture includes `typed_checked_choices`, a loop with two
+selections and a checked accumulator. With `--optimize --unwind-tables`,
+the typed and format 35 paths respectively emitted 347 and 349 bytes
+on x86-64, 360 and 356 on AArch64, and 352 and 348 on RV64. The three
+standalone selections, float-to-int conversion and Boolean-to-integer
+conversion had equal sizes between paths on each architecture.
 
 ### Opaque handle verification
 

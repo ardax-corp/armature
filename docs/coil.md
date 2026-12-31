@@ -1084,7 +1084,7 @@ After [building the host](#build-and-try-the-rust-host), pass `--typed`
 to send a closed group of scalar functions through Armature's
 [typed interface](handoff.md). With `--source`, this avoids encoding
 or decoding a native MIR archive section. For example, compile and run
-the [rounding and loop fixture](../adapters/fixtures/direct.coil) on
+the [scalar and loop fixture](../adapters/fixtures/direct.coil) on
 x86-64 Linux.
 
 ```sh
@@ -1092,6 +1092,7 @@ host=target/archive-build/debug/armature-inprocess
 roots=typed_accumulate,typed_compare,typed_scale,typed_different
 roots+=,typed_checked_add,typed_checked_sub,typed_checked_mul,typed_checked_neg
 roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_right,typed_series
+roots+=,typed_pick_int,typed_pick_float,typed_pick_bool,typed_truncate,typed_checked_choices,typed_flag_word
 "$host" --source adapters/fixtures/direct.coil "$roots" x86_64 \
     --typed --optimize --unwind-tables --debug-lines >target/direct.o
 cc -std=c11 -O2 tests/typed_direct_run.c target/direct.o -o target/direct
@@ -1108,12 +1109,31 @@ selected bodies then use the same typed path.
 
 The experimental producer accepts single-result functions with
 `int`, `float` and `bool` machine types. Supported operations include
-constants, scalar comparisons, integer AND/OR/XOR, floating addition,
-subtraction, multiplication, division and negation, signed integer to
-float conversion, explicit float32 rounding, direct calls, branches,
-joins and loops. Coil currently represents `float32` as a rounded
-double. The producer emits an explicit F32 demotion and F64 promotion
-at each rounding point. The external ABI still uses C `double`.
+constants, scalar comparisons, logical negation, integer AND/OR/XOR,
+floating addition, subtraction, multiplication, division and negation,
+direct calls, branches, joins and loops.
+
+A Coil `if` expression can become a scalar MIR `select`. The direct
+producer accepts `int`, `float` and `bool` choices with a Boolean
+condition. Both inputs to a MIR select have already been computed.
+The selected value preserves its bits, including negative zero and NaN
+payloads. For example, `typed_pick_float` has the C signature
+`double typed_pick_float(_Bool condition, double a, double b)`.
+A selection can carry up to 255 additional live values into its
+continuation. Earlier values with no later use do not count.
+
+Conversions follow Coil's scalar semantics.
+
+- `bool as int` produces zero or one. Logical negation returns a Boolean.
+- `int as float` converts a signed 64-bit integer to a double.
+- `float as int` truncates toward zero and clamps to the signed 64-bit
+  range. NaN gives zero. Positive and negative infinity give the maximum
+  and minimum respectively.
+- Coil currently represents `float32` as a rounded double. The producer
+  emits an explicit F32 demotion and F64 promotion at each rounding point.
+  The external ABI still uses C `double`.
+- An explicit MIR word cast between I64 and F64 preserves all bits.
+  Use a numeric cast for a change of numeric value.
 
 Signed integer addition, subtraction, multiplication, negation, division,
 remainder and shifts use [checked operations](handoff.md#checked-arithmetic-111).

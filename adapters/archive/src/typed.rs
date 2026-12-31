@@ -12,7 +12,12 @@ const CONST: i64 = 1;
 const CALL: i64 = 2;
 const PROMOTE: i64 = 3;
 const DEMOTE: i64 = 4;
+const NOT: i64 = 64;
+const ZEXT: i64 = 70;
 const TO_BOOL: i64 = 71;
+const BOOL_I32: i64 = 72;
+const BITCAST: i64 = 73;
+const SAT_I64: i64 = 80;
 const RETURN: i64 = 1;
 const JUMP: i64 = 2;
 const BRANCH: i64 = 3;
@@ -52,7 +57,12 @@ fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
 // Phi operands are read in their predecessor. Propagate other cross-block
 // uses backwards only as far as the defining block. Sorted live-ins make
 // the argument order independent of the worklist and hash table seeds.
-fn live_ins(f: &MirFunc) -> Result<Vec<BTreeSet<ValueId>>, String> {
+struct Flow {
+    live: Vec<BTreeSet<ValueId>>,
+    starts: Vec<i64>,
+}
+
+fn analyze(f: &MirFunc) -> Result<Flow, String> {
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
     let preds = f.preds();
@@ -60,11 +70,19 @@ fn live_ins(f: &MirFunc) -> Result<Vec<BTreeSet<ValueId>>, String> {
     for &v in &f.params {
         defs[v.index()] = Some(f.entry);
     }
+    // Number select continuations adjacent to their source block.
+    // Original edges always enter the first instruction of a block.
+    let mut starts = Vec::with_capacity(f.blocks.len() + 1);
+    let mut next = 0i64;
     for block in &f.blocks {
+        starts.push(next);
+        next += 1;
         for inst in &block.insts {
             defs[inst.dest().index()] = Some(block.id);
+            next += i64::from(matches!(inst, Inst::Select { .. }));
         }
     }
+    starts.push(next);
     for block in &f.blocks {
         // Most operands are local. Never put them on the worklist.
         let mut require = |at: BlockId, v: ValueId| {
@@ -100,7 +118,54 @@ fn live_ins(f: &MirFunc) -> Result<Vec<BTreeSet<ValueId>>, String> {
             work.extend(preds[at.index()].iter().map(|&p| (p, v)));
         }
     }
-    Ok(live)
+    Ok(Flow { live, starts })
+}
+
+// A select splits a MIR block into two wire blocks. Its continuation
+// receives the chosen value followed by the live-through values. Compute
+// those only in blocks containing selects, in one backwards traversal.
+fn select_inputs(
+    f: &MirFunc, block: BlockId, live: &[BTreeSet<ValueId>],
+) -> Result<Vec<Vec<ValueId>>, String> {
+    let b = f.block(block);
+    let term = b.term.as_ref().ok_or("missing terminator")?;
+    let mut needed: BTreeSet<_> = term.uses().collect();
+    for to in term.successors() {
+        edge_inputs(f, live, block, to, |v| {
+            needed.insert(v);
+            Ok(())
+        })?;
+    }
+    let mut inputs = Vec::new();
+    for inst in b.insts.iter().rev() {
+        needed.remove(&inst.dest());
+        if matches!(inst, Inst::Select { .. }) {
+            if needed.len() >= 256 {
+                return Err(format!("select in {block} exceeds 256 continuation parameters"));
+            }
+            inputs.push(needed.iter().copied().collect());
+        }
+        if !matches!(inst, Inst::Phi { .. }) {
+            needed.extend(inst.operands());
+        }
+    }
+    Ok(inputs)
+}
+
+fn edge_inputs(
+    f: &MirFunc, live: &[BTreeSet<ValueId>], from: BlockId, to: BlockId,
+    mut emit: impl FnMut(ValueId) -> Result<(), String>,
+) -> Result<(), String> {
+    // MIR verification requires phis to form a prefix.
+    for inst in &f.block(to).insts {
+        let Inst::Phi { args, .. } = inst else { break };
+        let (_, v) = args.iter().find(|(pred, _)| *pred == from).ok_or("missing phi input")?;
+        emit(*v)?;
+    }
+    for &v in &live[to.index()] {
+        emit(v)?;
+    }
+    Ok(())
 }
 
 pub struct Group {
@@ -149,9 +214,9 @@ impl Group {
     fn body(
         &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
     ) -> Result<(), String> {
-        let live = live_ins(f)?;
+        let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
-        out.push(f.blocks.len() as i64);
+        out.push(starts[f.blocks.len()]);
         let mut ids = HashMap::new();
         for b in &f.blocks {
             ids.clear();
@@ -172,9 +237,15 @@ impl Group {
                 }
                 out[start] = ids.len() as i64;
             }
-            let base = ids.len() as i64;
+            let mut block = starts[b.id.index()];
+            let mut splits = if starts[b.id.index() + 1] > block + 1 {
+                select_inputs(f, b.id, &live)?
+            } else {
+                Vec::new()
+            };
+            let mut base = ids.len() as i64;
             let mut next = base;
-            let count = out.len();
+            let mut count = out.len();
             out.push(0);
             for inst in &b.insts {
                 let id = |v: &ValueId| ids.get(v).copied()
@@ -183,6 +254,30 @@ impl Group {
                 let ty = scalar(f.ty(dest))?;
                 match inst {
                     Inst::Phi { .. } => continue,
+                    Inst::Select { cond, then, els, .. } => {
+                        let carry = splits.pop().ok_or("missing select continuation")?;
+                        out[count] = next - base;
+                        out.extend([BRANCH, id(cond)?]);
+                        block += 1;
+                        base = carry.len() as i64 + 1;
+                        for choice in [then, els] {
+                            out.extend([block, base, id(choice)?]);
+                            for v in &carry {
+                                out.push(id(v)?);
+                            }
+                        }
+                        ids.clear();
+                        ids.insert(dest, 0);
+                        out.extend([base, ty]);
+                        for v in carry {
+                            ids.insert(v, ids.len() as i64);
+                            out.push(scalar(f.ty(v))?);
+                        }
+                        count = out.len();
+                        out.push(0);
+                        next = base;
+                        continue;
+                    }
                     Inst::Const { c, .. } => {
                         let bits = match c {
                             MirConst::I64(n) => *n,
@@ -237,6 +332,28 @@ impl Group {
                     Inst::Cast { kind: Cast::IntToFloat, src, .. } if f.ty(*src) == Ty::I64 => {
                         out.extend([76, id(src)?]);
                     }
+                    Inst::Cast { kind: Cast::FloatToInt, src, .. } => {
+                        out.extend([SAT_I64, id(src)?]);
+                    }
+                    Inst::Cast { kind: Cast::Word, src, to, .. } => {
+                        match (f.ty(*src), *to) {
+                            (Ty::Bool, Ty::I64) => {
+                                out.extend([BOOL_I32, id(src)?, ZEXT, next]);
+                                next += 1;
+                            }
+                            (Ty::I64, Ty::F64) | (Ty::F64, Ty::I64) => {
+                                out.extend([BITCAST, id(src)?]);
+                            }
+                            _ => return Err(format!("unsupported word cast at {dest}")),
+                        }
+                    }
+                    Inst::Unary { op: MirUnaryOp::Not, src, .. } if f.ty(*src) == Ty::Bool => {
+                        out.extend([NOT, id(src)?]);
+                    }
+                    Inst::Unary { op: MirUnaryOp::Not, src, .. } if f.ty(*src) == Ty::I64 => {
+                        out.extend([TO_BOOL, id(src)?, NOT, next]);
+                        next += 1;
+                    }
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::I64 => {
                         out.extend([CONST, 3, 0]);
                         if lines {
@@ -271,17 +388,11 @@ impl Group {
                     return Err("unsupported jump to function entry".into());
                 }
                 let start = out.len();
-                out.extend([to.0 as i64, 0]);
-                // MIR verification requires phis to form a prefix.
-                for inst in &f.block(to).insts {
-                    let Inst::Phi { args, .. } = inst else { break };
-                    let (_, v) = args.iter().find(|(from, _)| *from == b.id)
-                        .ok_or("missing phi input")?;
-                    out.push(id(v)?);
-                }
-                for v in &live[to.index()] {
-                    out.push(id(v)?);
-                }
+                out.extend([starts[to.index()], 0]);
+                edge_inputs(f, &live, b.id, to, |v| {
+                    out.push(id(&v)?);
+                    Ok(())
+                })?;
                 out[start + 1] = (out.len() - start - 2) as i64;
                 Ok(())
             };
@@ -302,5 +413,67 @@ impl Group {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
+        f.verify()?;
+        let mut group = Group { words: Vec::new(), sites: HashMap::new() };
+        group.body(f, 0, &HashMap::new(), false, -1)?;
+        Ok(group.words)
+    }
+
+    #[test]
+    fn word_cast_preserves_float_bits_before_integer_zero_test() {
+        let mut f = MirFunc::new("bits");
+        f.params.push(ValueId(0));
+        f.types = vec![Ty::I64, Ty::F64, Ty::I64, Ty::Bool];
+        f.ret_ty = Some(Ty::Bool);
+        f.blocks[0].insts = vec![
+            Inst::Cast { dest: ValueId(1), kind: Cast::Word, to: Ty::F64, src: ValueId(0) },
+            Inst::Cast { dest: ValueId(2), kind: Cast::Word, to: Ty::I64, src: ValueId(1) },
+            Inst::Unary { dest: ValueId(3), op: MirUnaryOp::Not, src: ValueId(2) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        assert_eq!(encode(&f).unwrap(), [1, 4, BITCAST, 0, BITCAST, 1, TO_BOOL, 2, NOT, 3, RETURN, 4]);
+    }
+
+    #[test]
+    fn select_counts_only_live_inputs_and_the_chosen_value() {
+        for carried in [255, 256] {
+            let mut f = MirFunc::new("pressure");
+            f.params.push(ValueId(0));
+            f.types.push(Ty::Bool);
+            f.ret_ty = Some(Ty::I64);
+            // More than 256 definitions, only a subset live after the select.
+            for i in 1..=300 {
+                f.types.push(Ty::I64);
+                f.blocks[0].insts.push(Inst::Const { dest: ValueId(i), c: MirConst::I64(i.into()) });
+            }
+            f.types.push(Ty::I64);
+            let mut acc = ValueId(301);
+            f.blocks[0].insts.push(Inst::Select {
+                dest: acc, ty: Ty::I64, cond: ValueId(0), then: ValueId(299), els: ValueId(300),
+            });
+            for i in 1..=carried {
+                let dest = ValueId(301 + i);
+                f.types.push(Ty::I64);
+                f.blocks[0].insts.push(Inst::Bin {
+                    dest, op: Bin::Xor, ty: Ty::I64, lhs: acc, rhs: ValueId(i),
+                });
+                acc = dest;
+            }
+            f.blocks[0].term = Some(Terminator::Return { lo: Some(acc), hi: None, more: vec![] });
+            let words = encode(&f);
+            if carried == 255 {
+                assert_eq!(words.unwrap()[0], 2);
+            } else {
+                assert!(words.unwrap_err().contains("256 continuation parameters"));
+            }
+        }
     }
 }

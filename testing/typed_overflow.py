@@ -49,12 +49,14 @@ for line, op in enumerate(("add", "sub", "mul", "neg", "div", "rem", "left", "ri
 # In a build without source rows, one reporter call must serve all
 # checks in the loop and one must serve both checks in the mixed case.
 shared_code, shared_starts, shared_calls = layout(objects[2])
-for name, checks in [("typed_series", 3), ("typed_checked_combo", 2)]:
+for name, checks in [("typed_series", 3), ("typed_checked_combo", 2), ("typed_checked_choices", 2)]:
     start = symbols[name]
     pcs = sorted(pc for pc in calls if start <= pc < start + len(code[name]))
     assert len(pcs) == checks, (arch, name, pcs)
     if name == "typed_checked_combo":
         assert sorted(lines[pc] for pc in pcs) == [86, 87]
+    if name == "typed_checked_choices":
+        assert sorted(lines[pc] for pc in pcs) == [139, 140]
     start = shared_starts[name]
     assert sum(start <= pc < start + len(shared_code[name]) for pc in shared_calls) == 1
     assert len(shared_code[name]) < len(code[name]), (arch, name)
@@ -66,10 +68,11 @@ for call, reason in [
     ("add(MAXIMUM,1)", 1), ("sub(MINIMUM,1)", 1), ("mul(MINIMUM,-1)", 1),
     ("neg(MINIMUM)", 1), ("div(MINIMUM,-1)", 1), ("div(1,0)", 2),
     ("combo(MAXIMUM,1)", 1), ("combo(1,0)", 2), ("combo(MINIMUM+1,-1)", 1),
+    ("choices(2,MAXIMUM,MAXIMUM)", 1),
     ("rem(1,0)", 2), ("left(1,-1)", 4), ("right(1,64)", 4),
 ]:
     records = []
-    for obj in (objects if call.startswith("combo") else objects[:2]):
+    for obj in (objects if call.startswith(("combo", "choices")) else objects[:2]):
         result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary,
                                  "tests/typed_overflow_run.c", "tests/write_report.S", obj,
                                  "-DTEST_CALL=typed_checked_" + call],

@@ -5,6 +5,11 @@ cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 work=$(mktemp -d target/library-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
+# Test producer-only MIR cases that the frontend may simplify away.
+LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    cargo test --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
+    --features embedded --bin armature-inprocess
 selector=target/archive-build/debug/armature-select
 host=target/archive-build/debug/armature-inprocess
 "${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
