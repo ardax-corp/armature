@@ -7,11 +7,30 @@
 .globl BUILD_BODY
 .type BUILD_BODY,@function
 BUILD_BODY:
+    .cfi_startproc
     movb $1, .Lbuilt(%rip)
+#ifdef BUILD_WORDS
+    // System V returns a 24-byte struct via a hidden first argument.
+    // The toolkit expects the two owned children and the tag in registers.
+    sub $24, %rsp
+    .cfi_adjust_cfa_offset 24
+    mov %rdi, %rdx
+    mov %r15, %rsi
+    mov %rsp, %rdi
+    call CONSTRUCTOR
+    mov (%rsp), %rax
+    mov 8(%rsp), %rcx
+    mov 16(%rsp), %rdx
+    add $24, %rsp
+    .cfi_adjust_cfa_offset -24
+    ret
+#else
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp CONSTRUCTOR
+#endif
+    .cfi_endproc
 .size BUILD_BODY, .-BUILD_BODY
 
 .globl EVAL_BODY

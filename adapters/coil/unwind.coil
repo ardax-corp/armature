@@ -1,4 +1,4 @@
-// The context is the first parameter of every Coil runtime entry.
+// The runtime context follows any hidden result pointer.
 // Re-localize only functions with traps so SSA carries the context along
 // the paths that need it, even when a guard is inside an inlined block.
 use armature::graph::Graph;
@@ -61,40 +61,51 @@ fn route_unwind(Graph graph, string symbol, string queue) -> Result<Graph, strin
     for i in 0..homes {
         fail.params.push(Width::I64);
     }
-    let _ = fail.push(Node::Direct(symbol, [0, base, base + 1], Width::I64));
+    let indirect = graph.result == Width::IndirectResult;
+    let context = if indirect {
+        1
+    } else {
+        0
+    };
+    let _ = fail.push(Node::Direct(symbol, [context, base, base + 1], Width::I64));
     if homes > 0 {
         let ptr = base + fail.push(Node::StackSlot(homes * 8));
         for j in 0..homes {
             let _ = fail.push(Node::StoreAt(ptr, 8 * j, base + 2 + j));
         }
         let count = base + fail.push(Node::Const(Width::I64, homes));
-        let _ = fail.push(Node::Direct(queue, [0, ptr, count], Width::I64));
+        let _ = fail.push(Node::Direct(queue, [context, ptr, count], Width::I64));
     }
     // Pair constants are not IR scalars. Build the same typed aggregate
     // as the success path, including mixed integer and FP register banks.
     let w = graph.result;
-    let zero = if two_fields(w) {
-        let first = if w == Width::F64Pair || w == Width::F64I64 {
-            Width::F64
-        } else {
-            Width::I64
-        };
-        let second = if w == Width::F64Pair || w == Width::I64F64 {
-            Width::F64
-        } else {
-            Width::I64
-        };
-        let x = base + fail.push(Node::Const(first, 0));
-        let y = if first == second {
-            x
-        } else {
-            base + fail.push(Node::Const(second, 0))
-        };
-        Node::Words(x, y)
+    if indirect {
+        // Preserve the ABI's result address without publishing any owners.
+        fail.exit = Exit::Return(0);
     } else {
-        Node::Const(w, 0)
-    };
-    fail.exit = Exit::Return(base + fail.push(zero));
+        let zero = if two_fields(w) {
+            let first = if w == Width::F64Pair || w == Width::F64I64 {
+                Width::F64
+            } else {
+                Width::I64
+            };
+            let second = if w == Width::F64Pair || w == Width::I64F64 {
+                Width::F64
+            } else {
+                Width::I64
+            };
+            let x = base + fail.push(Node::Const(first, 0));
+            let y = if first == second {
+                x
+            } else {
+                base + fail.push(Node::Const(second, 0))
+            };
+            Node::Words(x, y)
+        } else {
+            Node::Const(w, 0)
+        };
+        fail.exit = Exit::Return(base + fail.push(zero));
+    }
     p.blocks.push(fail);
     return match localize(p) {
         Ok(g) => Ok(g),

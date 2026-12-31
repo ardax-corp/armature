@@ -1,0 +1,58 @@
+// Fifteen possible references plus the tag fill the packed result layout.
+enum Tree {
+    Leaf,
+    Fork(Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree, Tree),
+}
+
+fn grow(int depth) -> Tree {
+    if depth == 0 {
+        return Tree::Leaf();
+    }
+    let d = depth - 1;
+    return Tree::Fork(
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+        grow(d),
+    );
+}
+
+fn count(Tree tree) -> int {
+    return match tree {
+        Tree::Leaf => 1,
+        Tree::Fork(
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            h,
+            i,
+            j,
+            k,
+            l,
+            m,
+            n,
+            o,
+        ) => 1 + count(a) + count(b) + count(c) + count(d) + count(e) + count(f) + count(g) +
+             count(h) + count(i) + count(j) + count(k) + count(l) + count(m) + count(n) + count(o),
+    };
+}
+
+fn main() {
+    let t = grow(2);
+    let _ = count(grow(1)) + count(t) + count(t);
+}

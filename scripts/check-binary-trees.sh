@@ -41,7 +41,7 @@ check_constructor() {
             if [[ $arch == x86_64 && $mode == normal ]]; then
                 if [[ $selection == "$split" ]]; then
                     python3 testing/tree_words.py "$source" "$emitter" "$work"
-                elif [[ $selection != grow ]]; then
+                elif [[ $selection == bottom_up,item_check ]]; then
                     python3 testing/binary_trees.py "$source" "$emitter" "$work"
                 fi
             else
@@ -61,11 +61,13 @@ check_constructor() {
 }
 
 cross=${1:-}
-split='bottom_up,item_check,item_check$words'
+split='bottom_up,item_check,item_check$words,bottom_up$words'
 check_constructor "$source_file" bottom_up,item_check
-check_constructor "$source_file" "$split" -DREAD_WORDS
+check_constructor "$source_file" "$split" -DREAD_WORDS -DBUILD_WORDS
 if [[ $(uname -sm) == 'Linux x86_64' ]]; then
+    scripts/check-expression-runtime.sh --build-words "$root/$split/x86_64-normal.o" "$root/$split/x86_64-optimized.o"
     scripts/check-expression-runtime.sh --tree-words "$root/$split/x86_64-normal.o" "$root/$split/x86_64-optimized.o"
     scripts/check-binary-runtime.sh "$root/bottom_up,item_check/x86_64-normal.o" "$root/bottom_up,item_check/x86_64-optimized.o"
 fi
 check_constructor adapters/fixtures/wide_tree.coil grow -DWIDE_TREE
+check_constructor adapters/fixtures/wide_words.coil 'grow,grow$words' -DWIDE_TREE -DBUILD_WORDS

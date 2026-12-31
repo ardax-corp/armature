@@ -3473,8 +3473,9 @@ the scalar, byte and reference layouts against the inputs. If the
 archive omits the layout, the adapter derives it from the MIR types.
 This form borrows payload references from parameters. For children created
 inside the function, see [recursive construction](#build-a-recursive-enum).
-Variants with custom
-drop handlers and specialized multi-result `$words` calls are unsupported.
+For specialized multi-result constructors see
+[return an enum as separate words](#return-an-enum-as-separate-words).
+Variants with custom drop handlers remain unsupported.
 To confirm which body a caller uses, check `coil dissect --mir` for a
 single `call.heapref` result and match the label to the constructor.
 
@@ -3573,6 +3574,54 @@ Armature’s boxed constructor and both readers. Coil still produces the
 specialized multi-result constructors. Run `scripts/check-binary-trees.sh --cross`
 for both optimization modes, inactive fields and failure propagation on
 x86-64, AArch64 and RV64.
+
+### Return an enum as separate words
+
+Select both constructors and both readers to pass an unboxed tree root
+between Armature functions. This saves one allocation per non-leaf root.
+The boxed constructor still builds the subtrees.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/binary_trees.coil -o target/split_tree.ccoil
+scripts/archive-object.sh target/split_tree.ccoil \
+    'bottom_up,item_check,item_check$words,bottom_up$words' x86_64 target/split_tree.o \
+    --coil-unwind report_panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-split-tree -DREAD_WORDS -DBUILD_WORDS \
+    tests/binary_trees.c target/split_tree.o
+scripts/check-expression-runtime.sh --build-words target/split_tree.o
+```
+
+For C callers, use the target’s standard struct return convention. The
+compiler supplies the hidden result pointer. Here is the declaration
+for GCC or Clang on the three Linux targets.
+
+```c
+#include <stdint.h>
+struct tree_words { uintptr_t child[2], tag; };
+extern struct tree_words build_words(void *context, int64_t depth)
+    __asm__("bottom_up$words");
+```
+
+Pass a nonnegative depth and check the context before reading any field.
+Tag 0 denotes a leaf with both children zero. Tag 1 transfers one owner
+per child to the caller. Pass the two children and the tag to
+[`item_check$words`](#read-an-enum-passed-as-separate-words) as borrowed
+arguments. After the last use, release each owned child exactly once
+with `coil_native_rc(context, child, 1)`, even if the handles are equal.
+
+A failure before the second call queues one zero word. If the second
+call fails, the queue holds the first child. Each nested boxed frame
+still queues two words. Use the count supplied to the cleanup hook.
+Ignore the result on panic. No partial result is published.
+
+The adapter accepts scalar inputs, a branch and two direct returns.
+One arm returns zeros. The other constructs 2 to 15 children with
+consecutive boxed calls and transfers them in order, followed by tag 1.
+The final child needs no cleanup slot because no further call can fail.
+The Linux x86-64 test bridge adapts the struct return to Coil’s private
+register convention for the original benchmark. Region-specific
+constructors still run in Coil.
 
 ### Match a borrowed enum
 

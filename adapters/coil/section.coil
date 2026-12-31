@@ -3454,6 +3454,102 @@ impl Reader {
         return Ok(same);
     }
 
+    // A split constructor returns its children directly. There is no
+    // parent allocation to retain them. Keep each completed child live
+    // across later calls, then publish the whole result after the last
+    // call succeeds. The final child never needs a cleanup home.
+    fn split_return(
+        Source entry,
+        Source block,
+        int children,
+        int destination,
+        int context,
+        string handler,
+        Trace trace,
+        bool active,
+    ) -> Result<Source, string> {
+        let values: Vec<int> = Vec::with_capacity(children);
+        let aliases: Vec<int> = Vec::with_capacity(children);
+        if active {
+            let defs: HashMap<int, int> = HashMap::new();
+            for id in entry.inputs {
+                let _ = defs.insert(id, 0);
+            }
+            for id in block.outputs {
+                let _ = defs.insert(id, 0);
+            }
+            let uses: Vec<int> = Vec::new();
+            let empty = self.temporary(block, Node::Const(Width::I64, 0));
+            for i in 0..children {
+                self.expect(8)?;
+                let (id, _, _) = self.managed_call(
+                    true,
+                    uses,
+                    entry,
+                    block,
+                    context,
+                    handler,
+                    trace,
+                )?;
+                if uses.len() != 0 || !defs.insert(id, 0) {
+                    raise "invalid MIR split child call";
+                }
+                values.push(id);
+                if i + 1 < children {
+                    self.reference_home(defs, i, id)?;
+                }
+            }
+            for id in values {
+                self.expect(6)?;
+                self.expect(2)?;
+                self.expect(8)?;
+                let alias = self.word()?;
+                if alias >= self.count ||
+                   self.data[self.types + alias] as int != 8 ||
+                   !defs.insert(alias, 0) ||
+                   self.word()? != id {
+                    raise "invalid MIR split child transfer";
+                }
+                aliases.push(alias);
+            }
+            self.expect(0)?;
+            self.pad_word(1)?;
+            self.pad_word(0)?;
+            let tag = self.local_def(defs, Width::I64)?;
+            block.outputs.push(tag);
+            block.nodes.push(Node::Const(Width::I64, 1));
+            block = child_guards(block, handler, values, children - 1, 0, empty, children, empty)?;
+        }
+        self.expect(2)?;
+        self.expect(1)?;
+        for i in 0..children + 1 {
+            if i == 1 {
+                self.expect(1)?;
+            }
+            if i == 2 {
+                self.pad_word(children - 1)?;
+            }
+            let value = self.word()?;
+            if !active {
+                if !literal(block, value, 0) {
+                    raise "expected zero MIR inactive word";
+                }
+            } else if i == children {
+                if !literal(block, value, 1) {
+                    raise "expected active MIR split tag";
+                }
+            } else {
+                if value != aliases[i] {
+                    raise "wrong MIR split return order";
+                }
+                value = values[i];
+            }
+            let _ = self.temporary(block, Node::StoreAt(destination, 8 * i, value));
+        }
+        block.operand = destination;
+        return Ok(block);
+    }
+
     // In a split enum, an inactive word can be arbitrary bits. Only a
     // checked nonzero tag makes the borrowed payload available. Both
     // arms return directly, so no alternate edge can bypass the guard.
@@ -5561,7 +5657,15 @@ impl Reader {
             }
             self.contract(label_id, shape)?;
         }
-        let result = if scalar_return {
+        let split_result = retention == Retention::Cleanup &&
+                           !owned &&
+                           kind == 8 &&
+                           high == 8 &&
+                           more >= 1 &&
+                           more <= 14;
+        let result = if split_result {
+            Width::IndirectResult
+        } else if scalar_return {
             scalar(kind)?
         } else if managed {
             if kind != 3 && !niche_result {
@@ -5589,7 +5693,20 @@ impl Reader {
         }
         let fields: Vec<Width> = Vec::new();
         let destination = -1;
-        if high != 255 {
+        if split_result {
+            // Packed fields are possible references, followed by the tag.
+            for i in 0..more - 1 {
+                self.expect(8)?;
+            }
+            self.expect(0)?;
+            for i in 1..entry.inputs.len() {
+                let _ = self.width(entry.inputs[i])?;
+            }
+            destination = self.next;
+            self.next += 1;
+            entry.params = prepend(Width::I64, entry.params);
+            entry.inputs = prepend(destination, entry.inputs);
+        } else if high != 255 {
             if (managed && (!scalar_return || owned || more > 0)) || self.factory.is_some() {
                 raise "expected a borrowed MIR function with two scalar results";
             }
@@ -5718,6 +5835,69 @@ impl Reader {
             };
             labels.push(label);
             let count = self.word()?;
+            if split_result {
+                if n != 3 {
+                    raise "expected two MIR split constructor arms";
+                }
+                let remaining = count;
+                while remaining > 0 && self.at < self.data.len() && self.data[self.at] as int <= 5 {
+                    let op = self.octet()?;
+                    self.instruction(
+                        false,
+                        op,
+                        block,
+                        flags,
+                        handler,
+                        wrapping,
+                        false,
+                        symbols,
+                        trace,
+                    )?;
+                    if block.split.is_some() {
+                        raise "unsupported MIR split constructor arithmetic";
+                    }
+                    remaining -= 1;
+                }
+                if index == 0 {
+                    if remaining != 0 {
+                        raise "invalid MIR split constructor entry";
+                    }
+                    self.expect(1)?;
+                    block.operand = self.value(Width::Bool)?;
+                    block.successors.push(self.word()?);
+                    block.successors.push(self.word()?);
+                    if block.successors[0] == block.successors[1] ||
+                       block.successors[0] == 0 ||
+                       block.successors[1] == 0 {
+                        raise "invalid MIR split constructor edges";
+                    }
+                } else {
+                    let children = more + 1;
+                    if remaining > 0 {
+                        // Each child has a call and a cast. All but the
+                        // last have a two-instruction home. Then the tag.
+                        if remaining != 4 * children - 1 || checked_helpers {
+                            raise "invalid MIR split constructor suffix";
+                        }
+                        checked_helpers = true;
+                        enum_homes = children - 1;
+                    }
+                    returned = true;
+                    block = self.split_return(
+                        entry,
+                        block,
+                        children,
+                        destination,
+                        context,
+                        handler,
+                        trace,
+                        remaining > 0,
+                    )?;
+                }
+                block.ended = true;
+                blocks.push(block);
+                continue;
+            }
             let lane_row = !owned &&
                            count == 12 &&
                            (arity == 2 || arity == 3) &&
@@ -8098,6 +8278,9 @@ impl Reader {
             // Indexed references keep their usual lifetime rules. Count
             // each call once even when it takes several borrowed arguments.
             mutations += recursive_calls;
+        }
+        if split_result && (enum_homes != more || self.homes.len() != more) {
+            raise "missing MIR split constructor homes";
         }
         if enum_homes > 0 {
             if !enum_paths ||

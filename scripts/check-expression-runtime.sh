@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Run Coil's original tree benchmark, replacing both the boxed
-# constructor and the evaluator together in each mixed executable.
+# Run Coil's original tree benchmark, replacing both the constructor
+# and the evaluator together in each mixed executable.
 set -euo pipefail
 example=enum_payload_walk
 constructor=build
 reader=eval
-if [[ ${1:-} == --tree-words ]]; then
-    shift
+bridge_flags=()
+if [[ ${1:-} == --tree-words || ${1:-} == --build-words ]]; then
     example=binary_trees
     constructor=bottom_up
     reader='item_check$words'
+    if [[ $1 == --build-words ]]; then
+        constructor='bottom_up$words'
+        bridge_flags+=(-DBUILD_WORDS)
+    fi
+    shift
 fi
 : "${1:?expected a generated x86-64 object}"
 objects=()
@@ -37,7 +42,7 @@ libs=(-Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc)
 cc "$work/program.o" "${libs[@]}" -o "$work/native"
 timeout 60 "$work/native" > "$work/checksum"
 grep -Eq '^-?[0-9]+$' "$work/checksum"
-cc "-DBUILD_BODY=${ids[0]}" "-DEVAL_BODY=${ids[1]}" \
+cc "${bridge_flags[@]}" "-DBUILD_BODY=${ids[0]}" "-DEVAL_BODY=${ids[1]}" \
     "-DCONSTRUCTOR=$constructor" "-DREADER=$reader" -c tests/expression_runtime.S -o "$work/bridge.o"
 for object in "${objects[@]}"; do
     cc "$work/bridge.o" "$object" "$work/runtime.o" "${libs[@]}" -o "$work/mixed"
