@@ -2058,9 +2058,19 @@ For example, [mixed_index](../adapters/fixtures/live_num.coil) checks the
 sum before converting it to a float.
 
 ```coil
+fn floating_product(float x, float scale) -> float {
+    return x * scale;
+}
+
 fn mixed_index(int a, int b, float scale) -> int {
     let sum = a + b;
     return floating_product(sum as float, scale) as int;
+}
+
+fn main() {
+    if mixed_index(5, 2, 0.5) != 3 {
+        raise "unexpected index";
+    }
 }
 ```
 
