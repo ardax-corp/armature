@@ -7,6 +7,7 @@ typedef long long H;
 extern H guard_numeric(H, H, H, H);
 extern H guard_floating(H, double, double);
 extern H guard_mixed(H, H, H, double);
+extern H guard_joined(H, H, H, double);
 extern void write_report(const H *);
 
 static H shared, events;
@@ -79,6 +80,11 @@ static int mixed(H a, H b, double scale, H expected) {
     return guard_mixed(ROWS, a, b, scale) == expected && events == 12345678;
 }
 
+static int joined(H a, H b, double x, H expected) {
+    events = 0;
+    return guard_joined(ROWS, a, b, x) == expected && events == 12345678;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) {
         shared = argv[1][1] == '1' ? COPY : ROW;
@@ -103,6 +109,14 @@ int main(int argc, char **argv) {
         // Valid sums can still fail the bounds check after conversion.
         case 'l': guard_mixed(ROWS, -2, 3, -1.); break;
         case 'm': guard_mixed(ROWS, INT64_MAX, 0, 1.); break;
+        // Both floating arms reach the checked sum, even when the final
+        // conversion of a NaN product would have produced index zero.
+        case 'n': guard_joined(ROWS, INT64_MAX, 1, -0.5); break;
+        case 'o': guard_joined(ROWS, INT64_MIN, -1, 0.5); break;
+        case 'p': guard_joined(ROWS, INT64_MAX, 1, __builtin_nan("")); break;
+        // Valid sums reach the caller's bounds check on either arm.
+        case 'q': guard_joined(ROWS, -3, 1, -0.5); break;
+        case 'r': guard_joined(ROWS, 1, 1, 0x1p62); break;
         }
         return 1;
     }
@@ -128,6 +142,13 @@ int main(int argc, char **argv) {
         // Adding before the conversion preserves the one-unit difference.
         if (!mixed(INT64_MIN, INT64_MAX, -3.5, 3)) return 18;
         if (!mixed(INT64_MAX, -1, __builtin_nan(""), 0)) return 19;
+        // The float phi selects -x or x + 1. The independent addition
+        // must run before conversion, retaining the full integer precision.
+        if (!joined(5, 2, -0.5, 3)) return 20;
+        if (!joined(5, 2, 0.5, 10)) return 21;
+        if (!joined(5, 2, -0., 7)) return 22;
+        if (!joined(5, 2, __builtin_nan(""), 0)) return 23;
+        if (!joined(INT64_MAX, INT64_MIN + 2, -2., 2)) return 24;
     }
     return 0;
 }

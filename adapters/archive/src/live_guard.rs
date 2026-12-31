@@ -38,6 +38,14 @@ struct Template {
     result: Input,
 }
 
+// A floating branch can hide which arm runs without hiding whether a
+// later block runs. Track the open paths of each such branch until they
+// all arrive at one block. An early return leaves its path open forever.
+struct Split {
+    active: Option<Input>,
+    open: usize,
+}
+
 struct Builder<'a> {
     f: &'a MirFunc,
     children: &'a HashMap<u32, Template>,
@@ -314,6 +322,47 @@ impl Builder<'_> {
         Some(())
     }
 
+    // Recover the predicate for reaching a block, independently of the
+    // edge flags used to select values in that block.
+    fn reach(&mut self, id: BlockId, incoming: &[BlockId],
+             edges: &HashMap<(BlockId, BlockId), Input>, outgoing: &[Option<usize>],
+             splits: &mut [Split]) -> Option<(Input, Option<usize>)> {
+        let origin = |p: &BlockId| outgoing.get(p.index()).copied().flatten();
+        let mut region = incoming.first().and_then(origin);
+        for pred in incoming {
+            let source = origin(pred);
+            if source != region { region = None; }
+            if let Some(i) = source {
+                splits[i].open = splits[i].open.checked_sub(1)?;
+            }
+        }
+        let mut mask = None;
+        for &pred in incoming {
+            let flag = match origin(&pred) {
+                Some(i) if splits[i].open == 0 => {
+                    // All paths arrived together. Count the original
+                    // predicate once, keeping individual phi edges opaque.
+                    region = None;
+                    let Some(entry) = splits[i].active.take() else { continue };
+                    entry
+                }
+                Some(i) => {
+                    // A partial join with unrelated paths loses the
+                    // proof. Keep an outstanding path for that exit.
+                    if region.is_none() { splits[i].open += 1; }
+                    Input::Runtime
+                }
+                None => *edges.get(&(pred, id))?,
+            };
+            mask = Some(match mask {
+                None => flag,
+                Some(prev) => self.push(OR, prev, flag),
+            });
+        }
+        let active = mask.unwrap_or(Input::Flag(true));
+        Some((active, region))
+    }
+
     // Visit each reachable block once after all of its predecessors. This
     // handles nested joins without enumerating paths or trusting block IDs
     // to be topologically sorted. Unreachable blocks and cycles fail closed.
@@ -328,18 +377,32 @@ impl Builder<'_> {
         if !preds[0].is_empty() { return None; }
         let mut remaining: Vec<_> = preds.iter().map(Vec::len).collect();
         let mut ready = vec![f.entry];
+        // Both successors of a split belong to the same region. Nested
+        // branches add paths to that region, so storage stays linear.
+        let mut outgoing = Vec::new();
+        let mut splits = Vec::<Split>::new();
         let mut visited = 0;
         while let Some(id) = ready.pop() {
             visited += 1;
-            let mut incoming = preds[id.index()].iter();
-            let mut active = match incoming.next() {
-                None => Input::Flag(true),
-                Some(&pred) => *edges.get(&(pred, id))?,
-            };
-            for &pred in incoming {
-                active = self.push(OR, active, *edges.get(&(pred, id))?);
-            }
+            let incoming = &preds[id.index()];
+            let (active, mut region) = self.reach(id, incoming, &edges, &outgoing, &mut splits)?;
             self.block(id, active, &edges)?;
+            let term = f.block(id).term.as_ref()?;
+            let branch = matches!(term, Terminator::Br { .. });
+            if let Some(i) = region {
+                // A return counts as a path which can never rejoin.
+                splits[i].open += if branch { 2 } else { 1 };
+            } else if let Terminator::Br { cond, .. } = term {
+                if !matches!(active, Input::Runtime) && matches!(self.get(*cond, Ty::Bool)?, Input::Runtime) {
+                    region = Some(splits.len());
+                    splits.push(Split { active: Some(active), open: 2 });
+                }
+            }
+            // Integer-only helpers need no extra per-block allocation.
+            if region.is_some() {
+                if outgoing.is_empty() { outgoing.resize(f.blocks.len(), None); }
+                outgoing[id.index()] = region;
+            }
             let mut send = |to: BlockId, flag| {
                 if edges.insert((id, to), flag).is_some() { return None; }
                 let left = remaining.get_mut(to.index())?;
@@ -347,7 +410,7 @@ impl Builder<'_> {
                 if *left == 0 { ready.push(to); }
                 Some(())
             };
-            match f.block(id).term.as_ref()? {
+            match term {
                 Terminator::Jump { dest } => send(*dest, active)?,
                 Terminator::Br { cond, taken, not_taken } => {
                     let yes = self.and(active, self.get(*cond, Ty::Bool)?);

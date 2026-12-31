@@ -2105,6 +2105,14 @@ With `a = 5`, `b = 2` and `scale = 0.5`, the index is 3. With
 A valid sum can still produce an invalid index after scaling. In that
 case the caller reports a bounds failure at the read.
 
+A floating-point branch can also precede a checked sum. In
+[`joined_index`](../adapters/fixtures/live_num.coil), both branches pick
+a scale and then reach the same `a + b`. The caller checks for overflow
+using only `a` and `b`. The helper computes the scale once and uses it
+after the sum. An enclosing integer condition still controls whether the
+sum runs. If a floating-point branch can skip the sum or selects one of
+its operands, the adapter rejects the helper.
+
 The same fixture includes a rejected example, `dependent_index`.
 Its checked sum `(x as int) + bias` depends on a floating-point conversion.
 When the conversion can legally run before acquiring the row, pass the

@@ -52,6 +52,22 @@ fn guard_mixed(Vec<Vec<int>> rows, int a, int b, float scale) -> int {
     return fetch_row(rows, 0)[mixed_index(a, b, scale)];
 }
 
+#[inline(never)]
+fn joined_index(int a, int b, float x) -> int {
+    let scale = if x < 0.0 {
+        -x
+    } else {
+        x + 1.0
+    };
+    let sum = a + b;
+    return ((sum as float) * scale) as int;
+}
+
+#[inline(never)]
+fn guard_joined(Vec<Vec<int>> rows, int a, int b, float x) -> int {
+    return fetch_row(rows, 0)[joined_index(a, b, x)];
+}
+
 // A live-owner guard cannot predict this sum without replaying the conversion.
 #[inline(never)]
 fn dependent_index(float x, int bias) -> int {
@@ -68,5 +84,6 @@ fn main() {
     println(guard_numeric(rows, 1, 1, 0).show())?;
     println(guard_floating(rows, 1.25, 1.5).show())?;
     println(guard_mixed(rows, 1, 2, 0.5).show())?;
+    println(guard_joined(rows, 1, 2, -0.5).show())?;
     println(guard_dependent(rows, 1.0, 1).show())?;
 }

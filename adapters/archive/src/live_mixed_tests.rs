@@ -132,6 +132,120 @@ fn floating_comparisons_and_derived_integer_flags_cannot_control_a_check() {
     }
 }
 
+// Return (if bits_as_float(x) < bits_as_float(y) { x } else { y }) ^ (x + y).
+// The floating decision matters to the result but not to the checked sum.
+fn float_diamond() -> MirFunc {
+    let mut f = MirFunc::new("float_diamond");
+    f.params = vec![ValueId(0), ValueId(1)];
+    f.types = vec![I64, I64, F64, F64, Bool, I64, I64, I64];
+    f.ret_ty = Some(I64);
+    f.blocks.extend((1..4).map(|id| MirBlock::new(BlockId(id))));
+    f.blocks[0].insts = vec![
+        cast(2, Cast::Word, 0, F64),
+        cast(3, Cast::Word, 1, F64),
+        Inst::Cmp { dest: ValueId(4), op: Cmp::Lt, ty: F64, lhs: ValueId(2), rhs: ValueId(3) },
+    ];
+    f.blocks[0].term = Some(Terminator::Br {
+        cond: ValueId(4), taken: BlockId(1), not_taken: BlockId(2),
+    });
+    for id in [1, 2] {
+        f.blocks[id].term = Some(Terminator::Jump { dest: BlockId(3) });
+    }
+    f.blocks[3].insts = vec![
+        Inst::Phi {
+            dest: ValueId(5), ty: I64,
+            args: vec![(BlockId(1), ValueId(0)), (BlockId(2), ValueId(1))],
+        },
+        binary(6, Bin::Add, I64, 0, 1),
+        binary(7, Bin::Xor, I64, 5, 6),
+    ];
+    f.blocks[3].term = Some(ret(7));
+    f
+}
+
+#[test]
+fn float_join_recovers_reachability_but_not_the_selected_value() {
+    let mut f = float_diamond();
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    assert_eq!(g.site, 6);
+    for (x, y) in [(1, 2), (2, 1), (i64::MAX, 1), (i64::MIN, -1), (i64::MIN, i64::MAX)] {
+        assert_eq!(fails(&g, x, y), x.checked_add(y).is_none());
+    }
+
+    f.blocks[3].insts[1] = binary(6, Bin::Add, I64, 5, 1);
+    rejected(&f);
+}
+
+#[test]
+fn partial_joins_inside_a_float_branch_keep_the_outer_path_open() {
+    let mut f = float_diamond();
+    // Split one arm again and rejoin it at bb6 before the outer join.
+    f.blocks.extend((4..7).map(|id| MirBlock::new(BlockId(id))));
+    f.blocks[1].term = Some(Terminator::Br {
+        cond: ValueId(4), taken: BlockId(4), not_taken: BlockId(5),
+    });
+    for id in [4, 5] {
+        f.blocks[id].term = Some(Terminator::Jump { dest: BlockId(6) });
+    }
+    f.blocks[6].term = Some(Terminator::Jump { dest: BlockId(3) });
+    let Inst::Phi { args, .. } = &mut f.blocks[3].insts[0] else { unreachable!() };
+    args[0].0 = BlockId(6);
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    assert!(fails(&g, i64::MAX, 1));
+    assert!(!fails(&g, 1, 1));
+
+    // A check at the inner join still depends on the first comparison.
+    let sum = f.blocks[3].insts.remove(1);
+    f.blocks[6].insts.push(sum);
+    f.blocks[3].insts.pop();
+    f.blocks[3].term = Some(ret(5));
+    rejected(&f);
+}
+
+#[test]
+fn a_join_with_a_bypass_is_still_float_dependent() {
+    let mut f = float_diamond();
+    // Both arms still have edges to the join, but one can return early.
+    f.blocks[1].insts.push(Inst::Cmp {
+        dest: ValueId(8), op: Cmp::Lt, ty: I64, lhs: ValueId(0), rhs: ValueId(1),
+    });
+    f.types.push(Bool);
+    f.blocks[1].term = Some(Terminator::Br {
+        cond: ValueId(8), taken: BlockId(4), not_taken: BlockId(3),
+    });
+    let mut early = MirBlock::new(BlockId(4));
+    early.term = Some(ret(1));
+    f.blocks.push(early);
+    rejected(&f);
+}
+
+#[test]
+fn float_join_restores_the_enclosing_integer_branch_mask() {
+    let mut f = float_diamond();
+    // Enter the entire diamond only if x < y. Its join must restore that
+    // predicate, not unconditional reachability.
+    let mut split = MirBlock::new(BlockId(4));
+    split.insts = std::mem::take(&mut f.blocks[0].insts);
+    split.term = f.blocks[0].term.take();
+    let mut early = MirBlock::new(BlockId(5));
+    early.term = Some(ret(0));
+    f.blocks.extend([split, early]);
+    f.types.push(Bool);
+    f.blocks[0].insts.push(Inst::Cmp {
+        dest: ValueId(8), op: Cmp::Lt, ty: I64, lhs: ValueId(0), rhs: ValueId(1),
+    });
+    f.blocks[0].term = Some(Terminator::Br {
+        cond: ValueId(8), taken: BlockId(4), not_taken: BlockId(5),
+    });
+    f.verify().unwrap();
+    let g = guard(&f).unwrap();
+    for (x, y) in [(1, i64::MAX), (i64::MAX, 1), (-1, i64::MIN), (i64::MIN, -1), (1, 2)] {
+        assert_eq!(fails(&g, x, y), x < y && x.checked_add(y).is_none());
+    }
+}
+
 #[test]
 fn recheck_dependencies_after_substituting_nested_arguments_and_results() {
     use compiler::native_mir::Label;
