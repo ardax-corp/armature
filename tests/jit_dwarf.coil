@@ -1,0 +1,120 @@
+use armature::dwarf::Line;
+use armature::dwarf::encode;
+use armature::dwarf::encode_jit;
+use armature::dwarf::encode_macho;
+use armature::object::Definition;
+use tests::assert;
+
+fn read(Vec<byte> bytes, int at, int count) -> int {
+    let bits = 0;
+    for i in 0..count {
+        bits |= (bytes[at + i] as int) << (8 * i);
+    }
+    return bits;
+}
+
+test("JIT DWARF uses final 64-bit PCs and individual lengths across unmapped functions") {
+    let base = 0x112233440000;
+    let rows: Vec<Line> = [new Line(0, 0, "a", 1, 0), new Line(2, 0, "a", 1, 0)];
+    let sections = encode_jit(base, 4, ["x", "y", "z"], [16, 80, 120], [8, 4, 4], rows)?;
+    assert!(sections.info_rela.len() == 0 && sections.line_rela.len() == 0);
+    let info = sections.info;
+    assert!(info.len() == 73 && read(info, 0, 4) == info.len() - 4);
+    // The CU starts at x and runs through the end of z. No subprogram
+    // is added for y, and neither high PC extends across alignment padding.
+    assert!(read(info, 18, 8) == base + 16 && read(info, 26, 8) == 108);
+    assert!(read(info, 37, 8) == base + 16 && read(info, 45, 8) == 8);
+    assert!(read(info, 56, 8) == base + 120 && read(info, 64, 8) == 4);
+    let lines = sections.lines;
+    let at = 10 + read(lines, 6, 4);
+    for i in 0..2 {
+        assert!(read(lines, at, 3) == 0x020900); // DW_LNE_set_address
+        assert!(read(lines, at + 3, 8) == read(info, 37 + i * 19, 8));
+        assert!(read(lines, at + 11, 2) == 0x0201); // copy, advance_pc
+        assert!(read(lines, at + 13, 1) == read(info, 45 + i * 19, 8));
+        assert!(read(lines, at + 14, 3) == 0x010100); // end_sequence
+        at += 17;
+    }
+    assert!(at == lines.len());
+}
+
+test("JIT and object DWARF differ only at relocated addresses and relocation tables") {
+    let functions: Vec<Definition> = [
+        new Definition("one", [], [], [0, 0, 0, 0]),
+        new Definition("two", [], [], [0, 0, 0, 0]),
+    ];
+    let rows: Vec<Line> = [
+        new Line(0, 1, "a.coil", 400, 12),
+        new Line(0, 3, "b.coil", 2, 7),
+        new Line(1, 0, "a.coil", 55, 0),
+    ];
+    let base = 0x7fff00000000;
+    let jit = encode_jit(base, 1, ["one", "two"], [0, 16], [4, 4], rows)?;
+    let elf = encode(62, 1, functions, rows)?;
+    let mac = encode_macho(1, functions, rows)?;
+    assert!(elf.abbrev == jit.abbrev && mac.abbrev == jit.abbrev);
+    // ELF uses explicit addends with zero placeholders. Mach-O stores
+    // addends at each site and records relocations in descending PC order.
+    for item in [
+        (jit.info, elf.info, elf.info_rela, mac.info, mac.info_rela, 3),
+        (jit.lines, elf.lines, elf.line_rela, mac.lines, mac.line_rela, 2),
+    ] {
+        let (loaded, obj, rela, darwin, rel, count) = item;
+        assert!(rel.len() == count * 8);
+        assert!(
+            rela.len() == (if count == 3 {
+                5
+            } else {
+                2
+            }) * 24,
+        );
+        let addresses = 0;
+        for i in 0..(rela.len() / 24) {
+            let at = read(rela, 24 * i, 8);
+            let symbol = read(rela, 24 * i + 12, 4);
+            if symbol != 1 {
+                assert!(read(rela, 24 * i + 8, 4) == 10);
+                continue;
+            }
+            let addend = read(rela, 24 * i + 16, 8);
+            addresses += 1;
+            assert!(read(rel, (count - addresses) * 8, 4) == at);
+            assert!(read(obj, at, 8) == 0 && read(darwin, at, 8) == addend);
+            for j in 0..8 {
+                obj[at + j] = (((base + addend) >> (8 * j)) & 255) as byte;
+                darwin[at + j] = obj[at + j];
+            }
+        }
+        assert!(addresses == count && loaded == obj && loaded == darwin);
+    }
+}
+
+test("JIT validates function ranges, arithmetic, file paths and row order") {
+    let a = new Line(0, 0, "src", 2, 1);
+    let b = new Line(0, 4, "src", 2, 5);
+    assert!(encode_jit(0, 4, ["f"], [0], [8], [a]).is_err());
+    assert!(encode_jit(1, 4, ["f"], [0], [8], [a]).is_err());
+    assert!(encode_jit(8, 0, ["f"], [0], [8], [a]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [], [8], [a]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [0], [], [a]).is_err());
+    assert!(encode_jit(8, 4, ["f", "g"], [0, 4], [8, 4], [a]).is_err());
+    for name in ["", "a\0b"] {
+        assert!(encode_jit(8, 4, [name], [0], [8], [a]).is_err());
+        assert!(encode_jit(8, 4, ["f"], [0], [8], [new Line(0, 0, name, 1, 0)]).is_err());
+    }
+    for value in [-4, 2, 0x7ffffffffffffffc] {
+        assert!(encode_jit(8, 4, ["f"], [value], [8], [a]).is_err());
+        assert!(encode_jit(8, 4, ["f"], [0], [value], [a]).is_err());
+    }
+    assert!(encode_jit(8, 4, ["f"], [0], [0], [a]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [0], [4], [b]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [0], [8], [b, a]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [0], [8], [a, a]).is_err());
+    assert!(encode_jit(8, 4, ["f"], [0], [8], []).is_err());
+    for id in [-1, 1] {
+        assert!(encode_jit(8, 4, ["f"], [0], [8], [new Line(id, 0, "src", 1, 0)]).is_err());
+    }
+    // A large virtual body is only metadata. Encoding must not allocate its bytes.
+    let large = encode_jit(8, 4, ["f"], [0], [0x100000000], [a, b])?;
+    assert!(large.lines.len() < 100 && large.info.len() < 100);
+}

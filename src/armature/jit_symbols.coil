@@ -1,13 +1,12 @@
 // GDB JIT readers take an in-memory ELF file. The executable bytes are
 // already mapped at base. A NOBITS section records their extent only.
 use armature::Code;
+use armature::dwarf::Sections;
 use armature::dwarf::quad;
 use armature::dwarf::text;
 use armature::ir::Error;
 use collections::set::HashSet;
 use string::to_bytes;
-
-const SYMTAB = 64 + 4 * 64; // ELF header followed by four section headers
 
 fn section(
     Code out,
@@ -34,6 +33,17 @@ fn section(
     quad(out, stride);
 }
 
+fn stride(int machine) -> Result<int, Error> {
+    return match machine {
+        62 => Ok(1),
+        183 => Ok(4),
+        243 => Ok(4),
+        default => {
+            raise Error::Unsupported("unknown Linux JIT architecture");
+        },
+    };
+}
+
 /// Build the symbol file for one loaded Linux image. Function offsets
 /// are relative to base in definition order, excluding alignment gaps.
 fn encode(
@@ -44,14 +54,39 @@ fn encode(
     Vec<int> starts,
     Vec<int> sizes,
 ) -> Result<Vec<byte>, Error> {
-    let alignment = match machine {
-        62 => 1,
-        183 => 4,
-        243 => 4,
-        default => {
-            raise Error::Unsupported("unknown Linux JIT architecture");
-        },
-    };
+    return build(machine, base, text_size, names, starts, sizes, None);
+}
+
+/// Attach DWARF for this load. The addresses in the sections must have
+/// been bound to base before GDB receives this in-memory executable.
+fn encode_debug(
+    int machine,
+    int base,
+    int text_size,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Sections sections,
+) -> Result<Vec<byte>, Error> {
+    if sections.line_rela.len() != 0 || sections.info_rela.len() != 0 {
+        raise Error::UnresolvedRelocations;
+    }
+    if sections.abbrev.len() == 0 || sections.lines.len() == 0 || sections.info.len() == 0 {
+        raise Error::BadBody;
+    }
+    return build(machine, base, text_size, names, starts, sizes, Some(sections));
+}
+
+fn build(
+    int machine,
+    int base,
+    int text_size,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Option<Sections> debug,
+) -> Result<Vec<byte>, Error> {
+    let alignment = stride(machine)?;
     let count = names.len();
     if count == 0 || count != starts.len() || count != sizes.len() || count > 0x7fffffff {
         raise Error::BadBody;
@@ -62,8 +97,20 @@ fn encode(
        (base & (alignment - 1)) != 0 {
         raise Error::InvalidAddress(base);
     }
-    let strings = SYMTAB + 24 * (count + 1);
-    let out = Code::reserve(strings + 23 + 16 * count);
+    let headers = if debug.is_some() {
+        7
+    } else {
+        4
+    };
+    let symtab = 64 + headers * 64;
+    let payload = symtab + 24 * (count + 1);
+    let strings = payload;
+    let string_size = 23;
+    if let Some(d) = debug {
+        strings += d.abbrev.len() + d.lines.len() + d.info.len();
+        string_size += 38;
+    }
+    let out = Code::reserve(strings + string_size + 16 * count);
     out.word(0x464c457f);
     out.word(0x00010102); // ELFCLASS64, little endian, version 1, System V
     quad(out, 0);
@@ -79,12 +126,20 @@ fn encode(
     }); // EF_RISCV_FLOAT_ABI_DOUBLE
     out.word(64);
     out.word(64 << 16); // no program headers, 64-byte section headers
-    out.word((3 << 16) | 4); // share section and symbol strings
+    out.word((3 << 16) | headers); // share section and symbol strings
     section(out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    section(out, 1, 8, 6, base, SYMTAB, text_size, 0, 0, alignment, 0);
-    section(out, 7, 2, 0, 0, SYMTAB, strings - SYMTAB, 3, 1, 8, 24);
+    section(out, 1, 8, 6, base, symtab, text_size, 0, 0, alignment, 0);
+    section(out, 7, 2, 0, 0, symtab, payload - symtab, 3, 1, 8, 24);
     let length_field = out.offset() + 32;
     section(out, 15, 3, 0, 0, strings, 0, 0, 0, 1, 0);
+
+    if let Some(d) = debug {
+        let line = payload + d.abbrev.len();
+        let info = line + d.lines.len();
+        section(out, 23, 1, 0, 0, payload, d.abbrev.len(), 0, 0, 1, 0);
+        section(out, 37, 1, 0, 0, line, d.lines.len(), 0, 0, 1, 0);
+        section(out, 49, 1, 0, 0, info, d.info.len(), 0, 0, 1, 0);
+    }
 
     // Symbol zero is the only local entry. Reserve each name field so
     // names can be encoded once, straight into the shared string table.
@@ -108,7 +163,17 @@ fn encode(
         quad(out, size);
     }
 
+    if let Some(d) = debug {
+        for bytes in [d.abbrev, d.lines, d.info] {
+            for b in bytes {
+                out.emit(b as int);
+            }
+        }
+    }
     text(out, "\0.text\0.symtab\0.strtab");
+    if debug.is_some() {
+        text(out, ".debug_abbrev\0.debug_line\0.debug_info");
+    }
     let seen: HashSet<string> = HashSet::new();
     for i in 0..count {
         let name = names[i];
@@ -123,7 +188,7 @@ fn encode(
         if bytes.len() >= 0xffffffff - offset {
             raise Error::BadBody;
         }
-        out.replace_word(SYMTAB + (i + 1) * 24, offset);
+        out.replace_word(symtab + (i + 1) * 24, offset);
         for b in bytes {
             if b == 0 {
                 raise Error::BadSymbol;

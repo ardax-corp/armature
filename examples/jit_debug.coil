@@ -1,6 +1,7 @@
 // Run under GDB with scripts/check-jit-debug.sh. Only the outer function
 // is callable through Loaded, but both functions should have symbols.
 use armature::builtins::Native;
+use armature::dwarf::Line;
 use armature::image::Module;
 use armature::image::Plan;
 use armature::ir::Binary;
@@ -13,6 +14,7 @@ use armature::jit::Loaded;
 use armature::jit::host;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug;
+use armature::jit_debug::load_debug_lines;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -21,20 +23,23 @@ extern "jit_debug_host" {
     fn jit_test_checkpoint() -> int;
 }
 
-fn build(Native cpu, int page) -> Result<(Plan, int), Error> {
+fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>), Error> {
     let m = Module::unwind(cpu);
     let w = Width::I64;
     let outer = Function::new([w], w);
     let value = outer.push(Node::Direct("armature_test_local", [0], w));
     outer.output = outer.push(Node::Apply(Binary::Add, value, 0));
-    let _ = m.function("armature_test_entry", outer)?;
+    let entry_id = m.function("armature_test_entry", outer)?;
     let inner = Function::new([w], w);
     let one = inner.push(Node::Const(w, 1));
     inner.output = inner.push(Node::Apply(Binary::Add, 0, one));
-    let _ = m.function("armature_test_local", inner)?;
+    let local_id = m.function("armature_test_local", inner)?;
     let plan = m.debug_plan(page)?;
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
-    return Ok((plan, distance));
+    // Point each entry at the statement that builds that function.
+    let path = "examples/jit_debug.coil";
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 29, 5), new Line(local_id, 0, path, 33, 5)];
+    return Ok((plan, distance, rows));
 }
 
 fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
@@ -49,7 +54,7 @@ fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
 }
 
 fn main() {
-    let (plan, distance) = match build(host()?, page_size()?) {
+    let (plan, distance, rows) = match build(host()?, page_size()?) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);
@@ -57,7 +62,7 @@ fn main() {
     };
     let imports: HashMap<string, int> = HashMap::new();
     let names: Vec<string> = ["armature_test_entry"];
-    let a = load_debug(plan, imports, names)?;
+    let a = load_debug_lines(plan, imports, names, rows)?;
     let b = load_debug(plan, imports, names)?;
     check(a, distance, 6)?;
     check(b, distance, 12)?;

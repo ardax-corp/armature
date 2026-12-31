@@ -2,6 +2,7 @@
 // positions, independent of the source language or optimization passes.
 use armature::Code;
 use armature::object::Definition;
+use armature::object::symbol_bytes;
 use collections::map::HashMap;
 use string::to_bytes;
 
@@ -57,11 +58,16 @@ class Fixups {
     elf: Option<(int, int)>,
     rela: Code,
     sites: Vec<int>,
+    absolute: bool,
 }
 
 impl Fixups {
     pub static fn new(Option<(int, int)> elf) -> Fixups {
-        return new Fixups(elf, Code::reserve(0), Vec::new());
+        return new Fixups(elf, Code::reserve(0), Vec::new(), false);
+    }
+
+    pub static fn resolved() -> Fixups {
+        return new Fixups(None, Code::reserve(0), Vec::new(), true);
     }
 
     pub fn add(Code out, int symbol, int addend) {
@@ -80,7 +86,7 @@ impl Fixups {
             self.rela.word(symbol);
             quad(self.rela, addend);
             addend = 0;
-        } else if symbol == 1 {
+        } else if symbol == 1 && !self.absolute {
             self.sites.push(out.offset());
         }
         if symbol == 1 {
@@ -91,7 +97,7 @@ impl Fixups {
     }
 
     pub fn finish() -> Result<Vec<byte>, string> {
-        if self.elf.is_some() {
+        if self.elf.is_some() || self.absolute {
             return Ok(self.rela.finish());
         }
         let rel = Code::reserve(8 * self.sites.len());
@@ -166,11 +172,17 @@ fn check_row(
     int last,
     int offset,
 ) -> Result<unit, string> {
+    if row.id < 0 || row.id >= functions.len() {
+        raise "invalid or unordered code location";
+    }
+    return check_position(row, functions[row.id].body.len(), stride, last, offset);
+}
+
+fn check_position(Line row, int length, int stride, int last, int offset) -> Result<unit, string> {
     if row.id < last ||
-       row.id < 0 ||
-       row.id >= functions.len() ||
        row.offset < 0 ||
-       row.offset >= functions[row.id].body.len() ||
+       row.offset >= length ||
+       stride <= 0 ||
        row.offset % stride != 0 ||
        (last == row.id && row.offset <= offset) {
         raise "invalid or unordered code location";
@@ -187,6 +199,63 @@ fn build(
     Vec<Definition> functions,
     Vec<Line> rows,
 ) -> Result<Sections, string> {
+    return write_sections(elf, stride, functions, None, rows);
+}
+
+// JIT layouts have no function bodies here. The executable mapping already
+// owns the bytes, and actual offsets may include gaps of arbitrary size.
+class Image {
+    pub base: int,
+    pub names: Vec<string>,
+    pub starts: Vec<int>,
+    pub sizes: Vec<int>,
+    pub end: int,
+}
+
+/// Emit resolved DWARF for the loaded image. Starts are offsets relative
+/// to base, and each source row is relative to its own function start.
+fn encode_jit(
+    int base,
+    int stride,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Vec<Line> rows,
+) -> Result<Sections, string> {
+    if stride <= 0 ||
+       base <= 0 ||
+       base % stride != 0 ||
+       names.len() == 0 ||
+       starts.len() != names.len() ||
+       sizes.len() != names.len() {
+        raise "invalid JIT function layout";
+    }
+    let limit = 0x7fffffffffffffff - base;
+    let end = 0;
+    for i in 0..names.len() {
+        let start = starts[i];
+        let size = sizes[i];
+        if start < end ||
+           start % stride != 0 ||
+           size <= 0 ||
+           size % stride != 0 ||
+           size > limit - start ||
+           symbol_bytes(names[i]).is_err() {
+            raise "invalid JIT function range";
+        }
+        end = start + size;
+    }
+    let image = new Image(base, names, starts, sizes, end);
+    return write_sections(None, stride, Vec::new(), Some(image), rows);
+}
+
+fn write_sections(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Option<Image> image,
+    Vec<Line> rows,
+) -> Result<Sections, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
@@ -195,8 +264,22 @@ fn build(
     let files: HashMap<string, int> = HashMap::new();
     let last = -1;
     let offset = -1;
+    let length = 0;
     for row in rows {
-        check_row(row, functions, stride, last, offset)?;
+        if row.id != last || last < 0 {
+            if let Some(layout) = image {
+                if row.id < 0 || row.id >= layout.sizes.len() {
+                    raise "invalid or unordered code location";
+                }
+                length = layout.sizes[row.id];
+            } else {
+                if row.id < 0 || row.id >= functions.len() {
+                    raise "invalid or unordered code location";
+                }
+                length = functions[row.id].body.len();
+            }
+        }
+        check_position(row, length, stride, last, offset)?;
         last = row.id;
         offset = row.offset;
         if !files.contains(row.path) {
@@ -223,8 +306,16 @@ fn build(
         1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0, 2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0,
     ];
     let info = Code::reserve(64);
-    let ir = Fixups::new(elf);
-    let lr = Fixups::new(elf);
+    let ir = if image.is_some() {
+        Fixups::resolved()
+    } else {
+        Fixups::new(elf)
+    };
+    let lr = if image.is_some() {
+        Fixups::resolved()
+    } else {
+        Fixups::new(elf)
+    };
     info.word(0);
     info.emit(4);
     info.emit(0);
@@ -233,12 +324,17 @@ fn build(
     info.emit(1);
     text(info, rows[0].path);
     ir.add(info, 3, 0);
-    ir.add(info, 1, 0);
-    let size = 0;
-    for f in functions {
-        size = ((size + 15) & -16) + f.body.len();
+    if let Some(layout) = image {
+        ir.add(info, 1, layout.base + layout.starts[0]);
+        quad(info, layout.end - layout.starts[0]);
+    } else {
+        ir.add(info, 1, 0);
+        let size = 0;
+        for f in functions {
+            size = ((size + 15) & -16) + f.body.len();
+        }
+        quad(info, size);
     }
-    quad(info, size);
 
     let index = 0;
     let start = 0;
@@ -249,17 +345,24 @@ fn build(
     for row in rows {
         if row.id != last {
             if last >= 0 {
-                end_sequence(lines, functions[last].body.len() - offset);
+                end_sequence(lines, length - offset);
             }
-            while index < row.id {
-                start = (start + functions[index].body.len() + 15) & -16;
-                index += 1;
-            }
-            let f = functions[row.id];
             info.emit(2);
-            text(info, f.symbol);
+            if let Some(layout) = image {
+                start = layout.base + layout.starts[row.id];
+                length = layout.sizes[row.id];
+                text(info, layout.names[row.id]);
+            } else {
+                while index < row.id {
+                    start = (start + functions[index].body.len() + 15) & -16;
+                    index += 1;
+                }
+                let f = functions[row.id];
+                length = f.body.len();
+                text(info, f.symbol);
+            }
             ir.add(info, 1, start);
-            quad(info, f.body.len());
+            quad(info, length);
             lines.emit(0);
             lines.emit(9);
             lines.emit(2); // DW_LNE_set_address
@@ -290,7 +393,7 @@ fn build(
         offset = row.offset;
         line = row.line;
     }
-    end_sequence(lines, functions[last].body.len() - offset);
+    end_sequence(lines, length - offset);
     info.emit(0);
     if lines.offset() >= 0xfffffff0 || info.offset() >= 0xfffffff0 {
         raise "DWARF32 unit too large";

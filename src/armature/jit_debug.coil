@@ -1,10 +1,14 @@
 // Optional Linux GDB JIT interface. The symbol image has its own stable
 // storage so no Coil buffer or pointer into the plan escapes registration.
+use armature::dwarf::Line;
+use armature::dwarf::encode_jit;
 use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
 use armature::jit::LoadError;
 use armature::jit_symbols::encode;
+use armature::jit_symbols::encode_debug;
+use armature::jit_symbols::stride;
 use collections::map::HashMap;
 use mem::raw::store8;
 
@@ -14,14 +18,33 @@ extern "armature_jit" {
     fn armature_jit_debug_remove(int handle) -> int;
 }
 
-fn register(Plan plan, int base) -> Result<int, LoadError> {
+fn register(Plan plan, int base, Option<Vec<Line>> source) -> Result<int, LoadError> {
     let (names, starts, sizes) = match plan.function_ranges() {
         Some(info) => info,
         None => {
             raise LoadError::Link(Error::Unsupported("use debug_plan for JIT symbols"));
         },
     };
-    let bytes = match encode(plan.machine(), base, plan.readonly, names, starts, sizes) {
+    let machine = plan.machine();
+    let encoded = match source {
+        Some(rows) => {
+            let alignment = match stride(machine) {
+                Ok(value) => value,
+                Err(error) => {
+                    raise LoadError::Link(error);
+                },
+            };
+            let sections = match encode_jit(base, alignment, names, starts, sizes, rows) {
+                Ok(data) => data,
+                Err(message) => {
+                    raise LoadError::SourceMap(message);
+                },
+            };
+            encode_debug(machine, base, plan.readonly, names, starts, sizes, sections)
+        },
+        None => encode(machine, base, plan.readonly, names, starts, sizes),
+    };
+    let bytes = match encoded {
         Ok(data) => data,
         Err(error) => {
             raise LoadError::Link(error);
@@ -53,7 +76,24 @@ fn load_debug(
         plan,
         imports,
         exports,
-        fn (int base) use (plan) => register(plan, base),
+        fn (int base) use (plan) => register(plan, base, None),
+        fn (int handle) => armature_jit_debug_remove(handle),
+    );
+}
+
+/// Bind ordered, function-relative DWARF source rows to this load.
+/// Each mapping gets its own absolute PCs, even when the plan is shared.
+fn load_debug_lines(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    Vec<Line> rows,
+) -> Result<Loaded, LoadError> {
+    return Loaded::load_observed(
+        plan,
+        imports,
+        exports,
+        fn (int base) use (plan, rows) => register(plan, base, Some(rows)),
         fn (int handle) => armature_jit_debug_remove(handle),
     );
 }

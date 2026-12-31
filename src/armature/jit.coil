@@ -26,6 +26,7 @@ enum LoadError {
     Publish(int),
     Register(int),
     Deregister(int),
+    SourceMap(string),
     Observe(int),
     Unobserve(int),
     Release(int),

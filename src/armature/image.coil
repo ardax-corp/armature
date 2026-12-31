@@ -336,6 +336,15 @@ impl Module {
         return self.unit.data_with_pointers(name, bytes, alignment, pointers);
     }
 
+    /// Final function-relative instruction offsets for source maps.
+    pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.call_sites(id);
+    }
+
+    pub fn symbol_sites(int id) -> Result<Vec<(int, string)>, string> {
+        return self.unit.symbol_sites(id);
+    }
+
     pub fn plan(int page) -> Result<Plan, Error> {
         return self.layout_image(page, false);
     }

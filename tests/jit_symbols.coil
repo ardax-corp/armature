@@ -1,3 +1,6 @@
+use armature::dwarf::Sections;
+use armature::jit_symbols::encode_debug;
+use armature::jit_symbols::stride;
 use armature::jit_symbols::encode;
 use string::to_bytes;
 use tests::assert;
@@ -103,5 +106,51 @@ test("reject invalid symbol and range metadata before debugger registration") {
         assert!(encode(machine, 4097, 8, ["f"], [0], [4]).is_err());
         assert!(encode(machine, 4096, 8, ["f"], [2], [4]).is_err());
         assert!(encode(machine, 4096, 8, ["f"], [0], [2]).is_err());
+    }
+}
+
+test("bound DWARF sections are nonallocating and need no relocation records") {
+    let debug = new Sections([1, 2, 3], [4, 5], [6, 7, 8, 9], [], []);
+    let labels = [".debug_abbrev", ".debug_line", ".debug_info"];
+    let payloads = [debug.abbrev, debug.lines, debug.info];
+    for machine in [62, 183, 243] {
+        let bytes = encode_debug(machine, 4096, 64, ["run"], [0], [16], debug)?;
+        let headers = field(bytes, 40, 8);
+        let n = field(bytes, 60, 2);
+        assert!(n == 7);
+        let strings = field(bytes, headers + 3 * 64 + 24, 8);
+        let first = field(bytes, headers + 2 * 64 + 24, 8) + 24;
+        assert!(matches(bytes, strings + field(bytes, first, 4), "run"));
+        assert!(field(bytes, first + 8, 8) == 4096);
+        for i in 0..n {
+            let at = headers + i * 64;
+            let kind = field(bytes, at + 4, 4);
+            assert!(kind != 4 && kind != 9); // SHT_RELA and SHT_REL
+            if i >= 4 {
+                assert!(matches(bytes, strings + field(bytes, at, 4), labels[i - 4]));
+                assert!(kind == 1 && field(bytes, at + 8, 8) == 0);
+                assert!(field(bytes, at + 16, 8) == 0 && field(bytes, at + 48, 8) == 1);
+                let pos = field(bytes, at + 24, 8);
+                let expected = payloads[i - 4];
+                assert!(field(bytes, at + 32, 8) == expected.len());
+                for j in 0..expected.len() {
+                    assert!(bytes[pos + j] == expected[j]);
+                }
+            }
+        }
+    }
+    assert!(stride(62)? == 1 && stride(183)? == 4 && stride(243)? == 4);
+    assert!(stride(0).is_err());
+}
+
+test("reject unbound relocations and incomplete debug section sets") {
+    for sections in [
+        new Sections([1], [2], [3], [4], []),
+        new Sections([1], [2], [3], [], [4]),
+        new Sections([], [2], [3], [], []),
+        new Sections([1], [], [3], [], []),
+        new Sections([1], [2], [], [], []),
+    ] {
+        assert!(encode_debug(62, 4096, 64, ["run"], [0], [16], sections).is_err());
     }
 }

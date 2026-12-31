@@ -86,7 +86,21 @@ test("calls and addresses share an import slot regardless of reference order") {
         let _ = f.push(Node::Direct("callee", [], w));
         let _ = f.push(Node::Direct("callee", [], w));
         f.output = f.push(Node::Address("callee"));
-        let _ = m.function("run", f)?;
+        let id = m.function("run", f)?;
+        if let Ok(sites) = m.call_sites(id) {
+            assert!(sites.len() == 2);
+            let (first, name) = sites[0];
+            let (second, _) = sites[1];
+            assert!(name == "callee" && first < second);
+        } else {
+            panic "missing direct calls";
+        }
+        if let Ok(sites) = m.symbol_sites(id) {
+            assert!(sites.len() == 3);
+        } else {
+            panic "missing symbol sites";
+        }
+        assert!(m.call_sites(-1).is_err());
         let p = m.plan(4096)?;
         assert!(p.imports().len() == 1 && p.imports()[0] == "callee");
         let table: HashMap<string, int> = HashMap::new();

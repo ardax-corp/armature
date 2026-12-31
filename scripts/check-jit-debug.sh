@@ -20,6 +20,7 @@ ar rcs "$work/libjit_debug_host.a" "$work/jit_debug_host.o"
 cat >"$work/check.gdb" <<'GDB'
 set disable-randomization off
 set pagination off
+set width 0
 set language c
 break jit_test_checkpoint
 run
@@ -38,6 +39,12 @@ define inspect_images
     info symbol $b
     info symbol $local_b
     echo END symbols\n
+    echo BEGIN lines\n
+    info line *$a
+    info line *$local_a
+    info line *$b
+    info line *$local_b
+    echo END lines\n
 end
 inspect_images
 continue
@@ -60,5 +67,18 @@ gone = ["No symbol matches "] * 2
 for group, expected in zip(groups, [live + live, gone + live, gone + gone]):
     lines = group.splitlines()
     assert len(lines) == 4 and all(line.startswith(prefix) for line, prefix in zip(lines, expected)), lines
+lookups = re.findall(r"BEGIN lines\n(.*?)END lines\n", log, re.S)
+assert len(lookups) == 3, log
+source = Path("examples/jit_debug.coil").read_text().splitlines()
+expected = [next(i for i, line in enumerate(source, 1) if marker in line)
+            for marker in ("let outer = Function::new", "let inner = Function::new")]
+for stage, group in enumerate(lookups):
+    lines = group.splitlines()
+    assert len(lines) == 4, lines
+    for i, line in enumerate(lines):
+        if stage == 0 and i < 2:
+            assert line.startswith(f"Line {expected[i]} ") and "jit_debug.coil" in line, line
+        else:
+            assert line.startswith("No line number information"), line
 PYTHON
-echo "GDB JIT registration and removal passed"
+echo "GDB JIT symbol and source line registration and removal passed"

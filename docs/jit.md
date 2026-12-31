@@ -86,9 +86,36 @@ both the public entry and its internal callee at each load address.
 
 The debugger reads a compact in-memory ELF file per load. Its text
 section references the live mapping without copying the machine code.
-This provides function names and ranges. Source lines, local variables
-and type information are unavailable. Use ordinary `plan` and `load`
-to skip debugger metadata and omit the debug runtime entirely.
+Use ordinary `plan` and `load` to skip debugger metadata and omit the
+debug runtime entirely.
+
+### Map instructions to source lines
+
+Use `armature::jit_debug::load_debug_lines(plan, imports, exports, rows)?`
+to add DWARF 4 line information. The [example](../examples/jit_debug.coil)
+registers source lines for one load and just function names for the other.
+GDB's `info line *ADDRESS` looks up a loaded instruction. Keep source files
+available to GDB at the recorded paths or configure `set substitute-path`.
+
+Build each row as `new Line(id, offset, path, line, column)` using
+`armature::dwarf::Line`. Use the ID returned by `module.function` or
+`module.graph`. The byte offset is relative to the start of that function,
+so the same rows work at different load addresses. Offset zero maps the
+entry. Use `module.call_sites(id)?` to find named calls in the final code
+or `module.symbol_sites(id)?` to include address references. Both return
+pairs of instruction offsets and symbol names.
+
+Supply at least one row, ordered by ID and strictly increasing offset
+within each function. Rows must start on instructions inside the body.
+Armature checks fixed-width alignment. On x86-64 the frontend must supply
+instruction boundaries. Paths must be nonempty and free of NUL bytes.
+Use one-based lines and columns, or zero for an unknown column. Both
+numbers must fit in 32 unsigned bits. Invalid rows return
+`LoadError::SourceMap` and the loader releases the mapping.
+
+Each row covers the remaining instructions up to the next row or the
+function end. Omitted functions still have names. Local variables and
+type information are unavailable.
 
 ### Integrate another observer
 

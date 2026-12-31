@@ -509,7 +509,7 @@ the same list as named calls. Each reference contributes one
 `(offset, symbol)` pair in relocation order, even when two instructions
 are needed. The offset is relative to the function start and points to
 the x86-64 RIP-relative MOV or LEA, AArch64 ADRP or RISC-V AUIPC.
-Both queries work on ELF, Mach-O and COFF.
+Both queries work on ELF, Mach-O, COFF and [JIT images](jit.md#map-instructions-to-source-lines).
 
 Each row covers the range through the byte before the next row or the
 function end. Omit untracked functions. Each mapped function starts a
