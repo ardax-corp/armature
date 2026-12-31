@@ -35,9 +35,9 @@ pub(super) fn order(
         };
         let Inst::Call { dest, dest_hi, dest_more, target, args } = inst else { continue };
         let (callee, f) = lookup(target.0)?;
-        if dest_hi.is_some() || !dest_more.is_empty() || caller.ty(*dest) != Ty::I64
-            || callee.result != Ty::I64 || callee.high.is_some()
-            || f.ret_ty != Some(Ty::I64) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+        if dest_hi.is_some() || !dest_more.is_empty() || callee.high.is_some() || callee.option_tag
+            || !matches!(callee.result, Ty::I64 | Ty::Bool) || caller.ty(*dest) != callee.result
+            || f.ret_ty != Some(callee.result) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
             || args.len() != f.params.len()
             || args.iter().zip(&f.params).any(|(&arg, &param)| {
                 let ty = caller.ty(arg);
@@ -116,6 +116,39 @@ mod tests {
     }
 
     #[test]
+    fn repeated_bool_results_must_match_each_destination_and_the_declared_body() {
+        let mut bodies = [helper(1, &[2, 2, 3]), helper(2, &[]), helper(3, &[])];
+        let caller = &mut bodies[0].mir;
+        caller.types[2..4].fill(Ty::Bool);
+        // Pass the first result back into the same helper. Keep the second
+        // unused so a wrong destination type cannot fail a later argument check.
+        let Inst::Call { args, .. } = &mut caller.blocks[0].insts[1] else { unreachable!() };
+        args[1] = ValueId(2);
+        bodies[1].mir.ret_ty = Some(Ty::Bool);
+        bodies[1].mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(1)), hi: None, more: vec![],
+        });
+        for b in &bodies { b.mir.verify().unwrap(); }
+        let mut labels = labels(&bodies);
+        assert_eq!(order(1, &bodies, &labels).unwrap(), [2, 3, 1]);
+
+        bodies[0].mir.types[3] = Ty::I64;
+        assert!(order(1, &bodies, &labels).is_err());
+        bodies[0].mir.types[3] = Ty::Bool;
+        bodies[1].mir.ret_ty = Some(Ty::I64);
+        assert!(order(1, &bodies, &labels).is_err());
+        bodies[1].mir.ret_ty = Some(Ty::Bool);
+        labels.get_mut(&2).unwrap().result = Ty::I64;
+        assert!(order(1, &bodies, &labels).is_err());
+        labels.get_mut(&2).unwrap().result = Ty::Bool;
+        for target in [2, 3] {
+            labels.get_mut(&target).unwrap().option_tag = true;
+            assert!(order(1, &bodies, &labels).is_err());
+            labels.get_mut(&target).unwrap().option_tag = false;
+        }
+    }
+
+    #[test]
     fn validates_every_call_even_to_an_already_visited_helper() {
         let check = |mutate: fn(&mut [NativeBody; 2])| {
             let mut bodies = [helper(1, &[2, 2]), helper(2, &[])];
@@ -136,6 +169,10 @@ mod tests {
         });
         check(|b| b[0].mir.types[3] = Ty::Bool);
         check(|b| b[1].mir.ret_ty = Some(Ty::Bool));
+        check(|b| {
+            b[0].mir.types[2..4].fill(Ty::F64);
+            b[1].mir.ret_ty = Some(Ty::F64);
+        });
         check(|b| b[1].mir.ret_hi_ty = Some(Ty::I64));
         check(|b| b[1].mir.ret_more_tys.push(Ty::I64));
         check(|b| for body in b { body.mir.types[1] = Ty::F64; });

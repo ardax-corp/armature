@@ -66,6 +66,24 @@ impl Builder<'_> {
         self.values[id.index()]
     }
 
+    // Bool stays normalized to I32 throughout the check. For I64, expand
+    // the predicate to all bits before selecting a value.
+    fn masked(&mut self, ty: Ty, flag: Input, value: Input) -> Option<Input> {
+        match ty {
+            Ty::Bool => Some(self.and(flag, value)),
+            Ty::I64 => Some(match flag {
+                Input::Flag(true) => value,
+                Input::Flag(false) => Input::Literal(0),
+                _ => {
+                    let bit = self.push(ZEXT, flag, flag, None);
+                    let mask = self.push(SUB, Input::Literal(0), bit, None);
+                    self.and(mask, value)
+                }
+            }),
+            _ => None,
+        }
+    }
+
     // Every taken incoming edge has a one-bit flag. Exactly one is true
     // at a reached join, so OR the masked incoming values without branches.
     fn join(&mut self, block: BlockId, ty: Ty, args: &[(BlockId, ValueId)],
@@ -73,15 +91,7 @@ impl Builder<'_> {
         let mut result = None;
         for &(pred, v) in args {
             let flag = *edges.get(&(pred, block))?;
-            let mask = match ty {
-                Ty::Bool => flag,
-                Ty::I64 => {
-                    let bit = self.push(ZEXT, flag, flag, None);
-                    self.push(SUB, Input::Literal(0), bit, None)
-                }
-                _ => return None,
-            };
-            let part = self.and(mask, self.get(v, ty)?);
+            let part = self.masked(ty, flag, self.get(v, ty)?)?;
             result = Some(match result {
                 None => part,
                 Some(prev) => self.push(OR, prev, part, None),
@@ -127,9 +137,37 @@ impl Builder<'_> {
                 Inst::Const { c: MirConst::Bool(v), .. } if ty == Ty::Bool => Input::Flag(*v),
                 Inst::Call { target, args, .. } => self.call(target.0, args, active)?,
                 Inst::Phi { ty: t, args, .. } if ty == *t => self.join(id, ty, args, edges)?,
-                Inst::Cmp { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::Bool =>
-                    self.push(super::compare(Ty::I64, *op).ok()?, self.get(*lhs, Ty::I64)?,
-                              self.get(*rhs, Ty::I64)?, None),
+                Inst::Cmp { op, ty: t, lhs, rhs, .. }
+                    if ty == Ty::Bool && matches!(t, Ty::I64 | Ty::Bool) =>
+                    self.push(super::compare(*t, *op).ok()?, self.get(*lhs, *t)?,
+                              self.get(*rhs, *t)?, None),
+                Inst::Bin { op, ty: Ty::Bool, lhs, rhs, .. } if ty == Ty::Bool => {
+                    let x = self.get(*lhs, ty)?;
+                    let y = self.get(*rhs, ty)?;
+                    match op {
+                        Bin::BitAnd => self.and(x, y),
+                        Bin::BitOr => self.push(OR, x, y, None),
+                        _ => return None,
+                    }
+                }
+                Inst::Unary { op: MirUnaryOp::Not, src, .. } if ty == Ty::Bool => {
+                    match self.f.ty(*src) {
+                        Ty::Bool => self.push(XOR, self.get(*src, Ty::Bool)?, Input::Flag(true), None),
+                        Ty::I64 => self.push(EQ, self.get(*src, Ty::I64)?, Input::Literal(0), None),
+                        _ => return None,
+                    }
+                }
+                Inst::Cast { kind: super::Cast::Word, src, to: Ty::I64, .. } if ty == Ty::I64 => {
+                    let bit = self.get(*src, Ty::Bool)?;
+                    self.push(ZEXT, bit, bit, None)
+                }
+                Inst::Select { cond, then, els, ty: t, .. } if ty == *t => {
+                    let yes = self.get(*cond, Ty::Bool)?;
+                    let no = self.push(XOR, yes, Input::Flag(true), None);
+                    let a = self.masked(ty, yes, self.get(*then, ty)?)?;
+                    let b = self.masked(ty, no, self.get(*els, ty)?)?;
+                    self.push(OR, a, b, None)
+                }
                 Inst::Bin { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::I64 => {
                     let tag = match op {
                         Bin::Add => ADD, Bin::Sub => SUB, Bin::Mul => MUL,
@@ -204,19 +242,14 @@ impl Builder<'_> {
     fn record_return(&mut self, id: BlockId, active: Input) -> Option<()> {
         let Terminator::Return { lo: Some(result), hi: None, more } = self.f.block(id).term.as_ref()?
             else { return None };
-        let value = self.get(*result, Ty::I64)?;
+        let ty = self.f.ret_ty?;
+        let value = self.get(*result, ty)?;
         // Only a nested call can feed the return value into another check.
         if !self.needs_result {
             self.result = Some(value);
             return more.is_empty().then_some(());
         }
-        let part = if matches!(active, Input::Flag(true)) {
-            value
-        } else {
-            let bit = self.push(ZEXT, active, active, None);
-            let mask = self.push(SUB, Input::Literal(0), bit, None);
-            self.and(mask, value)
-        };
+        let part = self.masked(ty, active, value)?;
         self.result = Some(match self.result {
             None => part,
             Some(prev) => self.push(OR, prev, part, None),
@@ -227,7 +260,7 @@ impl Builder<'_> {
 
 fn template(f: &MirFunc, children: &HashMap<u32, Template>,
             remaining: &mut Option<usize>, needs_result: bool) -> Option<Template> {
-    if f.entry.index() != 0 || f.blocks.is_empty() || f.ret_ty != Some(Ty::I64)
+    if f.entry.index() != 0 || f.blocks.is_empty() || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool))
         || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
         || f.opaque_words || f.wait_owners.is_some() || f.emit_refusal.is_some()

@@ -363,3 +363,48 @@ fn nested_boolean_selects_return_value_for_later_check() {
         }
     }
 }
+
+#[test]
+fn boolean_returns_control_selection_and_word_conversion() {
+    // predicate(x,y) = if !x { !y } else { x + 1 < y }
+    let mut child = graph(3, 7);
+    child.ret_ty = Some(Ty::Bool);
+    for i in [2, 3, 6] { child.types[i] = Ty::Bool; }
+    child.blocks[0].insts.push(Inst::Unary {
+        dest: ValueId(2), op: MirUnaryOp::Not, src: ValueId(1),
+    });
+    child.blocks[0].term = Some(branch(2, 1, 2));
+    child.blocks[1].insts.push(Inst::Unary {
+        dest: ValueId(3), op: MirUnaryOp::Not, src: ValueId(0),
+    });
+    child.blocks[1].term = Some(ret(3));
+    child.blocks[2].insts = vec![literal(4, 1), bin(5, Bin::Add, 1, 4), comparison(6, Cmp::Lt, 5, 0)];
+    child.blocks[2].term = Some(ret(6));
+    child.verify().unwrap();
+    let inner = template(&child, &HashMap::new(), &mut Some(0), true).unwrap();
+    let children = HashMap::from([(7, inner)]);
+    let mut caller = graph(1, 9);
+    for i in [2, 3, 4, 5] { caller.types[i] = Ty::Bool; }
+    for op in [Bin::BitAnd, Bin::BitOr] {
+        caller.blocks[0].insts = vec![
+            Inst::Call {
+                dest: ValueId(2), target: compiler::native_mir::Label(7),
+                args: caller.params.clone(), dest_hi: None, dest_more: vec![],
+            },
+            comparison(3, Cmp::Lt, 1, 0),
+            Inst::Unary { dest: ValueId(4), op: MirUnaryOp::Not, src: ValueId(3) },
+            Inst::Bin { dest: ValueId(5), ty: Ty::Bool, op, lhs: ValueId(2), rhs: ValueId(4) },
+            Inst::Cast { dest: ValueId(6), kind: super::super::Cast::Word, to: Ty::I64, src: ValueId(5) },
+            Inst::Select { dest: ValueId(7), ty: Ty::I64, cond: ValueId(2), then: ValueId(6), els: ValueId(0) },
+            bin(8, Bin::Div, 1, 7),
+        ];
+        caller.blocks[0].term = Some(ret(8));
+        caller.verify().unwrap();
+        let plan = template(&caller, &children, &mut Some(100), false).unwrap();
+        compare(&finish(&caller, plan).unwrap(), |x, y| {
+            let p = if x == 0 { y == 0 } else { x.checked_add(1)? < y };
+            let bit = if op == Bin::BitAnd { p && x >= y } else { p || x >= y };
+            x.checked_div(if p { i64::from(bit) } else { y })
+        });
+    }
+}

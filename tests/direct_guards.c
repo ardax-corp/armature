@@ -19,6 +19,7 @@ extern H guard_early(H, H, H);
 extern H guard_nested(H, H, H);
 extern H guard_pipeline(H, H, H);
 extern H guard_route(H, H, H);
+extern H guard_predicate(H, H, H);
 extern void write_report(const H *);
 
 // A synthetic row can accept any nonnegative index below INT64_MAX.
@@ -155,6 +156,14 @@ int main(int argc, char **argv) {
         case '7': guard_route(ROWS, INT64_MIN, 3037000500LL); break;
         case '8': guard_route(ROWS, -2, 0); break;
         case '9': guard_route(ROWS, INT64_MIN, -1); break;
+        // The Bool helper may trap before the branch, or select a
+        // division or subtraction that traps at a different MIR site.
+        case 'w': guard_predicate(ROWS, INT64_MAX, 0); break;
+        case 'x': guard_predicate(ROWS, -2, 0); break;
+        case 'y': guard_predicate(ROWS, INT64_MIN, -1); break;
+        case 'z': guard_predicate(ROWS, 1, INT64_MIN); break;
+        // Equality after increment must take the subtraction arm.
+        case 'Z': guard_predicate(ROWS, 1, 2); break;
         }
         return 1;
     }
@@ -197,6 +206,11 @@ int main(int argc, char **argv) {
         if (!success(guard_route(ROWS, 7, 0), 14)) return 31;
         if (!success(guard_route(ROWS, INT64_MAX - 1, 1), 1)) return 32;
         if (!success(guard_route(ROWS, INT64_MIN, 2), 4)) return 33;
+        // Inactive division by zero and inactive subtraction overflow.
+        if (!success(guard_predicate(ROWS, 3, 0), 3)) return 34;
+        if (!success(guard_predicate(ROWS, INT64_MIN + 2, INT64_MAX), 0)) return 35;
+        if (!success(guard_predicate(ROWS, -8, -2), 4)) return 36;
+        if (!success(guard_predicate(ROWS, 9, 6), 3)) return 37;
     }
     return 0;
 }

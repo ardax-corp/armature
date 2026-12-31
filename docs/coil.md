@@ -1908,7 +1908,16 @@ calls `checked_div(a, b)`, passes its result to `checked_sum_mul` and
 subtracts `a`. A division failure is reported inside `checked_div`,
 with `checked_pipeline` still on the stack. In `checked_route(1, 0)`
 the zero branch calls only `checked_mul(1, 2)`, so the index is 2.
-Nested calls accept I64 and Boolean arguments and return one I64.
+
+A helper can also return a Boolean. For example, `checked_predicate(a, b)`
+calls `checked_less(a, b)` to test `a + 1 < b`. It returns `a / b` when
+true and `a - b` otherwise. With `(1, 0)` only the subtraction runs.
+With `(9223372036854775807, 0)` the addition fails in `checked_less`
+before either branch runs.
+
+Nested calls accept I64 and Boolean arguments and return one I64 or
+Boolean. You can combine predicates using Boolean equality, negation,
+bitwise AND and OR, or use a predicate to select an integer value.
 Keep the call graph acyclic. To bound compiler memory for repeated
 calls, the host rejects plans that copy more than 65,536 arithmetic
 and control steps across nested calls for one outer helper.
@@ -1918,7 +1927,7 @@ Run the [test caller](../tests/direct_guards.c) on Linux x86-64 after
 
 ```sh
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
-roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested,guard_pipeline,guard_route"
+roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested,guard_pipeline,guard_route,guard_predicate"
 target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
     adapters/fixtures/direct_guards.coil "$roots" x86_64 report --typed \
     --array-len test_length --array-borrow test_borrow --array-read test_read \
@@ -1930,11 +1939,18 @@ target/run-guards
 
 A successful run exits silently. To test trap reasons and release order,
 run `scripts/check-direct-guards.sh`. Several consecutive calls can each
-contain multiple checks. A checked helper must return an I64 on every
-path. Branches can test Boolean parameters or integer comparisons.
-The direct path supports acyclic control flow and joins of I64 and
-Boolean values. Loops, exponentiation, recursive calls and unwinding
-through runtime hooks remain unsupported.
+contain multiple checks. Every path must return the declared result type.
+The final row index must be I64. The direct path supports acyclic control
+flow and joins of I64 and Boolean values. Loops, exponentiation and
+recursive calls remain unsupported here.
+
+For an unwind test on Linux x86-64, run `scripts/check-direct-live.sh`
+with a C++17 compiler available. The [test reporter](../tests/direct_live_unwind.cpp)
+throws after the generated code releases the last row owner. The caller
+catches the exception and reads the same row again. This requires
+`--unwind-tables`. Keep ordinary runtime hooks nonthrowing. Unwind tables
+describe the stack frames but do not release an owner if a hook throws
+while the owner is still live.
 
 ### Write scalar vectors directly
 

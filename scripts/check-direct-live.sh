@@ -30,6 +30,11 @@ check_variant() {
             "$host" --source --root "$stdlib" "$source" "${opts[@]}" >"$work/source.o"
             cmp "$work/source.o" "$work/checked.o"
             scripts/run-linux-fixture.sh x86_64 "$work/walk" "tests/$fixture.c" "$work/checked.o" -DWALK_OWNER
+            if [[ $fixture == direct_live_nested ]]; then
+                c++ -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer \
+                    tests/direct_live_unwind.cpp "$work/checked.o" -o "$work/throw"
+                "$work/throw"
+            fi
         elif [[ $cross != --cross ]]; then
             continue
         fi

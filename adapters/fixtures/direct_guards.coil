@@ -172,6 +172,24 @@ fn guard_route(Vec<Vec<int>> rows, int a, int b) -> int {
     return fetch_row(rows, 0)[checked_route(a, b)];
 }
 
+#[inline(never)]
+fn checked_less(int a, int b) -> bool {
+    return a + 1 < b;
+}
+
+#[inline(never)]
+fn checked_predicate(int a, int b) -> int {
+    if checked_less(a, b) {
+        return a / b;
+    }
+    return a - b;
+}
+
+#[inline(never)]
+fn guard_predicate(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_predicate(a, b)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_add(rows, 1, 1).show())?;
@@ -189,4 +207,5 @@ fn main() {
     println(guard_nested(rows, 1, 0).show())?;
     println(guard_pipeline(rows, 1, 1).show())?;
     println(guard_route(rows, 1, 0).show())?;
+    println(guard_predicate(rows, 1, 0).show())?;
 }

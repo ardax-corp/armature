@@ -122,9 +122,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    can [stay live across scalar calls](docs/coil.md#keep-a-row-alive-across-scalar-calls).
    [Checked arithmetic helpers](docs/coil.md#check-arithmetic-while-a-row-is-live)
    support dependent operations, early returns, nested joins and acyclic
-   calls between integer helpers. Only
-   failures on the selected path release the owner before a trap. Extend
-   cleanup to calls that can unwind.
+   calls between integer and Boolean helpers. Only failures on the
+   selected path release the owner before a trap. Linux x86-64 tests
+   catch exceptions from the reporter after explicit cleanup. Extend
+   cleanup to calls that can unwind while owners are still live.
    Both paths can emit source lines and unwind tables. The [typed C
    interface](docs/handoff.md) accepts I32, I64, I128, Bool, native F32 and F64,
    [vector values](docs/handoff.md#vector-values-119) and [buffer kernels](docs/handoff.md#vector-kernels-115),

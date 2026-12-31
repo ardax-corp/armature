@@ -9,7 +9,7 @@ host=target/archive-build/debug/armature-inprocess
     adapters/fixtures/direct_guards.coil -o "$work/input.ccoil"
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
 roots+=,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested
-roots+=,guard_pipeline,guard_route
+roots+=,guard_pipeline,guard_route,guard_predicate
 hooks=(--typed --array-len test_length --array-borrow test_borrow --retain-return test_retain
        --array-read test_read --share-row test_share --release test_release)
 arches=(x86_64)
@@ -44,6 +44,8 @@ failures = [
     # The failing site's ID belongs to the innermost executed operation,
     # not the caller's v6 or v9 direct call instruction.
     ("0", 2, 2), ("1259", 1, 2), ("36", 1, 3), ("47", 1, 4),
+    # Bool predicate overflow, both branch arms and the caller's bounds check.
+    ("w", 1, 3), ("x", 2, 5), ("y", 1, 5), ("z", 1, 8), ("Z", 5, 8),
 ]
 for cases, reason, site in failures:
     expected = (1234568 if reason == 5 else 123458, reason, site)
