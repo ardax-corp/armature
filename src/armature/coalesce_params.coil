@@ -1,0 +1,191 @@
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::passes::remap_node;
+
+// A row maps each position to the first position with the same argument
+// on every edge seen so far. The first edge starts with one group.
+// removed = -1 means no edge yet, zero means all groups are singletons.
+shared class Plan {
+    rows: Vec<Vec<int>>,
+    removed: Vec<int>,
+    head: Vec<int>,
+    next: Vec<int>,
+    leader: Vec<int>,
+}
+
+impl Plan {
+    pub fn changed() -> bool {
+        for count in self.removed {
+            if count > 0 {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn refine(Edge e) {
+        let t = e.target;
+        let n = e.args.len();
+        if t == 0 || n < 2 || self.removed[t] == 0 {
+            return;
+        }
+        // Reset only IDs used on this edge. Scratch grows only to
+        // the largest local ID and largest edge arity encountered.
+        for v in e.args {
+            while self.head.len() <= v {
+                self.head.push(-1);
+            }
+            self.head[v] = -1;
+        }
+        // Most blocks have only one predecessor. A first occurrence
+        // table suffices, and distinct arguments need no persistent row.
+        if self.removed[t] < 0 {
+            let count = 0;
+            for i in 0..n {
+                let v = e.args[i];
+                if self.head[v] < 0 {
+                    self.head[v] = i;
+                } else {
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                let first: Vec<int> = Vec::with_capacity(n);
+                for v in e.args {
+                    first.push(self.head[v]);
+                }
+                self.rows[t] = first;
+            }
+            self.removed[t] = count;
+            return;
+        }
+
+        // Bucket positions by this edge's source ID. Build backwards to
+        // visit each bucket in parameter order.
+        let row = self.rows[t];
+        while self.next.len() < n {
+            self.next.push(-1);
+            self.leader.push(-1);
+        }
+        let i = n;
+        while i > 0 {
+            i -= 1;
+            let v = e.args[i];
+            self.next[i] = self.head[v];
+            self.head[v] = i;
+            self.leader[i] = -1;
+        }
+
+        // Intersect each bucket with the previous groups. leader[group]
+        // is usable only if it was set in the current bucket.
+        let count = 0;
+        for start in 0..n {
+            let v = e.args[start];
+            if self.head[v] != start {
+                continue;
+            }
+            let pos = start;
+            while pos >= 0 {
+                let group = row[pos];
+                let first = self.leader[group];
+                if first < 0 || e.args[first] != v {
+                    self.leader[group] = pos;
+                    row[pos] = pos;
+                } else {
+                    row[pos] = first;
+                    count += 1;
+                }
+                pos = self.next[pos];
+            }
+        }
+        self.removed[t] = count;
+        self.rows[t] = if count > 0 {
+            row
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn select(Edge e) -> Edge {
+        let count = self.removed[e.target];
+        if count <= 0 {
+            return e;
+        }
+        let row = self.rows[e.target];
+        let args: Vec<int> = Vec::with_capacity(e.args.len() - count);
+        for i in 0..e.args.len() {
+            if row[i] == i {
+                args.push(e.args[i]);
+            }
+        }
+        return new Edge(e.target, args);
+    }
+
+    pub fn rewrite(int index, Block b) -> Block {
+        let out = b;
+        if self.removed[index] > 0 {
+            let row = self.rows[index];
+            let ids: Vec<int> = Vec::with_capacity(row.len() + b.nodes.len());
+            out = new Block(
+                Vec::with_capacity(row.len() - self.removed[index]),
+                Vec::with_capacity(b.nodes.len()),
+                Exit::Unset,
+            );
+            for i in 0..row.len() {
+                if row[i] == i {
+                    ids.push(out.params.len());
+                    out.params.push(b.params[i]);
+                } else {
+                    ids.push(ids[row[i]]);
+                }
+            }
+            for node in b.nodes {
+                ids.push(out.push(remap_node(node, ids)));
+            }
+            out.exit = remap_exit(b.exit, ids);
+        }
+        // Filter by the target's original positions after remapping the
+        // source IDs. This works even when the target is the source.
+        match out.exit {
+            Exit::Jump(e) => {
+                out.exit = Exit::Jump(self.select(e));
+            },
+            Exit::Branch(cond, y, n) => {
+                out.exit = Exit::Branch(cond, self.select(y), self.select(n));
+            },
+            default => {},
+        }
+        return out;
+    }
+}
+
+/// Use with transform_graph. Merge duplicate non-entry parameters while
+/// preserving all nodes, block indices and the external signature.
+fn coalesce_params(Graph g) -> Graph {
+    let n = g.blocks.len();
+    let rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    for i in 0..n {
+        rows.push(Vec::new());
+    }
+    let plan = new Plan(rows, filled(n, -1), Vec::new(), Vec::new(), Vec::new());
+    for b in g.blocks {
+        match b.exit {
+            Exit::Jump(e) => plan.refine(e),
+            Exit::Branch(_, y, no) => {
+                plan.refine(y);
+                plan.refine(no);
+            },
+            default => {},
+        }
+    }
+    if plan.changed() {
+        for i in 0..n {
+            g.blocks[i] = plan.rewrite(i, g.blocks[i]);
+        }
+    }
+    return g;
+}

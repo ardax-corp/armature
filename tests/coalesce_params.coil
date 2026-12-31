@@ -1,0 +1,159 @@
+use tests::assert;
+use armature::coalesce_params::coalesce_params;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+
+test("live repeated parameters share a single position and effects remain") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let call = entry.push(Node::Direct("next", [1], w));
+    entry.exit = Exit::Jump(new Edge(1, [call, 0, call, call]));
+    let b = Block::new([w, w, w, w]);
+    let saved = b.push(Node::Store(1, 2));
+    let x = b.push(Node::Apply(Binary::Add, 0, 3));
+    let y = b.push(Node::Direct("check", [x, saved, 2], w));
+    b.exit = Exit::Return(y);
+    let g = new Graph([entry, b], w);
+    let out = transform_graph(g, coalesce_params)?;
+    assert!(g.blocks[1].params.len() == 4 && out.blocks[1].params.len() == 2);
+    assert!(out.blocks[0].nodes == entry.nodes);
+    if let Exit::Jump(e) = out.blocks[0].exit {
+        assert!(e.args.len() == 2 && e.args[0] == call && e.args[1] == 0);
+    } else {
+        assert!(false);
+    }
+    let body = out.blocks[1];
+    assert!(body.nodes[0] == Node::Store(1, 0));
+    assert!(body.nodes[1] == Node::Apply(Binary::Add, 0, 0));
+    assert!(body.nodes[2] == Node::Direct("check", [3, 2, 0], w));
+    if let Exit::Return(id) = body.exit {
+        assert!(id == 4);
+    } else {
+        assert!(false);
+    }
+}
+
+test("both arms to one target split interleaved groups independently") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::Bool]);
+    let yes = new Edge(1, [0, 0, 1, 0, 1, 1]);
+    let no = new Edge(1, [1, 0, 0, 0, 1, 0]);
+    entry.exit = Exit::Branch(2, yes, no);
+    let b = Block::new([w, w, w, w, w, w]);
+    let call = b.push(Node::Direct("report", [0, 1, 2, 3, 4, 5], w));
+    b.exit = Exit::Return(call);
+    let out = transform_graph(new Graph([entry, b], w), coalesce_params)?;
+    assert!(out.blocks[1].params.len() == 4);
+    assert!(out.blocks[1].nodes[0] == Node::Direct("report", [0, 1, 2, 1, 3, 2], w));
+    if let Exit::Branch(c, y, n) = out.blocks[0].exit {
+        let a: Vec<int> = [0, 0, 1, 1];
+        let d: Vec<int> = [1, 0, 0, 1];
+        assert!(c == 2 && y.args == a && n.args == d);
+    } else {
+        assert!(false);
+    }
+}
+
+test("unrelated predecessors can agree with different local IDs") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::Bool]);
+    entry.exit = Exit::Branch(2, new Edge(1, [0, 1]), new Edge(2, [0, 1]));
+    let a = Block::new([w, w]);
+    a.exit = Exit::Jump(new Edge(3, [0, 1, 0]));
+    let b = Block::new([w, w]);
+    b.exit = Exit::Jump(new Edge(3, [1, 0, 1]));
+    let end = Block::new([w, w, w]);
+    end.exit = Exit::TrapAt(2, 1, 77, new TrapLog([]));
+    let out = transform_graph(new Graph([entry, a, b, end], w), coalesce_params)?;
+    assert!(out.blocks[3].params.len() == 2);
+    if let Exit::TrapAt(reason, site, key, _) = out.blocks[3].exit {
+        assert!(reason == 0 && site == 1 && key == 77);
+    } else {
+        assert!(false);
+    }
+}
+
+test("entry keeps its signature while a self edge and condition are remapped") {
+    let w = Width::I64;
+    let t = Width::Bool;
+    let entry = Block::new([w, w, t]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 0, 2, 2]));
+    let b = Block::new([w, w, t, t]);
+    let x = b.push(Node::Apply(Binary::Add, 1, 0));
+    b.exit = Exit::Branch(3, new Edge(1, [x, x, 3, 3]), new Edge(0, [x, x, 3]));
+    let out = transform_graph(new Graph([entry, b], w), coalesce_params)?;
+    assert!(out.blocks[0].params == entry.params);
+    assert!(out.blocks[1].params.len() == 2 && out.blocks[1].params[1] == t);
+    assert!(out.blocks[1].nodes[0] == Node::Apply(Binary::Add, 0, 0));
+    if let Exit::Branch(c, y, n) = out.blocks[1].exit {
+        let again: Vec<int> = [2, 1];
+        let restart: Vec<int> = [2, 2, 1];
+        assert!(c == 1 && y.args == again && n.args == restart);
+    } else {
+        assert!(false);
+    }
+}
+
+test("a conflicting backedge blocks merging and distinct computations stay distinct") {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::Bool]);
+    let x = entry.push(Node::Const(w, 42));
+    let y = entry.push(Node::Const(w, 42));
+    entry.exit = Exit::Branch(1, new Edge(1, [0, 0]), new Edge(2, [x, y]));
+    let b = Block::new([w, w]);
+    let next = b.push(Node::Const(w, 1));
+    b.exit = Exit::Jump(new Edge(1, [0, next]));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Trap(0, 1);
+    let out = transform_graph(new Graph([entry, b, end], w), coalesce_params)?;
+    assert!(out.blocks[1].params.len() == 2);
+    assert!(out.blocks[2].params.len() == 2);
+}
+
+test("orphan parameters are untouched even when a sibling can shrink") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 0]));
+    let b = Block::new([w, w]);
+    b.exit = Exit::Trap(1, 0);
+    let orphan = Block::new([Width::F32, w]);
+    orphan.exit = Exit::Return(1);
+    let out = transform_graph(new Graph([entry, b, orphan], w), coalesce_params)?;
+    assert!(out.blocks[1].params.len() == 1);
+    assert!(out.blocks[2].params == orphan.params);
+    if let Exit::Trap(r, s) = out.blocks[1].exit {
+        assert!(r == 0 && s == 0);
+    } else {
+        assert!(false);
+    }
+}
+
+test("wide payloads collapse to one position per argument pair") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::Bool]);
+    let a: Vec<int> = Vec::new();
+    let b: Vec<int> = Vec::new();
+    let widths: Vec<Width> = Vec::new();
+    for i in 0..8192 {
+        a.push(i % 2);
+        b.push((i / 2) % 2);
+        widths.push(w);
+    }
+    entry.exit = Exit::Branch(2, new Edge(1, a), new Edge(1, b));
+    let end = Block::new(widths);
+    end.exit = Exit::Return(8191);
+    let out = transform_graph(new Graph([entry, end], w), coalesce_params)?;
+    assert!(out.blocks[1].params.len() == 4);
+    if let Exit::Return(r) = out.blocks[1].exit {
+        assert!(r == 3);
+    } else {
+        assert!(false);
+    }
+}

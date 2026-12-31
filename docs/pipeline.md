@@ -55,7 +55,8 @@ fn main() {
 To choose your own passes, supply a `Vec<Function -> Function>` and a
 `Vec<Graph -> Graph>`. For private memory, consider [load forwarding](graph-forward.md)
 before [removing overwritten stores](dead-stores.md), then remove dead
-values. For loops, run [vectorization](vectors.md#automatic-loop-vectorization)
+values. After a pass unifies local values, [merge matching block
+parameters](coalesce-params.md) before removing dead values. For loops, run [vectorization](vectors.md#automatic-loop-vectorization)
 and [integer reductions](vector-reductions.md) while the expected loop
 structure is still present. Append `reorder` after any pass that changes
 control flow. Select vector passes according to the destination and workload.
