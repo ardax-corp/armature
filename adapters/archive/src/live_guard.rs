@@ -29,8 +29,18 @@ pub(super) struct Guard {
     steps: Vec<Step>,
 }
 
+struct Template {
+    steps: Vec<Step>,
+    site: Option<i64>,
+    result: Input,
+}
+
 struct Builder<'a> {
     f: &'a MirFunc,
+    children: &'a HashMap<u32, Template>,
+    remaining: &'a mut Option<usize>,
+    needs_result: bool,
+    result: Option<Input>,
     values: Vec<Option<Input>>,
     steps: Vec<Step>,
     site: Option<i64>,
@@ -80,6 +90,32 @@ impl Builder<'_> {
         result
     }
 
+    // Substitute actual arguments and intermediate slots. Nested Bool
+    // operands are already normalized, unlike external Bool arguments.
+    fn call(&mut self, label: u32, args: &[ValueId], active: Input) -> Option<Input> {
+        let child = self.children.get(&label)?;
+        *self.remaining = self.remaining.take()?.checked_sub(child.steps.len());
+        self.remaining.as_ref()?;
+        let mut slots = Vec::with_capacity(args.len() + child.steps.len());
+        for arg in args { slots.push(self.values[arg.index()]?); }
+        let resolve = |v, slots: &[Input]| match v {
+            Input::Slot(i) => slots[i],
+            other => other,
+        };
+        self.site = self.site.or(child.site);
+        for step in &child.steps {
+            let left = resolve(step.left, &slots);
+            let value = if step.tag == BOOL_I32 {
+                left
+            } else {
+                let when = step.when.map(|flag| self.and(active, resolve(flag, &slots)));
+                self.push(step.tag, left, resolve(step.right, &slots), when)
+            };
+            slots.push(value);
+        }
+        Some(resolve(child.result, &slots))
+    }
+
     fn block(&mut self, id: BlockId, active: Input,
              edges: &HashMap<(BlockId, BlockId), Input>) -> Option<()> {
         for op in &self.f.block(id).insts {
@@ -89,6 +125,7 @@ impl Builder<'_> {
             let value = match op {
                 Inst::Const { c: MirConst::I64(n), .. } if ty == Ty::I64 => Input::Literal(*n),
                 Inst::Const { c: MirConst::Bool(v), .. } if ty == Ty::Bool => Input::Flag(*v),
+                Inst::Call { target, args, .. } => self.call(target.0, args, active)?,
                 Inst::Phi { ty: t, args, .. } if ty == *t => self.join(id, ty, args, edges)?,
                 Inst::Cmp { op, ty: Ty::I64, lhs, rhs, .. } if ty == Ty::Bool =>
                     self.push(super::compare(Ty::I64, *op).ok()?, self.get(*lhs, Ty::I64)?,
@@ -125,7 +162,7 @@ impl Builder<'_> {
         let mut edges = HashMap::new();
         if f.blocks.len() == 1 {
             self.block(f.entry, Input::Flag(true), &edges)?;
-            return self.check_return(f.entry);
+            return self.record_return(f.entry, Input::Flag(true));
         }
         let preds = f.preds();
         if !preds[0].is_empty() { return None; }
@@ -158,21 +195,38 @@ impl Builder<'_> {
                     send(*taken, yes)?;
                     send(*not_taken, no)?;
                 }
-                _ => self.check_return(id)?,
+                _ => self.record_return(id, active)?,
             }
         }
         (visited == f.blocks.len()).then_some(())
     }
 
-    fn check_return(&self, id: BlockId) -> Option<()> {
+    fn record_return(&mut self, id: BlockId, active: Input) -> Option<()> {
         let Terminator::Return { lo: Some(result), hi: None, more } = self.f.block(id).term.as_ref()?
             else { return None };
-        self.get(*result, Ty::I64)?;
+        let value = self.get(*result, Ty::I64)?;
+        // Only a nested call can feed the return value into another check.
+        if !self.needs_result {
+            self.result = Some(value);
+            return more.is_empty().then_some(());
+        }
+        let part = if matches!(active, Input::Flag(true)) {
+            value
+        } else {
+            let bit = self.push(ZEXT, active, active, None);
+            let mask = self.push(SUB, Input::Literal(0), bit, None);
+            self.and(mask, value)
+        };
+        self.result = Some(match self.result {
+            None => part,
+            Some(prev) => self.push(OR, prev, part, None),
+        });
         more.is_empty().then_some(())
     }
 }
 
-pub(super) fn guard(f: &MirFunc) -> Option<Guard> {
+fn template(f: &MirFunc, children: &HashMap<u32, Template>,
+            remaining: &mut Option<usize>, needs_result: bool) -> Option<Template> {
     if f.entry.index() != 0 || f.blocks.is_empty() || f.ret_ty != Some(Ty::I64)
         || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
@@ -180,7 +234,10 @@ pub(super) fn guard(f: &MirFunc) -> Option<Guard> {
     {
         return None;
     }
-    let mut plan = Builder { f, values: vec![None; f.types.len()], steps: Vec::new(), site: None };
+    let mut plan = Builder {
+        f, children, remaining, needs_result, result: None,
+        values: vec![None; f.types.len()], steps: Vec::new(), site: None,
+    };
     for (i, &v) in f.params.iter().enumerate() {
         let arg = Input::Slot(i);
         plan.values[v.index()] = match f.ty(v) {
@@ -191,6 +248,36 @@ pub(super) fn guard(f: &MirFunc) -> Option<Guard> {
         };
     }
     plan.walk()?;
+    Some(Template { steps: plan.steps, site: plan.site, result: plan.result? })
+}
+
+#[cfg(test)]
+fn guard(f: &MirFunc) -> Option<Guard> {
+    finish(f, template(f, &HashMap::new(), &mut Some(0), false)?)
+}
+
+pub(super) fn analyze(root: u32, bodies: &[super::NativeBody],
+                      labels: &HashMap<u32, super::Callee>) -> Result<Option<Guard>, String> {
+    // Bound total copying even for repeated diamonds in a small call graph.
+    const MAX_COPIED_STEPS: usize = 65_536;
+    let mut remaining = Some(MAX_COPIED_STEPS);
+    let mut children = HashMap::new();
+    for label in super::live_graph::order(root, bodies, labels)? {
+        let body = &bodies[labels[&label].index as usize];
+        let plan = template(&body.mir, &children, &mut remaining, label != root).ok_or_else(|| {
+            if remaining.is_none() {
+                format!("{}: nested live owner checks exceed {MAX_COPIED_STEPS} copied steps", body.name)
+            } else {
+                format!("{}: live owner requires a nontrapping scalar helper or a supported check", body.name)
+            }
+        })?;
+        if label == root { return Ok(finish(&body.mir, plan)); }
+        children.insert(label, plan);
+    }
+    Err("missing root in live helper graph".into())
+}
+
+fn finish(f: &MirFunc, plan: Template) -> Option<Guard> {
     let site = plan.site?;
     // Keep every checked operation, but only the data and conditions its
     // predicate needs. The real helper computes the final return value.

@@ -326,3 +326,40 @@ fn boolean_parameter_and_join_preserve_the_selected_path() {
         }
     }
 }
+
+#[test]
+fn nested_boolean_selects_return_value_for_later_check() {
+    // return (if enabled { x + 1 } else { x }) * 2
+    let mut child = graph(3, 4);
+    child.types[0] = Ty::Bool;
+    child.blocks[0].term = Some(branch(0, 1, 2));
+    child.blocks[1].insts = vec![literal(2, 1), bin(3, Bin::Add, 1, 2)];
+    child.blocks[1].term = Some(ret(3));
+    child.blocks[2].term = Some(ret(1));
+    child.verify().unwrap();
+    let inner = template(&child, &HashMap::new(), &mut Some(0), true).unwrap();
+    let size = inner.steps.len();
+    let children = HashMap::from([(7, inner)]);
+    let mut caller = graph(1, 5);
+    caller.types[0] = Ty::Bool;
+    caller.blocks[0].insts = vec![
+        Inst::Call {
+            dest: ValueId(2), target: compiler::native_mir::Label(7),
+            args: caller.params.clone(), dest_hi: None, dest_more: vec![],
+        },
+        literal(3, 2), bin(4, Bin::Mul, 2, 3),
+    ];
+    caller.blocks[0].term = Some(ret(4));
+    caller.verify().unwrap();
+    let mut insufficient = Some(size - 1);
+    assert!(template(&caller, &children, &mut insufficient, false).is_none());
+    assert_eq!(insufficient, None);
+    let plan = template(&caller, &children, &mut Some(size), false).unwrap();
+    let g = finish(&caller, plan).unwrap();
+    for enabled in [0, 1] {
+        for x in [i64::MIN, i64::MIN / 2 - 1, -1, 0, i64::MAX / 2, i64::MAX] {
+            let expected = x.checked_add(enabled).and_then(|n| n.checked_mul(2));
+            assert_eq!(evaluate(&g, (x, I64), (enabled, Bool)), expected.is_none());
+        }
+    }
+}

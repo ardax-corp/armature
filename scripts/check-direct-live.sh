@@ -51,7 +51,8 @@ sys.path.insert(0, "testing")
 from elf_functions import functions
 
 arch, binary, obj, fixture, source = sys.argv[1:]
-multi = fixture == "direct_live_multi"
+nested = fixture == "direct_live_nested"
+multi = nested or fixture == "direct_live_multi"
 branch = fixture == "direct_live_branch"
 checked = branch or multi or fixture == "direct_live_checked"
 machine, opcode = {"x86_64": (62, "0f0b"), "aarch64": (183, "000020d4"),
@@ -87,7 +88,10 @@ if checked:
     # call site to report the failing operation in the helper itself.
     expected["test_release"] += guards
     expected["flip"] = guards * 2
-    if branch:
+    if nested:
+        expected["increment"] = [line("return increment(j)")]
+        expected["report"] += [line("return j + 1"), line("return increment(j)")]
+    elif branch:
         expected["report"] += [11, 13, 13]
     else:
         expected["report"] += [10, 11] if multi else [10]
@@ -114,9 +118,10 @@ elif checked:
     # No length/read of the inner row before overflow, even on the second flip.
     # INT64_MAX fails at the first operation even if its wrapped result
     # would overflow the multiply as well. Case 11 fails in flip number two.
-    cases += [(123458, 1, 2)] * 2 + [(123458, 1, 4 if multi else 2)] + [(1238, 1, 2)] * 2
+    multiply = 3 if nested else 4
+    cases += [(123458, 1, 2)] * 2 + [(123458, 1, multiply if multi else 2)] + [(1238, 1, 2)] * 2
     if multi:
-        cases += [(123458, 1, 4)] * 2 + [(1238, 1, 4)] * 2
+        cases += [(123458, 1, multiply)] * 2 + [(1238, 1, multiply)] * 2
 walk = ["-DWALK_OWNER"] if arch == "x86_64" else []
 for case, record in enumerate(cases):
     result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",
@@ -144,6 +149,16 @@ sed '/return j \^ 1;/c\
         (j + 1) - 9223372036854775807\
     };' "$src" >"$work/direct_live_branch.coil"
 check_variant direct_live_branch "$work/direct_live_branch.coil"
+
+sed 's/j \^ 1/increment(j) * 3/' "$src" >"$work/direct_live_nested.coil"
+cat >>"$work/direct_live_nested.coil" <<'COIL'
+
+#[inline(never)]
+fn increment(int j) -> int {
+    return j + 1;
+}
+COIL
+check_variant direct_live_nested "$work/direct_live_nested.coil"
 
 # Exponentiation is outside the supported checks.
 sed 's/j \^ 1/j ** 3/' "$src" >"$work/trapping.coil"

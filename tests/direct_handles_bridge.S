@@ -21,6 +21,8 @@ wrap GUARD_REM_ADD, guard_rem_add
 wrap GUARD_SHIFTS, guard_shifts
 wrap GUARD_EARLY, guard_early
 wrap GUARD_NESTED, guard_nested
+wrap GUARD_PIPELINE, guard_pipeline
+wrap GUARD_ROUTE, guard_route
 #elif defined(LIVE)
 wrap LIVE_AT, live_at
 wrap LIVE_TWICE, live_twice

@@ -1857,13 +1857,14 @@ generated code releases that owner after a successful read or before
 calling the bounds failure reporter. The scalar calls require no extra
 retains or releases.
 
-The direct path accepts consecutive calls to scalar leaf functions
+The direct path accepts consecutive calls to scalar functions
 between saving the owner and the final length query or element read.
 Each helper must take scalar arguments and return one scalar. Supported
 operations include constants, integer bitwise operations, integer and
 Boolean comparisons, and forward branches that return on every path.
-The helper cannot receive the row or its saved address. Nested calls,
-loops and memory accesses inside the helper are unsupported.
+The helper cannot receive the row or its saved address. For nested calls,
+use the integer helpers described below. Loops and memory accesses
+inside a helper remain unsupported.
 
 ### Check arithmetic while a row is live
 
@@ -1902,12 +1903,22 @@ a trap. In `checked_nested`, the selected branch supplies a value to
 a final multiplication. Overflow in that multiplication is reported
 at its own site.
 
+Helpers can call other helpers directly. For example, `checked_pipeline`
+calls `checked_div(a, b)`, passes its result to `checked_sum_mul` and
+subtracts `a`. A division failure is reported inside `checked_div`,
+with `checked_pipeline` still on the stack. In `checked_route(1, 0)`
+the zero branch calls only `checked_mul(1, 2)`, so the index is 2.
+Nested calls accept I64 and Boolean arguments and return one I64.
+Keep the call graph acyclic. To bound compiler memory for repeated
+calls, the host rejects plans that copy more than 65,536 arithmetic
+and control steps across nested calls for one outer helper.
+
 Run the [test caller](../tests/direct_guards.c) on Linux x86-64 after
 [building the host](#build-and-try-the-rust-host).
 
 ```sh
 roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
-roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested"
+roots="$roots,guard_sum_mul,guard_div_rem,guard_rem_add,guard_shifts,guard_early,guard_nested,guard_pipeline,guard_route"
 target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
     adapters/fixtures/direct_guards.coil "$roots" x86_64 report --typed \
     --array-len test_length --array-borrow test_borrow --array-read test_read \
@@ -1922,7 +1933,7 @@ run `scripts/check-direct-guards.sh`. Several consecutive calls can each
 contain multiple checks. A checked helper must return an I64 on every
 path. Branches can test Boolean parameters or integer comparisons.
 The direct path supports acyclic control flow and joins of I64 and
-Boolean values. Loops, exponentiation, nested calls and unwinding
+Boolean values. Loops, exponentiation, recursive calls and unwinding
 through runtime hooks remain unsupported.
 
 ### Write scalar vectors directly

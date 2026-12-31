@@ -35,8 +35,7 @@ pub(super) fn plan(f: &MirFunc, read: &OwnedRead, calls: &mut Calls) -> Result<V
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let check = if live_calls::safe(&body.mir) { None } else {
-                    Some(live_guard::guard(&body.mir).ok_or_else(|| format!(
-                        "{}: live owner requires a nontrapping scalar helper or a supported check", body.name))?)
+                    live_guard::analyze(target.0, calls.bodies, &calls.labels)?
                 };
                 entry.insert(check)
             }

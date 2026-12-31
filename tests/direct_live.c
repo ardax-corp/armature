@@ -13,7 +13,21 @@ extern H live_twice(H, H, H);
 extern H live_join(_Bool, H, H);
 
 #ifdef WALK_OWNER
+#ifdef NESTED_LIVE
+extern H increment(H);
+extern H flip(H);
+static int helper_frames;
+#endif
 static int generated_frame(uintptr_t pc) {
+#ifdef NESTED_LIVE
+    if (pc == (uintptr_t)increment) {
+        if (helper_frames != 2) __builtin_trap();
+        --helper_frames;
+    } else if (pc == (uintptr_t)flip) {
+        if (helper_frames != 1) __builtin_trap();
+        --helper_frames;
+    }
+#endif
     return pc == (uintptr_t)live_at || pc == (uintptr_t)live_twice || pc == (uintptr_t)live_join;
 }
 #include "walk_owner.h"
@@ -93,7 +107,14 @@ void test_release(H h) {
 extern void write_report(const H *);
 H report(H reason, H site) {
 #if defined(WALK_OWNER) && defined(CHECKED_LIVE) && BAD_LIVE >= 9
+#ifdef NESTED_LIVE
+    // Addition fails inside increment, multiplication in its caller flip.
+    helper_frames = site == 2 ? 2 : 1;
+#endif
     check_stack();
+#ifdef NESTED_LIVE
+    if (helper_frames) __builtin_trap();
+#endif
 #endif
     if (owners) __builtin_trap();
     H result[] = {events, reason, site};

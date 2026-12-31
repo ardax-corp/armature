@@ -10,6 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 
 #[path = "live_edges.rs"]
 mod live_edges;
+#[path = "live_graph.rs"]
+mod live_graph;
 #[path = "live_guard.rs"]
 mod live_guard;
 #[path = "live_calls.rs"]

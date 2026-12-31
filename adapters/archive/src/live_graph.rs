@@ -1,0 +1,144 @@
+//! Order direct helpers for bottom-up guard construction. MIR verification
+//! covers local operands. Cross-body signatures must agree at every call.
+use super::{Callee, Inst, MirFunc, NativeBody, Ty};
+use std::collections::HashMap;
+
+pub(super) fn order(
+    root: u32, bodies: &[NativeBody], labels: &HashMap<u32, Callee>,
+) -> Result<Vec<u32>, String> {
+    let lookup = |label: u32| {
+        let callee = labels.get(&label).ok_or_else(|| format!("missing call target {label}"))?;
+        let body = bodies.get(callee.index as usize)
+            .ok_or_else(|| format!("missing scalar helper {label}"))?;
+        Ok::<_, String>((callee, &body.mir))
+    };
+    // Keep one resumable instruction cursor per active function instead of
+    // copying adjacency lists or recursing on the host call stack.
+    fn frame(label: u32, f: &MirFunc) -> (u32, &MirFunc, impl Iterator<Item = &Inst>) {
+        (label, f, f.blocks.iter().flat_map(|b| &b.insts))
+    }
+    let mut first = frame(root, lookup(root)?.1);
+    // Common leaf case needs neither a traversal stack nor a visit map.
+    let Some(call) = first.2.find(|inst| matches!(inst, Inst::Call { .. })) else {
+        return Ok(vec![root]);
+    };
+    let mut pending = Some(call);
+    let mut stack = vec![first];
+    let mut finished = HashMap::from([(root, false)]);
+    let mut result = Vec::new();
+    while let Some((label, caller, cursor)) = stack.last_mut() {
+        let Some(inst) = pending.take().or_else(|| cursor.next()) else {
+            result.push(*label);
+            finished.insert(*label, true);
+            stack.pop();
+            continue;
+        };
+        let Inst::Call { dest, dest_hi, dest_more, target, args } = inst else { continue };
+        let (callee, f) = lookup(target.0)?;
+        if dest_hi.is_some() || !dest_more.is_empty() || caller.ty(*dest) != Ty::I64
+            || callee.result != Ty::I64 || callee.high.is_some()
+            || f.ret_ty != Some(Ty::I64) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+            || args.len() != f.params.len()
+            || args.iter().zip(&f.params).any(|(&arg, &param)| {
+                let ty = caller.ty(arg);
+                !matches!(ty, Ty::I64 | Ty::Bool) || ty != f.ty(param)
+            })
+        {
+            return Err(format!("{}: nested helper signature mismatch at {dest}", caller.name));
+        }
+        match finished.get(&target.0) {
+            Some(true) => continue,
+            Some(false) => return Err(format!("{}: recursive live owner helper", f.name)),
+            None => {
+                finished.insert(target.0, false);
+                stack.push(frame(target.0, f));
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compiler::native_mir::{Label, Terminator, ValueId};
+
+    fn helper(label: u32, calls: &[u32]) -> NativeBody {
+        let mut f = MirFunc::new("helper");
+        f.params = vec![ValueId(0), ValueId(1)];
+        f.types = vec![Ty::I64, Ty::Bool];
+        f.ret_ty = Some(Ty::I64);
+        let mut result = ValueId(0);
+        for &target in calls {
+            result = ValueId(f.types.len() as u32);
+            f.types.push(Ty::I64);
+            f.blocks[0].insts.push(Inst::Call {
+                dest: result, dest_hi: None, dest_more: vec![], target: Label(target),
+                args: f.params.clone(),
+            });
+        }
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(result), hi: None, more: vec![] });
+        NativeBody { name: f.name.clone(), entry: Some(Label(label)), mir: f }
+    }
+
+    fn labels(bodies: &[NativeBody]) -> HashMap<u32, Callee> {
+        bodies.iter().enumerate().map(|(i, b)| (b.entry.unwrap().0, Callee {
+            index: i as i64, result: b.mir.ret_ty.unwrap(), high: b.mir.ret_hi_ty, option_tag: false,
+        })).collect()
+    }
+
+    #[test]
+    fn diamond_emits_each_reachable_helper_once_before_its_callers() {
+        let bodies = [
+            helper(38, &[4]), helper(4, &[]), helper(1, &[38, 6, 38]),
+            helper(6, &[4]), helper(5, &[5]),
+        ];
+        for b in &bodies { b.mir.verify().unwrap(); }
+        assert_eq!(order(1, &bodies, &labels(&bodies)).unwrap(), [4, 38, 6, 1]);
+        assert_eq!(order(4, &bodies, &labels(&bodies)).unwrap(), [4]);
+    }
+
+    #[test]
+    fn deep_chain_needs_no_host_recursion() {
+        let mut bodies: Vec<_> = (0..4096).map(|i| helper(i, &[i + 1])).collect();
+        bodies.push(helper(4096, &[]));
+        let postorder = order(0, &bodies, &labels(&bodies)).unwrap();
+        assert!(postorder.into_iter().eq((0..=4096).rev()));
+    }
+
+    #[test]
+    fn rejects_recursion_and_missing_labels() {
+        let bodies = [helper(1, &[1]), helper(2, &[3]), helper(3, &[2]), helper(4, &[5])];
+        let mut labels = labels(&bodies);
+        for root in 1..=5 { assert!(order(root, &bodies, &labels).is_err()); }
+        labels.get_mut(&1).unwrap().index = -1;
+        assert!(order(1, &bodies, &labels).is_err());
+    }
+
+    #[test]
+    fn validates_every_call_even_to_an_already_visited_helper() {
+        let check = |mutate: fn(&mut [NativeBody; 2])| {
+            let mut bodies = [helper(1, &[2, 2]), helper(2, &[])];
+            mutate(&mut bodies);
+            assert!(order(1, &bodies, &labels(&bodies)).is_err());
+        };
+        check(|b| if let Inst::Call { args, .. } = &mut b[0].mir.blocks[0].insts[1] {
+            args.swap(0, 1);
+        });
+        check(|b| if let Inst::Call { args, .. } = &mut b[0].mir.blocks[0].insts[1] {
+            args.pop();
+        });
+        check(|b| if let Inst::Call { dest_hi, .. } = &mut b[0].mir.blocks[0].insts[1] {
+            *dest_hi = Some(ValueId(0));
+        });
+        check(|b| if let Inst::Call { dest_more, .. } = &mut b[0].mir.blocks[0].insts[1] {
+            dest_more.push(ValueId(0));
+        });
+        check(|b| b[0].mir.types[3] = Ty::Bool);
+        check(|b| b[1].mir.ret_ty = Some(Ty::Bool));
+        check(|b| b[1].mir.ret_hi_ty = Some(Ty::I64));
+        check(|b| b[1].mir.ret_more_tys.push(Ty::I64));
+        check(|b| for body in b { body.mir.types[1] = Ty::F64; });
+        check(|b| for body in b { body.mir.types[1] = Ty::HeapRef; });
+    }
+}

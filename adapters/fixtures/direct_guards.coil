@@ -147,6 +147,31 @@ fn guard_nested(Vec<Vec<int>> rows, int a, int b) -> int {
     return fetch_row(rows, 0)[checked_nested(a, b)];
 }
 
+#[inline(never)]
+fn checked_pipeline(int a, int b) -> int {
+    let quotient = checked_div(a, b);
+    let product = checked_sum_mul(quotient, b);
+    return product - a;
+}
+
+#[inline(never)]
+fn guard_pipeline(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_pipeline(a, b)];
+}
+
+#[inline(never)]
+fn checked_route(int a, int b) -> int {
+    if b == 0 {
+        return checked_mul(a, 2);
+    }
+    return checked_pipeline(a, b);
+}
+
+#[inline(never)]
+fn guard_route(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_route(a, b)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_add(rows, 1, 1).show())?;
@@ -162,4 +187,6 @@ fn main() {
     println(guard_shifts(rows, 1, 1).show())?;
     println(guard_early(rows, 1, 1).show())?;
     println(guard_nested(rows, 1, 0).show())?;
+    println(guard_pipeline(rows, 1, 1).show())?;
+    println(guard_route(rows, 1, 0).show())?;
 }

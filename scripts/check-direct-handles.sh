@@ -259,10 +259,10 @@ mixed_link -DLIVE -DRETURNED -DELEMENTS
 # Run each checked helper with the real runtime's row-sharing hooks.
 src=adapters/fixtures/direct_guards.coil
 args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
-names=(guard_add guard_sub guard_div guard_rem guard_left guard_right guard_mul guard_sum_mul guard_div_rem guard_rem_add guard_shifts guard_early guard_nested)
+names=(guard_add guard_sub guard_div guard_rem guard_left guard_right guard_mul guard_sum_mul guard_div_rem guard_rem_add guard_shifts guard_early guard_nested guard_pipeline guard_route)
 roots=$(IFS=,; echo "${names[*]}")
 "$host" --source --root "$stdlib" "$src" "$roots" x86_64 "${hooks[@]}" \
     --optimize --unwind-tables --debug-lines >"$work/x86_64.o"
-macros=(GUARD_ADD GUARD_SUB GUARD_DIV GUARD_REM GUARD_LEFT GUARD_RIGHT GUARD_MUL GUARD_SUM_MUL GUARD_DIV_REM GUARD_REM_ADD GUARD_SHIFTS GUARD_EARLY GUARD_NESTED)
-counts='borrows 13 reads 13 retains 26 releases 26 lengths 26'
+macros=(GUARD_ADD GUARD_SUB GUARD_DIV GUARD_REM GUARD_LEFT GUARD_RIGHT GUARD_MUL GUARD_SUM_MUL GUARD_DIV_REM GUARD_REM_ADD GUARD_SHIFTS GUARD_EARLY GUARD_NESTED GUARD_PIPELINE GUARD_ROUTE)
+counts='borrows 15 reads 15 retains 30 releases 30 lengths 30'
 mixed_link -DGUARDS -DRETURNED -DELEMENTS

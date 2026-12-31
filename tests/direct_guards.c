@@ -17,6 +17,8 @@ extern H guard_rem_add(H, H, H);
 extern H guard_shifts(H, H, H);
 extern H guard_early(H, H, H);
 extern H guard_nested(H, H, H);
+extern H guard_pipeline(H, H, H);
+extern H guard_route(H, H, H);
 extern void write_report(const H *);
 
 // A synthetic row can accept any nonnegative index below INT64_MAX.
@@ -140,6 +142,19 @@ int main(int argc, char **argv) {
         case 'W': guard_nested(ROWS, INT64_C(1) << 62, 0); break;
         case 'X': guard_nested(ROWS, -2, 1); break;
         case 'Y': guard_nested(ROWS, 0, -1); break;
+        // The division or checked_sum_mul can fail before subtraction.
+        // In 3 the wrapped product would also overflow the subtraction.
+        case '0': guard_pipeline(ROWS, INT64_MIN, 0); break;
+        case '1': guard_pipeline(ROWS, INT64_MIN, -1); break;
+        case '2': guard_pipeline(ROWS, INT64_MAX, 1); break;
+        case '3': guard_pipeline(ROWS, INT64_MAX, 2); break;
+        case '4': guard_pipeline(ROWS, INT64_MIN, 3037000500LL); break;
+        // Reaching a deeper callee must preserve its site and reason.
+        case '5': guard_route(ROWS, INT64_MAX, 0); break;
+        case '6': guard_route(ROWS, INT64_MAX, 2); break;
+        case '7': guard_route(ROWS, INT64_MIN, 3037000500LL); break;
+        case '8': guard_route(ROWS, -2, 0); break;
+        case '9': guard_route(ROWS, INT64_MIN, -1); break;
         }
         return 1;
     }
@@ -175,6 +190,13 @@ int main(int argc, char **argv) {
         if (!success(guard_nested(ROWS, INT64_MAX, -INT64_MAX), 0)) return 26;
         if (!success(guard_nested(ROWS, INT64_MIN, -3), 6148914691236517204LL)) return 27;
         if (!success(guard_nested(ROWS, -13, -2), 12)) return 28;
+        if (!success(guard_pipeline(ROWS, -12, -5), 27)) return 29;
+        if (!success(guard_pipeline(ROWS, INT64_MIN, 2), 4)) return 30;
+        // Neither the skipped pipeline division nor the skipped multiply
+        // may consume the row or raise an arithmetic failure.
+        if (!success(guard_route(ROWS, 7, 0), 14)) return 31;
+        if (!success(guard_route(ROWS, INT64_MAX - 1, 1), 1)) return 32;
+        if (!success(guard_route(ROWS, INT64_MIN, 2), 4)) return 33;
     }
     return 0;
 }
