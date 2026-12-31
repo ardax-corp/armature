@@ -1,5 +1,6 @@
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::is_comparison;
+use armature::overflow::candidate;
 use armature::preserve::function_plan;
 use armature::machine::Machine;
 use armature::builtins::native_machine as machine;
@@ -167,6 +168,22 @@ fn check_block(
     return check_with(t, b, graph, regs, frame, saved, [], true, 0);
 }
 
+// The final comparison of a fused checked operation has no resident
+// operands. Only the canonical helper sequence may disappear this way.
+fn overflow_result(Native t, Block block, Vec<int> regs) -> int {
+    if let Exit::Branch(cond, yes, no) = block.exit {
+        let params = block.params.len();
+        if cond >= params && regs[cond] == -1 {
+            if let Node::Apply(_, a, b) = block.nodes[cond - params] {
+                if regs[a] == -1 && regs[b] == -1 {
+                    return candidate(machine(t), block, cond, yes, no);
+                }
+            }
+        }
+    }
+    return -1;
+}
+
 fn check_with(
     Native t,
     Block b,
@@ -184,7 +201,12 @@ fn check_with(
        frame % 16 != 0 {
         raise "invalid layout size";
     }
-    let needs_scratch = frame > 0;
+    let low = if graph {
+        overflow_result(t, b, regs)
+    } else {
+        -1
+    };
+    let needs_scratch = frame > 0 || low >= 0;
     for loc in regs {
         if loc == REMATERIALIZE {
             needs_scratch = true;
@@ -258,6 +280,11 @@ fn check_with(
     }
     let call = 0;
     for node in b.nodes {
+        // Fused arithmetic runs at the branch, after any site literals.
+        if id == low {
+            id += 1;
+            continue;
+        }
         let dst = regs[id];
         if dst == FOLDED {
             if id + 1 >= regs.len() || match_address(b.nodes, b.params.len(), id + 1).is_none() {
@@ -541,7 +568,29 @@ fn check_with(
         Exit::TrapAt(r, s, _, _) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, [])?,
         Exit::Jump(e) => check_edge(t, e, regs, cells, args, plans)?,
         Exit::Branch(cond, yes, no) => {
-            if regs[cond] == -1 && cond >= b.params.len() {
+            if low >= 0 {
+                for helper in (low + 1)..(cond + 1) {
+                    if regs[helper] != -1 {
+                        raise "partially deferred overflow check";
+                    }
+                }
+                if let Node::Apply(_, x, y) = b.nodes[low - b.params.len()] {
+                    read(cells, regs, x)?;
+                    read(cells, regs, y)?;
+                    let dst = regs[low];
+                    if dst < 0 ||
+                       dst >= FIRST_SLOT ||
+                       regs[x] >= FIRST_SLOT ||
+                       regs[y] >= FIRST_SLOT ||
+                       dst == regs[x] ||
+                       dst == regs[y] {
+                        raise "invalid overflow registers";
+                    }
+                    cells[dst] = low;
+                } else {
+                    raise "missing overflow arithmetic";
+                }
+            } else if regs[cond] == -1 && cond >= b.params.len() {
                 match b.nodes[cond - b.params.len()] {
                     Node::Apply(op, a, rhs) => {
                         if !is_comparison(op) {

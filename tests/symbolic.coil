@@ -1,4 +1,7 @@
 use armature::calls::arrange;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::ir::Extension;
 use armature::scalar_graph::transfer_words;
 use armature::branches::MoveSink;
 use armature::branches::parallel;
@@ -263,5 +266,41 @@ test("short calls keep the pointer after the used register prefix") {
         assert!(state.cells[a] == b && state.cells[b] == b && state.cells[p] == a);
         arrange(state, target, [], -1, [], 0);
         assert!(state.cells[a] == b && state.cells[p] == a);
+    }
+}
+
+test("deferred overflow reads both inputs after the site and writes its result before both edges") {
+    let w = Width::I64;
+    let t = Native::SystemV64;
+    for kind in [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul] {
+        let b = Block::new([w, w]);
+        let (low, cond) = checked_arithmetic(b, w, Extension::Signed, kind, 0, 1);
+        let site = b.push(Node::Const(w, 123));
+        b.exit = Exit::Branch(cond, new Edge(1, [site]), new Edge(2, [low]));
+        let regs: Vec<int> = [7, 6, 2];
+        while regs.len() <= cond {
+            regs.push(-1);
+        }
+        regs.push(1);
+        assert!(check_block(t, b, true, regs, 0, []).is_ok());
+        // No source can be overwritten by the intervening site literal.
+        // Sharing the result's home would instead destroy the failure edge.
+        for bad in [7, 6, 2] {
+            regs[site] = bad;
+            assert!(check_block(t, b, true, regs, 0, []).is_err());
+        }
+        regs[site] = 1;
+        // The branch needs a distinct, non-scratch register for the low word.
+        for bad in [7, 6, 10, FIRST_SLOT, -1] {
+            regs[low] = bad;
+            assert!(check_block(t, b, true, regs, 16, []).is_err());
+        }
+        regs[low] = 2;
+        regs[0] = FIRST_SLOT;
+        assert!(check_block(t, b, true, regs, 16, []).is_err());
+        regs[0] = 7;
+        // Missing operands of a different comparison are still an error.
+        b.nodes[cond - b.params.len()] = Node::Apply(Binary::Eq, cond - 1, cond - 2);
+        assert!(check_block(t, b, true, regs, 0, []).is_err());
     }
 }
