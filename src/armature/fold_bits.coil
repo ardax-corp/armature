@@ -1,10 +1,18 @@
 // Constant evaluation independent of the host ISA or enabled target features.
-use arith::Wrapping;
+use arith::{INT_MAX, Wrapping};
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::simplify::signed_value;
 
 const LOW32 = 0xffffffff;
+
+// Unsigned right shift by a distance in 0..63.
+fn logical(int x, int n) -> int {
+    if n == 0 {
+        return x;
+    }
+    return (x >> n) & (INT_MAX >> (n - 1));
+}
 
 // Count in pairs, then nibbles, then bytes. The product's top byte
 // sums all eight counts and never exceeds 64.

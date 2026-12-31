@@ -1,0 +1,106 @@
+// One function per operand pair. Serialize each folded literal directly so
+// this check exercises the pass independently of any target's I128 lowering.
+use armature::Code;
+use armature::fold::fold_constants;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::transform;
+use conv::parse_int;
+use env::args;
+use io::file::read_text;
+use io::stdout;
+use io::sync::write_all;
+use text::Searchable;
+
+fn operand(int lo, int hi, bool short) -> Node {
+    return if short {
+        Node::Const(Width::I128, lo)
+    } else {
+        Node::WideConst(lo, hi)
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let ops: Vec<Binary> = [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Eq,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::Ne,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+        Binary::RotL,
+        Binary::RotR,
+        Binary::DivS,
+        Binary::DivU,
+        Binary::RemS,
+        Binary::RemU,
+        Binary::MulHighS,
+        Binary::MulHighU,
+    ];
+    let rows = read_text(argv[1]).unwrap_or("").split("\n");
+    for row in rows {
+        let words = row.split(" ");
+        if words.len() != 5 {
+            raise "expected four limbs and a literal mask";
+        }
+        let mask = parse_int(words[4])?;
+        let f = Function::new(Vec::new(), Width::I128);
+        let x = f.push(operand(parse_int(words[0])?, parse_int(words[1])?, (mask & 1) != 0));
+        let y = f.push(operand(parse_int(words[2])?, parse_int(words[3])?, (mask & 2) != 0));
+        for op in ops {
+            let _ = f.push(Node::Apply(op, x, y));
+        }
+        // Exercise propagation from the first two folded nodes.
+        f.output = f.push(Node::Apply(Binary::Mul, 2, 3));
+        let folded = match transform(f, fold_constants) {
+            Ok(result) => result,
+            Err(_) => {
+                raise "invalid folded function for " + row;
+            },
+        };
+        let out = Code::reserve(16 * (ops.len() + 1));
+        for i in 0..(ops.len() + 1) {
+            let comparison = i < ops.len() && is_comparison(ops[i]);
+            let node = folded.nodes[i + 2];
+            let (lo, hi, width) = match node {
+                Node::WideConst(a, b) => (a, b, Width::I128),
+                Node::Const(w, v) => {
+                    if w != Width::I32 {
+                        raise "expected comparison or two limbs";
+                    }
+                    (v, 0, w)
+                },
+                default => {
+                    raise "expected folded literal at operation " + i.show() + " for " + row;
+                },
+            };
+            if comparison != (width == Width::I32) {
+                raise "wrong literal width";
+            }
+            out.word(lo);
+            out.word(lo >> 32);
+            out.word(hi);
+            out.word(hi >> 32);
+        }
+        if write_all(stdout(), out.finish()).is_err() {
+            raise "cannot write folded values";
+        }
+    }
+}

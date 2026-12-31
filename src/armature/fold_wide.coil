@@ -1,0 +1,122 @@
+// Constant evaluation on two little-endian words. Only the low seven
+// bits of a shift count are used. Comparisons return a scalar I32.
+use arith::{Wrapping, INT_MIN};
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::is_division;
+use armature::ir::is_shift;
+use armature::fold_div128::divide128;
+use armature::fold_shift128::shift128;
+use armature::simplify::compare;
+
+fn limbs(Node node) -> Option<(int, int)> {
+    return match node {
+        Node::WideConst(lo, hi) => Some((lo, hi)),
+        Node::Const(Width::I128, x) => Some((x, x >> 63)),
+        default => None,
+    };
+}
+
+fn upper(int x) -> int {
+    return (x >> 32) & 0xffffffff;
+}
+
+// The high half of a full unsigned product, using four 32-bit products.
+// Each cross product plus the incoming carry fits in an unsigned word.
+fn high64(int x, int y) -> int {
+    let a = x & 0xffffffff;
+    let b = upper(x);
+    let c = y & 0xffffffff;
+    let d = upper(y);
+    let left = b.wrapping_mul(c).wrapping_add(upper(a.wrapping_mul(c)));
+    let right = a.wrapping_mul(d).wrapping_add(left & 0xffffffff);
+    return b.wrapping_mul(d).wrapping_add(upper(left)).wrapping_add(upper(right));
+}
+
+// Unsigned less-than gives the carry after addition and the borrow
+// before subtraction.
+fn less(int a, int b) -> int {
+    if (a ^ INT_MIN) < (b ^ INT_MIN) {
+        return 1;
+    }
+    return 0;
+}
+
+fn product(Binary op, int a, int ah, int b, int bh) -> Node {
+    let left = ah.wrapping_mul(b);
+    let right = a.wrapping_mul(bh);
+    let middle = high64(a, b);
+    let partial = middle.wrapping_add(left);
+    let word = partial.wrapping_add(right);
+    if op == Binary::Mul {
+        return Node::WideConst(a.wrapping_mul(b), word);
+    }
+
+    // Add the carries from word 1 into word 2, then accumulate the
+    // upper halves of both cross products and the full high product.
+    let carry = less(partial, middle) + less(word, partial);
+    let x = high64(ah, b).wrapping_add(carry);
+    let y = x.wrapping_add(high64(a, bh));
+    let low = y.wrapping_add(ah.wrapping_mul(bh));
+    let high = high64(ah, bh).wrapping_add(less(x, carry) + less(y, x) + less(low, y));
+
+    // For a negative input, interpreting its unsigned bits as signed
+    // subtracts 2^128. Correct only the high half of the product.
+    if op == Binary::MulHighS {
+        if ah < 0 {
+            high = high.wrapping_sub(bh).wrapping_sub(less(low, b));
+            low = low.wrapping_sub(b);
+        }
+        if bh < 0 {
+            high = high.wrapping_sub(ah).wrapping_sub(less(low, a));
+            low = low.wrapping_sub(a);
+        }
+    }
+    return Node::WideConst(low, high);
+}
+
+fn comparison(Binary op, int a, int ah, int b, int bh) -> bool {
+    if ah != bh {
+        return compare(op, ah, bh);
+    }
+    // When high words tie, low words always compare unsigned.
+    if op == Binary::LtS || op == Binary::LeS || op == Binary::GtS || op == Binary::GeS {
+        return compare(op, a ^ INT_MIN, b ^ INT_MIN);
+    }
+    return compare(op, a, b);
+}
+
+fn binary128(Binary op, int a, int ah, int b, int bh) -> Option<Node> {
+    if is_comparison(op) {
+        let bit = if comparison(op, a, ah, b, bh) {
+            1
+        } else {
+            0
+        };
+        return Some(Node::Const(Width::I32, bit));
+    }
+    if is_shift(op) {
+        return Some(shift128(op, a, ah, b));
+    }
+    if is_division(op) {
+        return Some(divide128(op, a, ah, b, bh));
+    }
+    return match op {
+        Binary::Add => {
+            let sum = a.wrapping_add(b);
+            Some(Node::WideConst(sum, ah.wrapping_add(bh).wrapping_add(less(sum, a))))
+        },
+        Binary::Sub => Some(
+            Node::WideConst(a.wrapping_sub(b), ah.wrapping_sub(bh).wrapping_sub(less(a, b))),
+        ),
+        Binary::Mul => Some(product(op, a, ah, b, bh)),
+        Binary::MulHighS => Some(product(op, a, ah, b, bh)),
+        Binary::MulHighU => Some(product(op, a, ah, b, bh)),
+        Binary::And => Some(Node::WideConst(a & b, ah & bh)),
+        Binary::Or => Some(Node::WideConst(a | b, ah | bh)),
+        Binary::Xor => Some(Node::WideConst(a ^ b, ah ^ bh)),
+        default => None,
+    };
+}

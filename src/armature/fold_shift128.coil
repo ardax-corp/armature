@@ -1,0 +1,48 @@
+use armature::fold_bits::logical;
+use armature::ir::Binary;
+use armature::ir::Node;
+
+/// Evaluate a verified I128 shift or rotate using the seven low count bits.
+fn shift128(Binary op, int lo, int hi, int count) -> Node {
+    let n = count & 127;
+    let rotate = op == Binary::RotL || op == Binary::RotR;
+    if op == Binary::RotR {
+        n = (128 - n) & 127;
+    }
+    // Move whole words first. This keeps both residual shifts below 64,
+    // including when rotating exactly one word or shifting a negative value.
+    if n >= 64 {
+        n -= 64;
+        if rotate {
+            let old = lo;
+            lo = hi;
+            hi = old;
+        } else if op == Binary::Shl {
+            hi = lo;
+            lo = 0;
+        } else {
+            lo = hi;
+            hi = if op == Binary::ShrS {
+                hi >> 63
+            } else {
+                0
+            };
+        }
+    }
+    if n == 0 {
+        return Node::WideConst(lo, hi);
+    }
+    if op == Binary::Shl || rotate {
+        let low = lo << n;
+        if rotate {
+            low = low | logical(hi, 64 - n);
+        }
+        return Node::WideConst(low, (hi << n) | logical(lo, 64 - n));
+    }
+    let high = if op == Binary::ShrS {
+        hi >> n
+    } else {
+        logical(hi, n)
+    };
+    return Node::WideConst(logical(lo, n) | (hi << (64 - n)), high);
+}

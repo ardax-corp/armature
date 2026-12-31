@@ -1,7 +1,11 @@
 // Fold verified, block-local expressions in definition order. Keep the
 // original IDs so later guards and observable operations stay in place.
-use arith::{Wrapping, INT_MIN, INT_MAX};
+use arith::{Wrapping, INT_MIN};
 use armature::fold_bits::unary_bits;
+use armature::fold_bits::logical;
+use armature::fold_wide::binary128;
+use armature::fold_wide::high64;
+use armature::fold_wide::limbs;
 use armature::ir::Unary;
 use armature::ir::Extension;
 use armature::graph::Graph;
@@ -19,13 +23,6 @@ use armature::simplify::compare;
 use armature::simplify::signed_value;
 
 const MASK32 = 4294967295;
-
-fn logical(int x, int n) -> int {
-    if n == 0 {
-        return x;
-    }
-    return (x >> n) & (INT_MAX >> (n - 1));
-}
 
 fn unsigned(Width w, int x) -> int {
     if w == Width::I32 {
@@ -52,19 +49,6 @@ fn shift(Binary op, Width w, int x, int y) -> int {
         Binary::RotL => (x << n) | logical(u, bits - n),
         default => logical(u, n) | (x << (bits - n)),
     };
-}
-
-// The high half of a full unsigned product, using four 32-bit products.
-// Each cross product plus the incoming carry fits in an unsigned word.
-fn high64(int x, int y) -> int {
-    let a = x & MASK32;
-    let b = logical(x, 32);
-    let c = y & MASK32;
-    let d = logical(y, 32);
-    let carry = logical(a.wrapping_mul(c), 32);
-    let left = b.wrapping_mul(c).wrapping_add(carry);
-    let right = a.wrapping_mul(d).wrapping_add(left & MASK32);
-    return b.wrapping_mul(d).wrapping_add(logical(left, 32)).wrapping_add(logical(right, 32));
 }
 
 fn high(Binary op, Width w, int x, int y) -> int {
@@ -186,14 +170,6 @@ fn bitcast(Width w, int x) -> Option<Node> {
     };
 }
 
-fn limbs(Node node) -> Option<(int, int)> {
-    return match node {
-        Node::WideConst(lo, hi) => Some((lo, hi)),
-        Node::Const(Width::I128, x) => Some((x, x >> 63)),
-        default => None,
-    };
-}
-
 fn wide_unary(Unary op, int lo, int hi) -> Node {
     let w = Width::I64;
     if op == Unary::ByteSwap {
@@ -243,51 +219,24 @@ fn unary(Unary op, Node src) -> Option<Node> {
     return None;
 }
 
-fn wide_comparison(Binary op, Node a, Node b) -> Option<Node> {
-    if let Some(lo_pair) = limbs(a) {
-        let (lo, hi) = lo_pair;
-        if let Some(other_pair) = limbs(b) {
-            let (other, top) = other_pair;
-            // When high words tie, low words always compare unsigned.
-            let signed = op == Binary::LtS ||
-                         op == Binary::LeS ||
-                         op == Binary::GtS ||
-                         op == Binary::GeS;
-            let bias = if signed {
-                INT_MIN
-            } else {
-                0
-            };
-            let result = if hi == top {
-                compare(op, lo ^ bias, other ^ bias)
-            } else {
-                compare(op, hi, top)
-            };
-            return Some(
-                Node::Const(
-                    Width::I32,
-                    if result {
-                        1
-                    } else {
-                        0
-                    },
-                ),
-            );
-        }
-    }
-    return None;
-}
-
 fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
     if let Node::Apply(op, a, b) = node {
         if a >= base && b >= base {
-            if let Node::Const(w, x) = nodes[a - base] {
-                if let Node::Const(_, y) = nodes[b - base] {
-                    return binary(op, w, signed_value(w, x), signed_value(w, y));
+            let left = nodes[a - base];
+            if let Node::Const(w, x) = left {
+                if w != Width::I128 {
+                    if let Node::Const(_, y) = nodes[b - base] {
+                        return binary(op, w, signed_value(w, x), signed_value(w, y));
+                    }
+                    return None;
                 }
             }
-            if is_comparison(op) {
-                return wide_comparison(op, nodes[a - base], nodes[b - base]);
+            if let Some(first) = limbs(left) {
+                if let Some(second) = limbs(nodes[b - base]) {
+                    let (lo, hi) = first;
+                    let (other, top) = second;
+                    return binary128(op, lo, hi, other, top);
+                }
             }
         }
         return None;

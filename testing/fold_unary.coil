@@ -74,6 +74,37 @@ fn batch(Vec<int> inputs) -> Function {
             offset = record(f, Width::I32, test, offset);
         }
     }
+    // A small number of non-power divisors exercises both the runtime
+    // division loop and its complete removal by the literal pass.
+    for (a, ah, b, bh) in [
+        (-1, -1, -1, -1),
+        (0, 1 << 63, -1, -1),
+        (-1, 1, 0, 0),
+        (1, -4, -3, 0),
+        (-1, (1 << 62) + 1, -7, -2),
+    ] {
+        let x = f.push(Node::WideConst(a, ah));
+        let y = f.push(Node::WideConst(b, bh));
+        for op in [
+            Binary::Add,
+            Binary::Sub,
+            Binary::Mul,
+            Binary::MulHighU,
+            Binary::MulHighS,
+            Binary::DivU,
+            Binary::RemU,
+            Binary::DivS,
+            Binary::RemS,
+            Binary::RotR,
+            Binary::ShrS,
+        ] {
+            let result = f.push(Node::Apply(op, x, y));
+            for index in [0, 1] {
+                let limb = f.push(Node::Word(result, index));
+                offset = record(f, Width::I64, limb, offset);
+            }
+        }
+    }
     return f;
 }
 

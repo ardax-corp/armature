@@ -1,0 +1,125 @@
+use arith::{INT_MIN, INT_MAX, Wrapping};
+use armature::fold_div128::divide128;
+use armature::ir::Binary;
+use armature::ir::Node;
+use tests::assert;
+
+test("zero divisors preserve every remainder bit even for negative signed inputs") {
+    for (lo, hi) in [(0, 0), (17, -8), (0, INT_MIN), (INT_MIN, INT_MAX), (-1, -1)] {
+        for op in [Binary::DivU, Binary::DivS] {
+            assert!(divide128(op, lo, hi, 0, 0) == Node::WideConst(-1, -1));
+        }
+        for op in [Binary::RemU, Binary::RemS] {
+            assert!(divide128(op, lo, hi, 0, 0) == Node::WideConst(lo, hi));
+        }
+    }
+}
+
+test("signed division truncates toward zero, including minimum and cross-limb borrows") {
+    for (lo, hi, d, e, qlo, qhi, rlo, rhi) in [
+        (0, INT_MIN, -1, -1, 0, INT_MIN, 0, 0),
+        (0, INT_MIN, 0, INT_MIN, 1, 0, 0, 0),
+        (0, INT_MIN, 3, 0, 6148914691236517206, -3074457345618258603, -2, -1),
+        (0, INT_MIN, INT_MIN, -1, 0, 1, 0, 0),
+        (-1, INT_MAX, -3, -2, INT_MIN + 2, -1, INT_MIN + 5, 0),
+        (7, INT_MIN, INT_MIN + 5, 0, 10, -1, -43, -1),
+        (0, -43, INT_MAX - 12, -1, 85, 0, INT_MIN + 1105, -1),
+        (-19, -2, 2147483649, 0, -8589934588, -1, -23, -1),
+        (7, 8589934592, -4294967299, -1, 25769803759, -2, 4294967252, 0),
+        (-7, -1, 3, 0, -2, -1, -1, -1),
+        (7, 0, -3, -1, -2, -1, 1, 0),
+        (-7, -1, 0, INT_MIN, 0, 0, -7, -1),
+    ] {
+        assert!(divide128(Binary::DivS, lo, hi, d, e) == Node::WideConst(qlo, qhi));
+        assert!(divide128(Binary::RemS, lo, hi, d, e) == Node::WideConst(rlo, rhi));
+    }
+}
+
+fn digits(int lo, int hi) -> Vec<int> {
+    let out: Vec<int> = Vec::with_capacity(8);
+    for word in [lo, hi] {
+        for j in 0..4 {
+            out.push((word >> (16 * j)) & 65535);
+        }
+    }
+    return out;
+}
+
+fn unpack(Node node) -> Vec<int> {
+    if let Node::WideConst(lo, hi) = node {
+        return digits(lo, hi);
+    }
+    return Vec::new();
+}
+
+// Independently check q*d+r at full 256-bit precision. The 16-bit limbs
+// keep all partial products and carries within the signed host range.
+fn check(int lo, int hi, int dl, int dh) {
+    let x = digits(lo, hi);
+    let d = digits(dl, dh);
+    let q = unpack(divide128(Binary::DivU, lo, hi, dl, dh));
+    let r = unpack(divide128(Binary::RemU, lo, hi, dl, dh));
+    assert!(q.len() == 8 && r.len() == 8);
+    let less = false;
+    let carry = 0;
+    for i in 0..16 {
+        let expected = 0;
+        if i < 8 {
+            expected = x[i];
+            carry += r[i];
+            if r[i] != d[i] {
+                less = r[i] < d[i];
+            }
+        }
+        for j in 0..8 {
+            if i >= j && i - j < 8 {
+                carry += q[j] * d[i - j];
+            }
+        }
+        assert!((carry & 65535) == expected);
+        carry = carry >> 16;
+    }
+    assert!(carry == 0 && less);
+}
+
+test("unsigned quotient and remainder reconstruct the input with no discarded carry") {
+    for (lo, hi) in [(0, 0), (1, 0), (-1, 0), (0, 1), (INT_MIN, -1), (-1, -1), (13, INT_MIN)] {
+        for (dl, dh) in [
+            (1, 0),
+            (3, 0),
+            (0x80000000, 0),
+            (0x80000001, 0),
+            (INT_MAX, 0),
+            (INT_MIN, 0),
+            (-1, 0),
+            (0, 1),
+            (1, 1),
+            (0, INT_MIN),
+            (-1, -1),
+        ] {
+            check(lo, hi, dl, dh)?;
+        }
+    }
+    let n = 5;
+    for i in 0..128 {
+        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let hi = n.wrapping_mul(278931) | INT_MIN;
+        let dl = if i < 64 {
+            (n << i) | (1 << i)
+        } else {
+            n
+        };
+        let dh = if i < 64 {
+            0
+        } else {
+            (n >> (i - 64)) | 1
+        };
+        check(n, hi, dl, dh)?;
+        check(n, hi, n | 1, 0)?;
+        if i < 64 {
+            check(n, hi, 1 << i, 0)?;
+        } else {
+            check(n, hi, 0, 1 << (i - 64))?;
+        }
+    }
+}

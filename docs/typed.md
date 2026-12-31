@@ -551,6 +551,10 @@ toward zero and a nonzero remainder has the dividend's sign. For example,
 wraps to signed minimum. A literal zero produces an all-ones quotient and
 returns the dividend as the remainder. These cases need no loop.
 
+When both operands are literals, [constant folding](#integer-constant-folding)
+evaluates division and remainder before target lowering, including for
+divisors such as three. This avoids generating a division loop.
+
 Other divisors, including runtime parameters, use a 128-iteration loop
 inside the function. Both paths work without compiler runtime symbols
 such as `__divti3`. Use I64 division when both values fit the narrower
@@ -678,7 +682,7 @@ so the next pass sees constant arguments. Each block is scanned in
 definition order. A folded result can feed another fold in that block.
 Block parameters and values read from memory remain dynamic.
 
-The pass folds all binary I32 and I64 operations, including high products,
+The pass folds all binary I32, I64 and I128 operations, including high products,
 comparisons, shifts, rotations, and [total division](#division-and-remainder).
 A zero divisor produces an all-ones quotient and leaves the dividend as
 the remainder. A [checked operation](#checked-arithmetic) retains its
@@ -702,8 +706,16 @@ words as well as reversing the bytes within each word.
 Floating-point sign operations and bitcasts use the raw bits. Negating
 positive zero yields negative zero, and NaN payloads survive unchanged.
 Floating-point arithmetic, square roots, precision changes and numeric
-float conversions stay in the generated code. I128 binary arithmetic
-also stays in the graph.
+float conversions stay in the generated code.
+
+For I128, both sign-extended `Const` and two-word `WideConst` inputs
+participate in the same fold. For example, multiplying
+`Node::WideConst(0, 1)` by itself yields `Node::WideConst(0, 0)` for
+`Mul` and `Node::WideConst(1, 0)` for `MulHighU`. A checked unsigned
+multiply therefore produces an overflow bit of one. Fold before branch
+propagation to keep the trap path and remove the unreachable success path.
+Run `scripts/check-fold-wide.sh` to compare all I128 binary operations
+with Python integers.
 
 The original IDs and operation order remain valid. Run `remove_unused`
 or `remove_dead_values` afterwards if later passes need a compact list.

@@ -78,14 +78,15 @@ test("constant folding respects effect order and dynamic values") {
     }
 }
 
-test("avoid folding floating point operations or truncating wide arithmetic to a word") {
+test("leave floating arithmetic dynamic and fold wide sums without narrowing") {
     let f = Function::new(Vec::new(), Width::I128);
     let a = f.push(Node::Const(Width::F64, 0));
     let _ = f.push(Node::Float(FloatOp::Div, a, a));
     let b = f.push(Node::Const(Width::I128, 9223372036854775807));
     f.output = f.push(Node::Apply(Binary::Add, b, b));
     let out = transform(f, fold_constants)?;
-    assert!(out.nodes == f.nodes);
+    assert!(out.nodes[1] == f.nodes[1]);
+    assert!(out.nodes[3] == Node::WideConst(-2, 0));
 }
 
 test("fold boolean conversions and bit operations using declared widths") {
@@ -171,6 +172,47 @@ test("leave floating point evaluation and dynamic sign operations and bitcasts i
     let _ = f.push(Node::Unary(Unary::FloatAbs, 0));
     let _ = f.push(Node::Convert(Conversion::Bitcast, 0));
     f.output = f.push(Node::Convert(Conversion::Bitcast, 1));
+    let out = transform(f, fold_constants)?;
+    assert!(out.nodes == f.nodes);
+}
+
+test("wide overflow folding preserves the explicit trap and its arguments") {
+    let w = Width::I128;
+    let i = Width::I64;
+    for (sign, kind, a, b) in [
+        (Extension::Signed, Arithmetic::Mul, Node::WideConst(0, INT_MIN), -1),
+        (Extension::Signed, Arithmetic::Add, Node::WideConst(-1, 0x7fffffffffffffff), 1),
+        (Extension::Signed, Arithmetic::Sub, Node::WideConst(0, INT_MIN), 1),
+        (Extension::Unsigned, Arithmetic::Mul, Node::WideConst(0, INT_MIN), 2),
+        (Extension::Unsigned, Arithmetic::Add, Node::WideConst(-1, -1), 1),
+        (Extension::Unsigned, Arithmetic::Sub, Node::WideConst(0, 0), 1),
+    ] {
+        let entry = Block::new([i, i]);
+        let x = entry.push(a);
+        let y = entry.push(Node::Const(w, b));
+        let (low, bad) = checked_arithmetic(entry, w, sign, kind, x, y);
+        entry.exit = Exit::Branch(bad, new Edge(1, [1, 0]), new Edge(2, [low]));
+        let fail = Block::new([i, i]);
+        fail.exit = Exit::Trap(0, 1);
+        let done = Block::new([w]);
+        done.exit = Exit::Return(0);
+        let g = new Graph([entry, fail, done], w);
+        let folded = transform_graph(g, fold_graph_constants)?;
+        assert!(folded.blocks[0].nodes[bad - 2] == Node::Const(Width::I32, 1));
+        let branched = transform_graph(folded, propagate_branches)?;
+        let merged = transform_graph(branched, merge_blocks)?;
+        let out = transform_graph(merged, remove_dead_values)?;
+        assert!(out.blocks.len() == 1 && out.blocks[0].exit == Exit::Trap(1, 0));
+        assert!(out.blocks[0].nodes.len() == 0);
+    }
+}
+
+test("wide parameters keep their arithmetic even with a literal on either side") {
+    let w = Width::I128;
+    let f = Function::new([w], w);
+    let divisor = f.push(Node::WideConst(3, 1));
+    let q = f.push(Node::Apply(Binary::DivU, 0, divisor));
+    f.output = f.push(Node::Apply(Binary::MulHighS, divisor, q));
     let out = transform(f, fold_constants)?;
     assert!(out.nodes == f.nodes);
 }

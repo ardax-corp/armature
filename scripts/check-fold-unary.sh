@@ -42,6 +42,20 @@ for lo, hi in zip(inputs, inputs[1:] + inputs[:1]):
             expected.extend((value & mask, value >> 64))
     expected.extend((signed == pair, lo < ((hi << 64) | (lo & mask)), signed < pair))
 
+for a, ah, b, bh in [(-1, -1, -1, -1), (0, -(1 << 63), -1, -1), (-1, 1, 0, 0),
+                     (1, -4, -3, 0), (-1, (1 << 62) + 1, -7, -2)]:
+    x = (ah << 64) | (a & mask)
+    y = (bh << 64) | (b & mask)
+    u, v = x % (1 << 128), y % (1 << 128)
+    qu, ru = divmod(u, v) if v else (-1, u)
+    qs = abs(x) // abs(y) if y else -1
+    if y and (x < 0) != (y < 0):
+        qs = -qs
+    n = y & 127
+    for value in (x + y, x - y, x * y, u * v >> 128, x * y >> 128,
+                  qu, ru, qs, x - qs * y, (u >> n) | (u << (128 - n)), x >> n):
+        expected.extend((value & mask, (value >> 64) & mask))
+
 work.joinpath("oracle.h").write_text(
     "static const word expected[] = {\n" +
     "".join(f"    0x{v:x}ULL,\n" for v in expected) + "};\n")
@@ -71,6 +85,6 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
     "$work/emit" "$arch" "${inputs[@]}" >"$work/$arch.o"
     if [[ $arch != *-* && ( ${arch%+v} == "$(uname -m)" || ${1:-} == --cross ) ]]; then
         scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "$work/check.c" "$work/$arch.o"
-        echo "$arch literal unary and bitcast folding passed"
+        echo "$arch literal bit operations and wide arithmetic passed"
     fi
 done

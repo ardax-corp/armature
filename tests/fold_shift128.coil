@@ -1,0 +1,47 @@
+use arith::{INT_MIN, INT_MAX};
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::fold_shift128::shift128;
+use tests::assert;
+
+// Generate successive answers by moving just one bit across the word boundary.
+fn check(int lo, int hi) {
+    for op in [Binary::Shl, Binary::ShrS, Binary::ShrU, Binary::RotL, Binary::RotR] {
+        let low = lo;
+        let high = hi;
+        for n in 0..128 {
+            let expected = Node::WideConst(low, high);
+            assert!(shift128(op, lo, hi, n) == expected);
+            assert!(shift128(op, lo, hi, n - 128) == expected);
+            assert!(shift128(op, lo, hi, INT_MIN + n) == expected);
+            assert!(shift128(op, lo, hi, INT_MAX - 127 + n) == expected);
+            if op == Binary::Shl || op == Binary::RotL {
+                let wrap = if op == Binary::RotL {
+                    (high >> 63) & 1
+                } else {
+                    0
+                };
+                high = (high << 1) | ((low >> 63) & 1);
+                low = (low << 1) | wrap;
+            } else {
+                let wrap = match op {
+                    Binary::ShrS => high & INT_MIN,
+                    Binary::RotR => low << 63,
+                    default => 0,
+                };
+                low = ((low >> 1) & INT_MAX) | (high << 63);
+                high = ((high >> 1) & INT_MAX) | wrap;
+            }
+        }
+    }
+}
+
+test("I128 shifts and rotations agree with single-bit steps at every masked distance") {
+    check(0, 0)?;
+    check(-1, -1)?;
+    check(1, 0)?;
+    check(0, INT_MIN)?;
+    check(INT_MIN, 1)?;
+    check(0x0123456789abcdef, -0x123456789abcdef)?;
+    check(-0x123456789abcdef, 0x5555555555555555)?;
+}
