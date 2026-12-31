@@ -150,6 +150,10 @@ jobs:
           ref: refs/tags/edge
           path: coil-lang
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux emulators for the package ABI check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user lld
       - name: Build and verify the optional archive driver
         working-directory: armature
         env:
@@ -172,6 +176,7 @@ jobs:
           scripts/check-aot-panic.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh
+          scripts/check-leaf-abi.sh --cross
       - uses: actions/upload-artifact@v4
         with:
           name: typed-fixtures

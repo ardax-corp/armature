@@ -102,8 +102,9 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     Ok(sites)
 }
 
-/// Compile candidates in request order, using "x86_64" or "aarch64" for
-/// Linux ELF. The host must submit only ordinary platform ABI implementations,
+/// Compile Linux ELF candidates in request order using "x86_64",
+/// "aarch64", "riscv64" or "riscv64+v". Both RV64 targets use LP64D.
+/// The host must submit only ordinary platform ABI implementations,
 /// excluding tail calling conventions, runtime entries, debugger stops,
 /// stack checks and any body requiring extra instrumentation or unwind data.
 /// The host remains responsible for entry wrappers and fallback on refusal.
@@ -154,15 +155,13 @@ pub fn compile_package_functions(
 fn run(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
-    if !matches!(arch, "x86_64" | "aarch64") {
-        return Err(format!("unsupported Linux leaf target {arch:?}"));
-    }
+    let target = leaf_object::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
     // libarmature attaches a Coil runtime to its calling thread. Never
     // replace an embedding runtime, even if entered from a Coil callback.
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            compile(bodies, indices, arch, optimize, mode)
+            compile(bodies, indices, target, optimize, mode)
         }).map_err(|e| e.to_string())?;
         worker.join().map_err(|_| "Armature leaf worker panicked")?
     })
@@ -181,7 +180,7 @@ fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
 }
 
 fn compile(
-    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
+    bodies: &[NativeBody], indices: &[usize], target: leaf_object::Target, optimize: bool, mode: Mode,
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
@@ -216,8 +215,8 @@ fn compile(
         } else {
             Vec::new()
         };
-        let object = host.compile_verified_leaves(&selected, &names, status, arch, optimize)?;
-        let leaves = leaf_object::extract(&object, arch, &names)?;
+        let object = host.compile_verified_leaves(&selected, &names, status, target.arch, optimize)?;
+        let leaves = leaf_object::extract(&object, target, &names)?;
         if leaves.len() != slots.len() { return Err("incomplete leaf object".into()); }
         for ((slot, sites), leaf) in slots.into_iter().zip(leaves) {
             results[slot] = leaf.map(|code| PackageLeaf { code, sites });
@@ -311,7 +310,7 @@ mod tests {
         assert!(!typed::live_calls::safe(&bodies[1].mir));
         assert!(compile_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_package_leaves(&bodies, &[0, 1], "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let leaves = compile_unpolled_package_leaves(&bodies, &[0, 1], arch, optimize).unwrap();
                 assert_eq!(leaves[0].as_ref().unwrap().sites, [ValueId(4)]);
@@ -426,7 +425,7 @@ mod tests {
         assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
         assert!(compile_unpolled_package_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_package_functions(&bodies, &ids, arch, optimize).unwrap();
                 for (i, result) in results.into_iter().enumerate() {
@@ -570,7 +569,7 @@ mod tests {
         }
         let ids = [0, 1, 2, 3];
         assert!(compile_leaves(&bodies, &ids, "x86_64", true).unwrap().iter().all(Result::is_err));
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let leaves = compile_package_leaves(&bodies, &ids, arch, optimize).unwrap();
                 for leaf in leaves {
@@ -610,7 +609,7 @@ mod tests {
         for (i, item) in raw.iter().enumerate() {
             assert_eq!(item.is_ok(), i == 1 || i == 2);
         }
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_package_leaves(&bodies, &requests, arch, optimize).unwrap();
                 for (i, result) in results.into_iter().enumerate() {
@@ -678,7 +677,7 @@ mod tests {
             lhs: ValueId(0), rhs: ValueId(1),
         };
         let bodies = [binary(MirTy::Bool, Bin::BitOr), stack, mixed];
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_leaves(&bodies, &[0, 1, 2], arch, optimize).unwrap();
                 assert_eq!(results.len(), 3);
@@ -720,7 +719,7 @@ mod tests {
             binary(MirTy::I64, Bin::Mul),
             binary(MirTy::F64, Bin::Mul),
         ];
-        for arch in ["x86_64", "aarch64"] {
+        for arch in leaf_object::TARGETS.map(|target| target.arch) {
             for optimize in [false, true] {
                 let results = compile_leaves(&bodies, &[2, 1, 0, 2], arch, optimize).unwrap();
                 assert_eq!(results.len(), 4);

@@ -7,20 +7,43 @@ use object::read::elf::{ElfFile64, FileHeader, SectionHeader, Sym};
 use object::{LittleEndian as Le, elf};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    pub arch: &'static str,
+    machine: u16,
+    flags: u32,
+    stride: u64,
+}
+
+// The RV64 profiles use the same LP64D calling convention. The writer
+// never emits compressed instructions, including for the V profile.
+const RV64: Target = Target {
+    arch: "riscv64", machine: elf::EM_RISCV, flags: elf::EF_RISCV_FLOAT_ABI_DOUBLE, stride: 4,
+};
+
+pub(crate) const TARGETS: [Target; 4] = [
+    Target { arch: "x86_64", machine: elf::EM_X86_64, flags: 0, stride: 1 },
+    Target { arch: "aarch64", machine: elf::EM_AARCH64, flags: 0, stride: 4 },
+    RV64,
+    Target { arch: "riscv64+v", ..RV64 },
+];
+
+pub(crate) fn target(arch: &str) -> Result<Target, String> {
+    TARGETS.into_iter().find(|t| t.arch == arch)
+        .ok_or_else(|| format!("unsupported Linux leaf target {arch:?}"))
+}
+
 pub(crate) fn extract(
     object: &[u8],
-    arch: &str,
+    target: Target,
     names: &[String],
 ) -> Result<Vec<Result<Leaf, String>>, String> {
-    let machine = match arch {
-        "x86_64" => elf::EM_X86_64,
-        "aarch64" => elf::EM_AARCH64,
-        _ => return Err(format!("unsupported leaf target {arch}")),
-    };
+    let Target { arch, machine, flags, stride } = target;
     let file = ElfFile64::<Le>::parse(object).map_err(|e| format!("invalid leaf ELF: {e}"))?;
     let header = file.elf_header();
     if header.e_type(Le) != elf::ET_REL
         || header.e_machine(Le) != machine
+        || header.e_flags(Le) != flags
         || header.e_ehsize(Le) != 64
         || header.e_phnum(Le) != 0
         || header.e_version(Le) != u32::from(elf::EV_CURRENT)
@@ -59,7 +82,8 @@ pub(crate) fn extract(
         || section.sh_offset(Le) < u64::from(header.e_ehsize(Le))
         || section.sh_size(Le) > header.e_shoff(Le).saturating_sub(section.sh_offset(Le))
         || section.sh_offset(Le) % align != 0
-        || (machine == elf::EM_AARCH64 && align < 4)
+        || align < stride
+        || section.sh_size(Le) % stride != 0
     {
         return Err("invalid ELF leaf section or alignment".into());
     }
@@ -95,7 +119,7 @@ pub(crate) fn extract(
         if start < end
             || start % align != 0
             || size == 0
-            || (machine == elf::EM_AARCH64 && size % 4 != 0)
+            || size % stride != 0
         {
             return Err("invalid ELF leaf range or alignment".into());
         }
@@ -184,10 +208,11 @@ mod tests {
 
     #[test]
     fn preserves_order_alignment_and_exact_symbol_sizes() {
-        for (arch, machine) in [("x86_64", elf::EM_X86_64), ("aarch64", elf::EM_AARCH64)] {
-            let b = fixture(machine);
+        for target in TARGETS {
+            let mut b = fixture(target.machine);
+            b[48..52].copy_from_slice(&target.flags.to_le_bytes());
             let names = ["b", "absent", "a", "b"].map(String::from);
-            let items = extract(&b, arch, &names).unwrap();
+            let items = extract(&b, target, &names).unwrap();
             assert_eq!(items.len(), 4);
             assert_eq!(items[0].as_ref().unwrap().bytes, [5, 6, 7, 8]);
             assert!(items[1].is_err());
@@ -197,12 +222,33 @@ mod tests {
     }
 
     #[test]
+    fn rv64_requires_exact_lp64d_flags_and_whole_aligned_instructions() {
+        let names = ["a".into()];
+        let mut b = fixture(elf::EM_RISCV);
+        b[48] = 4;
+        b[TEXT + 48] = 4;
+        for arch in ["riscv64", "riscv64+v"] {
+            let t = target(arch).unwrap();
+            assert_eq!(extract(&b, t, &names).unwrap()[0].as_ref().unwrap().align, 4);
+            for (at, value) in [
+                (48, 0), (48, 2), (48, 5), (48, 6), (48, 12), (51, 1),
+                (TEXT + 48, 2), (TEXT + 24, 66), (TEXT + 32, 22),
+                (SYMBOL + 8, 2), (SYMBOL + 16, 2),
+            ] {
+                let mut bad = b.clone();
+                bad[at] = value;
+                assert!(extract(&bad, t, &names).is_err(), "{arch}: byte {at} = {value}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_bad_headers_and_ranges_without_panicking() {
         let valid = fixture(elf::EM_AARCH64);
         let names = ["a".into()];
-        let bad = |b: &[u8]| extract(b, "aarch64", &names).is_err();
-        assert!(extract(&valid, "x86_64", &names).is_err());
-        assert!(extract(&valid, "riscv64", &names).is_err());
+        let bad = |b: &[u8]| extract(b, target("aarch64").unwrap(), &names).is_err();
+        assert!(extract(&valid, target("x86_64").unwrap(), &names).is_err());
+        assert!(extract(&valid, target("riscv64").unwrap(), &names).is_err());
         for n in 0..valid.len() {
             assert!(bad(&valid[..n]));
         }
@@ -237,14 +283,14 @@ mod tests {
         let names = ["a".into()];
         let mut b = fixture(elf::EM_X86_64);
         b[SYMBOL + 4] = 0x11;
-        assert!(extract(&b, "x86_64", &names).unwrap()[0].is_err());
+        assert!(extract(&b, target("x86_64").unwrap(), &names).unwrap()[0].is_err());
         b[SYMBOL + 4] = 0x12;
         b[REL + 40] = 2;
         b[REL + 44] = 1;
         b[REL + 32] = 1;
         for kind in [elf::SHT_REL, elf::SHT_RELA] {
             b[REL + 4] = kind as u8;
-            assert!(extract(&b, "x86_64", &names).is_err());
+            assert!(extract(&b, target("x86_64").unwrap(), &names).is_err());
         }
     }
 }

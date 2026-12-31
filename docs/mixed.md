@@ -101,7 +101,12 @@ does not require `coil-cli`.
 
 `armature_select::compile_leaves(bodies, indices, arch, optimize)`
 takes a slice of trusted native MIR bodies, the indices to try, a Linux
-ELF target (`"x86_64"` or `"aarch64"`) and an optimization flag.
+ELF target (`"x86_64"`, `"aarch64"`, `"riscv64"` or `"riscv64+v"`) and
+an optimization flag. The two RISC-V profiles use LP64D and four-byte
+instructions. The ELF reader checks the machine, ABI flags, alignment and
+symbol sizes before extracting code. Choose the target explicitly for
+the destination machine. The pinned Coil compiler can package mixed
+executables only on the x86-64 and AArch64 paths above.
 Results follow index order, including repeated requests. Each successful
 `Leaf` owns its code bytes and required byte alignment. An inner error
 declines one body. An outer error rejects the request as a whole. Install
@@ -234,6 +239,26 @@ target/mixed-demo pairs 4294967297 -7 0 0 0
 target/mixed-demo checked-pair -4 7 0 0 0
 target/mixed-demo checked-pair 9223372036854775807 1 0 0 0
 ```
+
+## Test the raw calling convention on Linux
+
+From an x86-64 Linux host with the toolkit and matching Coil sources,
+run the following commands. The cross check requires Clang, LLD and
+QEMU user mode. Omit `--cross` for just the native test.
+
+```sh
+scripts/build-library.sh
+scripts/check-leaf-abi.sh --cross
+```
+
+The [Rust example](../adapters/archive/examples/leaf-abi.rs) loads
+[these functions](../adapters/fixtures/leaf_abi.coil) from a Coil archive,
+calls `compile_package_functions` and embeds each returned byte slice
+at its required alignment. The [C caller](../tests/leaf_abi.c) tests
+stack arguments, both result words, exact NaN payloads, negative zero and
+the unchanged output slot after overflow. It runs without a Coil runtime
+on the destination. Both RISC-V profiles exercise the scalar calling
+convention here. For vector instructions see [RISC-V](riscv64.md).
 
 ## Measure batch memory on Linux
 

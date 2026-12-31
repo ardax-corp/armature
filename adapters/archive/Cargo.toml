@@ -34,3 +34,7 @@ required-features = ["embedded"]
 [[example]]
 name = "leaf-batch"
 required-features = ["leaves"]
+
+[[example]]
+name = "leaf-abi"
+required-features = ["cli", "leaves"]

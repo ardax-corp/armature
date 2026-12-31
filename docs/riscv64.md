@@ -17,6 +17,13 @@ use the F and D extensions and the LP64D calling convention. Generated instructi
 are four bytes each. A linker or C compiler may produce compressed
 instructions elsewhere in a linked executable.
 
+The Rust [package adapter](mixed.md#embed-the-producer-in-a-rust-host)
+also accepts `riscv64` and `riscv64+v` for raw scalar bodies. Run
+[`scripts/check-leaf-abi.sh --cross`](mixed.md#test-the-raw-calling-convention-on-linux)
+to test the extracted code with an LP64D C caller under QEMU. The pinned
+mixed Coil compiler still lacks an RV64 backend for the rest of the
+package.
+
 ## Library example
 
 This function returns the low 32 bits of the product of two 32-bit
