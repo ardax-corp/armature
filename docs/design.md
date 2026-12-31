@@ -65,6 +65,7 @@ loop. It needs no external arithmetic helper.
 | `wide_extend`, mixed sign and zero extension | 57 | 52 | 52 |
 | `wide_rotate`, in-place variable rotation | 116 | 96 | 92 |
 | `wide_divmod`, unsigned division with remainder | 505 | 244 | 260 |
+| `wide_high`, low product plus unsigned and signed high halves | 820 | 300 | 412 |
 
 The vector extension carries the whole expression as one `Node::Vector`.
 Only buffer operands need remapping when earlier instructions expand.
@@ -1635,3 +1636,38 @@ Run `scripts/check-link.sh` after `scripts/test.sh --cross` with Clang,
 LLD, Unicorn and Capstone installed. The linked tests report instruction
 counts, check that x86-64 uses one MUL and two ADCs without SETB or CMP,
 and compare whole array operations with Python integers.
+
+
+## Full-width I128 multiplication
+
+The [wide integer expansion](../src/armature/wide.coil) computes
+`MulHighU` using four unsigned 64-bit products. Starting with the high
+word of the low-by-low product, add it to the first cross product and
+pass the low word of that sum to the second cross product. Each sum
+fits in 128 bits because (2⁶⁴−1)² + (2⁶⁴−1) is less than 2¹²⁸.
+Add the upper words of both sums to the high-by-high product with
+carry propagation. Keeping the two carries separate matters for
+inputs such as (2⁶⁵−1)².
+
+For `MulHighS`, each negative input contributes a subtraction of the
+other input from the unsigned high half. The term for two negative
+inputs starts at bit 256 and drops out. A mask from each sign bit
+selects the subtrahend. All targets receive ordinary I64 operations.
+
+An adjacent `Mul` followed by a high product of the same two IDs in
+either order shares the expansion. The first multiplication also emits
+its low word and the final cross sum supplies word one. This includes
+the [checked multiply helper](typed.md#checked-arithmetic).
+The following function sizes in bytes include two loads, one store of
+the wrapped result and the returned overflow flag. Compare separate
+and shared expansion using cases 32 and 33 of operation 43 in
+[`testing/limbs_check.py`](../testing/limbs_check.py).
+
+| Target | Unsigned separate | Unsigned shared | Signed separate | Signed shared |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 338 | 187 | 582 | 472 |
+| AArch64 | 168 | 148 | 216 | 196 |
+| RV64 | 184 | 164 | 264 | 244 |
+
+Run `scripts/check-encodings.sh` to compare emitted results with Python
+integers, including values around the 64-bit and 128-bit boundaries.

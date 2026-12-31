@@ -22,7 +22,7 @@ order of analysis, correctness checks and allocator changes.
 
 ## Scalar coverage
 
-- **Integers.** I32 and I64 currently cover wrapping add, subtract and
+- **Integers.** I32, I64 and [I128](docs/typed.md#128-bit-integers) cover wrapping add, subtract and
   multiply, [high-half products](docs/typed.md#high-half-multiplication),
   bitwise operations, [all ten integer comparisons](docs/typed.md#integer-comparisons),
   [shifts and rotations](docs/typed.md#shifts-and-rotations),

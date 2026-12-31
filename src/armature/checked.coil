@@ -12,7 +12,7 @@ enum Arithmetic {
     Mul,
 }
 
-/// Return (wrapped result, I32 overflow bit) for two I32 or I64 operands.
+/// Return (wrapped result, I32 overflow bit) for matching I32, I64 or I128 operands.
 fn checked_arithmetic<T: Sink>(
     T sink,
     Width w,
@@ -59,6 +59,8 @@ fn overflow_bit<T: Sink>(
                 w,
                 if w == Width::I32 {
                     31
+                } else if w == Width::I128 {
+                    127
                 } else {
                     63
                 },

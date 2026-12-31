@@ -16,7 +16,7 @@ CASES += [(40, 2, 1, 0), (40, 3, 1, 0), (41, 0, 2, 1), (41, 1, 2, 1)]
 CASES += list(product((42,), range(2), (2,), (0, 1, 2, 3, 5)))
 
 
-CASES += [(43, op, 2, 0) for op in range(30)] + [(44, 0, 2, 0)]
+CASES += [(43, op, 2, 0) for op in range(34)] + [(44, 0, 2, 0)]
 DISTANCES = (0, 1, 63, 64, 65, 127, 128, 255)
 CASES += list(product((45,), range(16, 21), (2,), DISTANCES))
 
@@ -51,6 +51,8 @@ def wide_result(op, x, y):
     if 21 <= op <= 24:
         return (int.from_bytes(x.to_bytes(16, "little"), "big"), 128 - x.bit_length(),
                 (x & -x).bit_length() - 1 if x else 128, x.bit_count())[op - 21]
+    if op in (30, 31):
+        return (a * b if op == 30 else x * y) >> 128
     if op == 29:
         return int(x != 0)
     if op >= 25:
@@ -150,6 +152,14 @@ def check(arch):
             if kind == 46:
                 pairs += [(rng.getrandbits(128), rng.getrandbits(n)) for n in range(129)]
                 pairs += list(product(edges, (3, mask - 2, 1 << 64, (1 << 64) + 1)))
+        if kind == 43 and op >= 30:
+            # Exercise partial products with two carries, sign corrections
+            # and both sides of the signed and unsigned overflow boundaries.
+            points = [v + delta for n in (63, 64, 65, 126, 127)
+                      for v in (1 << n, (1 << 128) - (1 << n))
+                      for delta in (-1, 0, 1)]
+            pairs += list(product(points, points + [2, mask - 1]))
+            pairs += [(rng.getrandbits(128), rng.getrandbits(128)) for _ in range(512)]
         if kind == 43 and 16 <= op <= 20:
             pairs += list(product(edges, DISTANCES))
         if kind == 43 and 21 <= op <= 29:
@@ -174,11 +184,19 @@ def check(arch):
                 assert cpu.reg_read(out) == result, (arch, op, x, y, result)
                 runs += 1
                 continue
+            if kind == 43 and op in (32, 33):
+                sign = (1 << 127) if op == 33 else 0
+                exact = ((x ^ sign) - sign) * ((y ^ sign) - sign)
+                overflow = not (-sign <= exact <= mask - sign)
+                assert cpu.reg_read(out) == overflow, (arch, op, x, y, overflow)
+                assert cpu.mem_read(DATA, 32) == (exact & mask).to_bytes(16, "little") + right
+                runs += 1
+                continue
             if kind >= 43:
                 if kind == 47:
                     y &= (1 << 64) - 1
                 value = x + 7 * y if kind == 44 else wide_result(op, x, field if kind == 45 else y)
-                writes = op < 6 or 16 <= op < 29
+                writes = op < 6 or 16 <= op < 29 or op in (30, 31)
                 stored = (value & mask) if writes else x
                 result = stored >> 64 if writes else int(value)
                 assert cpu.mem_read(DATA, 32) == stored.to_bytes(16, "little") + right, (

@@ -86,7 +86,43 @@ test("wide values cannot silently enter single-word operations") {
     f.nodes[1] = Node::Convert(Conversion::Bitcast, wide);
     assert!(matches!(Err(Error::InvalidConversion(2)), verify(f)));
     f.nodes[1] = Node::Apply(Binary::MulHighU, wide, wide);
-    assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
+    assert!(matches!(Err(Error::WrongResult), verify(f)));
+    f.result = Width::I128;
+    assert!(verify(f).is_ok());
+}
+
+test("adjacent I128 products share partial products only for matching inputs") {
+    for op in [Binary::MulHighU, Binary::MulHighS] {
+        let w = Width::I64;
+        for same in [false, true] {
+            let f = Function::new([w, w, w, w], Width::I128);
+            let x = f.push(Node::Join(0, 1));
+            let y = f.push(Node::Join(2, 3));
+            let low = f.push(Node::Apply(Binary::Mul, x, y));
+            let rhs = if same {
+                x
+            } else {
+                y
+            };
+            let high = f.push(Node::Apply(op, y, rhs));
+            f.output = f.push(Node::Apply(Binary::Xor, low, high));
+            let expanded = expand_function(f, verify(f)?)?;
+            assert!(!has_wide(verify(expanded)?));
+            let products = 0;
+            for node in expanded.nodes {
+                if let Node::Apply(Binary::Mul, _, _) = node {
+                    products += 1;
+                }
+            }
+            assert!(
+                products == (if same {
+                    4
+                } else {
+                    6
+                }),
+            );
+        }
+    }
 }
 
 test("wide extension rejects nonintegers and shifts require matching counts") {

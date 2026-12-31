@@ -175,7 +175,7 @@ bytes on x86-64 and RV64, restored before writing a spilled result.
 
 Use `armature::checked::checked_arithmetic(sink, width, sign, kind, x, y)`
 with a Function, Block or SSA Builder. Both inputs must have the specified
-I32 or I64 width. Choose `Arithmetic::Add`, `Arithmetic::Sub` or
+I32, I64 or I128 width. Choose `Arithmetic::Add`, `Arithmetic::Sub` or
 `Arithmetic::Mul` and either `Extension::Signed` or `Extension::Unsigned`.
 
 The two returned IDs name the wrapped result and an I32 flag. The flag
@@ -259,6 +259,7 @@ following operations in functions and graphs.
 | `Node::Join(low, high)` | Combine two I64 value IDs |
 | `Node::Word(value, index)` | Extract I64 word 0 (low) or 1 (high) using a literal index |
 | `Node::Apply(op, a, b)` | Two I128 inputs for wrapping Add, Sub, Mul, bitwise And, Or, Xor or any of the ten [integer comparisons](#integer-comparisons) |
+| `Node::Apply(op, x, y)` | `MulHighS` or `MulHighU` for the [upper 128 bits](#high-half-multiplication) of a signed or unsigned 256-bit product |
 | `Node::Apply(op, x, y)` | Signed or unsigned [division and remainder](#division-and-remainder) |
 | `Node::Apply(op, value, count)` | [Shift or rotate](#shifts-and-rotations) by the low seven bits of an I128 count |
 | `Node::Unary(op, value)` | [ByteSwap, Clz, Ctz or PopCount](#byte-swaps-and-bit-counts), returning I128 |
@@ -291,8 +292,7 @@ fn main() {
 
 Use I128 for internal block parameters and [C arguments and results](calls.md#128-bit-integer-arguments).
 Two I64 parameters can have different register placement from one
-C `__int128`. High products and floating-point conversions on I128
-are still pending.
+C `__int128`. Floating-point conversions on I128 are still pending.
 
 ## Limb arithmetic
 
@@ -394,8 +394,8 @@ void multiply(word *out, const word *a, const word *b, word n) {
 ## High-half multiplication
 
 Use `Binary::MulHighS` for signed operands and `Binary::MulHighU` for
-unsigned operands. Both take two I32 or two I64 values and return the
-same width. For width N, compute the exact 2N-bit product and return bits
+unsigned operands. Both take two matching I32, I64 or I128 values and
+return the same width. For width N, compute the exact 2N-bit product and return bits
 N through 2N−1. For example, with I32 inputs `0xffffffff` and `2`, the
 signed high half is `0xffffffff` and the unsigned high half is `1`.
 
@@ -418,16 +418,40 @@ fn main() {
 }
 ```
 
-For I32, shift by 31. Unsigned multiplication overflows exactly when
+For I32, shift by 31. For I128, shift by 127. Unsigned multiplication overflows exactly when
 `MulHighU` is nonzero. Neither operation traps. A frontend can use the
 comparison as a [branch to a trap block](blocks.md#runtime-traps).
 
 If you need both halves, emit `Mul` immediately before `MulHighS` or
-`MulHighU` with the same input IDs. Either operand order works. On
-x86-64, when the inputs are in registers and the two live results have
+`MulHighU` with the same input IDs. Either operand order works. I128 lowering
+[shares the four partial products](design.md#full-width-i128-multiplication)
+across the two results. For I32 and I64 on x86-64, when the inputs are in registers and the two live results have
 distinct registers, Armature can compute both with one multiply.
 The emitter handles the implicit RAX and RDX results. No target
 registers appear in the IR. Spills and separate uses still work.
+
+To store all 256 product bits, pass two I128 values to
+`armature::limbs::widening_mul`. The two returned IDs are each I128.
+This example takes a destination pointer and two source pointers.
+The destination must cover 32 bytes and each source must cover 16 bytes.
+
+```coil
+use armature::ir::{Extension, Function, Node, Width, generate};
+use armature::limbs::widening_mul;
+use armature::x64::SystemV;
+
+fn main() {
+    let p = Width::I64;
+    let f = Function::new([p, p, p], p);
+    let x = f.push(Node::Load(Width::I128, 1));
+    let y = f.push(Node::Load(Width::I128, 2));
+    let (low, high) = widening_mul(f, Extension::Unsigned, x, y);
+    let _ = f.push(Node::Store(0, low));
+    let _ = f.push(Node::StoreAt(0, 16, high));
+    f.output = 0;
+    let code = generate(new SystemV(), f)?;
+}
+```
 
 ## Division and remainder
 

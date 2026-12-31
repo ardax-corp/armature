@@ -964,8 +964,10 @@ modulo 2¹²⁸. Comparisons produce I32. Shift and rotation counts use the
 low seven bits. The [division rules](typed.md#division-and-remainder)
 include defined results for zero divisors and signed overflow.
 Byte swap, leading and trailing zero counts and population count return
-I128. High products, floating-point conversions and `ARM_CHECKED` do
-not accept I128.
+I128. `ARM_UMUL_HIGH` and `ARM_SMUL_HIGH` return bits 128 through 255
+of the full product. Emit `ARM_MUL` immediately before either operation
+on the same operands to share the [partial products](design.md#full-width-i128-multiplication).
+Floating-point conversions and `ARM_CHECKED` do not accept I128.
 
 For 16-byte little-endian loads and stores, also set `ARM_FEATURE_MEMORY`
 in header word 3 and pass `ARM_ALLOW_MEMORY` in the host flags. Addresses

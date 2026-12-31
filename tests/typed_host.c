@@ -231,9 +231,10 @@ static int64_t slots[] = {
 
 // These scalar boundaries also work on Win64.
 static int64_t wide[] = {
-    ARM_I128_HEADER(4, 0),
+    ARM_I128_HEADER(5, 0),
     ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_I64, 2, ARM_I32, ARM_I64,
+    ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
     2, 5, ARM_JOIN128, 0, 1, ARM_ZEXT128, 2, ARM_MUL, 3, 4,
@@ -246,6 +247,9 @@ static int64_t wide[] = {
     1, 6, ARM_LOAD, ARM_I128, 1, 0, ARM_LOAD, ARM_I128, 2, 0,
           ARM_UDIV, 3, 4, ARM_UREM, 3, 4,
           ARM_STORE, 0, 0, 5, ARM_STORE, 0, 16, 6, ARM_RETURN_VOID,
+    1, 8, ARM_LOAD, ARM_I128, 1, 0, ARM_LOAD, ARM_I128, 2, 0,
+          ARM_MUL, 3, 4, ARM_UMUL_HIGH, 4, 3, ARM_SMUL_HIGH, 3, 4,
+          ARM_STORE, 0, 0, 5, ARM_STORE, 0, 16, 6, ARM_STORE, 0, 32, 7, ARM_RETURN_VOID,
 };
 
 // A scalar before the wide argument distinguishes AAPCS64 from Apple arm64.
@@ -1121,7 +1125,7 @@ int main(int argc, char **argv) {
         h = armature_compile_typed_v1(argv[1], division_symbols, division, COUNT(division), flags);
     } else if (!strcmp(argv[3], "wide")) {
         wide[3] |= ARM_FEATURE_MEMORY;
-        h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod",
+        h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod,wide_high",
                                       wide, COUNT(wide), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "wideabi")) {
         h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",

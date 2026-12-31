@@ -21,6 +21,7 @@ use armature::ir::Extension;
 use armature::ir::Prototype;
 use armature::ir::is_comparison;
 use armature::ir::is_shift;
+use armature::ir::is_high_product;
 use armature::wide_bits::extend;
 use armature::wide_bits::shift;
 use armature::wide_bits::unary;
@@ -90,6 +91,57 @@ fn compare(Block out, Binary op, int a, int ah, int b, int bh) -> int {
     return out.push(Node::Apply(Binary::Or, less, tie));
 }
 
+fn add_sub(Block out, Binary op, int a, int ah, int b, int bh) -> (int, int) {
+    let (low, bit) = if op == Binary::Add {
+        add_carry(out, a, b, None)
+    } else {
+        sub_borrow(out, a, b, None)
+    };
+    let high = out.push(Node::Apply(op, ah, bh));
+    let carry = out.push(Node::Convert(Conversion::ZeroExtend, bit));
+    return (low, out.push(Node::Apply(op, high, carry)));
+}
+
+// Add the preceding column's word to a full unsigned limb product.
+// (2^64 - 1)^2 + (2^64 - 1) still fits two words.
+fn cross_product(Block out, int a, int b, int incoming) -> (int, int) {
+    let (low, high) = widening_mul(out, Extension::Unsigned, a, b);
+    return add_word(out, low, high, incoming);
+}
+
+fn add_word(Block out, int low, int high, int incoming) -> (int, int) {
+    let (sum, bit) = add_carry(out, low, incoming, None);
+    let carry = out.push(Node::Convert(Conversion::ZeroExtend, bit));
+    return (sum, out.push(Node::Apply(Binary::Add, high, carry)));
+}
+
+// Return words 1, 2 and 3 of the exact 256-bit product, low first.
+fn product_words(Block out, Binary op, int a, int ah, int b, int bh) -> (int, int, int) {
+    // The bottom word cannot affect the result. Propagate both carries
+    // out of the next column before adding the high-by-high product.
+    let start = out.push(Node::Apply(Binary::MulHighU, a, b));
+    let (middle, x) = cross_product(out, ah, b, start);
+    let (word, y) = cross_product(out, a, bh, middle);
+    let (low, high) = widening_mul(out, Extension::Unsigned, ah, bh);
+    let (partial, upper) = add_word(out, low, high, x);
+    let (lo, hi) = add_word(out, partial, upper, y);
+    if op == Binary::MulHighU {
+        return (word, lo, hi);
+    }
+    // A negative input denotes its unsigned bits minus 2^128.
+    // The double correction at bit 256 lies outside the result.
+    let count = out.push(Node::Const(Width::I64, 63));
+    let sa = out.push(Node::Apply(Binary::ShrS, ah, count));
+    let sb = out.push(Node::Apply(Binary::ShrS, bh, count));
+    let bl = out.push(Node::Apply(Binary::And, b, sa));
+    let bu = out.push(Node::Apply(Binary::And, bh, sa));
+    let (l, h) = add_sub(out, Binary::Sub, lo, hi, bl, bu);
+    let al = out.push(Node::Apply(Binary::And, a, sb));
+    let au = out.push(Node::Apply(Binary::And, ah, sb));
+    let (result, top) = add_sub(out, Binary::Sub, l, h, al, au);
+    return (word, result, top);
+}
+
 fn arithmetic(Block out, Binary op, int a, int ah, int b, int bh) -> (int, int) {
     if is_shift(op) {
         return shift(out, op, a, ah, b);
@@ -98,14 +150,11 @@ fn arithmetic(Block out, Binary op, int a, int ah, int b, int bh) -> (int, int) 
         return (compare(out, op, a, ah, b, bh), -1);
     }
     if op == Binary::Add || op == Binary::Sub {
-        let (low, bit) = if op == Binary::Add {
-            add_carry(out, a, b, None)
-        } else {
-            sub_borrow(out, a, b, None)
-        };
-        let high = out.push(Node::Apply(op, ah, bh));
-        let carry = out.push(Node::Convert(Conversion::ZeroExtend, bit));
-        return (low, out.push(Node::Apply(op, high, carry)));
+        return add_sub(out, op, a, ah, b, bh);
+    }
+    if is_high_product(op) {
+        let (_, low, high) = product_words(out, op, a, ah, b, bh);
+        return (low, high);
     }
     if op == Binary::Mul {
         let (low, high) = widening_mul(out, Extension::Unsigned, a, b);
@@ -316,7 +365,31 @@ fn expand_block(
         }
     }
     let out = Block::new(params);
-    for node in source.nodes {
+    let skip = false;
+    for i in 0..source.nodes.len() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        let node = source.nodes[i];
+        // widening_mul and checked multiplication request both halves.
+        // Keep the low-by-low pair adjacent for native multiply selection.
+        if let Node::Apply(Binary::Mul, a, b) = node {
+            if hi[a] >= 0 && i + 1 < source.nodes.len() {
+                if let Node::Apply(op, x, y) = source.nodes[i + 1] {
+                    if is_high_product(op) && ((a == x && b == y) || (a == y && b == x)) {
+                        let bottom = out.push(Node::Apply(Binary::Mul, lo[a], lo[b]));
+                        let (word, upper, top) = product_words(out, op, lo[a], hi[a], lo[b], hi[b]);
+                        lo.push(bottom);
+                        hi.push(word);
+                        lo.push(upper);
+                        hi.push(top);
+                        skip = true;
+                        continue;
+                    }
+                }
+            }
+        }
         if let Some(call) = call_inputs(node) {
             let (pointer, inputs) = call;
             let source_types: Vec<Width> = Vec::with_capacity(inputs.len());

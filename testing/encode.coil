@@ -207,7 +207,18 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
         } else {
             f.push(Node::LoadAt(wide, 0, 16))
         };
-        let v = if a < 21 {
+        let v = if a >= 32 {
+            let sign = if a == 32 {
+                Extension::Unsigned
+            } else {
+                Extension::Signed
+            };
+            let (low, flag) = checked_arithmetic(f, wide, sign, Arithmetic::Mul, x, y);
+            let _ = f.push(Node::Store(0, low));
+            flag
+        } else if a >= 30 {
+            f.push(Node::Apply(binary[a - 5], x, y))
+        } else if a < 21 {
             f.push(Node::Apply(binary[a], x, y))
         } else if a < 25 {
             let unary = [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount];
@@ -228,7 +239,7 @@ fn encode(Native t, int op, int bits, int a, int b, int d, int n) -> Result<Vec<
             };
             f.push(Node::Convert(Conversion::Extend128(sign), src))
         };
-        if a < 6 || (a >= 16 && a < 29) {
+        if a < 6 || (a >= 16 && a < 29) || a == 30 || a == 31 {
             let stored = f.push(Node::Store(0, v));
             f.output = f.push(Node::Word(stored, 1));
         } else {
