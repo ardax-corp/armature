@@ -92,6 +92,8 @@ compares bounds, division and negative exponent errors, including caller traces,
 with Coil native and Wasm.
 It also checks that [deferred releases](docs/coil.md#defer-releases-after-an-owning-read-fails)
 run once for the references still owned at failure.
+Linux C++17 hosts can [detect Coil panics](docs/handoff.md#catch-a-coil-panic-in-a-native-host)
+and unwind through generated objects and JIT code.
 
 Both Coil object wrappers accept [`--optimize`](docs/coil.md#optimize-imported-code)
 to run Armature’s optional optimization passes after MIR import.

@@ -81,6 +81,10 @@ jobs:
       - run: scripts/check-jit-runtime.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-coil-panic.sh --cross
+      - run: scripts/check-jit-panic.sh
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-image.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
@@ -175,6 +179,7 @@ jobs:
           ARMATURE_TYPED_FIXTURES: target/typed-fixtures
         run: |
           scripts/build-library.sh
+          scripts/check-aot-panic.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh
       - uses: actions/upload-artifact@v4

@@ -1,0 +1,56 @@
+// The native host catches the C++ panic signal before returning here.
+use armature::builtins::Native;
+use armature::jit::host;
+use armature::jit::load;
+use armature::jit::page_size;
+use coil::handoff::compile_typed_image;
+use collections::map::HashMap;
+use io::sync::println;
+use text::Searchable;
+
+extern "jit_panic_host" {
+    fn panic_words() -> ptr;
+    fn panic_count() -> int;
+    fn panic_import(int index) -> int;
+    fn panic_run(int address) -> int;
+}
+
+fn main() {
+    let target = match host()? {
+        Native::SystemV64 => "x86_64",
+        Native::Aapcs64 => "aarch64",
+        Native::Lp64d => "riscv64",
+    };
+    let names = "guarded_history,checked_retain,checked_write,checked_read,release_history";
+    let symbols = names.split(",");
+    let imports: HashMap<string, int> = HashMap::new();
+    for i in 1..symbols.len() {
+        let _ = imports.insert(symbols[i], panic_import(i));
+    }
+    let _ = imports.insert("__gcc_personality_v0", panic_import(5));
+    let _ = imports.insert("_Unwind_Resume", panic_import(6));
+    let page = page_size()?;
+    for flags in [2, 3] {
+        let image = match compile_typed_image(
+            target,
+            names,
+            panic_words(),
+            panic_count(),
+            flags,
+            None,
+            page,
+        ) {
+            Ok(compiled) => compiled,
+            Err(message) => {
+                panic message;
+            },
+        };
+        let code = load(image.plan, imports, ["guarded_history"])?;
+        let result = code.with_entry("guarded_history", fn (int address) => panic_run(address))?;
+        code.close()?;
+        if result != 1 {
+            panic "unexpected host exception";
+        }
+    }
+    let _ = println("Typed JIT Coil panic cleanup and recovery passed");
+}

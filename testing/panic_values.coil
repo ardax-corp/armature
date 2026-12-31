@@ -1,0 +1,41 @@
+// Real Coil exports exercise all three checked return paths.
+static let destroyed: int = 0;
+
+shared class History {
+    pub value: int,
+}
+
+impl History {
+    fn drop() {
+        destroyed += 1;
+    }
+}
+
+extern fn panic_history() -> History {
+    return new History(0);
+}
+
+extern fn panic_retain(History h, int x) -> History {
+    if x == -1 {
+        panic "retain failed";
+    }
+    return h;
+}
+
+extern fn panic_write(History h, int x) {
+    if x == -2 {
+        panic "write failed";
+    }
+    h.value = x;
+}
+
+extern fn panic_read(History h) -> int {
+    if h.value == -3 {
+        panic "read failed";
+    }
+    return h.value;
+}
+
+extern fn panic_destroyed() -> int {
+    return destroyed;
+}
