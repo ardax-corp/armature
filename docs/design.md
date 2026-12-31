@@ -27,6 +27,39 @@ particular frontend. The following rules guide new APIs.
   operation semantics, including NaNs and signed zeros. Reassociation and
   contraction require a defined rounding contract.
 
+## Parallel compilation and reuse
+
+[Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)
+and [incremental builds #34](https://github.com/ardax-corp/armature/issues/34)
+need the same unit of work. A worker or cache should return one relocatable
+function. The module owns symbol resolution, layout and publication. This
+is planned work. Linux already accepts precompiled `elf_unwind::Framed`
+bodies in ELF and JIT modules via `define_framed`.
+
+- Move mutable call and trap logging out of work sent to a worker. Collect
+  function-relative offsets during emission and associate them with the
+  caller's keys at commit. Discard offsets from failed short-branch attempts.
+- Keep the target and enabled features, signature and call contracts,
+  relocations by name, site offsets and unwind rules together. A module
+  must check compatibility before changing its symbol table. Never persist
+  process addresses or mutable log handles.
+- Commit in input order, reporting the earliest failing definition in that
+  order. Bound the number of outstanding results so a slow first function
+  cannot cause the entire module to accumulate in memory.
+- Version the encoding and the code generator separately. Include the
+  graph, target ABI and features, optimization pipeline, instrumentation
+  and any external lowering facts in the lookup key. A changed callee
+  that was inlined must invalidate its callers. A change behind a stable
+  out-of-line call with an unchanged signature need only rebuild the callee.
+- Let the caller own storage and eviction. A file store should publish
+  complete entries atomically, reject malformed lengths and incompatible
+  records as misses, and provide a size bound or explicit pruning.
+
+Compare object and JIT bytes against a clean sequential build, including
+relocations, unwind data and sites. Record elapsed time, CPU time and peak
+memory at one, two and four workers. Repeat for a warm build and a
+single-function edit, counting cache hits and recompilations.
+
 ## Direct Coil handoff
 
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
