@@ -1,6 +1,10 @@
 // Linux __register_frame walks a sequence of CIE/FDE records until it
 // reads a zero length. Preserve all target-specific rules emitted by cfi.
+use armature::Code;
+use armature::cfi::Cleanup;
 use armature::cfi::Frames;
+use armature::cfi::PERSONALITY_OFFSET;
+use armature::cfi::valid_cleanups;
 use armature::ir::Error;
 
 /// Bind a plain frame table to an image with text before .eh_frame.
@@ -12,9 +16,114 @@ fn encode(
     Vec<int> sizes,
     int section_offset,
 ) -> Result<Vec<byte>, Error> {
+    if frames.personality != 0 || frames.handlers.len() != 0 || frames.tables.offset() != 0 {
+        raise Error::Unsupported("JIT cleanup frames require personality and LSDA bindings");
+    }
+    return bind(frames, starts, sizes, section_offset, -1);
+}
+
+/// Bind mixed plain/cleanup frames. The personality pointer lives in a
+/// GOT cell between text and .eh_frame. The LSDAs follow the terminator
+/// and remain reachable via their FDEs without being scanned as frames.
+fn encode_cleanup(
+    Frames frames,
+    Vec<int> starts,
+    Vec<int> sizes,
+    int section_offset,
+    int personality_slot,
+) -> Result<Vec<byte>, Error> {
+    if frames.personality <= 0 ||
+       frames.handlers.len() == 0 ||
+       frames.tables.offset() == 0 ||
+       section_offset <= 0 ||
+       personality_slot < 0 ||
+       (personality_slot & 7) != 0 ||
+       personality_slot > section_offset - 8 {
+        raise Error::BadRelocation;
+    }
+    return bind(frames, starts, sizes, section_offset, personality_slot);
+}
+
+// Decode only the unsigned 32-bit fields produced by cfi::cleanup_table.
+// An invalid size or continuation cannot run into another mapped region.
+fn read_uleb(Vec<byte> bytes, int pos, int limit) -> Result<(int, int), Error> {
+    let value = 0;
+    let shift = 0;
+    while pos < limit && shift <= 28 {
+        let b = bytes[pos] as int;
+        pos += 1;
+        if (shift == 28 && b > 15) || (shift != 0 && b == 0) {
+            raise Error::BadRelocation;
+        }
+        value |= (b & 127) << shift;
+        if b < 128 {
+            return Ok((value, pos));
+        }
+        shift += 7;
+    }
+    raise Error::BadRelocation;
+}
+
+fn table_end(Vec<byte> bytes, int pos, int size) -> Result<int, Error> {
+    if pos > bytes.len() - 4 || bytes[pos] != 255 || bytes[pos + 1] != 255 || bytes[pos + 2] != 1 {
+        raise Error::BadRelocation;
+    }
+    let (length, first) = read_uleb(bytes, pos + 3, bytes.len())?;
+    if length > bytes.len() - first {
+        raise Error::BadRelocation;
+    }
+    let limit = first + length;
+    let regions: Vec<Cleanup> = Vec::new();
+    pos = first;
+    while pos < limit {
+        let (start, a) = read_uleb(bytes, pos, limit)?;
+        let (span, b) = read_uleb(bytes, a, limit)?;
+        let (landing, action) = read_uleb(bytes, b, limit)?;
+        if action >= limit || bytes[action] != 0 {
+            raise Error::BadRelocation;
+        }
+        regions.push(new Cleanup(start, start + span, landing));
+        pos = action + 1;
+    }
+    if !valid_cleanups(regions, size) {
+        raise Error::BadRelocation;
+    }
+    return Ok(limit);
+}
+
+// Both CIEs have the same initial rules. The zPLR augmentation adds eight
+// bytes for an indirect personality and direct PC-relative LSDA pointers.
+fn check_cie(Code out, int at, int plain, int ra) -> Result<unit, Error> {
+    if at > out.offset() - plain - 8 ||
+       out.read_word(at) != plain + 4 ||
+       out.read_word(at + 4) != 0 ||
+       out.read_word(at + 8) != 0x4c507a01 ||
+       out.read_word(at + 12) != 0x78010052 ||
+       out.read_word(at + 16) != (0x9b0700 | ra) ||
+       out.read_word(at + PERSONALITY_OFFSET) != 0 ||
+       (out.read_word(at + 23) & 65535) != 0x1b1b {
+        raise Error::BadRelocation;
+    }
+    let bytes = out.finish();
+    for i in 17..plain {
+        if bytes[i] != bytes[at + i + 8] {
+            raise Error::BadRelocation;
+        }
+    }
+    return Ok(());
+}
+
+fn bind(
+    Frames frames,
+    Vec<int> starts,
+    Vec<int> sizes,
+    int section_offset,
+    int slot,
+) -> Result<Vec<byte>, Error> {
     let count = starts.len();
     let out = frames.data;
     let n = out.offset();
+    let tables = frames.tables.finish();
     if count == 0 ||
        count != sizes.len() ||
        count != frames.sites.len() ||
@@ -22,13 +131,8 @@ fn encode(
        (section_offset & 7) != 0 ||
        n < 24 ||
        (n & 7) != 0 ||
-       section_offset > 0x7fffffffffffffff - n - 8 {
+       section_offset > 0x7fffffffffffffff - n - 8 - tables.len() {
         raise Error::BadBody;
-    }
-    // A zPLR table also needs personality and LSDA fixups. Never register
-    // those records with the plain zR encoding's relocation rules.
-    if frames.personality != 0 || frames.handlers.len() != 0 || frames.tables.offset() != 0 {
-        raise Error::Unsupported("JIT cleanup frames require personality and LSDA bindings");
     }
     let ra = match frames.relocation {
         2 => 16, // R_X86_64_PC32
@@ -48,6 +152,10 @@ fn encode(
        (out.read_word(16) & 255) != 0x1b {
         raise Error::BadBody;
     }
+    let plain = record;
+    let cleanup = -1;
+    let handler = 0;
+    let table = 0;
     let end = 0;
     for i in 0..count {
         let (id, site) = frames.sites[i];
@@ -57,19 +165,49 @@ fn encode(
             raise Error::BadBody;
         }
         end = start + size;
+        if slot >= 0 && record + PERSONALITY_OFFSET == frames.personality {
+            check_cie(out, record, plain, ra)?;
+            let relative = slot - (section_offset + frames.personality);
+            if relative < -2147483648 {
+                raise Error::BadRelocation;
+            }
+            out.replace_word(frames.personality, relative);
+            cleanup = record;
+            record += plain + 8;
+        }
         // Walk the records independently of sites. Every fix must refer
         // to exactly one FDE, with the range committed for that function.
         if record > n - 24 ||
            site != record + 8 ||
-           out.read_word(record + 4) != record + 4 ||
            out.read_word(site) != 0 ||
-           out.read_word(site + 4) != size ||
-           (out.read_word(site + 8) & 255) != 0 {
+           out.read_word(site + 4) != size {
             raise Error::BadRelocation;
         }
         let span = out.read_word(record) + 4;
         if span < 24 || (span & 7) != 0 || span > n - record {
             raise Error::BadBody;
+        }
+        let cie = record + 4 - out.read_word(record + 4);
+        let aug = out.read_word(site + 8) & 255;
+        if cie == 0 {
+            if aug != 0 || (cleanup >= 0 && handler == 0) {
+                raise Error::BadRelocation;
+            }
+        } else {
+            if cleanup < 0 || cie != cleanup || aug != 4 || handler >= frames.handlers.len() {
+                raise Error::BadRelocation;
+            }
+            let (field, offset) = frames.handlers[handler];
+            if field != site + 9 || offset != table || out.read_word(field) != 0 {
+                raise Error::BadRelocation;
+            }
+            let relative = n + 8 + table - field;
+            if relative > 0x7fffffff {
+                raise Error::BadRelocation;
+            }
+            table = table_end(tables, table, size)?;
+            out.replace_word(field, relative);
+            handler += 1;
         }
         record += span;
         let delta = start - (section_offset + site);
@@ -78,10 +216,16 @@ fn encode(
         }
         out.replace_word(site, delta);
     }
-    if record != n {
+    if record != n ||
+       handler != frames.handlers.len() ||
+       table != tables.len() ||
+       (slot >= 0 && end > slot) {
         raise Error::BadBody;
     }
     out.word(0); // end of table
     out.word(0); // keep the enclosing image aligned to a machine word
+    for b in tables {
+        out.emit(b as int);
+    }
     return Ok(out.finish());
 }

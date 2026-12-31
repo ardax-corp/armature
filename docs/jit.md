@@ -37,7 +37,9 @@ implementations of `scale` and checks that each mapping has its own counter.
 
 Use trusted code on one thread. Never retain or return a borrowed address
 or a pointer into the image beyond its lifetime. Return normally from
-callbacks. Do not throw exceptions through generated frames.
+callbacks. A native exception must be caught inside the native bridge,
+before control returns to Coil. Only throw across generated functions
+built with unwind support.
 
 ## Walk the stack
 
@@ -51,13 +53,45 @@ The loader registers it with libgcc after publishing code and removes it
 before unmapping, even when multiple loads share one plan. The final
 executable needs libgcc's frame registration functions. The usual Linux
 GCC toolchain supplies them. Stop all stack walks before closing the image.
-Registration enables stack walking. Exception handlers and cleanup
-actions are still unavailable for these images.
+Registration enables stack walking. For releases during exception
+propagation, mark protected calls as described below.
 
 Run `scripts/check-jit-unwind.sh` to exercise a native
 [backtrace](../examples/jit_unwind_host.c) through two generated functions
 and their C caller. The [Coil example](../examples/jit_unwind.coil)
 shows how to obtain the function offsets used to verify the walk.
+
+## Release owners during native unwinding
+
+Start with `armature::image::Module::unwind(host()?)`. The
+[example graph](../examples/cleanup_image.coil) protects two nested
+calls and a second call in the outer function. The
+[Coil host](../examples/jit_cleanup.coil) loads two copies with different
+imports. The [C++ bridge](../examples/jit_cleanup_host.cpp) catches the
+original exception and checks the owner values and release order.
+
+1. Build the final graph before recording block and value IDs. Follow the
+   [graph cleanup rules](modules.md#protect-a-direct-graph-call), importing
+   `Module`, `OnUnwind`, `ReleaseArg` and `ReleaseValue` from
+   `armature::image`. Use `graph_cleanup` for the first argument,
+   `graph_cleanup_args` for selected arguments or `graph_cleanup_values`
+   for earlier I64 values in the same block. Only listed calls run
+   cleanup actions. On success the caller still owns each resource.
+2. Use `plan.imports()` to enumerate addresses to supply. In addition to
+   the application functions, bind `__gcc_personality_v0` and
+   `_Unwind_Resume` from the same native unwinder that registers the
+   frames. The linker shares one read-only pointer to the personality
+   routine across the image. It stores the call-site tables immediately
+   after the frame terminator.
+3. Run the entry through a native bridge that catches exceptions.
+   Release callbacks must follow the C signature `void release(int64_t)`
+   and must never throw. Each landing pad calls its releases in order,
+   then resumes the original exception. Keep the image live throughout.
+   Generated code does not implement catch clauses or Coil panic recovery.
+
+Run `scripts/check-jit-cleanup.sh` with a C++17 compiler and libgcc.
+On an x86-64 Linux host add `--cross` to run the same graph under QEMU
+for AArch64 and RV64 using their Linux cross compilers.
 
 ## Show function names in GDB
 

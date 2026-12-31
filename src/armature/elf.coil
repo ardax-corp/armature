@@ -7,14 +7,15 @@ use armature::data::Pointer;
 use armature::data::Storage;
 use armature::cfi::Frames;
 use armature::cfi::Cleanup;
-use armature::cfi::valid_cleanups;
 use armature::dwarf::Line;
 use armature::dwarf::Sections;
 use armature::dwarf::relocation as debug_types;
 use armature::dwarf::build as debug_sections;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
-use armature::elf_unwind::protected_graph;
+use armature::elf_unwind::define_protected;
+use armature::elf_unwind::emit_cleanup;
+use armature::elf_unwind::first_arguments;
 pub use armature::cleanup_plan::OnUnwind;
 pub use armature::cleanup_plan::ReleaseArg;
 pub use armature::cleanup_values::ReleaseValue;
@@ -943,24 +944,14 @@ impl Module {
         Artifact output,
         Vec<Cleanup> regions,
     ) -> Result<int, Error> {
-        let size = output.bytes.len();
-        let cpu = self.cleanup_machine();
-        if cpu == 0 || !valid_cleanups(regions, size) {
+        if self.cleanup_machine() == 0 {
             raise Error::BadBody;
         }
-        if cpu != 62 {
-            for r in regions {
-                if ((r.start | r.end | r.landing) & 3) != 0 {
-                    raise Error::BadBody;
-                }
-            }
-        }
         if let Some(frames) = self.frames {
-            let id = self.unit.define_with_dependency(name, output, "__gcc_personality_v0")?;
             self.frames = None;
-            frames.commit_cleanup(id, size, regions);
+            let result = define_protected(self.unit, frames, name, output, regions);
             self.frames = Some(frames);
-            return Ok(id);
+            return result;
         }
         raise Error::BadBody;
     }
@@ -989,11 +980,7 @@ impl Module {
         if actions.len() == 0 {
             return self.graph(name, g);
         }
-        let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
-        for action in actions {
-            owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
-        }
-        return self.graph_cleanup_args(name, g, owners);
+        return self.graph_cleanup_args(name, g, first_arguments(actions));
     }
 
     /// Release selected I64 call arguments in the order listed for each
@@ -1022,25 +1009,15 @@ impl Module {
         if actions.len() == 0 && values.len() == 0 {
             return self.graph(name, g);
         }
-        let profile = match self.profile {
-            Some(p) => p,
-            None => {
-                raise Error::Unsupported("graph cleanup requires Module::unwind");
-            },
-        };
-        let pending = self.unit.graph_signatures(name, g)?;
-        let params: Vec<Width> = [Width::I64];
-        for action in actions {
-            self.unit.stage_call(pending, action.release, params, Width::Void)?;
+        // Keep the frame table unique while growing it. Restore it on
+        // both paths so a rejected definition leaves the module usable.
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = emit_cleanup(self.unit, frames, self.profile, name, g, actions, values);
+            self.frames = Some(frames);
+            return result;
         }
-        for value in values {
-            self.unit.stage_call(pending, value.release, params, Width::Void)?;
-        }
-        self.unit.stage_call(pending, "_Unwind_Resume", params, Width::Void)?;
-        let (body, regions) = protected_graph(profile, g, actions, values)?;
-        let id = self.define_cleanup(name, body, regions)?;
-        self.unit.commit_signatures(pending);
-        return Ok(id);
+        raise Error::Unsupported("graph cleanup requires Module::unwind");
     }
 
     /// Named calls in final code order. Offsets point to the instruction,

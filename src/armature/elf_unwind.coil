@@ -13,6 +13,9 @@ use armature::Target;
 use armature::cfi::Frames;
 use armature::cfi::Trace;
 use armature::cfi::Cleanup;
+use armature::cfi::valid_cleanups;
+use armature::object::Unit;
+use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_sites::Sites;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
@@ -282,6 +285,71 @@ fn protected_graph(
     );
     let body = emit(p, g, types, m, t)?;
     return sites.finish(body, p.machine(), t.direct);
+}
+
+fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
+    let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
+    for action in actions {
+        owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
+    }
+    return owners;
+}
+
+// Both ELF and flat images use the same built-in CFI encodings. Only the
+// x86-64 table (R_X86_64_PC32) permits byte-granularity code offsets.
+fn define_protected(
+    Unit unit,
+    Frames frames,
+    string name,
+    Artifact output,
+    Vec<Cleanup> regions,
+) -> Result<int, Error> {
+    let size = output.bytes.len();
+    if !valid_cleanups(regions, size) {
+        raise Error::BadBody;
+    }
+    if frames.relocation != 2 {
+        for r in regions {
+            if ((r.start | r.end | r.landing) & 3) != 0 {
+                raise Error::BadBody;
+            }
+        }
+    }
+    let id = unit.define_with_dependency(name, output, "__gcc_personality_v0")?;
+    frames.commit_cleanup(id, size, regions);
+    return Ok(id);
+}
+
+// Pass the module's Unit in place. Signature changes stay private until
+// both the generated call sites and the complete artifact are accepted.
+fn emit_cleanup(
+    Unit unit,
+    Frames frames,
+    Option<Profile> profile,
+    string name,
+    Graph g,
+    Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
+) -> Result<int, Error> {
+    let p = match profile {
+        Some(value) => value,
+        None => {
+            raise Error::Unsupported("graph cleanup requires Module::unwind");
+        },
+    };
+    let pending = unit.graph_signatures(name, g)?;
+    let params: Vec<Width> = [Width::I64];
+    for action in actions {
+        unit.stage_call(pending, action.release, params, Width::Void)?;
+    }
+    for value in values {
+        unit.stage_call(pending, value.release, params, Width::Void)?;
+    }
+    unit.stage_call(pending, "_Unwind_Resume", params, Width::Void)?;
+    let (body, regions) = protected_graph(p, g, actions, values)?;
+    let id = define_protected(unit, frames, name, body, regions)?;
+    unit.commit_signatures(pending);
+    return Ok(id);
 }
 
 fn function(Profile p, Function f) -> Result<Artifact, Error> {

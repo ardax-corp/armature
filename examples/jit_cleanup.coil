@@ -1,0 +1,51 @@
+// Native Linux C++ exceptions cross generated frames only. The C++ caller
+// catches them before returning to the Coil loader's entry borrow.
+use cleanup_image::build;
+use armature::jit::{LoadError, Loaded, host, load, page_size};
+use collections::map::HashMap;
+use io::sync::println;
+
+extern "jit_cleanup_host" {
+    fn probe_address(int bias) -> int;
+    fn release_address() -> int;
+    fn personality_address() -> int;
+    fn resume_address() -> int;
+    fn check_cleanup(int entry, int seed, int bias) -> int;
+}
+
+fn check(Loaded code, int seed, int bias) -> Result<unit, LoadError> {
+    let passed = code.with_entry(
+        "outer",
+        fn (int entry) use (seed, bias) => check_cleanup(entry, seed, bias),
+    )?;
+    if passed != 1 {
+        panic "unexpected exception escaped a JIT cleanup";
+    }
+    return Ok(());
+}
+
+fn main() {
+    let plan = match build(host()?, page_size()?) {
+        Ok(layout) => layout,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("__gcc_personality_v0", personality_address());
+    let _ = imports.insert("_Unwind_Resume", resume_address());
+    let _ = imports.insert("release", release_address());
+    let names: Vec<string> = ["outer"];
+    for i in 0..8 {
+        let _ = imports.insert("probe", probe_address(7));
+        let a = load(plan, imports, names)?;
+        let _ = imports.insert("probe", probe_address(23));
+        let b = load(plan, imports, names)?;
+        check(a, i, 7)?;
+        check(b, i, 23)?;
+        a.close()?;
+        check(b, -1 - i, 23)?;
+        b.close()?;
+    }
+    let _ = println("JIT cleanup passed");
+}

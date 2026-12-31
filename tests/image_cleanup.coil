@@ -1,0 +1,65 @@
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::image::OnUnwind;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use tests::assert;
+
+fn caller() -> Graph {
+    let b = Block::new([Width::I64]);
+    let result = b.push(Node::Direct("probe", [0], Width::I64));
+    b.exit = Exit::Return(result);
+    return new Graph([b], Width::I64);
+}
+
+test("plain and cleanup frames mix without invalidating prior plans") {
+    let personality = "__gcc_personality_v0";
+    let actions: Vec<OnUnwind> = [new OnUnwind(0, 1, "release")];
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let plain = Module::new(cpu);
+        assert!(plain.graph_cleanup("outer", caller(), actions).is_err());
+        let m = Module::unwind(cpu);
+        let first = Function::new([Width::I64], Width::I64);
+        first.output = 0;
+        let _ = m.function("first", first)?;
+        let before = m.plan(4096)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        let original = before.link(4096, imports)?;
+        assert!(m.graph_cleanup("outer", caller(), [new OnUnwind(0, 8, "bad")]).is_err());
+        let _ = m.graph_cleanup("outer", caller(), actions)?;
+        let _ = m.function("last", first)?;
+        let _ = m.graph_cleanup("second", caller(), actions)?;
+        let p = m.debug_plan(4096)?;
+        assert!(p.imports().len() == 4);
+        assert!(p.frame_offset() == p.readonly + 32);
+        assert!(p.entry(personality).is_err());
+        assert!(before.link(4096, imports)? == original);
+        for name in ["release", "_Unwind_Resume", "probe"] {
+            let _ = imports.insert(name, 0x200000000);
+        }
+        assert!(p.link(4096, imports).is_err());
+        let _ = imports.insert(personality, 1);
+        if cpu != Native::SystemV64 {
+            assert!(p.link(4096, imports).is_err());
+        }
+        let _ = imports.insert(personality, 0x300000000);
+        let a = p.link(4096, imports)?;
+        let again = m.plan(4096)?;
+        assert!(again.link(8192, imports)? == a);
+        let _ = imports.insert(personality, 0x400000000);
+        let b = p.link(8192, imports)?;
+        let changed = 0;
+        for i in 0..a.len() {
+            if a[i] != b[i] {
+                assert!(i >= p.readonly && i < p.frame_offset());
+                changed += 1;
+            }
+        }
+        assert!(changed == 1);
+    }
+}

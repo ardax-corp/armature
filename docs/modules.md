@@ -672,7 +672,8 @@ resolve the indirect personality reference in a relocatable object.
 ### Protect a direct graph call
 
 Use `Module.graph_cleanup` to release an owner if a particular call throws.
-Import `Module` and `OnUnwind` from `armature::elf`. Build the final graph
+Import `Module` and `OnUnwind` from `armature::elf` for objects or
+`armature::image` for [JIT cleanup](jit.md#release-owners-during-native-unwinding). Build the final graph
 first, including any optimizations that renumber blocks or values. Use the
 zero-based block index and the local ID returned by `Block.push` (which
 counts block parameters). The entry block below takes

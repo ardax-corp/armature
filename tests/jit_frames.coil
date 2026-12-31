@@ -2,6 +2,7 @@ use armature::builtins::Native;
 use armature::cfi::Cleanup;
 use armature::elf_unwind::target;
 use armature::jit_frames::encode;
+use armature::jit_frames::encode_cleanup;
 use armature::x64_unwind::table;
 use tests::assert;
 
@@ -102,4 +103,99 @@ test("reject cleanup tables and stale or corrupted FDE metadata") {
     }
     f.relocation = 57;
     assert!(encode(f, [0], [16], 4096).is_err());
+}
+
+test("mixed frames bind one indirect personality and direct LSDAs after the terminator") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let (_, f) = target(cpu);
+        f.commit(0, 16);
+        f.trace.advance(4);
+        f.commit_cleanup(1, 160, [new Cleanup(4, 8, 144), new Cleanup(128, 136, 144)]);
+        f.trace.begin();
+        f.commit(2, 12);
+        let regions: Vec<Cleanup> = Vec::new();
+        for i in 0..32 {
+            regions.push(new Cleanup(4 * i, 4 * i + 4, 128));
+        }
+        f.commit_cleanup(3, 144, regions);
+        let starts: Vec<int> = [0, 16, 176, 192];
+        let sizes: Vec<int> = [16, 160, 12, 144];
+        let original = f.data.finish();
+        let tables = f.tables.finish();
+        let n = original.len();
+        for section in [4104, 65536] {
+            let slot = 4096;
+            let bytes = encode_cleanup(f, starts, sizes, section, slot)?;
+            assert!(bytes.len() == n + 8 + tables.len());
+            assert!(word(bytes, n) == 0 && word(bytes, n + 4) == 0);
+            assert!(section + f.personality + word(bytes, f.personality) - 0x100000000 == slot);
+            for item in f.sites {
+                let (id, site) = item;
+                assert!(section + site + word(bytes, site) - 0x100000000 == starts[id]);
+                assert!(word(bytes, site + 4) == sizes[id]);
+            }
+            for item in f.handlers {
+                let (field, offset) = item;
+                assert!(field + word(bytes, field) == n + 8 + offset);
+            }
+            for i in 0..tables.len() {
+                assert!(bytes[n + 8 + i] == tables[i]);
+            }
+            assert!(f.data.finish() == original && f.tables.finish() == tables);
+        }
+    }
+}
+
+test("cleanup binding rejects invalid GOT cells and stale record fields") {
+    let f = table();
+    f.commit_cleanup(0, 32, [new Cleanup(4, 8, 16)]);
+    let bytes = encode_cleanup(f, [0], [32], 4096, 4088)?;
+    assert!(bytes.len() == f.data.offset() + 8 + f.tables.offset());
+    for slot in [-8, 0, 24, 33, 4096, 4104, 0x7ffffffffffffff8] {
+        assert!(encode_cleanup(f, [0], [32], 4096, slot).is_err());
+    }
+    for field in [24, 28, 32, 36, 40, 43, 47, 50, 60, 72, 73] {
+        let broken = f;
+        broken.data.replace_word(field, 0xffffffff);
+        assert!(encode_cleanup(broken, [0], [32], 4096, 4088).is_err());
+    }
+    for pos in [0, 24, 44, 0x7fffffffffffffff] {
+        let broken = f;
+        broken.personality = pos;
+        assert!(encode_cleanup(broken, [0], [32], 4096, 4088).is_err());
+    }
+    for bad in [(74, 0), (73, 1), (-1, 0), (0x7fffffffffffffff, 0)] {
+        let broken = f;
+        broken.handlers = [bad];
+        assert!(encode_cleanup(broken, [0], [32], 4096, 4088).is_err());
+    }
+    let extra = f;
+    extra.handlers.push((73, 0));
+    assert!(encode_cleanup(extra, [0], [32], 4096, 4088).is_err());
+    let plain = table();
+    plain.commit(0, 32);
+    assert!(encode_cleanup(plain, [0], [32], 4096, 4088).is_err());
+}
+
+test("cleanup binding checks table boundaries, landing pads and action encoding") {
+    let f = table();
+    f.commit_cleanup(0, 32, [new Cleanup(4, 8, 16)]);
+    f.commit_cleanup(1, 32, [new Cleanup(8, 12, 16)]);
+    for value in [0, 0xffffffff, 0x0301ffff, 0x0501ffff, 0x8001ffff] {
+        let broken = f;
+        broken.tables.replace_word(0, value);
+        assert!(encode_cleanup(broken, [0, 32], [32, 32], 4096, 4088).is_err());
+    }
+    // The first call site occupies four bytes (start, span, landing, action).
+    for value in [0x01100404, 0x00040404, 0x00200404, 0x00100004, 0x80808080] {
+        let broken = f;
+        broken.tables.replace_word(4, value);
+        assert!(encode_cleanup(broken, [0, 32], [32, 32], 4096, 4088).is_err());
+    }
+    let extra = f;
+    extra.tables.emit(0);
+    assert!(encode_cleanup(extra, [0, 32], [32, 32], 4096, 4088).is_err());
+    let duplicate = f;
+    duplicate.handlers = [(73, 0), (97, 0)];
+    assert!(encode_cleanup(duplicate, [0, 32], [32, 32], 4096, 4088).is_err());
 }

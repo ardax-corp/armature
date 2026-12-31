@@ -9,8 +9,15 @@ use armature::call_relocation;
 use armature::builtins::Native;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
-use armature::elf_unwind::target as unwind_target;
+use armature::elf_unwind::with_profile;
+use armature::elf_unwind::Profile;
+use armature::elf_unwind::emit_cleanup;
+use armature::elf_unwind::first_arguments;
+pub use armature::cleanup_plan::OnUnwind;
+pub use armature::cleanup_plan::ReleaseArg;
+pub use armature::cleanup_values::ReleaseValue;
 use armature::jit_frames::encode as encode_frames;
+use armature::jit_frames::encode_cleanup;
 use armature::builtins::elf_target;
 use armature::builtins::riscv64_elf;
 use armature::rv64::Rv64;
@@ -245,6 +252,7 @@ class Module {
     cpu: Native,
     unit: Unit,
     frames: Option<Frames>,
+    profile: Option<Profile>,
 }
 
 impl Module {
@@ -259,8 +267,10 @@ impl Module {
 
     /// Record the frame rules emitted by the target for every function.
     pub static fn unwind(Native cpu) -> Module {
-        let (format, frames) = unwind_target(cpu);
-        return Module::create(cpu, format, Some(frames));
+        let (format, frames, profile) = with_profile(cpu);
+        let module = Module::create(cpu, format, Some(frames));
+        module.profile = Some(profile);
+        return module;
     }
 
     static fn create(Native cpu, ElfTarget target, Option<Frames> frames) -> Module {
@@ -271,7 +281,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(cpu, unit, frames);
+        return new Module(cpu, unit, frames, None);
     }
 
     fn record(int id) -> int {
@@ -291,6 +301,52 @@ impl Module {
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
         return Ok(self.record(id));
+    }
+
+    /// Attach cleanup actions to calls with scalar ABI slots in the final graph.
+    /// Release callbacks consume the first I64 argument only during unwind.
+    pub fn graph_cleanup(string name, Graph g, Vec<OnUnwind> actions) -> Result<int, Error> {
+        if actions.len() == 0 {
+            return self.graph(name, g);
+        }
+        return self.graph_cleanup_args(name, g, first_arguments(actions));
+    }
+
+    /// Release selected I64 call arguments in the order listed for each
+    /// call. Argument positions are zero-based and must be distinct per call.
+    /// A result buffer takes position zero and cannot be released.
+    pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, actions, Vec::new());
+    }
+
+    /// Release earlier I64 values from the same block, including values
+    /// which have no other use and are not passed to the callee.
+    pub fn graph_cleanup_values(
+        string name,
+        Graph g,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, Vec::new(), values);
+    }
+
+    fn cleanup_calls(
+        string name,
+        Graph g,
+        Vec<ReleaseArg> actions,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        if actions.len() == 0 && values.len() == 0 {
+            return self.graph(name, g);
+        }
+        // Keep the frame table unique while growing it. Restore it on
+        // both paths so a rejected definition leaves the module usable.
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = emit_cleanup(self.unit, frames, self.profile, name, g, actions, values);
+            self.frames = Some(frames);
+            return result;
+        }
+        raise Error::Unsupported("graph cleanup requires Module::unwind");
     }
 
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
@@ -398,6 +454,19 @@ impl Module {
                 }
             }
         }
+        // A zPLR CIE reaches the personality indirectly through a single
+        // read-only pointer, even when the host function is far from text.
+        let personality = "__gcc_personality_v0";
+        let personality_index = -1;
+        if let Some(frames) = self.frames {
+            if frames.personality != 0 {
+                if !slots.contains(personality) {
+                    let _ = slots.insert(personality, names.len());
+                    names.push(personality);
+                }
+                personality_index = slots.get_or(personality, -1);
+            }
+        }
         let initialized = cursor;
         let ro_base = advance(cursor, 0, page)?;
         cursor = advance(ro_base, names.len() * 8, 1)?;
@@ -422,7 +491,12 @@ impl Module {
             }
             if let Some(frames) = self.frames {
                 unwind_at = cursor;
-                table = encode_frames(frames, positions, sizes, cursor)?;
+                table = if personality_index >= 0 {
+                    let slot = ro_base + personality_index * 8;
+                    encode_cleanup(frames, positions, sizes, cursor, slot)?
+                } else {
+                    encode_frames(frames, positions, sizes, cursor)?
+                };
                 cursor = advance(cursor, table.len(), 1)?;
                 initialized = cursor;
             }
@@ -513,6 +587,11 @@ impl Module {
                     }
                 }
             }
+        }
+        // After text fixups only membership is needed for validating
+        // imported code alignment. The personality has no call stub.
+        if personality_index >= 0 && !calls.contains(personality) {
+            let _ = calls.insert(personality, -1);
         }
         pad(out, initialized);
         return Ok(

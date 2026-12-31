@@ -69,6 +69,9 @@ jobs:
       - run: scripts/check-jit-debug.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-jit-cleanup.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-jit-unwind.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

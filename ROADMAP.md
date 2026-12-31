@@ -393,8 +393,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and synchronizes instruction caches. Repeated loads exercise separate
    imports and data. Optional libgcc registration enables stack walks
    through generated frames. [GDB registration](docs/jit.md#show-function-names-in-gdb)
-   tracks functions and source lines for each live mapping. Add variable
-   locations, exception cleanup and support for other operating systems.
+   tracks functions and source lines for each live mapping. Protected
+   calls support [native exception cleanup](docs/jit.md#release-owners-during-native-unwinding).
+   Add variable locations and support for other operating systems.
 7. **Managed objects and runtime.** Extend the Coil adapter to the remaining
    allocation, ownership, collector and error paths. Test live references
    across calls, callbacks and unwinding with the real Coil runtime. Compare
