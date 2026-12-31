@@ -40,6 +40,17 @@ fn main() {
 
 ## Access policy and expansion limits
 
+When both pointers name **different stack slots defined in the same block**
+and the literal count fits both slots, either mode can copy up to 32 bytes.
+`StackSlot` and `AlignedSlot` both provide at least eight-byte alignment.
+For these disjoint ranges, the pass emits alternating loads and stores
+using aligned 8, 4, 2 and 1 byte pieces. There is no address comparison
+or extra block. A graph containing only these expansions needs no
+function-wide SSA conversion. [Removing overwritten stores](dead-stores.md)
+afterward can eliminate redundant destination initialization.
+
+For other addresses the following limits apply.
+
 | Mode | Maximum positive literal | Access sizes |
 | --- | ---: | --- |
 | `Access::AlignedWords` | 8 bytes | 1 byte |
@@ -55,7 +66,7 @@ A constant nonpositive count or identical operand IDs yield a constant
 zero without adding blocks. Otherwise a small positive literal adds an
 address comparison, a transfer block and a continuation. The comparison
 also protects equal addresses supplied through different parameters.
-The pass expands at most eight guarded calls per original block to bound
-the number of times live values cross new branches. Dynamic lengths,
-oversized moves and further guarded calls keep the helper. Expansion
+The pass expands at most eight positive-length calls per original block,
+counting both guarded and disjoint copies. Dynamic lengths, oversized
+moves and further copies keep the helper. Expansion
 can discard unreachable blocks and renumber blocks and local values.

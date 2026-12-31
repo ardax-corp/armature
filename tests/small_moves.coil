@@ -150,3 +150,72 @@ test("unreachable guarded sites do not reference live definitions") {
     let out = expand_small_moves(g, "move", Access::AlignedWords)?;
     assert!(out.blocks.len() == 3);
 }
+
+fn local_move(int bytes, int count) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let src = b.push(Node::StackSlot(bytes));
+    let dst = b.push(Node::AlignedSlot(bytes, 16));
+    let n = b.push(Node::Const(w, count));
+    let zero = b.push(Node::Direct("move", [dst, src, n], w));
+    let v = b.push(Node::Apply(Binary::Add, zero, 0));
+    b.exit = Exit::Jump(new Edge(1, [v, zero]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(0);
+    return new Graph([b, done], w);
+}
+
+test("disjoint stack slots use aligned chunks without an address comparison") {
+    for mode in [Access::AlignedWords, Access::UnalignedWords] {
+        let original = local_move(15, 15);
+        let g = expand_small_moves(original, "move", mode)?;
+        assert!(original.blocks[0].nodes.len() == 5);
+        assert!(g.blocks.len() == 2);
+        let b = g.blocks[0];
+        assert!(b.nodes.len() == 13);
+        assert!(b.nodes[3] == Node::LoadAt(Width::I64, 1, 0));
+        assert!(b.nodes[4] == Node::StoreAt(2, 0, 4));
+        assert!(b.nodes[5] == Node::LoadAt(Width::I32, 1, 8));
+        assert!(b.nodes[6] == Node::StoreAt(2, 8, 6));
+        assert!(b.nodes[8] == Node::StoreNarrowAt(Narrow::Half, 2, 12, 8));
+        assert!(b.nodes[10] == Node::StoreNarrowAt(Narrow::Byte, 2, 14, 10));
+        assert!(b.nodes[11] == Node::Const(Width::I64, 0));
+        assert!(b.nodes[12] == Node::Apply(Binary::Add, 12, 0));
+        if let Exit::Jump(edge) = b.exit {
+            let args: Vec<int> = [13, 12];
+            assert!(edge.target == 1 && edge.args == args);
+        } else {
+            assert!(false);
+        }
+        let full = expand_small_moves(local_move(32, 32), "move", mode)?;
+        assert!(full.blocks.len() == 2 && full.blocks[0].nodes.len() == 13);
+        let large = expand_small_moves(local_move(33, 33), "move", mode)?;
+        assert!(large.blocks[0].nodes.len() == 5);
+    }
+    let short = expand_small_moves(local_move(14, 15), "move", Access::AlignedWords)?;
+    assert!(short.blocks[0].nodes.len() == 5);
+}
+
+test("mixed stack and unknown addresses split only the potentially aliased call") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let src = b.push(Node::StackSlot(8));
+    let dst = b.push(Node::StackSlot(8));
+    let n = b.push(Node::Const(w, 8));
+    let _ = b.push(Node::Direct("move", [dst, src, n], w));
+    let _ = b.push(Node::Direct("move", [0, 1, n], w));
+    let last = b.push(Node::Direct("move", [src, dst, n], w));
+    b.exit = Exit::Jump(new Edge(1, [last]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = expand_small_moves(new Graph([b, end], w), "move", Access::AlignedWords)?;
+    assert!(g.blocks.len() == 4);
+    assert!(g.blocks[0].nodes[3] == Node::LoadAt(w, src, 0));
+    assert!(g.blocks[1].nodes.len() == 16);
+    assert!(g.blocks[2].nodes.len() == 4);
+    if let Exit::Jump(edge) = g.blocks[2].exit {
+        assert!(edge.target == 3);
+    } else {
+        assert!(false);
+    }
+}

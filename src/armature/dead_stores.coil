@@ -20,14 +20,16 @@ use armature::passes::remap_node;
 
 const WINDOW = 8;
 
-// Each entry describes one half-open range [start, end). No two
-// active entries for the same base overlap. Eviction only loses a match.
+// Each pending store tracks its original [start, end) and one coverage
+// bit per byte overwritten since. Overlapping stores have independent
+// entries so a single write can finish multiple earlier candidates.
 shared class Scan {
     pub sizes: Vec<int>,
     pub dead: Vec<int>,
     base: Vec<int>,
     start: Vec<int>,
     end: Vec<int>,
+    covered: Vec<int>,
     store: Vec<int>,
     count: int,
     victim: int,
@@ -41,7 +43,7 @@ impl Scan {
     }
 
     fn access(int id, int p, int off, int size, bool write) {
-        if off < 0 || off > self.sizes[p] - size || off % size != 0 {
+        if size < 1 || size > 16 || off < 0 || off > self.sizes[p] - size || off % size != 0 {
             // Unknown address or unsupported access. Do not optimize
             // this base or pair writes across a possible fault.
             self.escape(p);
@@ -55,17 +57,41 @@ impl Scan {
                 i += 1;
                 continue;
             }
-            if write && self.start[i] == off && self.end[i] == limit {
+            if write {
+                let start = self.start[i];
+                let end = self.end[i];
+                if off > start || limit < end {
+                    // Only the intersecting bytes count. Relative offsets
+                    // stay below 16 regardless of the slot's total size.
+                    let lo = if off > start {
+                        off - start
+                    } else {
+                        0
+                    };
+                    let hi = if limit < end {
+                        limit - start
+                    } else {
+                        end - start
+                    };
+                    let mask = ((1 << (hi - lo)) - 1) << lo;
+                    self.covered[i] = self.covered[i] | mask;
+                    if self.covered[i] != (1 << (end - start)) - 1 {
+                        i += 1;
+                        continue;
+                    }
+                }
                 self.dead.push(self.store[i]);
-                self.store[i] = id;
-                return;
             }
-            // An overlapping read may observe the old bytes. Conservatively
-            // forget partial overwrites as well. Recheck the moved entry.
+            // A read ends every overlapping candidate. After either a
+            // read or full coverage, recheck the entry moved into its place.
             self.count -= 1;
+            if i == self.count {
+                break;
+            }
             self.base[i] = self.base[self.count];
             self.start[i] = self.start[self.count];
             self.end[i] = self.end[self.count];
+            self.covered[i] = self.covered[self.count];
             self.store[i] = self.store[self.count];
         }
         if write {
@@ -78,6 +104,7 @@ impl Scan {
             self.base[i] = p;
             self.start[i] = off;
             self.end[i] = limit;
+            self.covered[i] = 0;
             self.store[i] = id;
         }
     }
@@ -157,6 +184,7 @@ fn rewrite(Block b) -> Option<Block> {
     let scan = new Scan(
         filled(widths.len(), 0),
         Vec::new(),
+        filled(WINDOW, 0),
         filled(WINDOW, 0),
         filled(WINDOW, 0),
         filled(WINDOW, 0),

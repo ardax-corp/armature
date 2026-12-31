@@ -1,6 +1,8 @@
+use armature::chunks::copy_chunks;
 use armature::chunks::load_chunk;
 use armature::chunks::store_chunk;
 use armature::copy::Access;
+use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -9,6 +11,7 @@ use armature::graph::validate_graph;
 use armature::graph::check_entry;
 use armature::graph::verify_exit;
 use armature::ir::infer_into;
+use armature::ir::local_slot;
 use armature::inlining::redirect;
 use armature::ir::Binary;
 use armature::ir::Error;
@@ -22,7 +25,9 @@ use armature::ssa::localize;
 
 // Bound both the number of live pieces and the number of times a caller
 // value may need to cross an inserted branch in one original block.
-const MAX_GUARDS = 8;
+const MAX_SITES = 8;
+
+const MAX_LOCAL_BYTES = 32;
 
 fn transfer(Builder out, Access mode, int dst, int src, int count) {
     let size = if mode == Access::UnalignedWords {
@@ -61,6 +66,40 @@ class Site {
     pub dst: int,
     pub src: int,
     pub count: int,
+    pub local: bool,
+}
+
+fn covers(Block b, int id, int count) -> bool {
+    if id >= b.params.len() {
+        if let Some(pair) = local_slot(b.nodes[id - b.params.len()]) {
+            let (bytes, alignment) = pair;
+            return bytes >= count && alignment >= 8;
+        }
+    }
+    return false;
+}
+
+// No new edges means no need to construct and localize a procedure.
+// Process only blocks containing actual transfers.
+fn local_copies(Block b, Vec<Site> row) -> Block {
+    let out = Block::new(b.params);
+    let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
+    for i in 0..b.params.len() {
+        ids.push(i);
+    }
+    let cursor = 0;
+    for j in 0..b.nodes.len() {
+        if cursor < row.len() && row[cursor].index == j {
+            let site = row[cursor];
+            cursor += 1;
+            copy_chunks(out, ids[site.dst], ids[site.src], site.count, 8);
+            ids.push(out.push(Node::Const(Width::I64, 0)));
+        } else {
+            ids.push(out.push(remap_node(b.nodes[j], ids)));
+        }
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return out;
 }
 
 fn expand(Graph g, Access mode, Vec<int> targets, Vec<Vec<Site>> sites) -> Result<Graph, Error> {
@@ -88,6 +127,11 @@ fn expand(Graph g, Access mode, Vec<int> targets, Vec<Vec<Site>> sites) -> Resul
             cursor += 1;
             let dst = ids[site.dst];
             let src = ids[site.src];
+            if site.local {
+                copy_chunks(out, dst, src, site.count, 8);
+                ids.push(out.push(Node::Const(Width::I64, 0)));
+                continue;
+            }
             // Distinct IDs may still be equal addresses, even null.
             let needed = out.push(Node::Apply(Binary::Ne, dst, src));
             out.end(Exit::Branch(needed, new Edge(next, []), new Edge(next + 1, [])));
@@ -107,7 +151,8 @@ fn expand(Graph g, Access mode, Vec<int> targets, Vec<Vec<Site>> sites) -> Resul
 
 /// The named definition must be fixed and implement copy::move_bytes.
 /// Leave unexpanded calls for a shared definition or inline_calls.
-fn expand_small_moves(Graph g, string symbol, Access mode) -> Result<Graph, Error> {
+fn expand_small_moves(Graph input, string symbol, Access mode) -> Result<Graph, Error> {
+    let g = input;
     check_symbol(symbol)?;
     check_entry(g)?;
     let widths: Vec<Width> = Vec::new();
@@ -120,12 +165,14 @@ fn expand_small_moves(Graph g, string symbol, Access mode) -> Result<Graph, Erro
     let sites: Vec<Vec<Site>> = Vec::with_capacity(g.blocks.len());
     let targets: Vec<int> = Vec::with_capacity(g.blocks.len());
     let next = 0;
+    let local = false;
     for i in 0..g.blocks.len() {
         targets.push(next);
         let b = g.blocks[i];
         widths = infer_into(widths, b.params, b.nodes)?;
         verify_exit(g, i, widths, b.exit)?;
         let changed = false;
+        let guards = 0;
         let row: Vec<Site> = Vec::new();
         for j in 0..b.nodes.len() {
             if let Node::Direct(name, args, result) = b.nodes[j] {
@@ -140,7 +187,7 @@ fn expand_small_moves(Graph g, string symbol, Access mode) -> Result<Graph, Erro
                         raise Error::SignatureMismatch(symbol);
                     }
                 }
-                let count = limit + 1;
+                let count = MAX_LOCAL_BYTES + 1;
                 if args[0] == args[1] {
                     count = 0;
                 } else if args[2] >= b.params.len() {
@@ -151,18 +198,34 @@ fn expand_small_moves(Graph g, string symbol, Access mode) -> Result<Graph, Erro
                 if count <= 0 {
                     b.nodes[j] = Node::Const(w, 0);
                     changed = true;
-                } else if count <= limit && row.len() < MAX_GUARDS {
-                    row.push(new Site(j, args[0], args[1], count));
+                } else if count <= MAX_LOCAL_BYTES && row.len() < MAX_SITES {
+                    // Distinct direct slot definitions have disjoint, aligned
+                    // storage. No other pointer pair implies disjointness.
+                    if covers(b, args[0], count) && covers(b, args[1], count) {
+                        row.push(new Site(j, args[0], args[1], count, true));
+                        local = true;
+                    } else if count <= limit {
+                        row.push(new Site(j, args[0], args[1], count, false));
+                        guards += 1;
+                    }
                 }
             }
         }
         if changed {
             g.blocks[i] = b;
         }
-        next += 1 + row.len() * 2;
+        next += 1 + guards * 2;
         sites.push(row);
     }
     if next == g.blocks.len() {
+        if local {
+            for i in 0..g.blocks.len() {
+                if sites[i].len() != 0 {
+                    g.blocks[i] = local_copies(g.blocks[i], sites[i]);
+                }
+            }
+            validate_graph(g)?;
+        }
         return Ok(g);
     }
     // SSA localization requires every cross-block use to be dominated

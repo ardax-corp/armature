@@ -47,7 +47,7 @@ test("disjoint offsets and independent slots can share a window") {
     assert!(out.nodes[5] == Node::StoreAt(p, 0, 1));
 }
 
-test("intersecting reads, partial writes and memory barriers retain a store") {
+test("intersecting reads and memory barriers retain a store") {
     let w = Width::I64;
     let f = Function::new([w, Width::I32], w);
     let p = f.push(Node::StackSlot(16));
@@ -56,7 +56,6 @@ test("intersecting reads, partial writes and memory barriers retain a store") {
     for barrier in [
         Node::LoadAt(Width::I32, p, 4),
         Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, p, 7),
-        Node::StoreAt(p, 4, 1),
         Node::Load(w, 0),
         Node::Store(0, 0),
         Node::Call(0, [], w),

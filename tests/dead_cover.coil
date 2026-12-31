@@ -1,0 +1,126 @@
+use armature::dead_stores::remove_dead_stores;
+use armature::dead_stores::remove_dead_graph_stores;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use tests::assert;
+
+test("a wider write kills all covered stores and preserves their full SSA results") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let f = Function::new([w, i, w], w);
+    let p = f.push(Node::StackSlot(16));
+    let a = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 8, 0));
+    let b = f.push(Node::StoreNarrowAt(Narrow::Half, p, 10, a));
+    let c = f.push(Node::StoreAt(p, 12, 1));
+    let _ = f.push(Node::StoreAt(p, 8, 2));
+    let read = f.push(Node::LoadAt(w, p, 8));
+    f.output = f.push(Node::Direct("check", [a, b, c, read], w));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() == 4);
+    assert!(out.nodes[1] == Node::StoreAt(p, 8, 2) && out.nodes[2] == Node::LoadAt(w, p, 8));
+    assert!(out.nodes[3] == Node::Direct("check", [0, 0, 1, 5], w));
+}
+
+test("all byte subsets of a word require full coverage including its final byte") {
+    let w = Width::I64;
+    for mask in 0..256 {
+        let f = Function::new([w, w], w);
+        let p = f.push(Node::StackSlot(1048576));
+        f.output = f.push(Node::StoreAt(p, 1048568, 0));
+        for bit in [4, 1, 3, 7, 2, 5, 6, 0] {
+            if (mask & (1 << bit)) != 0 {
+                let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 1048568 + bit, 1));
+            }
+        }
+        let out = transform(f, remove_dead_stores)?;
+        if mask == 255 {
+            assert!(out.output == 0 && out.nodes.len() == 9);
+        } else {
+            assert!(out.output == f.output && out.nodes == f.nodes);
+        }
+    }
+}
+
+test("coverage is per store, not a byte count shared by overlapping writes") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32], w);
+    let p = f.push(Node::StackSlot(8));
+    let a = f.push(Node::Store(p, 0));
+    let _ = f.push(Node::StoreAt(p, 4, 1));
+    let partial = f;
+    let _ = partial.push(Node::StoreAt(p, 4, 1));
+    partial.output = a;
+    let kept = transform(partial, remove_dead_stores)?;
+    assert!(kept.nodes.len() == 3 && kept.nodes[1] == Node::Store(p, 0));
+    let b = f.push(Node::Store(p, a));
+    let _ = f.push(Node::Store(p, 1));
+    f.output = f.push(Node::Apply(Binary::Add, a, b));
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.nodes.len() == 4 && out.nodes[1] == Node::Store(p, 0));
+    assert!(out.nodes[3] == Node::Apply(Binary::Add, 0, 3));
+}
+
+test("two halves cover an aligned sixteen-byte store but barriers prevent combining them") {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let f = Function::new([wide, w], wide);
+    let p = f.push(Node::AlignedSlot(32, 16));
+    f.output = f.push(Node::StoreAt(p, 16, 0));
+    let _ = f.push(Node::StoreAt(p, 24, 1));
+    let low = Node::StoreAt(p, 16, 1);
+    for barrier in [
+        Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, p, 16),
+        Node::LoadAt(w, p, 24),
+        Node::Load(w, 1),
+        Node::Store(1, 1),
+        Node::Call(1, [], w),
+        Node::Direct("atomic_add", [1, 1], w),
+    ] {
+        let copy = f;
+        let _ = copy.push(barrier);
+        let _ = copy.push(low);
+        assert!((transform(copy, remove_dead_stores)?).nodes == copy.nodes);
+    }
+    let _ = f.push(Node::Load(w, p));
+    let _ = f.push(low);
+    let out = transform(f, remove_dead_stores)?;
+    assert!(out.output == 0 && out.nodes.len() == 4);
+    for late in [Node::LoadAt(w, p, 1), Node::StoreAt(p, 32, 1), Node::Direct("borrow", [p], w)] {
+        let copy = f;
+        let _ = copy.push(late);
+        assert!((transform(copy, remove_dead_stores)?).nodes == copy.nodes);
+    }
+}
+
+test("graph edges remap covered values but an escaping address cancels its own deletions") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::I32]);
+    let x = b.push(Node::StackSlot(8));
+    let y = b.push(Node::StackSlot(8));
+    let a = b.push(Node::Store(x, 0));
+    let _ = b.push(Node::Store(y, 0));
+    for off in [0, 4] {
+        let _ = b.push(Node::StoreAt(x, off, 1));
+        let _ = b.push(Node::StoreAt(y, off, 1));
+    }
+    b.exit = Exit::Jump(new Edge(1, [a, y]));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([b, end], w), remove_dead_graph_stores)?;
+    assert!(out.blocks[0].nodes.len() == 7 && out.blocks[0].nodes[2] == Node::Store(y, 0));
+    if let Exit::Jump(edge) = out.blocks[0].exit {
+        assert!(edge.args[0] == 0 && edge.args[1] == y);
+    } else {
+        assert!(false);
+    }
+}

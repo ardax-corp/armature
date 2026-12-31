@@ -1,0 +1,128 @@
+// Keep removed stores live as SSA values. An overlapping byte read,
+// a call barrier and a partial overwrite must all survive this pass.
+use armature::dead_stores::remove_dead_graph_stores;
+use armature::copy::Access;
+use armature::small_moves::expand_small_moves;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::graph::transform_graph;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn sample(bool original) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, Width::I32, w]);
+    let p = b.push(Node::StackSlot(16));
+    let q = b.push(Node::StackSlot(8));
+
+    // The later word store covers all three writes. Their results still
+    // carry the complete I64 and I32 inputs, including through a chain.
+    let tag = 0;
+    let half = 1;
+    let again = 0;
+    if original {
+        tag = b.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+        half = b.push(Node::StoreNarrowAt(Narrow::Half, p, 2, 1));
+        again = b.push(Node::StoreNarrowAt(Narrow::Byte, p, 7, tag));
+    }
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Half, p, 4, 1));
+    let high = b.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, p, 5));
+    let _ = b.push(Node::Store(p, 2));
+    let word = b.push(Node::Load(w, p));
+
+    // A call separates the private writes at offset 8. The second slot
+    // is directly observable by the callee before its wider overwrite.
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Byte, p, 8, 0));
+    let _ = b.push(Node::StoreNarrow(Narrow::Half, q, 1));
+    let next = b.push(Node::Direct("inspect_cover", [q, tag, half, again, high, word], w));
+    let _ = b.push(Node::Store(q, 2));
+    let _ = b.push(Node::StoreAt(p, 8, next));
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Byte, p, 9, 1));
+    b.exit = Exit::Return(b.push(Node::LoadAt(w, p, 8)));
+    return new Graph([b], w);
+}
+
+// Four smaller writes together cover the first store. They arrive out of
+// order and must leave every byte of the word initialized.
+fn collective(bool original) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, Width::I32, w]);
+    let p = b.push(Node::StackSlot(8));
+    let source = 0;
+    if original {
+        source = b.push(Node::Store(p, 0));
+    }
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Byte, p, 1, 2));
+    let _ = b.push(Node::StoreAt(p, 4, 1));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, p, 1));
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Half, p, 2, 2));
+    let word = b.push(Node::Load(w, p));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, word, source)));
+    return new Graph([b], w);
+}
+
+fn emit(Emitter m, string name, Graph g, Graph expected) -> Result<int, Error> {
+    let _ = m.graph("original_" + name, g)?;
+    let opt = transform_graph(g, remove_dead_graph_stores)?;
+    // Assert the whole surviving sequence including call arguments and
+    // stores across a barrier which a result-only test could miss.
+    if opt.blocks[0].nodes != expected.blocks[0].nodes ||
+       opt.blocks[0].exit != expected.blocks[0].exit {
+        raise Error::BadBody;
+    }
+    return m.graph("optimized_" + name, opt);
+}
+
+// Only the first destination store is completely covered. The upper
+// byte of the other store must survive the final 4 + 2 + 1 byte writes.
+fn copy_record() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let src = b.push(Node::StackSlot(16));
+    let dst = b.push(Node::AlignedSlot(16, 16));
+    let _ = b.push(Node::Store(src, 0));
+    let _ = b.push(Node::StoreAt(src, 8, 1));
+    let _ = b.push(Node::Store(dst, 2));
+    let _ = b.push(Node::StoreAt(dst, 8, 2));
+    let count = b.push(Node::Const(w, 15));
+    let zero = b.push(Node::Direct("copy", [dst, src, count], w));
+    let lo = b.push(Node::Load(w, dst));
+    let hi = b.push(Node::LoadAt(w, dst, 8));
+    let sum = b.push(Node::Apply(Binary::Xor, lo, hi));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Or, sum, zero)));
+    let g = expand_small_moves(new Graph([b], w), "copy", Access::AlignedWords)?;
+    if g.blocks.len() != 1 || g.blocks[0].nodes.len() != 20 {
+        raise Error::BadBody;
+    }
+    let out = transform_graph(g, remove_dead_graph_stores)?;
+    if out.blocks[0].nodes.len() != 19 {
+        raise Error::BadBody;
+    }
+    return Ok(out);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let _ = emit(m, "cover", sample(true), sample(false))?;
+    let _ = emit(m, "collective", collective(true), collective(false))?;
+    let _ = m.graph("copy_record", copy_record()?)?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}
