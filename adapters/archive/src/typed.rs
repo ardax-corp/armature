@@ -8,6 +8,10 @@ use compiler::native_mir::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "live_edges.rs"]
+mod live_edges;
+#[path = "live_guard.rs"]
+mod live_guard;
 #[path = "live_calls.rs"]
 mod live_calls;
 #[path = "callbacks.rs"]
@@ -392,7 +396,7 @@ impl Imports {
 
 struct Calls<'a> {
     bodies: &'a [NativeBody],
-    safe_leaves: std::collections::HashSet<u32>,
+    leaves: HashMap<u32, Option<live_guard::Guard>>,
     callbacks: Option<callbacks::Plan>,
     named: named::Plan,
     dispatchers: environments::Dispatchers,
@@ -658,7 +662,7 @@ impl Group {
             dispatchers.bind(&mut group, &imports.callbacks, plan)?;
         }
         let mut calls = Calls {
-            bodies, safe_leaves: Default::default(),
+            bodies, leaves: Default::default(),
             labels, reporter, math, atomics, callbacks, named, dispatchers,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
@@ -778,15 +782,22 @@ impl Group {
         if let Some(plan) = Replacement::find(f, owned)? {
             return self.replacement(plan, index, lines, calls);
         }
+        let rooted = calls.named.has_cleanup(index);
+        let access = if rooted { None } else { OwnedRead::find(f)? };
+        let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
+        let Flow { mut live, mut starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
+        let mut checks = Vec::new();
+        if let Some(read) = &access && !read.calls.is_empty() {
+            checks = live_edges::plan(f, read, calls)?;
+            for start in &mut starts[read.block.index() + 1..] {
+                *start += 2 * checks.len() as i64;
+            }
+        }
         let ring = calls.named.rings.get(&index);
         let swap = ring.and_then(|r| r.swap.as_ref());
         let capacity = |id: usize| environments::size(calls.dispatchers.tags[id],
             calls.named.captures[id].fields.len());
         let factory = calls.named.factories.contains_key(&index);
-        let rooted = calls.named.has_cleanup(index);
-        let access = if rooted { None } else { OwnedRead::find(f)? };
-        let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
-        let Flow { mut live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         // The previous address is also the next spare, even if its last
         // ordinary use was in the loop header.
         if let Some(pair) = swap { live[2].insert(pair.previous); }
@@ -863,7 +874,7 @@ impl Group {
                     continue;
                 }
                 if let Some(read) = terminal_read.filter(|r| r.owner == dest) {
-                    let owner = if let Some(row) = read.returned {
+                    let mut owner = if let Some(row) = read.returned {
                         // Acquire a share before dropping the call result. The
                         // two owners may have the same bits but distinct lives.
                         let share = calls.share.ok_or("returned row requires --share-row")?;
@@ -879,22 +890,21 @@ impl Group {
                     } else {
                         id(&read.owner)?
                     };
-                    // The owner stays live until either bounds edge releases
-                    // it. A call that could trap would bypass both edges.
                     for op in &b.insts[read.calls.clone()] {
-                        let Inst::Call { dest, target, args, .. } = op else {
-                            return Err("expected a scalar call before the owned read".into());
-                        };
-                        let callee = calls.labels.get(&target.0).ok_or("missing call target")?;
-                        let body = &calls.bodies[callee.index as usize];
-                        let params = &body.mir.params;
-                        if callee.result != f.ty(*dest) || params.len() != args.len()
-                            || args.iter().zip(params).any(|(&v, &p)| f.ty(v) != body.mir.ty(p))
-                        {
-                            return Err("owned read helper signature mismatch".into());
-                        }
-                        if calls.safe_leaves.insert(target.0) && !live_calls::safe(&body.mir) {
-                            return Err(format!("{}: live owner requires a nontrapping scalar helper", body.name));
+                        let Inst::Call { dest, target, args, .. } = op else { unreachable!() };
+                        let callee = &calls.labels[&target.0];
+                        if checks.last().is_some_and(|check| check.dest == *dest) {
+                            let release = calls.release.ok_or("owner release requires --release")?;
+                            let (params, sites) = checks.pop().unwrap().emit(f, out, block, &mut ids,
+                                owner, args, callee.index, release, &mut next)?;
+                            if lines { self.extra_sites.insert((index, *dest), sites); }
+                            out[count] = next - base;
+                            block += 2;
+                            owner = 0;
+                            base = params;
+                            next = base;
+                            count = out.len();
+                            out.push(0);
                         }
                         if lines { self.sites.insert((index, *dest), out.len() as i64); }
                         out.extend([CALL, callee.index, args.len() as i64]);
@@ -1391,7 +1401,7 @@ mod tests {
         f.verify()?;
         let mut group = Group { generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let mut calls = Calls {
-            bodies: &[], safe_leaves: Default::default(),
+            bodies: &[], leaves: Default::default(),
             memory: crate::raw::Access::Disabled,
             callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
             switches: false,

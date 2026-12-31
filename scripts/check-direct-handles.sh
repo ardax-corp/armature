@@ -255,3 +255,14 @@ roots=$(IFS=,; echo "${names[*]}")
 macros=(LIVE_AT LIVE_TWICE LIVE_JOIN)
 counts='borrows 3 reads 3 retains 5 releases 5 lengths 6'
 mixed_link -DLIVE -DRETURNED -DELEMENTS
+
+# Run each checked helper with the real runtime's row-sharing hooks.
+src=adapters/fixtures/direct_guards.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+names=(guard_add guard_sub guard_div guard_rem guard_left guard_right guard_mul)
+roots=$(IFS=,; echo "${names[*]}")
+"$host" --source --root "$stdlib" "$src" "$roots" x86_64 "${hooks[@]}" \
+    --optimize --unwind-tables --debug-lines >"$work/x86_64.o"
+macros=(GUARD_ADD GUARD_SUB GUARD_DIV GUARD_REM GUARD_LEFT GUARD_RIGHT GUARD_MUL)
+counts='borrows 7 reads 7 retains 14 releases 14 lengths 14'
+mixed_link -DGUARDS -DRETURNED -DELEMENTS

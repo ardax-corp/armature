@@ -1,0 +1,87 @@
+use io::sync::println;
+
+#[inline(never)]
+fn fetch_row(Vec<Vec<int>> rows, int i) -> Vec<int> {
+    return rows[i];
+}
+
+#[inline(never)]
+fn checked_add(int a, int b) -> int {
+    return a + b;
+}
+
+#[inline(never)]
+fn guard_add(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_add(a, b)];
+}
+
+#[inline(never)]
+fn checked_sub(int a, int b) -> int {
+    return a - b;
+}
+
+#[inline(never)]
+fn guard_sub(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_sub(a, b)];
+}
+
+#[inline(never)]
+fn checked_div(int a, int b) -> int {
+    return a / b;
+}
+
+#[inline(never)]
+fn guard_div(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_div(a, b)];
+}
+
+#[inline(never)]
+fn checked_rem(int a, int b) -> int {
+    return a % b;
+}
+
+#[inline(never)]
+fn guard_rem(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_rem(a, b)];
+}
+
+#[inline(never)]
+fn checked_left(int a, int b) -> int {
+    return a << b;
+}
+
+#[inline(never)]
+fn guard_left(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_left(a, b)];
+}
+
+#[inline(never)]
+fn checked_right(int a, int b) -> int {
+    return a >> b;
+}
+
+#[inline(never)]
+fn guard_right(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_right(a, b)];
+}
+
+#[inline(never)]
+fn checked_mul(int a, int b) -> int {
+    return a * b;
+}
+
+#[inline(never)]
+fn guard_mul(Vec<Vec<int>> rows, int a, int b) -> int {
+    return fetch_row(rows, 0)[checked_mul(a, b)];
+}
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[7, 8, 9]];
+    println(guard_add(rows, 1, 1).show())?;
+    println(guard_sub(rows, 1, 1).show())?;
+    println(guard_div(rows, 1, 1).show())?;
+    println(guard_rem(rows, 1, 1).show())?;
+    println(guard_left(rows, 1, 1).show())?;
+    println(guard_right(rows, 1, 1).show())?;
+    println(guard_mul(rows, 1, 1).show())?;
+}

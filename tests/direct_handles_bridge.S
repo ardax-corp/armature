@@ -7,7 +7,15 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef LIVE
+#ifdef GUARDS
+wrap GUARD_ADD, guard_add
+wrap GUARD_SUB, guard_sub
+wrap GUARD_DIV, guard_div
+wrap GUARD_REM, guard_rem
+wrap GUARD_LEFT, guard_left
+wrap GUARD_RIGHT, guard_right
+wrap GUARD_MUL, guard_mul
+#elif defined(LIVE)
 wrap LIVE_AT, live_at
 wrap LIVE_TWICE, live_twice
 wrap LIVE_JOIN, live_join

@@ -1862,10 +1862,50 @@ between saving the owner and the final length query or element read.
 Each helper must take scalar arguments and return one scalar. Supported
 operations include constants, integer bitwise operations, integer and
 Boolean comparisons, and forward branches that return on every path.
-The helper cannot receive the row or its saved address. Calls, loops,
-memory access and checked arithmetic inside the helper are rejected.
-For example, replacing `j ^ 1` with `j + 1` introduces an overflow trap
-that could bypass cleanup.
+The helper cannot receive the row or its saved address. Nested calls,
+loops and memory accesses inside the helper are unsupported.
+
+### Check arithmetic while a row is live
+
+A scalar helper can also return one checked I64 operation on parameters
+or integer literals. For example, `guard_add` in
+[direct_guards.coil](../adapters/fixtures/direct_guards.coil) calls
+`fetch_row(rows, 0)[checked_add(a, b)]`. Use the same ownership hooks
+as for a direct row read. No additional runtime entry is required.
+
+| Helper operation | Failure before the read |
+| --- | --- |
+| Addition, subtraction, multiplication, negation | Signed overflow (reason 1) |
+| Division | Signed overflow (1) or zero divisor (2) |
+| Remainder | Zero divisor (2). The minimum I64 modulo −1 is zero. |
+| Left or right shift | Count outside 0 through 63 (4) |
+
+The caller checks the operands before entering the helper. If the
+operation will fail, the caller releases its row first. The original
+helper then raises the trap at its own source location and reports its
+own MIR site. Otherwise the row stays live through the call. A valid
+arithmetic result outside the row still reports bounds failure (5) at
+the caller’s index expression.
+
+Run the [test caller](../tests/direct_guards.c) on Linux x86-64 after
+[building the host](#build-and-try-the-rust-host).
+
+```sh
+roots=guard_add,guard_sub,guard_div,guard_rem,guard_left,guard_right,guard_mul
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_guards.coil "$roots" x86_64 report --typed \
+    --array-len test_length --array-borrow test_borrow --array-read test_read \
+    --retain-return test_retain --share-row test_share --release test_release \
+    --optimize --debug-lines --unwind-tables >target/direct-guards.o
+cc -std=c11 -O2 tests/direct_guards.c tests/write_report.S target/direct-guards.o -o target/run-guards
+target/run-guards
+```
+
+A successful run exits silently. To test trap reasons and release order,
+run `scripts/check-direct-guards.sh`. Several consecutive calls can each
+have a check. A single helper containing multiple checked operations,
+such as `(j + 1) * 3`, is rejected. This support does not cover arbitrary
+exceptions or unwinding through runtime hooks.
 
 ### Write scalar vectors directly
 

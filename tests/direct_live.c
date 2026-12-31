@@ -67,6 +67,14 @@ void test_release(H h) {
 #ifdef WALK_OWNER
     check_stack();
 #endif
+#ifdef CHECKED_LIVE
+    // Overflow is detected before the row length check.
+    if (owners == 1 && h == current && (events == 123 || events == 12345)) {
+        events = events * 10 + 8;
+        --owners;
+        return;
+    }
+#endif
     if (owners == 2 && events == 1234 && h == ROW) events = 12345;
     else if (owners == 1 && h == current &&
              (events == 1236 || events == 12367 || events == 123456 || events == 1234567))
@@ -78,6 +86,9 @@ void test_release(H h) {
 #ifdef BAD_LIVE
 extern void write_report(const H *);
 H report(H reason, H site) {
+#if defined(WALK_OWNER) && defined(CHECKED_LIVE) && BAD_LIVE >= 9
+    check_stack();
+#endif
     if (owners) __builtin_trap();
     H result[] = {events, reason, site};
     write_report(result);
@@ -90,13 +101,20 @@ int main(void) {
     if (BAD_LIVE == 1) live_at(ROWS, 0, INT64_MIN);
     if (BAD_LIVE == 2) live_at(ROWS, 1, 3);
     if (BAD_LIVE == 3) live_twice(ROWS, 0, 2);
-    if (BAD_LIVE == 4) live_twice(ROWS, 1, -1);
+    if (BAD_LIVE == 4) live_twice(ROWS, 1, -3);
     if (BAD_LIVE == 5) live_join(1, ROWS, 3);
-    if (BAD_LIVE == 6) live_join(0, ROWS, INT64_MAX);
+    if (BAD_LIVE == 6) live_join(0, ROWS, INT64_MAX - 1);
     if (BAD_LIVE == 7 || BAD_LIVE == 8) {
         outer_length = BAD_LIVE - 7;
         live_join(BAD_LIVE == 7, ROWS, 0);
     }
+#ifdef CHECKED_LIVE
+    if (BAD_LIVE == 9) live_at(ROWS, 1, INT64_MAX);
+    if (BAD_LIVE == 10) live_twice(ROWS, 0, INT64_MAX);
+    if (BAD_LIVE == 11) live_twice(ROWS, 1, INT64_MAX - 1);
+    if (BAD_LIVE == 12) live_join(0, ROWS, INT64_MAX);
+    if (BAD_LIVE == 13) live_join(1, ROWS, INT64_MAX);
+#endif
     return 1;
 }
 #else
@@ -113,20 +131,26 @@ static int done(H expected) {
 }
 
 int main(void) {
+    // Inputs that reach index zero after one or two helper calls.
+#ifdef CHECKED_LIVE
+    const H once = -1, twice = -2;
+#else
+    const H once = 1, twice = 0;
+#endif
     for (int copy = 0; copy != 2; ++copy) {
         shared = copy ? COPY : ROW;
         H a = live_at(ROWS, 0, 0);
         if (a != 42 || !done(12345678)) return 1;
-        H b = live_twice(ROWS, 0, 0);
+        H b = live_twice(ROWS, 0, twice);
         if (b != -7 || !done(12345678)) return 2;
         H c = live_join(0, ROWS, 0);
         if (c != 9 || !done(123678)) return 3;
 #ifdef PRINT_LIVE
         if (!copy) printf("%" PRId64 "\n%" PRId64 "\n%" PRId64 "\n", a, b, c);
 #endif
-        if (live_at(ROWS, 1, 1) != 5 || !done(12345678)) return 4;
-        if (live_twice(ROWS, 1, 1) != 9 || !done(12345678)) return 5;
-        if (live_join(1, ROWS, 1) != -7 || !done(123678)) return 6;
+        if (live_at(ROWS, 1, once) != 5 || !done(12345678)) return 4;
+        if (live_twice(ROWS, 1, twice + 1) != 9 || !done(12345678)) return 5;
+        if (live_join(1, ROWS, once) != -7 || !done(123678)) return 6;
     }
     return 0;
 }
