@@ -5,6 +5,8 @@ typedef word picker(word *, word, word, _Bool);
 extern picker relay_option, relay_result;
 extern picker choose_option, choose_result;
 extern _Bool relay_empty(word *, word);
+extern _Bool picked_empty(word *, word, word, _Bool);
+extern _Bool picked_error(word *, word, word, _Bool);
 extern picker own_option __asm__("pick_option$own");
 extern picker own_result __asm__("pick_result$own");
 
@@ -13,10 +15,12 @@ static word context[1], samples[2], calls, observed, action;
 static word fail, failures, site, prior;
 
 word coil_native_rc(word *ctx, word object, word operation) {
-    if (ctx != context || *ctx || ++calls != 1) __builtin_trap();
+    if (ctx != context || *ctx || ++calls > 2) __builtin_trap();
+    // A discarded call result must release the exact retained word, tag included.
+    if (calls == 2 && (action || operation != 1 || object != observed)) __builtin_trap();
     observed = object;
     action = operation;
-    // Simulate an unwinding callee even though the chosen word is nonzero.
+    // Simulate an unwinding callee before its result becomes available.
     if (fail) *ctx = 2;
     return 0;
 }
@@ -58,6 +62,14 @@ int main(void) {
     calls = 0;
     if (choose_option(context, 0, b, 1) != b || calls != 1 ||
         action || observed != b) return 12;
+    for (int first = 0; first < 2; ++first) {
+        calls = 0;
+        if (picked_empty(context, a, 0, first) != !first ||
+            calls != 2 || observed != (first ? a : 0)) return 17;
+        calls = 0;
+        if (picked_error(context, a | 1, a, first) != first ||
+            calls != 2 || observed != (first ? a | 1 : a)) return 18;
+    }
     fail = 1;
     calls = 0;
     if (relay_option(context, a, 0, 1) || calls != 1 || failures != 1 ||
@@ -77,5 +89,12 @@ int main(void) {
     *context = calls = 0;
     if (choose_result(context, a, b | 1, 0) || calls != 1 || failures != 8 ||
         prior != 1 || site != 5 || observed != (b | 1) || action) return 16;
+    // Neither predicate may inspect or release a failed call's result.
+    *context = calls = 0;
+    if (picked_empty(context, a, 0, 0) || calls != 1 || failures != 9 ||
+        site != 6 || observed || action) return 19;
+    *context = calls = 0;
+    if (picked_error(context, a | 1, a, 1) || calls != 1 || failures != 10 ||
+        site != 7 || observed != (a | 1) || action) return 20;
     return *context != 2;
 }

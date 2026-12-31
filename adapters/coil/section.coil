@@ -2969,7 +2969,7 @@ impl Reader {
     // and builder protocols keep their own restrictions on live inputs.
     fn read_managed_call(
         int result_kind,
-        bool niche_inputs,
+        bool allow_niches,
         Vec<int> uses,
         Source entry,
         Source block,
@@ -2981,7 +2981,14 @@ impl Reader {
         // A borrowed niche selector may call a scalar helper before
         // choosing an owner. A pair could carry a second owner.
         let helper = result_kind >= 4 && dst < self.count && self.data[self.types + dst] as int < 3;
-        let first = if result_kind >= 0 && !helper {
+        let inspected = allow_niches &&
+                        result_kind < 0 &&
+                        dst < self.count &&
+                        (self.data[self.types + dst] as int == 4 ||
+                         self.data[self.types + dst] as int == 5);
+        let first = if inspected {
+            Width::I64
+        } else if result_kind >= 0 && !helper {
             if dst >= self.count || self.data[self.types + dst] as int != result_kind {
                 raise "expected managed MIR call result";
             }
@@ -2991,7 +2998,7 @@ impl Reader {
         };
         let result = first;
         let extra = self.octet()?;
-        if result_kind >= 0 && extra != 0 {
+        if (result_kind >= 0 || inspected) && extra != 0 {
             raise "expected single managed MIR call result";
         }
         let high = -1;
@@ -3021,7 +3028,7 @@ impl Reader {
                 if position(entry.inputs, id) < 0 {
                     uses.push(id);
                 }
-            } else if niche_inputs &&
+            } else if allow_niches &&
                       id < self.count &&
                       (self.data[self.types + id] as int == 4 ||
                        self.data[self.types + id] as int == 5) {
@@ -3481,6 +3488,7 @@ impl Reader {
     // Rewind ordinary arithmetic for the scalar reader.
     fn niche_instruction(
         int tag,
+        int owner,
         Source entry,
         Source block,
         HashMap<int, bool> flags,
@@ -3492,7 +3500,9 @@ impl Reader {
             let dst = self.word()?;
             let src = self.word()?;
             if src < self.count && self.data[self.types + src] as int == 4 {
-                if position(entry.inputs, src) < 0 || self.width(dst)? != Width::Bool {
+                if (owner >= 0 && src != owner) ||
+                   (owner < 0 && position(entry.inputs, src) < 0) ||
+                   self.width(dst)? != Width::Bool {
                     raise "invalid MIR option test";
                 }
                 let zero = self.temporary(block, Node::Const(Width::I64, 0));
@@ -3508,11 +3518,12 @@ impl Reader {
             let src = self.word()?;
             if src < self.count && self.data[self.types + src] as int == 5 {
                 let one = self.value(Width::I64)?;
-                if position(entry.inputs, src) < 0 ||
+                if (owner >= 0 && src != owner) ||
+                   (owner < 0 && position(entry.inputs, src) < 0) ||
                    !literal(block, one, 1) ||
                    dst >= self.count ||
                    self.data[self.types + dst] as int != ty ||
-                   !((op == 5 && ty == 0) || (op == 7 && ty == 5)) {
+                   !((op == 5 && ty == 0) || (owner < 0 && op == 7 && ty == 5)) {
                     raise "invalid MIR result tag operation";
                 }
                 let kind = if op == 5 {
@@ -4835,6 +4846,8 @@ impl Reader {
             let clear = -1;
             let released_inputs = early_inputs;
             let pending_child = -1;
+            let niche_owner = -1;
+            let tested_owner = false;
             let roots: Option<ExternRoots> = None;
             let last_arm = false;
             let payload_start = -1;
@@ -4868,6 +4881,39 @@ impl Reader {
                     continue;
                 }
                 let tag = self.octet()?;
+                // Keep a returned owner local to its successful call path.
+                // Only a tag test, literals and comparisons may precede
+                // its release. No payload, nested call or guard can escape.
+                if niche_owner >= 0 {
+                    if tag == 53 {
+                        let token = self.value(Width::Bool)?;
+                        if self.word()? != niche_owner || !tested_owner {
+                            raise "wrong MIR niche release";
+                        }
+                        self.expect(0)?;
+                        let _ = self.home_words.insert(token);
+                        self.runtime_count(block, handler, context, niche_owner, 1);
+                        niche_owner = -1;
+                        continue;
+                    }
+                    if !tested_owner &&
+                       (tag == 3 || tag == 5) &&
+                       self.niche_instruction(
+                        tag,
+                        niche_owner,
+                        entry,
+                        block,
+                        flags,
+                        unwraps,
+                        payload_refs,
+                    )? {
+                        tested_owner = true;
+                        continue;
+                    }
+                    if tag != 0 && tag != 4 {
+                        raise "missing MIR niche release";
+                    }
+                }
                 if pending_child >= 0 && tag != 60 {
                     raise "expected immediate owned MIR append";
                 }
@@ -6011,7 +6057,7 @@ impl Reader {
                 }
                 if niche &&
                    (tag == 3 || tag == 5 || tag == 6) &&
-                   self.niche_instruction(tag, entry, block, flags, unwraps, payload_refs)? {
+                   self.niche_instruction(tag, -1, entry, block, flags, unwraps, payload_refs)? {
                     continue;
                 }
                 if tag == 34 && zero >= 0 {
@@ -6061,7 +6107,7 @@ impl Reader {
                         } else {
                             -1
                         },
-                        niche,
+                        true,
                         element_uses,
                         entry,
                         block,
@@ -6069,7 +6115,11 @@ impl Reader {
                         handler,
                         trace,
                     )?;
-                    if heap_return || (niche_result && self.data[self.types + lo] as int == kind) {
+                    let call_kind = self.data[self.types + lo] as int;
+                    if scalar_return && (call_kind == 4 || call_kind == 5) {
+                        niche_owner = lo;
+                        tested_owner = false;
+                    } else if heap_return || (niche_result && call_kind == kind) {
                         // Only the return of this block can consume the
                         // callee's owner. No owner crosses a branch or
                         // remains live while another helper can unwind.
@@ -6516,6 +6566,9 @@ impl Reader {
                     block.params.push(choice.width);
                     block.inputs.push(choice.dst);
                 }
+            }
+            if niche_owner >= 0 {
+                raise "missing MIR niche release";
             }
             if roots.is_some() {
                 raise "missing MIR extern call";

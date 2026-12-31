@@ -1393,7 +1393,7 @@ def relay_checks(header, bodies, options):
         for order in (list(bodies), list(reversed(bodies))):
             data = header + struct.pack("<I", len(order)) + b"".join(bodies[n] for n in order)
             for wrong in (call(pick + "$own"), call("pick_" + other)):
-                reject(data.replace(direct, wrong), "managed MIR call signature mismatch",
+                reject(data.replace(direct + ret, wrong + ret), "managed MIR call signature mismatch",
                        ",".join(order), *options)
             wrong = struct.pack("<I4B", 4, 3, kind, 2, kind)
             assert data.count(types) == 1
@@ -1445,6 +1445,61 @@ def relay_checks(header, bodies, options):
            "unsupported MIR type 4", names, *options)
 
 
+def picked_checks(header, bodies, options):
+    # Each call returns one owner in v3. A tag test may read only this word
+    # and must release it exactly once before the branch.
+    for name, pick, kind, count, token in [
+        ("picked_empty", "pick_option", 4, 3, 7),
+        ("picked_error", "pick_result", 5, 6, 13),
+    ]:
+        names = pick + "," + name
+        data = header + struct.pack("<I", 2) + bodies[pick] + bodies[name]
+        label, = struct.unpack_from("<I", bodies[pick], len(pick) + 8)
+        call = struct.pack("<BIB6I", 8, 3, 0, 0, label, 3, 0, 1, 2)
+        release = struct.pack("<BIIB", 53, token, 3, 0)
+        start = struct.pack("<II", 0, count) + call
+        assert data.count(start) == data.count(release) == 1
+        wrong = struct.pack("<BIIB", 53, token, 1, 0)
+        reject(data.replace(release, wrong), "wrong MIR niche release", names, *options)
+        shorter = struct.pack("<II", 0, count - 1) + call
+        reject(data.replace(start, shorter).replace(release, b""),
+               "missing MIR niche release", names, *options)
+
+        # Give the duplicate release a fresh Bool token so only the
+        # ownership check can reject the second use of the tagged word.
+        table = len(data) - len(bodies[name]) + 20 + 2 * len(name)
+        size, = struct.unpack_from("<I", data, table)
+        assert size == token + 1
+        end = table + 4 + size
+        extended = (data[:table] + struct.pack("<I", size + 1) +
+                    data[table + 4:end] + b"\x02" + data[end:])
+        longer = struct.pack("<II", 0, count + 1) + call
+        duplicate = release + struct.pack("<BIIB", 53, size, 3, 0)
+        reject(extended.replace(start, longer).replace(release, duplicate),
+               f"unsupported MIR type {kind}", names, *options)
+
+        # No early drop before the inspection, and no nested call while
+        # the temporary would need a cleanup home on the failure path.
+        reject(data.replace(start, longer + release), "wrong MIR niche release", names, *options)
+        reject(data.replace(start, longer).replace(release, call + release),
+               "missing MIR niche release", names, *options)
+
+        if kind == 4:
+            test = struct.pack("<BBII", 5, 1, 4, 3)
+            wrong = struct.pack("<BBII", 5, 1, 4, 0)
+            error = "invalid MIR option test"
+        else:
+            test = struct.pack("<BBBIII", 3, 5, 0, 5, 3, 4)
+            wrong = struct.pack("<BBBIII", 3, 5, 0, 5, 0, 4)
+            error = "invalid MIR result tag operation"
+            mask = struct.pack("<BQI", 0, 1, 4)
+            assert data.count(mask + test) == 1
+            reject(data.replace(mask + test, struct.pack("<BQI", 0, 2, 4) + test),
+                   error, names, *options)
+        assert data.count(test) == 1
+        reject(data.replace(test, wrong), error, names, *options)
+
+
 def forward_checks():
     header, bodies = fixture_bodies("forward")
     archive = Path("target/forward.ccoil").read_bytes()
@@ -1482,6 +1537,8 @@ def forward_checks():
 
     options = ["--coil-unwind", "relay_bail"]
     relay_checks(header, bodies, options)
+    picked_checks(header, bodies, ["--coil-rc"])
+    picked_checks(header, bodies, options)
     # A wrapper has no live cleanup words and needs no deferred-release
     # hook. Scalar-only calls also need no runtime retain or release.
     scalar = Path("target/forward-scalar.cnmir")
@@ -1501,7 +1558,8 @@ def forward_checks():
             rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
             assert [source[r[4]:r[5]].rstrip() for r in rows] == [
                 b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"token_empty(item)",
-                b"token_empty(a)", b"relay_option(a, b, first)", b"relay_result(a, b, first)"]
+                b"token_empty(a)", b"relay_option(a, b, first)", b"relay_result(a, b, first)",
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)"]
             Path(f"target/{arch}-forward{suffix}.o").write_bytes(run.stdout)
 
 

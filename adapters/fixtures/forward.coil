@@ -67,6 +67,22 @@ fn choose_result(
     return relay_result(a, b, first);
 }
 
+#[inline(never)]
+fn picked_empty(Option<Token> a, Option<Token> b, bool first) -> bool {
+    if let None = pick_option(a, b, first) {
+        return true;
+    }
+    return false;
+}
+
+#[inline(never)]
+fn picked_error(Result<Token, Token> a, Result<Token, Token> b, bool first) -> bool {
+    if let Err(token) = pick_result(a, b, first) {
+        return true;
+    }
+    return false;
+}
+
 fn main() {
     let a = new Token(7);
     let b = new Token(9);
@@ -80,6 +96,8 @@ fn main() {
     if let Err(point) = choose_result(good, bad, false) {
         println(point.x.show())?;
     }
+    println(picked_empty(some, none, true).show())?;
+    println(picked_error(good, bad, false).show())?;
     println(relay_empty(none).show())?;
     if let Some(point) = relay_option(some, none, true) {
         println(point.x.show())?;

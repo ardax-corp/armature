@@ -1,4 +1,4 @@
-use forward::{Token, pick_option, pick_result, choose_option, choose_result};
+use forward::{Token, pick_option, pick_result, choose_option, choose_result, picked_empty, picked_error};
 use buffers::{shifted_bytes, shifted_flags, shifted, shifted_singles, shifted_doubles, prepend_numbers, prepend_rows, build_buffers, build_rows, batch, choose_batch, select_batch, last_batch, workspace, fill_buffers, pack_buffers, encode_words, alternate, index_buffers, repeat_buffer, Stage};
 use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, maybe_pairs, save_pairs, save_options, Line, build_line, save_line, Table, save_table, refresh_table, matches_choice, update_matches, clear_cell, reset_table, Worklist, schedule, select_choices, gather_choices, gather_mixed, matches_mixed, collect_options, Adjustment, collect_adjusted, add_row, set_row, add_pairs, row_value, clear_entry, fill_entry, change_pair, clear_option};
 use construct::{any_positive, active_total, sum_heads, overlap, contains_event, same_event, has_payload, same_text, different_text, Pair, pair_child, pair_choose, bundle_choose, bundle, bundle_number, bundle_value, bundle_x, bundle_first, bundle_last, sample, pair, record, Event, empty, reading, saved, is_empty, reading_value, reading_float, Sample, saved_x, saved_value, optional_x, optional_value, optional_empty, maybe_sample, result_x, result_error, outcome, status};
@@ -170,6 +170,8 @@ fn main() {
         let good: Result<Token, Token> = Ok(new Token(n + 1));
         let bad: Result<Token, Token> = Err(new Token(n - 1));
         // Reuse the arguments so the first calls borrow and the last consume.
+        println(picked_empty(some, none, n < 0).show())?;
+        println(picked_error(good, bad, n < 0).show())?;
         if let Some(token) = choose_option(some, none, n < 0) {
             println(token.x.show())?;
         }

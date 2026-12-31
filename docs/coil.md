@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2776 retains and 1659 release calls to the
-real runtime. Of these calls, 324 retains and 210 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 2810 retains and 1693 release calls to the
+real runtime. Of these calls, 333 retains and 219 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3774,7 +3774,7 @@ the [C test](../tests/forward.c) with its test runtime on x86-64 Linux.
 
 ```bash
 scripts/archive-object.sh target/forward.ccoil --closure \
-    'relay_option,relay_result,relay_empty,choose_option,choose_result,pick_option$own,pick_result$own' \
+    'relay_option,relay_result,relay_empty,choose_option,choose_result,picked_empty,picked_error,pick_option$own,pick_result$own' \
     x86_64 target/relay.o --coil-unwind relay_bail --optimize --debug-lines --unwind-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/forward.c target/relay.o -o target/check-relay
 target/check-relay
@@ -3812,6 +3812,30 @@ is true and calls `relay_result` otherwise. Both preserve the error bit.
 If a helper panics, every calling frame reports its own call site, from
 the innermost caller out. The [runtime test](../tests/forward.c) checks
 that a pending panic after the predicate skips both arms.
+
+#### Test a returned tag and release the temporary
+
+The same object exports two Boolean predicates. Both take
+`(context, a, b, first)` and borrow the two encoded arguments.
+
+| Predicate | Returns true when |
+| --- | --- |
+| `picked_empty` | The option selected by `pick_option` is `None` |
+| `picked_error` | The result selected by `pick_result` is `Err` |
+
+The selected word belongs to the predicate. On success it tests the
+tag, releases the entire word once and branches using the Boolean.
+This also passes zero to the reference counter for `None`. For an
+error the release receives the tagged word, even if both arguments
+refer to the same object. The caller keeps its original references
+and receives only a C `_Bool`.
+
+The adapter accepts this sequence in scalar-returning borrowed functions
+with either `--coil-rc` or `--coil-unwind`. While the temporary is live,
+only a tag test, integer literals and comparisons are allowed. The
+release must name the tested owner in the same block. A panic during
+the call bypasses both the test and the release. Check the context
+before interpreting a false return in unwind mode.
 
 #### Consume an option or result
 
