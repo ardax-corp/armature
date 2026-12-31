@@ -2780,7 +2780,7 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 3031 retains and 1863 release calls to the
+checks, 214 appends, 34 reference stores, 3116 retains and 1982 release calls to the
 real runtime. Of these calls, 360 retains and 263 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
@@ -3904,14 +3904,15 @@ address used for the load never replaces the cleanup word.
 #### Return a child or read nested fields from a temporary parent
 
 The [child example](../adapters/fixtures/child.coil) selects a parent
-with a borrowed helper and accesses its leaf. Compile the five entries
+with a borrowed helper and accesses its leaf. Compile the eight entries
 together. The [C test](../tests/child.c) supplies the runtime hooks and
 checks the order of ownership operations on x86-64 Linux.
 
 ```bash
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/child.coil -o target/child.ccoil
-scripts/archive-object.sh target/child.ccoil pick,child,value,optional,maybe_child \
+scripts/archive-object.sh target/child.ccoil \
+    pick,child,value,optional,maybe_child,outcome,success_child,error_child \
     x86_64 target/child.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables --optimize
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/child.c target/child.o -o target/check-child
@@ -3921,12 +3922,17 @@ target/check-child
 Pass a live context, two borrowed parents and a C `_Bool`. True selects
 the first parent. For `maybe_child`, pass option words for the parents
 and an additional borrowed leaf pointer as the last argument.
+For `success_child` and `error_child`, use result words instead of options.
+An aligned parent pointer represents `Ok`. Set its low bit for `Err`.
+Both variants require a live parent.
 
 | Entry | Result | Caller cleanup |
 | --- | --- | --- |
 | `child` | Selected parent's leaf | Release the leaf once |
 | `value` | Integer field `leaf.x` | None |
 | `maybe_child` | Selected parent's leaf, or the fallback for `None` | Release the returned leaf once |
+| `success_child` | Selected parent's leaf for `Ok`, fallback for `Err` | Release the returned leaf once |
+| `error_child` | Selected parent's leaf for `Err`, fallback for `Ok` | Release the returned leaf once |
 
 The callee supplies one parent owner. A chain of consecutive field loads
 borrows each intermediate reference under that owner. Returning a leaf
@@ -3941,29 +3947,33 @@ the context before using the result and drain the queue as described
 a single block for an ordinary parent or a checked tag branch with
 two immediate return blocks for a one-word option or result.
 
-For a last-use call, compile both consuming entries from the same
+For a last-use call, compile the consuming entries from the same
 archive. The [owning test](../tests/owned_child.c) checks aliased inputs,
 both branches and the cleanup queue at each failure site.
 
 ```bash
-scripts/archive-object.sh target/child.ccoil 'optional$own,maybe_child$own' \
+scripts/archive-object.sh target/child.ccoil \
+    'optional$own,maybe_child$own,outcome$own,success_child$own,error_child$own' \
     x86_64 target/owned-child.o --coil-unwind panic --defer queue_cleanup \
     --debug-lines --unwind-tables --optimize
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/owned_child.c target/owned-child.o -o target/check-owned-child
 target/check-owned-child
 ```
 
-Pass the same arguments to `maybe_child$own` as to `maybe_child`, but
-transfer one reference for each nonempty parent and one for the fallback.
+The `$own` entries take the same arguments as their borrowed counterparts.
+Transfer one reference for each nonempty parent and one for the fallback.
 Aliased arguments still need separate references. Release only the
 returned leaf on success.
 
-The selector consumes both option words and releases the unselected
-one. On `None`, the caller receives the original fallback without a
-retain. On `Some`, the function releases the fallback before reading
-the selected parent, retains the leaf and then releases the parent.
+The selector consumes both words and releases the unselected one.
+On a mismatch, the function drops the selected word and transfers
+the fallback without a retain. On a match, it releases the fallback
+before reading the parent, retains the leaf and releases the parent.
+
 If the selector reports a panic, cleanup receives only the fallback.
 If the field check fails, cleanup receives only the selected parent.
+For `error_child$own`, only the field address loses the low bit.
+Both normal release and cleanup receive the original tagged word.
 The adapter checks the consuming signature, the order in which the
 three cleanup slots are cleared and the tag guarding the field read.
 

@@ -3564,17 +3564,21 @@ impl Reader {
         return Ok(false);
     }
 
-    // Two Option owners move to the selector together. The final
+    // Two equally encoded owners move to the selector together. The final
     // reference stays in its home until the caller knows the variant.
-    fn consume_options(
+    fn consume_selector(
         Source entry,
         int context,
         string handler,
         Trace trace,
         HashMap<int, int> clears,
     ) -> Result<int, string> {
-        let left = self.niche_parameter(entry, 4, entry.inputs[1])?;
-        let right = self.niche_parameter(entry, 4, entry.inputs[2])?;
+        let kind = self.data[self.types + entry.inputs[1]] as int;
+        if kind != 4 && kind != 5 {
+            raise "invalid MIR consuming selector inputs";
+        }
+        let left = entry.inputs[1];
+        let right = self.niche_parameter(entry, kind, entry.inputs[2])?;
         let flag = entry.inputs[3];
         if self.width(flag)? != Width::Bool || self.data[self.types + entry.inputs[4]] as int != 3 {
             raise "invalid MIR consuming selector inputs";
@@ -3583,8 +3587,8 @@ impl Reader {
         self.clear_reference(clears, 1)?;
         self.expect(8)?;
         let dst = self.word()?;
-        if dst >= self.count || self.data[self.types + dst] as int != 4 {
-            raise "expected MIR consuming option result";
+        if dst >= self.count || self.data[self.types + dst] as int != kind {
+            raise "expected MIR consuming selector result";
         }
         self.expect(0)?;
         self.pad_word(0)?;
@@ -3595,7 +3599,8 @@ impl Reader {
                 raise "wrong MIR consuming selector argument";
             }
         }
-        let shape: Vec<byte> = [4 as byte, 254 as byte, 4 as byte, 4 as byte, 2 as byte];
+        let tag = kind as byte;
+        let shape: Vec<byte> = [tag, 254 as byte, tag, tag, 2 as byte];
         self.contract(target, shape)?;
         let key = trace.call_key(handler + "#" + target.show(), dst);
         entry.nodes.push(Node::Direct(key, [context, left, right, flag], Width::I64));
@@ -5113,36 +5118,21 @@ impl Reader {
                index == 0 &&
                zero >= 0 &&
                owners.len() == 3 &&
-               count == 6 {
-                split_owner = self.consume_options(block, context, handler, trace, selector_clears)?;
+               (count == 6 || count == 9) {
+                split_owner = self.consume_selector(
+                    block,
+                    context,
+                    handler,
+                    trace,
+                    selector_clears,
+                )?;
                 selector_fallback = entry.inputs[4];
                 checked_helpers = true;
                 niche_owner = split_owner;
                 consumed = 5;
-            } else if selector_fallback >= 0 {
-                if count == 1 {
-                    self.niche_drop(block, split_owner, context, handler)?;
-                    retained = selector_fallback;
-                } else {
-                    if count < 7 || products {
-                        raise "invalid MIR consuming selector arm";
-                    }
-                    self.clear_reference(selector_clears, 2)?;
-                    self.niche_drop(block, selector_fallback, context, handler)?;
-                    let payload = self.niche_cast(block, split_owner, 1, unwraps)?;
-                    retained = self.temporary_fields(
-                        block,
-                        split_owner,
-                        payload,
-                        count - 4,
-                        context,
-                        handler,
-                        true,
-                        result,
-                        trace,
-                    )?;
-                    products = true;
-                }
+            } else if selector_fallback >= 0 && count == 1 {
+                self.niche_drop(block, split_owner, context, handler)?;
+                retained = selector_fallback;
                 consumed = count;
             } else if split_owner >= 0 && scalar_return {
                 field_result = self.niche_field(
@@ -5157,7 +5147,20 @@ impl Reader {
                 )?;
                 products = true;
                 consumed = count;
-            } else if split_owner >= 0 && count >= 4 && retention == Retention::Cleanup {
+            } else if split_owner >= 0 &&
+                      retention == Retention::Cleanup &&
+                      (count >= 4 || selector_fallback >= 0) {
+                // Both calling conventions read under the encoded owner.
+                // A consuming caller first drops its unused fallback.
+                let remaining = count;
+                if selector_fallback >= 0 {
+                    if count < 7 || products {
+                        raise "invalid MIR consuming selector arm";
+                    }
+                    self.clear_reference(selector_clears, 2)?;
+                    self.niche_drop(block, selector_fallback, context, handler)?;
+                    remaining -= 3;
+                }
                 let casts = if self.at < self.data.len() && self.data[self.at] as int == 0 {
                     3
                 } else {
@@ -5168,7 +5171,7 @@ impl Reader {
                     block,
                     split_owner,
                     payload,
-                    count - casts,
+                    remaining - casts,
                     context,
                     handler,
                     true,
@@ -7429,7 +7432,7 @@ impl Reader {
         // shared_object already verifies the full straight-line lifetime
         // of the sole input, including its release before the child call.
         // verify_elements handles the input release suffix for builders.
-        // consume_options and both exact exit sequences account for
+        // consume_selector and both exact exit sequences account for
         // all three input owners, including the two moved into the call.
         if owned && !consuming_constructor && !vector_builder && selector_fallback < 0 {
             for cast in unwraps {

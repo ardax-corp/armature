@@ -87,6 +87,7 @@ coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
 names=("${selected[@]/#/construct::}"
        child::child child::value child::maybe_child 'child::maybe_child$own'
+       child::success_child 'child::success_child$own' child::error_child 'child::error_child$own'
        forward::picked_value forward::picked_failure forward::picked_success
        forward::picked_x forward::failure_x forward::success_x
        forward::picked_empty forward::picked_error forward::choose_option forward::choose_result 'forward::pick_option$own' 'forward::pick_result$own'
@@ -105,6 +106,7 @@ names=("${selected[@]/#/construct::}"
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point products::point_sum products::active_or)
 macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_STATUS
         CHILD_REF CHILD_VALUE MAYBE_CHILD MAYBE_CHILD_OWN
+        SUCCESS_CHILD SUCCESS_CHILD_OWN ERROR_CHILD ERROR_CHILD_OWN
         PICKED_VALUE PICKED_FAILURE PICKED_SUCCESS
         PICKED_X FAILURE_X SUCCESS_X
         PICKED_EMPTY PICKED_ERROR CHOOSE_OPTION CHOOSE_RESULT TAKE_OPTION TAKE_RESULT
@@ -118,7 +120,7 @@ macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_ST
         COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT POINT_SUM ACTIVE_OR)
 # Only bridge single-word entries. Pair calls stay inside the Armature group,
 # independent of the toolkit's private register convention.
-group=("${names[@]}" child::pick child::optional 'child::optional$own' forward::pick_option forward::pick_result forward::relay_option forward::relay_result forward::token_empty buffers::buffers 'Vec::new$ptr' 'Vec::with_capacity$scalar' 'Vec::with_capacity$singles' 'Vec::with_capacity$bytes' 'Vec::with_capacity$ptr' lanes::choice lanes::get_item lanes::forward_choice lanes::choice_or_none lanes::forward_positive lanes::positive_value lanes::adjusted lanes::forward_mixed lanes::mixed_choice construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
+group=("${names[@]}" child::pick child::optional 'child::optional$own' child::outcome 'child::outcome$own' forward::pick_option forward::pick_result forward::relay_option forward::relay_result forward::token_empty buffers::buffers 'Vec::new$ptr' 'Vec::with_capacity$scalar' 'Vec::with_capacity$singles' 'Vec::with_capacity$bytes' 'Vec::with_capacity$ptr' lanes::choice lanes::get_item lanes::forward_choice lanes::choice_or_none lanes::forward_positive lanes::positive_value lanes::adjusted lanes::forward_mixed lanes::mixed_choice construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${group[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --mixed-pairs private_ "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
@@ -145,7 +147,7 @@ for mode in armature optimized; do
         "$work/runtime.o" "$work/$mode.o" -Wl,--wrap=coil_native_lanes_to_words,--wrap=coil_native_lane_push,--wrap=coil_native_lane_store,--wrap=coil_native_lane_index,--wrap=coil_native_eq,--wrap=coil_native_str_eq,--wrap=coil_native_set_field,--wrap=coil_native_cow_index,--wrap=coil_native_cow_field,--wrap=coil_native_array_push,--wrap=coil_native_view,--wrap=coil_native_rc,--wrap=coil_native_alloc,--wrap=coil_native_len,--wrap=coil_native_index,--wrap=coil_native_store_index,--wrap=coil_native_host,--gc-sections \
         -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc -o "$work/mixed"
     "$work/mixed" > "$work/$mode.out" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
-    grep -Fxq 'Armature allocations 766 lengths 4547 reads 2242 writes 340 retains 3031 releases 1863 empty 263 zero_retains 360 keeps 34 copies 17 views 102 singles 52 unique 187 pushes 214 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 341 fills 3 extends 5 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
+    grep -Fxq 'Armature allocations 766 lengths 4547 reads 2242 writes 340 retains 3116 releases 1982 empty 263 zero_retains 360 keeps 34 copies 17 views 102 singles 52 unique 187 pushes 214 replacements 34 detachments 102 structural 204 strings 153 lanes 679 appends 932 stores 119 reserves 341 fills 3 extends 5 conversions 221' "$work/log" || { cat "$work/log" >&2; exit 1; }
 done
 diff -u "$work/armature.out" "$work/optimized.out"
 for engine in native wasm; do

@@ -1584,7 +1584,9 @@ def child_checks():
             assert [source[r[4]:r[5]].strip() for r in rows] == [
                 b"pick(a, b, first)", b"return pick(a, b, first).leaf",
                 b"pick(a, b, first)", b"return pick(a, b, first).leaf.x",
-                b"return pick(a, b, first).leaf.x", b"optional(a, b, first)", b"return t.leaf"]
+                b"return pick(a, b, first).leaf.x", b"optional(a, b, first)", b"return t.leaf",
+                b"outcome(a, b, first)", b"return t.leaf",
+                b"outcome(a, b, first)", b"return t.leaf"]
             Path(f"target/{arch}-child{suffix}.o").write_bytes(run.stdout)
 
     archive = Path("target/child.ccoil").read_bytes()
@@ -1593,15 +1595,15 @@ def child_checks():
     # This entry ends in two absent pair indices, for the cleanup pad
     # and then the enclosing function.
     caller = niche_owned_body(archive, consume, pad=True)
-    names = pick + "," + consume
     prefix = header + struct.pack("<I", 2)
-    data = prefix + selector + caller
+    owned = {pick: selector, consume: caller}
 
-    def mutate(fmt, old, new, diagnostic):
+    def mutate(fmt, old, new, diagnostic, producer=pick, consumer=consume):
         original = struct.pack(fmt, *old)
-        assert caller.count(original) == 1
-        changed = caller.replace(original, struct.pack(fmt, *new))
-        reject(prefix + selector + changed, diagnostic, names, *options)
+        body = owned[consumer]
+        assert body.count(original) == 1
+        changed = body.replace(original, struct.pack(fmt, *new))
+        reject(prefix + owned[producer] + changed, diagnostic, producer + "," + consumer, *options)
 
     # Each parent argument must transfer exactly once. Keep the fallback
     # in its home across the call and clear it before the field read.
@@ -1636,6 +1638,22 @@ def child_checks():
     reject(prefix + caller + wrong, "managed MIR call signature mismatch",
            consume + "," + pick, *options)
 
+    # The Err field address uses the untagged parent, but the release
+    # and unwind paths must keep the original encoded result.
+    result_pick = "outcome$own"
+    owned[result_pick] = niche_owned_body(archive, result_pick)
+    for name, token in (("success_child$own", 19), ("error_child$own", 21)):
+        owned[name] = niche_owned_body(archive, name, pad=True)
+        pair = (result_pick, name)
+        mutate("<B3I", (1, 8, 1, 2), (1, 8, 2, 1), "unguarded MIR niche payload", *pair)
+        mutate("<BQI", (0, 1, 5), (0, 2, 5), "invalid MIR result tag operation", *pair)
+        mutate("<BIIB", (53, token, 4, 0), (53, token, 3, 0), "wrong MIR niche release", *pair)
+        if name == "error_child$own":
+            mutate("<BQI", (0, 1, 9), (0, 2, 9), "wrong MIR niche transfer", *pair)
+            mutate("<BIIB", (53, token, 4, 0), (53, token, 10, 0), "wrong MIR niche release", *pair)
+
+    names = ",".join(owned)
+    data = header + struct.pack("<I", len(owned)) + b"".join(owned.values())
     path = Path("target/owned_child.cnmir")
     path.write_bytes(data)
     for arch in ("x86_64", "aarch64", "riscv64"):
@@ -1644,7 +1662,9 @@ def child_checks():
                                  capture_output=True, check=True)
             rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
             assert [source[r[4]:r[5]].strip() for r in rows] == [
-                b"optional(a, b, first)", b"return t.leaf"]
+                b"optional(a, b, first)", b"return t.leaf",
+                b"outcome(a, b, first)", b"return t.leaf",
+                b"outcome(a, b, first)", b"return t.leaf"]
             Path(f"target/{arch}-owned_child{suffix}.o").write_bytes(run.stdout)
 
 

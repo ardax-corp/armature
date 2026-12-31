@@ -1,4 +1,4 @@
-use child::{Parent, Leaf, child, value, maybe_child};
+use child::{Parent, Leaf, child, value, maybe_child, success_child, error_child};
 use forward::{Token, pick_option, pick_result, choose_option, choose_result, picked_empty, picked_error, picked_value, picked_failure, picked_success, picked_x, failure_x, success_x};
 use buffers::{shifted_bytes, shifted_flags, shifted, shifted_singles, shifted_doubles, prepend_numbers, prepend_rows, build_buffers, build_rows, batch, choose_batch, select_batch, last_batch, workspace, fill_buffers, pack_buffers, encode_words, alternate, index_buffers, repeat_buffer, Stage};
 use lanes::{choice_or, sum_pair, weighted, fraction, make_pairs, make_options, append_pair, replace_pair, build_pairs, collect_pairs, maybe_pairs, save_pairs, save_options, Line, build_line, save_line, Table, save_table, refresh_table, matches_choice, update_matches, clear_cell, reset_table, Worklist, schedule, select_choices, gather_choices, gather_mixed, matches_mixed, collect_options, Adjustment, collect_adjusted, add_row, set_row, add_pairs, row_value, clear_entry, fill_entry, change_pair, clear_option};
@@ -177,6 +177,16 @@ fn main() {
         // Keep both options live through the borrowed call above.
         println(maybe_child(absent, parent, n >= 0, other).x.show())?;
         println(other.x.show())?;
+        // Borrow both results, then transfer each pair on its last use.
+        let accepted: Result<Parent, Parent> = Ok(new Parent(new Leaf(n + 10)));
+        let rejected: Result<Parent, Parent> = Err(new Parent(new Leaf(n + 20)));
+        let spare = new Leaf(n - 10);
+        println(success_child(accepted, rejected, n < 0, spare).x.show())?;
+        println(error_child(accepted, rejected, n < 0, spare).x.show())?;
+        println(success_child(accepted, rejected, n < 0, spare).x.show())?;
+        let ok: Result<Parent, Parent> = Ok(new Parent(new Leaf(n + 30)));
+        let err: Result<Parent, Parent> = Err(new Parent(new Leaf(n + 40)));
+        println(error_child(ok, err, n < 0, new Leaf(n - 20)).x.show())?;
         let some: Option<Token> = Some(new Token(n));
         let none: Option<Token> = None;
         let good: Result<Token, Token> = Ok(new Token(n + 1));

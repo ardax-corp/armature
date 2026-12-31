@@ -42,10 +42,45 @@ fn maybe_child(Option<Parent> a, Option<Parent> b, bool first, Leaf other) -> Le
     return other;
 }
 
+#[inline(never)]
+fn outcome(
+    Result<Parent, Parent> a,
+    Result<Parent, Parent> b,
+    bool first,
+) -> Result<Parent, Parent> {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn success_child(
+    Result<Parent, Parent> a,
+    Result<Parent, Parent> b,
+    bool first,
+    Leaf other,
+) -> Leaf {
+    if let Ok(t) = outcome(a, b, first) {
+        return t.leaf;
+    }
+    return other;
+}
+
+#[inline(never)]
+fn error_child(Result<Parent, Parent> a, Result<Parent, Parent> b, bool first, Leaf other) -> Leaf {
+    if let Err(t) = outcome(a, b, first) {
+        return t.leaf;
+    }
+    return other;
+}
+
 fn main() {
     let a = new Parent(new Leaf(1));
     let b = new Parent(new Leaf(2));
     println(child(a, b, true).x.show())?;
     println(value(a, b, false).show())?;
     println(maybe_child(Some(a), None, true, b.leaf).x.show())?;
+    println(success_child(Ok(a), Err(b), true, b.leaf).x.show())?;
+    println(error_child(Ok(a), Err(b), false, a.leaf).x.show())?;
 }
