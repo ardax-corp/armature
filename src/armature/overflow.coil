@@ -1,0 +1,98 @@
+// Recognize only a complete, contiguous signed checked_arithmetic suffix.
+// In verified blocks the literal's width also determines the input widths.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::machine::Machine;
+
+fn operation(Node node, Binary kind, int lhs, int rhs) -> bool {
+    if let Node::Apply(op, x, y) = node {
+        return op == kind && x == lhs && y == rhs;
+    }
+    return false;
+}
+
+fn product(Vec<Node> nodes, int params, int low) -> bool {
+    let i = low - params;
+    if let Node::Apply(Binary::Mul, x, y) = nodes[i] {
+        if let Node::Const(w, n) = nodes[i + 2] {
+            return ((w == Width::I32 && n == 31) || (w == Width::I64 && n == 63)) &&
+                   operation(nodes[i + 1], Binary::MulHighS, x, y) &&
+                   operation(nodes[i + 3], Binary::ShrS, low, low + 2);
+        }
+    }
+    return false;
+}
+
+fn sum(Vec<Node> nodes, int params, int low, int signs, int zero) -> bool {
+    // The zero can precede the two XORs or immediately precede LtS.
+    if !((zero == low + 1 && signs == low + 4) || (zero == low + 4 && signs == low + 3)) {
+        return false;
+    }
+    if let Node::Const(w, 0) = nodes[zero - params] {
+        if w == Width::I32 || w == Width::I64 {
+            if let Node::Apply(op, x, y) = nodes[low - params] {
+                let first = signs - 2;
+                let other = if op == Binary::Add {
+                    low
+                } else {
+                    x
+                };
+                return (op == Binary::Add || op == Binary::Sub) &&
+                       operation(nodes[first - params], Binary::Xor, x, low) &&
+                       operation(nodes[first + 1 - params], Binary::Xor, y, other) &&
+                       operation(nodes[signs - params], Binary::And, first, first + 1);
+            }
+        }
+    }
+    return false;
+}
+
+// Only the wrapped result may escape from the checked sequence.
+// The branch consumes the flag directly, with no materialized predicate.
+fn candidate(Machine m, Block block, int cond, Edge yes, Edge no) -> int {
+    let params = block.params.len();
+    let count = cond - params + 1;
+    if m.overflow.is_none() || count < 5 || count > block.nodes.len() {
+        return -1;
+    }
+    let low = -1;
+    match block.nodes[count - 1] {
+        Node::Apply(Binary::LtS, signs, zero) => {
+            low = cond - 5;
+            if count < 6 || !sum(block.nodes, params, low, signs, zero) {
+                return -1;
+            }
+        },
+        Node::Apply(Binary::Ne, high, upper) => {
+            low = cond - 4;
+            if high != low + 1 || upper != low + 3 || !product(block.nodes, params, low) {
+                return -1;
+            }
+        },
+        default => {
+            return -1;
+        },
+    }
+    // A frontend may append trap reasons or source locations. These
+    // constants cannot observe the deferred result or change its inputs.
+    for i in count..block.nodes.len() {
+        if let Node::Const(_, _) = block.nodes[i] {
+            continue;
+        }
+        return -1;
+    }
+    for arg in yes.args {
+        if arg > low && arg <= cond {
+            return -1;
+        }
+    }
+    for arg in no.args {
+        if arg > low && arg <= cond {
+            return -1;
+        }
+    }
+    return low;
+}

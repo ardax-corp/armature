@@ -1,3 +1,4 @@
+use armature::branches::retry_overflow;
 use armature::ir::buffer_result;
 use armature::vector_packed::Packing;
 use armature::vector_lower::lower_graph;
@@ -447,6 +448,7 @@ impl GraphBody for ScalarBody {
         int index,
         Block block,
         Vec<Width> widths,
+        int low,
     ) -> Result<unit, Error> {
         let (start, aligned) = if body.local_bases.len() == 0 {
             (0, 0)
@@ -462,7 +464,12 @@ impl GraphBody for ScalarBody {
                 points.frames.clear();
             }
         }
-        return marked_nodes(
+        let dst = -1;
+        if low >= 0 {
+            dst = body.plans[index].gp[low];
+            body.plans[index].gp[low] = -1;
+        }
+        let emitted = marked_nodes(
             code,
             m,
             block_target(body.target, block.nodes, widths, body.unshared),
@@ -473,6 +480,10 @@ impl GraphBody for ScalarBody {
             aligned,
             markers,
         );
+        if low >= 0 {
+            body.plans[index].gp[low] = dst;
+        }
+        return emitted;
     }
     pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
         scalar_result(code, m, body.target, body.plans[index], id, w, body.entry.result);
@@ -766,6 +777,9 @@ fn plan_blocks(
             Vec::new()
         };
         let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, fuse))?;
+        if fuse && retry_overflow(m, block, plan.gp) {
+            plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, false))?;
+        }
         if plan.frame > frame {
             frame = plan.frame;
         }

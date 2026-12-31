@@ -238,8 +238,21 @@ bytes. Register and offset arguments are Coil integers.
 | `import_bool(code, reg)` | Normalize an incoming C Boolean to I32 zero or one in place without disturbing other registers |
 | `address(code, dst, name)` | Emit a named address into the destination register and record the fixup |
 | `indexed` | Optional scalar load and store callback for scaled addresses |
+| `overflow` | Optional signed arithmetic and conditional branch callback |
 
-Append `indexed` after `address` when constructing a machine. Pass `None`
+Append `indexed` and `overflow` after `address` when constructing a machine.
+Pass `None` for either callback to use the portable expansion.
+
+With `Some(overflow_branch)`, the graph emitter can defer a signed check
+to the branch. The callback receives
+`(code, op, wide, dst, lhs, rhs, invert, far)`. Emit `Binary::Add`,
+`Sub` or `Mul` at I64 when `wide` is true and I32 otherwise. Write the
+wrapped result to `dst` on both paths. Preserve both input registers,
+which may coincide with each other and are distinct from `dst`. Both ABI
+scratch registers are available. Jump on overflow, or on success when
+`invert` is true. Follow the same `far` and fixup conventions as `branch`.
+
+For `indexed`, pass `None`
 to keep ordinary address arithmetic. With `Some(callback)`, allocation
 may mark an adjacent pointer as `armature::indexed::FOLDED` (−4).
 Skip that pointer during emission. For the following integer operation
@@ -754,7 +767,13 @@ values, indirect results or local storage. For custom allocation, check
 
 Both paths use `armature::branches::emit_layout` for jump placement,
 range retries and trap exits. A `GraphBody` supplies the prologue,
-instruction emission, result move and edge transfers. Mixed graphs
+instruction emission, result move and edge transfers. Its `instructions`
+method takes a final `low` argument. A nonnegative ID identifies a wrapped
+result that the overflow branch will emit. Skip that node while emitting
+the block and retain its assigned location for both edges. A value of −1
+means there is no deferred arithmetic.
+
+Mixed graphs
 schedule integer registers, spill slots and floating registers together
 because a slot can hold different types in successive blocks. Preserve
 all 64 bits for spill copies and cycle breaks, including F32 NaN boxing.

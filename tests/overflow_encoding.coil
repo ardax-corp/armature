@@ -1,0 +1,165 @@
+use armature::Code;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::ir::Binary;
+use armature::machine::Machine;
+use tests::assert;
+
+fn emit(
+    Machine m,
+    Binary op,
+    bool wide,
+    [int; 3] regs,
+    bool invert,
+    bool far,
+    int distance,
+) -> Result<Code, string> {
+    let c = Code::reserve(32);
+    if let Some(branch) = m.overflow {
+        let site = branch(c, op, wide, regs[0], regs[1], regs[2], invert, far);
+        assert!(site == c.offset() - 4);
+        if far {
+            assert!(m.patch(c, site, site + distance));
+        } else {
+            assert!(m.resolve(c, site, site + distance));
+        }
+        return Ok(c);
+    }
+    raise "missing signed overflow branch";
+}
+
+test("x64 ADD, SUB and IMUL feed JO or JNO with patched rel32") {
+    let m = native_machine(Native::SystemV64);
+    for wide in [false, true] {
+        for op in [Binary::Add, Binary::Sub, Binary::Mul] {
+            for invert in [false, true] {
+                for far in [false, true] {
+                    let distance = if far {
+                        2097152
+                    } else {
+                        20
+                    };
+                    let c = emit(m, op, wide, [0, 7, 6], invert, far, distance)?;
+                    let want = Code::reserve(16);
+                    let rex = if wide {
+                        0x48
+                    } else {
+                        0x40
+                    };
+                    want.emit(rex);
+                    want.emit(0x8b);
+                    want.emit(0xc7); // MOV (E/R)AX, (E/R)DI
+                    want.emit(rex);
+                    if op == Binary::Mul {
+                        want.emit(0x0f);
+                        want.emit(0xaf);
+                    } else {
+                        want.emit(
+                            if op == Binary::Add {
+                                3
+                            } else {
+                                0x2b
+                            },
+                        );
+                    }
+                    want.emit(0xc6); // rhs (E/R)SI
+                    want.emit(0x0f);
+                    want.emit(
+                        if invert {
+                            0x81
+                        } else {
+                            0x80
+                        },
+                    );
+                    want.word(distance - 4);
+                    assert!(c.finish() == want.finish());
+                }
+            }
+        }
+    }
+}
+
+test("x64 backward overflow uses a short branch and allows identical sources") {
+    let m = native_machine(Native::SystemV64);
+    if let Some(branch) = m.overflow {
+        let c = Code::reserve(16);
+        c.branch_destination = 0;
+        let site = branch(c, Binary::Add, true, 0, 7, 7, false, false);
+        assert!(site == -1 && m.resolve(c, site, 0));
+        let want: Vec<byte> = [0x48, 0x8b, 0xc7, 0x48, 0x03, 0xc7, 0x70, 0xf8];
+        assert!(c.finish() == want);
+    } else {
+        raise "missing x64 signed overflow branch";
+    }
+}
+
+// Check the full arithmetic sequence before patching expectations for
+// normal and inverted branches. A distant target skips over a wide jump
+// on the opposite condition, which must still skip exactly eight bytes.
+fn check(Native cpu, Binary op, bool wide, Vec<int> body, int branch) -> Result<unit, string> {
+    let m = native_machine(cpu);
+    let arm = cpu == Native::Aapcs64;
+    let args = if arm {
+        [2, 0, 1]
+    } else {
+        [12, 10, 11]
+    };
+    // Long distance, inversion bit, +8 offset, +20 offset, patched wide jump.
+    let (long, flip, skip, near, jump) = if arm {
+        (2097152, 1, 0x40, 0xa0, 0x14080000)
+    } else {
+        (8192, 0x1000, 0x400, 0xa00, 0x206f)
+    };
+    for invert in [false, true] {
+        for far in [false, true] {
+            let distance = if far {
+                long
+            } else {
+                20
+            };
+            let c = emit(m, op, wide, args, invert, far, distance)?;
+            let want = Code::reserve(24);
+            for insn in body {
+                want.word(insn);
+            }
+            let condition = branch;
+            if invert != far {
+                condition ^= flip;
+            }
+            if far {
+                want.word(condition | skip);
+                want.word(jump);
+            } else {
+                want.word(condition | near);
+            }
+            assert!(c.finish() == want.finish());
+        }
+    }
+    return Ok(());
+}
+
+test("AArch64 uses VS for ADDS and SUBS, NE for a mismatched signed product") {
+    let a = Native::Aapcs64;
+    let vs = 0x54000006;
+    let ne = 0x54000001;
+    check(a, Binary::Add, false, [0x2b010002], vs)?;
+    check(a, Binary::Sub, false, [0x6b010002], vs)?;
+    check(a, Binary::Add, true, [0xab010002], vs)?;
+    check(a, Binary::Sub, true, [0xeb010002], vs)?;
+    // SMULL X2,W0,W1 then CMP X2,W2,SXTW.
+    check(a, Binary::Mul, false, [0x9b217c02, 0xeb22c05f], ne)?;
+    // MUL X2 and SMULH X16, then CMP X16,X2,ASR #63.
+    check(a, Binary::Mul, true, [0x9b017c02, 0x9b417c10, 0xeb82fe1f], ne)?;
+}
+
+test("RV64 compares full and narrowed results or two signed overflow witnesses") {
+    let rv = Native::Lp64d;
+    let narrow = 0x00c29063; // BNE t0,a2
+    let wide = 0x00629063; // BNE t0,t1
+    check(rv, Binary::Add, false, [0x00b502b3, 0x0002861b], narrow)?;
+    check(rv, Binary::Sub, false, [0x40b502b3, 0x0002861b], narrow)?;
+    check(rv, Binary::Mul, false, [0x02b502b3, 0x0002861b], narrow)?;
+    check(rv, Binary::Add, true, [0x00b50633, 0x00a622b3, 0x0005a313], wide)?;
+    check(rv, Binary::Sub, true, [0x40b50633, 0x00c522b3, 0x0005a313], wide)?;
+    check(rv, Binary::Mul, true, [0x02b512b3, 0x02b50633, 0x43f65313], wide)?;
+}

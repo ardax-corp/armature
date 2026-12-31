@@ -66,6 +66,7 @@ class Machine {
     // Optional scalar access (width, bytes, signed, dst, value or -1,
     // base, index, shift, byte offset). See docs/targets.md for spill rules.
     pub indexed: Option<fn(Code, Machine, Width, int, bool, int, int, int, int, int, int) -> unit>,
+    pub overflow: Option<fn(Code, Binary, bool, int, int, int, bool, bool) -> int>,
 }
 
 impl Inputs for Machine {

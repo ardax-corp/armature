@@ -161,6 +161,7 @@ fn machine() -> Machine {
         import_bool,
         symbol_address,
         None,
+        Some(overflow_branch),
     );
 }
 
@@ -1012,6 +1013,53 @@ fn emit_graph_for(
 // B-type instructions accept registers only. x0 supplies a free zero.
 fn branch_fits(Binary op, int n) -> bool {
     return n == 0;
+}
+
+// The allocator reserves t0/t1 and keeps both sources distinct from dst.
+// The final test uses the ordinary short-branch and far-JAL fixups.
+fn overflow_branch(
+    Code code,
+    Binary op,
+    bool wide,
+    int dst,
+    int lhs,
+    int rhs,
+    bool invert,
+    bool far,
+) -> int {
+    let inputs = (lhs << 15) | (rhs << 20);
+    let bits = match op {
+        Binary::Add => 0x33,
+        Binary::Sub => 0x40000033,
+        default => 0x02000033, // MUL
+    };
+    let compare = 6;
+    if !wide {
+        // LP64D sign-extends I32 inputs, including unsigned ABI values.
+        // The full result fits in XLEN. Narrow and sign-extend once to
+        // obtain both the wrapped result and the representability test.
+        code.word(bits | inputs | (5 << 7));
+        i_type(code, 0x1b, dst, 5, 0); // ADDIW dst, t0, 0
+        compare = dst;
+    } else if op == Binary::Mul {
+        // Keep MULH/MUL adjacent with identical inputs for fusion.
+        code.word(0x02001033 | inputs | (5 << 7));
+        code.word(bits | inputs | (dst << 7));
+        i_type(code, 0x5013, 6, dst, 0x43f); // SRAI t1, dst, 63
+    } else {
+        code.word(bits | inputs | (dst << 7));
+        // Without overflow, adding a negative number strictly decreases
+        // lhs and subtracting one strictly increases it. Wrap reverses
+        // that relation. A zero rhs makes both tests false.
+        let order = if op == Binary::Add {
+            (dst << 15) | (lhs << 20)
+        } else {
+            (lhs << 15) | (dst << 20)
+        };
+        code.word(0x2033 | (5 << 7) | order); // SLT t0
+        i_type(code, 0x2013, 6, rhs, 0); // SLTI t1, rhs, 0
+    }
+    return branch(code, new Condition(Binary::Ne, true, 5, compare, false), invert, far);
 }
 
 fn branch(Code code, Condition c, bool invert, bool far) -> int {

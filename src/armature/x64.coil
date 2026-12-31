@@ -1241,6 +1241,7 @@ fn machine() -> Machine {
         import_bool,
         symbol_address,
         Some(indexed_memory),
+        Some(overflow_branch),
     );
 }
 
@@ -1455,6 +1456,26 @@ fn operation_code(Binary op) -> int {
         Binary::MulHighS => -1,
         Binary::MulHighU => -1,
     };
+}
+
+fn overflow_branch(
+    Code code,
+    Binary op,
+    bool wide,
+    int dst,
+    int lhs,
+    int rhs,
+    bool invert,
+    bool far,
+) -> int {
+    // ADD, SUB and two-operand IMUL all report signed overflow in OF.
+    code.x86_rr(0x8b, dst, lhs, wide);
+    code.x86_rr(operation_code(op), dst, rhs, wide);
+    return relative_jump(code, if invert {
+        0x81
+    } else {
+        0x80
+    });
 }
 
 fn branch(Code code, Condition c, bool invert, bool far) -> int {

@@ -1,0 +1,97 @@
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::overflow::candidate;
+use armature::x64::machine;
+use tests::assert;
+
+test("signed checked suffix accepts live results but no escaping predicate inputs") {
+    let m = machine();
+    for w in [Width::I32, Width::I64] {
+        for kind in [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul] {
+            let b = Block::new([w, w]);
+            let x = b.push(Node::Apply(Binary::And, 0, 1));
+            let (low, cond) = checked_arithmetic(b, w, Extension::Signed, kind, x, 1);
+            let yes = new Edge(1, [0, x, low]);
+            let no = new Edge(2, [low, 1, low]);
+            assert!(candidate(m, b, cond, yes, no) == low);
+            for arg in (low + 1)..(cond + 1) {
+                let escaped = new Edge(3, [low, arg]);
+                assert!(candidate(m, b, cond, escaped, no) == -1);
+                assert!(candidate(m, b, cond, yes, escaped) == -1);
+            }
+            let site = b.push(Node::Const(w, 0));
+            assert!(candidate(m, b, cond, new Edge(1, [site]), no) == low);
+            let _ = b.push(Node::Apply(Binary::Add, low, site));
+            assert!(candidate(m, b, cond, yes, no) == -1);
+        }
+    }
+}
+
+test("zero immediately before the sign test is also legal, but both XOR operands matter") {
+    let m = machine();
+    let edge = new Edge(1, Vec::new());
+    for op in [Binary::Add, Binary::Sub] {
+        let b = Block::new([Width::I32, Width::I32]);
+        let low = b.push(Node::Apply(op, 0, 1));
+        let first = b.push(Node::Apply(Binary::Xor, 0, low));
+        let other = if op == Binary::Add {
+            low
+        } else {
+            0
+        };
+        let second = b.push(Node::Apply(Binary::Xor, 1, other));
+        let signs = b.push(Node::Apply(Binary::And, first, second));
+        let zero = b.push(Node::Const(Width::I32, 0));
+        let cond = b.push(Node::Apply(Binary::LtS, signs, zero));
+        assert!(candidate(m, b, cond, edge, edge) == low);
+        b.nodes[3] = Node::Apply(Binary::And, first, first);
+        assert!(candidate(m, b, cond, edge, edge) == -1);
+        b.nodes[3] = Node::Apply(Binary::And, first, second);
+        b.nodes[2] = Node::Apply(Binary::Xor, 0, other);
+        assert!(candidate(m, b, cond, edge, edge) == -1);
+    }
+}
+
+test("reject unsigned and wide products, incorrect sign replication and missing target support") {
+    let m = machine();
+    let edge = new Edge(1, Vec::new());
+    for w in [Width::I32, Width::I64, Width::I128] {
+        let b = Block::new([w, w]);
+        let (_, cond) = checked_arithmetic(b, w, Extension::Signed, Arithmetic::Mul, 0, 1);
+        if w == Width::I128 {
+            assert!(candidate(m, b, cond, edge, edge) == -1);
+        } else {
+            let shift = b.nodes[2];
+            b.nodes[2] = Node::Const(
+                w,
+                if w == Width::I32 {
+                    63
+                } else {
+                    31
+                },
+            );
+            assert!(candidate(m, b, cond, edge, edge) == -1);
+            b.nodes[2] = shift;
+            b.nodes[1] = Node::Apply(Binary::MulHighU, 0, 1);
+            assert!(candidate(m, b, cond, edge, edge) == -1);
+            b.nodes[1] = Node::Apply(Binary::MulHighS, 1, 1);
+            assert!(candidate(m, b, cond, edge, edge) == -1);
+        }
+        for kind in [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul] {
+            let u = Block::new([w, w]);
+            let (_, flag) = checked_arithmetic(u, w, Extension::Unsigned, kind, 0, 1);
+            assert!(candidate(m, u, flag, edge, edge) == -1);
+        }
+    }
+    let a = Block::new([Width::I64, Width::I64]);
+    let (low, cond) = checked_arithmetic(a, Width::I64, Extension::Signed, Arithmetic::Add, 0, 0);
+    assert!(candidate(m, a, cond, edge, edge) == low);
+    m.overflow = None;
+    assert!(candidate(m, a, cond, edge, edge) == -1);
+}

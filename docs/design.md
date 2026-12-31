@@ -1060,19 +1060,29 @@ components. Each affected component stays together as one flat region.
 Its first block is a layout anchor and may not dominate the other blocks.
 Liveness follows actual predecessor edges even within these regions.
 
-Scheduling reduces the checked loop from 229 to 200 bytes on x86-64,
-200 to 156 on AArch64 and 216 to 168 on RV64. All three still use zero
-stack accesses. The [size limits](../benchmarks/code-size.txt) track
-both layouts separately.
+The checked loop uses signed multiplication and addition. Recognizing
+the overflow tests before allocation keeps their intermediate values
+out of registers. Only the two inputs and the wrapped result need homes
+for the operation. The branch consumes the overflow indication directly.
+Constants can follow the check to carry trap metadata. The portable
+sequence remains available when the result or an input spills, when a
+helper value escapes or when a debugger needs to watch the predicate.
+
+| Target | Before fusion (bytes) | Fused (bytes) | Fused and scheduled (bytes) |
+| --- | ---: | ---: | ---: |
+| x86-64 | 229 | 183 | 151 |
+| AArch64 | 200 | 164 | 120 |
+| RV64 | 216 | 196 | 152 |
+
+All three still use zero stack accesses. The
+[size limits](../benchmarks/code-size.txt) track both layouts separately.
 
 On x86-64, a jump to an already emitted block can use a two-byte
 instruction when the displacement from its end fits in a signed byte.
 In the `nested` benchmark the inner conditional saves four bytes and
 the outer jump saves three, reducing both layouts from 48 to 41 bytes.
-The unscheduled `checked` graph saves six bytes on two jumps back to
-the overflow trap. Scheduling places the trap after both checks,
-so these jumps keep their 32-bit displacements. The loop back edge
-itself exceeds short range in both layouts.
+Scheduling can also move the overflow trap after its checks, changing
+which branches have known destinations at emission time.
 
 ### Function-wide analysis cost
 

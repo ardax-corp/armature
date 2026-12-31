@@ -115,6 +115,7 @@ jobs:
           scripts/check-graph-runtime.sh vector_compare --cross
           scripts/check-graph-runtime.sh vector_search --cross
           scripts/check-graph-runtime.sh select --cross
+          scripts/check-graph-runtime.sh overflow --cross
       - uses: actions/upload-artifact@v4
         with:
           name: graph-fixtures

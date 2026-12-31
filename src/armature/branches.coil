@@ -1,3 +1,4 @@
+use armature::overflow::candidate;
 use armature::ir::buffer_result;
 use armature::wide::has_wide;
 use armature::ir::needs_scalar_nodes;
@@ -82,7 +83,20 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
     return true;
 }
 
+fn checked_exit(Machine target, Block block, bool fuse) -> int {
+    if fuse {
+        if let Exit::Branch(cond, yes, no) = block.exit {
+            return candidate(target, block, cond, yes, no);
+        }
+    }
+    return -1;
+}
+
 fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
+    return selected_roots(target, block, fuse, checked_exit(target, block, fuse));
+}
+
+fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
     match block.exit {
         Exit::Return(id) => {
             return [id];
@@ -97,8 +111,19 @@ fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
             return edge.args;
         },
         Exit::Branch(cond, yes, no) => {
-            let ids: Vec<int> = Vec::with_capacity(2 + yes.args.len() + no.args.len());
-            if fuse && single_compare(block, cond, yes, no) {
+            let count = if low >= 0 {
+                3
+            } else {
+                2
+            };
+            let ids: Vec<int> = Vec::with_capacity(count + yes.args.len() + no.args.len());
+            if low >= 0 {
+                if let Node::Apply(_, x, y) = block.nodes[low - block.params.len()] {
+                    ids.push(x);
+                    ids.push(y);
+                    ids.push(low);
+                }
+            } else if fuse && single_compare(block, cond, yes, no) {
                 let params = block.params.len();
                 if let Node::Apply(op, a, b) = block.nodes[cond - params] {
                     let (lhs, imm) = select(target.branch_fits, block.nodes, params, op, a, b);
@@ -122,6 +147,35 @@ fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
             return Vec::new();
         },
     }
+}
+
+// Ordinary comparison fusion leaves at least one comparison operand
+// live. Overflow fusion eliminates both helper inputs to the test.
+fn deferred(Machine m, Block block, Vec<int> regs) -> int {
+    if let Exit::Branch(cond, yes, no) = block.exit {
+        let p = block.params.len();
+        if cond >= p && regs[cond] < 0 {
+            if let Node::Apply(_, a, b) = block.nodes[cond - p] {
+                if regs[a] < 0 && regs[b] < 0 {
+                    return candidate(m, block, cond, yes, no);
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+// Fall back to regular nodes when a checked operation needs spill code.
+fn retry_overflow(Machine m, Block block, Vec<int> regs) -> bool {
+    let low = deferred(m, block, regs);
+    if low >= 0 {
+        if let Node::Apply(_, x, y) = block.nodes[low - block.params.len()] {
+            if regs[low] >= FIRST_SLOT || regs[x] >= FIRST_SLOT || regs[y] >= FIRST_SLOT {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 fn copy_reg(Code code, Machine target, int dst, int src) {
@@ -385,18 +439,30 @@ impl LocalAllocator {
                 return self.plan(block, args, false);
             }
         }
+        if let Ok(layout) = first {
+            let (regs, _, _) = layout;
+            if retry_overflow(self.target, block, regs) {
+                return self.plan(block, args, false);
+            }
+        }
         return first;
     }
 
     fn plan(Block block, Vec<int> args, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
         let abi = self.target.abi;
+        let low = checked_exit(self.target, block, fuse);
+        let reserved = if low >= 0 {
+            abi.reserved()
+        } else {
+            1 << abi.pointer
+        };
         return layout_native(
             self.target,
             block.params.len(),
             block.nodes,
-            roots(self.target, block, fuse),
+            selected_roots(self.target, block, fuse, low),
             args,
-            abi.available & ~(1 << abi.pointer),
+            abi.available & ~reserved,
             abi.reserved(),
             match block.exit {
                 Exit::Return(id) => id,
@@ -599,9 +665,26 @@ fn conditional(
     Vec<Width> widths,
     Vec<int> regs,
     int id,
+    int low,
     bool when_true,
     bool far,
 ) -> int {
+    if low >= 0 {
+        if let Some(emit) = t.overflow {
+            if let Node::Apply(op, x, y) = block.nodes[low - block.params.len()] {
+                return emit(
+                    code,
+                    op,
+                    widths[low] == Width::I64,
+                    regs[low],
+                    regs[x],
+                    regs[y],
+                    !when_true,
+                    far,
+                );
+            }
+        }
+    }
     let scratch = t.abi.pointer;
     if regs[id] < 0 {
         let params = block.params.len();
@@ -705,6 +788,7 @@ trait GraphBody<T> {
         int index,
         Block block,
         Vec<Width> widths,
+        int low,
     ) -> Result<unit, Error> {}
     fn result(T body, Code code, Machine m, int index, int id, Width w) -> unit {}
     fn moves(T body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) -> unit {}
@@ -726,8 +810,17 @@ impl GraphBody for IntegerBody {
         int index,
         Block block,
         Vec<Width> widths,
+        int low,
     ) -> Result<unit, Error> {
+        let dst = -1;
+        if low >= 0 {
+            dst = body.plan.regs[index][low];
+            body.plan.regs[index][low] = -1;
+        }
         body.emit(code, m, block.nodes, widths, body.plan.regs[index], body.plan.saves[index]);
+        if low >= 0 {
+            body.plan.regs[index][low] = dst;
+        }
         return Ok(());
     }
     pub fn result(IntegerBody body, Code code, Machine m, int index, int id, Width w) {
@@ -816,7 +909,8 @@ fn emit_labeled_body<T: GraphBody>(
         let index = labels.len();
         labels.push(code.offset());
         let regs = homes[index];
-        body.instructions(code, target, index, block, types[index])?;
+        let low = deferred(target, block, regs);
+        body.instructions(code, target, index, block, types[index], low)?;
         match block.exit {
             Exit::Unset => {
                 raise Error::MissingExit(index);
@@ -871,6 +965,7 @@ fn emit_labeled_body<T: GraphBody>(
                     types[index],
                     regs,
                     cond,
+                    low,
                     take_yes,
                     far,
                 );

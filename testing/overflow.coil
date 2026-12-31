@@ -1,0 +1,76 @@
+// Keep both inputs and the wrapped result live on both sides of a check.
+// Vary the block layout independently of the meaning of the overflow edge.
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn outcome(Width w) -> Block {
+    let b = Block::new([w, w, Width::I64, w, Width::I32]);
+    let stride = width_bytes(w);
+    let _ = b.push(Node::Store(2, 0));
+    let _ = b.push(Node::StoreAt(2, stride, 1));
+    let _ = b.push(Node::StoreAt(2, 2 * stride, 3));
+    b.exit = Exit::Return(4);
+    return b;
+}
+
+fn checked(Width w, Arithmetic op, bool failure_first) -> Graph {
+    let b = Block::new([w, w, Width::I64]);
+    let (low, bad) = checked_arithmetic(b, w, Extension::Signed, op, 0, 1);
+    // Model a frontend appending diagnostic constants after the test.
+    let reason = b.push(Node::Const(Width::I32, 1));
+    let ok = b.push(Node::Const(Width::I32, 0));
+    let yes = new Edge(
+        if failure_first {
+            1
+        } else {
+            2
+        },
+        [0, 1, 2, low, reason],
+    );
+    let no = new Edge(
+        if failure_first {
+            2
+        } else {
+            1
+        },
+        [0, 1, 2, low, ok],
+    );
+    b.exit = Exit::Branch(bad, yes, no);
+    return new Graph([b, outcome(w), outcome(w)], Width::I32);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (suffix, w) in [("32", Width::I32), ("64", Width::I64)] {
+        for (name, op) in [
+            ("add", Arithmetic::Add),
+            ("sub", Arithmetic::Sub),
+            ("mul", Arithmetic::Mul),
+        ] {
+            let _ = m.graph("ok_" + name + suffix, checked(w, op, false))?;
+            let _ = m.graph("bad_" + name + suffix, checked(w, op, true))?;
+        }
+    }
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

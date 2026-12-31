@@ -1,3 +1,6 @@
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::ir::Extension;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::graph::verify_graph;
 use armature::x64::float_target;
@@ -393,4 +396,43 @@ test("call positions stay private until layout succeeds") {
     assert!(log.sites.len() == 1);
     let (key, pc) = log.sites[0];
     assert!(key == 11 && pc == 4);
+}
+
+test("checked branches emit the arithmetic once in integer and mixed blocks") {
+    let w = Width::I64;
+    for mixed in [false, true] {
+        let inputs: Vec<Width> = [w, w];
+        let again: Vec<int> = [0, 1];
+        if mixed {
+            inputs.push(Width::F64);
+            again.push(2);
+        }
+        let b = Block::new(inputs);
+        let (low, bad) = checked_arithmetic(b, w, Extension::Signed, Arithmetic::Add, 0, 1);
+        b.exit = Exit::Branch(bad, new Edge(0, again), new Edge(1, [low]));
+        let done = Block::new([w]);
+        done.exit = Exit::Return(0);
+        let graph = new Graph([b, done], w);
+        let x = generate_graph(new SystemV(), graph)?;
+        let a = generate_graph(new Aapcs(), graph)?;
+        let r = generate_graph(new Lp64d(), graph)?;
+        // MOV, ADD, JO. ADDS, B.VS. ADD, SLT, SLTI, BNE.
+        assert!(x[1] == 0x8b as byte && x[4] == 3 as byte && x[6] == 0x70 as byte);
+        assert!(a[3] == 0xab as byte && (a[4] & 15 as byte) == 6 as byte);
+        assert!((r[0] & 0x7f as byte) == 0x33 as byte && (r[12] & 0x7f as byte) == 0x63 as byte);
+    }
+}
+
+test("checked branches keep the portable predicate when no result register is free") {
+    let w = Width::I64;
+    for t in targets() {
+        let m = native_machine(t);
+        m.abi.available = (1 << m.abi.args[0]) | (1 << m.abi.args[1]);
+        let b = Block::new([w, w]);
+        let (low, bad) = checked_arithmetic(b, w, Extension::Signed, Arithmetic::Mul, 0, 1);
+        b.exit = Exit::Branch(bad, new Edge(0, [0, 1]), new Edge(1, [low]));
+        let alloc = new LocalAllocator(m);
+        let (regs, frame, _) = alloc.allocate(b)?;
+        assert!(frame > 0 && regs[bad] >= 0);
+    }
 }

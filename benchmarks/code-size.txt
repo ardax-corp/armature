@@ -29,9 +29,9 @@ riscv64 apply 48 4
 x86_64 series 60 0
 aarch64 series 40 0
 riscv64 series 60 0
-x86_64 checked 229 0
-aarch64 checked 200 0
-riscv64 checked 216 0
+x86_64 checked 183 0
+aarch64 checked 164 0
+riscv64 checked 196 0
 x86_64 delay2 59 0
 aarch64 delay2 72 0
 riscv64 delay2 72 0
@@ -86,9 +86,9 @@ riscv64 apply-ordered 48 4
 x86_64 series-ordered 60 0
 aarch64 series-ordered 40 0
 riscv64 series-ordered 60 0
-x86_64 checked-ordered 200 0
-aarch64 checked-ordered 156 0
-riscv64 checked-ordered 168 0
+x86_64 checked-ordered 151 0
+aarch64 checked-ordered 120 0
+riscv64 checked-ordered 152 0
 x86_64 delay2-ordered 59 0
 aarch64 delay2-ordered 72 0
 riscv64 delay2-ordered 72 0

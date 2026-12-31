@@ -915,6 +915,7 @@ fn machine() -> Machine {
         import_bool,
         symbol_address,
         Some(indexed_memory),
+        Some(overflow_branch),
     );
 }
 
@@ -1097,6 +1098,44 @@ fn operation_code(Binary op) -> int {
     };
 }
 
+fn overflow_branch(
+    Code code,
+    Binary op,
+    bool wide,
+    int dst,
+    int lhs,
+    int rhs,
+    bool invert,
+    bool far,
+) -> int {
+    let inputs = (rhs << 16) | (lhs << 5);
+    let cc = 6; // VS after ADDS or SUBS
+    if op == Binary::Mul {
+        // A signed product fits iff the discarded bits are the sign
+        // extension of its low half. NE means the two halves disagree.
+        if wide {
+            code.word(0x9b007c00 | inputs | dst); // MUL
+            code.word(0x9b407c10 | inputs); // SMULH X16, Xlhs, Xrhs
+            code.word(0xeb80fe1f | (dst << 16)); // CMP X16, Xdst, ASR #63
+        } else {
+            code.word(0x9b207c00 | inputs | dst); // SMULL
+            code.word(0xeb20c01f | (dst << 16) | (dst << 5)); // CMP Xdst, Wdst, SXTW
+        }
+        cc = 1;
+    } else {
+        let size = if wide {
+            0x80000000
+        } else {
+            0
+        };
+        code.word(size | 0x20000000 | operation_code(op) | inputs | dst);
+    }
+    if invert != far {
+        cc ^= 1;
+    }
+    return conditional_jump(code, 0x54000000 | cc, far);
+}
+
 fn branch(Code code, Condition c, bool invert, bool far) -> int {
     let size = if c.wide {
         0x80000000
@@ -1121,6 +1160,10 @@ fn branch(Code code, Condition c, bool invert, bool far) -> int {
         }
         bits = 0x54000000 | cc;
     }
+    return conditional_jump(code, bits, far);
+}
+
+fn conditional_jump(Code code, int bits, bool far) -> int {
     if far {
         code.word(bits | (2 << 5));
         return jump(code, -1);

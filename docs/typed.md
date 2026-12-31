@@ -228,6 +228,15 @@ is one exactly when the mathematical result is outside the chosen range.
 For example, adding one to 0xffffffff at I32 produces zero with unsigned
 overflow. Signed addition sees −1 plus one and clears the flag.
 
+For a signed I32 or I64 check, finish the block with
+`Exit::Branch(flag, on_overflow, on_success)` immediately after
+`checked_arithmetic`. Either edge can pass the wrapped result and the
+original inputs to its successor. The built-in targets recognize this
+sequence and combine arithmetic with the branch when registers permit.
+If you also need the flag as a value, pass it on an edge as usual.
+Armature then keeps the explicit check. You choose how to handle failure,
+including whether to branch to a trap block.
+
 This function returns the byte count for an array of eight-byte elements,
 or zero if the unsigned product overflows.
 
