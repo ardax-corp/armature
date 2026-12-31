@@ -876,6 +876,20 @@ reason 1. Both failures use the same site, here 42. For example,
 external math library. It skips unnecessary squares, so raising the
 minimum I64 to the first power succeeds.
 
+The typed adapter uses [local ranges](design.md#local-integer-ranges)
+even with flags 0. For example, `(x & 3) ** (y & 15)` needs no reporter
+on I32 or I64 because the count is nonnegative and the largest possible
+product is 14,348,907. A nonnegative count alone only removes the negative
+exponent check. Conversely, for `(-1) ** y` the sign check remains even
+though the products always fit. Input definitions still execute in order.
+
+When the exponent is known to be zero or one, the typed path skips the
+loop for all three integer widths. For I128 this requires a literal,
+including a zero high word. Other fixed exponents up to eight use a
+straight-line sequence of multiplies when the proof covers every product.
+See the [C++ producer and runner](../tests/power_guards.cpp) and run
+`scripts/check-power-guards.sh --cross` after building the shared library.
+
 ## Bounds checks (1.13)
 
 Use `ARM_BOUNDS_HEADER(definitions, imports)` to check a zero-based

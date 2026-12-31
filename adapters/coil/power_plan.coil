@@ -1,0 +1,60 @@
+// Guard selection for the typed adapter's localized power marker.
+use armature::graph::Block;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::local_range::signed_bounds;
+use coil::power_proofs::products_fit;
+
+// Return whether the sign and product guards are needed, plus an optional
+// small exponent for straight-line lowering. No caller may discard the
+// original operand definitions: they can have effects of their own.
+fn power_plan(Block src, Width w, int base, int exp) -> (bool, bool, int) {
+    if w == Width::I128 {
+        if exp >= src.params.len() {
+            let node = src.nodes[exp - src.params.len()];
+            if let Node::WideConst(low, high) = node {
+                if high == 0 && (low == 0 || low == 1) {
+                    return (false, false, low);
+                }
+            }
+            if let Node::Const(_, n) = node {
+                if n == 0 || n == 1 {
+                    return (false, false, n);
+                }
+            }
+        }
+        return (true, true, -1);
+    }
+    let (low, high) = signed_bounds(src, exp, w);
+    let (lo, hi) = signed_bounds(src, base, w);
+    let overflow = !products_fit(w, lo, hi, high);
+    if !overflow && low == high && low >= 0 && low <= 8 {
+        return (false, false, low);
+    }
+    return (low < 0, overflow, -1);
+}
+
+// Up to eight needs at most four multiplies. The interval proof covers
+// each partial power, so no overflow checks are needed here.
+fn small_power(Block b, Width w, int base, int n) -> int {
+    if n == 0 {
+        return b.push(Node::Const(w, 1));
+    }
+    let value = -1;
+    let factor = base;
+    while n > 0 {
+        if (n & 1) != 0 {
+            value = if value < 0 {
+                factor
+            } else {
+                b.push(Node::Apply(Binary::Mul, value, factor))
+            };
+        }
+        n = n >> 1;
+        if n > 0 {
+            factor = b.push(Node::Apply(Binary::Mul, factor, factor));
+        }
+    }
+    return value;
+}

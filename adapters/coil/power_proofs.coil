@@ -1,0 +1,57 @@
+use arith::INT_MAX;
+use armature::ir::Width;
+use coil::guard_proofs::product_fits;
+
+/// Do all powers of bases in [lo, hi] with exponents in [0, max_exponent]
+/// fit the signed result width, including every intermediate product?
+fn products_fit(Width w, int lo, int hi, int max_exponent) -> bool {
+    if (w != Width::I32 && w != Width::I64) || lo > hi || max_exponent < 0 {
+        return false;
+    }
+    let bits = if w == Width::I32 {
+        32
+    } else {
+        64
+    };
+    let max = INT_MAX >> (64 - bits);
+    let min = ~max;
+    if lo < min || hi > max {
+        return false;
+    }
+    if max_exponent <= 1 || (lo >= -1 && hi <= 1) {
+        return true;
+    }
+    if max_exponent >= bits {
+        return false; // some base has magnitude at least two
+    }
+
+    // The largest magnitude occurs at an endpoint. Prefer the positive
+    // endpoint on ties: -2^(bits-1) fits, but +2^(bits-1) does not.
+    // Only negate positive values, so even a base of INT_MIN is safe.
+    let factor = if hi > 0 && lo >= -hi {
+        hi
+    } else {
+        lo
+    };
+    // For magnitude >= 2 all smaller powers have strictly smaller
+    // magnitude. Squaring only while bits remain keeps every exponent
+    // at most max_exponent, and needs at most six loop iterations.
+    let n = max_exponent;
+    let value = 1;
+    while n > 0 {
+        if (n & 1) != 0 {
+            if !product_fits(value, factor, min, max) {
+                return false;
+            }
+            value *= factor;
+        }
+        n = n >> 1;
+        if n != 0 {
+            if !product_fits(factor, factor, min, max) {
+                return false;
+            }
+            factor *= factor;
+        }
+    }
+    return true;
+}

@@ -418,10 +418,15 @@ the following reason codes.
 The site is the numeric part of the destination MIR value. For example,
 `v17 = idiv v0, v1` supplies 17. Interpret it within the imported function
 and the exact MIR dump used for compilation. It can change across builds.
-The adapter does not yet provide source spans, a stack trace or Coil's
-panic runtime.
+For binary archives, see [source spans](#report-source-locations-for-traps)
+and [panic propagation](#propagate-a-panic-to-coil).
 
-Integer exponentiation uses a loop that squares the base and multiplies
+When an imported `ipow` uses a literal I64 exponent of zero or one,
+the adapter returns one or the base, respectively. Both input definitions
+are still validated, including their types and dominance. This avoids an
+unreachable reporter and keeps the site table limited to possible failures.
+
+Other integer powers use a loop that squares the base and multiplies
 the accumulator for each set bit of the exponent. The loop skips the
 last square so a valid result such as `MIN ** 1` cannot trigger an extra
 overflow. Both products report the site of the original `ipow`.

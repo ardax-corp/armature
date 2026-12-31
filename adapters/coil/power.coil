@@ -46,6 +46,23 @@ impl Powers {
         self.base = self.base + b.params.len() + block.nodes.len();
     }
 
+    // Preserve the ordinary entry signature so SSA validation still
+    // checks both operands and all owner homes, even for x ** 0.
+    pub fn trivial(int done, int site, int exponent, int homes) {
+        let w = Width::I64;
+        let entry = Block::new([w, w]);
+        for i in 0..homes {
+            entry.params.push(w);
+        }
+        let result = if exponent == 0 {
+            entry.push(Node::Const(w, 1))
+        } else {
+            0
+        };
+        entry.exit = Exit::Jump(new Edge(done, [result]));
+        self.append(entry, site);
+    }
+
     pub fn expand(int done, int site, string handler, int trap_site, int homes) {
         let start = self.first + self.blocks.len();
         let w = Width::I64;

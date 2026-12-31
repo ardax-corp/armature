@@ -5,6 +5,8 @@ use coil::sites::Trace;
 use coil::guard_proofs::safe_arithmetic;
 use armature::local_range::signed_bounds;
 use coil::power_loop::power_with_cleanup;
+use coil::power_plan::power_plan;
+use coil::power_plan::small_power;
 use collections::set::HashSet;
 
 // A private synthetic output marks an ownership snapshot. During SSA
@@ -458,8 +460,22 @@ fn split_checks(
                 if kind < 0 {
                     continue;
                 }
+                let check_sign = true;
+                let check_product = true;
+                if power {
+                    let (sign, product, small) = power_plan(src, w, a, c);
+                    check_sign = sign;
+                    check_product = product;
+                    if small >= 0 || (!sign && !product && last[at] < 0) {
+                        if last[at] >= 0 {
+                            ids[at] = small_power(b, w, ids[a], small);
+                            active.push(at);
+                        }
+                        continue;
+                    }
+                }
                 let number = location;
-                if guards.len() != 0 {
+                if guards.len() != 0 && (check_sign || check_product) {
                     let info = guards[location];
                     number = info.site;
                     if snapshots.len() != 0 {
@@ -489,7 +505,7 @@ fn split_checks(
                         }
                         out.push(exit);
                     }
-                } else if fail < 0 {
+                } else if guards.len() == 0 && fail < 0 {
                     fail = out.len();
                     let exit = failure(handler, common);
                     for i in 0..owners.len() {
@@ -512,29 +528,30 @@ fn split_checks(
                 }
                 active = live;
                 if power {
-                    let zero = b.push(Node::Const(w, 0));
                     let one = b.push(Node::Const(w, 1));
-                    let negative = b.push(Node::Apply(Binary::LtS, y, zero));
-                    let reason = b.push(Node::Const(Width::I64, 3));
-                    let site = b.push(Node::Const(Width::I64, number));
                     let start = out.len();
                     let initial: Vec<int> = [x, y, one];
                     for arg in args {
                         initial.push(arg);
                     }
-                    let metadata: Vec<int> = [reason, site];
-                    for word in owners {
-                        metadata.push(word);
+                    let enter = new Edge(start, initial);
+                    if check_sign {
+                        let zero = b.push(Node::Const(w, 0));
+                        let negative = b.push(Node::Apply(Binary::LtS, y, zero));
+                        let reason = b.push(Node::Const(Width::I64, 3));
+                        let site = b.push(Node::Const(Width::I64, number));
+                        let metadata: Vec<int> = [reason, site];
+                        for word in owners {
+                            metadata.push(word);
+                        }
+                        b.exit = Exit::Branch(negative, new Edge(fail, metadata), enter);
+                    } else {
+                        b.exit = Exit::Jump(enter);
                     }
-                    b.exit = Exit::Branch(
-                        negative,
-                        new Edge(fail, metadata),
-                        new Edge(start, initial),
-                    );
                     // Every owner has a normal-path use. Inside the power
                     // loop it follows factor, exponent and product.
                     let carried: Vec<int> = Vec::new();
-                    if snapshots.len() != 0 {
+                    if check_product && snapshots.len() != 0 {
                         for owner in snapshots[location] {
                             carried.push(3 + ids[owner]);
                         }
@@ -545,7 +562,11 @@ fn split_checks(
                         start + 4,
                         params,
                         keep,
-                        fail,
+                        if check_product {
+                            fail
+                        } else {
+                            -1
+                        },
                         number,
                         w,
                         carried,

@@ -1,0 +1,119 @@
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::merge::merge_blocks;
+use coil::mir::Source;
+use coil::mir::Split;
+use coil::mir::import_with_handler;
+use coil::mir::lower;
+use coil::sites::Trace;
+use collections::map::HashMap;
+use collections::set::HashSet;
+use tests::{assert, matches};
+
+fn source(string body) -> string {
+    return "func @f(v0: i64) -> i64 {\nbb0:\n" + body + "\n}";
+}
+
+test("MIR powers by zero and one become straight-line constants or identities") {
+    for n in [0, 1] {
+        // The constant dominates the power but is serialized after it.
+        let body = "jump bb2\nbb1:\nv8 = ipow v0, v7\nreturn v8\nbb2:\nv7 = iconst.i64 " + n.show() +
+                   "\njump bb1";
+        let g = merge_blocks(import_with_handler(source(body), "f", "report")?);
+        assert!(g.blocks.len() == 1);
+        let block = g.blocks[0];
+        for node in block.nodes {
+            assert!(matches!(Node::Const(_, _), node));
+        }
+        if let Exit::Return(id) = block.exit {
+            if n == 0 {
+                assert!(id > 0 && matches!(Node::Const(Width::I64, 1), block.nodes[id - 1]));
+            } else {
+                assert!(id == 0);
+            }
+        } else {
+            panic "expected the power result";
+        }
+    }
+}
+
+test("trivial powers still validate both operands and their dominance") {
+    for body in [
+        "v1 = iconst.i64 0\nv2 = ipow v9, v1\nreturn v2",
+        "v1 = iconst.i64 0\nv2 = ipow v2, v1\nreturn v2",
+        "v1 = iconst.i64 0\nv3 = bconst true\nv2 = ipow v3, v1\nreturn v2",
+        "v1 = bconst false\nv2 = ipow v0, v1\nreturn v2",
+        "v1 = fconst.f64 bits=1\nv2 = ipow v0, v1\nreturn v2",
+        "v2 = ipow v0, v1\nv1 = iconst.i64 1\nreturn v2",
+    ] {
+        assert!(import_with_handler(source(body), "f", "report").is_err());
+    }
+}
+
+test("MIR power homes are checked and only trapping powers register sites") {
+    for n in [-1, 0, 1, 2] {
+        let entry = Source::new(0);
+        entry.params = [Width::I64, Width::I64];
+        entry.inputs = [0, 1];
+        entry.nodes = [Node::Const(Width::I64, n)];
+        entry.outputs = [2];
+        entry.split = Some(new Split(true, 9, Width::I64, 0, 2, [1]));
+        entry.ended = true;
+        let done = Source::new(0);
+        done.params = [Width::I64];
+        done.inputs = [9];
+        done.operand = 9;
+        done.ended = true;
+        let trace = Trace::new(true);
+        let g = lower(
+            [entry, done],
+            [0, -1],
+            Width::I64,
+            HashMap::new(),
+            "report",
+            false,
+            HashSet::new(),
+            trace,
+        )?;
+        if n == 0 || n == 1 {
+            assert!(trace.sites.len() == 0 && merge_blocks(g).blocks.len() == 1);
+            entry.split = Some(new Split(true, 9, Width::I64, 0, 2, [9]));
+            assert!(
+                lower(
+                    [entry, done],
+                    [0, -1],
+                    Width::I64,
+                    HashMap::new(),
+                    "report",
+                    false,
+                    HashSet::new(),
+                    trace,
+                )
+                    .is_err(),
+            );
+        } else {
+            assert!(trace.sites.len() == 1 && trace.sites[0].value == 9);
+        }
+    }
+}
+
+test("chained trivial MIR powers preserve the base evaluation and its trap site") {
+    let body = "v3 = iconst.i64 0\nv4 = iconst.i64 1\nv5 = idiv v0, v0\n" +
+               "v6 = ipow v5, v3\nv7 = ipow v6, v4\nreturn v7";
+    let graph = import_with_handler(source(body), "f", "report")?;
+    let reports = 0;
+    let seen = false;
+    for block in graph.blocks {
+        for node in block.nodes {
+            if let Node::Direct(name, _, _) = node {
+                assert!(name == "report");
+                reports += 1;
+            }
+            if let Node::Const(Width::I64, 5) = node {
+                seen = true;
+            }
+        }
+    }
+    assert!(reports == 1 && seen);
+}

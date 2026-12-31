@@ -605,6 +605,22 @@ fn value_use(HashMap<int, bool> flags, int id) {
     }
 }
 
+// Build this index only on the first power. A dominating literal can
+// appear later in the serialized MIR, so include every source block.
+fn power_literals(Vec<Source> blocks) -> HashMap<int, int> {
+    let literals: HashMap<int, int> = HashMap::new();
+    for src in blocks {
+        for i in 0..src.nodes.len() {
+            if let Node::Const(Width::I64, n) = src.nodes[i] {
+                if n == 0 || n == 1 {
+                    let _ = literals.insert(src.outputs[i], n);
+                }
+            }
+        }
+    }
+    return literals;
+}
+
 // Number definitions once. Only phis and entry arguments are parameters.
 fn lower(
     Vec<Source> blocks,
@@ -678,6 +694,7 @@ fn lower(
             next = next + 1;
         }
     }
+    let literals: Option<HashMap<int, int>> = None;
     let powers = new Powers(Vec::new(), Vec::new(), next, blocks.len(), Vec::new());
     let out: Vec<Block> = Vec::with_capacity(blocks.len());
     let base = 0;
@@ -770,14 +787,26 @@ fn lower(
                     args.push(lookup(values, id)?);
                 }
                 block.exit = Exit::Jump(new Edge(blocks.len() + powers.blocks.len(), args));
-                powers
-                    .expand(
-                        next,
-                        choice.dst,
-                        handler,
-                        trace.record(choice.dst),
-                        choice.owners.len(),
-                    );
+                let exponent = match literals {
+                    Some(index) => index.get_or(choice.no, -1),
+                    None => {
+                        let index = power_literals(blocks);
+                        literals = Some(index);
+                        index.get_or(choice.no, -1)
+                    },
+                };
+                if exponent >= 0 {
+                    powers.trivial(next, choice.dst, exponent, choice.owners.len());
+                } else {
+                    powers
+                        .expand(
+                            next,
+                            choice.dst,
+                            handler,
+                            trace.record(choice.dst),
+                            choice.owners.len(),
+                        );
+                }
             } else {
                 block.exit = Exit::Branch(
                     lookup(values, src.operand)?,

@@ -80,3 +80,40 @@ test("power failure forwards owner IDs through entry, multiply and square edges"
     }
     assert!(edges == 3);
 }
+
+test("a safe loop forwards live owners to a later sign-only power check") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let mask = b.push(Node::Const(w, 15));
+    let exponent = b.push(Node::Apply(Binary::And, 1, mask));
+    let two = b.push(Node::Const(w, 2));
+    let first = b.push(Node::Apply(Binary::Mul, two, exponent));
+    let unit = b.push(Node::Const(w, -1));
+    let _ = b.push(Node::Apply(Binary::Mul, unit, 1));
+    let _ = b.push(Node::Direct("release", [0], Width::Void));
+    b.exit = Exit::Return(first);
+    let guards: Vec<GuardSite> = [
+        new GuardSite(0, 3, 11, "unreachable_report", 0, None, GuardKind::Power),
+        new GuardSite(0, 5, 12, "report", 1, None, GuardKind::Power),
+    ];
+    let widths: Vec<Width> = [w, w, w, w, w, w, w, w, Width::Void];
+    let owners: Vec<int> = [0];
+    let g = guarded_checks(new Graph([b], w), [widths], guards, [owners, owners], "release");
+    assert!(verify_graph(g).is_ok());
+    let failures = 0;
+    for block in g.blocks {
+        if let Exit::Branch(_, yes, _) = block.exit {
+            let fail = g.blocks[yes.target];
+            if let Exit::Trap(_, _) = fail.exit {
+                failures += 1;
+                assert!(yes.args.len() == 3 && fail.nodes.len() == 2);
+                assert!(fail.nodes[0] == Node::Direct("release", [2], Width::Void));
+                assert!(fail.nodes[1] == Node::Direct("report", [0, 1], w));
+                let n = block.params.len();
+                assert!(block.nodes[yes.args[0] - n] == Node::Const(w, 3));
+                assert!(block.nodes[yes.args[1] - n] == Node::Const(w, 12));
+            }
+        }
+    }
+    assert!(failures == 1);
+}

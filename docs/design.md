@@ -864,8 +864,17 @@ product. Signed division excludes both zero divisors and the combination
 of MIN and −1. Bounds checks require a nonnegative index whose maximum
 is below the minimum length. On success the original index is forwarded.
 The proof does not move instructions across effects or change the site
-of a remaining failure. Power checks and general I128 intervals stay
-outside this analysis.
+of a remaining failure. General I128 intervals stay outside this analysis.
+
+For [typed powers](handoff.md#integer-powers-112), prove the exponent sign
+and the product bounds independently. The proof uses the base endpoint
+with greatest absolute value, preferring the positive endpoint on a tie.
+It tests the largest exponent with checked multiplication by squaring.
+For magnitudes of at least two, all smaller powers have strictly smaller
+magnitudes, including the intermediate products in the loop. This permits
+`(-2) ** 63` without accepting `2 ** 63`. The proof handles bases in
+[−1, 1] directly and rejects exponents at least as large as the bit width
+for other ranges. It takes at most six iterations on I64.
 
 Run `scripts/check-range-guards.sh --cross` after building the shared
 library. The [test producer](../tests/range_guards.cpp) pairs safe cases
@@ -882,6 +891,18 @@ and with local proofs. Flags 0 and 1 gave identical sizes in each build.
 
 The fixture concentrates on checked expressions. These sizes do not
 predict whole-program savings or compilation time.
+
+The [power fixture](../tests/power_guards.cpp) has 26 checked operations
+across 24 functions. The proof removed 14 reporter calls and retained
+all 12 potentially failing sites. Run `scripts/check-power-guards.sh --cross`
+to check the calls and measure ELF `.text` bytes. The columns below give
+flags 0 and 1 respectively, using the same input on each revision.
+
+| Linux target | At `922e2e9` | With power proofs |
+| --- | ---: | ---: |
+| x86-64 | 13019 / 12139 | 6443 / 6443 |
+| AArch64 | 8108 / 7452 | 4028 / 4060 |
+| RV64 | 9096 / 8376 | 4488 / 4488 |
 
 ## Value numbering and control flow
 

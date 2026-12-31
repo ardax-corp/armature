@@ -1,0 +1,97 @@
+use arith::{Checked, INT_MIN, INT_MAX};
+use armature::ir::Width;
+use coil::power_proofs::products_fit;
+use tests::assert;
+
+// Reference implementation multiplies by the base once for each exponent.
+// Check each intermediate result at host width, then in the chosen width.
+fn reference(int base, int exponent, int low, int high) -> bool {
+    let value = 1;
+    for i in 0..exponent {
+        if let Some(next) = value.checked_mul(base) {
+            if next < low || next > high {
+                return false;
+            }
+            value = next;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn check_ranges(Width w, int min, int max, int bits, int root) {
+    let bases = [
+        min,
+        min + 1,
+        -root - 1,
+        -root,
+        -2097152,
+        -512,
+        -128,
+        -8,
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+        8,
+        128,
+        512,
+        2097152,
+        root,
+        root + 1,
+        max - 1,
+        max,
+    ];
+    for exponent in 0..(bits + 2) {
+        for lo in bases {
+            let left = reference(lo, exponent, min, max);
+            for hi in bases {
+                if lo <= hi {
+                    let expected = left && reference(hi, exponent, min, max);
+                    let actual = products_fit(w, lo, hi, exponent);
+                    assert!(
+                        actual == expected,
+                        "[" + lo.show() + "," + hi.show() + "] exponent " + exponent.show(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+test("signed power proofs match checked multiplication for all relevant exponents") {
+    check_ranges(Width::I32, -2147483648, 2147483647, 32, 46340)?;
+    check_ranges(Width::I64, INT_MIN, INT_MAX, 64, 3037000499)?;
+}
+
+test("an odd power may reach signed minimum only on the negative side") {
+    assert!(products_fit(Width::I32, -2, 1, 31));
+    assert!(!products_fit(Width::I32, -2, 2, 31));
+    for item in [(2, 63), (8, 21), (128, 9), (512, 7), (2097152, 3)] {
+        let (x, exponent) = item;
+        assert!(products_fit(Width::I64, -x, x - 1, exponent));
+        assert!(!products_fit(Width::I64, -x, x, exponent));
+        assert!(!products_fit(Width::I64, -x - 1, -x, exponent));
+        assert!(!products_fit(Width::I64, -x, -x, exponent + 1));
+    }
+}
+
+test("huge exponents, signed extrema and invalid intervals are bounded") {
+    for w in [Width::I32, Width::I64] {
+        assert!(products_fit(w, -1, 1, INT_MAX));
+        assert!(products_fit(w, 0, 0, INT_MAX));
+        assert!(!products_fit(w, -2, 1, INT_MAX));
+        assert!(!products_fit(w, 0, 2, INT_MAX));
+        assert!(!products_fit(w, 1, 0, 0));
+        assert!(!products_fit(w, -1, 1, -1));
+    }
+    assert!(products_fit(Width::I64, INT_MIN, INT_MAX, 0));
+    assert!(products_fit(Width::I64, INT_MIN, INT_MAX, 1));
+    assert!(!products_fit(Width::I64, INT_MIN, INT_MIN, 2));
+    assert!(!products_fit(Width::I32, INT_MIN, INT_MAX, 1));
+    assert!(!products_fit(Width::I128, 0, 1, 1));
+}

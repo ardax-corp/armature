@@ -347,7 +347,7 @@ test("explicit arithmetic checks share failure blocks only for matching reporter
     }
 }
 
-test("typed power keeps its checks even for literal exponents and dead results") {
+test("typed powers preserve possible failures even with dead results") {
     let w = Width::I64;
     for n in [0, 1, 2, -1] {
         let b = Block::new([w]);
@@ -368,7 +368,14 @@ test("typed power keeps its checks even for literal exponents and dead results")
                 }
             }
         }
-        assert!(failures == 3);
+        let expected = if n == 0 || n == 1 {
+            0
+        } else if n == 2 {
+            2
+        } else {
+            3
+        };
+        assert!(failures == expected);
         for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
             assert!(check_case(t, g).is_ok());
         }
@@ -457,5 +464,55 @@ test("local proofs remove only safe checks in imported MIR") {
         assert!(matches!(Node::Const(_, 7), g.blocks[0].nodes[fail.args[0] - 1]));
     } else {
         raise "lost unused overflow check";
+    }
+}
+
+test("straight-line powers keep effectful operands and skip unnecessary products") {
+    for w in [Width::I32, Width::I64] {
+        for (n, products) in [
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (3, 2),
+            (4, 2),
+            (5, 3),
+            (6, 3),
+            (7, 4),
+            (8, 3),
+        ] {
+            let params: Vec<Width> = [];
+            let b = Block::new(params);
+            let args: Vec<int> = [];
+            let raw = b.push(Node::Direct("next", args, w));
+            let mask = b.push(Node::Const(w, 3));
+            let base = b.push(Node::Apply(Binary::And, raw, mask));
+            let exponent = b.push(Node::Const(w, n));
+            let power = b.push(Node::Apply(Binary::Mul, base, exponent));
+            b.exit = Exit::Return(power);
+            let guards: Vec<GuardSite> = [
+                new GuardSite(0, 4, 19, "report", 0, None, GuardKind::Power),
+            ];
+            let widths: Vec<Width> = [w, w, w, w, w];
+            let g = explicit_checks(new Graph([b], w), [widths], guards);
+            assert!(g.blocks.len() == 1);
+            let block = g.blocks[0];
+            assert!(block.nodes[0] == Node::Direct("next", args, w));
+            let count = 0;
+            for node in block.nodes {
+                if let Node::Apply(Binary::Mul, _, _) = node {
+                    count += 1;
+                }
+            }
+            assert!(count == products);
+            if let Exit::Return(value) = block.exit {
+                if n == 0 {
+                    assert!(block.nodes[value] == Node::Const(w, 1));
+                } else if n == 1 {
+                    assert!(value == base);
+                }
+            } else {
+                raise "expected return";
+            }
+        }
     }
 }
