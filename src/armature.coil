@@ -63,13 +63,27 @@ enum RelocKind {
     X86Address32,
     ArmGotPair,
     RvGotPair,
+    // ELF machine, RELA number, patch bytes, bytes from opcode to field.
+    ElfCall(int, int, int, int),
+    ElfAddress(int, int, int, int),
 }
 
 /// Only control-transfer fixups describe calls or require a function symbol.
 fn call_relocation(RelocKind kind) -> bool {
+    if let RelocKind::ElfCall(_, _, _, _) = kind {
+        return true;
+    }
     return kind == RelocKind::X86Call32 ||
            kind == RelocKind::ArmCall26 ||
            kind == RelocKind::RvCallPair;
+}
+
+fn instruction_prefix(RelocKind kind) -> int {
+    return match kind {
+        RelocKind::ElfCall(_, _, _, prefix) => prefix,
+        RelocKind::ElfAddress(_, _, _, prefix) => prefix,
+        default => 0,
+    };
 }
 
 class Relocation {

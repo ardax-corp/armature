@@ -1,0 +1,50 @@
+use armature::registry::TargetRegistry;
+use armature::targets::open_object;
+use armature::targets::ObjectWriter;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::pipeline::scalar_functions;
+use armature::pipeline::with_passes;
+use tests::assert;
+
+fn demo(bool tables) -> Result<ObjectWriter, string> {
+    if tables {
+        raise "unsupported unwind request";
+    }
+    return open_object("aarch64", false);
+}
+
+test("target registration is local and duplicate names cannot change a writer") {
+    let targets = TargetRegistry::new();
+    for invalid in ["", "a\0b", "x86_64", "riscv64+v", "x86_64-macos", "x86_64-windows"] {
+        assert!(targets.register(invalid, demo).is_err());
+    }
+    targets.register("demo", demo)?;
+    assert!(targets.register("demo", demo).is_err());
+    assert!(targets.open("demo", true).is_err());
+    assert!(targets.open_object("demo", true).is_err());
+    let restricted = TargetRegistry::custom_only();
+    assert!(restricted.open_object("x86_64", false).is_err());
+    assert!(restricted.open("riscv64", false).is_err());
+    assert!(restricted.register("aarch64", demo).is_err());
+    restricted.register("demo", demo)?;
+    assert!(restricted.open("demo", false).is_ok());
+    let other = TargetRegistry::new();
+    assert!(other.open("demo", false).is_err());
+    assert!(other.open_object("demo", false).is_err());
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = 0;
+    let a = with_passes(targets.open("demo", false)?, scalar_functions(false), Vec::new());
+    let b = targets.open_object("demo", false)?;
+    let c = targets.open("aarch64", false)?;
+    let d = targets.open_object("aarch64", false)?;
+    assert!(a.function("example", f)? == 0);
+    assert!(b.code.function("example", f)? == 0);
+    assert!(c.function("example", f)? == 0);
+    assert!(d.code.function("example", f)? == 0);
+    let bytes = a.finish()?;
+    assert!(b.code.finish()? == bytes);
+    assert!(c.finish()? == bytes);
+    assert!(d.code.finish()? == bytes);
+}

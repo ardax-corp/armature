@@ -37,6 +37,99 @@ the legacy postfix compiler. Custom targets can stay in a separate package.
 See the [trace target test](../tests/machine.coil) for a custom convention
 with a nonzero result register.
 
+## Registering a target by name
+
+Use `armature::registry::TargetRegistry` when a driver needs to select
+both [built-in targets](modules.md#select-a-target-at-runtime) and external
+writers by name. Each registry belongs to its caller. Registration stores
+a factory without opening a module. Names are case-sensitive and cannot be
+empty, contain a NUL or shadow a built-in or previously registered name.
+
+Use `TargetRegistry::new()` to include all built-in writers.
+`TargetRegistry::custom_only()` accepts only explicitly registered
+factories and lets the compiler omit unused built-in encoders.
+Built-in names remain reserved in both modes.
+
+Here a driver gives its deployment profile a local name and requires
+unwind tables. A new encoder can return its own `ObjectWriter` in the
+same way. The driver can attach an [optimization pipeline](pipeline.md)
+to either an external or a built-in emitter.
+
+```coil
+use armature::registry::TargetRegistry;
+use armature::targets::{ObjectWriter, open_object};
+
+fn deployment(bool tables) -> Result<ObjectWriter, string> {
+    if !tables {
+        raise "this deployment requires unwind tables";
+    }
+    return open_object("riscv64+v", true);
+}
+
+fn main() {
+    let targets = TargetRegistry::new();
+    targets.register("service-rvv", deployment)?;
+    let writer = targets.open_object("service-rvv", true)?;
+    let another = targets.open("service-rvv", true)?;
+    let builtin = targets.open("x86_64", false)?;
+}
+```
+
+`open_object(name, tables)` gives access to code and data. Use
+`open(name, tables)` for just the typed emitter. Each call requests a
+fresh module. A factory must honor the requested unwind setting or
+return an error. Factory errors propagate without falling back to a
+different target. Registration leaves the built-in `TargetSpec` parser,
+the Coil command-line adapter and other registries unchanged.
+
+### External ELF relocations
+
+An external encoder can supply its own ELF64 little-endian relocation
+numbers. Set up an [ELF module](modules.md#custom-targets) with
+`Module::with_target` or `Module::with_unwind` and return
+`armature::targets::object_from_elf(module)` from the factory.
+
+Call `code.relocate(kind, symbol, addend)` at the start of the field
+to patch. The signed addend belongs to the RELA record. Emit the field
+itself and return `code.artifact()` to retain the relocations.
+
+| Kind | Symbol and source map |
+| --- | --- |
+| `RelocKind::ElfCall(machine, number, width, prefix)` | Requires a function symbol and contributes to `call_sites` and `symbol_sites` |
+| `RelocKind::ElfAddress(machine, number, width, prefix)` | Can name code or storage and contributes only to `symbol_sites` |
+
+- `machine` must match the ELF header. `number` is the processor's
+  nonzero unsigned 32-bit relocation type.
+- `width` is the positive number of bytes covered by the patch. A
+  26-bit branch field in a four-byte instruction uses width 4.
+- `prefix` counts bytes from the instruction start to the field. Use
+  zero for a whole instruction and one for the displacement after the
+  x86 call opcode. Source positions refer to the instruction start.
+- Fields must be ordered, aligned to the target instruction size and
+  contained in the body. A prefix must also respect that alignment and
+  cannot extend back into a previous field.
+- Each custom fixup emits one record. The target owns the opcode, ABI
+  semantics, number and field size. The linker resolves symbol addresses
+  and checks displacement ranges. Mach-O and COFF reject these ELF kinds.
+
+For DWARF, call `module.set_debug_relocations(address, section)?` before
+wrapping the module. Supply the ELF types for a 64-bit absolute address
+and a 32-bit section offset. Both must be in 1 through 0xffffffff.
+The [static pointer](modules.md#initialize-pointer-fields) and
+[unwind](modules.md#custom-unwind-rules) mappings remain independent.
+
+[The LoongArch64 example](../examples/custom-rela.coil) registers a
+small external encoder for one I64 add-immediate pattern. It emits two
+objects. The first calls the second through `R_LARCH_B26` and reads data
+through an `R_LARCH_64` literal with an eight-byte addend. The example
+rejects other functions, graphs and unwind requests. It demonstrates
+the extension API and does not provide a complete LoongArch backend.
+
+Run `scripts/check-custom-rela.sh` with Coil, `readelf`, `ld.lld` and
+`qemu-loongarch64` on PATH. The test checks both relocations, links the
+objects without a target sysroot, reads the linked line table and runs
+the executable.
+
 ## Lowering I128
 
 Backends receive [I128](typed.md#128-bit-integers) as a single typed

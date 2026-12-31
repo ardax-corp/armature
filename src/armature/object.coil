@@ -4,6 +4,7 @@ use collections::map::HashMap;
 // and the size of each supported relocation field (zero rejects a fixup).
 use armature::Artifact;
 use armature::call_relocation;
+use armature::instruction_prefix;
 use armature::Relocation;
 use armature::RelocKind;
 use armature::CompileError;
@@ -179,8 +180,12 @@ impl Unit {
         let end = 0;
         for r in output.relocations {
             let width = self.patch_size(self.machine, r);
+            let prefix = instruction_prefix(r.kind);
             if width <= 0 ||
                r.offset < end ||
+               prefix < 0 ||
+               prefix > r.offset - end ||
+               prefix % self.instruction_bytes != 0 ||
                r.offset > body.len() - width ||
                r.offset % self.instruction_bytes != 0 {
                 raise Error::BadRelocation;
@@ -245,7 +250,7 @@ impl Unit {
             if !addresses && !call_relocation(r.kind) {
                 continue;
             }
-            let at = r.offset;
+            let at = r.offset - instruction_prefix(r.kind);
             if r.kind == RelocKind::X86Call32 {
                 if at == 0 || body[at - 1] != 0xe8 as byte {
                     raise "expected a direct call opcode";

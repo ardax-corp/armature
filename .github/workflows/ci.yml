@@ -68,11 +68,13 @@ jobs:
           for arch in aarch64 riscv64; do
             scripts/run-linux-fixture.sh "$arch" "target/$arch-precision" tests/precision.c "target/$arch-precision.o"
           done
-      - name: Check switch and vector reduction graphs
+      - name: Check custom ELF targets, switches, vector reductions and atomic exchange
         env:
           COIL_STDLIB: .tools/stdlib/src
           ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
         run: |
+          scripts/check-custom-rela.sh
+          scripts/check-atomic-exchange.sh --cross
           scripts/check-switches.sh --cross
           scripts/check-vector-reductions.sh --cross
       - uses: actions/upload-artifact@v4

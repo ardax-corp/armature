@@ -1,0 +1,126 @@
+// A deliberately small external ELF encoder. Only accept x + imm12.
+use armature::Artifact;
+use armature::Code;
+use armature::RelocKind;
+use armature::builtins::ElfTarget;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::targets::ObjectWriter;
+use armature::targets::object_from_elf;
+use armature::registry::TargetRegistry;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::verify;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const MACHINE = 258; // EM_LOONGARCH
+
+fn add_immediate(Function f) -> Result<Artifact, Error> {
+    let _ = verify(f)?;
+    let w = Width::I64;
+    if f.params.len() == 1 &&
+       f.params[0] == w &&
+       f.result == w &&
+       f.nodes.len() == 2 &&
+       f.output == 2 &&
+       f.nodes[1] == Node::Apply(Binary::Add, 0, 1) {
+        if let Node::Const(width, n) = f.nodes[0] {
+            if width == w && n >= -2048 && n <= 2047 {
+                let code = Code::reserve(8);
+                code.word(0x02c00084 | ((n & 4095) << 10)); // addi.d a0,a0,n
+                code.word(0x4c000020); // ret
+                return Ok(code.artifact());
+            }
+        }
+    }
+    raise Error::Unsupported("expected x + signed 12-bit constant");
+}
+
+fn no_graph(Graph g) -> Result<Artifact, Error> {
+    raise Error::Unsupported("no graph support");
+}
+
+fn caller(ObjectWriter m) -> Result<int, Error> {
+    let code = Code::reserve(48);
+    code.word(0x0380a004); // li.w a0,40
+    code.relocate(RelocKind::ElfCall(MACHINE, 66, 4, 0), "increase", 0);
+    code.word(0x54000000); // bl increase
+    code.word(0x02ff5884); // addi.d a0,a0,-42
+    code.word(0x180000ec); // pcaddi t0,7 (address of literal)
+    code.word(0x28c0018d); // ld.d t1,t0,0
+    code.word(0x28c001ae); // ld.d t2,t1,0
+    code.word(0x0015b884); // xor a0,a0,t2
+    code.word(0x0381740b); // li.w a7,93 (exit)
+    code.word(0x002b0000); // syscall 0
+    code.word(0x03400000); // nop
+    code.relocate(RelocKind::ElfAddress(MACHINE, 2, 8, 0), "check", 8);
+    code.word(0);
+    code.word(0);
+    return m.define_artifact("_start", code.artifact());
+}
+
+fn callee(ObjectWriter m) -> Result<int, Error> {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let two = f.push(Node::Const(w, 2));
+    f.output = f.push(Node::Apply(Binary::Add, 0, two));
+    // Reading the first word instead of the second makes the program fail.
+    let bytes: Vec<byte> = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let _ = m.data("check", bytes, 8, false)?;
+    return m.code.function("increase", f);
+}
+
+fn open_demo(bool tables) -> Result<ObjectWriter, string> {
+    if tables {
+        raise "this example has no unwind tables";
+    }
+    let target = ElfTarget::new(MACHINE, 0x43, 4, add_immediate, no_graph);
+    let m = match Module::with_target(target) {
+        Ok(writer) => writer,
+        Err(_) => {
+            raise "invalid target";
+        },
+    };
+    m.set_debug_relocations(2, 1)?;
+    return Ok(object_from_elf(m));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let targets = TargetRegistry::custom_only();
+    targets.register("loongarch64-demo", open_demo)?;
+    let m = targets.open_object("loongarch64-demo", false)?;
+    let lines = match m.code.lines {
+        Some(writer) => writer,
+        None => {
+            raise "no debug writer";
+        },
+    };
+    let rows: Vec<Line> = [new Line(0, 0, "demo.coil", 1, 1)];
+    if argv.len() == 2 && argv[1] == "caller" {
+        if caller(m).is_err() {
+            raise "invalid caller";
+        }
+        let sites = lines.call_sites(0)?;
+        if sites.len() != 1 || sites[0] != (4, "increase") {
+            raise "bad call site";
+        }
+        rows.push(new Line(0, 4, "demo.coil", 2, 5));
+    } else if argv.len() == 2 && argv[1] == "callee" {
+        if callee(m).is_err() {
+            raise "invalid callee";
+        }
+    } else {
+        raise "expected caller or callee";
+    }
+    let bytes = lines.finish_debug(rows)?;
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

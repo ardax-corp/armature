@@ -96,7 +96,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
    bypasses format 35 for checked scalar arithmetic, optional math calls,
    [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
-   [fixed C imports](docs/coil.md#link-a-scalar-c-extern) and
+   [fixed C imports](docs/coil.md#link-a-scalar-c-extern),
+   [raw loads and stores](docs/direct-memory.md) and
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
    including borrowed and consuming selectors, joins of borrows, vector lengths,
    [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly),
@@ -256,7 +257,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    operations explicit and preserve independent use of the core library.
 2. **Register allocation and memory.** An optional [dead-store pass](docs/dead-stores.md)
    removes overwritten writes to private slots within a block.
-   Reuse per-function scratch buffers.
+   [Parameter coalescing](docs/coalesce-params.md) merges identical edge
+   inputs. [Graph load forwarding](docs/graph-forward.md) reuses memory
+   values within a block and across one edge. Reuse per-function scratch buffers.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use
@@ -292,7 +295,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [arguments](docs/calls.md#float-struct-arguments) and [results](docs/calls.md#float-struct-results).
 4. **Cross-compilation and SIMD.** A [shared emitter](docs/modules.md#select-a-target-at-runtime)
    lets both Coil import drivers and other frontends select any built-in
-   object target, with an extension point for custom writers. A shared
+   object target, with a [per-driver registry](docs/targets.md#registering-a-target-by-name)
+   for external writers. Custom ELF targets can supply call, address
+   and DWARF relocation numbers. A shared
    [object writer](docs/modules.md#mix-typed-code-raw-code-and-data) also
    accepts raw functions and data. ELF, Mach-O and COFF modules export
    [static data](docs/modules.md#export-static-data) with separate

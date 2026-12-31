@@ -8,7 +8,8 @@ use armature::data::Storage;
 use armature::cfi::Frames;
 use armature::dwarf::Line;
 use armature::dwarf::Sections;
-use armature::dwarf::encode as debug_sections;
+use armature::dwarf::relocation as debug_types;
+use armature::dwarf::build as debug_sections;
 use armature::elf_unwind::target as unwind_target;
 use armature::builtins::Native;
 use armature::Artifact;
@@ -35,6 +36,8 @@ fn encoding(RelocKind kind) -> (int, int, int) {
         RelocKind::X86Address32 => (62, 2, 4),
         RelocKind::ArmGotPair => (183, 311, 8),
         RelocKind::RvGotPair => (243, 20, 8),
+        RelocKind::ElfCall(cpu, number, width, _) => (cpu, number, width),
+        RelocKind::ElfAddress(cpu, number, width, _) => (cpu, number, width),
     };
 }
 
@@ -56,7 +59,7 @@ fn patch_size(int machine, Relocation r) -> int {
         return 0;
     }
     let (arch, number, width) = encoding(r.kind);
-    return if arch == machine {
+    return if arch == machine && number > 0 && number <= 0xffffffff {
         width
     } else {
         0
@@ -686,6 +689,7 @@ class Module {
     target: ElfTarget,
     unit: Unit,
     frames: Option<Frames>,
+    debug: Option<(int, int)>,
 }
 
 impl Module {
@@ -697,7 +701,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(target, unit, None);
+        return new Module(target, unit, None, None);
     }
 
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
@@ -832,10 +836,23 @@ impl Module {
         return self.unit.symbol_sites(id);
     }
 
+    /// Absolute RELA types for DWARF 64-bit addresses and 32-bit section offsets.
+    pub fn set_debug_relocations(int address, int section) -> Result<unit, string> {
+        if address <= 0 || address > 0xffffffff || section <= 0 || section > 0xffffffff {
+            raise "invalid ELF debug relocation";
+        }
+        self.debug = Some((address, section));
+        return Ok(());
+    }
+
     /// Attach ordered, function-relative source rows to this snapshot.
     pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
+        let types = match self.debug {
+            Some(pair) => pair,
+            None => debug_types(self.target.machine)?,
+        };
         let sections = debug_sections(
-            self.target.machine,
+            Some(types),
             self.target.instruction_bytes,
             self.unit.functions,
             rows,

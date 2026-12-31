@@ -70,6 +70,9 @@ fn main() {
 }
 ```
 
+To add named writer factories from a separate package, use a
+[target registry](targets.md#registering-a-target-by-name).
+
 When lowering depends on the destination, parse the name once with
 `TargetSpec::parse(name)?`. Inspect the resulting spec before calling
 `spec.open(tables)?`. This opens the same writer as `open_target(name, tables)?`.
@@ -629,7 +632,10 @@ Each compiler receives a `Function` or `Graph` and returns
 `Result<armature::Artifact, armature::ir::Error>`. Have the callbacks verify their
 input through `generate_artifact` and `generate_graph_artifact` with your backend.
 The module snapshots the descriptor at construction. As with built-in
-targets, raw definitions must already match the ABI and be relocation-free.
+targets, raw definitions must already match the ABI. Use `define` for
+plain bytes or `define_artifact` for bodies with fixups. See
+[external ELF relocations](targets.md#external-elf-relocations) to supply
+machine-specific call, address and DWARF relocation types.
 See [adding a native target](targets.md) for the shared lowering interface.
 
 ### Custom unwind rules

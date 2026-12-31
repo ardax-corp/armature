@@ -123,11 +123,13 @@ to run Armature’s optional optimization passes after MIR import.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
   [Overlap-safe copies](docs/memory.md#overlap-safe-copies) can be shared or [inlined](docs/blocks.md#inlining-direct-calls).
-  Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
+  Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters, exchange and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Optional passes [reuse known loads](docs/graph-forward.md) and
   [remove overwritten private stores](docs/dead-stores.md).
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
+- [Register target factories](docs/targets.md#registering-a-target-by-name) and
+  supply [custom ELF relocations](docs/targets.md#external-elf-relocations).
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.

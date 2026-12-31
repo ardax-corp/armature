@@ -1,0 +1,71 @@
+// Per-driver target factories. No global mutable state or host probing.
+use armature::object::symbol_bytes;
+use armature::targets::Emitter;
+use armature::targets::ObjectWriter;
+use armature::targets::TargetSpec;
+use armature::targets::open_target;
+use armature::targets::open_object as builtin_object;
+use collections::map::HashMap;
+
+class Factory {
+    pub create: fn(bool) -> Result<ObjectWriter, string>,
+}
+
+// Keep built-in writers behind factory references so a custom-only
+// driver can omit their encoders from the linked program.
+class Builtins {
+    pub code: fn(string, bool) -> Result<Emitter, string>,
+    pub object: fn(string, bool) -> Result<ObjectWriter, string>,
+}
+
+class TargetRegistry {
+    custom: HashMap<string, Factory>,
+    builtins: Option<Builtins>,
+}
+
+impl TargetRegistry {
+    pub static fn new() -> TargetRegistry {
+        return new TargetRegistry(HashMap::new(), Some(new Builtins(open_target, builtin_object)));
+    }
+
+    pub static fn custom_only() -> TargetRegistry {
+        return new TargetRegistry(HashMap::new(), None);
+    }
+
+    /// Keep built-in names stable. Registration does not open a module.
+    pub fn register(
+        string name,
+        fn(bool) -> Result<ObjectWriter, string> create,
+    ) -> Result<unit, string> {
+        if symbol_bytes(name).is_err() {
+            raise "invalid target name";
+        }
+        if TargetSpec::parse(name).is_ok() || self.custom.contains(name) {
+            raise "duplicate target name";
+        }
+        let _ = self.custom.insert(name, new Factory(create));
+        return Ok(());
+    }
+
+    /// Each factory must construct a fresh module and honor the unwind request.
+    pub fn open_object(string name, bool tables) -> Result<ObjectWriter, string> {
+        if let Some(factory) = self.custom.get(name) {
+            return factory.create(tables);
+        }
+        if let Some(b) = self.builtins {
+            return b.object(name, tables);
+        }
+        raise "unknown architecture";
+    }
+
+    pub fn open(string name, bool tables) -> Result<Emitter, string> {
+        if let Some(factory) = self.custom.get(name) {
+            let writer = factory.create(tables)?;
+            return Ok(writer.code);
+        }
+        if let Some(b) = self.builtins {
+            return b.code(name, tables);
+        }
+        raise "unknown architecture";
+    }
+}

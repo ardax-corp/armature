@@ -3,9 +3,10 @@
 set -euo pipefail
 arch=$1
 fixtures=$2
-for group in switch reduction; do
+for group in switch reduction exchange; do
     src=tests/switch_run.c
     if [[ $group == reduction ]]; then src=tests/vector_reductions.c; fi
+    if [[ $group == exchange ]]; then src=tests/atomic_exchange.c; fi
     output="$fixtures/$arch-$group.exe"
     clang -std=c11 -O2 -Wall -Wextra -Werror "$src" "$fixtures/$arch-$group.o" -o "$output"
     "$output"
