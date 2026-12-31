@@ -10,7 +10,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 coil=${COIL:-coil}
 args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
 "$coil" compile "${args[@]}" -o "$work/input.ccoil"
-roots='relay_handle,handle_fits,pick_items,pick_items$own'
+roots='relay_handle,handle_fits,pick_items,pick_items$own,combined_length'
 hooks=(--typed --retain-return test_retain --release test_release --array-len test_length)
 
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
@@ -29,6 +29,7 @@ def rows(option):
 lines = {int(r[2], 0): int(r[1]) for r in rows("-wL")
          if len(r) >= 3 and r[0].endswith("direct_handles.coil") and r[1].isdigit()}
 expected = Counter({("pick_handle", 14): 1, ("handle_length", 24): 1, ("test_length", 19): 1,
+                    ("test_length", 48): 2,
                     ("test_retain", 5): 2, ("test_retain", 29): 2, ("test_release", 29): 2})
 calls = Counter((r[4], lines[int(r[0], 16) - (arch == "x86_64")]) for r in rows("-Wr")
                 if len(r) >= 5 and r[4] in {name for name, line in expected})
@@ -97,9 +98,9 @@ mixed_link() {
     done
     echo "$src matched native and Wasm"
 }
-names=(relay_handle pick_handle handle_length handle_fits 'pick_items$own')
-macros=(RELAY PICK LENGTH FITS TAKE)
-counts='retains 6 releases 3 lengths 9'
+names=(relay_handle pick_handle handle_length handle_fits 'pick_items$own' combined_length)
+macros=(RELAY PICK LENGTH FITS TAKE COMBINED)
+counts='retains 6 releases 3 lengths 15'
 mixed_link
 
 src=adapters/fixtures/direct_arrays.coil

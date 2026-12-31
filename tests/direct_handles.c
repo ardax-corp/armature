@@ -12,6 +12,7 @@ extern Handle take_items(_Bool, Handle, Handle) __asm__("_pick_items$own");
 #else
 extern Handle take_items(_Bool, Handle, Handle) __asm__("pick_items$own");
 #endif
+extern int64_t combined_length(_Bool, _Bool, Handle, Handle);
 extern int64_t handle_length(Handle);
 extern _Bool handle_fits(Handle, int64_t);
 
@@ -44,7 +45,14 @@ int main(void) {
         Handle b = alias ? A : B;
         for (int first = 0; first <= 1; ++first) {
             Handle expected = first ? A : b;
-            retains = releases = 0;
+            for (int second = 0; second <= 1; ++second) {
+                int64_t x = expected == A ? INT64_C(0x100000001) : 7;
+                int64_t y = second && b == B ? 7 : second ? INT64_C(0x100000001) : x;
+                int before = lengths;
+                retains = releases = 0;
+                if (combined_length(first, second, A, b) != x + y) return 8;
+                if (lengths != before + 2 || retains || releases || error) return 9;
+            }
             Handle x = relay_handle(first, A, b);
             Handle y = pick_items(first, A, b);
             if (x != expected || y != expected || retains != 2 || releases) return 1;
@@ -63,5 +71,5 @@ int main(void) {
     }
     if (handle_length(A) != INT64_C(0x100000001)) return 6;
     if (!handle_fits(B, 7) || handle_fits(B, 8) || !handle_fits(A, INT64_MIN)) return 7;
-    return error || lengths != 4 || retains != 2 || releases != 4;
+    return error || lengths != 20 || retains != 2 || releases != 4;
 }

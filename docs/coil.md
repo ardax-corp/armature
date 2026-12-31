@@ -1234,7 +1234,7 @@ Quote the function list to preserve the dollar sign.
 
 ```sh
 target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
-    adapters/fixtures/direct_handles.coil 'relay_handle,handle_fits,pick_items,pick_items$own' \
+    adapters/fixtures/direct_handles.coil 'relay_handle,handle_fits,pick_items,pick_items$own,combined_length' \
     x86_64 --typed --retain-return test_retain --release test_release \
     --array-len test_length --optimize --debug-lines --unwind-tables >target/direct-handles.o
 cc -std=c11 -O2 tests/direct_handles.c target/direct-handles.o -o target/direct-handles
@@ -1242,12 +1242,18 @@ target/direct-handles
 ```
 
 The [test host](../tests/direct_handles.c) uses opaque tokens and checks
-both aliasing and independent owners. The direct path supports borrowed
-vector lengths, unconditional releases, retains immediately before
-returning the same reference, and calls forwarding managed arguments
-or results. It rejects managed phi nodes, guarded reference counts,
-implicit cleanup and checks that could trap with live owners. A missing
-hook fails compilation before any object is written.
+both aliasing and independent owners. In `combined_length`, two
+conditionals choose borrowed vectors. The first choice remains live
+across the second. Both length queries run without retains or releases,
+even when both inputs refer to the same vector.
+
+A managed phi node can join borrows. Each incoming argument must
+be a borrow, including on loop backedges. The direct path also supports
+unconditional releases, retains immediately before returning the same
+reference, and calls forwarding managed arguments or results. It rejects
+owner joins, guarded reference counts, implicit cleanup and checks that
+could trap with live owners. A missing hook fails compilation before
+any object is written.
 
 Run `scripts/check-direct-handles.sh --cross` to also exercise a mixed
 link against the real Coil runtime on x86-64 Linux and run token checks

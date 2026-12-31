@@ -33,6 +33,21 @@ fn pick_items(bool first, Vec<int> a, Vec<int> b) -> Vec<int> {
     };
 }
 
+#[inline(never)]
+fn combined_length(bool first, bool second, Vec<int> a, Vec<int> b) -> int {
+    let x = if first {
+        a
+    } else {
+        b
+    };
+    let y = if second {
+        b
+    } else {
+        x
+    };
+    return y.len() + x.len();
+}
+
 fn main() {
     let n = 0;
     while n < 3 {
@@ -44,6 +59,7 @@ fn main() {
         println(handle_fits(items, n).show())?;
         println(handle_length(items).show())?;
         let more: Vec<int> = [n];
+        println(combined_length(n != 0, n == 1, items, more).show())?;
         println(handle_length(pick_items(n == 1, items, more)).show())?;
         n += 1;
     }

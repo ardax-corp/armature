@@ -46,5 +46,6 @@ wrap PICK, pick_handle
 wrap LENGTH, handle_length
 wrap FITS, handle_fits
 wrap TAKE, pick_items$own
+wrap COMBINED, combined_length
 #endif
 .section .note.GNU-stack,"",@progbits

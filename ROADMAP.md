@@ -95,7 +95,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    bypasses format 35 for checked scalar arithmetic, optional math calls,
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern) and
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
-   including borrowed and consuming selectors, vector lengths,
+   including borrowed and consuming selectors, joins of borrows, vector lengths,
    [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly),
    [checked reads](docs/coil.md#read-scalar-vectors-directly),
    [nested borrows](docs/coil.md#read-managed-elements-directly)

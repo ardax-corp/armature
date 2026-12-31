@@ -74,11 +74,11 @@ fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
 struct Flow {
     live: Vec<BTreeSet<ValueId>>,
     starts: Vec<i64>,
-    projections: BTreeSet<ValueId>,
+    local_borrows: BTreeSet<ValueId>,
 }
 
 fn analyze(f: &MirFunc) -> Result<Flow, String> {
-    let mut projections = BTreeSet::new();
+    let mut local_borrows = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
     let preds = f.preds();
@@ -94,8 +94,12 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
         starts.push(next);
         next += 1;
         for inst in &block.insts {
-            if matches!(inst, Inst::Index { .. }) && f.ty(inst.dest()) == Ty::HeapRef {
-                projections.insert(inst.dest());
+            // Joins declare a borrow. The typed verifier checks every incoming
+            // edge, including backedges, so an owner cannot silently lose its role.
+            if matches!(inst, Inst::Index { .. } | Inst::Phi { .. })
+                && f.ty(inst.dest()) == Ty::HeapRef
+            {
+                local_borrows.insert(inst.dest());
             }
             defs[inst.dest().index()] = Some(block.id);
             next += match inst {
@@ -143,7 +147,7 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
             work.extend(preds[at.index()].iter().map(|&p| (p, v)));
         }
     }
-    Ok(Flow { live, starts, projections })
+    Ok(Flow { live, starts, local_borrows })
 }
 
 // A select splits a MIR block into two wire blocks. Its continuation
@@ -438,10 +442,11 @@ impl Group {
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
         let skipped = loader_values(f)?;
-        let Flow { live, starts, projections } = analyze(f)?;
+        let Flow { live, starts, local_borrows } = analyze(f)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
-                Ok(if projections.contains(&v) || (!owned && f.params.contains(&v)) { BORROW } else { OWNER })
+                let borrowed = local_borrows.contains(&v) || (!owned && f.params.contains(&v));
+                Ok(if borrowed { BORROW } else { OWNER })
             } else {
                 scalar(f.ty(v))
             }
@@ -513,7 +518,9 @@ impl Group {
                     out.extend([TRAP, 0, 1]);
                     continue 'blocks;
                 }
-                if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. } | Inst::Index { .. }) {
+                if f.ty(dest) == Ty::HeapRef && !matches!(inst, Inst::Call { .. })
+                    && !local_borrows.contains(&dest)
+                {
                     return Err(format!("unsupported managed definition at {dest}"));
                 }
                 let ty = local(dest)?;
@@ -850,6 +857,34 @@ mod tests {
         ];
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
         assert_eq!(encode(&f).unwrap(), [1, 4, BITCAST, 0, BITCAST, 1, TO_BOOL, 2, NOT, 3, RETURN, 4]);
+    }
+
+    #[test]
+    fn loop_phi_keeps_its_borrow_role_on_the_backedge() {
+        let mut f = MirFunc::new("loop_length");
+        f.params = vec![ValueId(0), ValueId(1)];
+        f.types = vec![Ty::Bool, Ty::HeapRef, Ty::HeapRef, Ty::I64];
+        f.ret_ty = Some(Ty::I64);
+        for id in 1..=2 {
+            let mut b = f.blocks[0].clone();
+            b.id = BlockId(id);
+            f.blocks.push(b);
+        }
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        f.blocks[1].insts.push(Inst::Phi {
+            dest: ValueId(2), ty: Ty::HeapRef,
+            args: vec![(BlockId(0), ValueId(1)), (BlockId(1), ValueId(2))],
+        });
+        f.blocks[1].term = Some(Terminator::Br {
+            cond: ValueId(0), taken: BlockId(1), not_taken: BlockId(2),
+        });
+        f.blocks[2].insts.push(Inst::ArrayLen { dest: ValueId(3), array: ValueId(2) });
+        f.blocks[2].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        assert_eq!(encode(&f).unwrap(), [
+            3, 0, JUMP, 1, 2, 1, 0,
+            2, BORROW, 1, 0, BRANCH, 1, 1, 2, 0, 1, 2, 1, 0,
+            1, BORROW, 1, CALL, 1, 1, 0, RETURN, 1,
+        ]);
     }
 
     #[test]
