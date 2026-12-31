@@ -471,6 +471,24 @@ of the series loop and all four constant reductions must stay stack-free. The ch
 disassembles a stack store and a register copy on each architecture and
 verifies that the corresponding zero limits reject them.
 
+When optimizing the compiler itself, compare the exact machine code
+before and after your change. Use the same toolkit and benchmark inputs.
+On the baseline revision, save the raw function bodies in a new directory.
+
+```sh
+scripts/bench-graphs.sh --save-code /tmp/armature-baseline --samples 1 --nodes 5000
+```
+
+On the revised checkout, run the comparison and the usual size checks.
+
+```sh
+scripts/bench-graphs.sh --compare-code /tmp/armature-baseline --check --samples 1 --nodes 5000
+```
+
+Each target and case has a `.bin` file and a `.bin.ordered` file for
+the scheduled layout. The comparison stops at the first missing or
+different body. It covers raw instructions, excluding object metadata.
+
 When accepting a change, inspect the disassembly and confirm the tradeoff.
 Use `scripts/bench-graphs.sh --record --samples 1 --nodes 5000` to replace
 the limits with measured counts. Review `git diff -- benchmarks/code-size.txt`,

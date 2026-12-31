@@ -1,6 +1,8 @@
 // Reachable reverse postorder with contiguous loop bodies.
 use armature::flow::Flow;
-use armature::flow::analyze_flow;
+use armature::flow::reverse_order;
+use armature::flow::complete_flow;
+use armature::flow::successors;
 use armature::flow::filled;
 use armature::graph::Graph;
 use armature::graph::Block;
@@ -225,13 +227,70 @@ fn place(Graph g, Flow f) -> Graph {
     return apply_order(g, plan.order, plan.position);
 }
 
+// Acyclic graphs and a single contiguous natural loop already have
+// the desired order. Reject different retreat targets, external entries
+// into the loop body and any block without a path to the header.
+fn grouped(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> bool {
+    let header = -1;
+    let tail = -1;
+    let i = order.len();
+    while i > 0 {
+        i -= 1;
+        let (a, b) = successors(blocks[order[i]].exit);
+        let x = if a < 0 {
+            order.len()
+        } else {
+            rank[a]
+        };
+        let y = if b < 0 {
+            order.len()
+        } else {
+            rank[b]
+        };
+        if x <= i || y <= i {
+            if header < 0 {
+                // In descending RPO the first retreat gives the last
+                // member of a possible contiguous, single-header loop.
+                header = if x <= i {
+                    x
+                } else {
+                    y
+                };
+                tail = i;
+            }
+            if (x <= i && x != header) || (y <= i && y != header) {
+                return false;
+            }
+        }
+        if header < 0 {
+            continue;
+        }
+        if i < header {
+            if (x > header && x <= tail) || (y > header && y <= tail) {
+                return false;
+            }
+        } else if x > tail && y > tail {
+            // Within this interval every edge either advances, leaves
+            // the region, or returns to the one retreat target.
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Pass for transform_graph. Its input has already been verified.
 fn reorder(Graph g) -> Graph {
     if g.blocks.len() < 2 {
         return g;
     }
-    return match analyze_flow(g.blocks) {
-        Ok(f) => place(g, f),
+    return match reverse_order(g.blocks) {
+        Ok(parts) => {
+            let (order, rank, starts) = parts;
+            if grouped(g.blocks, order, rank) {
+                return apply_order(g, order, rank);
+            }
+            place(g, complete_flow(g.blocks, order, rank, starts))
+        },
         Err(_) => g,
     };
 }

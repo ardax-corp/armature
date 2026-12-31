@@ -36,7 +36,7 @@ function on the branch-heavy loop in #35, measured with Callgrind 3.24,
 Coil build `0.1.0-a798e38240454edc10440a55feb22b78`, and 100 extra
 iterations per stage. All three builds produced the same 274 x86-64 bytes.
 
-| Stage | c2bc1f6 | b113fbb | After |
+| Stage | c2bc1f6 | b113fbb | 0f26c47 |
 | --- | ---: | ---: | ---: |
 | Constant folding | 12,709 | 12,708 | 12,704 |
 | Branch propagation | 89,004 | 4,941 | 4,941 |
@@ -74,6 +74,32 @@ The timings on a shared host varied too much to infer a wall-time gain.
   Native graph dispatch checks for wide and floating values in one scan.
   After wide expansion it checks the new types again because legalization
   can introduce register pairs.
+
+### Follow-up on the 104-byte loop
+
+After register placement changes reduced the loop to 104 bytes, we
+measured a fresh baseline at `ecffe93` and repeated the measurement with
+5,000 extra iterations per stage. Both builds emitted the same 104 bytes.
+
+| Host instructions per function | ecffe93 | With fast paths |
+| --- | ---: | ---: |
+| Block scheduling | 46,118 | 15,338 |
+| Verified emission | 512,267 | 447,997 |
+| **All nine stages** | **624,544** | **529,559** |
+
+This reduced instruction count by 15.2% on this fixture. Counting Linux
+allocator calls with [the wrapper](../benchmarks/allocations.c) over
+1,000 additional iterations gave 20 → 5 calls for scheduling and
+242 → 199 for verified emission. These counts do not measure peak memory.
+The benchmark's `--compare-code` check found identical output for all
+120 bodies across the three native targets, including both block orders.
+
+Scheduling can directly use reverse postorder for acyclic graphs and
+when it proves a single natural loop is already contiguous. Other graphs
+still use dominance and full loop placement. Scalar blocks skip vector
+requirements. Register placement builds its literal lookup table only
+when needed and avoids repeated operand decoding. Verification still
+checks widths and operand bounds before emission.
 
 ## Parallel compilation and reuse
 

@@ -455,6 +455,9 @@ impl LocalAllocator {
     }
 
     fn plan(Block block, Vec<int> args, bool fuse) -> Result<(Vec<int>, int, Vec<int>), Error> {
+        // Pass the outgoing register list directly. Passing it through
+        // the local ABI copy triggers a copy of the descriptor per block.
+        let outgoing = self.target.abi.args;
         let abi = self.target.abi;
         let low = checked_exit(self.target, block, fuse);
         let reserved = if low >= 0 {
@@ -477,7 +480,7 @@ impl LocalAllocator {
             abi.result,
             abi.alignment,
             abi.frame_limit,
-            abi.args,
+            outgoing,
             self.target.indexed.is_some(),
         );
     }
@@ -571,24 +574,22 @@ class Placements {
 
 fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
     let n = g.blocks.len();
-    let plan = new Placements(
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        0,
-        0,
-        false,
-    );
+    // Keep the previous row available for hints as the columns grow.
+    let rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    let masks: Vec<Vec<int>> = Vec::with_capacity(n);
+    let sizes: Vec<int> = Vec::with_capacity(n);
+    let largest = 0;
+    let live_calls = false;
     let empty: Vec<int> = Vec::new();
     for block in g.blocks {
         if block.params.len() > MAX_ARGUMENTS {
             raise Error::TooManyParameters(block.params.len());
         }
-        let index = plan.regs.len();
+        let index = rows.len();
         let incoming = empty;
         let previous = empty;
         if index > 0 && block.params.len() > 0 {
-            previous = plan.regs[index - 1];
+            previous = rows[index - 1];
             match g.blocks[index - 1].exit {
                 Exit::Jump(e) => {
                     if e.target == index {
@@ -606,22 +607,22 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
             }
         }
         let (regs, frame, saved) = source.at(index, block, incoming, previous)?;
-        plan.sizes.push(frame);
-        plan.regs.push(regs);
-        if !plan.live_calls && saved.len() > 0 {
+        sizes.push(frame);
+        rows.push(regs);
+        if !live_calls && saved.len() > 0 {
             for mask in saved {
                 if mask != 0 {
-                    plan.live_calls = true;
+                    live_calls = true;
                     break;
                 }
             }
         }
-        plan.saves.push(saved);
-        if frame > plan.frame {
-            plan.frame = frame;
+        masks.push(saved);
+        if frame > largest {
+            largest = frame;
         }
     }
-    return Ok(plan);
+    return Ok(new Placements(rows, masks, sizes, largest, 0, live_calls));
 }
 
 // Look for a real transfer before constructing loop data for a

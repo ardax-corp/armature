@@ -50,9 +50,13 @@ fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
 // Targets with one graph-wide callback also propagate the requirement
 // to the other blocks in lower_graph.
 fn requirements(Vec<Node> nodes, Packing packing, bool shared_fp) -> (bool, bool) {
+    return requirements_from(nodes, packing, shared_fp, 0);
+}
+
+fn requirements_from(Vec<Node> nodes, Packing packing, bool shared_fp, int start) -> (bool, bool) {
     let change = false;
-    for node in nodes {
-        if let Node::Vector(k, _) = node {
+    for i in start..nodes.len() {
+        if let Node::Vector(k, _) = nodes[i] {
             if fallback(k, packing, shared_fp) {
                 change = true;
                 if shared_fp || k.shape == Shape::F32x4 || k.shape == Shape::F64x2 {
@@ -126,10 +130,25 @@ fn lower_function(Function f, Packing packing, bool shared_fp) -> Result<Option<
     raise Error::BadBody;
 }
 
+// Inspect tags before passing the node table to a target callback.
+// Scalar blocks need no packing decision or copy-on-write preparation.
+fn first_kernel(Vec<Node> nodes) -> int {
+    for i in 0..nodes.len() {
+        if let Node::Vector(_, _) = nodes[i] {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn lower_graph(Graph g, Packing packing, bool shared_fp) -> Result<Option<Graph>, Error> {
     let change = false;
     for block in g.blocks {
-        let (needed, shared) = requirements(block.nodes, packing, shared_fp);
+        let first = first_kernel(block.nodes);
+        if first < 0 {
+            continue;
+        }
+        let (needed, shared) = requirements_from(block.nodes, packing, shared_fp, first);
         if needed {
             change = true;
             if shared {

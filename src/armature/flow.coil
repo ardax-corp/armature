@@ -47,19 +47,21 @@ fn successors(Exit exit) -> (int, int) {
 // Iterative depth-first traversal. A negative item finishes the block
 // after its successors. Visit the false arm first to prefer true in RPO.
 fn traversal(Vec<Block> blocks, Vec<int> rank, Vec<int> starts) -> Vec<int> {
-    let pending: Vec<int> = [0];
+    let pending: Vec<int> = Vec::with_capacity(blocks.len());
+    pending.push(0);
     let post: Vec<int> = Vec::with_capacity(blocks.len());
     while pending.len() > 0 {
-        let i = pending.pop() ?? 0;
-        if i < 0 {
-            post.push(-1 - i);
-            continue;
-        }
-        if rank[i] >= 0 {
+        let top = pending.len() - 1;
+        let i = pending[top];
+        if i < 0 || rank[i] >= 0 {
+            let _ = pending.pop();
+            if i < 0 {
+                post.push(-1 - i);
+            }
             continue;
         }
         rank[i] = 0;
-        pending.push(-1 - i);
+        pending[top] = -1 - i;
         let (yes, no) = successors(blocks[i].exit);
         if yes >= 0 {
             starts[yes] = starts[yes] + 1;
@@ -73,15 +75,16 @@ fn traversal(Vec<Block> blocks, Vec<int> rank, Vec<int> starts) -> Vec<int> {
     let i = 0;
     while i < post.len() / 2 {
         let j = post.len() - 1 - i;
-        let temp = post[i];
-        post[i] = post[j];
-        post[j] = temp;
+        let a = post[i];
+        let b = post[j];
+        post[i] = b;
+        post[j] = a;
+        rank[b] = i;
+        rank[a] = j;
         i = i + 1;
     }
-    i = 0;
-    for block in post {
-        rank[block] = i;
-        i = i + 1;
+    if post.len() % 2 != 0 {
+        rank[post[i]] = i;
     }
     return post;
 }
@@ -150,8 +153,9 @@ fn dominators(Vec<int> order, Vec<int> rank, Vec<int> starts, Vec<int> preds) ->
     return parent;
 }
 
-/// Analyze topology only. Validate targets even in unreachable blocks.
-fn analyze_flow(Vec<Block> blocks) -> Result<Flow, Error> {
+// Validate targets even in unreachable blocks. A layout-only caller
+// can sometimes use reverse postorder without computing dominators.
+fn reverse_order(Vec<Block> blocks) -> Result<(Vec<int>, Vec<int>, Vec<int>), Error> {
     let n = blocks.len();
     if n == 0 {
         raise Error::EmptyGraph;
@@ -182,13 +186,18 @@ fn analyze_flow(Vec<Block> blocks) -> Result<Flow, Error> {
     let rank = filled(n, -1);
     let starts = filled(n + 1, 0);
     let order = traversal(blocks, rank, starts);
+    return Ok((order, rank, starts));
+}
+
+fn complete_flow(Vec<Block> blocks, Vec<int> order, Vec<int> rank, Vec<int> starts) -> Flow {
+    let n = blocks.len();
     let preds = pack(blocks, order, starts);
     let parent = dominators(order, rank, starts, preds);
     // Compute subtree sizes bottom up. Assign consecutive child intervals
     // top down, using limit as a cursor until the last child is placed.
     let first = filled(n, -1);
     let limit = filled(n, 1);
-    i = order.len();
+    let i = order.len();
     while i > 1 {
         i = i - 1;
         let child = order[i];
@@ -206,5 +215,11 @@ fn analyze_flow(Vec<Block> blocks) -> Result<Flow, Error> {
         limit[p] = limit[p] + limit[child];
         limit[child] = first[child] + 1;
     }
-    return Ok(new Flow(order, rank, starts, preds, parent, first, limit));
+    return new Flow(order, rank, starts, preds, parent, first, limit);
+}
+
+/// Analyze topology only. Validate targets even in unreachable blocks.
+fn analyze_flow(Vec<Block> blocks) -> Result<Flow, Error> {
+    let (order, rank, starts) = reverse_order(blocks)?;
+    return Ok(complete_flow(blocks, order, rank, starts));
 }

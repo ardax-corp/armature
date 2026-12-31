@@ -937,8 +937,14 @@ fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
 fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
     widths.clear();
     for w in params {
-        if signature_only(w) {
-            raise Error::Unsupported("signature result cannot be a parameter");
+        match w {
+            Width::I64 => {},
+            Width::I32 => {},
+            default => {
+                if signature_only(w) {
+                    raise Error::Unsupported("signature result cannot be a parameter");
+                }
+            },
         }
         widths.push(w);
     }
@@ -1107,6 +1113,46 @@ fn packed_width(
 /// IDs the caller verifies dominance and definition order separately.
 fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
     match node {
+        Node::Apply(op, a, b) => {
+            let w = binary_width(widths, id, a, b, false)?;
+            if let Width::Bool = w {
+                return match op {
+                    Binary::And => Ok(w),
+                    Binary::Or => Ok(w),
+                    Binary::Xor => Ok(w),
+                    Binary::Eq => Ok(Width::I32),
+                    Binary::Ne => Ok(Width::I32),
+                    default => Err(Error::InvalidBoolean(id)),
+                };
+            }
+            return Ok(
+                if is_comparison(op) {
+                    Width::I32
+                } else {
+                    w
+                },
+            );
+        },
+        Node::Const(w, n) => {
+            match w {
+                Width::I64 => {},
+                Width::I32 => {},
+                Width::F64 => {},
+                Width::F32 => {},
+                Width::Bool => {
+                    if n != 0 && n != 1 {
+                        raise Error::InvalidBoolean(id);
+                    }
+                },
+                default => {
+                    if is_vector(w) {
+                        raise Error::InvalidConversion(id);
+                    }
+                    check_storage(w)?;
+                },
+            }
+            return Ok(w);
+        },
         Node::Select(cond, yes, no) => {
             if cond < 0 || cond >= widths.len() {
                 raise Error::InvalidOperand(id, cond);
@@ -1196,16 +1242,6 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 if widths[arg] != w {
                     raise Error::MixedWidths(id);
                 }
-            }
-            return Ok(w);
-        },
-        Node::Const(w, n) => {
-            if is_vector(w) {
-                raise Error::InvalidConversion(id);
-            }
-            check_storage(w)?;
-            if w == Width::Bool && n != 0 && n != 1 {
-                raise Error::InvalidBoolean(id);
             }
             return Ok(w);
         },
@@ -1472,26 +1508,6 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
         },
         Node::Float(_, a, b) => {
             return binary_width(widths, id, a, b, true);
-        },
-        Node::Apply(op, a, b) => {
-            let w = binary_width(widths, id, a, b, false)?;
-            if let Width::Bool = w {
-                return match op {
-                    Binary::And => Ok(w),
-                    Binary::Or => Ok(w),
-                    Binary::Xor => Ok(w),
-                    Binary::Eq => Ok(Width::I32),
-                    Binary::Ne => Ok(Width::I32),
-                    default => Err(Error::InvalidBoolean(id)),
-                };
-            }
-            return Ok(
-                if is_comparison(op) {
-                    Width::I32
-                } else {
-                    w
-                },
-            );
         },
     }
 }

@@ -150,12 +150,23 @@ def main():
     parser.add_argument("--nodes", type=int, default=50000, help="node budget per case per sample")
     parser.add_argument("--allocations", action="store_true",
                         help="estimate Linux allocator calls per direct compile in a separate process")
+    bodies = parser.add_mutually_exclusive_group()
+    bodies.add_argument("--save-code", type=Path, metavar="DIR",
+                        help="save both raw layouts of every case in a new directory")
+    bodies.add_argument("--compare-code", type=Path, metavar="DIR",
+                        help="require the exact bytes previously saved by --save-code")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="fail on larger code, more stack accesses or more register moves")
     mode.add_argument("--record", action="store_true", help="replace code-size.txt with the current counts")
     args = parser.parse_args()
     if args.samples < 1 or args.nodes < 1:
         parser.error("samples and nodes must be positive")
+    if args.save_code:
+        if args.save_code.exists():
+            parser.error("--save-code needs a new directory")
+        args.save_code.mkdir(parents=True)
+    if args.compare_code and not args.compare_code.is_dir():
+        parser.error("--compare-code needs a directory created with --save-code")
     print(f"Median of {args.samples} samples, phase times in ns/function, peak RSS in KiB")
     print("target   case      nodes rounds    verify     alloc      emit     total    reused       ssa    bridge  schedule  ns/node"
           "  bytes ordered stack o_stack moves o_moves RSS_KiB allocs")
@@ -163,9 +174,24 @@ def main():
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         for case in CASES:
             for arch in ("x86_64", "aarch64", "riscv64"):
-                plain, ordered = report(arch, case, args.samples, args.nodes, Path(tmp) / "code.bin", args.allocations)
+                path = Path(tmp) / "code.bin"
+                plain, ordered = report(arch, case, args.samples, args.nodes, path, args.allocations)
+                if args.save_code or args.compare_code:
+                    for suffix in ("", ".ordered"):
+                        name = f"{arch}-{case}.bin{suffix}"
+                        body = Path(str(path) + suffix).read_bytes()
+                        if args.save_code:
+                            (args.save_code / name).write_bytes(body)
+                        else:
+                            reference = args.compare_code / name
+                            if not reference.is_file():
+                                raise SystemExit(f"missing reference body: {reference}")
+                            if reference.read_bytes() != body:
+                                raise SystemExit(f"generated code differs from {reference}")
                 rows[arch, case] = plain
                 rows[arch, case + "-ordered"] = ordered
+    if args.compare_code:
+        print(f"All {len(rows)} generated bodies match {args.compare_code} byte for byte.")
     if args.record:
         lines = ["# target case bytes stack_accesses register_moves"]
         for (arch, case), (size, stack, moves) in sorted(rows.items(), key=lambda row: row[0][1].endswith("-ordered")):

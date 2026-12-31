@@ -1,3 +1,9 @@
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::flow::successors;
+use armature::loops::place;
+use armature::loops::reorder;
+use armature::graph::Graph;
 use armature::flow::Flow;
 use armature::loops::Layout;
 use armature::loops::layout;
@@ -231,4 +237,42 @@ test("deeply nested loops contract without recursive traversal") {
     assert!(plan.limit[0] == n * 2);
     assert!(plan.limit[n - 1] == n + 1);
     assert!(plan.depth[2 * n] == 0);
+}
+
+test("reorder agrees with full loop placement on generated control flow") {
+    // Distinct constants identify blocks across removals and permutations.
+    // Include jumps and returns so some natural loops have exits inside
+    // their RPO interval and cannot use the contiguous-loop shortcut.
+    let seed = 119;
+    for trial in 0..512 {
+        let blocks: Vec<Block> = Vec::new();
+        let n = 2 + trial % 12;
+        for i in 0..n {
+            seed = (seed * 48271) % 2147483647;
+            let a = seed % n;
+            seed = (seed * 48271) % 2147483647;
+            let b = if seed % 5 == 0 {
+                block(-1, -1)
+            } else if seed % 3 == 0 {
+                block(a, -1)
+            } else {
+                block(a, seed % n)
+            };
+            let _ = b.push(Node::Const(Width::I32, i));
+            blocks.push(b);
+        }
+        let g = new Graph(blocks, Width::I32);
+        let f = analyze_flow(blocks)?;
+        let expected = place(g, f);
+        let actual = reorder(g);
+        assert!(actual.blocks.len() == expected.blocks.len());
+        for i in 0..expected.blocks.len() {
+            let x = actual.blocks[i];
+            let y = expected.blocks[i];
+            assert!(x.nodes[0] == y.nodes[0]);
+            let (a, b) = successors(x.exit);
+            let (c, d) = successors(y.exit);
+            assert!(a == c && b == d);
+        }
+    }
 }

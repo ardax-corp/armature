@@ -97,15 +97,15 @@ fn edge_valid(Graph g, int index, Vec<Width> widths, Edge edge) -> Result<bool, 
     if params.len() != edge.args.len() {
         raise Error::EdgeArity(index, edge.target);
     }
-    let i = 0;
-    for id in edge.args {
-        if id < 0 || id >= widths.len() {
+    let count = widths.len();
+    for i in 0..params.len() {
+        let id = edge.args[i];
+        if id < 0 || id >= count {
             raise Error::InvalidLocal(index, id);
         }
         if widths[id] != params[i] {
             raise Error::EdgeWidth(index, edge.target, i);
         }
-        i = i + 1;
     }
     return Ok(true);
 }
@@ -143,8 +143,12 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
             if cond < 0 || cond >= widths.len() {
                 raise Error::InvalidLocal(index, cond);
             }
-            if widths[cond] != Width::I32 && widths[cond] != Width::Bool {
-                raise Error::InvalidCondition(index);
+            match widths[cond] {
+                Width::I32 => {},
+                Width::Bool => {},
+                default => {
+                    raise Error::InvalidCondition(index);
+                },
             }
             let _ = edge_valid(g, index, widths, yes)?;
             let _ = edge_valid(g, index, widths, no)?;

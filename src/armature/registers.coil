@@ -406,15 +406,10 @@ fn place(
     let recycled = saved;
     let regs: Vec<int> = Vec::with_capacity(last.len());
     let deferred: Option<Vec<bool>> = None;
-    let spill = match policy {
-        SpillPolicy::RegistersOnly => false,
-        SpillPolicy::SlotsAndLiterals => {
-            if result_reg >= 0 {
-                deferred = Some(recipes(params, nodes, last));
-            }
-            true
-        },
-        default => true,
+    let (spill, can_defer) = match policy {
+        SpillPolicy::RegistersOnly => (false, false),
+        SpillPolicy::SlotsAndLiterals => (true, result_reg >= 0),
+        default => (true, false),
     };
     let free = available;
     for id in 0..params {
@@ -455,17 +450,33 @@ fn place(
             );
             continue;
         }
-        if free == 0 {
-            if let Some(allowed) = deferred {
-                if allowed[id - params] {
-                    regs.push(REMATERIALIZE);
-                    continue;
+        // Decode common fixed operands once, without checking for calls.
+        let (a, b, extra, variable) = match node {
+            Node::Apply(_, lhs, rhs) => (lhs, rhs, -1, None),
+            Node::Const(_, _) => {
+                // Only a live constant without a free register can need a
+                // recipe. Build the consumer table at most once per block.
+                if free == 0 && can_defer {
+                    if deferred.is_none() {
+                        deferred = Some(recipes(params, nodes, last));
+                    }
+                    if let Some(allowed) = deferred {
+                        if allowed[id - params] {
+                            regs.push(REMATERIALIZE);
+                            continue;
+                        }
+                    }
                 }
-            }
-        }
+                (-1, -1, -1, None)
+            },
+            default => {
+                let (lhs, rhs, third) = fixed_inputs(node);
+                (lhs, rhs, third, variable_inputs(node))
+            },
+        };
         let dst = -1;
         let release = 0;
-        if let Some(pair) = variable_inputs(node) {
+        if let Some(pair) = variable {
             let (pointer, inputs) = pair;
             // The scalar bank sees verified call operands plus private
             // uses. Only the original arguments reach the ABI.
@@ -520,7 +531,6 @@ fn place(
         }
         // Liveness already excludes folded uses. An immediate cannot
         // expire here, so only consider operands with a last use here.
-        let (a, b, extra) = fixed_inputs(node);
         if id > params && regs[id - 1] == FOLDED {
             if let Some(addr) = match_address(nodes, params, id) {
                 // Loads reuse the base. Stores keep their untruncated value
