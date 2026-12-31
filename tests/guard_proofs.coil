@@ -1,4 +1,7 @@
 use arith::Checked;
+use armature::graph::Block;
+use armature::ir::Node;
+use coil::guard_proofs::aligned_safe;
 use armature::ir::{Binary, Width};
 use coil::guard_proofs::safe_arithmetic;
 use tests::assert;
@@ -101,4 +104,44 @@ test("I32 guard proofs match checked arithmetic on every endpoint rectangle") {
 
 test("I64 guard proofs match checked arithmetic on every endpoint rectangle") {
     rectangles(Width::I64, 9223372036854775807, 3037000499, 64)?;
+}
+
+test("mapped guards use only the low bits guaranteed by the immediate producer") {
+    let b = Block::new([Width::I64, Width::I64]);
+    let one = b.push(Node::Const(Width::I64, 1));
+    let two = b.push(Node::Const(Width::I64, 2));
+    let even = b.push(Node::Apply(Binary::Add, 0, 0));
+    let unknown = b.push(Node::Apply(Binary::Add, 0, 1));
+    assert!(aligned_safe(b, Binary::Add, even, one));
+    assert!(aligned_safe(b, Binary::Add, one, even));
+    assert!(!aligned_safe(b, Binary::Add, even, two));
+    assert!(!aligned_safe(b, Binary::Add, unknown, one));
+    assert!(!aligned_safe(b, Binary::Sub, even, one));
+    assert!(!aligned_safe(b, Binary::Sub, one, even));
+    assert!(!aligned_safe(b, Binary::Mul, even, two));
+    assert!(!aligned_safe(b, Binary::Add, even, unknown));
+    let max = 9223372036854775807;
+    for k in 1..64 {
+        let mask = max >> (63 - k);
+        let factor = b.push(Node::Const(Width::I64, ~mask));
+        let shift = b.push(Node::Const(Width::I64, k));
+        let limit = b.push(Node::Const(Width::I64, mask));
+        let negative = b.push(Node::Const(Width::I64, -mask));
+        for producer in [
+            b.push(Node::Apply(Binary::Mul, 0, factor)),
+            b.push(Node::Apply(Binary::And, factor, 0)),
+            b.push(Node::Apply(Binary::Shl, 0, shift)),
+        ] {
+            assert!(aligned_safe(b, Binary::Add, producer, limit));
+            assert!(aligned_safe(b, Binary::Sub, producer, negative));
+            assert!(aligned_safe(b, Binary::Sub, factor, producer));
+            assert!(!aligned_safe(b, Binary::Sub, producer, factor));
+            if k < 63 {
+                let excess = b.push(Node::Const(Width::I64, mask + 1));
+                let lower = b.push(Node::Const(Width::I64, ~mask - 1));
+                assert!(!aligned_safe(b, Binary::Add, producer, excess));
+                assert!(!aligned_safe(b, Binary::Sub, lower, producer));
+            }
+        }
+    }
 }

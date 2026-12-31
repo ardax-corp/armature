@@ -85,9 +85,9 @@ static int contents(long stored) {
     return 1;
 }
 
-static int failed(long value, long code, long location, long stored, long loaded) {
+static int failed(long value, long code, long location, long stored, long loaded, long requested) {
     return !value && !retains && panics == 1 && reason == code && site == location &&
-           views == (resume == start ? 0 : inputs + 1) &&
+           views == requested &&
            writes == stored - (resume - start) && reads == loaded && contents(stored);
 }
 
@@ -101,6 +101,41 @@ static long bits(double x) {
     return v.word;
 }
 
+static int map_boundaries(long edge, long step) {
+    // At either endpoint x + x + 1 still fits. Reach MAX or MIN in the
+    // reduction, then cancel to zero without overflowing any prefix.
+    long other = -1 - edge;
+    data[1][start] = data[1][start + 1] = edge;
+    data[1][start + 2] = step > 0 ? 1 : 0;
+    data[1][start + 3] = data[1][start + 4] = other;
+    data[1][start + 5] = step > 0 ? 1 : 2;
+    data[1][start + 6] = 0;
+    for (long i = start; i < count; ++i) expected[i] = 2 * data[1][i] + 1;
+    reset(0, 1);
+    if (map_total(CTX, OUT, A, start) || !complete(0, 2) || retains != 1 || retained)
+        return 1;
+
+    // Crossing that accumulator limit by one commits the current store
+    // on scalar replay, even though the next lane would cancel the sum.
+    data[1][start + 3] = step;
+    expected[start + 3] = 2 * step + 1;
+    reset(0, 1);
+    resume = start + 3;
+    if (!failed(map_total(CTX, OUT, A, start), 1, 7, 4, 1, 2)) return 2;
+
+    // One unit outside the mapping range fails before any store on that
+    // lane. Even an empty committed prefix must have tried both views.
+    for (long lane = start; lane < count; ++lane) {
+        data[1][lane] = edge + step;
+        reset(0, 1);
+        resume = lane;
+        if (!failed(map_total(CTX, OUT, A, start), 1, 5, lane - start, 1, 2)) return 3;
+        data[1][lane] = 0;
+        expected[lane] = 1;
+    }
+    return 0;
+}
+
 int main(void) {
     for (long i = 0; i < count; ++i) {
         data[1][i] = bits(i - 3.5);
@@ -111,7 +146,7 @@ int main(void) {
     if (scale(CTX, OUT, A, -0.5, start) != -1 || views || reads || writes || panics || retains)
         return 1;
     reset(0, 1);
-    if (!failed(scale(CTX, OUT, A, -0.5, -1), 5, 0, 0, 0)) return 2;
+    if (!failed(scale(CTX, OUT, A, -0.5, -1), 5, 0, 0, 0, 0)) return 2;
     reset(0, 1);
     state[1] = -3;
     if (scale(CTX, OUT, A, -0.5, start) != count || !complete(1, 2) ||
@@ -131,15 +166,15 @@ int main(void) {
     }
     reset(0, 1);
     lengths[0] = start + 2;
-    if (!failed(map_total(CTX, OUT, A, start), 5, 4, 2, 3)) return 4;
+    if (!failed(map_total(CTX, OUT, A, start), 5, 4, 2, 3, 0)) return 4;
     // Overflow in the expression precedes even a failing store bound.
     reset(0, 1);
     lengths[0] = start + 2;
     data[1][start + 2] = 0x7fffffffffffffffL;
-    if (!failed(map_total(CTX, OUT, A, start), 1, 5, 2, 3)) return 5;
+    if (!failed(map_total(CTX, OUT, A, start), 1, 5, 2, 3, 0)) return 5;
     reset(0, 1);
     resume = start + 2;
-    if (!failed(map_total(CTX, OUT, A, start), 1, 5, 2, 1)) return 12;
+    if (!failed(map_total(CTX, OUT, A, start), 1, 5, 2, 1, 2)) return 12;
     data[1][start + 2] = 0;
     reset(0, 1);
     state[0] = -2;
@@ -160,11 +195,14 @@ int main(void) {
         expected[i] = 0x7fffffffffffffffL;
     }
     resume = start + 2;
-    if (!failed(map_total(CTX, OUT, A, start), 1, 7, 3, 1)) return 7;
+    if (!failed(map_total(CTX, OUT, A, start), 1, 7, 3, 1, 2)) return 7;
     // In place, a prematurely committed output would corrupt the retry.
     reset(1, 1);
     resume = start + 2;
-    if (!failed(map_total(CTX, OUT, A, start), 1, 7, 3, 1)) return 14;
+    if (!failed(map_total(CTX, OUT, A, start), 1, 7, 3, 1, 2)) return 14;
+
+    if (map_boundaries((1L << 62) - 1, 1)) return 20;
+    if (map_boundaries(-(1L << 62), -1)) return 21;
 
     // Ordered addition loses the first unit before cancellation.
     for (long i = 0; i < count; ++i) {
@@ -176,10 +214,10 @@ int main(void) {
     }
     reset(0, 2);
     lengths[0] = lengths[2] = start + 3;
-    if (!failed(bits(dot_keep(CTX, OUT, A, B, start)), 5, 10, 3, 7)) return 8;
+    if (!failed(bits(dot_keep(CTX, OUT, A, B, start)), 5, 10, 3, 7, 0)) return 8;
     reset(0, 2);
     lengths[0] = start + 3;
-    if (!failed(bits(dot_keep(CTX, OUT, A, B, start)), 5, 11, 3, 8)) return 9;
+    if (!failed(bits(dot_keep(CTX, OUT, A, B, start)), 5, 11, 3, 8, 0)) return 9;
     for (long v = 0; v < 3; ++v) {
         reset(0, 2);
         state[v] = 0;

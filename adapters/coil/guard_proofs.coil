@@ -1,6 +1,11 @@
 // Test inclusive signed intervals without evaluating a potentially
 // overflowing expression in the compiler. Division rounds toward zero.
-use armature::ir::{Binary, Width};
+use arith::INT_MIN;
+use armature::graph::Block;
+use armature::local_range::literal;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
 
 fn product_fits(int x, int y, int min, int max) -> bool {
     if x == 0 || y == 0 {
@@ -50,4 +55,57 @@ fn safe_arithmetic(Binary op, Width w, int lo, int hi, int low, int high) -> boo
         return low > 0 || (high < 0 && (op == Binary::RemS || high < -1 || lo > min));
     }
     return (op == Binary::Shl || op == Binary::ShrS) && low >= 0 && high < bits;
+}
+
+// A multiple of 2^k is at most MAX - (2^k - 1). Inspect only the
+// immediate producer and its literals, even on a deep expression DAG.
+fn has_room(Block b, int id, int bias) -> bool {
+    if bias < 0 {
+        return false;
+    }
+    if bias == 0 {
+        return true;
+    }
+    let i = id - b.params.len();
+    if i < 0 || i >= b.nodes.len() {
+        return false;
+    }
+    if let Node::Apply(op, x, y) = b.nodes[i] {
+        if op == Binary::Add && x == y {
+            return bias == 1;
+        }
+        if op == Binary::Shl {
+            if let Some(n) = literal(b, y, Width::I64) {
+                return n > 0 && n < 64 && (bias >> n) == 0;
+            }
+        }
+        if op == Binary::And || op == Binary::Mul {
+            let factor = literal(b, y, Width::I64)
+                .unwrap_or(literal(b, x, Width::I64).unwrap_or(1));
+            // Zero and MIN clear at least 63 low bits. Avoid negating MIN.
+            return factor == 0 || factor == INT_MIN || bias < (factor & -factor);
+        }
+    }
+    return false;
+}
+
+// For verified I64 mapped operations only. The producer's own overflow
+// check stays in place. Complementing the result of c - x gives x + ~c.
+fn aligned_safe(Block b, Binary op, int x, int y) -> bool {
+    if op != Binary::Add && op != Binary::Sub {
+        return false;
+    }
+    if let Some(c) = literal(b, y, Width::I64) {
+        if op == Binary::Sub {
+            return c != INT_MIN && has_room(b, x, -c);
+        }
+        return has_room(b, x, c);
+    }
+    if let Some(c) = literal(b, x, Width::I64) {
+        if op == Binary::Sub {
+            return has_room(b, y, ~c);
+        }
+        return has_room(b, y, c);
+    }
+    return false;
 }

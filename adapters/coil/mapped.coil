@@ -9,8 +9,10 @@ use armature::ir::Conversion;
 use armature::ir::FloatOp;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::local_range::literal;
 use armature::passes::remap_node;
 use coil::guards::guard;
+use coil::guard_proofs::aligned_safe;
 use coil::guards::reason_for;
 use coil::lane_bounds::bounded_term;
 use coil::lane_bounds::LANE_MAX;
@@ -33,11 +35,22 @@ fn with_types(Vec<Width> prefix, Vec<Width> splats) -> Vec<Width> {
     return prefix;
 }
 
+// A guard predicate is always a local node. Recognize only I64
+// comparisons with zero, including a previous combined sign test.
+fn sign_input(Block b, int predicate) -> int {
+    if let Node::Apply(Binary::LtS, word, rhs) = b.nodes[predicate - b.params.len()] {
+        if literal(b, rhs, Width::I64) == Some(0) {
+            return word;
+        }
+    }
+    return -1;
+}
+
 // Comparisons and bitwise operations need no guard. Armature integer
 // operations are total, including division, so all failure flags can be
 // combined before the single commit point.
 fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
-    if reason_for(op, None) < 0 {
+    if reason_for(op, None) < 0 || aligned_safe(b, op, x, y) {
         return prior;
     }
     if y >= b.params.len() {
@@ -50,6 +63,15 @@ fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
     let (failed, _) = guard(b, op, x, y, value);
     if prior < 0 {
         return failed;
+    }
+    // Signed add/sub guards test an I64 sign bit. OR those words
+    // directly so the branch can test the sign once for the whole chain.
+    let a = sign_input(b, prior);
+    let c = sign_input(b, failed);
+    if a >= 0 && c >= 0 {
+        let signs = b.push(Node::Apply(Binary::Or, a, c));
+        let zero = b.push(Node::Const(Width::I64, 0));
+        return b.push(Node::Apply(Binary::LtS, signs, zero));
     }
     return b.push(Node::Apply(Binary::Or, prior, failed));
 }

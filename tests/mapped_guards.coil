@@ -1,0 +1,57 @@
+use armature::graph::Block;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::mapped::{checked, sign_input};
+use tests::assert;
+
+fn append_check(Block b, int prior, Binary op, int x, int y) -> int {
+    let value = b.push(Node::Apply(op, x, y));
+    return checked(b, prior, op, x, y, value);
+}
+
+test("mapped signed checks share a sign comparison across a safe bias") {
+    let b = Block::new([Width::I64, Width::I64]);
+    let one = b.push(Node::Const(Width::I64, 1));
+    let twice = b.params.len() + b.nodes.len();
+    let first = append_check(b, -1, Binary::Add, 0, 0);
+    assert!(first >= 0);
+    let biased = append_check(b, first, Binary::Add, twice, one);
+    assert!(biased == first);
+    let combined = append_check(b, biased, Binary::Sub, 1, 0);
+    let signs = sign_input(b, combined);
+    assert!(signs >= b.params.len());
+    if let Node::Apply(Binary::Or, x, y) = b.nodes[signs - b.params.len()] {
+        assert!(x == sign_input(b, first));
+        assert!(y > first);
+    } else {
+        assert!(false);
+    }
+    let more = append_check(b, combined, Binary::Add, 0, 1);
+    assert!(sign_input(b, more) > signs);
+}
+
+test("a shift, division or product guard stays a boolean in either order") {
+    for op in [Binary::Shl, Binary::DivS, Binary::RemS, Binary::Mul] {
+        let b = Block::new([Width::I64, Width::I64]);
+        let sum = append_check(b, -1, Binary::Add, 0, 1);
+        let other = append_check(b, -1, op, 1, 0);
+        assert!(other >= 0 && sign_input(b, other) < 0);
+        let left = append_check(b, sum, op, 1, 0);
+        let right = append_check(b, other, Binary::Add, 0, 1);
+        for id in [left, right] {
+            assert!(sign_input(b, id) < 0);
+            if let Node::Apply(Binary::Or, x, _) = b.nodes[id - b.params.len()] {
+                assert!(
+                    x == if id == left {
+                        sum
+                    } else {
+                        other
+                    },
+                );
+            } else {
+                assert!(false);
+            }
+        }
+    }
+}

@@ -5210,7 +5210,13 @@ output. If an integer check fails, it leaves that iteration untouched
 and resumes the scalar loop with the preceding accumulator. This
 preserves the original ordering of writes and failures.
 
-For example, if the running sum in `map_total` overflows after writing
+For `map_total`, each input must be in the inclusive range
+`[-2^62, 2^62 - 1]` for doubling to succeed. A doubled integer is even,
+so adding one still fits in a signed 64-bit word. Armature can skip
+that check and test for overflow in the doubling and running sum
+together. The sum must fit at every step, even if later terms cancel.
+
+If the running sum in `map_total` overflows after writing
 element 2, the output includes element 2. If the multiplication for
 element 2 overflows, its store never happens. The
 [C example](../tests/store_loops.c) checks both outcomes and shows how to
@@ -5386,6 +5392,20 @@ for arch in x86_64 aarch64 riscv64; do
     echo "$arch passed"
 done
 ```
+
+To time the three store loops on the x86-64 host, reuse the object above.
+
+```bash
+scripts/run-linux-fixture.sh x86_64 target/time-stores -DTIME_STORES \
+    testing/vec_reduce.c target/x86_64-vec-reduce.o
+```
+
+The harness checks all nine functions first. It reports median CPU
+nanoseconds per element over nine samples after warm-up, alternating
+between declined and granted views. Each sample runs 201 calls over
+8,192 elements with starting indices cycling through 0, 1 and 2.
+These timings include the harness hooks and exclude compilation.
+Use a native host for timing. Emulation is useful for correctness checks.
 
 #### Check the spectral norm workload
 

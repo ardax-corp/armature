@@ -84,6 +84,50 @@ static int check(long start) {
     return 0;
 }
 
+#ifdef TIME_STORES
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+static int compare(const void *x, const void *y) {
+    double a = *(const double *)x, b = *(const double *)y;
+    return (a > b) - (a < b);
+}
+
+static int measure(void) {
+    enum { samples = 9, calls = 201 };
+    const char *names[] = {"scale", "map_total", "dot_keep"};
+    puts("kernel      declined    granted   (ns/element)");
+    for (int kernel = 0; kernel < 3; ++kernel) {
+        double times[2][samples];
+        double reference = 0;
+        for (int sample = 0; sample <= samples; ++sample) {
+            for (int j = 0; j < 2; ++j) {
+                enabled = (sample + j) % 2;
+                double result = 0;
+                clock_t start = clock();
+                for (int i = 0; i < calls; ++i) {
+                    if (kernel == 0) result += scale(CTX, out, left, 1.5, i % 3);
+                    else if (kernel == 1) result += map_total(CTX, out, integers, i % 3);
+                    else result += dot_keep(CTX, out, left, right, i % 3);
+                }
+                clock_t end = clock();
+                if (start == (clock_t)-1 || end <= start) return 10;
+                if (!sample && !j) reference = result;
+                if (result != reference) return 11;
+                // Starts 0, 1 and 2 occur equally often. Skip the warm-up.
+                if (sample) times[enabled][sample - 1] =
+                    1e9 * (end - start) / CLOCKS_PER_SEC / (calls * (n - 1));
+            }
+        }
+        for (int mode = 0; mode < 2; ++mode)
+            qsort(times[mode], samples, sizeof(double), compare);
+        printf("%-10s %9.3f %10.3f\n", names[kernel], times[0][samples / 2], times[1][samples / 2]);
+    }
+    return 0;
+}
+#endif
+
 int main(void) {
     for (long i = 0; i < n; ++i) {
         data[integers][i] = i % 23 - 10;
@@ -97,5 +141,9 @@ int main(void) {
             if (result) return result;
         }
     }
+#ifdef TIME_STORES
+    return measure();
+#else
     return 0;
+#endif
 }
