@@ -30,3 +30,16 @@ test("constructor failures carry only previously completed children") {
     assert!(blocks[1].nodes.len() == 1);
     assert!(blocks[1].nodes[0] == Node::Direct("p!bail", [0, 8, 9, 9, 9], w));
 }
+
+test("shorter arms pad both intermediate owners and allocation guards") {
+    let b = Source::new(1);
+    let w = Width::I64;
+    b.nodes.push(Node::Direct("!owners", [10], w));
+    b.outputs.push(OWNER_SNAPSHOT);
+    b.nodes.push(Node::Direct("p!bail", [0, 2, 10, 11], w));
+    b.outputs.push(12);
+    let blocks: Vec<Source> = [b];
+    empty_enum_guards(blocks, "p", 9, 3);
+    assert!(blocks[0].nodes[0] == Node::Direct("!owners", [10, 9, 9], w));
+    assert!(blocks[0].nodes[1] == Node::Direct("p!bail", [0, 2, 10, 11, 9], w));
+}

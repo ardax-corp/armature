@@ -175,9 +175,18 @@ fn empty_enum_guards(Vec<Source> blocks, string handler, int empty, int homes) {
                 arithmetic = arithmetic || reason_for(op, None) >= 0;
             }
             if let Node::Direct(key, args, w) = block.nodes[j] {
-                if key == handler + "!bail" && args.len() == 2 {
-                    for zero in zeros {
-                        args.push(zero);
+                // A shorter arm and an arithmetic snapshot between
+                // calls both use the same compact, child-ordered queue.
+                let size = if key == handler + "!bail" {
+                    homes + 2
+                } else if key == "!owners" {
+                    homes
+                } else {
+                    0
+                };
+                if args.len() < size {
+                    while args.len() < size {
+                        args.push(empty);
                     }
                     block.nodes[j] = Node::Direct(key, args, w);
                 }

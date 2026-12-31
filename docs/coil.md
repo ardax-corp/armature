@@ -3521,10 +3521,12 @@ parent. Do not release the placeholder returned by a failed call.
 
 The format 35 importer supports a sequence of 2 to 16 direct self calls
 followed by an enum allocation that consumes all children in call order.
-Each recursive arm must use the same number of children. Compute scalar
-arguments before beginning that sequence. Recycled slots, mixed payloads
-and partial transfers are unsupported here. The [wide fixture](../adapters/fixtures/wide_tree.coil)
-exercises all 16 fields.
+Each arm can have a different number of children. Up to 16 fields can
+mix children with scalar arguments or locally computed scalars. Scalar
+arithmetic between calls runs in source order. The importer checks that
+the ownership mask and field layout agree with the children. Recycled
+slots and partial transfers are unsupported here. The
+[wide fixture](../adapters/fixtures/wide_tree.coil) exercises all 16 fields.
 
 On Linux x86-64, the last command links the boxed functions to Coil’s
 allocator. A C driver reproduces the benchmark and compares its checksum
@@ -3656,6 +3658,44 @@ child. The [evaluator harness](../tests/eval.c) checks skipped branches,
 nested panic sites, arithmetic overflow and signed remainders.
 On Linux x86-64, `scripts/check-eval.sh --cross` also compares both builds
 against the original Coil program using all 64 trees over 200 rounds.
+
+### Build and evaluate expression trees
+
+To use both functions from the same object, select them together.
+The last command runs Coil’s original benchmark driver on Linux x86-64
+and compares its checksum with the native build.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/enum_payload_walk.coil -o target/expression_trees.ccoil
+scripts/archive-object.sh target/expression_trees.ccoil build,eval \
+    x86_64 target/expression_trees.o --coil-unwind report_panic --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-expression-trees \
+    tests/expression_trees.c target/expression_trees.o
+scripts/check-expression-runtime.sh target/expression_trees.o
+```
+
+Call `build(context, depth, seed)` with a nonnegative depth and a signed
+64-bit seed. Bound the depth to fit the native stack and available heap.
+Check the context for panic before using the returned handle. On success
+you own the root. Pass it to `eval(context, root, x, y)` as often as
+needed, checking for panic after each call. Release the root once with
+`coil_native_rc(context, root, 1)` when finished, including after an
+evaluation failure.
+
+The widest arm sets the cleanup queue width for the constructor.
+`Bin(op, left, right)` owns fields 1 and 2 (mask 6), while
+`If(condition, yes, no)` owns all three (mask 7). Both use three cleanup
+words. A failed binary allocation queues `[left, right, 0]`. Overflow
+while evaluating the third conditional child’s arguments queues
+`[condition, yes, 0]`. Copy and drain these words as described for
+[recursive enums](#build-a-recursive-enum).
+
+Run `scripts/check-expression-trees.sh --cross` to test allocation
+failures and checked arithmetic on x86-64, AArch64 and RV64. The
+[C harness](../tests/expression_trees.c) verifies the cleanup order,
+reference counts and results for a range of depths, seeds and inputs.
 
 ### Match an enum in a vector scan
 
