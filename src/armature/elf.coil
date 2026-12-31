@@ -998,6 +998,7 @@ impl Module {
 
     /// Release selected I64 call arguments in the order listed for each
     /// call. Argument positions are zero-based and must be distinct per call.
+    /// A result buffer takes position zero and cannot be released.
     pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
         return self.cleanup_calls(name, g, actions, Vec::new());
     }

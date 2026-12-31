@@ -772,7 +772,8 @@ fn main() {
 
 The caller must supply a valid function pointer matching the prototype.
 Protected calls accept I32, I64, F32, F64 and Bool argument slots.
-They can return any of those scalars, Void or a register pair.
+They can return any of those scalars, Void, a register pair or a
+[buffered result](#protect-a-call-with-a-result-buffer).
 Only I64 arguments can own resources. The frontend supplies the owners
 explicitly. An empty action list works like `Module.graph`.
 
@@ -852,14 +853,42 @@ and use `PairPlan.lower_call` before pushing the call into the block.
 Use the resulting call ID in cleanup actions. `ReleaseArg` positions count
 the lowered ABI slots, including padding. Use `ReleaseValue` for an
 independent handle to avoid computing its ABI position. Keep owners in
-separate I64 values. Packed calls and caller-provided result buffers
-remain unsupported at protected sites.
+separate I64 values. Packed calls remain unsupported at protected sites.
 
 [The pair example](../examples/pair_cleanup.coil) passes a two-word
 structure directly and through a function pointer with seven preceding
 integer arguments. Run `scripts/check-pair-cleanup.sh --cross` to verify
 both the normal return and the original exception on all three Linux
 targets.
+
+### Protect a call with a result buffer
+
+Use the [indirect struct result convention](calls.md#indirect-struct-results)
+for a large C return value. Pass the destination as the first I64 input
+and use the same result marker in the call and its prototype. For example,
+`Node::Direct("build", [dst, owner], Width::IndirectResult)` calls a C
+function taking one visible handle. To release that handle on exception,
+supply `new ReleaseArg(block, call, 1, "drop")` to `graph_cleanup_args`.
+
+Slot zero always counts, even on AArch64 where the destination does
+not use a normal argument register. The `OnUnwind` shorthand targets
+that slot and is rejected. Both cleanup APIs reject the destination's
+local value ID, including a repeat in another argument. The frontend
+must keep other aliases of the buffer out of the release list. Use
+`ReleaseValue` to protect a separate local owner.
+
+On success, the call returns the destination address in the IR. On a
+throw, treat the buffer as uninitialized. A callee writing to memory
+may already have written some fields. The cleanup releases only the
+owners you specified. On AAPCS64, the three- and four-element F32 and
+F64 homogeneous result markers use the same indexing. Their floating
+registers are copied into the destination only after a normal return.
+
+[The buffer example](../examples/buffer_cleanup.coil) forwards the
+caller's destination to a named function and uses a local stack slot
+for a callback. Run `scripts/check-buffer-cleanup.sh --cross` to check
+both calls on x86-64, AArch64 and RV64 and all four homogeneous returns
+on AArch64.
 
 ### Supply a landing pad in machine code
 

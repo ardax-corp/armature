@@ -379,8 +379,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    AArch64 and RV64. [Graph calls](docs/modules.md#stack-arguments-and-indirect-calls)
    can [release several arguments in order](docs/modules.md#release-several-arguments-on-unwind).
    Direct and indirect calls support stack arguments,
-   [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list)
-   and [pair returns](docs/modules.md#protect-a-call-that-returns-a-pair). Extend cleanup to result buffers and other target ABIs. Test native
+   [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list),
+   [pair returns](docs/modules.md#protect-a-call-that-returns-a-pair) and
+   [result buffers](docs/modules.md#protect-a-call-with-a-result-buffer).
+   Extend cleanup to other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** Reuse target code and relocations. Resolve symbols explicitly,

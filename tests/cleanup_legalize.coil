@@ -228,3 +228,57 @@ test("protected pair calls preserve ABI slots, result registers and pointer call
         }
     }
 }
+
+test("buffer calls reserve operand zero while preserving owner positions and pointer logs") {
+    let w = Width::I64;
+    for result in [
+        Width::IndirectResult,
+        Width::F32TripleResult,
+        Width::F32QuadResult,
+        Width::F64TripleResult,
+        Width::F64QuadResult,
+    ] {
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let b = Block::new([w, w, w, w]);
+            let log = new CallLog(Vec::new());
+            let proto = new Prototype([w, w, w, w, w, w, w, w, w, w], result);
+            // Repeat the output buffer as an ordinary parameter. Cleanup
+            // must reject either occurrence but allow the final stack owner.
+            let args: Vec<int> = [0, 1, 0, 1, 1, 1, 1, 1, 1, 2];
+            let call = b.push(Node::IndirectAt(3, args, proto, 70, log));
+            b.exit = Exit::Return(call);
+            let g = new Graph([b], result);
+            let m = Module::unwind(cpu);
+            let before = m.finish();
+            for slot in [0, 2] {
+                let bad = new ReleaseArg(0, call, slot, "bad");
+                assert!(m.graph_cleanup_args("invoke", g, [bad]).is_err());
+            }
+            let bad = new ReleaseValue(0, call, 0, "bad");
+            assert!(m.graph_cleanup_values("invoke", g, [bad]).is_err());
+            assert!(m.finish() == before && log.sites.len() == 0);
+            let actions: Vec<ReleaseArg> = [
+                new ReleaseArg(0, call, 1, "first"),
+                new ReleaseArg(0, call, 9, "last"),
+            ];
+            let local = new ReleaseValue(0, call, 2, "last");
+            if result != Width::IndirectResult && cpu != Native::Aapcs64 {
+                assert!(m.graph_cleanup_args("invoke", g, actions).is_err());
+                assert!(m.graph_cleanup_values("invoke", g, [local]).is_err());
+                assert!(m.finish() == before && log.sites.len() == 0);
+                continue;
+            }
+            let id = m.graph_cleanup_args("invoke", g, actions)?;
+            let sites = m.call_sites(id)?;
+            let (start, first) = sites[0];
+            let (_, last) = sites[1];
+            let (_, resume) = sites[2];
+            assert!(first == "first" && last == "last" && resume == "_Unwind_Resume");
+            let (key, pc) = log.sites[0];
+            assert!(key == 70 && pc < start);
+            let other = m.graph_cleanup_values("invoke_local", g, [local])?;
+            assert!(other != id && log.sites.len() == 2);
+            let _ = m.finish();
+        }
+    }
+}

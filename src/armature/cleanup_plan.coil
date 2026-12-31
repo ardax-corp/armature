@@ -5,6 +5,7 @@ use armature::ir::MAX_ARGUMENTS;
 use armature::ir::call_inputs;
 use armature::ir::call_result;
 use armature::ir::record_width;
+use armature::ir::buffer_result;
 use armature::ir::is_packed_call;
 use armature::ir::check_symbol;
 use armature::ir::Error;
@@ -21,6 +22,7 @@ class OnUnwind {
 }
 
 /// Release a zero-based argument position if the callee unwinds.
+/// The result buffer occupies slot zero when present and cannot be released.
 /// Actions for one call run in the order supplied by the caller.
 class ReleaseArg {
     pub block: int,
@@ -70,10 +72,24 @@ fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error
     // verification. A register pair result leaves those slots unchanged
     // and is captured by the normal call emitter after the protected PC.
     let result = call_result(node);
-    if !scalar(result) && !record_width(result) && result != Width::Void {
-        raise Error::Unsupported("unwind cleanup requires a scalar, pair or void result");
+    if buffer_result(result) {
+        // The ABI classifier validates target-specific homogeneous returns.
+        // All forms keep the storage pointer at index zero in Signature.args.
+        if args.len() == 0 || widths[args[0]] != Width::I64 {
+            raise Error::Unsupported("unwind cleanup requires an I64 result buffer");
+        }
+    } else if !scalar(result) && !record_width(result) && result != Width::Void {
+        raise Error::Unsupported("unsupported unwind cleanup result");
     }
     return Ok(());
+}
+
+// Match local IDs, not positions. Repeating the same pointer as an ordinary
+// argument must not permit either API to release the caller's storage.
+fn check_owner(Node node, Vec<int> args, int owner) {
+    if buffer_result(call_result(node)) && args[0] == owner {
+        raise Error::Unsupported("cannot release the result buffer on unwind");
+    }
 }
 
 fn checked(
@@ -102,6 +118,7 @@ fn checked(
         if pos < 0 || pos >= args.len() || widths[args[pos]] != Width::I64 {
             raise Error::Unsupported("unwind cleanup requires an I64 argument");
         }
+        check_owner(node, args, args[pos])?;
         if seen.len() > 0 {
             let word = pos >> 6;
             let mask = 1 << (pos & 63);

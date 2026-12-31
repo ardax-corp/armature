@@ -102,7 +102,7 @@ test("cleanup supports scalar pointer calls and keeps argument positions indepen
     assert!(log.sites.len() == 0);
 }
 
-test("cleanup rejects wide values, buffer returns and owners other than I64") {
+test("cleanup rejects wide values, result buffer owners and owners other than I64") {
     let w = Width::I64;
     let b = Block::new([w, Width::I32, Width::F64]);
     let wide = b.push(Node::WideConst(0, 0));
