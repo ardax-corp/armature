@@ -34,8 +34,9 @@ in-process interface. The [typed profile](handoff.md) implements
 the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
 calls (1.2, bit 1), two-field results (1.3, bit 2), by-value
 pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
-[scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5) and
-[local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6)
+[scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5),
+[local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6) and
+[opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -55,6 +56,39 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Opaque handle verification
+
+The optional [verifier](../adapters/coil/handles.coil) runs on logical
+IDs before pair expansion and optimization. It tracks one role per local
+value in the current block, and retains only parameter and edge roles
+for join checks. The cost is linear in values, operand uses and edge
+arguments. Each block starts with an explicit ownership contract, so a
+loop needs no iterative dataflow pass. Ordinary scalar groups skip these
+checks. Opaque handles become I64 operands in core IR. They carry no
+implicit uniqueness, alias or purity guarantees.
+
+The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
+The table counts dynamic operations during one `typed_attempt` call,
+excluding setup and teardown. A move to fresh storage on every append
+makes use of an old handle detectable. Arena reservations include the
+initial input. They do not measure heap allocations.
+
+| Appends | Retains | Releases | Uniqueness checks | Copy-on-write clones | Arena reservations |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 1 | 0 | 0 | 1 |
+| n from 1 to 31 | 1 | 2 | n | 1 | n + 2 |
+
+Both outcomes leave the caller's original vector unchanged with one
+owner. Success reads the final sum once. Injected failure skips the
+read and releases the same live owner. The next update transfers the
+caller's sole owner and requires no clone. Run
+`scripts/check-typed.sh --cross` after building the library to exercise
+both outcomes with optimization disabled and enabled. The script also
+recompiles the same fixture with every handle replaced by a raw I64
+and checks byte-for-byte object equality on all seven target profiles,
+with flags 0 and 3. This isolates the generated-code cost of verification.
+It does not measure compiler time or remove explicit runtime operations.
 
 ### Private local storage
 

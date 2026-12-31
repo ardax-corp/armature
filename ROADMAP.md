@@ -95,10 +95,11 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12),
    [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
    [aligned local storage](docs/handoff.md#local-stack-storage-17),
+   [checked opaque handles](docs/handoff.md#opaque-handles-18),
    [compact F32 pairs](docs/handoff.md#compact-f32-pairs-15),
    [two-field results](docs/handoff.md#two-field-results-13) and
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
-   [Managed records and ownership](docs/design.md#direct-coil-handoff)
+   [Managed records and conditional transfers](docs/design.md#direct-coil-handoff)
    remain a proposal for that interface.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)

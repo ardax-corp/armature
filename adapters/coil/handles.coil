@@ -1,0 +1,172 @@
+// Opaque ownership contracts belong to the handoff, before target ABI
+// expansion. Each owner is a distinct obligation even if its bits alias.
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::call_inputs;
+use armature::ir::operands;
+
+const OWNER = 8;
+
+const BORROW = 9;
+
+const MOVED = -1;
+
+const LENT = -2;
+
+// Keep one row of live values and one role per block/edge argument.
+// Explicit block parameters cut every loop, so no fixed point is needed.
+shared class Handles {
+    pub signatures: Vec<Vec<int>>,
+    pub results: Vec<int>,
+    pub pending: Vec<int>,
+    pub callee: int,
+    params: Vec<Vec<int>>,
+    edges: Vec<(int, int, Vec<int>)>,
+    roles: Vec<int>,
+    live: int,
+}
+
+impl Handles {
+    pub static fn new() -> Handles {
+        return new Handles([], [], [], -1, [], [], [], 0);
+    }
+
+    pub fn begin(int index, int block) {
+        if block == 0 {
+            self.params.clear();
+            self.edges.clear();
+            self.pending = self.signatures[index];
+        }
+        self.params.push(self.pending);
+        self.roles.clear();
+        self.live = 0;
+        for role in self.pending {
+            self.roles.push(role);
+            if role == OWNER {
+                self.live += 1;
+            }
+        }
+        self.pending = [];
+    }
+
+    fn scalar(int id) -> Result<unit, string> {
+        if id >= 0 && id < self.roles.len() && self.roles[id] != 0 {
+            raise "expected scalar, received handle at value " + id.show();
+        }
+        return Ok(());
+    }
+
+    // call() already checked every operand ID and the signature arity.
+    pub fn instruction(Node node) -> Result<unit, string> {
+        if let Some(inputs) = call_inputs(node) {
+            let (pointer, args) = inputs;
+            self.scalar(pointer)?;
+            let expected = self.signatures[self.callee];
+            for i in 0..args.len() {
+                let v = args[i];
+                let role = self.roles[v];
+                if expected[i] == OWNER && role == OWNER {
+                    self.roles[v] = MOVED;
+                    self.live -= 1;
+                } else if expected[i] == BORROW && (role == OWNER || role == LENT) {
+                    // Forbid borrowing and consuming the same obligation
+                    // in one call, regardless of argument order.
+                    self.roles[v] = LENT;
+                } else if role != expected[i] {
+                    raise "ownership mismatch at call argument " + i.show() + " value " + v.show();
+                }
+            }
+            for v in args {
+                if self.roles[v] == LENT {
+                    self.roles[v] = OWNER;
+                }
+            }
+            let result = self.results[self.callee];
+            if result == OWNER {
+                self.live += 1;
+            }
+            self.roles.push(result);
+        } else {
+            let (a, b) = operands(node);
+            self.scalar(a)?;
+            self.scalar(b)?;
+            self.roles.push(0);
+        }
+        return Ok(());
+    }
+
+    fn edge(int block, Edge edge) -> Result<unit, string> {
+        let row: Vec<int> = Vec::with_capacity(edge.args.len());
+        let remaining = self.live;
+        for v in edge.args {
+            if v < 0 || v >= self.roles.len() || self.roles[v] == MOVED {
+                raise "invalid or consumed edge value " + v.show();
+            }
+            let role = self.roles[v];
+            row.push(role);
+            if role == OWNER {
+                self.roles[v] = MOVED;
+                remaining -= 1;
+            }
+        }
+        if remaining != 0 {
+            raise "untransferred owner on edge to block " + edge.target.show();
+        }
+        for i in 0..row.len() {
+            if row[i] == OWNER {
+                self.roles[edge.args[i]] = OWNER;
+            }
+        }
+        self.edges.push((block, edge.target, row));
+        return Ok(());
+    }
+
+    pub fn finish(int index, int block, Exit exit) -> Result<unit, string> {
+        match exit {
+            Exit::Jump(e) => {
+                return self.edge(block, e);
+            },
+            Exit::Branch(cond, yes, no) => {
+                self.scalar(cond)?;
+                self.edge(block, yes)?;
+                return self.edge(block, no);
+            },
+            Exit::Return(v) => {
+                if v < 0 || v >= self.roles.len() || self.roles[v] != self.results[index] {
+                    raise "ownership mismatch at return value " + v.show();
+                }
+                if self.roles[v] == OWNER {
+                    self.live -= 1;
+                }
+            },
+            Exit::Trap(r, s) => {
+                self.scalar(r)?;
+                self.scalar(s)?;
+            },
+            Exit::TrapAt(r, s, _, _) => {
+                self.scalar(r)?;
+                self.scalar(s)?;
+            },
+            Exit::Unset => {},
+        }
+        if self.live != 0 {
+            raise "unreleased owner at exit";
+        }
+        return Ok(());
+    }
+
+    // The graph verifier has checked target indices and arities.
+    pub fn verify() -> Result<unit, string> {
+        for edge in self.edges {
+            let (source, target, row) = edge;
+            for i in 0..row.len() {
+                if self.params[target][i] != row[i] {
+                    raise "ownership mismatch from block " + source.show() + " to block " +
+                          target.show() + " argument " + i.show();
+                }
+            }
+        }
+        return Ok(());
+    }
+}

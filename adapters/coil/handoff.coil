@@ -1,5 +1,6 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
+use coil::handles::Handles;
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
@@ -156,6 +157,7 @@ shared class Input {
     callbacks: Option<CallLog>,
     plans: Vec<Option<PairPlan>>,
     next_plan: Option<PairPlan>,
+    handles: Option<Handles>,
 }
 
 impl Input {
@@ -178,6 +180,15 @@ impl Input {
 
     fn value_type(bool result, bool pair) -> Result<Width, string> {
         let tag = self.word()?;
+        if tag == 8 || tag == 9 {
+            if self.handles.is_none() {
+                raise "handle type requires ARM_FEATURE_HANDLES";
+            }
+            if self.value >= 0 || (result && tag == 9) {
+                raise "cannot construct a handle constant or return a borrow";
+            }
+            return Ok(Width::I64);
+        }
         if tag == 6 && result && (self.features & 2) != 0 {
             return Ok(Width::Void);
         }
@@ -219,7 +230,20 @@ impl Input {
         let n = self.count(MAX_ARGUMENTS)?;
         let result: Vec<Width> = Vec::with_capacity(n);
         for i in 0..n {
+            let start = self.at;
             result.push(self.value_type(false, block)?);
+            if let Some(h) = self.handles {
+                let tag = self.data.at(start).read();
+                h
+                    .pending
+                    .push(
+                        if tag == 8 || tag == 9 {
+                            tag
+                        } else {
+                            0
+                        },
+                    );
+            }
         }
         return Ok(result);
     }
@@ -243,8 +267,14 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~127) != 0 {
+        if (features & ~255) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 128) != 0 {
+            if minor < 8 || (features & 2) == 0 {
+                raise "handles require typed version 1.8 and ARM_FEATURE_FFI";
+            }
+            self.handles = Some(Handles::new());
         }
         if (features & 64) != 0 && (minor < 7 || (features & 32) == 0) {
             raise "local slots require typed version 1.7 and ARM_FEATURE_MEMORY";
@@ -293,8 +323,22 @@ impl Input {
             }
             let _ = seen.insert(name);
             self.function = name;
+            let start = self.at;
             let result = self.value_type(true, true)?;
             let params = self.params((features & 8) != 0)?;
+            if let Some(h) = self.handles {
+                h
+                    .results
+                    .push(
+                        if self.data.at(start).read() == 8 {
+                            8
+                        } else {
+                            0
+                        },
+                    );
+                h.signatures.push(h.pending);
+                h.pending = [];
+            }
             if (features & 8) != 0 {
                 let plan = match plan_pairs(spec.abi, params) {
                     Ok(value) => value,
@@ -320,6 +364,9 @@ impl Input {
         let index = self.word()?;
         if index < 0 || index >= self.names.len() {
             raise "unknown callee " + index.show();
+        }
+        if let Some(h) = self.handles {
+            h.callee = index;
         }
         let sig = self.signatures[index];
         let args = self.args()?;
@@ -569,6 +616,9 @@ impl Input {
             } else {
                 self.params(true)?
             };
+            if let Some(h) = self.handles {
+                h.begin(index, i);
+            }
             let b = Block::new(params);
             widths.clear();
             for w in params {
@@ -582,6 +632,9 @@ impl Input {
             for j in 0..count {
                 self.value = widths.len();
                 let node = self.instruction(widths)?;
+                if let Some(h) = self.handles {
+                    h.instruction(node)?;
+                }
                 let compact = if (self.features & 16) != 0 {
                     compact_operand(node, widths)
                 } else {
@@ -631,10 +684,16 @@ impl Input {
                 }
                 // The core represents unit as I64 zero. Keep the synthetic
                 // value local to this block, outside the input ID space.
+                if let Some(h) = self.handles {
+                    h.finish(index, i, Exit::Unset)?;
+                }
                 let unit = b.push(Node::Const(Width::I64, 0));
                 b.exit = Exit::Return(unit);
             } else {
                 let exit = self.terminator(tag, sig.result)?;
+                if let Some(h) = self.handles {
+                    h.finish(index, i, exit)?;
+                }
                 if expanded {
                     for v in exit_inputs(exit) {
                         if v < 0 || v >= ids.len() {
@@ -677,6 +736,9 @@ impl Input {
             }
         }
         self.block = -1;
+        if let Some(h) = self.handles {
+            h.verify()?;
+        }
         if self.plans.len() != 0 {
             if let Some(plan) = self.plans[index] {
                 return Ok(plan.lower_entry(graph));
@@ -767,6 +829,7 @@ fn compile_typed(
         None,
         None,
         Vec::new(),
+        None,
         None,
     );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {

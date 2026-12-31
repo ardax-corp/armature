@@ -60,6 +60,50 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+static const char handle_names[] =
+    "typed_push,typed_attempt,typed_apply,host_unique,host_copy,host_release,host_push,"
+    "host_retain,host_sum";
+// Compare with identical operations and raw ABI words, without verification.
+static coil_handle compile_handles(const char *target, int flags, int checked) {
+    int owner = checked ? ARM_OWNER : ARM_I64;
+    int borrow = checked ? ARM_BORROW : ARM_I64;
+    int64_t handles[] = {
+        ARM_HANDLE_HEADER(3, 6),
+        owner, 2, owner, ARM_I32,
+        ARM_I32, 3, borrow, ARM_I32, ARM_BOOL,
+        owner, 2, owner, ARM_I64,
+        ARM_BOOL, 1, borrow,
+        owner, 1, borrow,
+        ARM_VOID, 1, owner,
+        owner, 2, owner, ARM_I32,
+        owner, 1, borrow,
+        ARM_I32, 1, borrow,
+
+        // Move the original or its private copy to a common update block.
+        3, 1, ARM_CALL, 3, 1, 0,
+              ARM_BRANCH, 2, 2, 2, 0, 1, 1, 2, 0, 1,
+           2, owner, ARM_I32, 2, ARM_CALL, 4, 1, 0, ARM_CALL, 5, 1, 0,
+              ARM_JUMP, 2, 2, 2, 1,
+           2, owner, ARM_I32, 1, ARM_CALL, 6, 2, 0, 1, ARM_RETURN, 2,
+
+        // Retain a borrow, move the current owner around a loop, and clean
+        // up on both success and injected failure. Never reuse the old ID.
+        6, 1, ARM_CALL, 7, 1, 0, ARM_JUMP, 1, 3, 3, 1, 2,
+           3, owner, ARM_I32, ARM_BOOL, 0,
+              ARM_BRANCH, 1, 2, 3, 0, 1, 2, 3, 2, 0, 2,
+           3, owner, ARM_I32, ARM_BOOL, 3, ARM_CALL, 0, 2, 0, 1,
+              ARM_CONST, ARM_I32, 1, ARM_SUB, 1, 4, ARM_JUMP, 1, 3, 3, 5, 2,
+           2, owner, ARM_BOOL, 0, ARM_BRANCH, 1, 4, 1, 0, 5, 1, 0,
+           1, owner, 2, ARM_CALL, 5, 1, 0, ARM_CONST, ARM_I32, -1, ARM_RETURN, 2,
+           1, owner, 2, ARM_CALL, 8, 1, 0, ARM_CALL, 5, 1, 0, ARM_RETURN, 1,
+
+        // Acquire another owner via a callback before releasing the input.
+        1, 2, ARM_INDIRECT, 1, 7, 1, 0, ARM_CALL, 5, 1, 0, ARM_RETURN, 2,
+    };
+    if (!checked) handles[3] &= ~ARM_FEATURE_HANDLES;
+    return armature_compile_typed_v1(target, handle_names, handles, COUNT(handles), flags);
+}
+
 #define TAGGED ARM_PAIR(ARM_I32, ARM_F32)
 #define FLIPPED ARM_PAIR(ARM_F32, ARM_I32)
 #define FLOATS ARM_PAIR(ARM_F32, ARM_F32)
@@ -322,6 +366,62 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_handles(void) {
+    int64_t identity[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER, 1, 0, ARM_RETURN, 0};
+    identity[2] = 7;
+    reject("x", identity, COUNT(identity), "version 1.8");
+    identity[2] = 8;
+    identity[3] = ARM_FEATURE_HANDLES;
+    reject("x", identity, COUNT(identity), "ARM_FEATURE_FFI");
+    identity[3] = ARM_FEATURE_FFI;
+    reject("x", identity, COUNT(identity), "ARM_FEATURE_HANDLES");
+    identity[3] |= ARM_FEATURE_HANDLES;
+    identity[9] = ARM_BORROW;
+    reject("x", identity, COUNT(identity), "ownership mismatch at return");
+    identity[7] = ARM_BORROW;
+    reject("x", identity, COUNT(identity), "return a borrow");
+    int64_t leak[] = {ARM_HANDLE_HEADER(1, 0), ARM_VOID, 1, ARM_OWNER, 1, 0, ARM_RETURN_VOID};
+    reject("x", leak, COUNT(leak), "unreleased owner");
+    int64_t trap[] = {ARM_HANDLE_HEADER(1, 0), ARM_VOID, 2, ARM_OWNER, ARM_I64,
+                      1, 0, ARM_TRAP, 1, 1};
+    reject("x", trap, COUNT(trap), "unreleased owner");
+    int64_t forged[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 0,
+                        1, 1, ARM_CONST, ARM_OWNER, 0, ARM_RETURN, 0};
+    reject("x", forged, COUNT(forged), "handle constant");
+    int64_t arithmetic[] = {ARM_HANDLE_HEADER(1, 0), ARM_I64, 1, ARM_BORROW,
+                            1, 1, ARM_ADD, 0, 0, ARM_RETURN, 1};
+    reject("x", arithmetic, COUNT(arithmetic), "expected scalar");
+    int64_t address[] = {ARM_HANDLE_HEADER(1, 0), ARM_I64, 1, ARM_BORROW,
+                         1, 1, ARM_LOAD, ARM_I64, 0, 0, ARM_RETURN, 1};
+    address[3] |= ARM_FEATURE_MEMORY;
+    reject_flags("x", address, COUNT(address), "expected scalar", ARM_ALLOW_MEMORY);
+    int64_t callback[] = {ARM_HANDLE_HEADER(1, 1), ARM_VOID, 1, ARM_BORROW, ARM_VOID, 0,
+                          1, 1, ARM_INDIRECT, 0, 1, 0, ARM_RETURN_VOID};
+    reject("x,y", callback, COUNT(callback), "expected scalar");
+    int64_t expired[] = {ARM_HANDLE_HEADER(1, 1), ARM_OWNER, 1, ARM_OWNER, ARM_VOID, 1, ARM_OWNER,
+                         1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN, 0};
+    reject("x,drop", expired, COUNT(expired), "ownership mismatch at return");
+    int64_t twice[] = {ARM_HANDLE_HEADER(1, 1), ARM_VOID, 1, ARM_OWNER, ARM_VOID, 1, ARM_OWNER,
+                       1, 2, ARM_CALL, 1, 1, 0, ARM_CALL, 1, 1, 0, ARM_RETURN_VOID};
+    reject("x,drop", twice, COUNT(twice), "ownership mismatch at call");
+    int64_t alias[] = {ARM_HANDLE_HEADER(1, 1), ARM_VOID, 1, ARM_OWNER,
+                       ARM_VOID, 2, ARM_BORROW, ARM_OWNER,
+                       1, 1, ARM_CALL, 1, 2, 0, 0, ARM_RETURN_VOID};
+    reject("x,y", alias, COUNT(alias), "ownership mismatch at call");
+    alias[12] = ARM_OWNER;
+    alias[13] = ARM_BORROW;
+    reject("x,y", alias, COUNT(alias), "ownership mismatch at call");
+    int64_t edge[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER,
+                      2, 0, ARM_JUMP, 1, 2, 0, 0, 2, ARM_OWNER, ARM_OWNER, 0, ARM_RETURN, 0};
+    reject("x", edge, COUNT(edge), "consumed edge value");
+    int64_t join[] = {ARM_HANDLE_HEADER(1, 0), ARM_I64, 1, ARM_OWNER,
+                      2, 0, ARM_JUMP, 1, 1, 0, 1, ARM_I64, 0, ARM_RETURN, 0};
+    reject("x", join, COUNT(join), "ownership mismatch from block 0 to block 1");
+    int64_t dropped[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 2, ARM_OWNER, ARM_BOOL,
+                         2, 0, ARM_BRANCH, 1, 1, 1, 0, 1, 0, 1, ARM_OWNER, 0, ARM_RETURN, 0};
+    reject("x", dropped, COUNT(dropped), "untransferred owner");
+}
+
 static void invalid_slots(void) {
     reject(slot_names, slots, COUNT(slots), "ARM_ALLOW_MEMORY");
     int64_t local[] = {ARM_TYPED_HEADER(1), ARM_I64, 0,
@@ -392,6 +492,7 @@ static void invalid_memory(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_handles();
     invalid_slots();
     invalid_memory();
     reject("x", NULL, 1, "nonempty");
@@ -402,7 +503,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 128;
+    tiny[3] = 256;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -619,6 +720,10 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "handles")) {
+        h = compile_handles(argv[1], flags, 1);
+    } else if (!strcmp(argv[3], "handles-raw")) {
+        h = compile_handles(argv[1], flags, 0);
     } else if (!strcmp(argv[3], "division")) {
         assert(division[55] == ARM_INDIRECT && division[62] == ARM_TRAP);
         h = armature_compile_typed_debug_v1(argv[1], division_symbols, division, COUNT(division),

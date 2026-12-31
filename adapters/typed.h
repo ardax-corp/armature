@@ -50,6 +50,13 @@
                       ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_F32_PAIRS | ARM_FEATURE_MEMORY | \
                       ARM_FEATURE_SLOTS), 0, (defs), (imports)
 
+/* v1.8 opaque handles. No memory permission or object layout required. */
+#define ARM_FEATURE_HANDLES 128
+#define ARM_HANDLE_HEADER(defs, imports) \
+    0x41524d54, 1, 8, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES), \
+    0, (defs), (imports)
+enum arm_handle { ARM_OWNER = 8, ARM_BORROW = 9 };
+
 enum arm_scalar {
     ARM_BOOL = 1, ARM_I32, ARM_I64, ARM_F32, ARM_F64, ARM_VOID /* signature result only */
 };

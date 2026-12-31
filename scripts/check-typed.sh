@@ -45,11 +45,14 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/memory.o"
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
+        "$work/host" "$arch" "$flags" handles >"$work/handles.o"
+        "$work/host" "$arch" "$flags" handles-raw >"$work/handles-raw.o"
+        cmp "$work/handles.o" "$work/handles-raw.o"
         "$work/host" "$arch" "$flags" division >"$work/division.o"
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact memory slots; do
+            for group in args pairs compact memory slots handles; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -79,6 +82,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             run_memory "$arch" memory "$flags"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
@@ -87,11 +91,13 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         if [[ $arch != *-* && $flags == 0 ]]; then
             # Compare flags 0 and 1 so both objects omit unwind prologues.
             "$work/host" "$arch" 1 slots >"$work/slots-opt.o"
+            "$work/host" "$arch" 1 handles >"$work/handles-opt.o"
             "$work/host" "$arch" 1 memory >"$work/memory-opt.o"
             "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
             if (( execute )); then
                 run_memory "$arch" memory-opt 1
                 scripts/run-linux-fixture.sh "$arch" "$work/slots-opt" tests/typed_slot_run.c "$work/slots-opt.o"
+                scripts/run-linux-fixture.sh "$arch" "$work/handles-opt" tests/typed_handle_run.c "$work/handles-opt.o"
                 scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
             fi
             python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o" \

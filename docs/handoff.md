@@ -1,19 +1,20 @@
 # Typed input from C
 
-Use this experimental version 1.7 profile to compile a group of
+Use this experimental version 1.8 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
-[local stack storage](#local-stack-storage-17) and hard traps.
+[local stack storage](#local-stack-storage-17),
+[opaque handles](#opaque-handles-18) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
 
 The [FFI extension](#c-imports-and-callbacks-12) supports C imports,
-callbacks and void results. This profile has no managed references,
-implicit cleanup or required language runtime.
+callbacks and void results. Hosts can supply their own object operations
+through ordinary imports. There is no implicit cleanup or required language runtime.
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 Use the [format 35 bridge](coil.md#compile-in-process-on-linux)
@@ -533,6 +534,72 @@ requires consistent field types and offsets. Passing the address to a
 callback, as above, keeps the object in memory. See [field promotion](typed.md#promoting-stack-fields-to-ssa)
 for eligibility. Plan for the unoptimized frame when supporting both modes.
 
+## Opaque handles (1.8)
+
+Use `ARM_HANDLE_HEADER(defs, imports)` to check ownership of opaque
+runtime values. The header selects minor 8 and the scalar, FFI and
+handle extensions. For a custom header, `ARM_FEATURE_HANDLES` (mask 128)
+requires `ARM_FEATURE_FFI`. No memory permission is needed to pass a
+handle. The runtime ID stays zero because only the host knows the object
+layout and lifetime operations.
+
+Each handle uses one 64-bit integer argument or result on the supported
+targets. A host may use a pointer or a 64-bit token. Agree on the
+representation, runtime and concrete resource type at both ends. The
+reader checks the following obligations before optimization.
+
+| Declaration | Caller | Callee |
+| --- | --- | --- |
+| `ARM_OWNER` parameter | Give up one owner on entry | Transfer, return or release it exactly once on every path |
+| `ARM_BORROW` parameter | Keep an owner live for the entire call | Use it during this call only. Retain explicitly to keep a new owner |
+| `ARM_OWNER` result | Receive a new obligation | Transfer one live owner to the caller |
+
+For example, define `Handle replace(Handle owned, Handle borrowed)`
+to acquire the second handle before releasing the first. The caller
+must provide independent lifetime guarantees for the two arguments.
+Replace the array in [Build a host](#build-a-host) with the following
+and pass `"replace,retain,release"` as the symbol list.
+
+```c
+    int64_t words[] = {
+        ARM_HANDLE_HEADER(1, 2),
+        ARM_OWNER, 2, ARM_OWNER, ARM_BORROW,
+        ARM_OWNER, 1, ARM_BORROW,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 2,
+        ARM_CALL, 1, 1, 1, // retain(borrowed) produces owner 2
+        ARM_CALL, 2, 1, 0, // release(owned) consumes owner 0
+        ARM_RETURN, 2
+    };
+```
+
+Link with `Handle retain(Handle)` and `void release(Handle)`. The host
+implements these operations. Even when two owners carry identical bits,
+each requires a separate transfer or release. A call may borrow the same
+owner multiple times but cannot also consume it. An owned argument is
+consumed unconditionally. For a fallible operation that preserves its
+input on failure, borrow during the check and perform the transfer only
+on the success edge. Represent failures with explicit branches. Release
+all outstanding owners before a trap, including before a reporting call
+that might never return.
+
+Declare handle roles again on block parameters. Transfer each live owner
+once on **each** outgoing edge, including backedges. A borrow can be
+omitted when dead or forwarded as a borrow. A branch may move the same
+owner down both alternatives because only one executes. Returning a
+borrow, forging a handle constant, using handles as raw memory addresses,
+packing them into pairs and passing them as ordinary I64 values are
+rejected. Use a host function to inspect or update the object. Reacquire
+any raw interior address after an operation that could invalidate it.
+The reader cannot verify host implementations, raw pointer aliases,
+uniqueness, foreign exceptions or cleanup inside imports.
+
+The [producer](../tests/typed_host.c) and [test runtime](../tests/typed_handle_run.c)
+implement vector updates with a runtime uniqueness check. A shared input
+requires a private copy. Each append consumes its input and returns a
+different handle. The loop releases the latest owner on success and on
+an injected failure. See the [measured counts](design.md#opaque-handle-verification).
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -571,7 +638,7 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
-To run the slot, memory and record tests on another host, set
+To run the handle, slot, memory and record tests on another host, set
 `ARMATURE_TYPED_FIXTURES=target/typed-fixtures` when running
 `scripts/check-typed.sh` on Linux. Copy that directory to the same
 location in a checkout on the destination machine. Run
