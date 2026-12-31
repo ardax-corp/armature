@@ -1,4 +1,6 @@
 use armature::fp::scalar_plan;
+use armature::fp::stack_relay;
+use armature::darwin::scalar_target as apple;
 use armature::Code;
 use armature::fp::move_floats;
 use armature::stack::FIRST_SLOT;
@@ -459,4 +461,45 @@ test("a later call keeps the earlier record live in both banks") {
     let _ = f.push(Node::Direct("tick", [], Width::F64Pair));
     let live = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output])?;
     assert!(live.regs[f.output] >= 0 && live.gp[f.output] >= 0);
+}
+
+test("incoming stack slots are read-only sources for a single forwarding call") {
+    let i = Width::I64;
+    let d = Width::F64;
+    let m = native_machine(Native::SystemV64);
+    let t = x86(m);
+    let f = Function::new([i, i, i, i, i, i, i, i, i, i, d], d);
+    f.output = f.push(Node::Call(9, [8, 8, 2, 1, 4, 5, 7, 0, 10], d));
+    let sig = t.abi.classify(f.params, f.result)?;
+    if let Some(body) = stack_relay(m, t, f, verify(f)?, sig)? {
+        assert!(body.bytes == generate(new SystemV(), f)?);
+    } else {
+        raise "expected a stack relay";
+    }
+    let _ = f.push(Node::Direct("tick", [], i));
+    let ordinary = stack_relay(m, t, f, verify(f)?, sig)?;
+    assert!(ordinary.is_none());
+}
+
+test("stack relays decline inputs requiring normalization or bank transfers") {
+    let i = Width::I64;
+    let d = Width::F64;
+    let m = native_machine(Native::Aapcs64);
+    let t = apple(m);
+    for w in [Width::I32, Width::Bool] {
+        let f = Function::new([i, i, i, i, i, i, i, i, w], d);
+        f.output = f.push(Node::Call(0, [8], d));
+        let sig = t.abi.classify(f.params, f.result)?;
+        let narrow = stack_relay(m, t, f, verify(f)?, sig)?;
+        assert!(narrow.is_none());
+    }
+    let r = native_machine(Native::Lp64d);
+    let u = rv(r);
+    let g = Function::new([d, d, d, d, d, d, d, d, d, i, i, i, i, i, i, i, i], d);
+    g.output = g.push(Node::Call(16, [8], d));
+    let sig = u.abi.classify(g.params, g.result)?;
+    assert!(matches!(Location::Integer(_), sig.args[8]));
+    assert!(matches!(Location::Stack(_), sig.args[16]));
+    let fallback = stack_relay(r, u, g, verify(g)?, sig)?;
+    assert!(fallback.is_none());
 }

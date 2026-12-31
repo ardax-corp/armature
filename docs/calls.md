@@ -1153,6 +1153,21 @@ registers holding values needed after the call need a save and reload.
 For the `apply` example above, x86-64 saves and restores `x` once. AArch64
 also saves and restores its link register.
 
+### Forwarding incoming stack arguments
+
+A single-block wrapper that returns the result of its only call can
+read incoming arguments directly from the caller’s stack. This applies
+to direct calls and callbacks in the scalar ABI classifier. The callback
+address can itself come from the stack. You can repeat or reorder
+arguments. The wrapper writes into a separate outgoing area and never
+overwrites incoming slots. It still makes a normal call and returns,
+so the call site remains available for debugging and unwinding.
+
+This shortcut requires at least one stack argument and a non-void
+result returned in registers. Narrow or unaligned incoming slots,
+stacked booleans and floating inputs passed through integer registers
+use ordinary parameter lowering. No producer option is required.
+
 ## Preserved registers
 
 Functions containing floats currently save live volatile registers at each

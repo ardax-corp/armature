@@ -102,29 +102,35 @@ static int64_t compact[] = {
 #define SEVEN_SIG ARM_I64, 9, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, WORDS, ARM_I64
 #define FP_SIG ARM_F64, 9, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, ARM_F64, DOUBLES, ARM_F64
 static const char arg_names[] =
-    "typed_mix,typed_map,typed_five,typed_seven,typed_fp,typed_repeat,"
-    "host_mix,host_five,host_seven,host_fp";
+    "typed_mix,typed_map,typed_five,typed_seven,typed_fp,typed_repeat,typed_shuffle,"
+    "host_mix,host_five,host_seven,host_fp,shuffle_signature";
 static int64_t pair_args[] = {
-    ARM_PAIR_ARGS_HEADER(6, 4),
+    ARM_PAIR_ARGS_HEADER(7, 5),
     MIX_SIG, ITEM, 3, ARM_I64, ITEM, REVERSED, FIVE_SIG, SEVEN_SIG, FP_SIG,
     ITEM, 2, ARM_I32, ITEM,
+    ARM_BOOL, 19, EIGHT(ARM_I64), EIGHT(ARM_F32), ARM_I64, ARM_F32, ARM_I64,
     MIX_SIG, FIVE_SIG, SEVEN_SIG, FP_SIG,
+    ARM_BOOL, 18, EIGHT(ARM_I64), EIGHT(ARM_F32), ARM_I64, ARM_F32,
 
     1, 7, ARM_FIELD, 0, 0, ARM_FIELD, 1, 1, ARM_ADD, 2, 3,
           ARM_FIELD, 0, 1, ARM_FIELD, 1, 0, ARM_FSUB, 5, 6,
           ARM_MAKE_PAIR, 4, 7, ARM_RETURN, 8,
     // Preserve the second input and the callback across a named call.
-    1, 3, ARM_CALL, 6, 2, 1, 2, ARM_INDIRECT, 0, 6, 2, 3, 2,
+    1, 3, ARM_CALL, 7, 2, 1, 2, ARM_INDIRECT, 0, 7, 2, 3, 2,
           ARM_CALL, 0, 2, 4, 2, ARM_RETURN, 5,
     // Permute the scalars while the record straddles a register boundary.
-    1, 1, ARM_CALL, 7, 7, 6, 1, 2, 3, 4, 5, 0, ARM_RETURN, 7,
-    1, 1, ARM_CALL, 8, 9, 8, 1, 2, 3, 4, 5, 6, 7, 0, ARM_RETURN, 9,
+    1, 1, ARM_CALL, 8, 7, 6, 1, 2, 3, 4, 5, 0, ARM_RETURN, 7,
     1, 1, ARM_CALL, 9, 9, 8, 1, 2, 3, 4, 5, 6, 7, 0, ARM_RETURN, 9,
+    1, 1, ARM_CALL, 10, 9, 8, 1, 2, 3, 4, 5, 6, 7, 0, ARM_RETURN, 9,
     // Only external entry decodes the pair. Backedges pass the updated ID.
     2, 7, ARM_CONST, ARM_I32, 1, ARM_SUB, 0, 2, ARM_FIELD, 1, 0,
           ARM_CONST, ARM_I64, 3, ARM_ADD, 4, 5, ARM_FIELD, 1, 1, ARM_MAKE_PAIR, 6, 7,
           ARM_BRANCH, 0, 0, 2, 3, 8, 1, 1, 1,
        1, ITEM, 0, ARM_RETURN, 0,
+    // Both banks overflow. Load the pointer from the final incoming
+    // slot and duplicate stack values while swapping register pairs.
+    1, 1, ARM_INDIRECT, 18, 11, 18, 16,16,3,2,4,5,6,7, 17,17,11,10,12,13,14,15, 0,8,
+       ARM_RETURN, 19,
 };
 
 static const char pair_names[] =
@@ -458,11 +464,15 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[3], "compact-plain")) {
         h = armature_compile_typed_v1(argv[1], compact_names, compact, COUNT(compact), flags);
     } else if (!strcmp(argv[3], "args")) {
-        assert(pair_args[147] == ARM_CALL && pair_args[152] == ARM_INDIRECT);
+        assert(pair_args[188] == ARM_CALL && pair_args[193] == ARM_INDIRECT);
+        assert(pair_args[293] == ARM_INDIRECT);
         h = armature_compile_typed_debug_v1(argv[1], arg_names, pair_args, COUNT(pair_args), flags,
-                                           "1\t147\t10\t1\targs.coil\n"
-                                           "1\t152\t11\t1\targs.coil\n"
-                                           "1\t158\t12\t1\targs.coil\n");
+                                           "1\t188\t10\t1\targs.coil\n"
+                                           "1\t193\t11\t1\targs.coil\n"
+                                           "1\t199\t12\t1\targs.coil\n"
+                                           "6\t293\t13\t1\targs.coil\n");
+    } else if (!strcmp(argv[3], "args-plain")) {
+        h = armature_compile_typed_v1(argv[1], arg_names, pair_args, COUNT(pair_args), flags);
     } else if (!strcmp(argv[3], "pairs")) {
         h = armature_compile_typed_v1(argv[1], pair_names, pairs, COUNT(pairs), flags);
     } else if (!strcmp(argv[3], "ffi")) {

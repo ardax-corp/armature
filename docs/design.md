@@ -74,14 +74,14 @@ an additional helper call.
 
 | Target | `typed_swap32` bytes | `typed_gp32` bytes | `typed_fp32` bytes |
 | --- | ---: | ---: | ---: |
-| x86-64 | 88 → 31 | 882 → 90 | 288 → 42 |
+| x86-64 | 88 → 31 | 882 → 53 | 288 → 42 |
 | AArch64 | 88 → 32 | 248 → 52 | 292 → 44 |
 | RV64 | 120 → 60 | 316 → 56 | 344 → 40 |
 
 For the x86-64 integer pressure case the instruction count falls from
-188 to 20. Explicit RSP references fall from 132 to 18. This static
-count includes frame adjustments. The optimized wrapper still copies
-stack arguments and leaves the result in RAX.
+188 to 12. Explicit RSP references fall from 132 to 10. This static
+count includes frame adjustments. The optimized wrapper copies
+stack arguments directly into outgoing slots and leaves the result in RAX.
 
 After [building the library](handoff.md#build-a-host), run
 `scripts/check-typed.sh --cross` to execute both forms and check their
@@ -112,10 +112,10 @@ operand for the result. This leaves only an add, a subtract and a
 return on RV64. AArch64 still transfers floating fields between
 integer and floating-point registers to meet the calling convention.
 
-The table compares Linux objects from `77e2bde` with these changes.
+The table compares Linux objects from `77e2bde` and `cd6bdb5`.
 Both use flags 1 (optimization without unwind tables). The function
 sizes exclude alignment padding. The section sizes include padding
-between all six functions in the `args` group.
+between the six functions in the original `args` group.
 
 | Target | `typed_mix` bytes | `args` text section bytes |
 | --- | ---: | ---: |
@@ -125,6 +125,25 @@ between all six functions in the `args` group.
 
 Run `scripts/check-typed.sh --cross` after rebuilding the shared library
 to check the function size limits and execute the by-value fixture.
+
+### Forwarding arguments from the incoming stack
+
+The seventh function in `args`, `typed_shuffle`, fills both register
+banks and calls a callback passed on the stack. The [forwarding path](calls.md#forwarding-incoming-stack-arguments)
+lets the scheduler read incoming slots directly. Each comparison uses
+the same new fixture with flags 1, first on `ec059e3`, then with this
+change. Sizes exclude alignment padding.
+
+| Linux target | Bytes | Instructions | Explicit SP references |
+| --- | ---: | ---: | ---: |
+| x86-64 | 123 → 96 | 28 → 22 | 17 → 11 |
+| AArch64 | 84 → 80 | 21 → 20 | 9 → 9 |
+| RV64 | 88 → 76 | 22 → 19 | 9 → 9 |
+
+The same change reduces optimized x86-64 `typed_gp32` from 90 to 53
+bytes. On Win64 the entire optimized `args` text section falls from
+1,528 to 1,407 bytes including padding. On Apple AArch64 the stacked
+F32 has a four-byte slot, so the wrapper keeps ordinary lowering.
 
 ### Two-field result cost
 

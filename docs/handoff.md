@@ -432,6 +432,10 @@ layouts, both register banks under pressure, F32 rounding, signed zero
 and NaN payloads through direct and indirect C calls.
 The [pair argument tests](../tests/typed_arg_run.c) cover both register
 banks, stack placement, callbacks and a loop back to block zero.
+In `typed_shuffle`, the callback pointer comes from the last incoming
+stack slot. The callback checks repeated arguments and register swaps
+in both banks and returns a boolean. The debug map associates this
+indirect call with line 13 of `args.coil`.
 The [pair tests](../tests/typed_pair_run.c) check all four field orders,
 a join, two results live across a callback, signed zero and NaN payloads.
 They also cover [returning a record unchanged](calls.md#returning-a-record-from-a-call)

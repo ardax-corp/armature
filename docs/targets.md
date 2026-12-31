@@ -315,6 +315,13 @@ A target can reject these functions with `Error::Unsupported` or call
    with the same arguments as `lower_packed_for` and a final `true`.
    This conservatively uses the shared SIMD bank.
 
+   For [forwarding wrappers](calls.md#forwarding-incoming-stack-arguments),
+   the scalar emitter reads incoming word slots at
+   `m.abi.entry_bytes + off` relative to entry SP. Include any return
+   address on the stack in `entry_bytes`. The classifier includes
+   positional home space in `off`. The call emitter adds the outgoing
+   frame size once. Keep the setup callback stack-neutral.
+
    If the ABI requires scalar classification but can lend extra vector
    registers in integer-only code, use
    `scalar_graph::lower_classified(machine, graph, types, target, unshared, pairs, packing)`.

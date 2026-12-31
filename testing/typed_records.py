@@ -30,7 +30,7 @@ before, after = (functions(Path(path), machine) for path in (plain, optimized))
 assert before.keys() == after.keys()
 # Leave some room for scheduling changes while detecting a lost rewrite.
 limits = {
-    "x86_64": (40, 120, 64),
+    "x86_64": (40, 64, 64),
     "aarch64": (40, 72, 64),
     "riscv64": (72, 120, 100),
 }

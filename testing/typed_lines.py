@@ -11,7 +11,8 @@ def readelf(option):
     return subprocess.check_output(["readelf", option, obj], text=True)
 
 
-arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug = sys.argv[1:]
+(arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug,
+ args_plain, args_debug) = sys.argv[1:]
 machine, trap = {
     "x86_64": (62, "0f0b"),
     "aarch64": (183, "000020d4"),
@@ -51,6 +52,8 @@ def check_callbacks(code, starts, pcs, sites):
 for obj, reference, source, lines, callbacks in [
     (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
      [(10, "typed_relay"), (13, "typed_notify")]),
+    (args_debug, args_plain, "args", [10, 11, 12, 13],
+     [(11, "typed_map"), (13, "typed_shuffle")]),
     (compact_debug, compact_plain, "compact", [20, 30, 40, 50],
      [(20, "typed_apply32"), (50, "typed_relay32")]),
 ]:

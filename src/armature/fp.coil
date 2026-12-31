@@ -365,8 +365,123 @@ fn field_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Opti
     return Some(fields);
 }
 
+// A single forwarding call needs no local homes. Incoming stack
+// arguments remain read-only above the call area. arrange_mixed already
+// rebases stack sources by the complete outgoing frame, including saves.
+fn stack_relay(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Signature sig,
+) -> Result<Option<Artifact>, Error> {
+    let n = f.params.len();
+    if f.nodes.len() != 1 ||
+       f.output != n ||
+       sig.stack_bytes == 0 ||
+       buffer_result(f.result) ||
+       f.result == Width::Void ||
+       (m.abi.entry_bytes & 7) != 0 {
+        return Ok(None);
+    }
+    let node = f.nodes[0];
+    if call_result(node) != f.result {
+        return Ok(None);
+    }
+    let (pointer, inputs) = match call_inputs(node) {
+        Some(pair) => pair,
+        None => {
+            return Ok(None);
+        },
+    };
+    // Positional conventions reserve home space even without overflow.
+    let stacked = false;
+    for i in 0..n {
+        let w = f.params[i];
+        match sig.args[i] {
+            Location::Stack(off) => {
+                // A narrow natural slot cannot be read as a full word.
+                // Stacked booleans require normalization before forwarding.
+                if (off & 7) != 0 || t.abi.stack_size(w) != 8 || w == Width::Bool {
+                    return Ok(None);
+                }
+                stacked = true;
+            },
+            Location::Integer(_) => {
+                // LP64D overflow floats need an explicit bank transfer.
+                if floating(w) {
+                    return Ok(None);
+                }
+            },
+            Location::Float(_) => {},
+            default => {
+                return Ok(None);
+            },
+        }
+    }
+    if !stacked {
+        return Ok(None);
+    }
+    let code = Code::reserve(16 + inputs.len() * 8);
+    if let Some(setup) = t.abi.setup {
+        setup(code);
+    }
+    let gp = filled(n + 1, EFFECT_ONLY);
+    let regs = filled(n + 1, EFFECT_ONLY);
+    for i in 0..n {
+        let w = f.params[i];
+        match sig.args[i] {
+            Location::Integer(r) => {
+                gp[i] = r;
+                if w == Width::Bool {
+                    m.import_bool(code, r);
+                }
+            },
+            Location::Float(r) => {
+                regs[i] = r;
+            },
+            Location::Stack(off) => {
+                let slot = FIRST_SLOT + (m.abi.entry_bytes + off) / 8;
+                if floating(w) {
+                    regs[i] = slot;
+                } else {
+                    gp[i] = slot;
+                }
+            },
+            default => {},
+        }
+    }
+    let name = match node {
+        Node::Direct(symbol, _, _) => symbol,
+        default => "",
+    };
+    // Preserve the usual C boolean import. Other results are already
+    // in the exact ABI locations required by the enclosing function.
+    if f.result == Width::Bool {
+        gp[n] = m.abi.result;
+    }
+    mixed_call(code, m, t, widths, gp, regs, pointer, inputs, name, node, n, 0, 0)?;
+    m.ret(code);
+    return Ok(Some(code.artifact()));
+}
+
 fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
     let sig = t.abi.classify(f.params, f.result)?;
+    return emit_classified(m, t, f, widths, sig);
+}
+
+fn emit_classified(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Signature sig,
+) -> Result<Artifact, Error> {
+    if f.nodes.len() == 1 && sig.stack_bytes > 0 {
+        if let Some(body) = stack_relay(m, t, f, widths, sig)? {
+            return Ok(body);
+        }
+    }
     let last = live_with(m, f.params.len(), f.nodes, [f.output]);
     let bytes = result_bytes(sig);
     let direct: Option<Vec<int>> = None;

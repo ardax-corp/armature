@@ -35,10 +35,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             done
         fi
         if [[ $arch != *-* ]]; then
-            readelf -wL "$work/args.o" >"$work/args.lines"
-            for line in 10 11 12; do
-                grep -Eq "args[.]coil[[:space:]]+$line[[:space:]]" "$work/args.lines"
-            done
+            "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
                 grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
@@ -50,7 +47,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" "$flags" ffi-plain >"$work/ffi-plain.o"
             "$work/host" "$arch" "$flags" compact-plain >"$work/compact-plain.o"
             python3 -B testing/typed_lines.py "$arch" "$flags" "$obj" "$work/debug.o" \
-                "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o"
+                "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
+                "$work/args-plain.o" "$work/args.o"
         fi
         if (( execute )); then
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
@@ -81,11 +79,11 @@ assert subprocess.run([sys.argv[1]]).returncode == -signal.SIGILL
 PY
         fi
     done
-    # Measure only the optimized leaf, without unwind prologues or padding.
+    # Measure the optimized leaf and callback wrapper, without unwind prologues or padding.
     case "$arch" in
-        x86_64) limit=12 ;;
-        aarch64) limit=24 ;;
-        riscv64|riscv64+v) limit=12 ;;
+        x86_64) limit=12; shuffle_limit=108 ;;
+        aarch64) limit=24; shuffle_limit=80 ;;
+        riscv64|riscv64+v) limit=12; shuffle_limit=84 ;;
         *) limit=0 ;;
     esac
     if (( limit )); then
@@ -93,6 +91,11 @@ PY
         size=$(readelf -Ws "$work/leaf.o" | awk '$8 == "typed_mix" {print $3}')
         if [[ ! $size =~ ^[1-9][0-9]*$ ]] || (( size > limit )); then
             echo "$arch typed_mix size ${size:-missing}, expected 1..$limit bytes" >&2
+            exit 1
+        fi
+        size=$(readelf -Ws "$work/leaf.o" | awk '$8 == "typed_shuffle" {print $3}')
+        if [[ ! $size =~ ^[1-9][0-9]*$ ]] || (( size > shuffle_limit )); then
+            echo "$arch typed_shuffle size ${size:-missing}, expected 1..$shuffle_limit bytes" >&2
             exit 1
         fi
     fi
