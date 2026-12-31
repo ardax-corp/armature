@@ -7,6 +7,10 @@ trap 'rm -rf -- "$work"' EXIT
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+    execute=0
+    if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+        execute=1
+    fi
     for flags in 0 3; do
         obj="$work/$arch.o"
         "$work/host" "$arch" "$flags" >"$obj"
@@ -47,13 +51,21 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             python3 -B testing/typed_lines.py "$arch" "$obj" "$work/debug.o" \
                 "$work/ffi-plain.o" "$work/ffi.o"
         fi
-        if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+        if (( execute )); then
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"
             scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_run.c "$obj"
+        fi
+        if [[ $arch != *-* && $flags == 0 ]]; then
+            # Compare flags 0 and 1 so both objects omit unwind prologues.
+            "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
+            if (( execute )); then
+                scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
+            fi
+            python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o"
         fi
         if [[ $arch == x86_64 ]]; then
             cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"

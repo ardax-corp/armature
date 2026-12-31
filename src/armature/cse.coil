@@ -1,6 +1,8 @@
 // Local common subexpression elimination for verified IR. The table stores
 // output value IDs only. Collisions evict a candidate, never establish equality.
 use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Width;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Unary;
@@ -46,6 +48,14 @@ fn key(Node node) -> int {
         } else {
             (x + 17) & 63
         },
+        Node::Convert(kind, x) => match kind {
+            Conversion::Bitcast => (x + 23) & 63,
+            Conversion::PairBits => (x + 29) & 63,
+            Conversion::MixedBits(_) => (x + 29) & 63,
+            Conversion::Truncate => (x + 37) & 63,
+            Conversion::ZeroExtend => (x + 41) & 63,
+            default => -1,
+        },
         Node::Word(x, index) => (x + index + 31) & 63,
         Node::Join(x, y) => (x + 13 * y) & 63,
         Node::Words(x, y) => (x + 13 * y) & 63,
@@ -61,6 +71,96 @@ fn key(Node node) -> int {
         Node::Call(_, _, _) => -2,
         default => -1,
     };
+}
+
+// Match only the exact 64-bit shift used to assemble or split two
+// halves. The literal width also rules out shifts of an I128 value.
+fn shift32(Vec<Node> nodes, int params, int start, int id, Binary op) -> int {
+    if id >= start {
+        if let Node::Apply(kind, x, n) = nodes[id - params] {
+            if kind == op && n >= start && nodes[n - params] == Node::Const(Width::I64, 32) {
+                return x;
+            }
+        }
+    }
+    return -1;
+}
+
+fn source(Vec<Node> nodes, int params, int start, int id, Conversion kind) -> int {
+    if id >= start {
+        if let Node::Convert(op, x) = nodes[id - params] {
+            if op == kind {
+                return x;
+            }
+        }
+    }
+    return -1;
+}
+
+// A word assembled with OR has two independent halves only when the
+// unshifted input has zeroes above bit 31.
+fn halves(Vec<Node> nodes, int params, int start, int a, int b) -> (int, int) {
+    let high = shift32(nodes, params, start, b, Binary::Shl);
+    if high < 0 {
+        high = shift32(nodes, params, start, a, Binary::Shl);
+        a = b;
+    }
+    if high < 0 {
+        return (-1, -1);
+    }
+    let low = source(nodes, params, start, a, Conversion::ZeroExtend);
+    if low < 0 {
+        return (-1, -1);
+    }
+    return (low, source(nodes, params, start, high, Conversion::ZeroExtend));
+}
+
+fn reassembled(Vec<Node> nodes, int params, int start, int a, int b) -> int {
+    let (lo, hi) = halves(nodes, params, start, a, b);
+    let word = source(nodes, params, start, lo, Conversion::Truncate);
+    if word >= 0 {
+        let shifted = source(nodes, params, start, hi, Conversion::Truncate);
+        if shift32(nodes, params, start, shifted, Binary::ShrU) == word {
+            return word;
+        }
+    }
+    return -1;
+}
+
+fn original_bits(Vec<Node> nodes, int params, int start, Conversion kind, int x) -> int {
+    if x < start {
+        return -1;
+    }
+    if kind != Conversion::Truncate {
+        // Only these bit-preserving conversions are their own inverses.
+        return match kind {
+            Conversion::Bitcast => source(nodes, params, start, x, kind),
+            Conversion::PairBits => source(nodes, params, start, x, kind),
+            Conversion::MixedBits(_) => source(nodes, params, start, x, kind),
+            default => -1,
+        };
+    }
+    if let Node::Convert(op, value) = nodes[x - params] {
+        if op == Conversion::ZeroExtend || op == Conversion::SignExtend {
+            return value;
+        }
+    }
+    let word = shift32(nodes, params, start, x, Binary::ShrU);
+    let high = word >= 0;
+    if !high {
+        word = x;
+    }
+    if word >= start {
+        if let Node::Apply(Binary::Or, a, b) = nodes[word - params] {
+            let (lo, hi) = halves(nodes, params, start, a, b);
+            return if high {
+                hi
+            } else {
+                lo
+            };
+        }
+    }
+    return -1;
 }
 
 shared class Candidates {
@@ -105,7 +205,11 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
             // hit, the selected field may itself be a parameter. Do not
             // extend its lifetime across a call to recover the field.
             let replacement = -1;
-            if let Node::Word(pair, index) = node {
+            if let Node::Convert(kind, x) = node {
+                replacement = original_bits(nodes, params, start, kind, x);
+            } else if let Node::Apply(Binary::Or, a, b) = node {
+                replacement = reassembled(nodes, params, start, a, b);
+            } else if let Node::Word(pair, index) = node {
                 if pair >= start {
                     replacement = match nodes[pair - params] {
                         Node::Words(x, y) => if index == 0 {

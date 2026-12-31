@@ -59,25 +59,36 @@ bit transfers. Physical argument slots are planned separately. The
 Windows result pass converts compact return values and call results
 through RAX, even if a prior call used a hidden result pointer.
 
-The initial optimized Linux function sizes below exclude padding.
+The Linux function sizes below compare the same inputs with optimization
+disabled and enabled (flags 0 and 1). Neither includes unwind prologues
+or alignment padding. At `ca96ad8` both settings produced the first
+column of each comparison. The [local reuse pass](typed.md#reusing-common-subexpressions)
+now removes redundant bit transfers and field packing before dead-value
+elimination.
+
 `typed_swap32` reverses field order across a block edge. The two
 pressure tests exchange the first and eighth scalars, then forward
-three records to a C function. Each has one external call. No function
-uses a numeric precision conversion or an additional helper call.
+three records to a C function. Each pressure test has one external
+call. None of these functions uses a numeric precision conversion or
+an additional helper call.
 
 | Target | `typed_swap32` bytes | `typed_gp32` bytes | `typed_fp32` bytes |
 | --- | ---: | ---: | ---: |
-| x86-64 | 88 | 892 | 298 |
-| AArch64 | 88 | 256 | 300 |
-| RV64 | 120 | 360 | 388 |
+| x86-64 | 88 → 31 | 892 → 100 | 298 → 52 |
+| AArch64 | 88 → 32 | 256 → 60 | 300 → 52 |
+| RV64 | 120 → 60 | 360 → 100 | 388 → 84 |
 
-These sizes leave room for optimization. For example, the x86-64
-integer pressure case has 190 instructions, 132 referencing RSP.
-Repacking fields that already have the required layout extends live
-ranges and can trigger spills. Reproduce the measurements with the
-[typed host](../tests/typed_host.c), flags 1 and group `compact`.
-Use `readelf -Ws` for symbol sizes and `llvm-objdump -dr` for the
-instruction and relocation listings.
+For the x86-64 integer pressure case the instruction count falls from
+190 to 22. Explicit RSP references fall from 132 to 18. This static
+count includes frame adjustments. The optimized wrapper still copies
+stack arguments and moves the result from RAX to XMM0 and back.
+
+After [building the library](handoff.md#build-a-host), run
+`scripts/check-typed.sh --cross` to execute both forms and check their
+symbol sizes. Set `ARMATURE_INSPECT_RECORDS=1` with Python Capstone 5.0.6
+installed to include instruction counts and explicit stack-pointer
+references. The measurements use the [typed host](../tests/typed_host.c)
+with group `compact`.
 
 ### Two-field argument lowering
 

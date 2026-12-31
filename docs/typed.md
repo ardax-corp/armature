@@ -762,9 +762,23 @@ afterwards to remove an unused constructor. The optimization does not
 look through block parameters or through calls between construction
 and extraction.
 
+The same pass recognizes the two 32-bit halves of a packed I64.
+Splitting a word and rejoining its halves in order can reuse the
+word. Joining two zero-extended fields with a shift by 32 and an OR
+lets subsequent reads reuse the original I32 IDs. The match checks
+the shift width, field order and source IDs. A sign-extended low field
+can overlap the upper bits, so it cannot use this rule.
+
+Repeated bitcasts, record bit transfers, truncations and zero extensions
+can share an ID. Two inverse bit transfers cancel only when their types
+agree. Truncating a sign- or zero-extended I32 recovers that I32.
+These rules leave numeric precision changes intact, including a demotion
+followed by promotion.
+
 Each block starts fresh. Calls end reuse to avoid keeping additional
 values live across calls. Loads, stores, stack allocations, symbol
-addresses, floating-point arithmetic and conversions stay separate.
+addresses, floating-point arithmetic and numeric float conversions
+stay separate.
 A 64-entry table bounds lookup storage for the whole graph. Collisions
 can evict a candidate, so the pass may leave some duplicates. It builds
 an ID map only for blocks where it finds a match.

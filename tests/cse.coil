@@ -2,6 +2,15 @@ use tests::assert;
 use armature::cse::reuse_values;
 use armature::cse::reuse_graph_values;
 use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::records::MixedOrder;
+use armature::records::mixed_result;
+use armature::records::mixed_fields;
+use armature::records::pair_result;
+use armature::records::result_fields;
+use armature::records::join_halves;
+use armature::records::split_halves;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -114,4 +123,97 @@ test("field reuse respects calls and does not infer a constructor at a join") {
     let out = transform_graph(g, reuse_graph_values)?;
     assert!(out.blocks[0].nodes == entry.nodes);
     assert!(out.blocks[1].nodes == joined.nodes);
+}
+
+test("compact projections recover both original scalar IDs in either layout") {
+    let i = Width::I32;
+    let s = Width::F32;
+    for order in [MixedOrder::IntegerFirst, MixedOrder::FloatFirst] {
+        let f = Function::new([i, s], i);
+        let pair = mixed_result(f, order, 0, 1);
+        let (tag, value) = mixed_fields(f, order, pair);
+        let bits = f.push(Node::Convert(Conversion::Bitcast, value));
+        f.output = f.push(Node::Apply(Binary::Xor, tag, bits));
+        let out = transform(f, reuse_values)?;
+        if let Node::Apply(Binary::Xor, x, y) = out.nodes[out.output - 2] {
+            assert!(x == 0 && out.nodes[y - 2] == Node::Convert(Conversion::Bitcast, 1));
+        } else {
+            raise "expected both original fields";
+        }
+    }
+    let g = Function::new([s, s], s);
+    let point = pair_result(g, 0, 1);
+    let (a, b) = result_fields(g, point);
+    g.output = g.push(Node::Float(FloatOp::Sub, b, a));
+    let out = transform(g, reuse_values)?;
+    assert!(out.nodes[out.output - 2] == Node::Float(FloatOp::Sub, 1, 0));
+}
+
+test("repacking requires both halves of one word in order and in the same call region") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let (lo, hi) = split_halves(f, 0);
+    let (_, other) = split_halves(f, 1);
+    f.output = join_halves(f, lo, hi);
+    assert!((transform(f, reuse_values)?).output == 0);
+    f.output = join_halves(f, hi, lo);
+    assert!((transform(f, reuse_values)?).output >= 2);
+    f.output = join_halves(f, lo, other);
+    assert!((transform(f, reuse_values)?).output >= 2);
+    let _ = f.push(Node::Direct("tick", [], w));
+    f.output = join_halves(f, lo, hi);
+    assert!((transform(f, reuse_values)?).output >= 2);
+}
+
+test("overlapping or displaced bits do not become independent fields") {
+    let w = Width::I64;
+    let i = Width::I32;
+    for n in [31, 32, 33] {
+        let f = Function::new([i, i], i);
+        let a = f.push(Node::Convert(Conversion::SignExtend, 0));
+        let b = f.push(Node::Convert(Conversion::ZeroExtend, 1));
+        let shift = f.push(Node::Const(w, n));
+        let top = f.push(Node::Apply(Binary::Shl, b, shift));
+        let bits = f.push(Node::Apply(Binary::Or, top, a));
+        let (_, hi) = split_halves(f, bits);
+        f.output = hi;
+        assert!((transform(f, reuse_values)?).output >= 2);
+        let low = f.push(Node::Convert(Conversion::ZeroExtend, 0));
+        let joined = f.push(Node::Apply(Binary::Or, top, low));
+        let (_, y) = split_halves(f, joined);
+        f.output = y;
+        assert!(((transform(f, reuse_values)?).output == 1) == (n == 32));
+    }
+}
+
+test("numeric rounding and different compact record labels survive bit forwarding") {
+    let d = Width::F64;
+    let f = Function::new([d], d);
+    let single = f.push(Node::Convert(Conversion::Demote, 0));
+    f.output = f.push(Node::Convert(Conversion::Promote, single));
+    assert!((transform(f, reuse_values)?).nodes == f.nodes);
+    let empty: Vec<Width> = Vec::new();
+    let g = Function::new(empty, Width::F32I32);
+    let _ = g.push(Node::Direct("item", [], Width::I32F32));
+    let bits = g.push(Node::Convert(Conversion::MixedBits(Width::I32F32), 0));
+    g.output = g.push(Node::Convert(Conversion::MixedBits(Width::F32I32), bits));
+    assert!((transform(g, reuse_values)?).nodes == g.nodes);
+}
+
+test("only inverse conversions in the same call region cancel") {
+    for kind in [Conversion::SignExtend, Conversion::ZeroExtend] {
+        let f = Function::new([Width::I32], Width::I32);
+        let x = f.push(Node::Convert(kind, 0));
+        f.output = f.push(Node::Convert(Conversion::Truncate, x));
+        assert!((transform(f, reuse_values)?).output == 0);
+    }
+    for w in [Width::I64, Width::F64, Width::I32, Width::F32] {
+        let f = Function::new([w], w);
+        let x = f.push(Node::Convert(Conversion::Bitcast, 0));
+        f.output = f.push(Node::Convert(Conversion::Bitcast, x));
+        assert!((transform(f, reuse_values)?).output == 0);
+        let _ = f.push(Node::Direct("tick", [], Width::I64));
+        f.output = f.push(Node::Convert(Conversion::Bitcast, x));
+        assert!((transform(f, reuse_values)?).output != 0);
+    }
 }
